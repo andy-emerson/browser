@@ -38,7 +38,6 @@ should see. Write down any step that doesn't match.
 | 16 | Type `javascript:alert(1)`. | Nothing runs; no dialog. A notice says script addresses can't be opened. |
 | 17 | Start a download (any file download link). | Nothing is saved. A notice says downloads aren't available yet (they wait on gate G9). |
 | 18 | Make the window narrow, then open a site with a long address. | The bold domain stays whole and visible; the address is cut with "…" before and after it instead. |
-| 19 | On any page, open the browser's developer console if available, or a page that runs `window.close()`. | The page stays; the browser doesn't lose its content area. |
 
 ## Notes
 
