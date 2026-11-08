@@ -762,6 +762,188 @@ mod tests {
         assert!(got.is_empty(), "the program outside the session was signalled: {got:?}");
     }
 
+    /// Records each hangup it gets, with its PID, session and group, to the
+    /// file named by its argument, after writing "ready" there.
+    const HANGUP_RECORDER: &str = r#"
+import os, signal, sys, time
+rec = sys.argv[1]
+def note(line):
+    with open(rec, "a") as f:
+        f.write(line + "\n")
+signal.signal(signal.SIGHUP, lambda s, f: note("HUP pid=%d sid=%d pgrp=%d" % (os.getpid(), os.getsid(0), os.getpgrp())))
+note("ready")
+while True:
+    time.sleep(0.1)
+"#;
+
+    /// True if `pid` has a handler installed for hangup.
+    fn catches_hangup(pid: i32) -> bool {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("running");
+        let mask = status.lines().find_map(|l| l.strip_prefix("SigCgt:")).expect("SigCgt");
+        u64::from_str_radix(mask.trim(), 16).unwrap() & 1 << (libc::SIGHUP - 1) != 0
+    }
+
+    /// Starts `HANGUP_RECORDER` in a session of its own (setsid), with the
+    /// PID `want`, by setting the kernel's last-allocated PID just below it
+    /// and retrying while something else takes it first. Root only. Returns
+    /// the child, or why it couldn't be arranged, and the attempts made.
+    fn start_unrelated_with_pid(
+        want: i32,
+        script: &std::path::Path,
+        rec: &std::path::Path,
+    ) -> (Result<std::process::Child, String>, usize) {
+        use std::os::unix::process::CommandExt;
+        const ATTEMPTS: usize = 50;
+        for attempt in 1..=ATTEMPTS {
+            if let Err(e) = std::fs::write("/proc/sys/kernel/ns_last_pid", format!("{}", want - 1)) {
+                return (Err(format!("can't write /proc/sys/kernel/ns_last_pid: {e}")), attempt);
+            }
+            let mut cmd = std::process::Command::new("/usr/bin/env");
+            cmd.args(["python3", script.to_str().unwrap(), rec.to_str().unwrap()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            // SAFETY: setsid is async-signal-safe.
+            unsafe {
+                cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+            }
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => return (Err(format!("can't start python3: {e}")), attempt),
+            };
+            if child.id() as i32 == want {
+                return (Ok(child), attempt);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        (Err(format!("PID {want} was taken by something else in each of {ATTEMPTS} attempts")), ATTEMPTS)
+    }
+
+    #[test]
+    fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id() {
+        // The reviewer's finding: once every member of the terminal's
+        // foreground group has gone, the terminal still reports that group's
+        // ID, and an unrelated process may later hold it as its PID, session
+        // and group. Closing the terminal must not signal it.
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("\n*** SKIPPED dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id: not root, so the PID can't be chosen (needs /proc/sys/kernel/ns_last_pid). NOTHING WAS CHECKED. ***\n");
+            return;
+        }
+        let (pty, rx, shell) = interactive_shell();
+        // A shell that ignores hangup passes none on to its jobs, so only the
+        // `Pty` itself can signal the group.
+        pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
+        let _ = collect(&rx, "TR-SET");
+        // A pipeline: `true` leads the job's group and exits; perl leaves the
+        // group for one of its own and keeps the job running, so the shell
+        // doesn't take the foreground back and the group is left empty.
+        pty.write(
+            b"true | perl -e '$g = getpgrp(); setpgrp(0, 0); printf(qq(DG%s=%d;MV=%d;OWN=%d;END%s\\n), q(-ID), $g, $$, getpgrp(), q(X)); sleep 30'\n",
+        )
+        .unwrap();
+        let out = collect(&rx, "ENDX");
+        let group = marker(&out, "DG-ID");
+        let moved = marker(&out, "MV");
+        // Wait for the shell to reap `true`, so the ID is free.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::path::Path::new(&format!("/proc/{group}")).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+
+        // Controls: the terminal's foreground group is `group`, as the `Pty`
+        // reads it, and it has no members (no process has the ID, and the
+        // group can't be signalled).
+        let reported = pty.master.process_group_leader();
+        assert_eq!(reported, Some(group), "control: tcgetpgrp on the master reports the job's group");
+        assert_eq!(foreground_group(shell), group, "control: the shell's tpgid is the job's group");
+        assert_ne!(group, pgrp(shell), "control: the job's group isn't the shell's");
+        assert!(ignores_hangup(shell), "control: the shell ignores hangup");
+        assert!(!std::path::Path::new(&format!("/proc/{group}")).exists(), "control: no process has PID {group}");
+        let probe = unsafe { libc::kill(-group, 0) };
+        assert_eq!(
+            (probe, std::io::Error::last_os_error().raw_os_error()),
+            (-1, Some(libc::ESRCH)),
+            "control: group {group} has no members"
+        );
+        assert_eq!(pgrp(moved), moved, "control: perl left the group for its own");
+        assert_eq!(session(moved), shell, "control: perl stays in the terminal's session");
+
+        // An unrelated program takes the ID as its PID, session and group.
+        let script = temp("hangup-recorder.py");
+        std::fs::write(&script, HANGUP_RECORDER).unwrap();
+        let rec = temp("hangup-record");
+        let (started, attempts) = start_unrelated_with_pid(group, &script, &rec);
+        let mut unrelated = match started {
+            Ok(child) => {
+                eprintln!("dead-group reuse: PID {group} obtained on attempt {attempts}");
+                child
+            }
+            Err(why) => {
+                close(pty, shell, &[], &[]);
+                let _ = std::fs::remove_file(&script);
+                eprintln!("\n*** SKIPPED dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id: {why} (after {attempts} attempt(s)). NOTHING WAS CHECKED. ***\n");
+                return;
+            }
+        };
+        let ready = wait_for_text(&rec, &["ready"], 5);
+        // Controls: it holds the ID as PID, session and group, is outside the
+        // terminal's session and the browser's group, catches hangup rather
+        // than ignoring it, and the terminal still reports the same group.
+        let pid = unrelated.id() as i32;
+        let ok_ready = ready.lines().any(|l| l == "ready");
+        let s = stat(pid);
+        let catches = catches_hangup(pid);
+        let ignores = ignores_hangup(pid);
+        let still = pty.master.process_group_leader();
+        // On a failed control, the unrelated program is killed before the
+        // panic; the terminal's session is cleaned up as the `Pty` drops.
+        let check = |cond: bool, what: &str| {
+            if !cond {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                panic!("control failed: {what} (stat {s:?}, record {ready:?})");
+            }
+        };
+        check(ok_ready, "the unrelated program started and installed its handler");
+        check(pid == group, "its PID is the dead group's ID");
+        check(matches!(s, Some((_, _, g, sid, _)) if g == group && sid == group), "its session and group are that ID");
+        check(group != shell, "it is outside the terminal's session");
+        check(group != unsafe { libc::getpgrp() }, "it isn't in the browser's group");
+        check(catches && !ignores, "it catches hangup and doesn't ignore it");
+        check(still == Some(group), "the terminal still reports the dead group as foreground");
+
+        // Close the terminal; `close` waits `KEEPS_RUNNING_FOR` (1.5 s).
+        let closed = close(pty, shell, &[], &[]);
+        let got = std::fs::read_to_string(&rec).unwrap_or_default();
+        let hangups: Vec<&str> = got.lines().filter(|l| l.starts_with("HUP")).collect();
+
+        // Control: it records a hangup sent to it directly.
+        let before = got.lines().count();
+        unsafe { libc::kill(pid, libc::SIGHUP) };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut records = false;
+        while Instant::now() < deadline {
+            let now = std::fs::read_to_string(&rec).unwrap_or_default();
+            if now.lines().skip(before).any(|l| l.starts_with("HUP")) {
+                records = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_file(&rec);
+
+        assert!(closed.took < Duration::from_millis(50), "dropping waited {:?}", closed.took);
+        assert!(records, "control: the unrelated program records a hangup sent to it");
+        assert!(
+            hangups.is_empty(),
+            "closing the terminal signalled an unrelated process {pid} (outside the session {shell}) that reused the dead foreground group's ID: {hangups:?}"
+        );
+    }
+
     // Closing never types into the terminal (D53): no newline, no
     // end-of-input character, nothing. A program reading from it sees the
     // terminal closed (end-of-file or an error), or keeps waiting; it never
