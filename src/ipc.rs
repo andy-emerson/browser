@@ -12,7 +12,11 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 /// Largest URL accepted in a navigate message, in bytes.
 pub const MAX_URL_BYTES: usize = 8 * 1024;
 
-/// Everything the chrome view may ask Rust to do.
+/// Largest typed or pasted text accepted by the terminal view, in bytes.
+pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
+pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
+
+/// Everything the navigation bar may ask Rust to do.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ChromeMessage {
@@ -22,33 +26,95 @@ pub enum ChromeMessage {
     Forward,
     Reload,
     Stop,
-    /// Navigate the content view to what the user typed.
+    /// Open or close the menu pane.
+    TogglePane,
+    /// Navigate to what the user typed.
     Navigate { input: String },
 }
 
-/// Parses a raw message, or returns `None` if it must be dropped.
-pub fn parse(raw: &str) -> Option<ChromeMessage> {
-    if raw.len() > MAX_MESSAGE_BYTES {
+/// Everything the menu pane may ask Rust to do. Entry ids are checked
+/// against the navigator by the receiver.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum PaneMessage {
+    Ready,
+    Show { id: String },
+    NewPage,
+    NewTerminal,
+    Close { id: String },
+    Delete { id: String },
+}
+
+/// Everything a terminal view may ask Rust to do.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum TerminalMessage {
+    Ready,
+    /// Keystrokes (and accepted pastes, already bracketed by xterm.js).
+    Input { data: String },
+    Resize { cols: u16, rows: u16 },
+    /// Text the user pasted, to be checked before it reaches the shell.
+    Paste { data: String },
+}
+
+/// Parses a message whose `type` must be one of `types`, each with exactly
+/// the listed fields (besides `type`). serde's `deny_unknown_fields` doesn't
+/// cover payload-less variants of a tagged enum, so fields are checked here.
+fn parse_strict<T: serde::de::DeserializeOwned>(raw: &str, max: usize, types: &[(&str, &[&str])]) -> Option<T> {
+    if raw.len() > max {
         return None;
     }
-    // serde's `deny_unknown_fields` doesn't cover payload-less variants of a
-    // tagged enum, so the field set is checked explicitly.
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     let object = value.as_object()?;
-    let allowed: &[&str] = match object.get("type")?.as_str()? {
-        "navigate" => &["type", "input"],
-        _ => &["type"],
-    };
-    if object.keys().any(|k| !allowed.contains(&k.as_str())) {
+    let kind = object.get("type")?.as_str()?;
+    let fields = types.iter().find(|(t, _)| *t == kind)?.1;
+    if object.keys().any(|k| k != "type" && !fields.contains(&k.as_str())) {
         return None;
     }
-    let message: ChromeMessage = serde_json::from_value(value).ok()?;
+    serde_json::from_value(value).ok()
+}
+
+/// Parses a message from the navigation bar, or `None` to drop it.
+pub fn parse(raw: &str) -> Option<ChromeMessage> {
+    let message: ChromeMessage = parse_strict(
+        raw,
+        MAX_MESSAGE_BYTES,
+        &[("ready", &[]), ("back", &[]), ("forward", &[]), ("reload", &[]), ("stop", &[]), ("toggle-pane", &[]), ("navigate", &["input"])],
+    )?;
     if let ChromeMessage::Navigate { input } = &message {
         if input.len() > MAX_URL_BYTES || input.trim().is_empty() {
             return None;
         }
     }
     Some(message)
+}
+
+/// Parses a message from the menu pane, or `None` to drop it.
+pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
+    let message: PaneMessage = parse_strict(
+        raw,
+        MAX_MESSAGE_BYTES,
+        &[("ready", &[]), ("show", &["id"]), ("new-page", &[]), ("new-terminal", &[]), ("close", &["id"]), ("delete", &["id"])],
+    )?;
+    match &message {
+        PaneMessage::Show { id } | PaneMessage::Close { id } | PaneMessage::Delete { id } if !crate::entries::valid_id(id) => None,
+        _ => Some(message),
+    }
+}
+
+/// Parses a message from a terminal view, or `None` to drop it.
+pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
+    let message: TerminalMessage = parse_strict(
+        raw,
+        MAX_PASTE_BYTES + 1024,
+        &[("ready", &[]), ("input", &["data"]), ("resize", &["cols", "rows"]), ("paste", &["data"])],
+    )?;
+    match &message {
+        TerminalMessage::Input { data } if data.len() > MAX_TERMINAL_INPUT_BYTES => None,
+        TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
+        _ => Some(message),
+    }
 }
 
 /// State Rust pushes to the chrome view. The chrome view only displays it.
@@ -71,6 +137,32 @@ pub struct ChromeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_messages_are_a_closed_set() {
+        assert_eq!(parse_pane(r#"{"type":"show","id":"e3"}"#), Some(PaneMessage::Show { id: "e3".into() }));
+        assert_eq!(parse_pane(r#"{"type":"new-terminal"}"#), Some(PaneMessage::NewTerminal));
+        assert_eq!(parse_pane(r#"{"type":"show","id":"../etc"}"#), None);
+        assert_eq!(parse_pane(r#"{"type":"show"}"#), None);
+        assert_eq!(parse_pane(r#"{"type":"new-page","url":"x"}"#), None);
+        assert_eq!(parse_pane(r#"{"type":"navigate","input":"x"}"#), None);
+        assert_eq!(parse(r#"{"type":"show","id":"e1"}"#), None, "the bar can't send pane messages");
+    }
+
+    #[test]
+    fn terminal_messages_are_a_closed_set_with_limits() {
+        assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\r"}"#), Some(TerminalMessage::Input { data: "ls\r".into() }));
+        assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
+        assert_eq!(parse_terminal(r#"{"type":"resize","cols":0,"rows":24}"#), None);
+        assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
+        assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
+        assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
+        let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+        assert_eq!(parse_terminal(&big), None);
+        let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+        assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
+        assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
+    }
 
     #[test]
     fn accepts_each_known_message() {

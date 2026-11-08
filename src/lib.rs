@@ -5,7 +5,9 @@
 
 pub mod address;
 pub mod content_rules;
+pub mod entries;
 pub mod ipc;
 pub mod layout;
 pub mod navigation;
+pub mod paste;
 pub mod policy;
