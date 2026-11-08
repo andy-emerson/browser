@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::MainThreadMarker;
 use objc2_foundation::{NSDate, NSError, NSRunLoop, NSString};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
 use tao::window::Window;
@@ -47,12 +48,13 @@ pub fn stop(view: &WebView) {
 /// WebKit has compiled them, so no page loads before the rules apply.
 /// `store_dir` is unused on macOS: WebKit keeps compiled lists itself.
 pub fn install_content_rules(view: &WebView, rules_json: &str, _store_dir: &Path) -> Result<(), String> {
-    let store = unsafe { WKContentRuleListStore::defaultStore() }.ok_or("no content rule list store")?;
+    let mtm = MainThreadMarker::new().ok_or("content rules must be installed on the main thread")?;
+    let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or("no content rule list store")?;
     let identifier = NSString::from_str("untitled-request-policy");
     let source = NSString::from_str(rules_json);
     let done = Rc::new(Cell::new(false));
     let result: Rc<RefCell<Option<Result<Retained<WKContentRuleList>, String>>>> = Rc::new(RefCell::new(None));
-    let block = {
+    let block: RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> = {
         let done = done.clone();
         let result = result.clone();
         RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
@@ -71,7 +73,7 @@ pub fn install_content_rules(view: &WebView, rules_json: &str, _store_dir: &Path
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
             Some(&identifier),
             Some(&source),
-            Some(&block),
+            Some(&*block),
         );
     }
     let run_loop = NSRunLoop::currentRunLoop();
