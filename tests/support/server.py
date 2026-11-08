@@ -1,0 +1,131 @@
+"""Test web server for Untitled Browser's integration checks.
+
+Serves plain HTTP on 8080 and HTTPS on 8443 (certificate for public.test and
+other.test). Every request is appended to the log file named by the first
+argument as one JSON object per line: {"port", "host", "path", "cookie"}.
+
+public.test and other.test resolve to 127.0.0.1 in the test environment but
+are not local addresses to the browser, so they stand in for public sites.
+"""
+import json
+import ssl
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOG = sys.argv[1]
+CERT = sys.argv[2] if len(sys.argv) > 2 else None
+KEY = sys.argv[3] if len(sys.argv) > 3 else None
+lock = threading.Lock()
+
+PIXEL = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
+)
+
+PAGES = {
+    # A public page that tries everything D20 refuses for subresources.
+    "/public-subresources": """<!doctype html><title>public subresources</title>
+<img src="http://public.test:8080/sub/http-from-public">
+<img src="http://localhost:8080/sub/local-from-public">
+<img src="https://other.test:8443/sub/https-from-public">
+<img src="https://user:pw@other.test:8443/sub/creds-from-public">
+<script>
+try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}
+try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}
+fetch("http://localhost:8080/sub/fetch-local-from-public").catch(() => {});
+</script>""",
+    # A local app making requests back to the local machine and out.
+    "/local-app": """<!doctype html><title>local app</title>
+<img src="http://localhost:8080/sub/local-own">
+<img src="http://public.test:8080/sub/http-from-local">
+<img src="https://other.test:8443/sub/https-from-local">
+<script>
+try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
+</script>""",
+    "/cookie-set": "<!doctype html><title>cookie set</title>set",
+    "/cookie-check": "<!doctype html><title>cookie check</title>check",
+    "/fullscreen": """<!doctype html><title>fullscreen</title><body>
+<script>
+const report = (r) => fetch('/report/fullscreen-' + r);
+const el = document.documentElement;
+if (!el.requestFullscreen) { report('unavailable'); }
+else { el.requestFullscreen().then(() => report('granted'), () => report('refused')); }
+</script>""",
+    "/popup": """<!doctype html><title>popup</title>
+<script>
+const w = window.open('https://other.test:8443/popup-target');
+fetch('/report/popup-' + (w ? 'opened' : 'refused'));
+</script>""",
+    "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
+<script>history.pushState({}, '', '/title-spoof/pushed');</script>""",
+}
+
+
+def make_handler(port):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            entry = {
+                "port": port,
+                "host": self.headers.get("Host", ""),
+                "path": self.path,
+                "cookie": self.headers.get("Cookie", ""),
+            }
+            with lock, open(LOG, "a") as f:
+                f.write(json.dumps(entry) + "\n")
+            path = self.path.split("?")[0]
+            if path.startswith("/nav"):
+                # /nav?to=<url>: navigate the top-level page to <url> after load.
+                target = self.path.split("to=", 1)[1] if "to=" in self.path else ""
+                from urllib.parse import unquote
+                body = (
+                    "<!doctype html><title>nav</title><script>"
+                    f"setTimeout(() => {{ location.href = {json.dumps(unquote(target))}; }}, 300);"
+                    "</script>"
+                )
+                self._send(200, "text/html", body.encode())
+            elif path in PAGES:
+                headers = {}
+                if path == "/cookie-set":
+                    headers["Set-Cookie"] = "persist=yes; Max-Age=86400; Path=/"
+                self._send(200, "text/html", PAGES[path].encode(), headers)
+                if path == "/cookie-set":
+                    pass
+            elif path.startswith("/sub/"):
+                self._send(200, "image/png", PIXEL)
+            else:
+                self._send(200, "text/html", b"<!doctype html><title>ok</title>ok")
+
+        def _send(self, code, ctype, body, headers=None):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            if self.path.split("?")[0] == "/cookie-set":
+                self.send_header("Set-Cookie", "session=yes; Path=/")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+    return Handler
+
+
+def serve(port, tls):
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(port))
+    if tls:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(CERT, KEY)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    httpd.serve_forever()
+
+
+threads = [threading.Thread(target=serve, args=(8080, False), daemon=True)]
+if CERT:
+    threads.append(threading.Thread(target=serve, args=(8443, True), daemon=True))
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
