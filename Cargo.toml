@@ -40,3 +40,4 @@ block2 = "0.6"
 
 [dev-dependencies]
 regex = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }

@@ -1,0 +1,113 @@
+# Layout: where each view sits in the window
+
+The window holds several web views side by side: the navigation bar, the menu
+pane, and the shown entry (a page or a terminal). This module decides the
+rectangle each of them gets. `main.rs` asks for a layout whenever the window
+is resized or the pane opens or closes, and moves the views to match.
+
+Layout is a pure function of three inputs: the window's width, its height, and
+whether the menu pane is open. Nothing here touches a window or a view, so the
+geometry can be tested without starting one (the tests are in
+`layout.tests.md`).
+
+All coordinates are logical pixels, with the origin at the window's top left.
+The views are placed in logical pixels too (`views.rs` hands them to wry as
+logical sizes), so the scale factor of a high-density screen never enters
+here.
+
+## The fixed sizes
+
+The navigation bar runs across the top of the window at a fixed height. This
+number must agree with the height the bar's own page gives itself (the `nav`
+rule in `assets/chrome/index.html`, also 44px); if the two drift apart, the
+bar's view either clips the bar or shows a strip of empty view below it.
+
+```rust
+pub const BAR_HEIGHT: u32 = 44;
+```
+
+The layout is designed for windows no smaller than 480 by 320. `main.rs` gives
+the window this as its minimum size, so in normal use the layout never sees a
+smaller one; `compute` still guards against it, below.
+
+```rust
+pub const MIN_WIDTH: u32 = 480;
+pub const MIN_HEIGHT: u32 = 320;
+```
+
+## Rectangles
+
+A rectangle is a position and a size. Unsigned integers are enough: every view
+sits inside the window, so nothing is ever placed at a negative coordinate, and
+a size can't be negative.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+```
+
+## The menu pane
+
+When open, the menu pane is a fixed-width column on the left, below the bar.
+Its width is fixed: it doesn't grow with the window, so a wider window gives
+all its extra width to the content.
+
+```rust
+pub const PANE_WIDTH: u32 = 260;
+```
+
+## The layout
+
+A layout holds one rectangle per view:
+
+- `bar`: the navigation bar, a trusted view.
+- `pane`: the menu pane, or `None` when it is closed. A closed pane takes no
+  space and leaves nothing on screen, not even an edge to click (D14), so there
+  is no rectangle to give it; the caller hides the pane's view instead.
+- `content`: where the shown entry goes. Only one entry is shown at a time, so
+  one rectangle serves pages and terminals alike. Hidden entries are not laid
+  out here; `main.rs` moves them off the window.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub bar: Rect,
+    pub pane: Option<Rect>,
+    pub content: Rect,
+}
+```
+
+## Computing it
+
+The bar spans the full width at the top. Everything below the bar is split
+between the pane, if open, and the content, which takes all that remains.
+So the views never overlap, and together they cover the window exactly:
+the bar's height plus the content's height is the window's height, and the
+pane's width plus the content's width is the window's width.
+
+A window smaller than the minimum is laid out as if it were the minimum. The
+views then extend past the window's edge and are clipped, which is better than
+the alternative: the subtractions below would otherwise underflow, and the
+content view could be given a zero size. This relies on the minimum being
+larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
+`BAR_HEIGHT`, and `MIN_WIDTH` must exceed `PANE_WIDTH` with room to spare
+for a usable page (220 pixels at the minimum width).
+
+```rust
+pub fn compute(window_width: u32, window_height: u32, pane_open: bool) -> Layout {
+    let width = window_width.max(MIN_WIDTH);
+    let height = window_height.max(MIN_HEIGHT);
+    let below = height - BAR_HEIGHT;
+    let pane_width = if pane_open { PANE_WIDTH } else { 0 };
+    Layout {
+        bar: Rect { x: 0, y: 0, width, height: BAR_HEIGHT },
+        pane: pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below }),
+        content: Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width, height: below },
+    }
+}
+```
