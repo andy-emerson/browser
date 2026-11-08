@@ -9,18 +9,23 @@
 //! Input is written on its own thread, so a program that isn't reading its
 //! input never blocks the browser.
 //!
-//! Dropping a `Pty` hangs the terminal up, as closing a desktop terminal's
-//! window does (D53): the shell, which leads the terminal's session, and the
-//! terminal's foreground process group get the hangup signal, and the shell
-//! passes it on to its jobs. Each program can tidy up before it ends. Nothing
-//! is killed afterwards, so a program the user detached (disowned, or
-//! ignoring hangup) keeps running. Nothing outside the session is signalled.
+//! Dropping a `Pty` closes the terminal, as closing a desktop terminal's
+//! window does (D53). The terminal's foreground process group gets the
+//! hangup signal, and every handle the browser holds on the terminal's
+//! master side is closed: the reader's and writer's threads are woken and
+//! close theirs, and the master's own is closed with the `Pty`. The
+//! operating system then hangs the terminal up: the shell, which leads the
+//! terminal's session, gets the hangup signal and passes it on to its jobs,
+//! and a program still running sees the terminal closed (reads end, writes
+//! fail). Each program can tidy up before it ends. Nothing is killed, so a
+//! program the user detached (disowned, or ignoring hangup) keeps running.
+//! Closing never types into the terminal, and nothing outside the session
+//! is signalled.
 //!
 //! A waiter thread reports when the shell ends, and how.
 
-use std::io::{Read, Write};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
 
@@ -88,15 +93,14 @@ impl<F: FnOnce() + Send + 'static> OnExit<()> for F {
     }
 }
 
+// Fields drop in order, after `drop`: `_closing` wakes the reader and writer
+// threads, which then close their handles on the master; `master` closes
+// the master's own.
 pub struct Pty {
-    master: Box<dyn MasterPty + Send>,
+    _closing: device::Closing,
     input: mpsc::Sender<Vec<u8>>,
-    /// The shell's PID, which is also the terminal's session's ID (the shell
-    /// leads it), until the shell has ended. It is held while the terminal
-    /// is hung up and cleared before the shell is reaped, so a PID that may
-    /// have been reused is never signalled.
-    shell: Arc<Mutex<Option<u32>>>,
     flow: Flow,
+    master: Box<dyn MasterPty + Send>,
 }
 
 fn to_io(e: impl std::fmt::Display) -> std::io::Error {
@@ -136,20 +140,13 @@ impl Pty {
         if let Some(home) = dirs::home_dir() {
             cmd.cwd(home);
         }
+        // Everything that can fail is done before the shell starts, so a
+        // failed spawn leaves no shell behind.
+        let (mut reader, mut writer, closing) = device::open(&*pair.master)?;
         let mut child = pair.slave.spawn_command(cmd).map_err(to_io)?;
         drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().map_err(to_io)?;
-        let mut writer = pair.master.take_writer().map_err(to_io)?;
 
-        let pid = child.process_id();
-        let shell = Arc::new(Mutex::new(pid));
-        let waiter_shell = shell.clone();
         std::thread::spawn(move || {
-            if let Some(pid) = pid {
-                wait_until_ended(pid);
-            }
-            // From here the shell is never signalled, so it can be reaped.
-            *waiter_shell.lock().unwrap_or_else(PoisonError::into_inner) = None;
             let how = match child.wait() {
                 Ok(status) => status.into(),
                 Err(e) => Ended::Unknown(e.to_string()),
@@ -161,38 +158,37 @@ impl Pty {
         let reader_flow = flow.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let (lock, wake) = &*reader_flow;
-                        if lock.lock().expect("flow lock").1 {
-                            // Closed: a program still running has no view to write to.
-                            continue;
-                        }
-                        on_output(buf[..n].to_vec());
-                        let mut state = lock.lock().expect("flow lock");
-                        state.0 += n;
-                        while state.0 > MAX_IN_FLIGHT && !state.1 {
-                            state = wake.wait(state).expect("flow lock");
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+            // Until end-of-file, an error, or the terminal is closed; the
+            // reader's handle closes when the thread ends.
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                let (lock, wake) = &*reader_flow;
+                if lock.lock().expect("flow lock").1 {
+                    break;
+                }
+                on_output(buf[..n].to_vec());
+                let mut state = lock.lock().expect("flow lock");
+                state.0 += n;
+                while state.0 > MAX_IN_FLIGHT && !state.1 {
+                    state = wake.wait(state).expect("flow lock");
+                }
+                if state.1 {
+                    break;
                 }
             }
         });
 
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
+            // Input still queued when the terminal closes is dropped: once
+            // closed, every write fails at once.
             for data in rx {
-                if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
+                if writer.write_all(&data).is_err() {
                     break;
                 }
             }
         });
 
-        Ok(Pty { master: pair.master, input: tx, shell, flow })
+        Ok(Pty { _closing: closing, input: tx, flow, master: pair.master })
     }
 
     /// Queues input for the shell. It never blocks.
@@ -214,10 +210,9 @@ impl Pty {
 }
 
 impl Drop for Pty {
-    // The input channel closes when `input` is dropped after this, which
-    // ends the writer thread. Nothing here waits.
+    // Nothing here waits. The fields close the terminal as they drop.
     fn drop(&mut self) {
-        // The reader stops waiting for acknowledgements and passing on output.
+        // A reader paused for acknowledgement stops waiting and ends.
         {
             let (lock, wake) = &*self.flow;
             if let Ok(mut state) = lock.lock() {
@@ -225,48 +220,146 @@ impl Drop for Pty {
             }
             wake.notify_all();
         }
-        let shell = self.shell.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(pid) = *shell {
-            hang_up(pid, &*self.master);
-        }
+        device::hang_up_foreground(&*self.master);
     }
 }
 
-/// Hangs up the terminal whose session the shell `shell` leads: the hangup
-/// signal to the shell and to the terminal's foreground process group.
-/// Nothing outside that session is signalled.
+/// The terminal's master side as the reader and writer threads use it, on
+/// Unix: each thread has its own handle (a duplicate of the master's file
+/// descriptor, so portable-pty's writer, which types a newline and the
+/// end-of-input character when dropped, is never made), and waits with
+/// `poll` on it and on a socket whose other end `Closing` holds. Dropping
+/// `Closing` wakes both threads, which end and close their handles.
 #[cfg(unix)]
-fn hang_up(shell: u32, master: &dyn MasterPty) {
-    let Ok(session) = libc::pid_t::try_from(shell) else { return };
-    // SAFETY: getsid, getpgrp and kill have no memory-safety requirements.
-    unsafe {
-        // The shell leads its own session, never the browser's.
-        if session <= 1 || libc::getsid(session) != session || session == libc::getsid(0) {
-            return;
-        }
-        // Read first: once the shell ends, the terminal has no foreground group.
-        let foreground = master
-            .process_group_leader()
-            .filter(|&group| group > 1 && group != libc::getpgrp() && libc::getsid(group) == session);
-        libc::kill(session, libc::SIGHUP);
-        if let Some(group) = foreground {
-            libc::kill(-group, libc::SIGHUP);
-        }
-    }
-}
+mod device {
+    use std::fs::File;
+    use std::io::{Error, ErrorKind, Read, Result, Write};
+    use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
 
-/// Returns once the shell `shell` has ended, without reaping it, so its PID
-/// can't be reused until it is reaped.
-#[cfg(unix)]
-fn wait_until_ended(shell: u32) {
-    loop {
-        // SAFETY: waitid writes only into `info`, which it is given whole.
-        let done = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PID, shell, &mut info, libc::WEXITED | libc::WNOWAIT) == 0
+    use portable_pty::MasterPty;
+
+    /// Dropping it closes the terminal to both threads' handles.
+    pub struct Closing(#[allow(dead_code)] UnixStream);
+
+    /// One thread's handle on the master.
+    pub struct Handle {
+        file: File,
+        closing: Arc<UnixStream>,
+    }
+
+    enum Ready {
+        /// The master is ready; `hung_up` once no program has the terminal open.
+        Master { hung_up: bool },
+        /// The terminal has been closed.
+        Closed,
+    }
+
+    /// Two handles on `master`, for reading and writing, and what closes them.
+    pub fn open(master: &dyn MasterPty) -> Result<(Handle, Handle, Closing)> {
+        let fd = master.as_raw_fd().ok_or_else(|| Error::other("the terminal has no file descriptor"))?;
+        // SAFETY: `fd` is the master's, which stays open while `master` is borrowed.
+        let master_fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        // Non-blocking, so a thread waits only in `poll`, where closing wakes it.
+        // SAFETY: fcntl on an open descriptor has no memory-safety requirements.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+                return Err(Error::last_os_error());
+            }
+        }
+        let (closer, closing) = UnixStream::pair()?;
+        let closing = Arc::new(closing);
+        let handle = || -> Result<Handle> {
+            Ok(Handle { file: File::from(master_fd.try_clone_to_owned()?), closing: closing.clone() })
         };
-        if done || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return;
+        Ok((handle()?, handle()?, Closing(closer)))
+    }
+
+    impl Handle {
+        fn wait(&self, events: libc::c_short) -> Result<Ready> {
+            loop {
+                let pollfd = |fd: RawFd, events| libc::pollfd { fd, events, revents: 0 };
+                let mut fds = [pollfd(self.file.as_raw_fd(), events), pollfd(self.closing.as_raw_fd(), libc::POLLIN)];
+                // SAFETY: poll writes only into `fds`, whose length it is given.
+                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+                    let e = Error::last_os_error();
+                    if e.kind() == ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(e);
+                }
+                if fds[1].revents != 0 {
+                    return Ok(Ready::Closed);
+                }
+                let got = fds[0].revents;
+                if got & libc::POLLNVAL != 0 {
+                    return Err(Error::other("the terminal's descriptor is invalid"));
+                }
+                if got != 0 {
+                    return Ok(Ready::Master { hung_up: got & (libc::POLLHUP | libc::POLLERR) != 0 });
+                }
+            }
+        }
+
+        /// Reads output; `Ok(0)` at end-of-file, or once the terminal is closed.
+        pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            loop {
+                let hung_up = match self.wait(libc::POLLIN)? {
+                    Ready::Closed => return Ok(0),
+                    Ready::Master { hung_up } => hung_up,
+                };
+                match self.file.read(buf) {
+                    Ok(n) => return Ok(n),
+                    // The terminal's programs have all closed it.
+                    Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(0),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        if hung_up {
+                            return Ok(0);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        /// Writes all of `data`, or fails once the terminal is closed.
+        pub fn write_all(&mut self, mut data: &[u8]) -> Result<()> {
+            while !data.is_empty() {
+                match self.wait(libc::POLLOUT)? {
+                    Ready::Closed => return Err(Error::other("the terminal is closed")),
+                    Ready::Master { hung_up: true } => return Err(Error::other("the terminal is hung up")),
+                    Ready::Master { hung_up: false } => {}
+                }
+                match self.file.write(data) {
+                    Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                    Ok(n) => data = &data[n..],
+                    Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Sends the hangup signal to the terminal's foreground process group.
+    ///
+    /// The operating system hangs up only the session's leader (the shell)
+    /// when the master is closed; the foreground group is otherwise left to
+    /// the shell, which doesn't pass it on if it ignores hangup itself. Linux
+    /// can't be asked to signal the group itself with hangup (`TIOCSIG`
+    /// takes only interrupt, quit and suspend), so the group is read and
+    /// signalled here. The terminal's foreground group is always in its
+    /// session; the browser's own group is never signalled.
+    pub fn hang_up_foreground(master: &dyn MasterPty) {
+        let Some(group) = master.process_group_leader() else { return };
+        // SAFETY: getpgrp and kill have no memory-safety requirements.
+        unsafe {
+            if group > 1 && group != libc::getpgrp() {
+                libc::kill(-group, libc::SIGHUP);
+            }
         }
     }
 }
