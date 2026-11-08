@@ -22,12 +22,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 "use strict";
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  const colours = getComputedStyle(document.documentElement);
   const term = new Terminal({
     cursorBlink: true,
     fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
     fontSize: 13,
     scrollback: 5000,
-    theme: { background: "#16181d", foreground: "#d7dae0" },
+    theme: { background: colours.getPropertyValue("--bg").trim(), foreground: colours.getPropertyValue("--fg").trim() },
     // Links in output open nothing (no dialog, no window).
     linkHandler: { activate() {} },
   });

@@ -52,7 +52,6 @@ fn is_hidden(c: char) -> bool {
         | '\u{180B}'..='\u{180F}'       // Mongolian variation selectors and vowel separator
         | '\u{2000}'..='\u{200A}'       // en, em, thin, hair and other spaces
         | '\u{200B}'..='\u{200F}'       // zero-width space, joiners, LRM, RLM
-        | '\u{2028}' | '\u{2029}'       // line and paragraph separators
         | '\u{202A}'..='\u{202E}'       // bidirectional embeddings and overrides
         | '\u{202F}' | '\u{205F}'       // narrow no-break and math spaces
         | '\u{2060}'..='\u{206F}'       // word joiner, invisible operators, bidi isolates
@@ -79,7 +78,7 @@ fn is_hidden(c: char) -> bool {
 pub fn check(text: &str) -> Result<(), Refusal> {
     for c in text.chars() {
         match c {
-            '\t' => continue,
+            '\t' => {}
             '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' | '\u{0B}' | '\u{0C}' => return Err(Refusal::LineBreak),
             c if c.is_control() => return Err(Refusal::ControlCharacter(c)),
             c if is_hidden(c) => return Err(Refusal::HiddenCharacter(c)),
