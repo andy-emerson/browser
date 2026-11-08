@@ -5,6 +5,7 @@
 
 pub mod address;
 pub mod content_rules;
+#[path = "../tangled/entries.rs"]
 pub mod entries;
 pub mod ipc;
 #[path = "../tangled/layout.rs"]
@@ -12,4 +13,5 @@ pub mod layout;
 pub mod navigation;
 pub mod paste;
 pub mod policy;
+#[path = "../tangled/pty.rs"]
 pub mod pty;
