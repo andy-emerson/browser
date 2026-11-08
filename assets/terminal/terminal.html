@@ -47,15 +47,16 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   term.onData((data) => send({ type: "input", data }));
 
   // Pastes go to Rust, which checks them (D11, D36) and sends accepted ones
-  // to the shell itself. A paste never runs anything.
-  const MAX_PASTE = 1024 * 1024;
+  // to the shell itself. A paste never runs anything. Rust gives the size
+  // limit (window.ubLimits) before this page runs.
   document.addEventListener("paste", (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
     const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
     if (!text) return;
-    if (new TextEncoder().encode(text).length > MAX_PASTE) {
-      window.ub.notice("Paste refused: it is larger than 1 MB.");
+    const max = window.ubLimits.maxPaste;
+    if (new TextEncoder().encode(text).length > max) {
+      window.ub.notice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
       return;
     }
     send({ type: "paste", data: text });
@@ -80,13 +81,6 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       notice.hidden = false;
       clearTimeout(noticeTimer);
       noticeTimer = setTimeout(() => { notice.hidden = true; }, 6000);
-    },
-    exited() {
-      term.write("\r\n\x1b[2m[The shell has exited. Close this entry and open it again for a new one.]\x1b[0m\r\n");
-    },
-    failed(why) {
-      term.write("\x1b[2m[The shell couldn't start: " + why.replace(/[\x00-\x1f\x7f-\x9f]/g, " ") +
-        ". Close this entry and open it again to retry.]\x1b[0m\r\n");
     },
     focus() { term.focus(); sendSize(); },
     // Test hook: the visible text of the screen, for checks.

@@ -26,7 +26,7 @@ use wry::{WebContext, WebView};
 use untitled::entries::{Effects, Entries, Kind};
 use untitled::ipc::{self, ChromeMessage, ChromeState, PaneEntry, PaneMessage, PaneState, TerminalMessage};
 use untitled::navigation::Navigator;
-use untitled::pty::Pty;
+use untitled::pty::{Ended, Pty};
 use untitled::{address, content_rules, layout, paste, policy};
 
 /// Events delivered to the event loop from view callbacks and shells.
@@ -60,8 +60,8 @@ pub enum ViewEvent {
     Title(String),
     /// A shell wrote output.
     PtyOutput(Vec<u8>),
-    /// A shell ended.
-    PtyExited,
+    /// A shell ended, or couldn't start.
+    PtyExited(Ended),
 }
 
 /// Changes a page makes (its address, its title) are saved at most this often.
@@ -132,30 +132,15 @@ impl PageView {
 struct TerminalView {
     gen: u64,
     view: WebView,
-    shell: Shell,
+    /// `None` if the shell couldn't start; the entry closes when told so.
+    pty: Option<Pty>,
     /// Output held until the page has loaded and can be written to; `None`
     /// once it has. The shell pauses once `pty::MAX_IN_FLIGHT` bytes are
     /// unacknowledged, which bounds it.
     pending: Option<Vec<u8>>,
 }
 
-/// A terminal's shell.
-enum Shell {
-    Running(Pty),
-    /// The shell has ended.
-    Exited,
-    /// The shell couldn't start, and why.
-    Failed(String),
-}
-
 impl TerminalView {
-    fn pty(&self) -> Option<&Pty> {
-        match &self.shell {
-            Shell::Running(pty) => Some(pty),
-            _ => None,
-        }
-    }
-
     /// Writes shell output to the page, which must be ready.
     fn write(&self, bytes: &[u8]) {
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -414,7 +399,7 @@ impl Browser {
                 };
                 let _ = view.set_visible(false);
                 let (out_proxy, exit_proxy) = (self.proxy.clone(), self.proxy.clone());
-                let (out_key, exit_key) = (key.clone(), key);
+                let (out_key, exit_key) = (key.clone(), key.clone());
                 let program = std::env::var("UB_TEST_SHELL").ok();
                 let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
                 let pty = Pty::spawn(
@@ -424,20 +409,24 @@ impl Browser {
                     move |bytes| {
                         let _ = out_proxy.send_event(AppEvent::View { key: out_key.clone(), event: ViewEvent::PtyOutput(bytes) });
                     },
-                    move || {
-                        let _ = exit_proxy.send_event(AppEvent::View { key: exit_key, event: ViewEvent::PtyExited });
+                    move |how: Ended| {
+                        let _ = exit_proxy.send_event(AppEvent::View { key: exit_key, event: ViewEvent::PtyExited(how) });
                     },
                 );
-                let shell = match pty {
-                    Ok(p) => Shell::Running(p),
+                // A shell that couldn't start ends its terminal as one that
+                // ended by itself does, once the terminal is running.
+                let pty = match pty {
+                    Ok(p) => Some(p),
                     Err(e) => {
                         eprintln!("shell failed to start: {e}");
                         testlog::event!("shell-failed", { "entry": id, "error": e.to_string() });
-                        Shell::Failed(e.to_string())
+                        let how = Ended::CouldntStart(e.to_string());
+                        let _ = self.proxy.send_event(AppEvent::View { key, event: ViewEvent::PtyExited(how) });
+                        None
                     }
                 };
                 self.running
-                    .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, shell, pending: Some(Vec::new()) }));
+                    .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, pty, pending: Some(Vec::new()) }));
                 testlog::event!("entry-opened", { "entry": id, "kind": "terminal" });
             }
         }
@@ -454,6 +443,7 @@ impl Browser {
 
     fn push_bar(&mut self, notice: &str) {
         let terminal = matches!(self.entries.shown().map(|e| e.kind), Some(Kind::Terminal));
+        let nothing_shown = self.entries.shown().is_none();
         let (url, loading, requested, back, forward) = match self.shown_page() {
             Some((_, p)) => (
                 p.shown_url(),
@@ -477,6 +467,7 @@ impl Browser {
             notice: notice.to_string(),
             pane_open: self.pane_open,
             terminal,
+            nothing_shown,
         };
         let Ok(json) = serde_json::to_string(&state) else { return };
         if notice.is_empty() && json == self.last_bar {
@@ -635,13 +626,14 @@ impl Browser {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
-            ViewEvent::PtyExited => {
-                testlog::event!("shell-exited", { "entry": id });
-                if let Some(Running::Terminal(t)) = self.running.get_mut(id) {
-                    t.shell = Shell::Exited;
-                    if t.pending.is_none() {
-                        let _ = t.view.evaluate_script("window.ub.exited();");
-                    }
+            // The terminal closes as its close button would close it, but
+            // nothing replaces it (D53); an error end says so in the bar.
+            ViewEvent::PtyExited(how) => {
+                testlog::event!("shell-exited", { "entry": id, "how": format!("{how:?}") });
+                let fx = self.entries.ended(id);
+                self.apply(fx);
+                if let Some(notice) = how.notice() {
+                    self.push_bar(&notice);
                 }
             }
             ViewEvent::PageLoad { started, url } => {
@@ -696,42 +688,30 @@ impl Browser {
                 if let Some(pending) = t.pending.take().filter(|p| !p.is_empty()) {
                     t.write(&pending);
                 }
-                // An end that came before the page could show it.
-                match &t.shell {
-                    Shell::Running(_) => {}
-                    Shell::Exited => {
-                        let _ = t.view.evaluate_script("window.ub.exited();");
-                    }
-                    Shell::Failed(why) => {
-                        if let Ok(json) = serde_json::to_string(why) {
-                            let _ = t.view.evaluate_script(&format!("window.ub.failed({json});"));
-                        }
-                    }
-                }
                 if self.entries.shown().map(|e| e.id.as_str()) == Some(id) {
                     t.focus();
                 }
             }
             TerminalMessage::Input { data } => {
-                if let Some(pty) = t.pty() {
+                if let Some(pty) = &t.pty {
                     let _ = pty.write(data.as_bytes());
                 }
             }
             TerminalMessage::Resize { cols, rows } => {
-                if let Some(pty) = t.pty() {
+                if let Some(pty) = &t.pty {
                     pty.resize(cols, rows);
                 }
             }
             TerminalMessage::Ack { bytes } => {
-                if let Some(pty) = t.pty() {
+                if let Some(pty) = &t.pty {
                     pty.ack(bytes as usize);
                 }
             }
-            TerminalMessage::Paste { data } => match paste::prepare(&data) {
-                Ok(bytes) => {
-                    testlog::event!("paste", { "entry": id, "accepted": true, "bytes": bytes.len() });
-                    if let Some(pty) = t.pty() {
-                        let _ = pty.write(&bytes);
+            TerminalMessage::Paste { data } => match paste::check(&data) {
+                Ok(()) => {
+                    testlog::event!("paste", { "entry": id, "accepted": true, "bytes": data.len() });
+                    if let Some(pty) = &t.pty {
+                        let _ = pty.write(data.as_bytes());
                     }
                     let _ = t.view.evaluate_script("window.ub.pasteAccepted();");
                 }
@@ -888,17 +868,24 @@ fn main() {
     };
     testlog::event!("content-rules-installed", {});
 
-    // The navigator. A file that can't be read is kept aside, not lost (D31).
+    // The navigator, and what the file holds if it was read, so an unchanged
+    // navigator is never rewritten. A file that can't be read is kept aside,
+    // not lost (D31).
     let path = data.join("navigator.toml");
     let mut pane_notice = String::new();
     let mut no_save = false;
     let read = match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entries::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Entries::default(), None)),
         Err(e) => Err(e.to_string()),
-        Ok(text) => Entries::from_toml(&text).map_err(|damaged| damaged.0),
+        Ok(text) => Entries::from_toml(&text)
+            .map(|entries| {
+                let saved = entries.to_toml();
+                (entries, Some(saved))
+            })
+            .map_err(|damaged| damaged.0),
     };
-    let entries = match read {
-        Ok(e) => e,
+    let (entries, saved) = match read {
+        Ok(read) => read,
         Err(why) => {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -920,12 +907,9 @@ fn main() {
                 }
             };
             testlog::event!("navigator-damaged", { "kept": kept, "saving": !no_save });
-            Entries::default()
+            (Entries::default(), None)
         }
     };
-
-    // A file still in place was read, so it holds these entries.
-    let saved = path.exists().then(|| entries.to_toml());
 
     let (w, h) = size(&window);
     let l = layout::compute(w, h, false);

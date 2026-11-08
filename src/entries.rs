@@ -8,6 +8,9 @@
 //! - **Open**: entries clicked since launch keep running when hidden (D30).
 //!   Entries not opened since launch are not loaded.
 //! - **Close** stops an entry and keeps it listed; **delete** removes it.
+//!   An entry that ends by itself (a terminal whose shell ended) stops as on
+//!   close, but nothing is opened or made to replace it, so nothing may be
+//!   shown (D53).
 //! - **Terminals**: there can be several (D32); at launch, one is made if
 //!   none exists, and it is shown (D23).
 //! - A URL typed while a terminal is shown makes a new page entry (D33).
@@ -189,9 +192,22 @@ impl Entries {
         }
     }
 
-    /// Stops an entry and keeps it listed. If it was shown, the entry
-    /// clicked before it is shown instead.
+    /// Stops an entry and keeps it listed (the user closed it). If it was
+    /// shown, the entry clicked before it is shown instead.
     pub fn close(&mut self, id: &str) -> Effects {
+        self.stop(id, true)
+    }
+
+    /// Stops an entry that ended by itself, such as a terminal whose shell
+    /// ended (D53), and keeps it listed. If it was shown, the most recent
+    /// other open entry is shown instead, or nothing: nothing is opened or
+    /// made to replace it.
+    pub fn ended(&mut self, id: &str) -> Effects {
+        self.stop(id, false)
+    }
+
+    /// `close` (`replace`) or `ended`.
+    fn stop(&mut self, id: &str, replace: bool) -> Effects {
         let mut fx = Effects::default();
         if self.open.remove(id) {
             fx.stop.push(id.to_string());
@@ -199,10 +215,12 @@ impl Entries {
         self.history.retain(|h| h != id);
         if self.shown.as_deref() == Some(id) {
             self.shown = None;
-            let next = self.next_to_show(id);
-            let more = self.show(&next);
-            fx.open.extend(more.open);
-            fx.show = more.show;
+            let next = if replace { Some(self.next_to_show(id)) } else { self.last_open(id) };
+            if let Some(next) = next {
+                let more = self.show(&next);
+                fx.open.extend(more.open);
+                fx.show = more.show;
+            }
         }
         fx
     }
@@ -229,8 +247,8 @@ impl Entries {
     /// that is still open, else another terminal, else a new terminal. Never
     /// `leaving` itself: a closed entry stays closed.
     fn next_to_show(&mut self, leaving: &str) -> String {
-        if let Some(prev) = self.history.iter().rev().find(|h| *h != leaving && self.open.contains(*h)) {
-            return prev.clone();
+        if let Some(prev) = self.last_open(leaving) {
+            return prev;
         }
         match self.list.iter().find(|e| e.kind == Kind::Terminal && e.id != leaving) {
             Some(e) => e.id.clone(),
@@ -239,6 +257,11 @@ impl Entries {
                 self.add(Kind::Terminal, &title, "")
             }
         }
+    }
+
+    /// The most recent click other than `leaving` that is still open.
+    fn last_open(&self, leaving: &str) -> Option<String> {
+        self.history.iter().rev().find(|h| *h != leaving && self.open.contains(*h)).cloned()
     }
 
     /// "Terminal", or "Terminal N" with the smallest N not already used.

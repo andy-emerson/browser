@@ -107,17 +107,23 @@ pub fn set_bounds_offscreen(view: &WebView, r: layout::Rect) {
 
 /// Builds a trusted view on one bundled page. `on_message` turns a raw
 /// message into an event, or `None` to drop it; messages from anywhere but
-/// that page are dropped.
+/// that page are dropped. `setup`, if any, is a script run before the
+/// page's own.
 pub fn build_trusted_view(
     container: &Container,
     page: &'static str,
     bounds: layout::Rect,
     proxy: EventLoopProxy<AppEvent>,
+    setup: Option<String>,
     on_message: impl Fn(&str) -> Option<AppEvent> + 'static,
 ) -> wry::Result<WebView> {
     let page_url = format!("{ORIGIN}{page}");
     let lock_url = page_url.clone();
-    let builder = WebViewBuilder::new()
+    let mut builder = WebViewBuilder::new();
+    if let Some(script) = setup {
+        builder = builder.with_initialization_script(script);
+    }
+    let builder = builder
         .with_incognito(true)
         .with_devtools(false)
         .with_custom_protocol("app".into(), |_id, request| serve(request))
@@ -146,22 +152,24 @@ pub fn build_trusted_view(
 
 /// The navigation bar.
 pub fn build_bar(container: &Container, bounds: layout::Rect, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, BAR_PAGE, bounds, proxy, |raw| ipc::parse(raw).map(AppEvent::Chrome))
+    build_trusted_view(container, BAR_PAGE, bounds, proxy, None, |raw| ipc::parse(raw).map(AppEvent::Chrome))
 }
 
 /// The menu pane.
 pub fn build_pane(container: &Container, bounds: layout::Rect, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, PANE_PAGE, bounds, proxy, |raw| ipc::parse_pane(raw).map(AppEvent::Pane))
+    build_trusted_view(container, PANE_PAGE, bounds, proxy, None, |raw| ipc::parse_pane(raw).map(AppEvent::Pane))
 }
 
-/// A terminal view; `id` is its view key.
+/// A terminal view; `id` is its view key. The page is given the paste size
+/// limit, so it refuses an oversized paste with the limit `ipc` holds to.
 pub fn build_terminal(
     container: &Container,
     id: String,
     bounds: layout::Rect,
     proxy: EventLoopProxy<AppEvent>,
 ) -> wry::Result<WebView> {
-    build_trusted_view(container, TERMINAL_PAGE, bounds, proxy, move |raw| {
+    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ipc::MAX_PASTE_BYTES);
+    build_trusted_view(container, TERMINAL_PAGE, bounds, proxy, Some(limits), move |raw| {
         ipc::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
     })
 }

@@ -72,7 +72,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const display = $("display"), input = $("input"), notice = $("notice");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", paneOpen: false, terminal: false, emptyPage: false };
+    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false };
+  // Shown when no entry is (D53). Provisional, pending the owner's choice.
+  const NOTHING_SHOWN_HINT = "Type an address, or click New in the menu";
   let noticeTimer = null;
 
   const overflows = () => display.scrollWidth > display.clientWidth;
@@ -85,6 +87,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     if (state.terminal) {
       // A terminal is shown: an address typed here opens a new page (D33).
       before.textContent = "Type an address to open a page";
+      domain.textContent = "";
+      after.textContent = "";
+      return;
+    }
+    if (state.nothingShown) {
+      before.textContent = NOTHING_SHOWN_HINT;
       domain.textContent = "";
       after.textContent = "";
       return;
@@ -110,6 +118,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   function render() {
     fit();
+    input.placeholder = state.nothingShown ? NOTHING_SHOWN_HINT : "";
     $("menu").setAttribute("aria-expanded", String(state.paneOpen));
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;

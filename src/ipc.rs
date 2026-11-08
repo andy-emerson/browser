@@ -9,11 +9,14 @@ use serde::{Deserialize, Serialize};
 
 /// Largest message accepted from the chrome view, in bytes.
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
-/// Largest URL accepted in a navigate message, in bytes.
-pub const MAX_URL_BYTES: usize = 8 * 1024;
+/// Largest URL accepted in a navigate message, in bytes: the longest an
+/// entry keeps.
+pub const MAX_URL_BYTES: usize = crate::entries::MAX_URL;
 
-/// Largest typed or pasted text accepted by the terminal view, in bytes.
+/// Largest typed text accepted from the terminal view, in bytes.
 pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
+/// Largest pasted text accepted from the terminal view, in bytes. The
+/// terminal page is given it (`views::build_terminal`).
 pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 
 /// Everything the navigation bar may ask Rust to do.
@@ -150,6 +153,9 @@ pub struct ChromeState {
     pub terminal: bool,
     /// An empty new page is shown: the address field asks for an address.
     pub empty_page: bool,
+    /// No entry is shown (D53, provisional): the address field asks for an
+    /// address, with a hint.
+    pub nothing_shown: bool,
 }
 
 /// One navigator entry, as the menu pane displays it.

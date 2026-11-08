@@ -9,36 +9,93 @@
 //! Input is written on its own thread, so a program that isn't reading its
 //! input never blocks the browser.
 //!
-//! Dropping a `Pty` ends everything the terminal was running: every process
-//! in the shell's session, including background, disowned and hangup-ignoring
-//! programs and ones in process groups of their own. They are hung up, then
-//! killed if still running after a grace period. A program that left the
-//! session (`setsid`) is not touched.
+//! Dropping a `Pty` hangs the terminal up, as closing a desktop terminal's
+//! window does (D53): the shell, which leads the terminal's session, and the
+//! terminal's foreground process group get the hangup signal, and the shell
+//! passes it on to its jobs. Each program can tidy up before it ends. Nothing
+//! is killed afterwards, so a program the user detached (disowned, or
+//! ignoring hangup) keeps running. Nothing outside the session is signalled.
+//!
+//! A waiter thread reports when the shell ends, and how.
 
 use std::io::{Read, Write};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
+
+// The tests use it through `super::*`.
+#[cfg(test)]
+use std::time::Duration;
 
 /// Most output bytes sent to the view and not yet acknowledged.
 pub const MAX_IN_FLIGHT: usize = 512 * 1024;
 
-/// How long a hung-up session has to end before it is killed.
-// A fixed timer, listed for later reconsideration.
-const HANGUP_GRACE: Duration = Duration::from_millis(200);
-
-/// Bytes in flight, and whether the shell has been dropped.
+/// Bytes in flight, and whether the terminal has been closed.
 type Flow = Arc<(Mutex<(usize, bool)>, Condvar)>;
+
+/// How a shell ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// It exited with this status; 0 is a clean exit.
+    Exited(u32),
+    /// A signal ended it; the signal's description.
+    Signal(String),
+    /// It couldn't start, and why.
+    CouldntStart(String),
+    /// It ended, but its status couldn't be read, and why.
+    Unknown(String),
+}
+
+impl Ended {
+    /// A one-line notice for an end with an error; `None` for a clean exit.
+    pub fn notice(&self) -> Option<String> {
+        let text = match self {
+            Ended::Exited(0) => return None,
+            Ended::Exited(status) => format!("The shell ended with an error (exit status {status})."),
+            Ended::Signal(signal) => format!("The shell ended with an error (signal: {signal})."),
+            Ended::CouldntStart(why) => format!("The shell ended with an error: it couldn't start ({why})."),
+            Ended::Unknown(why) => format!("The shell ended with an error (its status couldn't be read: {why})."),
+        };
+        Some(text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect())
+    }
+}
+
+impl From<ExitStatus> for Ended {
+    fn from(status: ExitStatus) -> Ended {
+        match status.signal() {
+            Some(signal) => Ended::Signal(signal.to_string()),
+            None => Ended::Exited(status.exit_code()),
+        }
+    }
+}
+
+/// What a shell's end is reported to: a closure that takes how it ended, or
+/// one that takes nothing.
+pub trait OnExit<How>: Send + 'static {
+    fn ended(self, how: Ended);
+}
+
+impl<F: FnOnce(Ended) + Send + 'static> OnExit<Ended> for F {
+    fn ended(self, how: Ended) {
+        self(how)
+    }
+}
+
+impl<F: FnOnce() + Send + 'static> OnExit<()> for F {
+    fn ended(self, _how: Ended) {
+        self()
+    }
+}
 
 pub struct Pty {
     master: Box<dyn MasterPty + Send>,
     input: mpsc::Sender<Vec<u8>>,
-    child: Option<Box<dyn Child + Send + Sync>>,
-    /// The terminal's session: the shell leads it, so its ID is the shell's
-    /// PID, recorded at spawn in case the shell exits first.
-    session: Option<u32>,
+    /// The shell's PID, which is also the terminal's session's ID (the shell
+    /// leads it), until the shell has ended. It is held while the terminal
+    /// is hung up and cleared before the shell is reaped, so a PID that may
+    /// have been reused is never signalled.
+    shell: Arc<Mutex<Option<u32>>>,
     flow: Flow,
 }
 
@@ -54,15 +111,16 @@ impl Pty {
     /// Starts a shell. `program` is `None` for the user's default shell (as
     /// a login shell), or a program and arguments for tests.
     ///
-    /// `on_output` receives everything the shell writes; each chunk counts
-    /// as in flight until `ack`ed. `on_exit` is called once, after the last
-    /// output, when the shell's side of the terminal closes.
-    pub fn spawn(
+    /// `on_output` receives everything the shell writes while the terminal
+    /// is open; each chunk counts as in flight until `ack`ed. `on_exit` is
+    /// called once, from another thread, when the shell has ended, with how
+    /// it ended. Output written just before the end may arrive after it.
+    pub fn spawn<How>(
         program: Option<&[&str]>,
         cols: u16,
         rows: u16,
         on_output: impl Fn(Vec<u8>) + Send + 'static,
-        on_exit: impl FnOnce() + Send + 'static,
+        on_exit: impl OnExit<How>,
     ) -> std::io::Result<Pty> {
         let pair = native_pty_system().openpty(size(cols, rows)).map_err(to_io)?;
         let mut cmd = match program {
@@ -78,11 +136,26 @@ impl Pty {
         if let Some(home) = dirs::home_dir() {
             cmd.cwd(home);
         }
-        let child = pair.slave.spawn_command(cmd).map_err(to_io)?;
-        let session = child.process_id();
+        let mut child = pair.slave.spawn_command(cmd).map_err(to_io)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(to_io)?;
         let mut writer = pair.master.take_writer().map_err(to_io)?;
+
+        let pid = child.process_id();
+        let shell = Arc::new(Mutex::new(pid));
+        let waiter_shell = shell.clone();
+        std::thread::spawn(move || {
+            if let Some(pid) = pid {
+                wait_until_ended(pid);
+            }
+            // From here the shell is never signalled, so it can be reaped.
+            *waiter_shell.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            let how = match child.wait() {
+                Ok(status) => status.into(),
+                Err(e) => Ended::Unknown(e.to_string()),
+            };
+            on_exit.ended(how);
+        });
 
         let flow: Flow = Arc::new((Mutex::new((0, false)), Condvar::new()));
         let reader_flow = flow.clone();
@@ -92,8 +165,12 @@ impl Pty {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        on_output(buf[..n].to_vec());
                         let (lock, wake) = &*reader_flow;
+                        if lock.lock().expect("flow lock").1 {
+                            // Closed: a program still running has no view to write to.
+                            continue;
+                        }
+                        on_output(buf[..n].to_vec());
                         let mut state = lock.lock().expect("flow lock");
                         state.0 += n;
                         while state.0 > MAX_IN_FLIGHT && !state.1 {
@@ -104,7 +181,6 @@ impl Pty {
                     Err(_) => break,
                 }
             }
-            on_exit();
         });
 
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -116,7 +192,7 @@ impl Pty {
             }
         });
 
-        Ok(Pty { master: pair.master, input: tx, child: Some(child), session, flow })
+        Ok(Pty { master: pair.master, input: tx, shell, flow })
     }
 
     /// Queues input for the shell. It never blocks.
@@ -139,9 +215,9 @@ impl Pty {
 
 impl Drop for Pty {
     // The input channel closes when `input` is dropped after this, which
-    // ends the writer thread.
+    // ends the writer thread. Nothing here waits.
     fn drop(&mut self) {
-        // The reader stops waiting for acknowledgements.
+        // The reader stops waiting for acknowledgements and passing on output.
         {
             let (lock, wake) = &*self.flow;
             if let Ok(mut state) = lock.lock() {
@@ -149,83 +225,49 @@ impl Drop for Pty {
             }
             wake.notify_all();
         }
-        let Some(mut child) = self.child.take() else { return };
-        let session = self.session;
-        if let Some(session) = session {
-            hang_up_session(session);
+        let shell = self.shell.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pid) = *shell {
+            hang_up(pid, &*self.master);
         }
-        // Waiting happens off the browser's thread. The shell is not reaped
-        // until the end, so its PID, the session's ID, can't be reused before.
-        std::thread::spawn(move || {
-            std::thread::sleep(HANGUP_GRACE);
-            kill_session(session, &mut *child);
-            let _ = child.wait();
-        });
     }
 }
 
-/// Asks every process in the session to end (SIGHUP).
+/// Hangs up the terminal whose session the shell `shell` leads: the hangup
+/// signal to the shell and to the terminal's foreground process group.
+/// Nothing outside that session is signalled.
 #[cfg(unix)]
-fn hang_up_session(session: u32) {
-    signal_session(session, libc::SIGHUP);
-}
-
-/// Kills every process still in the session, the shell included.
-#[cfg(unix)]
-fn kill_session(session: Option<u32>, _child: &mut (dyn Child + Send + Sync)) {
-    if let Some(session) = session {
-        signal_session(session, libc::SIGKILL);
-    }
-}
-
-#[cfg(not(unix))]
-fn hang_up_session(_session: u32) {}
-
-#[cfg(not(unix))]
-fn kill_session(_session: Option<u32>, child: &mut (dyn Child + Send + Sync)) {
-    let _ = child.kill();
-}
-
-/// Sends `signal` to each process whose session is `session`.
-#[cfg(unix)]
-fn signal_session(session: u32, signal: i32) {
-    let Ok(sid) = libc::pid_t::try_from(session) else { return };
-    // SAFETY: getsid and kill have no memory-safety requirements.
+fn hang_up(shell: u32, master: &dyn MasterPty) {
+    let Ok(session) = libc::pid_t::try_from(shell) else { return };
+    // SAFETY: getsid, getpgrp and kill have no memory-safety requirements.
     unsafe {
-        if sid <= 1 || sid == libc::getsid(0) {
-            return; // never this browser's own session
+        // The shell leads its own session, never the browser's.
+        if session <= 1 || libc::getsid(session) != session || session == libc::getsid(0) {
+            return;
         }
-        for pid in all_pids() {
-            if pid > 1 && libc::getsid(pid) == sid {
-                libc::kill(pid, signal);
-            }
+        // Read first: once the shell ends, the terminal has no foreground group.
+        let foreground = master
+            .process_group_leader()
+            .filter(|&group| group > 1 && group != libc::getpgrp() && libc::getsid(group) == session);
+        libc::kill(session, libc::SIGHUP);
+        if let Some(group) = foreground {
+            libc::kill(-group, libc::SIGHUP);
         }
     }
 }
 
-/// Every process ID on the system.
-#[cfg(target_os = "linux")]
-fn all_pids() -> Vec<libc::pid_t> {
-    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
-    dir.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
-}
-
-/// Every process ID on the system.
-#[cfg(target_os = "macos")]
-fn all_pids() -> Vec<libc::pid_t> {
-    // SAFETY: with a null buffer the call only returns the number of PIDs;
-    // with a buffer it writes at most `buffersize` bytes into it.
-    unsafe {
-        let count = libc::proc_listallpids(std::ptr::null_mut(), 0);
-        if count <= 0 {
-            return Vec::new();
+/// Returns once the shell `shell` has ended, without reaping it, so its PID
+/// can't be reused until it is reaped.
+#[cfg(unix)]
+fn wait_until_ended(shell: u32) {
+    loop {
+        // SAFETY: waitid writes only into `info`, which it is given whole.
+        let done = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, shell, &mut info, libc::WEXITED | libc::WNOWAIT) == 0
+        };
+        if done || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return;
         }
-        // Room for processes started between the two calls.
-        let mut pids: Vec<libc::pid_t> = vec![0; count as usize + 64];
-        let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-        let n = libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes);
-        pids.truncate(n.max(0) as usize);
-        pids
     }
 }
 
