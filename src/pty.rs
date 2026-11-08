@@ -10,17 +10,16 @@
 //! input never blocks the browser.
 //!
 //! Dropping a `Pty` closes the terminal, as closing a desktop terminal's
-//! window does (D53). The terminal's foreground process group gets the
-//! hangup signal, and every handle the browser holds on the terminal's
-//! master side is closed: the reader's and writer's threads are woken and
-//! close theirs, and the master's own is closed with the `Pty`. The
-//! operating system then hangs the terminal up: the shell, which leads the
-//! terminal's session, gets the hangup signal and passes it on to its jobs,
-//! and a program still running sees the terminal closed (reads end, writes
-//! fail). Each program can tidy up before it ends. Nothing is killed, so a
-//! program the user detached (disowned, or ignoring hangup) keeps running.
-//! Closing never types into the terminal, and nothing outside the session
-//! is signalled.
+//! window does (D53), and the browser sends no signal of its own. Every
+//! handle the browser holds on the terminal's master side is closed: the
+//! reader's and writer's threads are woken and close theirs, and the
+//! master's own is closed with the `Pty`. The operating system then hangs
+//! the terminal up: the shell, which leads the terminal's session, gets the
+//! hangup signal and, unless it ignores hangup, passes it on to its jobs.
+//! A program still running sees the terminal closed (reads end, writes
+//! fail), and each program can tidy up before it ends. Nothing is killed,
+//! so a program that ignores hangup, or that the user detached, keeps
+//! running. Closing never types into the terminal and signals nothing.
 //!
 //! A waiter thread reports when the shell ends, and how.
 
@@ -210,26 +209,25 @@ impl Pty {
 }
 
 impl Drop for Pty {
-    // Nothing here waits. The fields close the terminal as they drop.
+    // Nothing here waits or signals. The fields close the terminal as they drop.
     fn drop(&mut self) {
         // A reader paused for acknowledgement stops waiting and ends.
-        {
-            let (lock, wake) = &*self.flow;
-            if let Ok(mut state) = lock.lock() {
-                state.1 = true;
-            }
-            wake.notify_all();
+        let (lock, wake) = &*self.flow;
+        if let Ok(mut state) = lock.lock() {
+            state.1 = true;
         }
-        device::hang_up_foreground(&*self.master);
+        wake.notify_all();
     }
 }
 
 /// The terminal's master side as the reader and writer threads use it, on
 /// Unix: each thread has its own handle (a duplicate of the master's file
 /// descriptor, so portable-pty's writer, which types a newline and the
-/// end-of-input character when dropped, is never made), and waits with
-/// `poll` on it and on a socket whose other end `Closing` holds. Dropping
-/// `Closing` wakes both threads, which end and close their handles.
+/// end-of-input character when dropped, is never made), and waits on it and
+/// on a socket whose other end `Closing` holds. Dropping `Closing` wakes both
+/// threads, which end and close their handles. The waiting is
+/// `filedescriptor::poll`, portable-pty's own: `poll` on Linux, and on macOS,
+/// whose `poll` doesn't support devices such as a terminal, `select`.
 #[cfg(unix)]
 mod device {
     use std::fs::File;
@@ -238,6 +236,7 @@ mod device {
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
 
+    use filedescriptor::{pollfd, Error as FdError, POLLERR, POLLHUP, POLLIN, POLLOUT};
     use portable_pty::MasterPty;
 
     /// Dropping it closes the terminal to both threads' handles.
@@ -261,7 +260,7 @@ mod device {
         let fd = master.as_raw_fd().ok_or_else(|| Error::other("the terminal has no file descriptor"))?;
         // SAFETY: `fd` is the master's, which stays open while `master` is borrowed.
         let master_fd = unsafe { BorrowedFd::borrow_raw(fd) };
-        // Non-blocking, so a thread waits only in `poll`, where closing wakes it.
+        // Non-blocking, so a thread waits only in `wait`, where closing wakes it.
         // SAFETY: fcntl on an open descriptor has no memory-safety requirements.
         unsafe {
             let flags = libc::fcntl(fd, libc::F_GETFL);
@@ -278,13 +277,17 @@ mod device {
     }
 
     impl Handle {
+        /// Waits until the master is ready for `events`, or the terminal is
+        /// closed; closing is checked first, so a busy shell can't hold it off.
         fn wait(&self, events: libc::c_short) -> Result<Ready> {
             loop {
-                let pollfd = |fd: RawFd, events| libc::pollfd { fd, events, revents: 0 };
-                let mut fds = [pollfd(self.file.as_raw_fd(), events), pollfd(self.closing.as_raw_fd(), libc::POLLIN)];
-                // SAFETY: poll writes only into `fds`, whose length it is given.
-                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-                    let e = Error::last_os_error();
+                let pollfd = |fd: RawFd, events| pollfd { fd, events, revents: 0 };
+                let mut fds = [pollfd(self.file.as_raw_fd(), events), pollfd(self.closing.as_raw_fd(), POLLIN)];
+                if let Err(e) = filedescriptor::poll(&mut fds, None) {
+                    let e = match e {
+                        FdError::Poll(e) | FdError::Io(e) => e,
+                        e => Error::other(e),
+                    };
                     if e.kind() == ErrorKind::Interrupted {
                         continue;
                     }
@@ -298,7 +301,7 @@ mod device {
                     return Err(Error::other("the terminal's descriptor is invalid"));
                 }
                 if got != 0 {
-                    return Ok(Ready::Master { hung_up: got & (libc::POLLHUP | libc::POLLERR) != 0 });
+                    return Ok(Ready::Master { hung_up: got & (POLLHUP | POLLERR) != 0 });
                 }
             }
         }
@@ -306,7 +309,7 @@ mod device {
         /// Reads output; `Ok(0)` at end-of-file, or once the terminal is closed.
         pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
             loop {
-                let hung_up = match self.wait(libc::POLLIN)? {
+                let hung_up = match self.wait(POLLIN)? {
                     Ready::Closed => return Ok(0),
                     Ready::Master { hung_up } => hung_up,
                 };
@@ -328,7 +331,7 @@ mod device {
         /// Writes all of `data`, or fails once the terminal is closed.
         pub fn write_all(&mut self, mut data: &[u8]) -> Result<()> {
             while !data.is_empty() {
-                match self.wait(libc::POLLOUT)? {
+                match self.wait(POLLOUT)? {
                     Ready::Closed => return Err(Error::other("the terminal is closed")),
                     Ready::Master { hung_up: true } => return Err(Error::other("the terminal is hung up")),
                     Ready::Master { hung_up: false } => {}
@@ -341,25 +344,6 @@ mod device {
                 }
             }
             Ok(())
-        }
-    }
-
-    /// Sends the hangup signal to the terminal's foreground process group.
-    ///
-    /// The operating system hangs up only the session's leader (the shell)
-    /// when the master is closed; the foreground group is otherwise left to
-    /// the shell, which doesn't pass it on if it ignores hangup itself. Linux
-    /// can't be asked to signal the group itself with hangup (`TIOCSIG`
-    /// takes only interrupt, quit and suspend), so the group is read and
-    /// signalled here. The terminal's foreground group is always in its
-    /// session; the browser's own group is never signalled.
-    pub fn hang_up_foreground(master: &dyn MasterPty) {
-        let Some(group) = master.process_group_leader() else { return };
-        // SAFETY: getpgrp and kill have no memory-safety requirements.
-        unsafe {
-            if group > 1 && group != libc::getpgrp() {
-                libc::kill(-group, libc::SIGHUP);
-            }
         }
     }
 }

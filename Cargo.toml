@@ -23,6 +23,7 @@ psl = "2"
 dirs = "6"
 toml = "0.9"
 portable-pty = "0.9"
+filedescriptor = "0.8"
 base64 = "0.22"
 libc = "0.2"
 

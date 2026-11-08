@@ -2345,6 +2345,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "dirs 6.0.0",
+ "filedescriptor",
  "gtk",
  "libc",
  "objc2",
