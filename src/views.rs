@@ -52,7 +52,8 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 }
 
 fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let (status, body, kind, csp) = match bundled(request.uri().path()) {
+    let ours = request.uri().host() == Some("localhost");
+    let (status, body, kind, csp) = match bundled(request.uri().path()).filter(|_| ours) {
         Some((body, kind, csp)) => (200, body, kind, csp),
         None => (404, &b"not found"[..], "text/plain", "default-src 'none'"),
     };

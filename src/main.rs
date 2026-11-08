@@ -64,9 +64,6 @@ pub enum AppEvent {
 /// pages make without loading (such as history.pushState).
 const POLL: Duration = Duration::from_millis(250);
 
-/// Most shell output kept for a terminal view that hasn't loaded yet.
-const MAX_PENDING_OUTPUT: usize = 1024 * 1024;
-
 /// Changes a page makes (its address, its title) are saved at most this often.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 
@@ -134,8 +131,15 @@ struct TerminalView {
     gen: u64,
     view: WebView,
     pty: Option<Pty>,
+    /// The page has loaded and can be written to.
     ready: bool,
+    /// Output from before the page was ready. The shell pauses once
+    /// `pty::MAX_IN_FLIGHT` bytes are unacknowledged, which bounds it.
     pending: Vec<u8>,
+    /// The shell has ended.
+    exited: bool,
+    /// Why the shell couldn't start, if it couldn't.
+    failed: Option<String>,
 }
 
 enum Running {
@@ -382,16 +386,25 @@ impl Browser {
                         let _ = exit_proxy.send_event(AppEvent::PtyExited { id: exit_id });
                     },
                 );
-                let pty = match pty {
-                    Ok(p) => Some(p),
+                let (pty, failed) = match pty {
+                    Ok(p) => (Some(p), None),
                     Err(e) => {
                         eprintln!("shell failed to start: {e}");
-                        None
+                        testlog::event("shell-failed", serde_json::json!({ "entry": id, "error": e.to_string() }));
+                        (None, Some(e.to_string()))
                     }
                 };
                 self.running.insert(
                     id.to_string(),
-                    Running::Terminal(TerminalView { gen, view, pty, ready: false, pending: Vec::new() }),
+                    Running::Terminal(TerminalView {
+                        gen,
+                        view,
+                        pty,
+                        ready: false,
+                        pending: Vec::new(),
+                        exited: false,
+                        failed,
+                    }),
                 );
                 testlog::event("entry-opened", serde_json::json!({ "entry": id, "kind": "terminal" }));
             }
@@ -595,6 +608,14 @@ impl Browser {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(std::mem::take(&mut t.pending));
                     let _ = t.view.evaluate_script(&format!("window.ub.write('{b64}');"));
                 }
+                // An end that came before the page could show it.
+                if let Some(why) = &t.failed {
+                    if let Ok(json) = serde_json::to_string(why) {
+                        let _ = t.view.evaluate_script(&format!("window.ub.failed({json});"));
+                    }
+                } else if t.exited {
+                    let _ = t.view.evaluate_script("window.ub.exited();");
+                }
                 if self.entries.shown().map(|e| e.id.as_str()) == Some(id) {
                     let _ = t.view.focus();
                     let _ = t.view.evaluate_script("window.ub.focus();");
@@ -610,12 +631,18 @@ impl Browser {
                     pty.resize(cols, rows);
                 }
             }
-            TerminalMessage::Paste { data } => match paste::check(&data) {
-                Ok(()) => {
-                    testlog::event("paste", serde_json::json!({ "entry": id, "accepted": true }));
-                    if let Ok(json) = serde_json::to_string(&data) {
-                        let _ = t.view.evaluate_script(&format!("window.ub.pasteAccepted({json});"));
+            TerminalMessage::Ack { bytes } => {
+                if let Some(pty) = &t.pty {
+                    pty.ack(bytes as usize);
+                }
+            }
+            TerminalMessage::Paste { data, bracketed } => match paste::prepare(&data, bracketed) {
+                Ok(bytes) => {
+                    testlog::event("paste", serde_json::json!({ "entry": id, "accepted": true, "bytes": bytes.len() }));
+                    if let Some(pty) = &t.pty {
+                        let _ = pty.write(&bytes);
                     }
+                    let _ = t.view.evaluate_script("window.ub.pasteAccepted();");
                 }
                 Err(refusal) => {
                     testlog::event("paste", serde_json::json!({ "entry": id, "accepted": false, "why": refusal.message() }));
@@ -632,7 +659,7 @@ impl Browser {
         if t.ready {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let _ = t.view.evaluate_script(&format!("window.ub.write('{b64}');"));
-        } else if t.pending.len() + bytes.len() <= MAX_PENDING_OUTPUT {
+        } else {
             t.pending.extend(bytes);
         }
     }
@@ -929,7 +956,10 @@ fn main() {
                     testlog::event("shell-exited", serde_json::json!({ "entry": id }));
                     if let Some(Running::Terminal(t)) = browser.running.get_mut(&id) {
                         t.pty = None;
-                        let _ = t.view.evaluate_script("window.ub && window.ub.exited();");
+                        t.exited = true;
+                        if t.ready {
+                            let _ = t.view.evaluate_script("window.ub.exited();");
+                        }
                     }
                 }
                 Some(AppEvent::PageLoad { id, started, url }) => {

@@ -28,6 +28,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     fontSize: 13,
     scrollback: 5000,
     theme: { background: "#16181d", foreground: "#d7dae0" },
+    // Links in output open nothing (no dialog, no window).
+    linkHandler: { activate() {} },
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -43,14 +45,20 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // Keystrokes go straight to the shell.
   term.onData((data) => send({ type: "input", data }));
 
-  // Pastes go to Rust first, which refuses hidden characters (D11). Only an
-  // accepted paste reaches xterm.js, which brackets it if the shell asked
-  // for bracketed paste, so pasted lines don't run until Enter.
+  // Pastes go to Rust, which checks them (D11) and sends accepted ones to
+  // the shell itself, bracketed when the program has turned bracketed paste
+  // on, so pasted lines don't run until Enter.
+  const MAX_PASTE = 1024 * 1024;
   document.addEventListener("paste", (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
     const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
-    if (text) send({ type: "paste", data: text });
+    if (!text) return;
+    if (new TextEncoder().encode(text).length > MAX_PASTE) {
+      window.ub.notice("Paste refused: it is larger than 1 MB.");
+      return;
+    }
+    send({ type: "paste", data: text, bracketed: !!term.modes.bracketedPasteMode });
   }, true);
 
   // Dropped files and links are ignored (D7).
@@ -60,8 +68,13 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
 
   // Called by Rust.
   window.ub = {
-    write(b64) { term.write(decoder(b64)); },
-    pasteAccepted(text) { term.paste(text); },
+    // Each write is acknowledged once drawn, so the shell's output is paced
+    // to what the view can draw.
+    write(b64) {
+      const bytes = decoder(b64);
+      term.write(bytes, () => send({ type: "ack", bytes: bytes.length }));
+    },
+    pasteAccepted() { term.scrollToBottom(); },
     notice(text) {
       notice.textContent = text;
       notice.hidden = false;
@@ -70,6 +83,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     },
     exited() {
       term.write("\r\n\x1b[2m[The shell has exited. Close this entry and open it again for a new one.]\x1b[0m\r\n");
+    },
+    failed(why) {
+      term.write("\x1b[2m[The shell couldn't start: " + why.replace(/[\x00-\x1f\x7f-\x9f]/g, " ") +
+        ". Close this entry and open it again to retry.]\x1b[0m\r\n");
     },
     focus() { term.focus(); sendSize(); },
     // Test hook: the visible text of the screen, for checks.

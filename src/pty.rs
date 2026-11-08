@@ -1,18 +1,36 @@
 //! A shell in a pseudo-terminal (WHY.md D11), via portable-pty.
 //!
 //! Output is read on a background thread and handed to a callback; the
-//! browser forwards it to the terminal view. Input and resizes come from the
-//! terminal view through validated messages. Dropping a `Pty` ends the shell.
+//! browser forwards it to the terminal view. The reader pauses once
+//! `MAX_IN_FLIGHT` bytes are sent but not yet acknowledged as drawn, so a
+//! program printing without end can't flood the browser, and keystrokes such
+//! as Ctrl-C never wait behind a backlog.
+//!
+//! Input is written on its own thread, so a program that isn't reading its
+//! input never blocks the browser. Dropping a `Pty` hangs up the shell and
+//! the program in the foreground, then kills them if they're still running.
 
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
+/// Most output bytes sent to the view and not yet acknowledged.
+pub const MAX_IN_FLIGHT: usize = 512 * 1024;
+
+/// How long a hung-up shell has to end before it is killed.
+const HANGUP_GRACE: Duration = Duration::from_millis(200);
+
+/// Bytes in flight, and whether the shell has been dropped.
+type Flow = Arc<(Mutex<(usize, bool)>, Condvar)>;
+
 pub struct Pty {
     master: Box<dyn MasterPty + Send>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+    input: Option<mpsc::Sender<Vec<u8>>>,
+    child: Option<Box<dyn Child + Send + Sync>>,
+    flow: Flow,
 }
 
 fn size(cols: u16, rows: u16) -> PtySize {
@@ -23,8 +41,9 @@ impl Pty {
     /// Starts a shell. `program` is `None` for the user's default shell (as
     /// a login shell), or a program and arguments for tests.
     ///
-    /// `on_output` receives everything the shell writes; `on_exit` is called
-    /// once, after the last output, when the shell ends.
+    /// `on_output` receives everything the shell writes; each chunk counts
+    /// as in flight until `ack`ed. `on_exit` is called once, after the last
+    /// output, when the shell's side of the terminal closes.
     pub fn spawn(
         program: Option<&[&str]>,
         cols: u16,
@@ -50,50 +69,125 @@ impl Pty {
         let child = pair.slave.spawn_command(cmd).map_err(to_io)?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(to_io)?;
-        let writer = pair.master.take_writer().map_err(to_io)?;
+        let mut writer = pair.master.take_writer().map_err(to_io)?;
+
+        let flow: Flow = Arc::new((Mutex::new((0, false)), Condvar::new()));
+        let reader_flow = flow.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
             loop {
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => on_output(buf[..n].to_vec()),
+                    Ok(0) => break,
+                    Ok(n) => {
+                        on_output(buf[..n].to_vec());
+                        let (lock, wake) = &*reader_flow;
+                        let mut state = lock.lock().expect("flow lock");
+                        state.0 += n;
+                        while state.0 > MAX_IN_FLIGHT && !state.1 {
+                            state = wake.wait(state).expect("flow lock");
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
             }
             on_exit();
         });
-        Ok(Pty { master: pair.master, writer: Mutex::new(writer), child: Arc::new(Mutex::new(child)) })
+
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for data in rx {
+                if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        Ok(Pty { master: pair.master, input: Some(tx), child: Some(child), flow })
     }
 
+    /// Queues input for the shell. It never blocks.
     pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
-        let mut w = self.writer.lock().expect("writer lock");
-        w.write_all(data)?;
-        w.flush()
+        match &self.input {
+            Some(tx) => tx.send(data.to_vec()).map_err(|_| std::io::Error::other("the shell has ended")),
+            None => Err(std::io::Error::other("the shell has ended")),
+        }
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
         let _ = self.master.resize(size(cols, rows));
     }
+
+    /// The view has drawn `bytes` of output.
+    pub fn ack(&self, bytes: usize) {
+        let (lock, wake) = &*self.flow;
+        let mut state = lock.lock().expect("flow lock");
+        state.0 = state.0.saturating_sub(bytes);
+        wake.notify_all();
+    }
+}
+
+#[cfg(unix)]
+fn signal_group(pgid: i32, signal: i32) {
+    if pgid > 1 {
+        // SAFETY: kill has no memory-safety requirements.
+        unsafe {
+            libc::kill(-pgid, signal);
+        }
+    }
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
+        // The reader stops waiting for acknowledgements.
+        {
+            let (lock, wake) = &*self.flow;
+            if let Ok(mut state) = lock.lock() {
+                state.1 = true;
+            }
+            wake.notify_all();
         }
+        self.input = None;
+        let Some(mut child) = self.child.take() else { return };
+        let shell = child.process_id().map(|p| p as i32).unwrap_or(0);
+        #[cfg(unix)]
+        let foreground = self.master.process_group_leader().unwrap_or(0);
+        #[cfg(unix)]
+        {
+            // The shell leads its own process group; a program it runs in
+            // the foreground leads another.
+            signal_group(shell, libc::SIGHUP);
+            if foreground != shell {
+                signal_group(foreground, libc::SIGHUP);
+            }
+        }
+        // Waiting for the shell happens off the browser's thread.
+        std::thread::spawn(move || {
+            std::thread::sleep(HANGUP_GRACE);
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                #[cfg(unix)]
+                {
+                    signal_group(shell, libc::SIGKILL);
+                    if foreground != shell {
+                        signal_group(foreground, libc::SIGKILL);
+                    }
+                }
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::Instant;
 
     fn collect(rx: &mpsc::Receiver<Vec<u8>>, until: &str) -> String {
         let mut out = String::new();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < deadline && !out.contains(until) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !out.contains(until) {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) {
                 out.push_str(&String::from_utf8_lossy(&chunk));
             }
@@ -101,18 +195,23 @@ mod tests {
         out
     }
 
+    /// Spawns and acknowledges all output at once, as a view would.
+    fn spawn(argv: &[&str]) -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel();
+        let pty = Pty::spawn(Some(argv), 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap();
+        (Arc::new(pty), rx)
+    }
+
     #[test]
     fn input_reaches_the_shell_and_output_comes_back() {
-        let (tx, rx) = mpsc::channel();
-        let pty = Pty::spawn(Some(&["/bin/sh"]), 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap();
+        let (pty, rx) = spawn(&["/bin/sh"]);
         pty.write(b"echo round-$((20+3))-trip\n").unwrap();
         assert!(collect(&rx, "round-23-trip").contains("round-23-trip"));
     }
 
     #[test]
     fn resizing_reaches_the_shell() {
-        let (tx, rx) = mpsc::channel();
-        let pty = Pty::spawn(Some(&["/bin/sh"]), 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap();
+        let (pty, rx) = spawn(&["/bin/sh"]);
         pty.resize(101, 37);
         pty.write(b"stty size\n").unwrap();
         assert!(collect(&rx, "37 101").contains("37 101"));
@@ -143,10 +242,55 @@ mod tests {
     }
 
     #[test]
+    fn dropping_ends_a_program_that_ignores_hangup() {
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let pty = Pty::spawn(Some(&["/bin/sh", "-c", "trap '' HUP; sleep 30"]), 80, 24, |_| {}, move || {
+            let _ = exit_tx.send(());
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        drop(pty);
+        assert!(start.elapsed() < Duration::from_millis(50), "dropping doesn't wait");
+        assert!(exit_rx.recv_timeout(Duration::from_secs(3)).is_ok());
+    }
+
+    #[test]
     fn the_default_shell_starts() {
-        let (tx, rx) = mpsc::channel();
-        let pty = Pty::spawn(None, 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap();
+        let (pty, rx) = spawn_default();
         pty.write(b"echo default-$((1+1))\n").unwrap();
         assert!(collect(&rx, "default-2").contains("default-2"));
+    }
+
+    fn spawn_default() -> (Pty, mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = mpsc::channel();
+        (Pty::spawn(None, 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap(), rx)
+    }
+
+    #[test]
+    fn a_large_write_to_a_program_not_reading_returns_at_once() {
+        let (pty, _rx) = spawn(&["/bin/sh", "-c", "sleep 5"]);
+        let start = Instant::now();
+        pty.write(&vec![b'a'; 200 * 1024]).unwrap();
+        assert!(start.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn output_pauses_until_acknowledged() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let pty = Pty::spawn(Some(&["/bin/sh", "-c", "yes"]), 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap();
+        let read_for = |ms| {
+            let mut n = 0;
+            let end = Instant::now() + Duration::from_millis(ms);
+            while let Ok(b) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                n += b.len();
+            }
+            n
+        };
+        let first = read_for(1000);
+        assert!(first <= MAX_IN_FLIGHT + 16 * 1024, "{first}");
+        assert!(read_for(300) == 0, "nothing more until acknowledged");
+        pty.ack(first);
+        assert!(read_for(500) > 0, "more after acknowledging");
     }
 }

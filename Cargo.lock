@@ -2347,6 +2347,7 @@ dependencies = [
  "block2",
  "dirs 6.0.0",
  "gtk",
+ "libc",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",

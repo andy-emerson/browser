@@ -50,11 +50,14 @@ pub enum PaneMessage {
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum TerminalMessage {
     Ready,
-    /// Keystrokes (and accepted pastes, already bracketed by xterm.js).
+    /// Keystrokes.
     Input { data: String },
     Resize { cols: u16, rows: u16 },
-    /// Text the user pasted, to be checked before it reaches the shell.
-    Paste { data: String },
+    /// Text the user pasted, to be checked before it reaches the shell, and
+    /// whether the program in the terminal has turned on bracketed paste.
+    Paste { data: String, bracketed: bool },
+    /// The view has drawn this many bytes of output.
+    Ack { bytes: u32 },
 }
 
 /// Parses a message whose `type` must be one of `types`, each with exactly
@@ -106,12 +109,20 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
 pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     let message: TerminalMessage = parse_strict(
         raw,
-        MAX_PASTE_BYTES + 1024,
-        &[("ready", &[]), ("input", &["data"]), ("resize", &["cols", "rows"]), ("paste", &["data"])],
+        // JSON escapes can take six bytes for one.
+        6 * MAX_PASTE_BYTES + 1024,
+        &[
+            ("ready", &[]),
+            ("input", &["data"]),
+            ("resize", &["cols", "rows"]),
+            ("paste", &["data", "bracketed"]),
+            ("ack", &["bytes"]),
+        ],
     )?;
     match &message {
         TerminalMessage::Input { data } if data.len() > MAX_TERMINAL_INPUT_BYTES => None,
-        TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Paste { data, .. } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Ack { bytes } if *bytes as usize > MAX_PASTE_BYTES => None,
         TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
         _ => Some(message),
     }
@@ -183,8 +194,13 @@ mod tests {
         assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
         let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
         assert_eq!(parse_terminal(&big), None);
-        let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+        let paste = format!(r#"{{"type":"paste","data":"{}","bracketed":true}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
         assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
+        let escaped = format!(r#"{{"type":"paste","data":"{}","bracketed":true}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
+        assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
+        assert_eq!(parse_terminal(r#"{"type":"paste","data":"x"}"#), None);
+        assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
+        assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
         assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
     }
 

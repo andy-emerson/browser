@@ -596,6 +596,22 @@ def scenario_terminal():
         screenshot("m2-top")
     run_browser(None, ms=5000, extra={"UB_TEST_SHELL": BASH, **script((1800, "type", "top\r"))}, during=top)
 
+    # A shell that can't start, or ends before its view is ready, says so.
+    log = run_browser(None, ms=4000, extra={"UB_TEST_SHELL": "/nonexistent/shell", **script((3000, "screen", ""))})
+    sc = screens(log)
+    check("a shell that can't start says so in the terminal", sc and "couldn't start" in sc[-1], sc[-1:])
+    log = run_browser(None, ms=4000, extra={"UB_TEST_SHELL": "/bin/true", **script((3000, "screen", ""))})
+    sc = screens(log)
+    check("a shell that ends at once says so in the terminal", sc and "has exited" in sc[-1], sc[-1:])
+
+    # Endless output doesn't keep the terminal from responding.
+    log = run_browser(None, ms=9000, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((2000, "type", "yes flood\r"), (5000, "type", "\u0003"), (5500, "type", "echo after-$((6*7))\r"),
+                 (8000, "screen", ""))})
+    sc = screens(log)
+    check("Ctrl-C stops endless output promptly, and the shell responds", sc and "after-42" in sc[-1], sc[-1][-300:] if sc else sc)
+
 
 def scenario_paste():
     """D11: pasted lines don't run until Enter (bracketed paste, in bash and
@@ -624,6 +640,36 @@ def scenario_paste():
         sc = screens(log)
         check(f"a paste with a {label} is refused", pastes and pastes[0]["accepted"] is False, pastes)
         check(f"nothing of it reaches the shell ({label})", sc and "echo" not in sc[-1] and "PWNED" not in sc[-1], sc[-1:])
+
+    # Windows line breaks are accepted, and still don't run before Enter.
+    log = run_browser(None, ms=5000, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((2000, "paste", "echo crlf-$((3+4))\r\necho two\r\n"), (3200, "screen", ""))})
+    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
+    sc = screens(log)
+    check("a paste with Windows line breaks is accepted", pastes and pastes[0]["accepted"] is True, pastes)
+    check("and it doesn't run before Enter", sc and "echo crlf-$((3+4))" in sc[-1] and "crlf-7" not in sc[-1].replace("echo crlf-$((3+4))", ""), sc[-1:])
+
+    # A large paste reaches the shell whole (it is bigger than one keystroke
+    # message may be).
+    big = "#" + "x" * (100 * 1024)
+    log = run_browser(None, ms=7000, extra={
+        "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}",
+        **script((2000, "paste", big), (6000, "screen", ""))})
+    sc = screens(log)
+    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
+    check("a 100 KB paste is accepted", pastes and pastes[0]["accepted"] is True, pastes)
+    check("and reaches the program whole", sc and f"GOT {len(big)}" in sc[-1], sc[-1][-200:] if sc else sc)
+
+    # Without bracketed paste (dash doesn't turn it on), a paste of several
+    # lines is refused, since each would run at once.
+    log = run_browser(None, ms=4500, extra={
+        "UB_TEST_SHELL": "/bin/sh",
+        **script((2000, "paste", "echo one-$((5+5))\necho two\n"), (3200, "screen", ""))})
+    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
+    sc = screens(log)
+    check("without bracketed paste, a paste of several lines is refused", pastes and pastes[0]["accepted"] is False, pastes)
+    check("and none of it runs", sc and "one-10" not in sc[-1], sc[-1:])
 
 
 def scenario_pane_and_navigator():
