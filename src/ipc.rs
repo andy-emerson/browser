@@ -123,7 +123,7 @@ pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     let message: TerminalMessage = parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
     match &message {
         TerminalMessage::Input { data } if data.len() > MAX_TERMINAL_INPUT_BYTES => None,
-        TerminalMessage::Paste { data, .. } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
         TerminalMessage::Ack { bytes } if *bytes as usize > MAX_PASTE_BYTES => None,
         TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
         _ => Some(message),

@@ -36,8 +36,8 @@ pub enum AppEvent {
     Chrome(ChromeMessage),
     /// A validated message from the menu pane.
     Pane(PaneMessage),
-    /// An event from an entry's view or shell. `key` is that view's key,
-    /// `<entry>#<generation>`, so an event from a view already stopped never
+    /// An event from an entry's view or shell. `key` is that view's key
+    /// (`views::view_key`), so an event from a view already stopped never
     /// reaches the view that replaced it (see `Browser::resolve`).
     View { key: String, event: ViewEvent },
 }
@@ -132,16 +132,41 @@ impl PageView {
 struct TerminalView {
     gen: u64,
     view: WebView,
-    pty: Option<Pty>,
-    /// The page has loaded and can be written to.
-    ready: bool,
-    /// Output from before the page was ready. The shell pauses once
-    /// `pty::MAX_IN_FLIGHT` bytes are unacknowledged, which bounds it.
-    pending: Vec<u8>,
+    shell: Shell,
+    /// Output held until the page has loaded and can be written to; `None`
+    /// once it has. The shell pauses once `pty::MAX_IN_FLIGHT` bytes are
+    /// unacknowledged, which bounds it.
+    pending: Option<Vec<u8>>,
+}
+
+/// A terminal's shell.
+enum Shell {
+    Running(Pty),
     /// The shell has ended.
-    exited: bool,
-    /// Why the shell couldn't start, if it couldn't.
-    failed: Option<String>,
+    Exited,
+    /// The shell couldn't start, and why.
+    Failed(String),
+}
+
+impl TerminalView {
+    fn pty(&self) -> Option<&Pty> {
+        match &self.shell {
+            Shell::Running(pty) => Some(pty),
+            _ => None,
+        }
+    }
+
+    /// Writes shell output to the page, which must be ready.
+    fn write(&self, bytes: &[u8]) {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let _ = self.view.evaluate_script(&format!("window.ub.write('{b64}');"));
+    }
+
+    /// Gives the terminal the keyboard.
+    fn focus(&self) {
+        let _ = self.view.focus();
+        let _ = self.view.evaluate_script("window.ub && window.ub.focus();");
+    }
 }
 
 enum Running {
@@ -182,9 +207,12 @@ struct Browser {
     last_bar: String,
     /// The generation the next view gets.
     next_gen: u64,
-    /// The navigator has changes not yet written.
+    /// The navigator may have changes not yet written.
     dirty: bool,
     last_save: Instant,
+    /// The navigator as the file last held it (read at launch, or written
+    /// since), so an unchanged navigator is never rewritten.
+    saved: Option<String>,
     /// The navigator file couldn't be moved aside, so it isn't written over.
     no_save: bool,
     save_failure_reported: bool,
@@ -230,8 +258,7 @@ impl Browser {
             let _ = view.set_visible(true);
         }
         if let Some(Running::Terminal(t)) = shown.as_ref().and_then(|id| self.running.get(id)) {
-            let _ = t.view.focus();
-            let _ = t.view.evaluate_script("window.ub && window.ub.focus();");
+            t.focus();
         }
         testlog::event!(
             "arrange",
@@ -246,8 +273,7 @@ impl Browser {
     /// The entry id of a view key, if that view is still the entry's
     /// running view.
     fn resolve(&self, key: &str) -> Option<String> {
-        let (id, gen) = key.split_once('#')?;
-        let gen: u64 = gen.parse().ok()?;
+        let (id, gen) = views::parse_view_key(key)?;
         match self.running.get(id) {
             Some(r) if r.gen() == gen => Some(id.to_string()),
             _ => {
@@ -262,8 +288,9 @@ impl Browser {
         self.dirty = true;
     }
 
-    /// Writes the navigator now: whole, synced, then renamed over the old
-    /// file, so a crash leaves the old file or the new one.
+    /// Writes the navigator now if what it holds changed: whole, synced,
+    /// then renamed over the old file, so a crash leaves the old file or the
+    /// new one.
     fn save(&mut self) {
         self.dirty = true;
         self.flush();
@@ -274,6 +301,10 @@ impl Browser {
             return;
         }
         self.dirty = false;
+        let text = self.entries.to_toml();
+        if self.saved.as_ref() == Some(&text) {
+            return;
+        }
         self.last_save = Instant::now();
         let path = self.data.join("navigator.toml");
         let tmp = self.data.join(format!("navigator.toml.tmp-{}", std::process::id()));
@@ -281,12 +312,15 @@ impl Browser {
             use std::io::Write as _;
             std::fs::create_dir_all(&self.data)?;
             let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(self.entries.to_toml().as_bytes())?;
+            f.write_all(text.as_bytes())?;
             f.sync_all()?;
             std::fs::rename(&tmp, &path)
         };
         match write() {
-            Ok(()) => testlog::event!("navigator-saved", {}),
+            Ok(()) => {
+                self.saved = Some(text);
+                testlog::event!("navigator-saved", {});
+            }
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
                 eprintln!("navigator couldn't be saved: {e}");
@@ -328,7 +362,7 @@ impl Browser {
         let l = self.layout();
         let gen = self.next_gen;
         self.next_gen += 1;
-        let key = format!("{id}#{gen}");
+        let key = views::view_key(id, gen);
         match entry.kind {
             Kind::Page => {
                 let nav = Rc::new(RefCell::new(Navigator::default()));
@@ -394,26 +428,16 @@ impl Browser {
                         let _ = exit_proxy.send_event(AppEvent::View { key: exit_key, event: ViewEvent::PtyExited });
                     },
                 );
-                let (pty, failed) = match pty {
-                    Ok(p) => (Some(p), None),
+                let shell = match pty {
+                    Ok(p) => Shell::Running(p),
                     Err(e) => {
                         eprintln!("shell failed to start: {e}");
                         testlog::event!("shell-failed", { "entry": id, "error": e.to_string() });
-                        (None, Some(e.to_string()))
+                        Shell::Failed(e.to_string())
                     }
                 };
-                self.running.insert(
-                    id.to_string(),
-                    Running::Terminal(TerminalView {
-                        gen,
-                        view,
-                        pty,
-                        ready: false,
-                        pending: Vec::new(),
-                        exited: false,
-                        failed,
-                    }),
-                );
+                self.running
+                    .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, shell, pending: Some(Vec::new()) }));
                 testlog::event!("entry-opened", { "entry": id, "kind": "terminal" });
             }
         }
@@ -614,9 +638,8 @@ impl Browser {
             ViewEvent::PtyExited => {
                 testlog::event!("shell-exited", { "entry": id });
                 if let Some(Running::Terminal(t)) = self.running.get_mut(id) {
-                    t.pty = None;
-                    t.exited = true;
-                    if t.ready {
+                    t.shell = Shell::Exited;
+                    if t.pending.is_none() {
                         let _ = t.view.evaluate_script("window.ub.exited();");
                     }
                 }
@@ -670,43 +693,44 @@ impl Browser {
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
         match message {
             TerminalMessage::Ready => {
-                t.ready = true;
-                if !t.pending.is_empty() {
-                    let b64 = base64::engine::general_purpose::STANDARD.encode(std::mem::take(&mut t.pending));
-                    let _ = t.view.evaluate_script(&format!("window.ub.write('{b64}');"));
+                if let Some(pending) = t.pending.take().filter(|p| !p.is_empty()) {
+                    t.write(&pending);
                 }
                 // An end that came before the page could show it.
-                if let Some(why) = &t.failed {
-                    if let Ok(json) = serde_json::to_string(why) {
-                        let _ = t.view.evaluate_script(&format!("window.ub.failed({json});"));
+                match &t.shell {
+                    Shell::Running(_) => {}
+                    Shell::Exited => {
+                        let _ = t.view.evaluate_script("window.ub.exited();");
                     }
-                } else if t.exited {
-                    let _ = t.view.evaluate_script("window.ub.exited();");
+                    Shell::Failed(why) => {
+                        if let Ok(json) = serde_json::to_string(why) {
+                            let _ = t.view.evaluate_script(&format!("window.ub.failed({json});"));
+                        }
+                    }
                 }
                 if self.entries.shown().map(|e| e.id.as_str()) == Some(id) {
-                    let _ = t.view.focus();
-                    let _ = t.view.evaluate_script("window.ub.focus();");
+                    t.focus();
                 }
             }
             TerminalMessage::Input { data } => {
-                if let Some(pty) = &t.pty {
+                if let Some(pty) = t.pty() {
                     let _ = pty.write(data.as_bytes());
                 }
             }
             TerminalMessage::Resize { cols, rows } => {
-                if let Some(pty) = &t.pty {
+                if let Some(pty) = t.pty() {
                     pty.resize(cols, rows);
                 }
             }
             TerminalMessage::Ack { bytes } => {
-                if let Some(pty) = &t.pty {
+                if let Some(pty) = t.pty() {
                     pty.ack(bytes as usize);
                 }
             }
             TerminalMessage::Paste { data } => match paste::prepare(&data) {
                 Ok(bytes) => {
                     testlog::event!("paste", { "entry": id, "accepted": true, "bytes": bytes.len() });
-                    if let Some(pty) = &t.pty {
+                    if let Some(pty) = t.pty() {
                         let _ = pty.write(&bytes);
                     }
                     let _ = t.view.evaluate_script("window.ub.pasteAccepted();");
@@ -723,11 +747,9 @@ impl Browser {
 
     fn handle_output(&mut self, id: &str, bytes: Vec<u8>) {
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
-        if t.ready {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let _ = t.view.evaluate_script(&format!("window.ub.write('{b64}');"));
-        } else {
-            t.pending.extend(bytes);
+        match &mut t.pending {
+            Some(pending) => pending.extend(bytes),
+            None => t.write(&bytes),
         }
     }
 
@@ -902,6 +924,9 @@ fn main() {
         }
     };
 
+    // A file still in place was read, so it holds these entries.
+    let saved = path.exists().then(|| entries.to_toml());
+
     let (w, h) = size(&window);
     let l = layout::compute(w, h, false);
     let bar = views::build_bar(&container, l.bar, proxy.clone()).expect("navigation bar");
@@ -926,6 +951,7 @@ fn main() {
         next_gen: 1,
         dirty: false,
         last_save: Instant::now(),
+        saved,
         no_save,
         save_failure_reported: false,
     };

@@ -41,9 +41,9 @@ macro_rules! origin {
 const ORIGIN: &str = origin!();
 
 /// The bundled pages trusted views load.
-pub const BAR_PAGE: &str = "/index.html";
-pub const PANE_PAGE: &str = "/pane.html";
-pub const TERMINAL_PAGE: &str = "/terminal.html";
+const BAR_PAGE: &str = "/index.html";
+const PANE_PAGE: &str = "/pane.html";
+const TERMINAL_PAGE: &str = "/terminal.html";
 
 /// Every bundled file, with its type and Content-Security-Policy.
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
@@ -166,9 +166,21 @@ pub fn build_terminal(
     })
 }
 
-/// The entry id of a view key (`<entry>#<generation>`), for logs.
+/// The key of an entry's view: `<entry>#<generation>`. Each view an entry
+/// gets has a new generation, so events can be told from a stopped view's.
+pub fn view_key(entry: &str, gen: u64) -> String {
+    format!("{entry}#{gen}")
+}
+
+/// The entry id and generation of a view key.
+pub fn parse_view_key(key: &str) -> Option<(&str, u64)> {
+    let (entry, gen) = key.split_once('#')?;
+    Some((entry, gen.parse().ok()?))
+}
+
+/// The entry id of a view key, for logs.
 fn entry_of(key: &str) -> &str {
-    key.split('#').next().unwrap_or(key)
+    parse_view_key(key).map_or(key, |(entry, _)| entry)
 }
 
 /// Judges one navigation of a content view and reports it.
