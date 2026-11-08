@@ -103,8 +103,13 @@ impl Browser {
     }
 
     fn navigate_user(&mut self, url: &str) {
-        self.nav.borrow_mut().user_pending = true;
+        self.nav.borrow_mut().user_action = Some(views::UserAction { url: Some(url.to_string()), at: Instant::now() });
         let _ = self.content.load_url(url);
+    }
+
+    /// Marks back, forward or reload as the user's own action.
+    fn user_history_action(&mut self) {
+        self.nav.borrow_mut().user_action = Some(views::UserAction { url: None, at: Instant::now() });
     }
 
     fn handle_chrome(&mut self, message: ChromeMessage) {
@@ -113,15 +118,19 @@ impl Browser {
             ChromeMessage::Ready => self.push(""),
             // Back, forward and reload are the user's own actions, like typing.
             ChromeMessage::Back => {
-                self.nav.borrow_mut().user_pending = true;
-                let _ = self.content.go_back();
+                if self.content.can_go_back().unwrap_or(false) {
+                    self.user_history_action();
+                    let _ = self.content.go_back();
+                }
             }
             ChromeMessage::Forward => {
-                self.nav.borrow_mut().user_pending = true;
-                let _ = self.content.go_forward();
+                if self.content.can_go_forward().unwrap_or(false) {
+                    self.user_history_action();
+                    let _ = self.content.go_forward();
+                }
             }
             ChromeMessage::Reload => {
-                self.nav.borrow_mut().user_pending = true;
+                self.user_history_action();
                 let _ = self.content.reload();
             }
             ChromeMessage::Stop => {

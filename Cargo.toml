@@ -32,3 +32,6 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-web-kit = { version = "0.3", features = ["WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration", "WKWebView", "WKPreferences", "block2"] }
 block2 = "0.6"
+
+[dev-dependencies]
+regex = "1"

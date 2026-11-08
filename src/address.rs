@@ -33,9 +33,13 @@ pub fn display(url: &str) -> Display {
     let host_start = scheme_end + host_start_in_auth + host_pos;
     let host_end = host_start + host_str.len();
 
+    // A trailing dot is part of the host text but not of its domain.
+    let dot = usize::from(host_str.ends_with('.') && host_str.len() > 1);
+    let host_end = host_end - dot;
+    let bare = &host_str[..host_str.len() - dot];
     let emphasized = match parsed.host() {
-        Some(Host::Domain(d)) => psl::domain_str(d).filter(|r| r.len() < d.len() || *r == d).unwrap_or(d),
-        _ => host_str,
+        Some(Host::Domain(_)) => psl::domain_str(bare).filter(|r| r.len() <= bare.len()).unwrap_or(bare),
+        _ => bare,
     };
     // The registrable domain is the tail of the host.
     let domain_start = host_end - emphasized.len();
@@ -57,9 +61,15 @@ pub fn normalize_input(input: &str) -> Option<String> {
     if input.is_empty() || input.contains(char::is_whitespace) {
         return None;
     }
-    let has_scheme = input
-        .split_once(':')
-        .map_or(false, |(s, rest)| {
+    // "user:pass@host" is a host with credentials, not a scheme, unless the
+    // part before the colon is a scheme that takes an @ ("mailto:a@b.c").
+    const AT_SCHEMES: &[&str] = &["mailto", "sms", "tel", "xmpp", "data", "javascript", "about", "blob", "file"];
+    let credentials_first = input.find('@').map_or(false, |at| !input[..at].contains('/'))
+        && input.split_once(':').map_or(false, |(s, rest)| {
+            !rest.starts_with("//") && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str())
+        });
+    let has_scheme = !credentials_first
+        && input.split_once(':').map_or(false, |(s, rest)| {
             !s.is_empty()
                 && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
                 && s.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
@@ -72,9 +82,28 @@ pub fn normalize_input(input: &str) -> Option<String> {
     let local = Url::parse(&format!("http://{input}")).ok()?;
     let host = local.host()?;
     let is_local = crate::policy::is_loopback(&host);
-    let looks_like_host = is_local
-        || matches!(host, Host::Ipv4(_) | Host::Ipv6(_))
-        || local.host_str().map_or(false, |h| h.contains('.'));
+    // The host as typed, to judge its form (the parser reads "42" as an
+    // IPv4 address).
+    let typed_host = input
+        .rsplit_once('@')
+        .map_or(input, |(_, h)| h)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let typed_host = if typed_host.starts_with('[') {
+        typed_host.split(']').next().unwrap_or("")
+    } else {
+        typed_host.split(':').next().unwrap_or("")
+    };
+    let labels: Vec<&str> = typed_host.trim_end_matches('.').split('.').collect();
+    let well_formed = !labels.iter().any(|l| l.is_empty() || l.starts_with('-') || l.ends_with('-'));
+    let looks_like_host = typed_host.starts_with('[')
+        || (well_formed
+            && match host {
+                Host::Ipv4(_) => labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit())),
+                Host::Ipv6(_) => false,
+                Host::Domain(_) => is_local || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic()))),
+            });
     if !looks_like_host {
         return None;
     }
@@ -147,5 +176,28 @@ mod tests {
         assert_eq!(normalize_input("hello").as_deref(), None);
         assert_eq!(normalize_input("hello world").as_deref(), None);
         assert_eq!(normalize_input("").as_deref(), None);
+    }
+
+    #[test]
+    fn numbers_and_malformed_names_are_not_addresses() {
+        for input in ["42", "1234", "2130706433", "1.2.3", "a.", "..", "-.-", ".example.com"] {
+            assert_eq!(normalize_input(input), None, "{input}");
+        }
+        assert_eq!(normalize_input("192.168.1.1").as_deref(), Some("https://192.168.1.1/"));
+        assert_eq!(normalize_input("[::1]:3000").as_deref(), Some("http://[::1]:3000/"));
+        assert_eq!(normalize_input("example.com.").as_deref(), Some("https://example.com./"));
+    }
+
+    #[test]
+    fn credentials_in_input_are_kept_for_the_policy_to_refuse() {
+        assert_eq!(normalize_input("user:pass@example.com").as_deref(), Some("https://user:pass@example.com/"));
+    }
+
+    #[test]
+    fn trailing_dot_hosts_emphasize_the_domain() {
+        assert_eq!(
+            split("https://www.example.com./x"),
+            ("https://www.".into(), "example.com".into(), "./x".into())
+        );
     }
 }

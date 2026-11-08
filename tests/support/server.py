@@ -57,6 +57,11 @@ else { el.requestFullscreen().then(() => report('granted'), () => report('refuse
 const w = window.open('https://other.test:8443/popup-target');
 fetch('/report/popup-' + (w ? 'opened' : 'refused'));
 </script>""",
+    "/frames": """<!doctype html><title>frames</title>
+<iframe srcdoc="<p>srcdoc frame</p>"></iframe>
+<iframe src="https://other.test:8443/sub/frame-https"></iframe>
+<iframe src="data:text/html,<p>data frame</p>"></iframe>
+<iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>history.pushState({}, '', '/title-spoof/pushed');</script>""",
 }
@@ -77,6 +82,14 @@ def make_handler(port):
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             path = self.path.split("?")[0]
+            if path.startswith("/redirect"):
+                from urllib.parse import unquote
+                target = unquote(self.path.split("to=", 1)[1]) if "to=" in self.path else "/"
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if path.startswith("/nav"):
                 # /nav?to=<url>: navigate the top-level page to <url> after load.
                 target = self.path.split("to=", 1)[1] if "to=" in self.path else ""

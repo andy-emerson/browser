@@ -168,6 +168,29 @@ def scenario_top_level_navigation():
                   reached == (expected == "Allow"), paths())
 
 
+def scenario_redirects_and_frames():
+    """D20: a redirect is judged from the page that answered with it; frames
+    are judged like navigations (wry can't tell them apart)."""
+    reset_server_log()
+    from urllib.parse import quote
+    log = run_browser("https://public.test:8443/redirect?to=" + quote("http://localhost:8080/redirected-local", safe=""), ms=4000)
+    p = paths()
+    check("a public page can't redirect to a local app", "/redirected-local" not in p, p)
+    check("the refused redirect is logged as LocalFromPublic",
+          any(e["event"] == "navigation" and e["detail"]["url"].endswith("/redirected-local")
+              and e["detail"]["decision"] == "Refuse(LocalFromPublic)" for e in events(log)), [])
+    reset_server_log()
+    run_browser("http://localhost:8080/redirect?to=" + quote("http://localhost:8080/redirected-within", safe=""), ms=4000)
+    check("a local app may redirect within itself", "/redirected-within" in paths(), paths())
+    reset_server_log()
+    log = run_browser("https://public.test:8443/frames", ms=4000)
+    p = paths()
+    ev = [e["detail"] for e in events(log) if e["event"] == "navigation"]
+    check("srcdoc frames are allowed", any(d["url"] == "about:srcdoc" and d["decision"] == "Allow" for d in ev), ev)
+    check("an HTTPS frame loads", "/sub/frame-https" in p, p)
+    check("a public page can't frame a local app", "/sub/frame-local-from-public" not in p, p)
+
+
 def scenario_popups_and_fullscreen():
     """D12 (until M7) and D20: new windows and page full screen are refused."""
     reset_server_log()
@@ -310,6 +333,7 @@ SCENARIOS = {
     "public": scenario_public_subresources,
     "local": scenario_local_app,
     "navigation": scenario_top_level_navigation,
+    "redirects-frames": scenario_redirects_and_frames,
     "popups": scenario_popups_and_fullscreen,
     "persistence": scenario_persistence,
     "isolation": scenario_store_isolation,

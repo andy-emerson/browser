@@ -41,25 +41,36 @@ pub enum Decision {
     Refuse(Reason),
 }
 
+/// A host name lowercased and without a trailing dot, so `LOCALHOST.` and
+/// `localhost` are the same host.
+fn domain_key(d: &str) -> String {
+    d.trim_end_matches('.').to_ascii_lowercase()
+}
+
 /// Hosts a local app may be served from over plain HTTP.
 pub fn is_loopback(host: &Host<&str>) -> bool {
     match host {
-        Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        Host::Domain(d) => domain_key(d) == "localhost",
         Host::Ipv4(ip) => ip.octets() == [127, 0, 0, 1],
-        Host::Ipv6(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().map_or(false, |v4| v4.octets() == [127, 0, 0, 1]),
     }
 }
 
+/// Name suffixes used only on local networks.
+const LOCAL_SUFFIXES: &[&str] = &[".localhost", ".local", ".internal", ".lan", ".home.arpa"];
+
 /// Hosts on the local machine or local network. Public pages may not reach
-/// these (D20).
+/// these (D20). Names are judged by their form only: a public name whose DNS
+/// points at a private address is not caught here.
 pub fn is_local_network(host: &Host<&str>) -> bool {
     if is_loopback(host) {
         return true;
     }
     match host {
         Host::Domain(d) => {
-            let d = d.to_ascii_lowercase();
-            d.ends_with(".localhost") || d == "local" || d.ends_with(".local")
+            let d = domain_key(d);
+            // A single-label name (no dot) is an intranet name.
+            !d.contains('.') || LOCAL_SUFFIXES.iter().any(|s| d.ends_with(s))
         }
         Host::Ipv4(ip) => {
             let o = ip.octets();
@@ -74,25 +85,32 @@ pub fn is_local_network(host: &Host<&str>) -> bool {
             ip.is_unspecified()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link local
-                || ip.to_ipv4_mapped().map_or(false, |v4| {
-                    is_local_network(&Host::Ipv4(v4))
-                })
+                || ip.to_ipv4_mapped().map_or(false, |v4| is_local_network(&Host::Ipv4(v4)))
         }
     }
 }
 
-fn host_of(url: &Url) -> Option<Host<&str>> {
-    url.host()
+fn is_loopback_url(url: &Url) -> bool {
+    url.host().map_or(false, |h| is_loopback(&h))
 }
 
-fn is_loopback_url(url: &Url) -> bool {
-    host_of(url).map_or(false, |h| is_loopback(&h))
+/// The host as a comparable string.
+fn host_key(url: &Url) -> Option<String> {
+    match url.host()? {
+        Host::Domain(d) => Some(domain_key(d)),
+        other => Some(other.to_string()),
+    }
 }
 
 /// Classifies a request from a content view.
 ///
-/// `initiator` is the URL of the page making the request (for a top-level
-/// navigation, the page being navigated away from), if any.
+/// `initiator` is the URL of the page making the request (for a navigation,
+/// the page being navigated away from), if known.
+///
+/// A request to the local machine or local network is allowed only when the
+/// user asked for it, when it goes to the same host as the page making it (a
+/// device's own page loading its own files), or when a local app reaches
+/// back to the local machine. Everything else is refused (Default by trust).
 pub fn classify(target: &str, kind: Kind, initiator: Option<&str>) -> Decision {
     let Ok(url) = Url::parse(target) else {
         return Decision::Refuse(Reason::Unparseable);
@@ -101,22 +119,19 @@ pub fn classify(target: &str, kind: Kind, initiator: Option<&str>) -> Decision {
         return Decision::Refuse(Reason::Credentials);
     }
     let initiator = initiator.and_then(|i| Url::parse(i).ok());
-    // A page is "public" unless it is a local app; no initiator means the
-    // user is starting fresh.
     let from_local_app = initiator.as_ref().map_or(false, is_loopback_url);
-    let from_public = initiator
-        .as_ref()
-        .map_or(false, |i| matches!(i.scheme(), "http" | "https") && !is_loopback_url(i));
+    let same_host = match (&initiator, host_key(&url)) {
+        (Some(i), Some(t)) => host_key(i).as_deref() == Some(t.as_str()),
+        _ => false,
+    };
     let user = matches!(kind, Kind::TopLevel { user_initiated: true });
 
     match url.scheme() {
-        "about" => {
-            if url.as_str() == "about:blank" {
-                Decision::Allow
-            } else {
-                Decision::Refuse(Reason::OtherScheme)
-            }
-        }
+        // Frames start as about:blank or about:srcdoc.
+        "about" => match url.as_str() {
+            "about:blank" | "about:srcdoc" => Decision::Allow,
+            _ => Decision::Refuse(Reason::OtherScheme),
+        },
         "data" | "javascript" | "blob" => match kind {
             // Inline images, generated media and the like are part of a page.
             Kind::Subresource if url.scheme() != "javascript" => Decision::Allow,
@@ -124,23 +139,21 @@ pub fn classify(target: &str, kind: Kind, initiator: Option<&str>) -> Decision {
         },
         "file" => Decision::Refuse(Reason::File),
         "https" | "wss" => {
-            let local = host_of(&url).map_or(false, |h| is_local_network(&h));
-            if local && from_public && !user {
-                Decision::Refuse(Reason::LocalFromPublic)
-            } else {
+            let local = url.host().map_or(false, |h| is_local_network(&h));
+            let to_loopback = is_loopback_url(&url);
+            if !local || user || same_host || (to_loopback && from_local_app) {
                 Decision::Allow
+            } else {
+                Decision::Refuse(Reason::LocalFromPublic)
             }
         }
         "http" | "ws" => {
             if !is_loopback_url(&url) {
-                return Decision::Refuse(Reason::PlainHttp);
-            }
-            match kind {
-                Kind::TopLevel { .. } if user || from_local_app || initiator.is_none() => {
-                    Decision::Allow
-                }
-                Kind::Subresource if from_local_app => Decision::Allow,
-                _ => Decision::Refuse(Reason::LocalFromPublic),
+                Decision::Refuse(Reason::PlainHttp)
+            } else if user || from_local_app {
+                Decision::Allow
+            } else {
+                Decision::Refuse(Reason::LocalFromPublic)
             }
         }
         _ => Decision::Refuse(Reason::OtherScheme),
@@ -212,6 +225,57 @@ mod tests {
         allow("https://192.168.1.1/", USER, PUBLIC);
         // 172.32.x.x is public.
         allow("https://172.32.0.1/", SUB, PUBLIC);
+    }
+
+    #[test]
+    fn local_network_in_unusual_forms_is_still_local() {
+        for t in [
+            "https://[::ffff:127.0.0.1]:8443/",
+            "https://[::ffff:192.168.1.1]/",
+            "https://[::]:8443/",
+            "https://localhost.:8443/",
+            "https://foo.localhost.:8443/",
+            "https://printer.local./",
+            "https://router/",
+            "https://nas.lan/",
+            "https://db.internal/",
+            "https://box.home.arpa/",
+            "https://0.0.0.0:8080/",
+        ] {
+            refuse(t, SUB, PUBLIC, Reason::LocalFromPublic);
+        }
+        // Names that only look local at a glance are public.
+        allow("https://127.example.com/", SUB, PUBLIC);
+        allow("https://10.cdn.example/", SUB, PUBLIC);
+    }
+
+    #[test]
+    fn a_device_page_the_user_opened_may_load_its_own_files() {
+        let device = Some("https://192.168.1.1/");
+        allow("https://192.168.1.1/style.css", SUB, device);
+        allow("https://192.168.1.1/next", PAGE_NAV, device);
+        // But not other devices.
+        refuse("https://192.168.1.2/x", SUB, device, Reason::LocalFromPublic);
+    }
+
+    #[test]
+    fn local_apps_may_not_reach_the_lan() {
+        refuse("https://192.168.1.1/", SUB, LOCAL_APP, Reason::LocalFromPublic);
+        refuse("https://192.168.1.1/", PAGE_NAV, LOCAL_APP, Reason::LocalFromPublic);
+    }
+
+    #[test]
+    fn unusual_initiators_do_not_open_the_local_network() {
+        for i in ["about:blank", "data:text/html,x", "blob:https://e.example/1", "garbage"] {
+            refuse("https://192.168.1.1/", SUB, Some(i), Reason::LocalFromPublic);
+        }
+        refuse("https://192.168.1.1/", SUB, None, Reason::LocalFromPublic);
+    }
+
+    #[test]
+    fn frames_may_start_blank_or_from_srcdoc() {
+        allow("about:blank", PAGE_NAV, PUBLIC);
+        allow("about:srcdoc", PAGE_NAV, PUBLIC);
     }
 
     #[test]

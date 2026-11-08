@@ -59,6 +59,13 @@ mod tests {
     }
 
     #[test]
+    fn the_minimum_size_lays_out_exactly() {
+        let l = compute(MIN_WIDTH, MIN_HEIGHT);
+        assert_eq!(l.bar, Rect { x: 0, y: 0, width: MIN_WIDTH, height: BAR_HEIGHT });
+        assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: MIN_WIDTH, height: MIN_HEIGHT - BAR_HEIGHT });
+    }
+
+    #[test]
     fn tiny_windows_are_clamped_to_the_minimum() {
         let l = compute(10, 10);
         assert_eq!(l.bar.width, MIN_WIDTH);

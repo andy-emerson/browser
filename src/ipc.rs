@@ -111,7 +111,9 @@ mod tests {
     fn drops_oversized_input() {
         let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL_BYTES + 1));
         assert_eq!(parse(&long_url), None);
-        let huge = format!(r#"{{"type":"back","pad":"{}"}}"#, "a".repeat(MAX_MESSAGE_BYTES));
+        // Valid apart from its size: only the size check can drop it.
+        let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&huge).is_ok(), true);
         assert_eq!(parse(&huge), None);
     }
 }
