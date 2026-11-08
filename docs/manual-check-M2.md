@@ -17,9 +17,8 @@ Support/untitled-browser on macOS, `~/.local/share/untitled-browser` on Linux.
 | 1 | Start the browser. | The terminal fills the area below the navigation bar, with your usual shell and prompt. The address field says "Type an address to open a page". Typing goes to the shell. |
 | 2 | Run `echo hello`, then `vim` (or `nano`), then quit it. Run `top`, then quit it. | Output appears. The editor and `top` take over the terminal and draw correctly; quitting returns to the prompt. |
 | 3 | Resize the window, then run `stty size`. | The terminal follows the window; the size printed matches. |
-| 4 | Copy two lines of text, such as `echo one` and `echo two` on separate lines, and paste them into the terminal (right-click › Paste). | Both lines appear at the prompt but don't run. Pressing Return runs them. |
-| 4a | Run `sh` (a shell without bracketed paste), paste the same two lines, then `exit`. | The paste is refused with a notice that each line would run at once. Nothing runs. |
-| 4b | Paste a large block of text (say, a 100 KB file's contents) into `cat > /tmp/big.txt`, then press Return and Ctrl-D, and compare sizes. | All of it arrives. The browser stays responsive throughout. |
+| 4 | Copy one line such as `echo one` and paste it into the terminal (right-click › Paste). Then copy two lines, such as `echo one` and `echo two`, and paste them. | The one line appears at the prompt and doesn't run until you press Return. The two lines are refused with a notice that the paste contains a line break; nothing reaches the prompt. |
+| 4b | Copy one long line of 100,000 characters (on macOS: `head -c 75000 /dev/urandom \| base64 \| tr -d '\\n' \| pbcopy`). Type `printf %s '`, paste, then type `' \| wc -c` and press Return. | It prints 100000. The browser stays responsive throughout. |
 | 4c | Run `yes`, wait two seconds, press Ctrl-C. | Output stops at once and the prompt returns. |
 | 5 | Copy text containing a hidden character (for example from a page that hides one, or `printf 'echo hi​' | pbcopy` on macOS) and paste it. | Nothing reaches the prompt. A short notice says the paste was refused and names the character. |
 | 6 | Click the menu button (three lines, at the left of the bar). | The menu pane opens on the left, listing the terminal. The terminal moves right to make room. |

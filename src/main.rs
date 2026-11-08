@@ -636,7 +636,7 @@ impl Browser {
                     pty.ack(bytes as usize);
                 }
             }
-            TerminalMessage::Paste { data, bracketed } => match paste::prepare(&data, bracketed) {
+            TerminalMessage::Paste { data } => match paste::prepare(&data) {
                 Ok(bytes) => {
                     testlog::event("paste", serde_json::json!({ "entry": id, "accepted": true, "bytes": bytes.len() }));
                     if let Some(pty) = &t.pty {

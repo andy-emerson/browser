@@ -53,9 +53,8 @@ pub enum TerminalMessage {
     /// Keystrokes.
     Input { data: String },
     Resize { cols: u16, rows: u16 },
-    /// Text the user pasted, to be checked before it reaches the shell, and
-    /// whether the program in the terminal has turned on bracketed paste.
-    Paste { data: String, bracketed: bool },
+    /// Text the user pasted, to be checked before it reaches the shell.
+    Paste { data: String },
     /// The view has drawn this many bytes of output.
     Ack { bytes: u32 },
 }
@@ -115,7 +114,7 @@ pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
             ("ready", &[]),
             ("input", &["data"]),
             ("resize", &["cols", "rows"]),
-            ("paste", &["data", "bracketed"]),
+            ("paste", &["data"]),
             ("ack", &["bytes"]),
         ],
     )?;
@@ -194,11 +193,11 @@ mod tests {
         assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
         let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
         assert_eq!(parse_terminal(&big), None);
-        let paste = format!(r#"{{"type":"paste","data":"{}","bracketed":true}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+        let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
         assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
-        let escaped = format!(r#"{{"type":"paste","data":"{}","bracketed":true}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
+        let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
         assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
-        assert_eq!(parse_terminal(r#"{"type":"paste","data":"x"}"#), None);
+        assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
         assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
         assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
         assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);

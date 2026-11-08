@@ -45,9 +45,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // Keystrokes go straight to the shell.
   term.onData((data) => send({ type: "input", data }));
 
-  // Pastes go to Rust, which checks them (D11) and sends accepted ones to
-  // the shell itself, bracketed when the program has turned bracketed paste
-  // on, so pasted lines don't run until Enter.
+  // Pastes go to Rust, which checks them (D11, D36) and sends accepted ones
+  // to the shell itself. A paste never runs anything.
   const MAX_PASTE = 1024 * 1024;
   document.addEventListener("paste", (e) => {
     e.preventDefault();
@@ -58,7 +57,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       window.ub.notice("Paste refused: it is larger than 1 MB.");
       return;
     }
-    send({ type: "paste", data: text, bracketed: !!term.modes.bracketedPasteMode });
+    send({ type: "paste", data: text });
   }, true);
 
   // Dropped files and links are ignored (D7).

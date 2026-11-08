@@ -614,24 +614,25 @@ def scenario_terminal():
 
 
 def scenario_paste():
-    """D11: pasted lines don't run until Enter (bracketed paste, in bash and
-    zsh); pastes with hidden or control characters are refused."""
+    """D11, D36: a paste never runs anything; pastes with line breaks or
+    hidden or control characters are refused; one line reaches the prompt."""
     for name, shell in [("bash", BASH), ("zsh", ZSH)]:
         log = run_browser(None, ms=6000, extra={
             "UB_TEST_SHELL": shell,
-            **script((2000, "paste", "echo pasted-$((1+1))\necho second-$((2+2))\n"),
+            **script((2000, "paste", "echo pasted-$((1+1))"),
                      (3000, "screen", ""),
                      (3500, "type", "\r"),
                      (4500, "screen", ""))})
         sc = screens(log)
         before = sc[0] if sc else ""
         after = sc[-1] if sc else ""
-        check(f"{name}: the paste reached the prompt", "echo pasted-$((1+1))" in before, before)
-        check(f"{name}: pasted lines didn't run before Enter", "pasted-2\n" not in before + "\n" and "\npasted-2" not in before, before)
-        check(f"{name}: they run after Enter", "pasted-2" in after.replace("echo pasted-$((1+1))", ""), after)
+        check(f"{name}: a one-line paste reaches the prompt", "echo pasted-$((1+1))" in before, before)
+        check(f"{name}: it doesn't run before Enter", "pasted-2" not in before.replace("echo pasted-$((1+1))", ""), before)
+        check(f"{name}: it runs after Enter", "pasted-2" in after.replace("echo pasted-$((1+1))", ""), after)
 
-    for label, text in [("zero-width space", "echo hidden\u200b"), ("escape ending bracketed paste", "x\u001b[201~echo PWNED\n"),
-                        ("text-direction override", "echo \u202eabc")]:
+    for label, text in [("zero-width space", "echo hidden\u200b"), ("escape sequence", "x\u001b[201~echo PWNED"),
+                        ("text-direction override", "echo \u202eabc"), ("line break", "echo one-$((5+5))\necho two"),
+                        ("trailing newline", "echo one-$((5+5))\n"), ("Windows line break", "echo one-$((5+5))\r\n")]:
         log = run_browser(None, ms=4500, extra={
             "UB_TEST_SHELL": BASH,
             **script((2000, "paste", text), (3200, "screen", ""))})
@@ -639,16 +640,8 @@ def scenario_paste():
         pastes = [e["detail"] for e in ev if e["event"] == "paste"]
         sc = screens(log)
         check(f"a paste with a {label} is refused", pastes and pastes[0]["accepted"] is False, pastes)
-        check(f"nothing of it reaches the shell ({label})", sc and "echo" not in sc[-1] and "PWNED" not in sc[-1], sc[-1:])
-
-    # Windows line breaks are accepted, and still don't run before Enter.
-    log = run_browser(None, ms=5000, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((2000, "paste", "echo crlf-$((3+4))\r\necho two\r\n"), (3200, "screen", ""))})
-    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
-    sc = screens(log)
-    check("a paste with Windows line breaks is accepted", pastes and pastes[0]["accepted"] is True, pastes)
-    check("and it doesn't run before Enter", sc and "echo crlf-$((3+4))" in sc[-1] and "crlf-7" not in sc[-1].replace("echo crlf-$((3+4))", ""), sc[-1:])
+        check(f"nothing of it reaches the shell ({label})",
+              sc and "echo" not in sc[-1] and "PWNED" not in sc[-1] and "one-10" not in sc[-1], sc[-1:])
 
     # A large paste reaches the shell whole (it is bigger than one keystroke
     # message may be).
@@ -660,16 +653,6 @@ def scenario_paste():
     pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
     check("a 100 KB paste is accepted", pastes and pastes[0]["accepted"] is True, pastes)
     check("and reaches the program whole", sc and f"GOT {len(big)}" in sc[-1], sc[-1][-200:] if sc else sc)
-
-    # Without bracketed paste (dash doesn't turn it on), a paste of several
-    # lines is refused, since each would run at once.
-    log = run_browser(None, ms=4500, extra={
-        "UB_TEST_SHELL": "/bin/sh",
-        **script((2000, "paste", "echo one-$((5+5))\necho two\n"), (3200, "screen", ""))})
-    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
-    sc = screens(log)
-    check("without bracketed paste, a paste of several lines is refused", pastes and pastes[0]["accepted"] is False, pastes)
-    check("and none of it runs", sc and "one-10" not in sc[-1], sc[-1:])
 
 
 def scenario_pane_and_navigator():
