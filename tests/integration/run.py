@@ -966,10 +966,112 @@ def scenario_pane_and_navigator():
           and any(a["shown"] == "e1" for a in [e["detail"] for e in ev if e["event"] == "arrange"]), panes[:1])
 
 
+def file_stat(f):
+    """What a rewrite of `f` changes, observed from outside the browser: the
+    browser renames a new file over the old one, so a rewrite gives a new
+    inode (or, if the number is reused, new times)."""
+    try:
+        s = os.stat(f)
+        return (s.st_ino, s.st_mtime_ns, s.st_ctime_ns)
+    except FileNotFoundError:
+        return None
+
+
+def scenario_navigator_writes():
+    """The navigator file is written only when something it holds changes:
+    showing and closing entries don't rewrite it; deleting one does; exit
+    with nothing pending doesn't."""
+    data = WORK / f"writes-{time.time_ns()}"
+    f = data / "navigator.toml"
+    ms = 11500
+    polls = []  # (wall time, stat), taken while the browser runs
+
+    def poll():
+        end = time.time() + ms / 1000 + 3
+        while time.time() < end:
+            polls.append((time.time(), file_stat(f)))
+            time.sleep(0.05)
+    log = run_browser(None, ms=ms, data_dir=data, during=poll, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}),  # e2, a page
+                 (2500, "pane", {"type": "new-terminal"}),                                      # e3
+                 # quiet: the page's load and title are saved by ~3.5 s
+                 (5000, "pane", {"type": "show", "id": "e2"}),
+                 (5500, "pane", {"type": "show", "id": "e1"}),
+                 (6000, "pane", {"type": "show", "id": "e3"}),
+                 # 1.5 s quiet, well past the 1 s batching
+                 (7500, "pane", {"type": "close", "id": "e2"}),
+                 (8000, "pane", {"type": "close", "id": "e1"}),
+                 # 1.5 s quiet
+                 (9500, "pane", {"type": "delete", "id": "e2"}))})
+    final = file_stat(f)
+    ev = events(log)
+
+    def first(kind):
+        return next((e["t"] for e in ev if e["event"] == "pane-message" and e["detail"]["message"].startswith(kind)), None)
+    t_show, t_close, t_delete = first("Show"), first("Close"), first("Delete")
+
+    def changes(a, b):
+        """Rewrites seen between wall times a and b: stat changes from the
+        last poll before a."""
+        before = [s for t, s in polls if t < a]
+        inside = [s for t, s in polls if a <= t < b]
+        if not before or not inside:
+            return None
+        seen, n = before[-1], 0
+        for s in inside:
+            if s != seen:
+                n, seen = n + 1, s
+        return n
+
+    # Positive controls: the timeline happened as scripted, the polls cover
+    # it, and the file was settled before the shows.
+    check("the show, close and delete messages arrived in order",
+          t_show and t_close and t_delete and t_show < t_close < t_delete, (t_show, t_close, t_delete))
+    ok = bool(t_show and t_close and t_delete)
+    check("the file existed and was polled through the run",
+          ok and polls and polls[0][0] < t_show and polls[-1][0] > t_delete + 1.0
+          and all(s is not None for t, s in polls if t > t_show - 1.0), (len(polls),))
+    check("the file was quiet for 1 s before the shows (a settled baseline)",
+          ok and changes(t_show - 1.0, t_show) == 0, changes(t_show - 1.0, t_show) if ok else None)
+    arr = [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"]
+    shown = [a["shown"] for t, a in arr if ok and t_show <= t < t_close]
+    check("showing really changed the shown entry (e2, e1, e3)",
+          [s for i, s in enumerate(shown) if i == 0 or s != shown[i - 1]][:3] == ["e2", "e1", "e3"], shown)
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and ok and t_close <= e["t"] < t_delete]
+    check("closing really stopped e2 and e1", "e2" in stopped and "e1" in stopped, stopped)
+    running = [a["running"] for t, a in arr if ok and t_close <= t < t_delete]
+    check("the closed entries are no longer running", running and sorted(running[-1]) == ["e3"], running[-1:])
+
+    # The claim.
+    n = changes(t_show, t_close) if ok else None
+    check("showing entries doesn't rewrite navigator.toml (1.5 s quiet after)", n == 0, f"{n} rewrites")
+    n = changes(t_close, t_delete) if ok else None
+    check("closing entries doesn't rewrite navigator.toml (1.5 s quiet after)", n == 0, f"{n} rewrites")
+    # Positive control: the same observation sees a change that must be saved.
+    n = changes(t_delete, t_delete + 1.5) if ok else None
+    check("deleting an entry does rewrite navigator.toml (seen the same way)", n and n >= 1, f"{n} rewrites")
+    last = polls[-1][1] if polls else None
+    check("exit with nothing pending doesn't rewrite it", final is not None and final == last, (last, final))
+    nav = f.read_text() if f.exists() else ""
+    check("the final file lists e1 and e3, both terminals, and not the deleted page",
+          'id = "e1"' in nav and 'id = "e3"' in nav and "e2" not in nav
+          and nav.count('kind = "terminal"') == 2 and 'kind = "page"' not in nav, nav)
+    # Positive control for exit: a page's title, set about a second before
+    # exit, is in the file after it (saved by the batch or the exit flush).
+    data2 = WORK / f"writes-exit-{time.time_ns()}"
+    run_browser(None, ms=2600, data_dir=data2, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}))})
+    nav2 = (data2 / "navigator.toml").read_text() if (data2 / "navigator.toml").exists() else ""
+    check("a page title set just before exit is in the file after it",'title = "download"' in nav2, nav2)
+
+
 SCENARIOS = {
     "terminal": scenario_terminal,
     "paste": scenario_paste,
     "pane-navigator": scenario_pane_and_navigator,
+    "navigator-writes": scenario_navigator_writes,
     "navigation-state": scenario_navigation_state,
     "attacks": scenario_attacks,
     "bridge-stores": scenario_bridge_and_stores,
