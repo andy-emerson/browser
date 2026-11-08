@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Integration checks for Untitled Browser on Linux.
+
+Runs the real browser under a virtual display (Xvfb) against the test server
+in tests/support/server.py, and checks what the server received and what the
+browser logged (UB_TEST_LOG). Requires: Xvfb, xdotool, ImageMagick `import`,
+dbus-run-session, and the test hosts and certificate set up by
+tests/support/setup-linux.sh.
+
+Usage: tests/integration/run.py [scenario ...]   (default: all)
+Exits non-zero if any check fails. Screenshots go to $UB_ARTIFACTS
+(default /tmp/ub-artifacts).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BIN = ROOT / "target" / "debug" / "untitled-browser"
+SPIKE = ROOT / "target" / "debug" / "examples" / "spike_stores"
+CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
+ART = Path(os.environ.get("UB_ARTIFACTS", "/tmp/ub-artifacts"))
+DISPLAY = ":99"
+
+WORK = Path(tempfile.mkdtemp(prefix="ub-it-"))
+SERVER_LOG = WORK / "server.log"
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok), detail))
+    print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
+
+
+def clean_env(extra):
+    # A clean environment: no proxy settings or secrets reach the browser.
+    env = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(WORK / "home"),
+        "DISPLAY": DISPLAY,
+        "XDG_RUNTIME_DIR": str(WORK / "run"),
+        "LANG": "C.UTF-8",
+        "NO_AT_BRIDGE": "1",
+    }
+    env.update(extra)
+    (WORK / "home").mkdir(exist_ok=True)
+    (WORK / "run").mkdir(mode=0o700, exist_ok=True)
+    return env
+
+
+def server_log():
+    if not SERVER_LOG.exists():
+        return []
+    return [json.loads(l) for l in SERVER_LOG.read_text().splitlines() if l.strip()]
+
+
+def paths():
+    return [e["path"] for e in server_log()]
+
+
+def reset_server_log():
+    SERVER_LOG.write_text("")
+
+
+def events(log):
+    if not log.exists():
+        return []
+    return [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+
+
+def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None):
+    """Runs the browser to completion and returns its event log path."""
+    log = WORK / f"events-{time.time_ns()}.log"
+    env = clean_env({
+        "UB_TEST_LOG": str(log),
+        "UB_DATA_DIR": str(data_dir or (WORK / f"data-{time.time_ns()}")),
+        "UB_EXIT_AFTER_MS": str(ms),
+        **({"UB_START_URL": start_url} if start_url else {}),
+        **(extra or {}),
+    })
+    proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if during:
+        during()
+    proc.wait(timeout=ms / 1000 + 30)
+    return log
+
+
+def xdo(*args):
+    return subprocess.run(["xdotool", *args], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
+                          capture_output=True, text=True).stdout.strip()
+
+
+def window_id():
+    for _ in range(50):
+        wid = xdo("search", "--name", "Untitled Browser")
+        if wid:
+            return wid.split()[0]
+        time.sleep(0.1)
+    return None
+
+
+def screenshot(name):
+    ART.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["import", "-window", "root", str(ART / f"{name}.png")],
+                   env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}, capture_output=True)
+
+
+# ---------------------------------------------------------------- scenarios
+
+def scenario_public_subresources():
+    """D20: what a public HTTPS page may and may not load."""
+    reset_server_log()
+    run_browser("https://public.test:8443/public-subresources")
+    p = paths()
+    check("public page loads over HTTPS", "/public-subresources" in p, p)
+    check("public page may load HTTPS subresources", "/sub/https-from-public" in p, p)
+    for refused in ["/sub/http-from-public", "/sub/local-from-public", "/sub/creds-from-public",
+                    "/sub/ws-from-public", "/sub/ws-local-from-public", "/sub/fetch-local-from-public"]:
+        check(f"refused never reaches the server: {refused}", refused not in p, p)
+
+
+def scenario_local_app():
+    """D20: a local app's requests back to the local machine are allowed."""
+    reset_server_log()
+    run_browser("http://localhost:8080/local-app")
+    p = paths()
+    check("local app loads over plain HTTP", "/local-app" in p, p)
+    check("local app may load its own HTTP subresources", "/sub/local-own" in p, p)
+    check("local app may open a WebSocket to itself", "/sub/ws-local-own" in p, p)
+    check("local app may load public HTTPS", "/sub/https-from-local" in p, p)
+    check("local app may not load plain HTTP elsewhere", "/sub/http-from-local" not in p, p)
+
+
+def scenario_top_level_navigation():
+    """D20: navigations a public page starts."""
+    cases = {
+        "http://public.test:8080/nav-target-http": "PlainHttp",
+        "file:///etc/hostname": "File",
+        "data:text/html,hello": "DataOrJavascript",
+        "mailto:someone@example.com": "OtherScheme",
+        "https://user:pw@other.test:8443/nav-target-creds": "Credentials",
+        "http://localhost:8080/nav-target-local": "LocalFromPublic",
+        "https://other.test:8443/nav-target-ok": "Allow",
+    }
+    for target, expected in cases.items():
+        reset_server_log()
+        from urllib.parse import quote
+        log = run_browser("https://public.test:8443/nav?to=" + quote(target, safe=""), ms=4000)
+        decisions = [e["detail"]["decision"] for e in events(log)
+                     if e["event"] == "navigation" and e["detail"]["url"].rstrip("/") == target.rstrip("/")]
+        want = "Allow" if expected == "Allow" else f"Refuse({expected})"
+        committed = [e for e in events(log) if e["event"] == "page-load" and e["detail"]["url"].rstrip("/") == target.rstrip("/")]
+        if expected == "Allow":
+            ok = want in decisions and committed
+        else:
+            # Refused by the policy, or by WebKit itself before the policy was asked.
+            ok = (want in decisions or decisions == []) and not committed
+        check(f"page navigation to {target.split(':')[0]}…: {want}", ok, (decisions, committed))
+        if target.startswith("http"):
+            reached = any(pth.startswith("/nav-target") for pth in paths())
+            check(f"server {'reached' if expected == 'Allow' else 'not reached'}: {target}",
+                  reached == (expected == "Allow"), paths())
+
+
+def scenario_popups_and_fullscreen():
+    """D12 (until M7) and D20: new windows and page full screen are refused."""
+    reset_server_log()
+    log = run_browser("https://public.test:8443/popup", ms=4000)
+    p = paths()
+    # Refused by the browser's handler, or by WebKit's own pop-up blocking.
+    check("pop-up refused", "/report/popup-refused" in p
+          or any(e["event"] == "new-window-refused" for e in events(log)), p)
+    check("pop-up target never loaded", "/popup-target" not in p, p)
+    reset_server_log()
+    run_browser("https://public.test:8443/fullscreen", ms=4000)
+    p = paths()
+    check("page full screen not granted", "/report/fullscreen-granted" not in p
+          and any(x.startswith("/report/fullscreen-") for x in p), p)
+
+
+def scenario_persistence():
+    """D10, D26, D27, D28: long-lived cookies survive relaunch; session cookies don't."""
+    data = WORK / "persist-data"
+    reset_server_log()
+    run_browser("http://localhost:8080/cookie-set", data_dir=data, ms=4000)
+    reset_server_log()
+    run_browser("http://localhost:8080/cookie-check", data_dir=data, ms=4000)
+    cookies = [e["cookie"] for e in server_log() if e["path"] == "/cookie-check"]
+    check("long-lived cookie survives relaunch", any("persist=yes" in c for c in cookies), cookies)
+    check("session cookie ends when the browser quits", not any("session=yes" in c for c in cookies), cookies)
+    check("site data is written under the data folder", (data / "site-data").exists(), list(data.iterdir()) if data.exists() else [])
+
+
+def scenario_store_isolation():
+    """A3 (T3): a never-on-disk view shares nothing with the persistent store."""
+    data = WORK / "spike-data"
+
+    def spike(persistent, private):
+        env = clean_env({"SPIKE_DATA_DIR": str(data), "SPIKE_PERSISTENT_URL": persistent,
+                         "SPIKE_PRIVATE_URL": private})
+        subprocess.run(["dbus-run-session", "--", str(SPIKE)], env=env, timeout=60,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    reset_server_log()
+    spike("http://localhost:8080/cookie-set", "http://localhost:8080/ok?view=private-first")
+    reset_server_log()
+    spike("http://localhost:8080/cookie-check?view=persistent", "http://localhost:8080/cookie-check?view=private")
+    log = server_log()
+    persistent = [e["cookie"] for e in log if "view=persistent" in e["path"]]
+    private = [e["cookie"] for e in log if "view=private" in e["path"]]
+    check("persistent store keeps its cookie across relaunch", any("persist=yes" in c for c in persistent), persistent)
+    check("never-on-disk view sees none of it", private != [] and all(c == "" for c in private), private)
+
+
+def scenario_address_field():
+    """D8, D35: the address field shows the engine's URL, not what the page claims."""
+    reset_server_log()
+    log = run_browser("https://public.test:8443/title-spoof", ms=4000)
+    addr = [e["detail"] for e in events(log) if e["event"] == "address"]
+    last = addr[-1] if addr else {}
+    check("address follows the engine after pushState",
+          last.get("url") == "https://public.test:8443/title-spoof/pushed", last)
+    check("registrable domain is emphasized", last.get("domain") == "public.test", last)
+    check("page title never reaches the address", all("bank.example" not in d.get("url", "") for d in addr), addr)
+
+
+def scenario_chrome_lock():
+    """D7: the chrome view refuses to leave its bundled page."""
+    log = run_browser(None, ms=3000, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
+    reset_server_log()
+    ev = events(log)
+    check("chrome view refused the navigation",
+          any(e["event"] == "chrome-navigation-refused" and "chrome-hijack" in e["detail"]["url"] for e in ev), ev)
+
+
+def scenario_ui():
+    """T2, T9: layout on resize, typing an address, back and forward, a non-address."""
+    reset_server_log()
+    out = {}
+
+    def drive():
+        wid = window_id()
+        out["wid"] = wid
+        time.sleep(2.5)
+        screenshot("ui-1-start")
+        # Type an address (the field is active when no page is loaded).
+        xdo("type", "--delay", "20", "localhost:8080/typed-one")
+        xdo("key", "Return")
+        time.sleep(1.5)
+        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+        time.sleep(0.4)
+        xdo("type", "--delay", "20", "localhost:8080/typed-two")
+        xdo("key", "Return")
+        time.sleep(1.5)
+        screenshot("ui-2-typed")
+        # Back (the first button).
+        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        time.sleep(1.5)
+        screenshot("ui-3-back")
+        # Forward (the second button).
+        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
+        time.sleep(1.5)
+        # A public page, then back to the local app (the user's own action).
+        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+        time.sleep(0.4)
+        xdo("type", "--delay", "20", "public.test:8443/public-page")
+        xdo("key", "Return")
+        time.sleep(1.5)
+        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        time.sleep(1.5)
+        # Not an address.
+        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+        time.sleep(0.4)
+        xdo("type", "--delay", "20", "hello")
+        xdo("key", "Return")
+        time.sleep(0.8)
+        screenshot("ui-4-notice")
+        # Resize.
+        xdo("windowsize", wid, "900", "600")
+        time.sleep(1.5)
+        screenshot("ui-5-resized")
+
+    log = run_browser(None, ms=20000, during=drive)
+    ev = events(log)
+    p = paths()
+    check("window found", out.get("wid"), out)
+    check("typed address loads (localhost gets http://)", "/typed-one" in p and "/typed-two" in p, p)
+    urls = [e["detail"]["url"] for e in ev if e["event"] == "address"]
+    i_two = min((i for i, u in enumerate(urls) if u.endswith("/typed-two")), default=-1)
+    after = urls[i_two + 1:] if i_two >= 0 else []
+    check("back returns to the first page", any(u.endswith("/typed-one") for u in after), after)
+    j = max((i for i, u in enumerate(after) if u.endswith("/typed-one")), default=-1)
+    check("forward returns to the second page", j >= 0 and any(u.endswith("/typed-two") for u in after[j:]), after)
+    navs = [e["detail"] for e in ev if e["event"] == "navigation"]
+    k = max((i for i, n in enumerate(navs) if n["url"].endswith("/public-page")), default=-1)
+    check("back from a website to a local app is allowed (the user's action)",
+          k >= 0 and any(n["url"].endswith("/typed-two") and n["decision"] == "Allow" for n in navs[k + 1:]), navs[k:])
+    check("a non-address shows a notice", any(e["event"] == "address" and e["detail"]["notice"].startswith("Not an address") for e in ev), [])
+    sizes = [e["detail"] for e in ev if e["event"] == "layout"]
+    check("views re-laid out on resize", any(s["width"] == 900 and s["height"] == 600 for s in sizes), sizes)
+
+
+SCENARIOS = {
+    "public": scenario_public_subresources,
+    "local": scenario_local_app,
+    "navigation": scenario_top_level_navigation,
+    "popups": scenario_popups_and_fullscreen,
+    "persistence": scenario_persistence,
+    "isolation": scenario_store_isolation,
+    "address": scenario_address_field,
+    "chrome-lock": scenario_chrome_lock,
+    "ui": scenario_ui,
+}
+
+
+def main():
+    names = sys.argv[1:] or list(SCENARIOS)
+    xvfb = None
+    if subprocess.run(["xdpyinfo", "-display", DISPLAY], capture_output=True).returncode != 0:
+        xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1400x900x24"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+    server = subprocess.Popen([sys.executable, str(ROOT / "tests/support/server.py"), str(SERVER_LOG),
+                               str(CERT_DIR / "srv.crt"), str(CERT_DIR / "srv.key")],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    try:
+        for n in names:
+            print(f"== {n}")
+            SCENARIOS[n]()
+    finally:
+        server.terminate()
+        if xvfb:
+            xvfb.terminate()
+        shutil.rmtree(WORK, ignore_errors=True)
+    failed = [r for r in results if not r[1]]
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

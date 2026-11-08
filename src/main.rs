@@ -1,1 +1,224 @@
-fn main() {}
+//! Untitled Browser: window, views and the event loop.
+
+mod platform;
+mod testlog;
+mod views;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use tao::dpi::{LogicalSize, PhysicalSize};
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::window::WindowBuilder;
+use wry::{WebContext, WebView};
+
+use untitled::ipc::{ChromeMessage, ChromeState};
+use untitled::{address, content_rules, layout, policy};
+use views::NavState;
+
+/// Events delivered to the event loop from view callbacks.
+#[derive(Debug)]
+pub enum AppEvent {
+    /// A validated message from the chrome view.
+    Chrome(ChromeMessage),
+    /// The content view started or finished loading.
+    PageLoad { started: bool, url: String },
+    /// The request policy refused a navigation.
+    Refused { url: String, reason: policy::Reason },
+    /// A page asked to open a new window, and it was refused.
+    PopupRefused,
+}
+
+/// How often the engine's URL and history are re-read, to catch changes
+/// pages make without loading (such as history.pushState).
+const POLL: Duration = Duration::from_millis(250);
+
+fn data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("UB_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("untitled-browser")
+}
+
+fn reason_text(reason: policy::Reason) -> &'static str {
+    use policy::Reason::*;
+    match reason {
+        Unparseable => "Not a valid address",
+        Credentials => "Refused: address contains a username or password",
+        File => "Refused: local files can't be opened",
+        DataOrJavascript => "Refused: data and script addresses can't be opened",
+        OtherScheme => "Refused: this kind of link opens another app",
+        PlainHttp => "Refused: plain HTTP is only allowed for local apps",
+        LocalFromPublic => "Refused: a website tried to reach your local network",
+    }
+}
+
+struct Browser {
+    chrome: WebView,
+    content: WebView,
+    nav: Rc<RefCell<NavState>>,
+    loading: bool,
+    last_url: String,
+    last_history: (bool, bool),
+}
+
+impl Browser {
+    fn push(&mut self, notice: &str) {
+        let url = self.content.url().unwrap_or_default();
+        let d = address::display(&url);
+        let state = ChromeState {
+            url: url.clone(),
+            before: d.before,
+            domain: d.domain,
+            after: d.after,
+            loading: self.loading,
+            can_go_back: self.content.can_go_back().unwrap_or(false),
+            can_go_forward: self.content.can_go_forward().unwrap_or(false),
+            notice: notice.to_string(),
+        };
+        self.last_url = url;
+        self.last_history = (state.can_go_back, state.can_go_forward);
+        testlog::event("address", serde_json::json!({ "url": state.url, "domain": state.domain, "notice": notice }));
+        if let Ok(json) = serde_json::to_string(&state) {
+            let _ = self.chrome.evaluate_script(&format!("window.ub && window.ub.update({json});"));
+        }
+    }
+
+    /// Re-reads the engine's state and pushes it if anything changed.
+    fn poll(&mut self) {
+        let url = self.content.url().unwrap_or_default();
+        let history = (
+            self.content.can_go_back().unwrap_or(false),
+            self.content.can_go_forward().unwrap_or(false),
+        );
+        if url != self.last_url || history != self.last_history {
+            if !url.is_empty() && url != "about:blank" {
+                self.nav.borrow_mut().current = Some(url.clone());
+            }
+            self.push("");
+        }
+    }
+
+    fn navigate_user(&mut self, url: &str) {
+        self.nav.borrow_mut().user_pending = true;
+        let _ = self.content.load_url(url);
+    }
+
+    fn handle_chrome(&mut self, message: ChromeMessage) {
+        testlog::event("chrome-message", serde_json::json!({ "message": format!("{message:?}") }));
+        match message {
+            ChromeMessage::Ready => self.push(""),
+            // Back, forward and reload are the user's own actions, like typing.
+            ChromeMessage::Back => {
+                self.nav.borrow_mut().user_pending = true;
+                let _ = self.content.go_back();
+            }
+            ChromeMessage::Forward => {
+                self.nav.borrow_mut().user_pending = true;
+                let _ = self.content.go_forward();
+            }
+            ChromeMessage::Reload => {
+                self.nav.borrow_mut().user_pending = true;
+                let _ = self.content.reload();
+            }
+            ChromeMessage::Stop => {
+                platform::stop(&self.content);
+                self.loading = false;
+                self.push("");
+            }
+            ChromeMessage::Navigate { input } => match address::normalize_input(&input) {
+                Some(url) => self.navigate_user(&url),
+                None => self.push("Not an address. Type a web address, such as example.com"),
+            },
+        }
+    }
+}
+
+fn main() {
+    let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("Untitled Browser")
+        .with_inner_size(LogicalSize::new(1200.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(layout::MIN_WIDTH as f64, layout::MIN_HEIGHT as f64))
+        .build(&event_loop)
+        .expect("window");
+
+    let size: LogicalSize<u32> = window.inner_size().to_logical(window.scale_factor());
+    let l = layout::compute(size.width, size.height);
+    let container = platform::Container::new(&window);
+
+    let data = data_dir();
+    let mut context = WebContext::new(Some(data.join("site-data")));
+    let nav = Rc::new(RefCell::new(NavState::default()));
+
+    let content = views::build_content_view(&container, &mut context, l.content, nav.clone(), proxy.clone())
+        .expect("content view");
+    platform::harden_content_view(&content);
+    if let Err(e) = platform::install_content_rules(&content, &content_rules::rules_json(), &data.join("content-rules")) {
+        // Without the rules the request policy can't hold for subresources;
+        // refuse to show web content rather than run without them.
+        eprintln!("content rules failed to compile: {e}");
+        testlog::event("content-rules-failed", serde_json::json!({ "error": e }));
+        std::process::exit(2);
+    }
+    testlog::event("content-rules-installed", serde_json::json!({}));
+    let chrome = views::build_chrome_view(&container, l.bar, proxy.clone()).expect("chrome view");
+
+    let mut browser = Browser {
+        chrome,
+        content,
+        nav,
+        loading: false,
+        last_url: String::new(),
+        last_history: (false, false),
+    };
+    if let Ok(start) = std::env::var("UB_START_URL") {
+        browser.navigate_user(&start);
+    }
+    // Test hook: try to move the chrome view off its bundled page. Its
+    // navigation handler must refuse (D7).
+    if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
+        let _ = browser.chrome.load_url(&url);
+    }
+    let exit_at = std::env::var("UB_EXIT_AFTER_MS")
+        .ok()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map(|ms| Instant::now() + Duration::from_millis(ms));
+
+    event_loop.run(move |event, _target, control_flow| {
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + POLL);
+        if exit_at.map_or(false, |t| Instant::now() >= t) {
+            testlog::event("exit", serde_json::json!({}));
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
+        match event {
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => browser.poll(),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::Resized(physical), .. } => {
+                let physical: PhysicalSize<u32> = physical;
+                let logical: LogicalSize<u32> = physical.to_logical(window.scale_factor());
+                let l = layout::compute(logical.width, logical.height);
+                views::set_bounds(&browser.chrome, l.bar);
+                views::set_bounds(&browser.content, l.content);
+                testlog::event("layout", serde_json::json!({ "width": logical.width, "height": logical.height }));
+            }
+            Event::UserEvent(AppEvent::Chrome(message)) => browser.handle_chrome(message),
+            Event::UserEvent(AppEvent::PageLoad { started, url }) => {
+                browser.loading = started;
+                if started && url != "about:blank" {
+                    browser.nav.borrow_mut().current = Some(url.clone());
+                }
+                testlog::event("page-load", serde_json::json!({ "started": started, "url": url }));
+                browser.push("");
+            }
+            Event::UserEvent(AppEvent::Refused { reason, .. }) => browser.push(reason_text(reason)),
+            Event::UserEvent(AppEvent::PopupRefused) => browser.push("Refused: the page tried to open a new window"),
+            _ => {}
+        }
+    });
+}

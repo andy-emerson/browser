@@ -1,0 +1,120 @@
+//! Linux (WebKitGTK) specifics.
+//!
+//! Views are placed in a `gtk::Fixed` inside tao's window, which wry
+//! positions with `set_bounds`. Content rules use WebKitGTK's user content
+//! filters, which have no safe binding in the webkit2gtk crate, so a small,
+//! contained amount of FFI is used here.
+
+use std::cell::Cell;
+use std::ffi::{c_void, CString};
+use std::path::Path;
+use std::ptr;
+use std::rc::Rc;
+
+use gtk::glib::translate::ToGlibPtr;
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use tao::platform::unix::WindowExtUnix;
+use tao::window::Window;
+use webkit2gtk::{SettingsExt, WebViewExt};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
+
+/// The container the views are placed in.
+pub struct Container {
+    fixed: gtk::Fixed,
+}
+
+impl Container {
+    pub fn new(window: &Window) -> Container {
+        let fixed = gtk::Fixed::new();
+        let vbox = window.default_vbox().expect("tao provides a default vbox");
+        vbox.pack_start(&fixed, true, true, 0);
+        fixed.show_all();
+        Container { fixed }
+    }
+
+    pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        builder.build_gtk(&self.fixed)
+    }
+}
+
+/// Settings every content view gets: no page-requested full screen (D20).
+pub fn harden_content_view(view: &WebView) {
+    let webview = view.webview();
+    if let Some(settings) = WebViewExt::settings(&webview) {
+        settings.set_enable_fullscreen(false);
+    }
+}
+
+/// Stops the current load.
+pub fn stop(view: &WebView) {
+    view.webview().stop_loading();
+}
+
+struct SaveState {
+    done: Cell<bool>,
+    filter: Cell<*mut webkit2gtk_sys::WebKitUserContentFilter>,
+    error: Cell<Option<String>>,
+}
+
+unsafe extern "C" fn on_saved(
+    source: *mut gtk::glib::gobject_ffi::GObject,
+    result: *mut gio::ffi::GAsyncResult,
+    user_data: *mut c_void,
+) {
+    let state = &*(user_data as *const SaveState);
+    let mut error: *mut glib::ffi::GError = ptr::null_mut();
+    let filter = webkit2gtk_sys::webkit_user_content_filter_store_save_finish(
+        source as *mut webkit2gtk_sys::WebKitUserContentFilterStore,
+        result,
+        &mut error,
+    );
+    if !error.is_null() {
+        let message = std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned();
+        state.error.set(Some(message));
+        glib::ffi::g_error_free(error);
+    }
+    state.filter.set(filter);
+    state.done.set(true);
+}
+
+/// Compiles the content rules and adds them to a content view. Blocks until
+/// WebKit has compiled them, so no page loads before the rules apply.
+pub fn install_content_rules(view: &WebView, rules_json: &str, store_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(store_dir).map_err(|e| e.to_string())?;
+    let webview = view.webview();
+    let manager = webview.user_content_manager().ok_or("no user content manager")?;
+    let path = CString::new(store_dir.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    let identifier = CString::new("untitled-request-policy").unwrap();
+    let bytes = glib::Bytes::from(rules_json.as_bytes());
+    let state = Rc::new(SaveState { done: Cell::new(false), filter: Cell::new(ptr::null_mut()), error: Cell::new(None) });
+    unsafe {
+        let store = webkit2gtk_sys::webkit_user_content_filter_store_new(path.as_ptr());
+        webkit2gtk_sys::webkit_user_content_filter_store_save(
+            store,
+            identifier.as_ptr(),
+            ToGlibPtr::<*const glib::ffi::GBytes>::to_glib_none(&bytes).0 as *mut _,
+            ptr::null_mut(),
+            Some(on_saved),
+            Rc::as_ptr(&state) as *mut c_void,
+        );
+        let context = glib::MainContext::default();
+        while !state.done.get() {
+            context.iteration(true);
+        }
+        glib::gobject_ffi::g_object_unref(store as *mut _);
+        if let Some(message) = state.error.take() {
+            return Err(message);
+        }
+        let filter = state.filter.get();
+        if filter.is_null() {
+            return Err("content rules did not compile".into());
+        }
+        webkit2gtk_sys::webkit_user_content_manager_add_filter(
+            ToGlibPtr::<*mut webkit2gtk_sys::WebKitUserContentManager>::to_glib_none(&manager).0,
+            filter,
+        );
+        webkit2gtk_sys::webkit_user_content_filter_unref(filter);
+    }
+    Ok(())
+}
