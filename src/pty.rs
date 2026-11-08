@@ -426,12 +426,16 @@ mod tests {
         assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 
-    // Closing a terminal hangs up, as closing a desktop terminal's window
-    // does (D53): the shell, which leads the terminal's session, and the
-    // foreground program get the hangup signal, and the shell passes it on to
-    // its jobs. Nothing is killed afterwards, so a program that ignores
-    // hangup, or that no hangup reaches, keeps running. Nothing outside the
-    // session is signalled.
+    // Closing a terminal behaves exactly like closing a desktop terminal's
+    // window (D53), and the browser sends no signal of its own: it closes
+    // its handles on the master, and the operating system hangs up the
+    // shell, which leads the terminal's session. A shell that doesn't ignore
+    // hangup passes it on to its jobs (bash signals each job's group), so
+    // its foreground program, background jobs and pipelines end. A shell
+    // that ignores hangup keeps running, and so does its foreground program,
+    // which no hangup reaches; it sees the terminal closed. A program that
+    // ignores hangup, or that no hangup reaches, keeps running. Nothing
+    // outside the session is signalled.
 
     /// True once `pid` has ended (gone, or a zombie nobody has reaped yet).
     fn ended(pid: i32) -> bool {
@@ -604,31 +608,41 @@ mod tests {
     }
 
     #[test]
-    fn dropping_leaves_a_shell_that_ignores_hangup_running() {
+    fn dropping_leaves_a_shell_that_ignores_hangup_and_its_foreground_group_running_on_a_closed_terminal() {
         // No job control: a non-interactive sh that ignores hangup leads the
         // session and its process group is the foreground one. A child in
-        // that group resets hangup to the default.
-        let (pty, rx) = spawn(&[
-            "/bin/sh",
-            "-c",
+        // that group resets hangup to the default and writes a byte to the
+        // terminal every 0.1 s, recording the first write that fails.
+        let rec = temp("leader-group-writes");
+        let cmd = format!(
             "trap '' HUP; printf 'SH%s=%s;RDY%s\\n' -PID $$ X; \
-             perl -e '$SIG{HUP} = q(DEFAULT); printf(qq(FG%s=%d;END%s\\n), q(-PID), $$, q(X)); sleep 30' & \
+             perl -e '$SIG{{HUP}} = q(DEFAULT); $| = 1; printf(qq(FG%s=%d;END%s\\n), q(-PID), $$, q(X)); \
+             while (defined syswrite(STDOUT, q(.))) {{ select(undef, undef, undef, 0.1) }} \
+             open(R, q(>>), $ARGV[0]); print R qq(write=err:), $!+0, qq(\\n); close R; sleep 30' {r} & \
              exec sleep 30",
-        ]);
+            r = rec.display()
+        );
+        let (pty, rx) = spawn(&["/bin/sh", "-c", &cmd]);
         let out = collect(&rx, "ENDX");
         let leader = marker(&out, "SH-PID");
         let child = marker(&out, "FG-PID");
         std::thread::sleep(Duration::from_millis(300));
         // Control: the leader ignores hangup; the child, in the foreground
-        // group of the same session, doesn't.
+        // group of the same session, doesn't, and its writes still succeed.
         assert!(!ended(leader) && !ended(child));
         assert_eq!(session(leader), leader, "leads the terminal's session");
         assert_eq!(session(child), leader);
         assert_eq!(pgrp(child), foreground_group(child), "in the foreground");
+        assert_eq!(pgrp(child), pgrp(leader), "in the leader's group");
         assert!(ignores_hangup(leader));
         assert!(!ignores_hangup(child));
-        // Control that the hangup was sent: the foreground child ends.
-        close(pty, leader, &[child], &[leader]).assert(&format!("hangup-ignoring session leader {leader}"));
+        assert!(!rec.exists(), "control: the child's writes succeed while the terminal is open");
+        let closed = close(pty, leader, &[], &[leader, child]);
+        let got = std::fs::read_to_string(&rec).unwrap_or_default();
+        let _ = std::fs::remove_file(&rec);
+        closed.assert(&format!("hangup-ignoring session leader {leader} and its foreground child {child}"));
+        // Control that the terminal was closed: the child's write fails.
+        assert!(got.starts_with("write=err:"), "the foreground child {child} should see the terminal closed (a write fails): {got:?}");
     }
 
     #[test]
@@ -1083,22 +1097,29 @@ time.sleep(30)
         );
     }
 
-    /// Runs `line` in an interactive bash that ignores hangup, so it passes
-    /// no hangup on to its jobs: only the terminal's own hangup of its
-    /// foreground group can end the job. The job prints FG-PID and PG (its
-    /// process group). Returns what closing did, and the job's pid.
-    fn close_with_foreground_job_of_shell_ignoring_hangup(line: &[u8], leader_alive: bool) -> (Closed, i32) {
+    /// Starts `line` as a foreground job of an interactive bash, which
+    /// ignores hangup if `shell_ignores_hangup`. The job prints FG-PID and
+    /// PG (its process group). Checks the controls (the shell's hangup
+    /// disposition; the job runs in this session, in the foreground, as a job
+    /// of its own, doesn't ignore hangup, and leads its group or not, as
+    /// `leader_alive` says) and returns the terminal, its output, the shell
+    /// and the job's pid.
+    fn foreground_job(
+        line: &[u8],
+        shell_ignores_hangup: bool,
+        leader_alive: bool,
+    ) -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>, i32, i32) {
         let (pty, rx, shell) = interactive_shell();
-        pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
-        let _ = collect(&rx, "TR-SET");
+        if shell_ignores_hangup {
+            pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
+            let _ = collect(&rx, "TR-SET");
+        }
         pty.write(line).unwrap();
         let out = collect(&rx, "ENDX");
         let fg = marker(&out, "FG-PID");
         let group = marker(&out, "PG");
         std::thread::sleep(Duration::from_millis(300));
-        // Controls: the shell ignores hangup; the job runs in this session,
-        // in the foreground, as a job of its own, and doesn't ignore hangup.
-        assert!(ignores_hangup(shell), "control: the shell ignores hangup");
+        assert_eq!(ignores_hangup(shell), shell_ignores_hangup, "control: the shell's hangup disposition");
         assert!(!ended(fg));
         assert_eq!(session(fg), shell);
         assert_eq!(pgrp(fg), group);
@@ -1115,30 +1136,60 @@ time.sleep(30)
                 stat(group)
             );
         }
-        // The shell is in neither list: whether it ends isn't asserted here.
-        (close(pty, shell, &[fg], &[]), fg)
+        (pty, rx, shell, fg)
     }
 
     #[test]
-    fn dropping_ends_a_foreground_program_whose_group_leader_has_exited() {
-        // `true` leads the pipeline's process group and exits at once.
-        let (closed, fg) = close_with_foreground_job_of_shell_ignoring_hangup(
+    fn dropping_ends_a_pipeline_whose_group_leader_has_exited_through_the_shell_passing_on_hangup() {
+        // The shell doesn't ignore hangup, so it passes the hangup on to the
+        // job's group. `true` leads the pipeline's process group and exits at
+        // once; perl stays in that group.
+        let (pty, _rx, shell, fg) = foreground_job(
             b"true | perl -e '$SIG{HUP} = q(DEFAULT); printf(qq(FG%s=%d;PG=%d;END%s\\n), q(-PID), $$, getpgrp(), q(X)); sleep 30'\n",
             false,
+            false,
         );
-        assert!(closed.took < Duration::from_millis(50), "dropping waited {:?}", closed.took);
-        assert!(closed.not_ended.is_empty(), "foreground program {fg}, whose group leader had exited, still runs 3 s after the close");
+        close(pty, shell, &[shell, fg], &[])
+            .assert(&format!("pipeline program {fg}, whose group leader had exited, of a shell not ignoring hangup"));
     }
 
     #[test]
-    fn dropping_ends_a_foreground_program_leading_its_group_when_the_shell_ignores_hangup() {
-        // Control for the test above: the same program, leading its group.
-        let (closed, fg) = close_with_foreground_job_of_shell_ignoring_hangup(
-            b"perl -e '$SIG{HUP} = q(DEFAULT); printf(qq(FG%s=%d;PG=%d;END%s\\n), q(-PID), $$, getpgrp(), q(X)); sleep 30'\n",
-            true,
+    fn dropping_leaves_the_foreground_program_of_a_shell_that_ignores_hangup_running_on_a_closed_terminal() {
+        // The shell ignores hangup, so it passes none on, and the browser
+        // sends none: the foreground program, leading its own group and not
+        // ignoring hangup, keeps running. It types a line it reads (a
+        // control), then waits in a second read, and records how each read
+        // and a write after the last one end.
+        let rec = temp("fg-of-ignoring-shell");
+        let line = format!(
+            "perl -e '$SIG{{HUP}} = q(DEFAULT); $| = 1; open(R, q(>>), $ARGV[0]) or die; select((select(R), $| = 1)[0]); \
+             printf(qq(FG%s=%d;PG=%d;END%s\\n), q(-PID), $$, getpgrp(), q(X)); \
+             while (1) {{ $n = sysread(STDIN, $b, 256); if (!defined $n) {{ print R qq(read=err:), $!+0, qq(\\n); last }} \
+             if ($n == 0) {{ print R qq(read=eof\\n); last }} print R qq(read=data\\n) }} \
+             print R (defined syswrite(STDOUT, q(x)) ? qq(write=ok\\n) : qq(write=err:) . ($!+0) . qq(\\n)); sleep 30' {r}\n",
+            r = rec.display()
         );
-        assert!(closed.took < Duration::from_millis(50), "dropping waited {:?}", closed.took);
-        assert!(closed.not_ended.is_empty(), "foreground program {fg} still runs 3 s after the close");
+        let (pty, _rx, shell, fg) = foreground_job(line.as_bytes(), true, true);
+        // Control: a typed line reaches its read, and it is waiting in the
+        // next one.
+        pty.write(b"ab\n").unwrap();
+        let before = wait_for_text(&rec, &["read=data"], 5);
+        std::thread::sleep(Duration::from_millis(200));
+        let before_now = std::fs::read_to_string(&rec).unwrap_or_default();
+        assert_eq!(before_now, "read=data\n", "control: a typed line is read, and the next read waits: {before:?}");
+        let closed = close(pty, shell, &[], &[shell, fg]);
+        let got = std::fs::read_to_string(&rec).unwrap_or_default();
+        let _ = std::fs::remove_file(&rec);
+        closed.assert(&format!("foreground program {fg} of hangup-ignoring shell {shell}"));
+        let after: Vec<&str> = got.lines().skip(1).collect();
+        assert!(
+            after.first().is_some_and(|l| *l == "read=eof" || l.starts_with("read=err:")),
+            "the foreground program {fg} should see the terminal closed (its waiting read returns end-of-file or an error): {got:?}"
+        );
+        assert!(
+            after.get(1).is_some_and(|l| l.starts_with("write=err:")),
+            "the foreground program {fg} should see the terminal closed (a write fails): {got:?}"
+        );
     }
 
     // After closing, the browser holds no thread, no file handle and no CPU
