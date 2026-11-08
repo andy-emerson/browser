@@ -699,6 +699,43 @@ def scenario_terminal():
     check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
     check("full-screen programs draw (alternate screen)", len(sc) > 1 and "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
 
+    # Resizing reaches the shell.
+    def resize():
+        wid = window_id()
+        time.sleep(2.5)
+        xdo("windowsize", wid, "900", "600")
+    log = run_browser(None, ms=6000, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1800, "type", "stty size\r"), (2200, "screen", ""),
+                 (4000, "type", "stty size\r"), (4500, "screen", ""))}, during=resize)
+    sc = screens(log)
+    sizes = [re.findall(r"^(\d+) (\d+)$", s, re.M) for s in sc]
+    check("the shell sees the window's size change",
+          len(sizes) == 2 and sizes[0] and sizes[1] and sizes[0][-1] != sizes[1][-1], sizes)
+
+    # The user's default shell starts when none is given.
+    log = run_browser(None, ms=4000, extra=script((2000, "type", "echo default-$((2+2))\r"), (3000, "screen", "")))
+    sc = screens(log)
+    check("the default shell starts", sc and "default-4" in sc[-1], sc[-1:])
+
+    # Full-screen programs: a screenshot of top, for the record.
+    def top():
+        window_id()
+        time.sleep(3.5)
+        screenshot("m2-top")
+    run_browser(None, ms=5000, extra={"UB_TEST_SHELL": BASH, **script((1800, "type", "top\r"))}, during=top)
+
+    # A shell that can't start, or ends at once, closes its terminal and
+    # says so in the bar if it was an error (D53): see scenario_shell_end.
+
+    # Endless output doesn't keep the terminal from responding.
+    log = run_browser(None, ms=9000, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((2000, "type", "yes flood\r"), (5000, "type", "\u0003"), (5500, "type", "echo after-$((6*7))\r"),
+                 (8000, "screen", ""))})
+    sc = screens(log)
+    check("Ctrl-C stops endless output promptly, and the shell responds", sc and "after-42" in sc[-1], sc[-1][-300:] if sc else sc)
+
     # Typing exit closes that terminal (D53), exactly as its close button
     # does. The same steps are run twice, ending e1 once by typing exit and
     # once by the pane's close, and the two outcomes are compared. The
@@ -789,47 +826,131 @@ def exit_or_close(how):
     })
     return seen
 
-    # Resizing reaches the shell.
-    def resize():
-        wid = window_id()
-        time.sleep(2.5)
-        xdo("windowsize", wid, "900", "600")
-    log = run_browser(None, ms=6000, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((1800, "type", "stty size\r"), (2200, "screen", ""),
-                 (4000, "type", "stty size\r"), (4500, "screen", ""))}, during=resize)
-    sc = screens(log)
-    sizes = [re.findall(r"^(\d+) (\d+)$", s, re.M) for s in sc]
-    check("the shell sees the window's size change",
-          len(sizes) == 2 and sizes[0] and sizes[1] and sizes[0][-1] != sizes[1][-1], sizes)
 
-    # The user's default shell starts when none is given.
-    log = run_browser(None, ms=4000, extra=script((2000, "type", "echo default-$((2+2))\r"), (3000, "screen", "")))
-    sc = screens(log)
-    check("the default shell starts", sc and "default-4" in sc[-1], sc[-1:])
+SHELL_END = ROOT / "tests" / "support" / "shell-end.sh"
+# A bar notice that says the shell ended with an error: it names an error,
+# the exit status, the signal, or that the shell couldn't start.
+ERROR_NOTICE = re.compile(r"error|status|signal|exit code|exited with|couldn.t start|failed to start|killed", re.I)
+NOT_AN_ADDRESS = "Not an address"
 
-    # Full-screen programs: a screenshot of top, for the record.
-    def top():
-        window_id()
-        time.sleep(3.5)
-        screenshot("m2-top")
-    run_browser(None, ms=5000, extra={"UB_TEST_SHELL": BASH, **script((1800, "type", "top\r"))}, during=top)
 
-    # A shell that can't start, or ends before its view is ready, says so.
-    log = run_browser(None, ms=4000, extra={"UB_TEST_SHELL": "/nonexistent/shell", **script((3000, "screen", ""))})
-    sc = screens(log)
-    check("a shell that can't start says so in the terminal", sc and "couldn't start" in sc[-1], sc[-1:])
-    log = run_browser(None, ms=4000, extra={"UB_TEST_SHELL": "/bin/true", **script((3000, "screen", ""))})
-    sc = screens(log)
-    check("a shell that ends at once says so in the terminal", sc and "has exited" in sc[-1], sc[-1:])
+def shell_end_run(label, shell, pidfile=None):
+    """One terminal, whose shell ends by itself. The steps after the end
+    observe: the shown terminal's text (5.5 s), a bar notice that has nothing
+    to do with the shell (typing a non-address, 5.7 s: a control that bar
+    notices are seen at all), then the pane's New (6.2 s: a control that the
+    browser still handles messages). Returns what was observed; `pre` is the
+    events before New."""
+    data = WORK / f"end-{time.time_ns()}"
+    seen = {"pid": None, "proc": [], "alive_before": False, "gone_after": False}
 
-    # Endless output doesn't keep the terminal from responding.
-    log = run_browser(None, ms=9000, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((2000, "type", "yes flood\r"), (5000, "type", "\u0003"), (5500, "type", "echo after-$((6*7))\r"),
-                 (8000, "screen", ""))})
-    sc = screens(log)
-    check("Ctrl-C stops endless output promptly, and the shell responds", sc and "after-42" in sc[-1], sc[-1][-300:] if sc else sc)
+    def watch():
+        start = time.time()
+        # The shell-end.sh shell starts at about 1 s and ends 3 s later; its
+        # PID is read and checked as soon as it is written.
+        while pidfile and not seen["pid"] and time.time() - start < 3.5:
+            if pidfile.exists() and pidfile.read_text().strip():
+                seen["pid"] = int(pidfile.read_text().strip())
+            time.sleep(0.05)
+        if seen["pid"]:
+            s = proc_state(seen["pid"])
+            seen["proc"].append(("before", round(time.time() - start, 1), s))
+            seen["alive_before"] = s is not None and s != "Z"
+            time.sleep(max(0, start + 6.0 - time.time()))
+            s = proc_state(seen["pid"])
+            seen["proc"].append(("after", round(time.time() - start, 1), s))
+            seen["gone_after"] = s is None or s == "Z"
+    log = run_browser(None, ms=8000, data_dir=data, during=watch, extra={
+        "UB_TEST_SHELL": shell,
+        **script((2200, "screen", ""),
+                 (5500, "screen", ""),
+                 (5700, "bar", {"type": "navigate", "input": "hello"}),
+                 (6200, "pane", {"type": "new-terminal"}),
+                 (7200, "screen", ""))})
+    ev = events(log)
+    i_new = next((i for i, e in enumerate(ev) if e["event"] == "pane-message"
+                  and "NewTerminal" in e["detail"]["message"]), None)
+    pre = ev[:i_new] if i_new is not None else ev
+    post = ev[i_new:] if i_new is not None else []
+    i_end = next((i for i, e in enumerate(pre) if e["event"] in ("shell-exited", "shell-failed")
+                  and e["detail"]["entry"] == "e1"), None)
+    after_end = pre[i_end:] if i_end is not None else []
+    arr = [e["detail"] for e in pre if e["event"] == "arrange"]
+    notices = [e["detail"]["notice"] for e in after_end if e["event"] == "address" and e["detail"]["notice"]]
+    f = data / "navigator.toml"
+    seen.update({
+        "ended": i_end is not None,
+        "stopped": [e["detail"]["entry"] for e in pre if e["event"] == "entry-stopped"],
+        "last_arrange": arr[-1] if arr else None,
+        "early_screen": [e["detail"]["text"] for e in pre if e["event"] == "screen"][:1],
+        "dead_screens": [e["detail"]["text"][-120:] for e in after_end
+                         if e["event"] == "screen" and e["detail"]["entry"] == "e1"],
+        "shell_notices": [n for n in notices if not n.startswith(NOT_AN_ADDRESS)],
+        "control_notice": any(n.startswith(NOT_AN_ADDRESS) for n in notices),
+        "opened_pre": [e["detail"]["entry"] for e in pre if e["event"] == "entry-opened"
+                       and e["detail"]["kind"] == "terminal"],
+        "opened_post": [e["detail"]["entry"] for e in post if e["event"] == "entry-opened"
+                        and e["detail"]["kind"] == "terminal"],
+        "new_handled": i_new is not None,
+        "ran_to_exit": any(e["event"] == "exit" for e in ev),
+        "nav": f.read_text() if f.exists() else "",
+    })
+    return seen
+
+
+def scenario_shell_end():
+    """D53: a shell that ends by itself closes its terminal as the close
+    button does; an error end gets a one-line bar notice, a clean one none;
+    a terminal whose shell ended is never replaced automatically, so a shell
+    that ends at once can't start an endless cycle of new terminals."""
+    cases = []  # (label, shell, error?, pidfile)
+    for label, args, error in [("exit 3 after running", "status 3", True),
+                               ("killed by a signal", "signal KILL", True),
+                               ("exit 0 after running", "status 0", False)]:
+        pf = WORK / f"pid-{time.time_ns()}"
+        cases.append((label, f"/bin/sh {SHELL_END} {pf} 3 {args}", error, pf))
+    cases += [("/bin/false at once", "/bin/false", True, None),
+              ("a shell that can't start", "/nonexistent/shell", True, None),
+              ("/bin/true at once", "/bin/true", False, None)]
+    for label, shell, error, pf in cases:
+        r = shell_end_run(label, shell, pf)
+        # Controls: the shell ended (as the browser saw it), and while it ran
+        # it was a real process the terminal showed; bar notices are seen in
+        # this run; the browser ran to its scheduled exit.
+        check(f"control ({label}): the browser saw the shell end", r["ended"], r["stopped"])
+        if pf:
+            check(f"control ({label}): the shell ran and the terminal showed it",
+                  r["early_screen"] and "SHELL-END-RUNNING" in r["early_screen"][0], r["early_screen"])
+            check(f"control ({label}): its process was running before it ended",
+                  r["pid"] is not None and r["alive_before"], r["proc"])
+        check(f"control ({label}): a bar notice (a typed non-address) is seen after the end",
+              r["control_notice"], r["shell_notices"])
+        check(f"control ({label}): the browser ran to its scheduled exit", r["ran_to_exit"], [])
+        # Claim 1: it closes as the close button does.
+        la = r["last_arrange"]
+        check(f"{label}: the terminal closes (entry stopped, not running, not shown)",
+              r["stopped"] == ["e1"] and la is not None and "e1" not in la["running"] and la["shown"] != "e1",
+              (r["stopped"], la))
+        check(f"{label}: the closed entry stays listed", 'id = "e1"' in r["nav"], r["nav"])
+        check(f"{label}: the dead terminal's text isn't shown afterwards", r["dead_screens"] == [], r["dead_screens"])
+        if pf:
+            check(f"{label}: the shell's process is gone", r["gone_after"], r["proc"])
+        # Claim 2: an error gets a one-line notice; a clean exit none.
+        if error:
+            check(f"{label}: the bar shows a one-line notice that the shell ended with an error",
+                  any(ERROR_NOTICE.search(n) and "\n" not in n for n in r["shell_notices"]), r["shell_notices"])
+        else:
+            check(f"{label}: no notice appears in the bar", r["shell_notices"] == [], r["shell_notices"])
+        # Claim 3: no automatic replacement. Before New, only the launch
+        # terminal was made; New makes exactly one more (whose shell ends
+        # the same way, and isn't replaced either).
+        check(f"{label}: no terminal is made automatically (only the launch one, through 6.2 s)",
+              r["opened_pre"] == ["e1"], r["opened_pre"])
+        check(f"control ({label}): the pane's New is handled afterwards and makes one terminal",
+              r["new_handled"] and r["opened_post"][:1] == ["e2"], r["opened_post"])
+        check(f"{label}: the new terminal isn't replaced automatically either (2 made in all)",
+              r["new_handled"] and len(r["opened_pre"]) + len(r["opened_post"]) == 2,
+              (r["opened_pre"], r["opened_post"]))
 
 
 def scenario_paste():
@@ -1155,6 +1276,7 @@ def scenario_navigator_writes():
 
 SCENARIOS = {
     "terminal": scenario_terminal,
+    "shell-end": scenario_shell_end,
     "paste": scenario_paste,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,
