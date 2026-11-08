@@ -7,6 +7,7 @@
 //! and keep running (D30).
 
 mod platform;
+#[path = "../tangled/testlog.rs"]
 mod testlog;
 mod views;
 
