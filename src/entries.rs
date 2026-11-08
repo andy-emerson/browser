@@ -20,6 +20,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 pub const FORMAT_VERSION: u32 = 1;
+/// Longest title kept, in characters, and longest URL kept, in bytes.
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_URL: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -132,7 +135,10 @@ impl Entries {
     pub fn launch(&mut self) -> Effects {
         let terminal = match self.list.iter().find(|e| e.kind == Kind::Terminal) {
             Some(e) => e.id.clone(),
-            None => self.add(Kind::Terminal, "Terminal", ""),
+            None => {
+                let title = self.terminal_title();
+                self.add(Kind::Terminal, &title, "")
+            }
         };
         self.show(&terminal)
     }
@@ -164,8 +170,7 @@ impl Entries {
 
     /// Makes a terminal entry and shows it.
     pub fn new_terminal(&mut self) -> (String, Effects) {
-        let n = self.list.iter().filter(|e| e.kind == Kind::Terminal).count() + 1;
-        let title = if n == 1 { "Terminal".to_string() } else { format!("Terminal {n}") };
+        let title = self.terminal_title();
         let id = self.add(Kind::Terminal, &title, "");
         let fx = self.show(&id);
         (id, fx)
@@ -211,9 +216,8 @@ impl Entries {
         self.list.retain(|e| e.id != id);
         self.open.remove(id);
         self.history.retain(|h| h != id);
-        // Deleting the last terminal: one is made again, since the terminal
-        // is the launch view and must always be reachable.
-        if self.shown.as_deref() == Some(id) || self.shown.is_none() {
+        // If the deleted entry was all there was to show, show a terminal (D23).
+        if self.shown().is_none() {
             let mut more = self.launch();
             more.stop = fx.stop;
             return more;
@@ -222,21 +226,40 @@ impl Entries {
     }
 
     /// The entry to show after `leaving` stops: the most recent other click
-    /// that is still open, else the first terminal (made if none).
+    /// that is still open, else another terminal, else a new terminal. Never
+    /// `leaving` itself: a closed entry stays closed.
     fn next_to_show(&mut self, leaving: &str) -> String {
         if let Some(prev) = self.history.iter().rev().find(|h| *h != leaving && self.open.contains(*h)) {
             return prev.clone();
         }
         match self.list.iter().find(|e| e.kind == Kind::Terminal && e.id != leaving) {
             Some(e) => e.id.clone(),
-            None => match self.list.iter().find(|e| e.kind == Kind::Terminal) {
-                Some(e) => e.id.clone(),
-                None => self.add(Kind::Terminal, "Terminal", ""),
-            },
+            None => {
+                let title = self.terminal_title();
+                self.add(Kind::Terminal, &title, "")
+            }
         }
     }
 
+    /// "Terminal", or "Terminal N" with the smallest N not already used.
+    fn terminal_title(&self) -> String {
+        let used = |t: &str| self.list.iter().any(|e| e.title == t);
+        if !used("Terminal") {
+            return "Terminal".to_string();
+        }
+        (2..).map(|n| format!("Terminal {n}")).find(|t| !used(t)).expect("a free name")
+    }
+
+    /// The entry's view couldn't be built: it isn't running, so a later
+    /// click tries again.
+    pub fn failed_to_open(&mut self, id: &str) {
+        self.open.remove(id);
+    }
+
     pub fn set_url(&mut self, id: &str, url: &str) -> bool {
+        if url.len() > MAX_URL {
+            return false;
+        }
         match self.list.iter_mut().find(|e| e.id == id) {
             Some(e) if e.url != url => {
                 e.url = url.to_string();
@@ -247,10 +270,10 @@ impl Entries {
     }
 
     pub fn set_title(&mut self, id: &str, title: &str) -> bool {
-        let title = title.trim();
+        let title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
         match self.list.iter_mut().find(|e| e.id == id) {
             Some(e) if !title.is_empty() && e.title != title => {
-                e.title = title.chars().take(200).collect();
+                e.title = title;
                 true
             }
             _ => false,
@@ -258,9 +281,10 @@ impl Entries {
     }
 }
 
-/// Entry ids are `e` followed by digits.
+/// Entry ids are `e` followed by 1 to 9 digits, without a leading zero.
 pub fn valid_id(id: &str) -> bool {
-    id.len() > 1 && id.len() <= 20 && id.starts_with('e') && id[1..].chars().all(|c| c.is_ascii_digit())
+    let digits = id.strip_prefix('e').unwrap_or("");
+    (1..=9).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()) && !digits.starts_with('0')
 }
 
 #[cfg(test)]
@@ -400,7 +424,7 @@ kind = "page"
     }
 
     #[test]
-    fn deleting_the_last_terminal_makes_a_new_one() {
+    fn deleting_the_last_shown_terminal_makes_a_new_one() {
         let mut e = Entries::from_toml("version = 1").unwrap();
         e.launch();
         let only = e.shown().unwrap().id.clone();
@@ -447,6 +471,117 @@ kind = "page"
     }
 
     #[test]
+    fn closing_the_only_terminal_stops_it_and_shows_a_new_one() {
+        let mut e = Entries::from_toml("version = 1").unwrap();
+        e.launch();
+        let fx = e.close("e1");
+        assert_eq!(fx.stop, ["e1"]);
+        assert!(!e.is_open("e1"), "a closed entry stays closed");
+        let shown = e.shown().unwrap().id.clone();
+        assert_ne!(shown, "e1");
+        assert_eq!(fx.open, [shown]);
+    }
+
+    #[test]
+    fn deleting_a_hidden_last_terminal_keeps_what_is_shown() {
+        let mut e = sample();
+        e.launch();
+        e.show("e2");
+        let fx = e.delete("e1");
+        assert_eq!(fx.stop, ["e1"]);
+        assert_eq!(e.shown().unwrap().id, "e2");
+    }
+
+    #[test]
+    fn after_several_closes_the_most_recent_open_click_is_shown() {
+        let mut e = sample();
+        e.launch();
+        e.show("e2");
+        e.show("e5");
+        e.show("e1");
+        e.show("e5");
+        e.close("e5");
+        assert_eq!(e.shown().unwrap().id, "e1");
+        e.close("e1");
+        assert_eq!(e.shown().unwrap().id, "e2");
+    }
+
+    #[test]
+    fn a_url_typed_into_an_empty_new_page_goes_to_that_page() {
+        let mut e = sample();
+        let (id, _) = e.new_page();
+        let (target, fx) = e.typed("https://example.com/");
+        assert_eq!(target, id);
+        assert_eq!(fx, Effects::default());
+    }
+
+    #[test]
+    fn unknown_ids_are_not_updated() {
+        let mut e = sample();
+        assert!(!e.set_url("e99", "https://x/"));
+        assert!(!e.set_title("e99", "x"));
+    }
+
+    #[test]
+    fn overlong_urls_are_not_kept() {
+        let mut e = sample();
+        assert!(!e.set_url("e2", &format!("https://x/{}", "a".repeat(MAX_URL))));
+    }
+
+    #[test]
+    fn a_long_title_counts_as_changed_only_once() {
+        let mut e = sample();
+        let long = "x".repeat(500);
+        assert!(e.set_title("e2", &long));
+        assert!(!e.set_title("e2", &long));
+    }
+
+    #[test]
+    fn terminal_names_are_not_repeated() {
+        let mut e = Entries::from_toml("version = 1").unwrap();
+        e.launch();
+        let (t2, _) = e.new_terminal();
+        let (t3, _) = e.new_terminal();
+        e.delete(&t2);
+        let (t4, _) = e.new_terminal();
+        assert_eq!(e.get(&t3).unwrap().title, "Terminal 3");
+        assert_eq!(e.get(&t4).unwrap().title, "Terminal 2");
+    }
+
+    #[test]
+    fn a_failed_entry_is_retried_on_the_next_click() {
+        let mut e = sample();
+        e.launch();
+        e.show("e2");
+        e.failed_to_open("e2");
+        e.show("e1");
+        assert_eq!(e.show("e2").open, ["e2"]);
+    }
+
+    #[test]
+    fn changes_survive_the_file_in_order_with_folders() {
+        let mut e = sample();
+        e.launch();
+        let (p, _) = e.new_page();
+        e.set_url(&p, "https://new.example/");
+        e.delete("e2");
+        let again = Entries::from_toml(&e.to_toml()).unwrap();
+        assert_eq!(again.list(), e.list());
+        assert_eq!(again.list().iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["e1", "e5", p.as_str()]);
+    }
+
+    #[test]
+    fn hostile_titles_and_urls_round_trip() {
+        let mut e = sample();
+        for t in ["\"quoted\" \\ back", "line\nbreak", "[[entry]]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\n"] {
+            e.set_title("e2", t);
+            e.set_url("e5", &format!("https://x/{t}"));
+            let again = Entries::from_toml(&e.to_toml()).unwrap();
+            assert_eq!(again.list(), e.list(), "{t:?}");
+        }
+    }
+
+    #[test]
     fn titles_are_trimmed_and_bounded() {
         let mut e = sample();
         assert!(!e.set_title("e2", "   "));
@@ -460,5 +595,6 @@ kind = "page"
         assert_eq!(e.show("e99"), Effects::default());
         assert_eq!(e.delete("e99"), Effects::default());
         assert!(!valid_id("x1") && !valid_id("e") && !valid_id("e1a") && valid_id("e12"));
+        assert!(!valid_id("e01") && !valid_id("e0") && !valid_id("e1234567890"));
     }
 }

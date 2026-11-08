@@ -30,6 +30,10 @@ use untitled::pty::Pty;
 use untitled::{address, content_rules, layout, paste, policy};
 
 /// Events delivered to the event loop from view callbacks and shells.
+///
+/// The `id` of an event from a view or shell is that view's key,
+/// `<entry>#<generation>`, so an event from a view already stopped never
+/// reaches the view that replaced it (see `Browser::resolve`).
 #[derive(Debug)]
 pub enum AppEvent {
     /// A validated message from the navigation bar.
@@ -63,6 +67,9 @@ const POLL: Duration = Duration::from_millis(250);
 /// Most shell output kept for a terminal view that hasn't loaded yet.
 const MAX_PENDING_OUTPUT: usize = 1024 * 1024;
 
+/// Changes a page makes (its address, its title) are saved at most this often.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+
 fn data_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("UB_DATA_DIR") {
         return PathBuf::from(dir);
@@ -85,9 +92,13 @@ fn reason_text(reason: policy::Reason) -> &'static str {
 
 /// A page entry's running view.
 struct PageView {
+    gen: u64,
     view: WebView,
     nav: Rc<RefCell<Navigator>>,
     loading: bool,
+    /// An address was asked for, so the page isn't an empty new page even
+    /// before anything commits.
+    requested: bool,
 }
 
 impl PageView {
@@ -120,6 +131,7 @@ impl PageView {
 
 /// A terminal entry's running view and shell.
 struct TerminalView {
+    gen: u64,
     view: WebView,
     pty: Option<Pty>,
     ready: bool,
@@ -132,6 +144,13 @@ enum Running {
 }
 
 impl Running {
+    fn gen(&self) -> u64 {
+        match self {
+            Running::Page(p) => p.gen,
+            Running::Terminal(t) => t.gen,
+        }
+    }
+
     fn view(&self) -> &WebView {
         match self {
             Running::Page(p) => &p.view,
@@ -155,6 +174,14 @@ struct Browser {
     /// A notice for the pane (a damaged navigator file), until the user acts.
     pane_notice: String,
     last_bar: String,
+    /// The generation the next view gets.
+    next_gen: u64,
+    /// The navigator has changes not yet written.
+    dirty: bool,
+    last_save: Instant,
+    /// The navigator file couldn't be moved aside, so it isn't written over.
+    no_save: bool,
+    save_failure_reported: bool,
 }
 
 impl Browser {
@@ -209,12 +236,60 @@ impl Browser {
         );
     }
 
-    fn save(&self) {
+    /// The entry id of a view key, if that view is still the entry's
+    /// running view.
+    fn resolve(&self, key: &str) -> Option<String> {
+        let (id, gen) = key.split_once('#')?;
+        let gen: u64 = gen.parse().ok()?;
+        match self.running.get(id) {
+            Some(r) if r.gen() == gen => Some(id.to_string()),
+            _ => {
+                testlog::event("stale-event", serde_json::json!({ "key": key }));
+                None
+            }
+        }
+    }
+
+    /// Notes a change to save; it is written by the next `flush` due.
+    fn save_soon(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Writes the navigator now: whole, synced, then renamed over the old
+    /// file, so a crash leaves the old file or the new one.
+    fn save(&mut self) {
+        self.dirty = true;
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        if !self.dirty || self.no_save {
+            return;
+        }
+        self.dirty = false;
+        self.last_save = Instant::now();
         let path = self.data.join("navigator.toml");
-        let tmp = self.data.join("navigator.toml.tmp");
-        let _ = std::fs::create_dir_all(&self.data);
-        if std::fs::write(&tmp, self.entries.to_toml()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        let tmp = self.data.join(format!("navigator.toml.tmp-{}", std::process::id()));
+        let write = || -> std::io::Result<()> {
+            use std::io::Write as _;
+            std::fs::create_dir_all(&self.data)?;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(self.entries.to_toml().as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &path)
+        };
+        match write() {
+            Ok(()) => testlog::event("navigator-saved", serde_json::json!({})),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                eprintln!("navigator couldn't be saved: {e}");
+                testlog::event("navigator-save-failed", serde_json::json!({ "error": e.to_string() }));
+                if !self.save_failure_reported {
+                    self.save_failure_reported = true;
+                    self.pane_notice = format!("The navigator couldn't be saved ({e}).");
+                    self.push_pane();
+                }
+            }
         }
     }
 
@@ -225,25 +300,34 @@ impl Browser {
             self.running.remove(id);
             testlog::event("entry-stopped", serde_json::json!({ "entry": id }));
         }
+        let mut failed = false;
         for id in &fx.open {
-            self.open(id);
+            if !self.open(id) {
+                // Not running, so a later click tries again.
+                self.entries.failed_to_open(id);
+                failed = true;
+            }
         }
         self.arrange();
         self.save();
         self.push_pane();
-        self.push_bar("");
+        self.push_bar(if failed { "This entry couldn't be opened. Click it to try again." } else { "" });
     }
 
-    fn open(&mut self, id: &str) {
-        let Some(entry) = self.entries.get(id).cloned() else { return };
+    /// Starts an entry's view; false if it couldn't be built.
+    fn open(&mut self, id: &str) -> bool {
+        let Some(entry) = self.entries.get(id).cloned() else { return false };
         let l = self.layout();
+        let gen = self.next_gen;
+        self.next_gen += 1;
+        let key = format!("{id}#{gen}");
         match entry.kind {
             Kind::Page => {
                 let nav = Rc::new(RefCell::new(Navigator::default()));
                 let view = match views::build_content_view(
                     &self.container,
                     &mut self.context,
-                    id.to_string(),
+                    key,
                     l.content,
                     nav.clone(),
                     self.proxy.clone(),
@@ -251,17 +335,22 @@ impl Browser {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("content view failed: {e}");
-                        return;
+                        testlog::event("entry-open-failed", serde_json::json!({ "entry": id }));
+                        return false;
                     }
                 };
                 platform::harden_content_view(&view);
                 // The rules apply before the view loads anything.
                 if let Err(e) = self.rules.apply(&view) {
                     eprintln!("content rules failed to apply: {e}");
-                    return;
+                    testlog::event("entry-open-failed", serde_json::json!({ "entry": id }));
+                    return false;
                 }
                 let _ = view.set_visible(false);
-                self.running.insert(id.to_string(), Running::Page(PageView { view, nav, loading: false }));
+                self.running.insert(
+                    id.to_string(),
+                    Running::Page(PageView { gen, view, nav, loading: false, requested: false }),
+                );
                 testlog::event("entry-opened", serde_json::json!({ "entry": id, "kind": "page" }));
                 // Clicking a saved page is the user asking for it.
                 if !entry.url.is_empty() {
@@ -269,16 +358,17 @@ impl Browser {
                 }
             }
             Kind::Terminal => {
-                let view = match views::build_terminal(&self.container, id.to_string(), l.content, self.proxy.clone()) {
+                let view = match views::build_terminal(&self.container, key.clone(), l.content, self.proxy.clone()) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("terminal view failed: {e}");
-                        return;
+                        testlog::event("entry-open-failed", serde_json::json!({ "entry": id }));
+                        return false;
                     }
                 };
                 let _ = view.set_visible(false);
                 let (out_proxy, exit_proxy) = (self.proxy.clone(), self.proxy.clone());
-                let (out_id, exit_id) = (id.to_string(), id.to_string());
+                let (out_id, exit_id) = (key.clone(), key);
                 let program = std::env::var("UB_TEST_SHELL").ok();
                 let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
                 let pty = Pty::spawn(
@@ -301,11 +391,12 @@ impl Browser {
                 };
                 self.running.insert(
                     id.to_string(),
-                    Running::Terminal(TerminalView { view, pty, ready: false, pending: Vec::new() }),
+                    Running::Terminal(TerminalView { gen, view, pty, ready: false, pending: Vec::new() }),
                 );
                 testlog::event("entry-opened", serde_json::json!({ "entry": id, "kind": "terminal" }));
             }
         }
+        true
     }
 
     fn shown_page(&self) -> Option<(&str, &PageView)> {
@@ -318,18 +409,19 @@ impl Browser {
 
     fn push_bar(&mut self, notice: &str) {
         let terminal = matches!(self.entries.shown().map(|e| e.kind), Some(Kind::Terminal));
-        let (url, loading, back, forward) = match self.shown_page() {
+        let (url, loading, requested, back, forward) = match self.shown_page() {
             Some((_, p)) => (
                 p.shown_url(),
                 p.loading,
+                p.requested,
                 p.view.can_go_back().unwrap_or(false),
                 p.view.can_go_forward().unwrap_or(false),
             ),
-            None => (String::new(), false, false, false),
+            None => (String::new(), false, false, false, false),
         };
         let d = address::display(&url);
         let state = ChromeState {
-            empty_page: !terminal && url.is_empty() && !loading,
+            empty_page: !terminal && url.is_empty() && !loading && !requested,
             url,
             before: d.before,
             domain: d.domain,
@@ -385,7 +477,7 @@ impl Browser {
     /// first, because some addresses (`javascript:`) never reach the
     /// engine's navigation check.
     fn navigate_user(&mut self, id: &str, url: &str) {
-        let Some(Running::Page(page)) = self.running.get(id) else { return };
+        let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
         let committed = page.nav.borrow().committed().map(str::to_string);
         let decision = policy::classify(url, policy::Kind::TopLevel { user_initiated: true }, committed.as_deref());
         if let policy::Decision::Refuse(reason) = decision {
@@ -397,6 +489,7 @@ impl Browser {
             return;
         }
         page.nav.borrow_mut().user_action(url, Instant::now());
+        page.requested = true;
         let _ = page.view.load_url(url);
     }
 
@@ -418,6 +511,16 @@ impl Browser {
             ChromeMessage::Navigate { input } => match address::normalize_input(&input) {
                 Some(url) => {
                     let url = navigation::canonical(&url);
+                    // An address the policy refuses never becomes an entry.
+                    let decision = policy::classify(&url, policy::Kind::TopLevel { user_initiated: true }, None);
+                    if let policy::Decision::Refuse(reason) = decision {
+                        testlog::event(
+                            "navigation",
+                            serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") }),
+                        );
+                        self.push_bar(reason_text(reason));
+                        return;
+                    }
                     let (id, fx) = self.entries.typed(&url);
                     let created = !fx.open.is_empty();
                     // A new entry loads its URL when it opens.
@@ -534,15 +637,19 @@ impl Browser {
         }
     }
 
-    /// Re-reads the shown page's engine state and pushes it if it changed.
+    /// Re-reads the shown page's engine state and pushes it if it changed,
+    /// and writes the navigator if a change is due.
     fn poll(&mut self) {
         self.push_bar("");
         let shown = self.shown_page().map(|(id, p)| (id.to_string(), p.shown_url()));
         if let Some((id, url)) = shown {
             if !url.is_empty() && self.entries.set_url(&id, &url) {
-                self.save();
+                self.save_soon();
                 self.push_pane();
             }
+        }
+        if self.last_save.elapsed() >= SAVE_EVERY {
+            self.flush();
         }
     }
 }
@@ -634,6 +741,26 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
     }
 }
 
+/// Turns the view key in an event into its entry id, or drops the event if
+/// its view has been stopped.
+fn resolve_event(browser: &Browser, event: AppEvent) -> Option<AppEvent> {
+    use AppEvent::*;
+    let r = |key: String| browser.resolve(&key);
+    Some(match event {
+        Chrome(m) => Chrome(m),
+        Pane(m) => Pane(m),
+        Terminal { id, message } => Terminal { id: r(id)?, message },
+        PageLoad { id, started, url } => PageLoad { id: r(id)?, started, url },
+        Refused { id, url, reason } => Refused { id: r(id)?, url, reason },
+        PopupRefused { id } => PopupRefused { id: r(id)? },
+        DownloadRefused { id } => DownloadRefused { id: r(id)? },
+        LoadBegan { id } => LoadBegan { id: r(id)? },
+        Title { id, title } => Title { id: r(id)?, title },
+        PtyOutput { id, bytes } => PtyOutput { id: r(id)?, bytes },
+        PtyExited { id } => PtyExited { id: r(id)? },
+    })
+}
+
 fn main() {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -663,26 +790,37 @@ fn main() {
     // The navigator. A file that can't be read is kept aside, not lost (D31).
     let path = data.join("navigator.toml");
     let mut pane_notice = String::new();
-    let entries = match std::fs::read_to_string(&path) {
-        Err(_) => Entries::default(),
-        Ok(text) => match Entries::from_toml(&text) {
-            Ok(e) => e,
-            Err(damaged) => {
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let kept = data.join(format!("navigator.toml.damaged-{stamp}"));
-                let _ = std::fs::rename(&path, &kept);
-                pane_notice = format!(
-                    "Your saved navigator couldn't be read ({}). It was kept as {}, and the navigator starts empty.",
-                    damaged.0,
-                    kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-                );
-                testlog::event("navigator-damaged", serde_json::json!({ "kept": kept }));
-                Entries::default()
-            }
-        },
+    let mut no_save = false;
+    let read = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Entries::default()),
+        Err(e) => Err(e.to_string()),
+        Ok(text) => Entries::from_toml(&text).map_err(|damaged| damaged.0),
+    };
+    let entries = match read {
+        Ok(e) => e,
+        Err(why) => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let kept = data.join(format!("navigator.toml.damaged-{stamp}"));
+            let kept_name = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            pane_notice = match std::fs::rename(&path, &kept) {
+                Ok(()) => format!(
+                    "Your saved navigator couldn't be read ({why}). It was kept as {kept_name}, and the navigator starts empty."
+                ),
+                Err(e) => {
+                    // Never write over a file that couldn't be kept.
+                    no_save = true;
+                    format!(
+                        "Your saved navigator couldn't be read ({why}) or moved aside ({e}). \
+                         The navigator starts empty, and changes won't be saved until the browser restarts."
+                    )
+                }
+            };
+            testlog::event("navigator-damaged", serde_json::json!({ "kept": kept, "saving": !no_save }));
+            Entries::default()
+        }
     };
 
     let (w, h): (u32, u32) = {
@@ -709,6 +847,11 @@ fn main() {
         running: HashMap::new(),
         pane_notice,
         last_bar: String::new(),
+        next_gen: 1,
+        dirty: false,
+        last_save: Instant::now(),
+        no_save,
+        save_failure_reported: false,
     };
     // At launch the terminal is shown (D23).
     let fx = browser.entries.launch();
@@ -716,6 +859,8 @@ fn main() {
     if !browser.pane_notice.is_empty() {
         browser.pane_open = true;
         browser.arrange();
+        browser.push_pane();
+        browser.push_bar("");
     }
 
     // Test hooks.
@@ -744,12 +889,16 @@ fn main() {
         }
         *control_flow = ControlFlow::WaitUntil(next_poll);
         if exit_at.map_or(false, |t| Instant::now() >= t) {
+            browser.flush();
             testlog::event("exit", serde_json::json!({}));
             *control_flow = ControlFlow::Exit;
             return;
         }
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                browser.flush();
+                *control_flow = ControlFlow::Exit
+            }
             Event::WindowEvent { event: WindowEvent::Resized(physical), .. } => {
                 let physical: PhysicalSize<u32> = physical;
                 let logical: LogicalSize<u32> = physical.to_logical(browser.window.scale_factor());
@@ -770,25 +919,26 @@ fn main() {
                     }),
                 );
             }
-            Event::UserEvent(event) => match event {
-                AppEvent::Chrome(message) => browser.handle_chrome(message),
-                AppEvent::Pane(message) => browser.handle_pane(message),
-                AppEvent::Terminal { id, message } => browser.handle_terminal(&id, message),
-                AppEvent::PtyOutput { id, bytes } => browser.handle_output(&id, bytes),
-                AppEvent::PtyExited { id } => {
+            Event::UserEvent(event) => match resolve_event(&browser, event) {
+                None => {}
+                Some(AppEvent::Chrome(message)) => browser.handle_chrome(message),
+                Some(AppEvent::Pane(message)) => browser.handle_pane(message),
+                Some(AppEvent::Terminal { id, message }) => browser.handle_terminal(&id, message),
+                Some(AppEvent::PtyOutput { id, bytes }) => browser.handle_output(&id, bytes),
+                Some(AppEvent::PtyExited { id }) => {
                     testlog::event("shell-exited", serde_json::json!({ "entry": id }));
                     if let Some(Running::Terminal(t)) = browser.running.get_mut(&id) {
                         t.pty = None;
                         let _ = t.view.evaluate_script("window.ub && window.ub.exited();");
                     }
                 }
-                AppEvent::PageLoad { id, started, url } => {
+                Some(AppEvent::PageLoad { id, started, url }) => {
                     if let Some(Running::Page(p)) = browser.running.get_mut(&id) {
                         p.loading = started;
                     }
                     testlog::event("page-load", serde_json::json!({ "entry": id, "started": started, "url": url }));
                     if started && browser.entries.set_url(&id, &url) {
-                        browser.save();
+                        browser.save_soon();
                         browser.push_pane();
                     }
                     if !started {
@@ -796,29 +946,29 @@ fn main() {
                     }
                     browser.push_bar("");
                 }
-                AppEvent::LoadBegan { id } => {
+                Some(AppEvent::LoadBegan { id }) => {
                     if let Some(Running::Page(p)) = browser.running.get_mut(&id) {
                         p.loading = true;
                     }
                     browser.push_bar("");
                 }
-                AppEvent::Title { id, title } => {
+                Some(AppEvent::Title { id, title }) => {
                     if browser.entries.set_title(&id, &title) {
-                        browser.save();
+                        browser.save_soon();
                         browser.push_pane();
                     }
                 }
-                AppEvent::Refused { id, reason, .. } => {
+                Some(AppEvent::Refused { id, reason, .. }) => {
                     if browser.entries.shown().map(|e| e.id == id).unwrap_or(false) {
                         browser.push_bar(reason_text(reason));
                     }
                 }
-                AppEvent::PopupRefused { id } => {
+                Some(AppEvent::PopupRefused { id }) => {
                     if browser.entries.shown().map(|e| e.id == id).unwrap_or(false) {
                         browser.push_bar("Refused: the page tried to open a new window");
                     }
                 }
-                AppEvent::DownloadRefused { id } => {
+                Some(AppEvent::DownloadRefused { id }) => {
                     if browser.entries.shown().map(|e| e.id == id).unwrap_or(false) {
                         browser.push_bar("Refused: downloads aren't available yet");
                     }

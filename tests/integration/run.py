@@ -665,17 +665,46 @@ def scenario_pane_and_navigator():
                  (6500, "pane", {"type": "close", "id": "e2"}),
                  (8500, "pane", {"type": "delete", "id": "e2"}))})
     ev = events(log)
-    t0 = next((e for e in ev if e["event"] == "pane-message" and "Show" in e["detail"]["message"]), None)
-    ticks = [e for e in server_log() if e["path"].startswith("/tick")]
-    # Server log entries have no times; count ticks by run phase from the page's own counter.
-    ns = sorted(int(e["path"].split("=")[1]) for e in ticks)
+    t_hide = next((e["t"] for e in ev if e["event"] == "pane-message" and "Show" in e["detail"]["message"]), None)
+    t_close = next((e["t"] for e in ev if e["event"] == "pane-message" and "Close" in e["detail"]["message"]), None)
+    ticks = [e["t"] for e in server_log() if e["path"].startswith("/tick")]
     check("a typed address over the terminal makes a page entry", any(e["event"] == "entry-opened" and e["detail"]["entry"] == "e2" for e in ev), [])
-    check("the page keeps running while hidden (about 3 s hidden, at 3 ticks a second)", ns and max(ns) >= 15, ns[-3:])
-    check("closing stops it (no more than ~7 s of ticks in total)", ns and max(ns) <= 24, ns[-3:])
+    hidden = [t for t in ticks if t_hide and t_close and t_hide + 0.5 < t < t_close] if t_hide and t_close else []
+    after = [t for t in ticks if t_close and t > t_close + 0.7]
+    check("the page keeps running while hidden (3 s hidden)", len(hidden) >= 5, (len(hidden), t_hide, t_close))
+    check("closing stops it", t_close is not None and after == [], len(after))
     stopped = [e for e in ev if e["event"] == "entry-stopped"]
     check("closing stops the entry's view", any(e["detail"]["entry"] == "e2" for e in stopped), stopped)
     nav = (data / "navigator.toml").read_text()
     check("deleting removes it from the navigator", "e2" not in nav, nav)
+
+    # A refused typed address makes no entry; closing the only terminal shows
+    # a new one, and the old shell's last events don't reach it.
+    data = WORK / f"refused-{time.time_ns()}"
+    log = run_browser(None, ms=6000, data_dir=data, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "http://public.test/"}),
+                 (2500, "pane", {"type": "close", "id": "e1"}))})
+    ev = events(log)
+    opened = [e["detail"] for e in ev if e["event"] == "entry-opened"]
+    nav = (data / "navigator.toml").read_text()
+    check("a typed address the policy refuses makes no entry",
+          not any(o["kind"] == "page" for o in opened) and 'kind = "page"' not in nav, (opened, nav))
+    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
+    check("closing the only terminal shows a new one, not the closed one",
+          arr and arr[-1]["shown"] == "e2" and arr[-1]["running"] == ["e2"], arr[-1:])
+    exited = [e for e in ev if e["event"] == "shell-exited"]
+    check("the closed shell's exit doesn't reach its replacement", exited == [], exited)
+
+    # Changes a page makes are saved in batches, not on every change.
+    data = WORK / f"batched-{time.time_ns()}"
+    log = run_browser(None, ms=7000, data_dir=data, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/title-flood"}))})
+    saves = [e for e in events(log) if e["event"] == "navigator-saved"]
+    nav = (data / "navigator.toml").read_text()
+    check("a page changing its title often is saved at most about once a second", 0 < len(saves) <= 9, len(saves))
+    check("its last title is saved", 'title = "Title 50"' in nav, nav)
 
     # Relaunch: the navigator and its order survive; the terminal is shown;
     # no page loads until clicked.

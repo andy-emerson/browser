@@ -137,7 +137,7 @@ pub fn build_pane(container: &Container, bounds: layout::Rect, proxy: EventLoopP
     build_trusted_view(container, PANE_PAGE, bounds, proxy, |raw| ipc::parse_pane(raw).map(AppEvent::Pane))
 }
 
-/// A terminal view for entry `id`.
+/// A terminal view; `id` is its view key.
 pub fn build_terminal(
     container: &Container,
     id: String,
@@ -149,13 +149,18 @@ pub fn build_terminal(
     })
 }
 
+/// The entry id of a view key (`<entry>#<generation>`), for logs.
+fn entry_of(key: &str) -> &str {
+    key.split('#').next().unwrap_or(key)
+}
+
 /// Judges one navigation of a content view and reports it.
 fn judge(id: &str, nav: &RefCell<Navigator>, proxy: &EventLoopProxy<AppEvent>, url: String, info: NavInfo) -> bool {
     let judgement = nav.borrow_mut().decide(&url, info, std::time::Instant::now());
     testlog::event(
         "navigation",
         serde_json::json!({
-            "entry": id, "url": url, "user": judgement.user, "redirect": info.is_redirect, "form": info.is_form,
+            "entry": entry_of(id), "url": url, "user": judgement.user, "redirect": info.is_redirect, "form": info.is_form,
             "decision": format!("{:?}", judgement.decision),
         }),
     );
@@ -168,7 +173,7 @@ fn judge(id: &str, nav: &RefCell<Navigator>, proxy: &EventLoopProxy<AppEvent>, u
     }
 }
 
-/// A content view for entry `id`. It must never get a message handler.
+/// A content view; `id` is its view key. It must never get a message handler.
 ///
 /// Every navigation, of the page and of its frames (the engine doesn't tell
 /// them apart), goes through `judge`. On Linux WebKit's own policy hook is
@@ -188,7 +193,7 @@ pub fn build_content_view(
             let (id, proxy) = (id.clone(), proxy.clone());
             move |url, _| {
                 // Pop-ups are refused until the banner arrives (M7, D12).
-                testlog::event("new-window-refused", serde_json::json!({ "entry": id, "url": url }));
+                testlog::event("new-window-refused", serde_json::json!({ "entry": entry_of(&id), "url": url }));
                 let _ = proxy.send_event(AppEvent::PopupRefused { id: id.clone() });
                 NewWindowResponse::Deny
             }
@@ -197,7 +202,7 @@ pub fn build_content_view(
             let (id, proxy) = (id.clone(), proxy.clone());
             move |url, _path| {
                 // Downloads are refused until G9 decides where they go (M5).
-                testlog::event("download-refused", serde_json::json!({ "entry": id, "url": url }));
+                testlog::event("download-refused", serde_json::json!({ "entry": entry_of(&id), "url": url }));
                 let _ = proxy.send_event(AppEvent::DownloadRefused { id: id.clone() });
                 false
             }
@@ -235,7 +240,7 @@ pub fn build_content_view(
             use crate::platform::MainLoad;
             match event {
                 MainLoad::Started(url) => {
-                    testlog::event("main-load-started", serde_json::json!({ "entry": id, "url": url }));
+                    testlog::event("main-load-started", serde_json::json!({ "entry": entry_of(&id), "url": url }));
                     nav.borrow_mut().main_load_started(&url);
                     let _ = proxy.send_event(AppEvent::LoadBegan { id: id.clone() });
                 }

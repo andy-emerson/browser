@@ -130,6 +130,10 @@ addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 30
     "/timer": """<!doctype html><title>Timer page</title><script>
 let n = 0; setInterval(() => { fetch('/tick?n=' + (n++)); }, 300);
 </script>""",
+    # Changes its title 50 times in about 2.5 s (saves must be batched).
+    "/title-flood": """<!doctype html><title>Title 0</title><script>
+let n = 0; const t = setInterval(() => { document.title = 'Title ' + (++n); if (n >= 50) clearInterval(t); }, 50);
+</script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>
 // After load, so only the browser's polling can notice it.
@@ -144,11 +148,13 @@ def make_handler(port):
             pass
 
         def do_GET(self):
+            import time as _time
             entry = {
                 "port": port,
                 "host": self.headers.get("Host", ""),
                 "path": self.path,
                 "cookie": self.headers.get("Cookie", ""),
+                "t": _time.time(),
             }
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
