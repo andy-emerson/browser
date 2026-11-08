@@ -324,7 +324,8 @@ def scenario_address_field():
     # field must show it within 1.5 s of that. Nothing else wakes the browser
     # here, so this observes whether its own polling runs while idle.
     reset_server_log()
-    log = run_browser("https://public.test:8443/idle-push", ms=8000)
+    data = WORK / f"idle-push-{time.time_ns()}"
+    log = run_browser("https://public.test:8443/idle-push", ms=8000, data_dir=data)
     ev = events(log)
     t_loaded = next((e["t"] for e in ev if e["event"] == "page-load" and not e["detail"]["started"]
                      and e["detail"]["url"].endswith("/idle-push")), None)
@@ -333,6 +334,74 @@ def scenario_address_field():
     lag = round(t_shown - t_loaded - 3.0, 2) if t_loaded and t_shown else None
     check("an idle page's pushState reaches the address within 1.5 s", lag is not None and lag <= 1.5,
           f"lag after the push: {lag} s")
+    # The same pushState is saved to the page's navigator entry. Positive
+    # control: the address field showed the pushed address (so the page
+    # loaded and pushed), and a page entry was saved.
+    final = last_address(ev)
+    saved = saved_page_urls(data)
+    check("an idle page's pushState: the address field ends on the pushed address",
+          final == "https://public.test:8443/idle-push/pushed", final)
+    check("an idle page's pushState: a page entry is saved", len(saved) == 1, saved)
+    check("an idle page's pushState is saved to its navigator entry (what the address field shows)",
+          saved == [final], (saved, final))
+
+    # A page that changes its address while it is still loading: its entry
+    # must hold the address it ends on, the one the address field shows.
+    reset_server_log()
+    data = WORK / f"load-push-{time.time_ns()}"
+    log = run_browser("https://public.test:8443/load-push", ms=7000, data_dir=data)
+    ev = events(log)
+    srv = server_log()
+    ran = next((e for e in srv if e["path"].startswith("/report/load-push-ran")), None)
+    t_done = next((e["t"] for e in ev if e["event"] == "page-load" and not e["detail"]["started"]
+                   and "/load-push" in e["detail"]["url"]), None)
+    final = last_address(ev)
+    saved = saved_page_urls(data)
+    # Positive controls: the page loaded, its script changed the address, it
+    # did so before the load ended (the slow image was asked for, and the
+    # load finished after the script reported), and the field followed it.
+    check("load-time replaceState: the page loaded and its slow image was asked for",
+          "/load-push" in paths() and "/slow" in paths(), paths())
+    check("load-time replaceState: the script changed the address",
+          ran is not None and ran["path"].endswith("at=%2Fload-push%2Freplaced"), ran)
+    check("load-time replaceState: it happened while the page was still loading",
+          ran is not None and t_done is not None and ran["t"] < t_done, (ran and ran["t"], t_done))
+    check("load-time replaceState: the address field ends on the replaced address",
+          final == "https://public.test:8443/load-push/replaced", final)
+    check("load-time replaceState: a page entry is saved", len(saved) == 1, saved)
+    check("load-time replaceState is saved to its navigator entry (what the address field shows)",
+          saved == [final], (saved, final))
+
+    # An idle page's hash change reaches the address as promptly as pushState.
+    reset_server_log()
+    log = run_browser("https://public.test:8443/idle-hash", ms=8000)
+    ev = events(log)
+    t_loaded = next((e["t"] for e in ev if e["event"] == "page-load" and not e["detail"]["started"]
+                     and e["detail"]["url"].endswith("/idle-hash")), None)
+    t_shown = next((e["t"] for e in ev if e["event"] == "address"
+                    and e["detail"]["url"].endswith("/idle-hash#h2")), None)
+    # Positive control: the page loaded, and showed its address before the change.
+    check("an idle page's hash change: the page loaded and its address was shown first",
+          t_loaded is not None and any(e["event"] == "address" and e["detail"]["url"].endswith("/idle-hash")
+                                       for e in ev), t_loaded)
+    lag = round(t_shown - t_loaded - 3.0, 2) if t_loaded and t_shown else None
+    check("an idle page's hash change reaches the address within 1.5 s", lag is not None and lag <= 1.5,
+          f"lag after the change: {lag} s")
+
+
+def last_address(ev):
+    """The address field's final URL, from the last bar state logged."""
+    addr = [e["detail"]["url"] for e in ev if e["event"] == "address"]
+    return addr[-1] if addr else None
+
+
+def saved_page_urls(data):
+    """The URLs of the page entries in the navigator.toml saved in `data`."""
+    import tomllib
+    f = data / "navigator.toml"
+    if not f.exists():
+        return []
+    return [e.get("url", "") for e in tomllib.loads(f.read_text()).get("entry", []) if e.get("kind") == "page"]
 
 
 def scenario_chrome_lock():

@@ -142,6 +142,19 @@ let n = 0; const t = setInterval(() => { document.title = 'Title ' + (++n); if (
     "/idle-push": """<!doctype html><title>idle push</title><script>
 addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/idle-push/pushed'), 3000));
 </script>""",
+    # Changes its address while still loading: the inline script runs before
+    # the slow image, which keeps the page loading for about 2 s. The report
+    # shows the script ran and what address the page then had.
+    "/load-push": """<!doctype html><title>load push</title><script>
+history.replaceState({}, '', '/load-push/replaced');
+fetch('/report/load-push-ran?at=' + encodeURIComponent(location.pathname));
+</script>
+<img src="/slow">""",
+    # Changes its hash 3 s after load, when nothing else is happening (no
+    # report, so no request can be what wakes the browser).
+    "/idle-hash": """<!doctype html><title>idle hash</title><script>
+addEventListener('load', () => setTimeout(() => { location.hash = 'h2'; }, 3000));
+</script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>
 // After load, so only the browser's polling can notice it.

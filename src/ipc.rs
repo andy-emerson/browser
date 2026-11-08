@@ -274,6 +274,66 @@ mod tests {
         assert_eq!(parse(r#"{"type":"navigate","input":"   "}"#), None);
     }
 
+    /// Shapes other than a JSON object with a string `type`: arrays (which
+    /// serde's internally tagged enums would read as `[type, fields...]`),
+    /// scalars, null, and objects whose `type` is not a string.
+    const NOT_AN_OBJECT_WITH_A_STRING_TYPE: &[&str] = &[
+        "\"ready\"",
+        "42",
+        "null",
+        "true",
+        "false",
+        "[]",
+        r#"{"type":1}"#,
+        r#"{"type":null}"#,
+        r#"{"type":true}"#,
+        r#"{"type":["ready"]}"#,
+        r#"{"type":{"ready":null}}"#,
+    ];
+
+    #[test]
+    fn bar_drops_messages_that_are_not_objects_with_a_string_type() {
+        // Positive control: the object forms of the same messages parse.
+        assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
+        assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into() }));
+        for raw in [r#"["ready"]"#, r#"["back"]"#, r#"["toggle-pane"]"#, r#"["navigate","example.com"]"#] {
+            assert_eq!(parse(raw), None, "array form must be dropped: {raw}");
+        }
+        for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
+            assert_eq!(parse(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn pane_drops_messages_that_are_not_objects_with_a_string_type() {
+        // Positive control: the object forms of the same messages parse.
+        assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready));
+        assert_eq!(parse_pane(r#"{"type":"show","id":"e1"}"#), Some(PaneMessage::Show { id: "e1".into() }));
+        assert_eq!(parse_pane(r#"{"type":"close","id":"e1"}"#), Some(PaneMessage::Close { id: "e1".into() }));
+        for raw in [r#"["ready"]"#, r#"["new-terminal"]"#, r#"["show","e1"]"#, r#"["close","e1"]"#, r#"["delete","e1"]"#] {
+            assert_eq!(parse_pane(raw), None, "array form must be dropped: {raw}");
+        }
+        for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
+            assert_eq!(parse_pane(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn terminal_drops_messages_that_are_not_objects_with_a_string_type() {
+        // Positive control: the object forms of the same messages parse.
+        assert_eq!(parse_terminal(r#"{"type":"ready"}"#), Some(TerminalMessage::Ready));
+        assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
+        assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\n"}"#), Some(TerminalMessage::Input { data: "ls\n".into() }));
+        assert_eq!(parse_terminal(r#"{"type":"paste","data":"x"}"#), Some(TerminalMessage::Paste { data: "x".into() }));
+        assert_eq!(parse_terminal(r#"{"type":"ack","bytes":5}"#), Some(TerminalMessage::Ack { bytes: 5 }));
+        for raw in [r#"["ready"]"#, r#"["resize",80,24]"#, r#"["input","ls\n"]"#, r#"["paste","x"]"#, r#"["ack",5]"#] {
+            assert_eq!(parse_terminal(raw), None, "array form must be dropped: {raw}");
+        }
+        for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
+            assert_eq!(parse_terminal(raw), None, "{raw}");
+        }
+    }
+
     #[test]
     fn drops_oversized_input() {
         let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL_BYTES + 1));
