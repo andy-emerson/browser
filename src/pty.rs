@@ -255,6 +255,38 @@ mod tests {
         assert!(exit_rx.recv_timeout(Duration::from_secs(3)).is_ok());
     }
 
+    /// True once `pid` has ended (gone, or a zombie nobody has reaped yet).
+    fn ended(pid: i32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => true,
+            Ok(stat) => stat.rsplit(')').next().map_or(false, |rest| rest.trim_start().starts_with('Z')),
+        }
+    }
+
+    #[test]
+    fn dropping_ends_a_foreground_program_that_ignores_hangup() {
+        // An interactive shell with job control runs the program in its own
+        // process group, in the foreground.
+        let (pty, rx) = spawn(&["/bin/bash", "--norc", "--noprofile", "-i"]);
+        // The marker is built by printf, so the echoed command line can't match it.
+        pty.write(b"sh -c 'trap \"\" HUP; printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
+        let out = collect(&rx, "ENDX");
+        let tail = &out[out.rfind("FG-PID=").expect("the program started") + 7..];
+        let pid: i32 = tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!ended(pid));
+        drop(pty);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ended(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let survived = !ended(pid);
+        if survived {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!survived, "the foreground program {pid} kept running after the terminal was closed");
+    }
+
     #[test]
     fn the_default_shell_starts() {
         let (pty, rx) = spawn_default();

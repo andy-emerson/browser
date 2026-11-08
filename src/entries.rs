@@ -523,6 +523,48 @@ kind = "page"
     }
 
     #[test]
+    fn closing_the_only_terminal_shows_a_terminal_not_a_page() {
+        // No other entry is open: a new terminal is shown, never a page
+        // that wasn't clicked since launch.
+        let mut e = sample();
+        e.launch();
+        let fx = e.close("e1");
+        let shown = e.shown().unwrap();
+        assert_eq!(shown.kind, Kind::Terminal);
+        assert_ne!(shown.id, "e1");
+        assert!(!e.is_open("e2") && !e.is_open("e5"));
+        assert_eq!(fx.open, [shown.id.clone()]);
+    }
+
+    #[test]
+    fn an_entry_that_failed_to_open_is_not_shown_by_closing_another() {
+        let mut e = sample();
+        e.launch();
+        e.show("e2");
+        e.failed_to_open("e2");
+        e.show("e5");
+        let fx = e.close("e5");
+        assert_eq!(e.shown().unwrap().id, "e1");
+        assert!(fx.open.is_empty(), "{fx:?}");
+    }
+
+    #[test]
+    fn long_real_urls_are_kept() {
+        let mut e = sample();
+        let url = format!("https://x/{}", "a".repeat(MAX_URL - 10));
+        assert_eq!(url.len(), MAX_URL);
+        assert!(e.set_url("e2", &url));
+        assert!(e.set_url("e5", &format!("https://x/{}", "b".repeat(4000))));
+    }
+
+    #[test]
+    fn setting_the_same_url_is_not_a_change() {
+        let mut e = sample();
+        assert!(e.set_url("e2", "https://new.example/"));
+        assert!(!e.set_url("e2", "https://new.example/"), "no change, so nothing to save");
+    }
+
+    #[test]
     fn overlong_urls_are_not_kept() {
         let mut e = sample();
         assert!(!e.set_url("e2", &format!("https://x/{}", "a".repeat(MAX_URL))));

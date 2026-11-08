@@ -296,6 +296,15 @@ mod tests {
     }
 
     #[test]
+    fn addresses_next_to_local_ranges_are_public() {
+        // Carrier-grade NAT is 100.64.0.0/10 only.
+        for t in ["https://100.63.255.1/", "https://100.128.0.1/", "https://8.64.0.1/", "https://101.100.0.1/"] {
+            allow(t, SUB, PUBLIC);
+        }
+        refuse("https://100.127.255.1/", SUB, PUBLIC, Reason::LocalFromPublic);
+    }
+
+    #[test]
     fn every_local_range_is_refused_from_public_pages() {
         for t in ["https://100.64.0.1/", "https://169.254.1.1/", "https://[fe80::1]/"] {
             refuse(t, SUB, PUBLIC, Reason::LocalFromPublic);

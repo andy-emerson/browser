@@ -212,6 +212,13 @@ mod tests {
     }
 
     #[test]
+    fn the_json_handed_to_webkit_is_the_rule_list() {
+        let parsed: Value = serde_json::from_str(&rules_json()).expect("rules_json is JSON");
+        assert_eq!(parsed, Value::Array(rules()));
+        assert!(parsed.as_array().unwrap().len() > 10);
+    }
+
+    #[test]
     fn no_pattern_uses_alternation() {
         for p in LOCAL_NETWORK.iter().chain(LOOPBACK).chain(LOOPBACK_PAGES) {
             assert!(!p.contains('|'), "{p}");

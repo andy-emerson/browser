@@ -204,6 +204,49 @@ mod tests {
     }
 
     #[test]
+    fn realistic_sizes_are_accepted() {
+        // A long but ordinary address, and a large paste.
+        let url = format!("https://example.com/?q={}", "a".repeat(4000));
+        let raw = format!(r#"{{"type":"navigate","input":"{url}"}}"#);
+        assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url }));
+        let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(200 * 1024));
+        assert!(parse_terminal(&paste).is_some());
+    }
+
+    #[test]
+    fn the_largest_paste_parses_even_with_every_character_escaped() {
+        let at_limit = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES));
+        assert!(parse_terminal(&at_limit).is_some(), "a paste of exactly the limit");
+        let over = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+        assert_eq!(parse_terminal(&over), None, "a paste over the limit");
+        // Six bytes of JSON for each byte of text.
+        let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+        assert!(escaped.len() > 6 * MAX_PASTE_BYTES);
+        assert!(parse_terminal(&escaped).is_some());
+    }
+
+    #[test]
+    fn oversized_terminal_messages_are_dropped_before_parsing() {
+        // Valid JSON with a tiny payload, but far larger than any message may be.
+        let huge = format!(r#"{{"type":"ack","bytes":1}}{}"#, " ".repeat(7 * MAX_PASTE_BYTES));
+        assert!(serde_json::from_str::<serde_json::Value>(&huge).is_ok());
+        assert_eq!(parse_terminal(&huge), None);
+    }
+
+    #[test]
+    fn acknowledgements_and_sizes_are_bounded() {
+        let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
+        assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
+        assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
+        let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
+        assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
+        assert_eq!(resize(1001, 24), None);
+        assert_eq!(resize(80, 501), None);
+        assert_eq!(resize(80, 0), None);
+        assert_eq!(resize(1001, 501), None);
+    }
+
+    #[test]
     fn accepts_each_known_message() {
         assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
         assert_eq!(parse(r#"{"type":"back"}"#), Some(ChromeMessage::Back));

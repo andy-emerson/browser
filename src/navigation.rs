@@ -241,6 +241,43 @@ mod tests {
     }
 
     #[test]
+    fn the_committed_page_is_the_one_last_committed() {
+        let mut n = Navigator::default();
+        assert_eq!(n.committed(), None);
+        n.commit(PUBLIC);
+        n.commit(LOCAL);
+        assert_eq!(n.committed(), Some(LOCAL));
+    }
+
+    #[test]
+    fn a_redirect_is_judged_by_the_server_that_answered_after_earlier_redirects() {
+        // The user opens a local app, which redirects to a public sign-in
+        // page; that public server's redirect back to localhost is judged
+        // as coming from it, not from the local app the load started at.
+        let mut n = Navigator::default();
+        n.commit(PUBLIC);
+        n.user_action(LOCAL, t0());
+        assert!(main_nav(&mut n, LOCAL));
+        assert!(allowed(&mut n, "https://sso.example/login", REDIRECT));
+        n.main_redirected("https://sso.example/login");
+        assert_eq!(
+            n.decide("http://localhost:9080/PWNED-callback", REDIRECT, t0()).decision,
+            Decision::Refuse(Reason::LocalFromPublic)
+        );
+    }
+
+    #[test]
+    fn without_redirect_information_a_page_still_showing_cannot_borrow_the_users_address() {
+        // macOS: the user's local app was allowed, but the public page is
+        // still the one showing, so its own navigation to localhost is refused.
+        let mut n = Navigator::default();
+        n.commit(PUBLIC);
+        n.user_action("http://localhost:9080/slow", t0());
+        assert!(allowed(&mut n, "http://localhost:9080/slow", MAC));
+        assert!(!allowed(&mut n, "http://localhost:9080/PWNED", MAC));
+    }
+
+    #[test]
     fn a_page_cannot_use_up_the_users_token() {
         let mut n = Navigator::default();
         n.commit(PUBLIC);

@@ -141,6 +141,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_before_an_at_sign_is_not_the_domain() {
+        assert_eq!(
+            split("https://bank.example@evil.example/login"),
+            ("https://bank.example@".into(), "evil.example".into(), "/login".into())
+        );
+        assert_eq!(
+            split("https://u:p@www.example.com:8443/"),
+            ("https://u:p@www.".into(), "example.com".into(), ":8443/".into())
+        );
+    }
+
+    #[test]
     fn ports_stay_outside_the_emphasis() {
         assert_eq!(
             split("https://app.example.com:8443/x"),
@@ -180,7 +192,7 @@ mod tests {
 
     #[test]
     fn numbers_and_malformed_names_are_not_addresses() {
-        for input in ["42", "1234", "2130706433", "1.2.3", "a.", "..", "-.-", ".example.com"] {
+        for input in ["42", "1234", "2130706433", "1.2.3", "a.", "..", "-.-", ".example.com", "-x.example", "x-.example", "a.-b.example"] {
             assert_eq!(normalize_input(input), None, "{input}");
         }
         assert_eq!(normalize_input("192.168.1.1").as_deref(), Some("https://192.168.1.1/"));

@@ -2,7 +2,8 @@
 
 Serves plain HTTP on 8080 and HTTPS on 8443 (certificate for public.test and
 other.test). Every request is appended to the log file named by the first
-argument as one JSON object per line: {"port", "host", "path", "cookie"}.
+argument as one JSON object per line: {"port", "host", "path", "cookie",
+"t"} (and "method" for POST).
 
 public.test and other.test resolve to 127.0.0.1 in the test environment but
 are not local addresses to the browser, so they stand in for public sites.
@@ -87,7 +88,10 @@ addEventListener('load', () => setTimeout(() => {
     # Back to a pushState entry, then the page navigates on popstate.
     "/pop": """<!doctype html><title>pop</title><script>
 history.pushState({}, '', '/pop#second');
-addEventListener('popstate', () => { location.href = 'http://localhost:8080/PWNED-pop'; });
+// The report shows the user's Back reached the page (a positive control).
+addEventListener('popstate', () => {
+  fetch('/report/popstate').finally(() => { location.href = 'http://localhost:8080/PWNED-pop'; });
+});
 </script>""",
     # Keeps trying to reach localhost while the user loads something else.
     "/racer": """<!doctype html><title>racer</title><script>
@@ -133,6 +137,10 @@ let n = 0; setInterval(() => { fetch('/tick?n=' + (n++)); }, 300);
     # Changes its title 50 times in about 2.5 s (saves must be batched).
     "/title-flood": """<!doctype html><title>Title 0</title><script>
 let n = 0; const t = setInterval(() => { document.title = 'Title ' + (++n); if (n >= 50) clearInterval(t); }, 50);
+</script>""",
+    # Changes its address 3 s after load, when nothing else is happening.
+    "/idle-push": """<!doctype html><title>idle push</title><script>
+addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/idle-push/pushed'), 3000));
 </script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>
@@ -190,6 +198,11 @@ def make_handler(port):
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
+            elif self.path == "/cookie-set?then=check":
+                # Sets both cookies, then visits /cookie-check in the same session.
+                body = (b"<!doctype html><title>cookie set</title><script>addEventListener('load', () => "
+                        b"setTimeout(() => { location.href = '/cookie-check?same-session'; }, 300));</script>")
+                self._send(200, "text/html", body, {"Set-Cookie": "persist=yes; Max-Age=86400; Path=/"})
             elif path in PAGES:
                 headers = {}
                 if path == "/cookie-set":
@@ -217,7 +230,7 @@ def make_handler(port):
             length = int(self.headers.get("Content-Length", "0") or 0)
             self.rfile.read(length)
             entry = {"port": port, "host": self.headers.get("Host", ""), "path": self.path,
-                     "cookie": self.headers.get("Cookie", ""), "method": "POST"}
+                     "cookie": self.headers.get("Cookie", ""), "method": "POST", "t": __import__("time").time()}
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             self._send(200, "text/html", b"<!doctype html><title>posted</title>posted")
