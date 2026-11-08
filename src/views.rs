@@ -20,7 +20,7 @@ use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder}
 use crate::platform::Container;
 use crate::testlog;
 use crate::AppEvent;
-use untitled::navigation::Navigator;
+use untitled::navigation::{NavInfo, Navigator};
 use untitled::{ipc, layout, policy};
 
 /// Where the chrome view's bundled page is served from.
@@ -97,13 +97,13 @@ fn judge(
     nav: &RefCell<Navigator>,
     proxy: &EventLoopProxy<AppEvent>,
     url: String,
-    is_redirect: Option<bool>,
+    info: NavInfo,
 ) -> bool {
-    let judgement = nav.borrow_mut().decide(&url, is_redirect, std::time::Instant::now());
+    let judgement = nav.borrow_mut().decide(&url, info, std::time::Instant::now());
     testlog::event(
         "navigation",
         serde_json::json!({
-            "url": url, "user": judgement.user, "redirect": is_redirect,
+            "url": url, "user": judgement.user, "redirect": info.is_redirect, "form": info.is_form,
             "decision": format!("{:?}", judgement.decision),
         }),
     );
@@ -146,18 +146,44 @@ pub fn build_content_view(
             let _ = download_proxy.send_event(AppEvent::DownloadRefused);
             false
         })
-        // Started is reported when a load commits, on both platforms.
-        .with_on_page_load_handler(move |event, url| {
-            let started = matches!(event, PageLoadEvent::Started);
-            let _ = load_proxy.send_event(AppEvent::PageLoad { started, url });
+        // Started is reported when a load commits, on both platforms. The
+        // commit is recorded here, inside the engine's callback, so no
+        // navigation is ever judged against the page before it.
+        .with_on_page_load_handler({
+            let nav = nav.clone();
+            move |event, url| {
+                let started = matches!(event, PageLoadEvent::Started);
+                if started {
+                    nav.borrow_mut().commit(&url);
+                }
+                let _ = load_proxy.send_event(AppEvent::PageLoad { started, url });
+            }
         });
     #[cfg(not(target_os = "linux"))]
     let builder = {
         let nav = nav.clone();
-        builder.with_navigation_handler(move |url| judge(&nav, &proxy, url, None))
+        builder.with_navigation_handler(move |url| judge(&nav, &proxy, url, NavInfo::default()))
     };
     let view = container.build(builder)?;
     #[cfg(target_os = "linux")]
-    crate::platform::install_navigation_hook(&view, move |url, is_redirect| judge(&nav, &proxy, url, Some(is_redirect)));
+    {
+        let hook_nav = nav.clone();
+        let hook_proxy = proxy.clone();
+        crate::platform::install_navigation_hook(&view, move |url, info| judge(&hook_nav, &hook_proxy, url, info));
+        crate::platform::install_main_load_hook(&view, move |event| {
+            use crate::platform::MainLoad;
+            match event {
+                MainLoad::Started(url) => {
+                    testlog::event("main-load-started", serde_json::json!({ "url": url }));
+                    nav.borrow_mut().main_load_started(&url);
+                    let _ = proxy.send_event(AppEvent::LoadBegan);
+                }
+                MainLoad::Redirected(url) => {
+                    testlog::event("main-redirected", serde_json::json!({ "url": url }));
+                    nav.borrow_mut().main_redirected(&url)
+                }
+            }
+        });
+    }
     Ok(view)
 }

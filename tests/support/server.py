@@ -103,6 +103,28 @@ const kinds = [typeof window.ipc, typeof (window.webkit && window.webkit.message
   typeof window.chrome_ipc, typeof window.__TAURI__].join('-');
 fetch('/report/bridge-' + kinds);
 </script>""",
+    # From a local app: a link to a public page whose own script, once it has
+    # committed, tries to reach localhost.
+    "/link-to-public-js": """<!doctype html><title>local link</title><script>
+addEventListener('load', () => setTimeout(() => { location.href = 'https://public.test:8443/js-to-local'; }, 300));
+</script>""",
+    "/js-to-local": """<!doctype html><title>js to local</title><script>
+location.href = 'http://localhost:8080/PWNED-js';
+</script>""",
+    # A local app with frames, then a link to its own page.
+    "/local-with-frames": """<!doctype html><title>local frames</title>
+<iframe srcdoc="<p>x</p>"></iframe>
+<iframe src="https://other.test:8443/sub/embed"></iframe>
+<script>addEventListener('load', () => setTimeout(() => { location.href = '/local-own-next'; }, 600));</script>""",
+    # Keeps submitting a POST form to the local app.
+    "/post-racer": """<!doctype html><title>post racer</title>
+<form id="f" method="post" action="http://localhost:8080/PWNED-post"><input name="a" value="1"></form>
+<script>history.pushState({}, '', '/post-racer#2');
+setInterval(() => document.getElementById('f').submit(), 100);</script>""",
+    # Same-origin slow navigation, to watch the address field while it loads.
+    "/slow-same-origin": """<!doctype html><title>slow same origin</title><script>
+addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 300));
+</script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>
 // After load, so only the browser's polling can notice it.
@@ -179,6 +201,15 @@ def make_handler(port):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            self.rfile.read(length)
+            entry = {"port": port, "host": self.headers.get("Host", ""), "path": self.path,
+                     "cookie": self.headers.get("Cookie", ""), "method": "POST"}
+            with lock, open(LOG, "a") as f:
+                f.write(json.dumps(entry) + "\n")
+            self._send(200, "text/html", b"<!doctype html><title>posted</title>posted")
 
     return Handler
 

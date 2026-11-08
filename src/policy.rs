@@ -273,6 +273,43 @@ mod tests {
     }
 
     #[test]
+    fn local_apps_may_reach_the_local_machine_over_https_too() {
+        allow("https://localhost:8443/", SUB, LOCAL_APP);
+        allow("wss://localhost:8443/", SUB, LOCAL_APP);
+        allow("https://127.0.0.1:8443/", PAGE_NAV, LOCAL_APP);
+        // Only 127.0.0.1 is a local app's machine, not the rest of 127/8.
+        refuse("https://127.0.0.2/", SUB, LOCAL_APP, Reason::LocalFromPublic);
+        refuse("https://127.0.0.2/", SUB, PUBLIC, Reason::LocalFromPublic);
+    }
+
+    #[test]
+    fn local_apps_are_recognised_in_every_loopback_form() {
+        for i in ["http://[::1]:3000/", "http://LOCALHOST.:3000/", "http://[::ffff:127.0.0.1]/"] {
+            allow("http://localhost:1/", SUB, Some(i));
+        }
+    }
+
+    #[test]
+    fn same_host_ignores_port_case_and_trailing_dot() {
+        allow("https://192.168.1.1:8443/", SUB, Some("https://192.168.1.1/"));
+        allow("https://Printer.Local./x", SUB, Some("https://printer.local/"));
+    }
+
+    #[test]
+    fn every_local_range_is_refused_from_public_pages() {
+        for t in ["https://100.64.0.1/", "https://169.254.1.1/", "https://[fe80::1]/"] {
+            refuse(t, SUB, PUBLIC, Reason::LocalFromPublic);
+        }
+    }
+
+    #[test]
+    fn blob_urls_are_page_content_not_destinations() {
+        refuse("blob:https://e.example/1", USER, None, Reason::DataOrJavascript);
+        refuse("blob:https://e.example/1", PAGE_NAV, PUBLIC, Reason::DataOrJavascript);
+        allow("blob:https://e.example/1", SUB, PUBLIC);
+    }
+
+    #[test]
     fn frames_may_start_blank_or_from_srcdoc() {
         allow("about:blank", PAGE_NAV, PUBLIC);
         allow("about:srcdoc", PAGE_NAV, PUBLIC);

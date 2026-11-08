@@ -17,8 +17,9 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
+use untitled::navigation::NavInfo;
 use webkit2gtk::{
-    BackForwardListExt, BackForwardListItemExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    LoadEvent, NavigationType, BackForwardListExt, BackForwardListItemExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
     PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, WebViewExt,
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
@@ -73,7 +74,7 @@ pub fn harden_content_view(view: &WebView) {
 /// policy hook directly because it says whether a navigation is a redirect.
 /// Applies to every frame's navigations; new-window requests are left to
 /// wry's handler.
-pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, bool) -> bool + 'static) {
+pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, NavInfo) -> bool + 'static) {
     view.webview().connect_decide_policy(move |_webview, decision, kind| {
         if kind != PolicyDecisionType::NavigationAction {
             return false;
@@ -90,12 +91,36 @@ pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, bool) -> b
             decision.ignore();
             return true;
         };
-        if check(uri.to_string(), action.is_redirect()) {
+        let is_form = matches!(
+            action.navigation_type(),
+            NavigationType::FormSubmitted | NavigationType::FormResubmitted
+        );
+        let info = NavInfo { is_redirect: Some(action.is_redirect()), is_form: Some(is_form) };
+        if check(uri.to_string(), info) {
             decision.use_();
         } else {
             decision.ignore();
         }
         true
+    });
+}
+
+/// The main frame's load events the navigation check follows.
+pub enum MainLoad {
+    Started(String),
+    Redirected(String),
+}
+
+/// Follows the main frame's load (WebKitGTK reports load-changed for the
+/// main frame only).
+pub fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
+    view.webview().connect_load_changed(move |webview, event| {
+        let uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
+        match event {
+            LoadEvent::Started => on(MainLoad::Started(uri)),
+            LoadEvent::Redirected => on(MainLoad::Redirected(uri)),
+            _ => {}
+        }
     });
 }
 

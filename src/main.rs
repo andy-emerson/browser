@@ -32,6 +32,8 @@ pub enum AppEvent {
     PopupRefused,
     /// A download was refused (until G9 decides where downloads go).
     DownloadRefused,
+    /// The main frame started loading (Linux; before the commit).
+    LoadBegan,
 }
 
 /// How often the engine's URL and history are re-read, to catch changes
@@ -158,11 +160,13 @@ impl Browser {
                 let _ = self.content.go_forward();
             }
             ChromeMessage::Reload => {
-                let committed = self.nav.borrow().committed().map(str::to_string);
-                self.user_history_action(committed);
+                // The page being reloaded: what the address field shows.
+                let shown = self.shown_url();
+                self.user_history_action(Some(shown));
                 let _ = self.content.reload();
             }
             ChromeMessage::Stop => {
+                self.nav.borrow_mut().stop();
                 platform::stop(&self.content);
                 self.loading = false;
                 self.push("");
@@ -281,11 +285,9 @@ fn main() {
             }
             Event::UserEvent(AppEvent::Chrome(message)) => browser.handle_chrome(message),
             Event::UserEvent(AppEvent::PageLoad { started, url }) => {
+                // "Started" is reported when a load commits (already recorded
+                // by the view's callback); loading continues until "finished".
                 browser.loading = started;
-                // "Started" is reported when a load commits.
-                if started {
-                    browser.nav.borrow_mut().commit(&url);
-                }
                 testlog::event("page-load", serde_json::json!({ "started": started, "url": url }));
                 if !started {
                     probe_cookies(&browser);
@@ -294,6 +296,10 @@ fn main() {
             }
             Event::UserEvent(AppEvent::Refused { reason, .. }) => browser.push(reason_text(reason)),
             Event::UserEvent(AppEvent::PopupRefused) => browser.push("Refused: the page tried to open a new window"),
+            Event::UserEvent(AppEvent::LoadBegan) => {
+                browser.loading = true;
+                browser.push("");
+            }
             Event::UserEvent(AppEvent::DownloadRefused) => browser.push("Refused: downloads aren't available yet"),
             _ => {}
         }

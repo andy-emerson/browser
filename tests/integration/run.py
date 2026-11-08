@@ -74,8 +74,15 @@ def events(log):
     return [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
 
 
-def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None):
-    """Runs the browser to completion and returns its event log path."""
+RETRIES = []
+
+
+def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, _retry=True):
+    """Runs the browser to completion and returns its event log path.
+
+    If GTK can't connect to the virtual display at start-up (a flake of the
+    test display, before any browser code runs), the run is retried once and
+    the retry is reported."""
     log = WORK / f"events-{time.time_ns()}.log"
     env = clean_env({
         "UB_TEST_LOG": str(log),
@@ -84,14 +91,22 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
         **({"UB_START_URL": start_url} if start_url else {}),
         **(extra or {}),
     })
+    err = WORK / f"stderr-{time.time_ns()}.log"
     proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=cwd or str(WORK),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=open(err, "w"))
     if during:
         during()
     code = proc.wait(timeout=ms / 1000 + 30)
     ev = events(log)
+    if code != 0 and _retry and "Failed to initialize gtk backend" in err.read_text(errors="replace"):
+        RETRIES.append(start_url)
+        time.sleep(1)
+        return run_browser(start_url, ms, data_dir, extra, during, cwd, _retry=False)
     if code != 0 or not any(e["event"] == "content-rules-installed" for e in ev):
-        check(f"browser ran with its content rules ({start_url})", False, f"exit {code}")
+        panic = [l for l in err.read_text(errors="replace").splitlines() if "panicked" in l or "RUST_BACKTRACE" in l]
+        ART.mkdir(parents=True, exist_ok=True)
+        shutil.copy(err, ART / f"crash-{time.time_ns()}.log")
+        check(f"browser ran with its content rules ({start_url})", False, f"exit {code} {panic[:2]}")
     return log
 
 
@@ -457,7 +472,67 @@ def scenario_long_domain():
           addr and addr[-1]["domain"] == "public.test", addr[-1:] if addr else [])
 
 
+def scenario_navigation_state():
+    """Cases from the correctness review of the navigation state."""
+    from urllib.parse import quote
+    # A public page's script runs as soon as it commits.
+    reset_server_log()
+    run_browser("http://localhost:8080/link-to-public-js", ms=5000)
+    p = paths()
+    check("the public page committed", "/js-to-local" in p, p)
+    check("its script can't reach localhost the moment it commits", "/PWNED-js" not in p, p)
+    # A local app with srcdoc and public frames can still follow its own links.
+    reset_server_log()
+    run_browser("http://localhost:8080/local-with-frames", ms=5000)
+    p = paths()
+    check("a local app with frames follows its own link", "/local-own-next" in p, p)
+    # A typed local app that redirects within itself, from a public page.
+    reset_server_log()
+
+    def type_redirecting():
+        wid = window_id()
+        time.sleep(2.0)
+        type_address(wid, "localhost:8080/redirect?to=" + quote("/after-login", safe=""))
+    run_browser("https://public.test:8443/download-page", ms=6000, during=type_redirecting)
+    check("a typed local app may redirect within itself", "/after-login" in paths(), paths())
+    # A public page submitting POST forms to the local app while the user presses Back.
+    reset_server_log()
+
+    def press_back():
+        wid = window_id()
+        time.sleep(2.0)
+        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        time.sleep(1.0)
+    run_browser("https://public.test:8443/post-racer", ms=5000, during=press_back)
+    posts = [e for e in server_log() if e.get("method") == "POST"]
+    check("no form POST reaches the local app", posts == [], posts)
+    # The address stays on the committed page while a same-origin load is slow.
+    reset_server_log()
+    seen = {}
+
+    def watch():
+        window_id()
+        time.sleep(2.0)
+        screenshot("slow-same-origin")
+    log = run_browser("https://public.test:8443/slow-same-origin", ms=6000, during=watch)
+    ev = events(log)
+    loads = [e for e in ev if e["event"] in ("page-load", "address")]
+    i_commit_slow = next((i for i, e in enumerate(loads) if e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["url"].endswith("/slow")), None)
+    early = loads[:i_commit_slow] if i_commit_slow is not None else loads
+    check("the slow page committed", i_commit_slow is not None, [])
+    check("before it commits, the address never shows it",
+          all(not e["detail"]["url"].endswith("/slow") for e in early if e["event"] == "address"),
+          [e["detail"]["url"] for e in early if e["event"] == "address"])
+    # The address stays on the committed page after a refused navigation.
+    reset_server_log()
+    log = run_browser("https://public.test:8443/nav?to=" + quote("http://localhost:8080/nav-target-local", safe=""), ms=4000)
+    addrs = [e["detail"]["url"] for e in events(log) if e["event"] == "address" and e["detail"]["url"]]
+    check("after a refused navigation the address shows the page still showing",
+          addrs and all(not a.startswith("http://localhost") for a in addrs) and addrs[-1].startswith("https://public.test:8443/nav"), addrs[-3:])
+
+
 SCENARIOS = {
+    "navigation-state": scenario_navigation_state,
     "attacks": scenario_attacks,
     "bridge-stores": scenario_bridge_and_stores,
     "long-domain": scenario_long_domain,
@@ -498,6 +573,8 @@ def main():
             xvfb.terminate()
         shutil.rmtree(WORK, ignore_errors=True)
     failed = [r for r in results if not r[1]]
+    if RETRIES:
+        print(f"\nRetried after a display start-up failure: {RETRIES}")
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     sys.exit(1 if failed else 0)
 
