@@ -21,12 +21,18 @@ pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ChromeMessage {
     /// The chrome view has loaded and wants the current state.
+    #[serde(deserialize_with = "no_fields")]
     Ready,
+    #[serde(deserialize_with = "no_fields")]
     Back,
+    #[serde(deserialize_with = "no_fields")]
     Forward,
+    #[serde(deserialize_with = "no_fields")]
     Reload,
+    #[serde(deserialize_with = "no_fields")]
     Stop,
     /// Open or close the menu pane.
+    #[serde(deserialize_with = "no_fields")]
     TogglePane,
     /// Navigate to what the user typed.
     Navigate { input: String },
@@ -37,9 +43,12 @@ pub enum ChromeMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PaneMessage {
+    #[serde(deserialize_with = "no_fields")]
     Ready,
     Show { id: String },
+    #[serde(deserialize_with = "no_fields")]
     NewPage,
+    #[serde(deserialize_with = "no_fields")]
     NewTerminal,
     Close { id: String },
     Delete { id: String },
@@ -49,6 +58,7 @@ pub enum PaneMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum TerminalMessage {
+    #[serde(deserialize_with = "no_fields")]
     Ready,
     /// Keystrokes.
     Input { data: String },
@@ -59,30 +69,27 @@ pub enum TerminalMessage {
     Ack { bytes: u32 },
 }
 
-/// Parses a message whose `type` must be one of `types`, each with exactly
-/// the listed fields (besides `type`). serde's `deny_unknown_fields` doesn't
-/// cover payload-less variants of a tagged enum, so fields are checked here.
-fn parse_strict<T: serde::de::DeserializeOwned>(raw: &str, max: usize, types: &[(&str, &[&str])]) -> Option<T> {
+/// Reads a payload-less message: anything besides `type` drops it. serde's
+/// `deny_unknown_fields` covers only variants with fields, so payload-less
+/// variants are read through this.
+fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NoFields {}
+    NoFields::deserialize(d).map(|_| ())
+}
+
+/// Parses a message no larger than `max` bytes, or `None` to drop it.
+fn parse_within<T: serde::de::DeserializeOwned>(raw: &str, max: usize) -> Option<T> {
     if raw.len() > max {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let object = value.as_object()?;
-    let kind = object.get("type")?.as_str()?;
-    let fields = types.iter().find(|(t, _)| *t == kind)?.1;
-    if object.keys().any(|k| k != "type" && !fields.contains(&k.as_str())) {
-        return None;
-    }
-    serde_json::from_value(value).ok()
+    serde_json::from_str(raw).ok()
 }
 
 /// Parses a message from the navigation bar, or `None` to drop it.
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
-    let message: ChromeMessage = parse_strict(
-        raw,
-        MAX_MESSAGE_BYTES,
-        &[("ready", &[]), ("back", &[]), ("forward", &[]), ("reload", &[]), ("stop", &[]), ("toggle-pane", &[]), ("navigate", &["input"])],
-    )?;
+    let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     if let ChromeMessage::Navigate { input } = &message {
         if input.len() > MAX_URL_BYTES || input.trim().is_empty() {
             return None;
@@ -93,11 +100,7 @@ pub fn parse(raw: &str) -> Option<ChromeMessage> {
 
 /// Parses a message from the menu pane, or `None` to drop it.
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
-    let message: PaneMessage = parse_strict(
-        raw,
-        MAX_MESSAGE_BYTES,
-        &[("ready", &[]), ("show", &["id"]), ("new-page", &[]), ("new-terminal", &[]), ("close", &["id"]), ("delete", &["id"])],
-    )?;
+    let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     match &message {
         PaneMessage::Show { id } | PaneMessage::Close { id } | PaneMessage::Delete { id } if !crate::entries::valid_id(id) => None,
         _ => Some(message),
@@ -106,18 +109,8 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
 
 /// Parses a message from a terminal view, or `None` to drop it.
 pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
-    let message: TerminalMessage = parse_strict(
-        raw,
-        // JSON escapes can take six bytes for one.
-        6 * MAX_PASTE_BYTES + 1024,
-        &[
-            ("ready", &[]),
-            ("input", &["data"]),
-            ("resize", &["cols", "rows"]),
-            ("paste", &["data"]),
-            ("ack", &["bytes"]),
-        ],
-    )?;
+    // JSON escapes can take six bytes for one.
+    let message: TerminalMessage = parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
     match &message {
         TerminalMessage::Input { data } if data.len() > MAX_TERMINAL_INPUT_BYTES => None,
         TerminalMessage::Paste { data, .. } if data.len() > MAX_PASTE_BYTES => None,

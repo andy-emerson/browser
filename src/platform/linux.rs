@@ -79,24 +79,17 @@ pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, NavInfo) -
         if kind != PolicyDecisionType::NavigationAction {
             return false;
         }
-        let Some(navigation) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
-            decision.ignore();
-            return true;
+        // A navigation the engine doesn't describe is refused.
+        let navigation = || {
+            let mut action = decision.dynamic_cast_ref::<NavigationPolicyDecision>()?.navigation_action()?;
+            let uri = action.request().and_then(|r| r.uri())?;
+            let is_form = matches!(
+                action.navigation_type(),
+                NavigationType::FormSubmitted | NavigationType::FormResubmitted
+            );
+            Some((uri.to_string(), NavInfo { is_redirect: Some(action.is_redirect()), is_form: Some(is_form) }))
         };
-        let Some(mut action) = navigation.navigation_action() else {
-            decision.ignore();
-            return true;
-        };
-        let Some(uri) = action.request().and_then(|r| r.uri()) else {
-            decision.ignore();
-            return true;
-        };
-        let is_form = matches!(
-            action.navigation_type(),
-            NavigationType::FormSubmitted | NavigationType::FormResubmitted
-        );
-        let info = NavInfo { is_redirect: Some(action.is_redirect()), is_form: Some(is_form) };
-        if check(uri.to_string(), info) {
+        if navigation().map_or(false, |(uri, info)| check(uri, info)) {
             decision.use_();
         } else {
             decision.ignore();
@@ -143,16 +136,61 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
     webview.queue_resize();
 }
 
+/// Keeps the handlers that report a view's address and history changes;
+/// they live as long as the view, so there is nothing to hold.
+pub struct UrlWatch;
+
+/// Calls `on_change` when the view's address changes, including changes a
+/// page makes without loading (history.pushState, a hash change), and when
+/// its history changes (a pushState to the same address).
+///
+/// WebKit changes the address and history before it reports the load start
+/// or commit that goes with them, so changes are reported once GTK is idle,
+/// after those reports (see `install_main_load_hook` and wry's page-load
+/// handler): a page still loading is never shown as if it had committed.
+pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlWatch {
+    let webview = view.webview();
+    let on_change = Rc::new(on_change);
+    let later = move || {
+        let on_change = on_change.clone();
+        glib::idle_add_local_once(move || on_change());
+    };
+    let on_uri = later.clone();
+    webview.connect_uri_notify(move |_| on_uri());
+    // The webkit2gtk crate doesn't bind the list's "changed" signal.
+    if let Some(list) = webview.back_forward_list() {
+        list.connect_local("changed", false, move |_| {
+            later();
+            None
+        });
+    }
+    UrlWatch
+}
+
+/// Wakes the event loop at `deadline`. tao's GTK loop doesn't: for
+/// `ControlFlow::WaitUntil` it blocks in GTK until the next GTK event, which
+/// on an idle window can be seconds away. A one-shot GLib timeout is that
+/// event. Calls with the deadline already set add nothing.
+pub fn wake_at(deadline: std::time::Instant) {
+    thread_local! {
+        static SET: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    }
+    if SET.with(|set| set.replace(Some(deadline))) == Some(deadline) {
+        return;
+    }
+    // GLib counts whole milliseconds; rounded up, so it never wakes the loop
+    // before the deadline (which would leave it blocked again).
+    let wait = deadline.saturating_duration_since(std::time::Instant::now()) + std::time::Duration::from_millis(1);
+    glib::timeout_add_local_once(wait, || {});
+}
+
 /// Stops the current load.
 pub fn stop(view: &WebView) {
     view.webview().stop_loading();
 }
 
-struct SaveState {
-    done: Cell<bool>,
-    filter: Cell<*mut webkit2gtk_sys::WebKitUserContentFilter>,
-    error: Cell<Option<String>>,
-}
+/// The compiled filter, or why it didn't compile, once WebKit has finished.
+type SaveState = Cell<Option<Result<*mut webkit2gtk_sys::WebKitUserContentFilter, String>>>;
 
 unsafe extern "C" fn on_saved(
     source: *mut gtk::glib::gobject_ffi::GObject,
@@ -166,13 +204,14 @@ unsafe extern "C" fn on_saved(
         result,
         &mut error,
     );
-    if !error.is_null() {
+    let outcome = if error.is_null() {
+        Ok(filter)
+    } else {
         let message = std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned();
-        state.error.set(Some(message));
         glib::ffi::g_error_free(error);
-    }
-    state.filter.set(filter);
-    state.done.set(true);
+        Err(message)
+    };
+    state.set(Some(outcome));
 }
 
 /// The compiled content rules, applied to every content view before it
@@ -206,7 +245,7 @@ pub fn compile_content_rules(rules_json: &str, store_dir: &Path) -> Result<Conte
     let path = CString::new(store_dir.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
     let identifier = CString::new("untitled-request-policy").unwrap();
     let bytes = glib::Bytes::from(rules_json.as_bytes());
-    let state = Rc::new(SaveState { done: Cell::new(false), filter: Cell::new(ptr::null_mut()), error: Cell::new(None) });
+    let state: Rc<SaveState> = Rc::new(Cell::new(None));
     unsafe {
         let store = webkit2gtk_sys::webkit_user_content_filter_store_new(path.as_ptr());
         webkit2gtk_sys::webkit_user_content_filter_store_save(
@@ -219,7 +258,10 @@ pub fn compile_content_rules(rules_json: &str, store_dir: &Path) -> Result<Conte
         );
         let context = glib::MainContext::default();
         let deadline = std::time::Instant::now() + super::RULES_TIMEOUT;
-        while !state.done.get() {
+        let outcome = loop {
+            if let Some(outcome) = state.take() {
+                break outcome;
+            }
             if std::time::Instant::now() > deadline {
                 // The callback still holds a pointer to `state`; leak it so
                 // a late callback writes to live memory. The browser exits.
@@ -229,12 +271,9 @@ pub fn compile_content_rules(rules_json: &str, store_dir: &Path) -> Result<Conte
             }
             context.iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        };
         glib::gobject_ffi::g_object_unref(store as *mut _);
-        if let Some(message) = state.error.take() {
-            return Err(message);
-        }
-        let filter = state.filter.get();
+        let filter = outcome?;
         if filter.is_null() {
             return Err("content rules did not compile".into());
         }

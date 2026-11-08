@@ -25,44 +25,44 @@ use wry::{WebContext, WebView};
 
 use untitled::entries::{Effects, Entries, Kind};
 use untitled::ipc::{self, ChromeMessage, ChromeState, PaneEntry, PaneMessage, PaneState, TerminalMessage};
-use untitled::navigation::{self, Navigator};
+use untitled::navigation::Navigator;
 use untitled::pty::Pty;
 use untitled::{address, content_rules, layout, paste, policy};
 
 /// Events delivered to the event loop from view callbacks and shells.
-///
-/// The `id` of an event from a view or shell is that view's key,
-/// `<entry>#<generation>`, so an event from a view already stopped never
-/// reaches the view that replaced it (see `Browser::resolve`).
 #[derive(Debug)]
 pub enum AppEvent {
     /// A validated message from the navigation bar.
     Chrome(ChromeMessage),
     /// A validated message from the menu pane.
     Pane(PaneMessage),
-    /// A validated message from a terminal view.
-    Terminal { id: String, message: TerminalMessage },
-    /// A page's load committed (`started`) or finished.
-    PageLoad { id: String, started: bool, url: String },
-    /// The request policy refused a navigation.
-    Refused { id: String, url: String, reason: policy::Reason },
-    /// A page asked to open a new window, and it was refused.
-    PopupRefused { id: String },
-    /// A download was refused (until G9 decides where downloads go).
-    DownloadRefused { id: String },
-    /// A page's main frame started loading (Linux; before the commit).
-    LoadBegan { id: String },
-    /// A page's title changed.
-    Title { id: String, title: String },
-    /// A shell wrote output.
-    PtyOutput { id: String, bytes: Vec<u8> },
-    /// A shell ended.
-    PtyExited { id: String },
+    /// An event from an entry's view or shell. `key` is that view's key,
+    /// `<entry>#<generation>`, so an event from a view already stopped never
+    /// reaches the view that replaced it (see `Browser::resolve`).
+    View { key: String, event: ViewEvent },
 }
 
-/// How often the shown page's URL and history are re-read, to catch changes
-/// pages make without loading (such as history.pushState).
-const POLL: Duration = Duration::from_millis(250);
+/// What an entry's view or shell reports.
+#[derive(Debug)]
+pub enum ViewEvent {
+    /// A validated message from a terminal view.
+    Terminal(TerminalMessage),
+    /// A page's load committed (`started`) or finished.
+    PageLoad { started: bool, url: String },
+    /// A navigation, pop-up or download was refused; the notice says which.
+    Refused(&'static str),
+    /// A page's main frame started loading (Linux; before the commit).
+    LoadBegan,
+    /// A page's address or history changed, including changes made without
+    /// loading (history.pushState, a hash change).
+    UrlChanged,
+    /// A page's title changed.
+    Title(String),
+    /// A shell wrote output.
+    PtyOutput(Vec<u8>),
+    /// A shell ended.
+    PtyExited,
+}
 
 /// Changes a page makes (its address, its title) are saved at most this often.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
@@ -96,6 +96,8 @@ struct PageView {
     /// An address was asked for, so the page isn't an empty new page even
     /// before anything commits.
     requested: bool,
+    /// Reports the view's address and history changes while it runs.
+    _watch: platform::UrlWatch,
 }
 
 impl PageView {
@@ -188,14 +190,15 @@ struct Browser {
     save_failure_reported: bool,
 }
 
-impl Browser {
-    fn size(&self) -> (u32, u32) {
-        let s: LogicalSize<u32> = self.window.inner_size().to_logical(self.window.scale_factor());
-        (s.width, s.height)
-    }
+/// The window's inner size, in logical pixels.
+fn size(window: &tao::window::Window) -> (u32, u32) {
+    let s: LogicalSize<u32> = window.inner_size().to_logical(window.scale_factor());
+    (s.width, s.height)
+}
 
+impl Browser {
     fn layout(&self) -> layout::Layout {
-        let (w, h) = self.size();
+        let (w, h) = size(&self.window);
         layout::compute(w, h, self.pane_open)
     }
 
@@ -230,13 +233,13 @@ impl Browser {
             let _ = t.view.focus();
             let _ = t.view.evaluate_script("window.ub && window.ub.focus();");
         }
-        testlog::event(
+        testlog::event!(
             "arrange",
-            serde_json::json!({
+            {
                 "pane": self.pane_open, "shown": shown,
                 "running": self.running.keys().collect::<Vec<_>>(),
                 "content": [l.content.x, l.content.y, l.content.width, l.content.height],
-            }),
+            },
         );
     }
 
@@ -248,7 +251,7 @@ impl Browser {
         match self.running.get(id) {
             Some(r) if r.gen() == gen => Some(id.to_string()),
             _ => {
-                testlog::event("stale-event", serde_json::json!({ "key": key }));
+                testlog::event!("stale-event", { "key": key });
                 None
             }
         }
@@ -283,11 +286,11 @@ impl Browser {
             std::fs::rename(&tmp, &path)
         };
         match write() {
-            Ok(()) => testlog::event("navigator-saved", serde_json::json!({})),
+            Ok(()) => testlog::event!("navigator-saved", {}),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
                 eprintln!("navigator couldn't be saved: {e}");
-                testlog::event("navigator-save-failed", serde_json::json!({ "error": e.to_string() }));
+                testlog::event!("navigator-save-failed", { "error": e.to_string() });
                 if !self.save_failure_reported {
                     self.save_failure_reported = true;
                     self.pane_notice = format!("The navigator couldn't be saved ({e}).");
@@ -302,7 +305,7 @@ impl Browser {
         for id in &fx.stop {
             // Dropping a view destroys it; dropping a shell ends it.
             self.running.remove(id);
-            testlog::event("entry-stopped", serde_json::json!({ "entry": id }));
+            testlog::event!("entry-stopped", { "entry": id });
         }
         let mut failed = false;
         for id in &fx.open {
@@ -313,6 +316,7 @@ impl Browser {
             }
         }
         self.arrange();
+        self.record_shown_url();
         self.save();
         self.push_pane();
         self.push_bar(if failed { "This entry couldn't be opened. Click it to try again." } else { "" });
@@ -331,7 +335,7 @@ impl Browser {
                 let view = match views::build_content_view(
                     &self.container,
                     &mut self.context,
-                    key,
+                    key.clone(),
                     l.content,
                     nav.clone(),
                     self.proxy.clone(),
@@ -339,7 +343,7 @@ impl Browser {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("content view failed: {e}");
-                        testlog::event("entry-open-failed", serde_json::json!({ "entry": id }));
+                        testlog::event!("entry-open-failed", { "entry": id });
                         return false;
                     }
                 };
@@ -347,15 +351,19 @@ impl Browser {
                 // The rules apply before the view loads anything.
                 if let Err(e) = self.rules.apply(&view) {
                     eprintln!("content rules failed to apply: {e}");
-                    testlog::event("entry-open-failed", serde_json::json!({ "entry": id }));
+                    testlog::event!("entry-open-failed", { "entry": id });
                     return false;
                 }
                 let _ = view.set_visible(false);
+                let proxy = self.proxy.clone();
+                let watch = platform::install_url_watch(&view, move || {
+                    let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::UrlChanged });
+                });
                 self.running.insert(
                     id.to_string(),
-                    Running::Page(PageView { gen, view, nav, loading: false, requested: false }),
+                    Running::Page(PageView { gen, view, nav, loading: false, requested: false, _watch: watch }),
                 );
-                testlog::event("entry-opened", serde_json::json!({ "entry": id, "kind": "page" }));
+                testlog::event!("entry-opened", { "entry": id, "kind": "page" });
                 // Clicking a saved page is the user asking for it.
                 if !entry.url.is_empty() {
                     self.navigate_user(id, &entry.url);
@@ -366,13 +374,13 @@ impl Browser {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("terminal view failed: {e}");
-                        testlog::event("entry-open-failed", serde_json::json!({ "entry": id }));
+                        testlog::event!("entry-open-failed", { "entry": id });
                         return false;
                     }
                 };
                 let _ = view.set_visible(false);
                 let (out_proxy, exit_proxy) = (self.proxy.clone(), self.proxy.clone());
-                let (out_id, exit_id) = (key.clone(), key);
+                let (out_key, exit_key) = (key.clone(), key);
                 let program = std::env::var("UB_TEST_SHELL").ok();
                 let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
                 let pty = Pty::spawn(
@@ -380,17 +388,17 @@ impl Browser {
                     80,
                     24,
                     move |bytes| {
-                        let _ = out_proxy.send_event(AppEvent::PtyOutput { id: out_id.clone(), bytes });
+                        let _ = out_proxy.send_event(AppEvent::View { key: out_key.clone(), event: ViewEvent::PtyOutput(bytes) });
                     },
                     move || {
-                        let _ = exit_proxy.send_event(AppEvent::PtyExited { id: exit_id });
+                        let _ = exit_proxy.send_event(AppEvent::View { key: exit_key, event: ViewEvent::PtyExited });
                     },
                 );
                 let (pty, failed) = match pty {
                     Ok(p) => (Some(p), None),
                     Err(e) => {
                         eprintln!("shell failed to start: {e}");
-                        testlog::event("shell-failed", serde_json::json!({ "entry": id, "error": e.to_string() }));
+                        testlog::event!("shell-failed", { "entry": id, "error": e.to_string() });
                         (None, Some(e.to_string()))
                     }
                 };
@@ -406,7 +414,7 @@ impl Browser {
                         failed,
                     }),
                 );
-                testlog::event("entry-opened", serde_json::json!({ "entry": id, "kind": "terminal" }));
+                testlog::event!("entry-opened", { "entry": id, "kind": "terminal" });
             }
         }
         true
@@ -450,9 +458,9 @@ impl Browser {
         if notice.is_empty() && json == self.last_bar {
             return;
         }
-        testlog::event(
+        testlog::event!(
             "address",
-            serde_json::json!({ "url": state.url, "domain": state.domain, "notice": notice, "terminal": terminal }),
+            { "url": state.url, "domain": state.domain, "notice": notice, "terminal": terminal },
         );
         self.last_bar = json.clone();
         let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.update({json});"));
@@ -480,34 +488,48 @@ impl Browser {
             })
             .collect();
         let state = PaneState { entries, notice: self.pane_notice.clone() };
-        testlog::event("pane", serde_json::to_value(&state).unwrap_or_default());
+        testlog::event!("pane", state);
         if let Ok(json) = serde_json::to_string(&state) {
             let _ = self.pane.evaluate_script(&format!("window.ub && window.ub.update({json});"));
         }
     }
 
-    /// Loads what the user asked for in a page entry. It is checked here
-    /// first, because some addresses (`javascript:`) never reach the
-    /// engine's navigation check.
-    fn navigate_user(&mut self, id: &str, url: &str) {
-        let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        let committed = page.nav.borrow().committed().map(str::to_string);
-        let decision = policy::classify(url, policy::Kind::TopLevel { user_initiated: true }, committed.as_deref());
-        if let policy::Decision::Refuse(reason) = decision {
-            testlog::event(
-                "navigation",
-                serde_json::json!({ "entry": id, "url": url, "user": true, "decision": format!("{decision:?}") }),
-            );
-            self.push_bar(reason_text(reason));
-            return;
+    /// Whether the request policy refuses an address the user asked for;
+    /// if it does, the bar says why. It is checked before loading, because
+    /// some addresses (`javascript:`) never reach the engine's navigation
+    /// check. What the user asked for doesn't depend on the page it replaces,
+    /// so there is no initiator.
+    fn refused_for_user(&mut self, entry: Option<&str>, url: &str) -> bool {
+        let decision = policy::classify(url, policy::Kind::TopLevel { user_initiated: true }, None);
+        let policy::Decision::Refuse(reason) = decision else { return false };
+        if testlog::enabled() {
+            let mut detail = serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") });
+            if let Some(id) = entry {
+                detail["entry"] = id.into();
+            }
+            testlog::write("navigation", detail);
         }
+        self.push_bar(reason_text(reason));
+        true
+    }
+
+    /// Checks and loads what the user asked for in a page entry.
+    fn navigate_user(&mut self, id: &str, url: &str) {
+        if matches!(self.running.get(id), Some(Running::Page(_))) && !self.refused_for_user(Some(id), url) {
+            self.load_user(id, url);
+        }
+    }
+
+    /// Loads an address the user asked for, already checked.
+    fn load_user(&mut self, id: &str, url: &str) {
+        let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
         page.nav.borrow_mut().user_action(url, Instant::now());
         page.requested = true;
         let _ = page.view.load_url(url);
     }
 
     fn handle_chrome(&mut self, message: ChromeMessage) {
-        testlog::event("chrome-message", serde_json::json!({ "message": format!("{message:?}") }));
+        testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
             ChromeMessage::Ready => {
                 self.last_bar.clear();
@@ -523,15 +545,8 @@ impl Browser {
             }
             ChromeMessage::Navigate { input } => match address::normalize_input(&input) {
                 Some(url) => {
-                    let url = navigation::canonical(&url);
                     // An address the policy refuses never becomes an entry.
-                    let decision = policy::classify(&url, policy::Kind::TopLevel { user_initiated: true }, None);
-                    if let policy::Decision::Refuse(reason) = decision {
-                        testlog::event(
-                            "navigation",
-                            serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") }),
-                        );
-                        self.push_bar(reason_text(reason));
+                    if self.refused_for_user(None, &url) {
                         return;
                     }
                     let (id, fx) = self.entries.typed(&url);
@@ -539,49 +554,41 @@ impl Browser {
                     // A new entry loads its URL when it opens.
                     self.apply(fx);
                     if !created {
-                        self.navigate_user(&id, &url);
+                        self.load_user(&id, &url);
                     }
                 }
                 None => self.push_bar("Not an address. Type a web address, such as example.com"),
             },
-            other => {
+            // Back, forward and reload are the user's own actions.
+            ChromeMessage::Back => self.go(true),
+            ChromeMessage::Forward => self.go(false),
+            ChromeMessage::Reload => {
                 let Some((_, page)) = self.shown_page() else { return };
-                let (view, nav) = (&page.view, page.nav.clone());
-                match other {
-                    // Back, forward and reload are the user's own actions.
-                    ChromeMessage::Back => {
-                        if let Some(url) = platform::history_url(view, true) {
-                            nav.borrow_mut().user_action(&url, Instant::now());
-                        }
-                        let _ = view.go_back();
-                    }
-                    ChromeMessage::Forward => {
-                        if let Some(url) = platform::history_url(view, false) {
-                            nav.borrow_mut().user_action(&url, Instant::now());
-                        }
-                        let _ = view.go_forward();
-                    }
-                    ChromeMessage::Reload => {
-                        nav.borrow_mut().user_action(&page.shown_url(), Instant::now());
-                        let _ = view.reload();
-                    }
-                    ChromeMessage::Stop => {
-                        nav.borrow_mut().stop();
-                        platform::stop(view);
-                        let id = self.entries.shown().map(|e| e.id.clone()).unwrap_or_default();
-                        if let Some(Running::Page(p)) = self.running.get_mut(&id) {
-                            p.loading = false;
-                        }
-                        self.push_bar("");
-                    }
-                    _ => {}
-                }
+                page.nav.borrow_mut().user_action(&page.shown_url(), Instant::now());
+                let _ = page.view.reload();
+            }
+            ChromeMessage::Stop => {
+                let Some(id) = self.entries.shown().map(|e| e.id.clone()) else { return };
+                let Some(Running::Page(page)) = self.running.get_mut(&id) else { return };
+                page.nav.borrow_mut().stop();
+                platform::stop(&page.view);
+                page.loading = false;
+                self.push_bar("");
             }
         }
     }
 
+    /// Goes back (or forward) in the shown page.
+    fn go(&self, back: bool) {
+        let Some((_, page)) = self.shown_page() else { return };
+        if let Some(url) = platform::history_url(&page.view, back) {
+            page.nav.borrow_mut().user_action(&url, Instant::now());
+        }
+        let _ = if back { page.view.go_back() } else { page.view.go_forward() };
+    }
+
     fn handle_pane(&mut self, message: PaneMessage) {
-        testlog::event("pane-message", serde_json::json!({ "message": format!("{message:?}") }));
+        testlog::event!("pane-message", { "message": format!("{message:?}") });
         if !matches!(message, PaneMessage::Ready) {
             self.pane_notice.clear();
         }
@@ -597,6 +604,61 @@ impl Browser {
             PaneMessage::Delete { id } => self.entries.delete(&id),
         };
         self.apply(fx);
+    }
+
+    /// Acts on an event from an entry's running view or shell.
+    fn handle_view(&mut self, id: &str, event: ViewEvent) {
+        match event {
+            ViewEvent::Terminal(message) => self.handle_terminal(id, message),
+            ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
+            ViewEvent::PtyExited => {
+                testlog::event!("shell-exited", { "entry": id });
+                if let Some(Running::Terminal(t)) = self.running.get_mut(id) {
+                    t.pty = None;
+                    t.exited = true;
+                    if t.ready {
+                        let _ = t.view.evaluate_script("window.ub.exited();");
+                    }
+                }
+            }
+            ViewEvent::PageLoad { started, url } => {
+                if let Some(Running::Page(p)) = self.running.get_mut(id) {
+                    p.loading = started;
+                }
+                testlog::event!("page-load", { "entry": id, "started": started, "url": url });
+                if started && self.entries.set_url(id, &url) {
+                    self.save_soon();
+                    self.push_pane();
+                }
+                if !started {
+                    probe_cookies(self, id);
+                }
+                self.push_bar("");
+            }
+            ViewEvent::UrlChanged => {
+                self.push_bar("");
+                if self.record_shown_url() {
+                    self.push_pane();
+                }
+            }
+            ViewEvent::LoadBegan => {
+                if let Some(Running::Page(p)) = self.running.get_mut(id) {
+                    p.loading = true;
+                }
+                self.push_bar("");
+            }
+            ViewEvent::Title(title) => {
+                if self.entries.set_title(id, &title) {
+                    self.save_soon();
+                    self.push_pane();
+                }
+            }
+            ViewEvent::Refused(notice) => {
+                if self.entries.shown().map(|e| e.id == id).unwrap_or(false) {
+                    self.push_bar(notice);
+                }
+            }
+        }
     }
 
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
@@ -638,14 +700,14 @@ impl Browser {
             }
             TerminalMessage::Paste { data } => match paste::prepare(&data) {
                 Ok(bytes) => {
-                    testlog::event("paste", serde_json::json!({ "entry": id, "accepted": true, "bytes": bytes.len() }));
+                    testlog::event!("paste", { "entry": id, "accepted": true, "bytes": bytes.len() });
                     if let Some(pty) = &t.pty {
                         let _ = pty.write(&bytes);
                     }
                     let _ = t.view.evaluate_script("window.ub.pasteAccepted();");
                 }
                 Err(refusal) => {
-                    testlog::event("paste", serde_json::json!({ "entry": id, "accepted": false, "why": refusal.message() }));
+                    testlog::event!("paste", { "entry": id, "accepted": false, "why": refusal.message() });
                     if let Ok(json) = serde_json::to_string(&refusal.message()) {
                         let _ = t.view.evaluate_script(&format!("window.ub.notice({json});"));
                     }
@@ -664,20 +726,20 @@ impl Browser {
         }
     }
 
-    /// Re-reads the shown page's engine state and pushes it if it changed,
-    /// and writes the navigator if a change is due.
-    fn poll(&mut self) {
-        self.push_bar("");
-        let shown = self.shown_page().map(|(id, p)| (id.to_string(), p.shown_url()));
-        if let Some((id, url)) = shown {
-            if !url.is_empty() && self.entries.set_url(&id, &url) {
-                self.save_soon();
-                self.push_pane();
-            }
+    /// Records the shown page's address in its entry; true if it changed.
+    /// A hidden page's address is recorded when it is shown.
+    fn record_shown_url(&mut self) -> bool {
+        let Some((id, url)) = self.shown_page().map(|(id, p)| (id.to_string(), p.shown_url())) else { return false };
+        let changed = !url.is_empty() && self.entries.set_url(&id, &url);
+        if changed {
+            self.save_soon();
         }
-        if self.last_save.elapsed() >= SAVE_EVERY {
-            self.flush();
-        }
+        changed
+    }
+
+    /// When a change not yet written is due to be written.
+    fn save_due(&self) -> Option<Instant> {
+        (self.dirty && !self.no_save).then(|| self.last_save + SAVE_EVERY)
     }
 }
 
@@ -690,9 +752,9 @@ fn probe_cookies(browser: &Browser, id: &str) {
         v.cookies_for_url(&url).map(|c| c.iter().map(|c| c.name().to_string()).collect()).unwrap_or_default()
     };
     let Some(running) = browser.running.get(id) else { return };
-    testlog::event(
+    testlog::event!(
         "cookie-probe",
-        serde_json::json!({ "content": names(running.view()), "chrome": names(&browser.bar), "pane": names(&browser.pane) }),
+        { "content": names(running.view()), "chrome": names(&browser.bar), "pane": names(&browser.pane) },
     );
 }
 
@@ -721,6 +783,11 @@ impl Script {
         let (due, later): (Vec<_>, Vec<_>) = self.steps.drain(..).partition(|(ms, _, _)| *ms <= elapsed);
         self.steps = later;
         due.into_iter().map(|(_, t, m)| (t, m)).collect()
+    }
+
+    /// When the next step is due.
+    fn next(&self) -> Option<Instant> {
+        self.steps.iter().map(|(ms, _, _)| self.start + Duration::from_millis(*ms)).min()
     }
 }
 
@@ -759,33 +826,13 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
                     let id = id.clone();
                     let _ = t.view.evaluate_script_with_callback("window.ub.screen()", move |screen| {
                         let text: String = serde_json::from_str(&screen).unwrap_or(screen);
-                        testlog::event("screen", serde_json::json!({ "entry": id, "text": text }));
+                        testlog::event!("screen", { "entry": id, "text": text });
                     });
                 }
             }
         }
         _ => {}
     }
-}
-
-/// Turns the view key in an event into its entry id, or drops the event if
-/// its view has been stopped.
-fn resolve_event(browser: &Browser, event: AppEvent) -> Option<AppEvent> {
-    use AppEvent::*;
-    let r = |key: String| browser.resolve(&key);
-    Some(match event {
-        Chrome(m) => Chrome(m),
-        Pane(m) => Pane(m),
-        Terminal { id, message } => Terminal { id: r(id)?, message },
-        PageLoad { id, started, url } => PageLoad { id: r(id)?, started, url },
-        Refused { id, url, reason } => Refused { id: r(id)?, url, reason },
-        PopupRefused { id } => PopupRefused { id: r(id)? },
-        DownloadRefused { id } => DownloadRefused { id: r(id)? },
-        LoadBegan { id } => LoadBegan { id: r(id)? },
-        Title { id, title } => Title { id: r(id)?, title },
-        PtyOutput { id, bytes } => PtyOutput { id: r(id)?, bytes },
-        PtyExited { id } => PtyExited { id: r(id)? },
-    })
 }
 
 fn main() {
@@ -808,11 +855,11 @@ fn main() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("content rules failed to compile: {e}");
-            testlog::event("content-rules-failed", serde_json::json!({ "error": e }));
+            testlog::event!("content-rules-failed", { "error": e });
             std::process::exit(2);
         }
     };
-    testlog::event("content-rules-installed", serde_json::json!({}));
+    testlog::event!("content-rules-installed", {});
 
     // The navigator. A file that can't be read is kept aside, not lost (D31).
     let path = data.join("navigator.toml");
@@ -845,15 +892,12 @@ fn main() {
                     )
                 }
             };
-            testlog::event("navigator-damaged", serde_json::json!({ "kept": kept, "saving": !no_save }));
+            testlog::event!("navigator-damaged", { "kept": kept, "saving": !no_save });
             Entries::default()
         }
     };
 
-    let (w, h): (u32, u32) = {
-        let s: LogicalSize<u32> = window.inner_size().to_logical(window.scale_factor());
-        (s.width, s.height)
-    };
+    let (w, h) = size(&window);
     let l = layout::compute(w, h, false);
     let bar = views::build_bar(&container, l.bar, proxy.clone()).expect("navigation bar");
     let pane_rect = layout::compute(w, h, true).pane.expect("pane");
@@ -903,21 +947,25 @@ fn main() {
         .and_then(|ms| ms.parse::<u64>().ok())
         .map(|ms| Instant::now() + Duration::from_millis(ms));
 
-    let mut next_poll = Instant::now() + POLL;
     event_loop.run(move |event, _target, control_flow| {
-        // Polls run on a fixed clock: a stream of other events must not keep
-        // pushing them back.
-        if Instant::now() >= next_poll {
-            browser.poll();
-            for (target, message) in script.due() {
-                run_script_step(&mut browser, &target, message);
-            }
-            next_poll = Instant::now() + POLL;
+        // Work on a clock: writing changes, and the test hooks. Everything
+        // else is driven by events.
+        if browser.save_due().map_or(false, |t| Instant::now() >= t) {
+            browser.flush();
         }
-        *control_flow = ControlFlow::WaitUntil(next_poll);
+        for (target, message) in script.due() {
+            run_script_step(&mut browser, &target, message);
+        }
+        *control_flow = match [browser.save_due(), script.next(), exit_at].into_iter().flatten().min() {
+            Some(t) => {
+                platform::wake_at(t);
+                ControlFlow::WaitUntil(t)
+            }
+            None => ControlFlow::Wait,
+        };
         if exit_at.map_or(false, |t| Instant::now() >= t) {
             browser.flush();
-            testlog::event("exit", serde_json::json!({}));
+            testlog::event!("exit", {});
             *control_flow = ControlFlow::Exit;
             return;
         }
@@ -938,72 +986,21 @@ fn main() {
                     })
                 };
                 let shown = browser.entries.shown().and_then(|e| browser.running.get(&e.id)).map(|r| applied(r.view()));
-                testlog::event(
+                testlog::event!(
                     "layout",
-                    serde_json::json!({
+                    {
                         "width": logical.width, "height": logical.height,
                         "bar": applied(&browser.bar), "content": shown,
-                    }),
+                    },
                 );
             }
-            Event::UserEvent(event) => match resolve_event(&browser, event) {
-                None => {}
-                Some(AppEvent::Chrome(message)) => browser.handle_chrome(message),
-                Some(AppEvent::Pane(message)) => browser.handle_pane(message),
-                Some(AppEvent::Terminal { id, message }) => browser.handle_terminal(&id, message),
-                Some(AppEvent::PtyOutput { id, bytes }) => browser.handle_output(&id, bytes),
-                Some(AppEvent::PtyExited { id }) => {
-                    testlog::event("shell-exited", serde_json::json!({ "entry": id }));
-                    if let Some(Running::Terminal(t)) = browser.running.get_mut(&id) {
-                        t.pty = None;
-                        t.exited = true;
-                        if t.ready {
-                            let _ = t.view.evaluate_script("window.ub.exited();");
-                        }
-                    }
+            Event::UserEvent(AppEvent::Chrome(message)) => browser.handle_chrome(message),
+            Event::UserEvent(AppEvent::Pane(message)) => browser.handle_pane(message),
+            Event::UserEvent(AppEvent::View { key, event }) => {
+                if let Some(id) = browser.resolve(&key) {
+                    browser.handle_view(&id, event);
                 }
-                Some(AppEvent::PageLoad { id, started, url }) => {
-                    if let Some(Running::Page(p)) = browser.running.get_mut(&id) {
-                        p.loading = started;
-                    }
-                    testlog::event("page-load", serde_json::json!({ "entry": id, "started": started, "url": url }));
-                    if started && browser.entries.set_url(&id, &url) {
-                        browser.save_soon();
-                        browser.push_pane();
-                    }
-                    if !started {
-                        probe_cookies(&browser, &id);
-                    }
-                    browser.push_bar("");
-                }
-                Some(AppEvent::LoadBegan { id }) => {
-                    if let Some(Running::Page(p)) = browser.running.get_mut(&id) {
-                        p.loading = true;
-                    }
-                    browser.push_bar("");
-                }
-                Some(AppEvent::Title { id, title }) => {
-                    if browser.entries.set_title(&id, &title) {
-                        browser.save_soon();
-                        browser.push_pane();
-                    }
-                }
-                Some(AppEvent::Refused { id, reason, .. }) => {
-                    if browser.entries.shown().map(|e| e.id == id).unwrap_or(false) {
-                        browser.push_bar(reason_text(reason));
-                    }
-                }
-                Some(AppEvent::PopupRefused { id }) => {
-                    if browser.entries.shown().map(|e| e.id == id).unwrap_or(false) {
-                        browser.push_bar("Refused: the page tried to open a new window");
-                    }
-                }
-                Some(AppEvent::DownloadRefused { id }) => {
-                    if browser.entries.shown().map(|e| e.id == id).unwrap_or(false) {
-                        browser.push_bar("Refused: downloads aren't available yet");
-                    }
-                }
-            },
+            }
             _ => {}
         }
     });

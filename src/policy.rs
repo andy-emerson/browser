@@ -57,7 +57,7 @@ pub fn is_loopback(host: &Host<&str>) -> bool {
 }
 
 /// Name suffixes used only on local networks.
-const LOCAL_SUFFIXES: &[&str] = &[".localhost", ".local", ".internal", ".lan", ".home.arpa"];
+pub(crate) const LOCAL_SUFFIXES: &[&str] = &[".localhost", ".local", ".internal", ".lan", ".home.arpa"];
 
 /// Hosts on the local machine or local network. Public pages may not reach
 /// these (D20). Names are judged by their form only: a public name whose DNS
@@ -132,11 +132,9 @@ pub fn classify(target: &str, kind: Kind, initiator: Option<&str>) -> Decision {
             "about:blank" | "about:srcdoc" => Decision::Allow,
             _ => Decision::Refuse(Reason::OtherScheme),
         },
-        "data" | "javascript" | "blob" => match kind {
-            // Inline images, generated media and the like are part of a page.
-            Kind::Subresource if url.scheme() != "javascript" => Decision::Allow,
-            _ => Decision::Refuse(Reason::DataOrJavascript),
-        },
+        // Inline images, generated media and the like are part of a page.
+        "data" | "blob" if kind == Kind::Subresource => Decision::Allow,
+        "data" | "javascript" | "blob" => Decision::Refuse(Reason::DataOrJavascript),
         "file" => Decision::Refuse(Reason::File),
         "https" | "wss" => {
             let local = url.host().map_or(false, |h| is_local_network(&h));

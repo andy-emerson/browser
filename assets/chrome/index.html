@@ -25,7 +25,6 @@ button { width: 34px; height: 34px; display: flex; align-items: center; justify-
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.35; cursor: default; }
 #menu[aria-expanded="true"] { background: var(--hover); }
-#display .placeholder { color: var(--muted); }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .field { position: relative; flex: 1; min-width: 0; height: 32px; margin-left: 4px; }
 #display, #input { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--field-line);
@@ -83,7 +82,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // before it from its start, so a long look-alike subdomain is cut where it
   // meets the real domain's left, and the domain stays in view (D35).
   function fit() {
-    display.classList.toggle("placeholder", state.terminal);
     if (state.terminal) {
       // A terminal is shown: an address typed here opens a new page (D33).
       before.textContent = "Type an address to open a page";

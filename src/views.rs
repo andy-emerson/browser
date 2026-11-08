@@ -21,11 +21,24 @@ use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder}
 
 use crate::platform::Container;
 use crate::testlog;
-use crate::AppEvent;
+use crate::{AppEvent, ViewEvent};
 use untitled::navigation::{NavInfo, Navigator};
 use untitled::{ipc, layout, policy};
 
-const ORIGIN: &str = "app://localhost";
+/// The origin bundled pages are served from: the `app` scheme on this host.
+/// Macros, so the origin and the terminal's CSP are built from them at
+/// compile time.
+macro_rules! host {
+    () => {
+        "localhost"
+    };
+}
+macro_rules! origin {
+    () => {
+        concat!("app://", host!())
+    };
+}
+const ORIGIN: &str = origin!();
 
 /// The bundled pages trusted views load.
 pub const BAR_PAGE: &str = "/index.html";
@@ -36,7 +49,7 @@ pub const TERMINAL_PAGE: &str = "/terminal.html";
 fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
     const TERMINAL_CSP: &str =
-        "default-src 'none'; style-src app://localhost 'unsafe-inline'; script-src app://localhost 'unsafe-inline'";
+        concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
         BAR_PAGE => (include_bytes!("../assets/chrome/index.html"), HTML, PAGE_CSP),
@@ -52,7 +65,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 }
 
 fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let ours = request.uri().host() == Some("localhost");
+    let ours = request.uri().host() == Some(host!());
     let (status, body, kind, csp) = match bundled(request.uri().path()).filter(|_| ours) {
         Some((body, kind, csp)) => (200, body, kind, csp),
         None => (404, &b"not found"[..], "text/plain", "default-src 'none'"),
@@ -72,21 +85,24 @@ fn to_rect(r: layout::Rect) -> wry::Rect {
     }
 }
 
+/// Places a view with the size of `r` at `x`, `y`.
+fn place_at(view: &WebView, x: i32, y: i32, r: layout::Rect) {
+    let rect = wry::Rect {
+        position: wry::dpi::LogicalPosition::new(x, y).into(),
+        size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
+    };
+    let _ = view.set_bounds(rect);
+    crate::platform::place(view, x, y, r.width as i32, r.height as i32);
+}
+
 pub fn set_bounds(view: &WebView, r: layout::Rect) {
-    let _ = view.set_bounds(to_rect(r));
-    crate::platform::place(view, r.x as i32, r.y as i32, r.width as i32, r.height as i32);
+    place_at(view, r.x as i32, r.y as i32, r);
 }
 
 /// Places a view the size of `r` entirely left of the window, so it keeps
 /// running unseen.
 pub fn set_bounds_offscreen(view: &WebView, r: layout::Rect) {
-    let x = -(r.width as i32) - 100;
-    let rect = wry::Rect {
-        position: wry::dpi::LogicalPosition::new(x, r.y as i32).into(),
-        size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
-    };
-    let _ = view.set_bounds(rect);
-    crate::platform::place(view, x, r.y as i32, r.width as i32, r.height as i32);
+    place_at(view, -(r.width as i32) - 100, r.y as i32, r);
 }
 
 /// Builds a trusted view on one bundled page. `on_message` turns a raw
@@ -113,13 +129,13 @@ pub fn build_trusted_view(
                 Some(event) if from_page => {
                     let _ = proxy.send_event(event);
                 }
-                _ => testlog::event("ipc-dropped", serde_json::json!({ "page": page, "len": request.body().len() })),
+                _ => testlog::event!("ipc-dropped", { "page": page, "len": request.body().len() }),
             }
         })
         .with_navigation_handler(move |url| {
             let allowed = url == lock_url;
             if !allowed {
-                testlog::event("trusted-navigation-refused", serde_json::json!({ "page": page, "url": url }));
+                testlog::event!("trusted-navigation-refused", { "page": page, "url": url });
             }
             allowed
         })
@@ -146,7 +162,7 @@ pub fn build_terminal(
     proxy: EventLoopProxy<AppEvent>,
 ) -> wry::Result<WebView> {
     build_trusted_view(container, TERMINAL_PAGE, bounds, proxy, move |raw| {
-        ipc::parse_terminal(raw).map(|message| AppEvent::Terminal { id: id.clone(), message })
+        ipc::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
     })
 }
 
@@ -158,17 +174,18 @@ fn entry_of(key: &str) -> &str {
 /// Judges one navigation of a content view and reports it.
 fn judge(id: &str, nav: &RefCell<Navigator>, proxy: &EventLoopProxy<AppEvent>, url: String, info: NavInfo) -> bool {
     let judgement = nav.borrow_mut().decide(&url, info, std::time::Instant::now());
-    testlog::event(
+    testlog::event!(
         "navigation",
-        serde_json::json!({
+        {
             "entry": entry_of(id), "url": url, "user": judgement.user, "redirect": info.is_redirect, "form": info.is_form,
             "decision": format!("{:?}", judgement.decision),
-        }),
+        },
     );
     match judgement.decision {
         policy::Decision::Allow => true,
         policy::Decision::Refuse(reason) => {
-            let _ = proxy.send_event(AppEvent::Refused { id: id.to_string(), url, reason });
+            let event = ViewEvent::Refused(crate::reason_text(reason));
+            let _ = proxy.send_event(AppEvent::View { key: id.to_string(), event });
             false
         }
     }
@@ -194,8 +211,9 @@ pub fn build_content_view(
             let (id, proxy) = (id.clone(), proxy.clone());
             move |url, _| {
                 // Pop-ups are refused until the banner arrives (M7, D12).
-                testlog::event("new-window-refused", serde_json::json!({ "entry": entry_of(&id), "url": url }));
-                let _ = proxy.send_event(AppEvent::PopupRefused { id: id.clone() });
+                testlog::event!("new-window-refused", { "entry": entry_of(&id), "url": url });
+                let event = ViewEvent::Refused("Refused: the page tried to open a new window");
+                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
                 NewWindowResponse::Deny
             }
         })
@@ -203,15 +221,16 @@ pub fn build_content_view(
             let (id, proxy) = (id.clone(), proxy.clone());
             move |url, _path| {
                 // Downloads are refused until G9 decides where they go (M5).
-                testlog::event("download-refused", serde_json::json!({ "entry": entry_of(&id), "url": url }));
-                let _ = proxy.send_event(AppEvent::DownloadRefused { id: id.clone() });
+                testlog::event!("download-refused", { "entry": entry_of(&id), "url": url });
+                let event = ViewEvent::Refused("Refused: downloads aren't available yet");
+                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
                 false
             }
         })
         .with_document_title_changed_handler({
             let (id, proxy) = (id.clone(), proxy.clone());
             move |title| {
-                let _ = proxy.send_event(AppEvent::Title { id: id.clone(), title });
+                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::Title(title) });
             }
         })
         // Started is reported when a load commits, on both platforms. The
@@ -224,7 +243,7 @@ pub fn build_content_view(
                 if started {
                     nav.borrow_mut().commit(&url);
                 }
-                let _ = proxy.send_event(AppEvent::PageLoad { id: id.clone(), started, url });
+                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::PageLoad { started, url } });
             }
         });
     #[cfg(not(target_os = "linux"))]
@@ -241,9 +260,9 @@ pub fn build_content_view(
             use crate::platform::MainLoad;
             match event {
                 MainLoad::Started(url) => {
-                    testlog::event("main-load-started", serde_json::json!({ "entry": entry_of(&id), "url": url }));
+                    testlog::event!("main-load-started", { "entry": entry_of(&id), "url": url });
                     nav.borrow_mut().main_load_started(&url);
-                    let _ = proxy.send_event(AppEvent::LoadBegan { id: id.clone() });
+                    let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
                 }
                 MainLoad::Redirected(url) => nav.borrow_mut().main_redirected(&url),
             }

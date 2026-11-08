@@ -38,7 +38,7 @@ pub fn display(url: &str) -> Display {
     let host_end = host_end - dot;
     let bare = &host_str[..host_str.len() - dot];
     let emphasized = match parsed.host() {
-        Some(Host::Domain(_)) => psl::domain_str(bare).filter(|r| r.len() <= bare.len()).unwrap_or(bare),
+        Some(Host::Domain(_)) => psl::domain_str(bare).unwrap_or(bare),
         _ => bare,
     };
     // The registrable domain is the tail of the host.
@@ -107,8 +107,10 @@ pub fn normalize_input(input: &str) -> Option<String> {
     if !looks_like_host {
         return None;
     }
-    let scheme = if is_local { "http" } else { "https" };
-    Url::parse(&format!("{scheme}://{input}")).ok().map(|u| u.to_string())
+    if is_local {
+        return Some(local.to_string());
+    }
+    Url::parse(&format!("https://{input}")).ok().map(|u| u.to_string())
 }
 
 #[cfg(test)]

@@ -9,52 +9,42 @@
 
 use serde_json::{json, Value};
 
-/// Local-machine and local-network host patterns, each matching from the
-/// start of a URL. Numeric patterns end at the port or path, so names like
+/// The start of a URL of any scheme; host patterns follow it.
+const ANY_SCHEME: &str = r"^[a-z]+://";
+
+/// Local-machine and local-network host patterns, besides loopback (below)
+/// and names ending in `policy::LOCAL_SUFFIXES`, each matched after a
+/// scheme. Numeric patterns end at the port or path, so names like
 /// `127.example.com` don't match. Mirrors `policy::is_local_network`.
 const LOCAL_NETWORK: &[&str] = &[
-    r"^[a-z]+://localhost\.?[:/]",
-    r"^[a-z]+://[^/:@]*\.localhost\.?[:/]",
-    r"^[a-z]+://[^/:@]*\.local\.?[:/]",
-    r"^[a-z]+://[^/:@]*\.internal\.?[:/]",
-    r"^[a-z]+://[^/:@]*\.lan\.?[:/]",
-    r"^[a-z]+://[^/:@]*\.home\.arpa\.?[:/]",
     // Single-label (intranet) names: no dot in the host.
-    r"^[a-z]+://[^./:@\[]+\.?[:/]",
-    r"^[a-z]+://127\.[0-9.]*[:/]",
-    r"^[a-z]+://10\.[0-9.]*[:/]",
-    r"^[a-z]+://192\.168\.[0-9.]*[:/]",
-    r"^[a-z]+://169\.254\.[0-9.]*[:/]",
-    r"^[a-z]+://172\.1[6-9]\.[0-9.]*[:/]",
-    r"^[a-z]+://172\.2[0-9]\.[0-9.]*[:/]",
-    r"^[a-z]+://172\.3[01]\.[0-9.]*[:/]",
-    r"^[a-z]+://100\.6[4-9]\.[0-9.]*[:/]",
-    r"^[a-z]+://100\.[7-9][0-9]\.[0-9.]*[:/]",
-    r"^[a-z]+://100\.1[01][0-9]\.[0-9.]*[:/]",
-    r"^[a-z]+://100\.12[0-7]\.[0-9.]*[:/]",
-    r"^[a-z]+://0\.0\.0\.0[:/]",
-    r"^[a-z]+://\[::1\]",
-    r"^[a-z]+://\[::\]",
-    r"^[a-z]+://\[::ffff:",
-    r"^[a-z]+://\[f[cd]",
-    r"^[a-z]+://\[fe[89ab]",
+    r"[^./:@\[]+\.?[:/]",
+    r"127\.[0-9.]*[:/]",
+    r"10\.[0-9.]*[:/]",
+    r"192\.168\.[0-9.]*[:/]",
+    r"169\.254\.[0-9.]*[:/]",
+    r"172\.1[6-9]\.[0-9.]*[:/]",
+    r"172\.2[0-9]\.[0-9.]*[:/]",
+    r"172\.3[01]\.[0-9.]*[:/]",
+    r"100\.6[4-9]\.[0-9.]*[:/]",
+    r"100\.[7-9][0-9]\.[0-9.]*[:/]",
+    r"100\.1[01][0-9]\.[0-9.]*[:/]",
+    r"100\.12[0-7]\.[0-9.]*[:/]",
+    r"0\.0\.0\.0[:/]",
+    r"\[::1\]",
+    r"\[::\]",
+    r"\[::ffff:",
+    r"\[f[cd]",
+    r"\[fe[89ab]",
 ];
 
-/// Loopback addresses a local app is served from (D20).
-const LOOPBACK: &[&str] = &[
-    r"^[a-z]+://localhost\.?[:/]",
-    r"^[a-z]+://127\.0\.0\.1[:/]",
-    r"^[a-z]+://\[::1\][:/]",
-    r"^[a-z]+://\[::ffff:7f00:1\][:/]",
-];
+/// Loopback host patterns: the addresses a local app is served from (D20),
+/// each matched after a scheme. `localhost` comes first: it is also the first
+/// local-network pattern.
+const LOOPBACK: &[&str] = &[r"localhost\.?[:/]", r"127\.0\.0\.1[:/]", r"\[::1\][:/]", r"\[::ffff:7f00:1\][:/]"];
 
-/// Pages served from loopback, for `if-top-url`.
-const LOOPBACK_PAGES: &[&str] = &[
-    r"^https?://localhost\.?[:/]",
-    r"^https?://127\.0\.0\.1[:/]",
-    r"^https?://\[::1\][:/]",
-    r"^https?://\[::ffff:7f00:1\][:/]",
-];
+/// The schemes a page served from loopback is matched with, for `if-top-url`.
+const LOOPBACK_PAGES: &[&str] = &[r"^https?://"];
 
 /// Resource types a page loads itself. Top-level documents are left to the
 /// navigation check; frames are covered separately below.
@@ -88,15 +78,18 @@ fn rules() -> Vec<Value> {
     rules.extend(block(r"^ws:", false));
     // The local machine and local network, except a page's own host (a
     // device's page loading its own files).
-    for p in LOCAL_NETWORK {
-        rules.extend(block(p, true));
+    let suffixes = crate::policy::LOCAL_SUFFIXES.iter().map(|s| format!(r"[^/:@]*{}\.?[:/]", s.replace('.', r"\.")));
+    let local = std::iter::once(LOOPBACK[0].to_string()).chain(suffixes).chain(LOCAL_NETWORK.iter().map(|p| p.to_string()));
+    for p in local {
+        rules.extend(block(&format!("{ANY_SCHEME}{p}"), true));
     }
     rules.extend(block(r"^file:", false));
     // Exception: a local app's own requests back to the local machine. Rules
     // apply in order, so this lifts the blocks above for that case only.
+    let pages: Vec<String> = LOOPBACK_PAGES.iter().flat_map(|s| LOOPBACK.iter().map(move |h| format!("{s}{h}"))).collect();
     for p in LOOPBACK {
         rules.push(json!({
-            "trigger": { "url-filter": p, "if-top-url": LOOPBACK_PAGES },
+            "trigger": { "url-filter": format!("{ANY_SCHEME}{p}"), "if-top-url": pages },
             "action": { "type": "ignore-previous-rules" }
         }));
     }

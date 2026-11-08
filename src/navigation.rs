@@ -128,18 +128,18 @@ impl Navigator {
             && matches!(&self.user_action, Some((u, at)) if *u == target && now.saturating_duration_since(*at) <= USER_ACTION_WINDOW);
         let decision = if user {
             self.user_action = None;
-            policy::classify(url, Kind::TopLevel { user_initiated: true }, self.committed.as_deref())
+            // What the user asked for doesn't depend on the page it replaces.
+            policy::classify(url, Kind::TopLevel { user_initiated: true }, None)
         } else {
-            let initiators = self.initiators(info);
+            let mut initiators = self.initiators(info);
             if initiators.is_empty() {
-                policy::classify(url, Kind::TopLevel { user_initiated: false }, None)
-            } else {
-                initiators
-                    .into_iter()
-                    .map(|i| policy::classify(url, Kind::TopLevel { user_initiated: false }, i))
-                    .find(|d| *d != Decision::Allow)
-                    .unwrap_or(Decision::Allow)
+                initiators.push(None);
             }
+            initiators
+                .into_iter()
+                .map(|i| policy::classify(url, Kind::TopLevel { user_initiated: false }, i))
+                .find(|d| *d != Decision::Allow)
+                .unwrap_or(Decision::Allow)
         };
         if decision == Decision::Allow && !url.starts_with("about:") {
             self.since_commit.push(url.to_string());
