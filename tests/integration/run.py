@@ -953,6 +953,65 @@ def scenario_shell_end():
               (r["opened_pre"], r["opened_post"]))
 
 
+def scenario_address_after_last_terminal():
+    """D53: when the only terminal's shell ends, the empty view shows and the
+    address field still takes typed input: an address typed into it loads."""
+    # Positive control: typing into the address field loads a page in this
+    # setup (a page shown, no terminal involved).
+    reset_server_log()
+
+    def type_on_page():
+        wid = window_id()
+        time.sleep(2.5)
+        type_address(wid, "localhost:8080/typed-control")
+        time.sleep(1.5)
+    run_browser("http://localhost:8080/start-control", ms=6000, during=type_on_page)
+    p = paths()
+    check("control: the start page loaded", "/start-control" in p, p)
+    check("control: an address typed into the field loads", "/typed-control" in p, p)
+
+    # The only terminal's shell ends at once; then an address is typed.
+    reset_server_log()
+    seen = {"wid": None, "typed_at": None}
+    t0 = time.time()
+
+    def type_after_end():
+        seen["wid"] = wid = window_id()
+        time.sleep(max(0, t0 + 3.5 - time.time()))
+        seen["typed_at"] = round(time.time() - t0, 1)
+        if wid:
+            type_address(wid, "localhost:8080/after-last-terminal")
+        time.sleep(2.0)
+    data = WORK / f"last-term-{time.time_ns()}"
+    log = run_browser(None, ms=7500, data_dir=data, during=type_after_end,
+                      extra={"UB_TEST_SHELL": "/bin/true"})
+    ev = events(log)
+    i_end = next((i for i, e in enumerate(ev) if e["event"] in ("shell-exited", "shell-failed")
+                  and e["detail"]["entry"] == "e1"), None)
+    i_nav = next((i for i, e in enumerate(ev) if e["event"] == "chrome-message"
+                  and "after-last-terminal" in e["detail"]["message"]), None)
+    before_typing = ev[:i_nav] if i_nav is not None else ev
+    arr = [e["detail"] for e in before_typing if e["event"] == "arrange"]
+    opened = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened"]
+    p = paths()
+    # Controls: the terminal was opened, its shell really ended and the
+    # browser stopped the entry; before the typing, the empty view showed
+    # (nothing shown, nothing running); the window was found to type into.
+    check("control (last terminal): the launch terminal opened", opened[:1] == ["e1"], opened)
+    check("control (last terminal): its shell ended", i_end is not None,
+          [e["event"] for e in ev][:20])
+    check("control (last terminal): the entry stopped",
+          any(e["event"] == "entry-stopped" and e["detail"]["entry"] == "e1" for e in ev), [])
+    check("control (last terminal): the empty view showed before typing (nothing shown or running)",
+          bool(arr) and arr[-1]["shown"] is None and arr[-1]["running"] == [], arr[-1:])
+    check("control (last terminal): the window was found and typed into", seen["wid"] is not None, seen)
+    # Claim: the address field works after the last terminal closed.
+    check("after the last terminal closes, the typed address reaches the browser", i_nav is not None,
+          [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"])
+    check("after the last terminal closes, an address typed into the field loads",
+          "/after-last-terminal" in p, (p, seen))
+
+
 def scenario_paste():
     """D11, D36: a paste never runs anything; pastes with line breaks or
     hidden or control characters are refused; one line reaches the prompt."""
@@ -1277,6 +1336,7 @@ def scenario_navigator_writes():
 SCENARIOS = {
     "terminal": scenario_terminal,
     "shell-end": scenario_shell_end,
+    "address-after-last-terminal": scenario_address_after_last_terminal,
     "paste": scenario_paste,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,
