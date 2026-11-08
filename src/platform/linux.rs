@@ -170,18 +170,37 @@ pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlW
 /// Wakes the event loop at `deadline`. tao's GTK loop doesn't: for
 /// `ControlFlow::WaitUntil` it blocks in GTK until the next GTK event, which
 /// on an idle window can be seconds away. A one-shot GLib timeout is that
-/// event. Calls with the deadline already set add nothing.
+/// event. Calls with the deadline already armed add nothing.
+///
+/// If the timeout fires before the deadline, tao doesn't call the handler (it
+/// blocks again), so the timeout itself arms the next one for what remains.
+/// A timeout for a deadline since replaced does nothing: the replacement has
+/// its own.
 pub fn wake_at(deadline: std::time::Instant) {
+    use std::time::{Duration, Instant};
     thread_local! {
-        static SET: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+        /// The deadline whose timeout is armed and hasn't yet fired.
+        static ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
     }
-    if SET.with(|set| set.replace(Some(deadline))) == Some(deadline) {
+    fn arm(deadline: Instant) {
+        // GLib counts whole milliseconds; rounding up usually saves a second
+        // timeout, but an early one is handled either way.
+        let wait = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+        glib::timeout_add_local_once(wait, move || {
+            if ARMED.with(Cell::get) != Some(deadline) {
+                return;
+            }
+            if Instant::now() < deadline {
+                arm(deadline);
+            } else {
+                ARMED.with(|armed| armed.set(None));
+            }
+        });
+    }
+    if ARMED.with(|armed| armed.replace(Some(deadline))) == Some(deadline) {
         return;
     }
-    // GLib counts whole milliseconds; rounded up, so it never wakes the loop
-    // before the deadline (which would leave it blocked again).
-    let wait = deadline.saturating_duration_since(std::time::Instant::now()) + std::time::Duration::from_millis(1);
-    glib::timeout_add_local_once(wait, || {});
+    arm(deadline);
 }
 
 /// Stops the current load.

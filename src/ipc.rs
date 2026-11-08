@@ -80,10 +80,20 @@ fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
 }
 
 /// Parses a message no larger than `max` bytes, or `None` to drop it.
+///
+/// A message must be a JSON object with a string `type`. serde's internally
+/// tagged enums also accept other shapes, such as the array `["ready"]`, so
+/// the shape is checked before the message is read into `T`.
 fn parse_within<T: serde::de::DeserializeOwned>(raw: &str, max: usize) -> Option<T> {
     if raw.len() > max {
         return None;
     }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if !value.get("type").is_some_and(serde_json::Value::is_string) {
+        return None;
+    }
+    // Read from the text, not the value, so that what serde rejects in the
+    // text (such as a repeated key) is still rejected.
     serde_json::from_str(raw).ok()
 }
 

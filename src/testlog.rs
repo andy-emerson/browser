@@ -32,8 +32,14 @@ pub fn write(name: &str, detail: serde_json::Value) {
 }
 
 /// Logs an event, building its detail (`serde_json::json!` syntax) only when
-/// logging is on.
+/// logging is on. A detail given as a variable is serialised without
+/// `json!`, which panics if serialisation fails; a failure logs `null`.
 macro_rules! event {
+    ($name:expr, $value:ident $(,)?) => {
+        if $crate::testlog::enabled() {
+            $crate::testlog::write($name, ::serde_json::to_value(&$value).unwrap_or_default());
+        }
+    };
     ($name:expr, $detail:tt $(,)?) => {
         if $crate::testlog::enabled() {
             $crate::testlog::write($name, ::serde_json::json!($detail));

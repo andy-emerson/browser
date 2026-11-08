@@ -630,6 +630,11 @@ impl Browser {
                     self.save_soon();
                     self.push_pane();
                 }
+                // An address the page changed while it loaded is shown only
+                // once the load finishes, so it is recorded then.
+                if !started && self.record_shown_url() {
+                    self.push_pane();
+                }
                 if !started {
                     probe_cookies(self, id);
                 }
