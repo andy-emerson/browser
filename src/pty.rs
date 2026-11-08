@@ -291,19 +291,12 @@ mod tests {
         assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 
-    #[test]
-    fn dropping_ends_a_program_that_ignores_hangup() {
-        let (exit_tx, exit_rx) = mpsc::channel();
-        let pty = Pty::spawn(Some(&["/bin/sh", "-c", "trap '' HUP; sleep 30"]), 80, 24, |_| {}, move || {
-            let _ = exit_tx.send(());
-        })
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        let start = Instant::now();
-        drop(pty);
-        assert!(start.elapsed() < Duration::from_millis(50), "dropping doesn't wait");
-        assert!(exit_rx.recv_timeout(Duration::from_secs(3)).is_ok());
-    }
+    // Closing a terminal hangs up, as closing a desktop terminal's window
+    // does (D53): the shell, which leads the terminal's session, and the
+    // foreground program get the hangup signal, and the shell passes it on to
+    // its jobs. Nothing is killed afterwards, so a program that ignores
+    // hangup, or that no hangup reaches, keeps running. Nothing outside the
+    // session is signalled.
 
     /// True once `pid` has ended (gone, or a zombie nobody has reaped yet).
     fn ended(pid: i32) -> bool {
@@ -313,36 +306,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dropping_ends_a_foreground_program_that_ignores_hangup() {
-        // An interactive shell with job control runs the program in its own
-        // process group, in the foreground.
-        let (pty, rx) = spawn(&["/bin/bash", "--norc", "--noprofile", "-i"]);
-        // The marker is built by printf, so the echoed command line can't match it.
-        pty.write(b"sh -c 'trap \"\" HUP; printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
-        let out = collect(&rx, "ENDX");
-        let tail = &out[out.rfind("FG-PID=").expect("the program started") + 7..];
-        let pid: i32 = tail.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!ended(pid));
-        drop(pty);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !ended(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let survived = !ended(pid);
-        if survived {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
-        assert!(!survived, "the foreground program {pid} kept running after the terminal was closed");
-    }
-
-    // Closing a terminal ends its whole session: every process whose
-    // session is the shell's. A program that called setsid has left the
-    // session and is out of scope; nothing here starts one.
-
     /// The fields of /proc/<pid>/stat after the command name: state, ppid,
-    /// pgrp, session, tty_nr, tpgid (the terminal's foreground group).
+    /// pgrp, session, tpgid (the terminal's foreground group).
     fn stat(pid: i32) -> Option<(char, i32, i32, i32, i32)> {
         let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
@@ -399,33 +364,136 @@ mod tests {
         (pty, rx, shell)
     }
 
-    /// Closes the terminal and returns what is still running 3 s later: any
-    /// of `pids`, or anything else in the terminal's session. Survivors are
-    /// killed before returning. Asserts that dropping didn't wait.
-    fn close(pty: Arc<Pty>, shell: i32, pids: &[i32]) -> Vec<i32> {
+    /// How long a program that keeps running must still be running after
+    /// the terminal is closed.
+    const KEEPS_RUNNING_FOR: Duration = Duration::from_millis(1500);
+
+    /// What closing the terminal did, observed from outside it.
+    struct Closed {
+        /// How long dropping the `Pty` took.
+        took: Duration,
+        /// Of the processes expected to end, those still running 3 s after.
+        not_ended: Vec<i32>,
+        /// Of the processes expected to keep running, those that had ended
+        /// `KEEPS_RUNNING_FOR` after.
+        ended_early: Vec<i32>,
+        /// Anything else still running in the terminal's session.
+        others: Vec<i32>,
+    }
+
+    /// Closes the terminal, then waits until each of `must_end` has ended
+    /// (at most 3 s) and at least `KEEPS_RUNNING_FOR` has passed, and
+    /// reports. Everything left in the session, and each of `keeps`, is
+    /// killed before returning, so no test leaves processes behind.
+    fn close(pty: Arc<Pty>, shell: i32, must_end: &[i32], keeps: &[i32]) -> Closed {
         let pty = Arc::try_unwrap(pty).ok().expect("the only reference");
         let start = Instant::now();
         drop(pty);
         let took = start.elapsed();
-        let survivors = || {
-            let mut s: Vec<i32> = pids.iter().copied().filter(|&p| !ended(p)).collect();
-            for p in in_session(shell) {
-                if !s.contains(&p) {
-                    s.push(p);
-                }
-            }
-            s
-        };
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !survivors().is_empty() && Instant::now() < deadline {
+        let deadline = start + Duration::from_secs(3);
+        while must_end.iter().any(|&p| !ended(p)) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let left = survivors();
-        for &p in &left {
+        if let Some(rest) = (start + KEEPS_RUNNING_FOR).checked_duration_since(Instant::now()) {
+            std::thread::sleep(rest);
+        }
+        let not_ended: Vec<i32> = must_end.iter().copied().filter(|&p| !ended(p)).collect();
+        let ended_early: Vec<i32> = keeps.iter().copied().filter(|&p| ended(p)).collect();
+        let others: Vec<i32> =
+            in_session(shell).into_iter().filter(|p| !keeps.contains(p) && !must_end.contains(p)).collect();
+        for &p in keeps.iter().chain(&not_ended).chain(&others) {
+            if !ended(p) {
+                unsafe { libc::kill(p, libc::SIGKILL) };
+            }
+        }
+        for p in in_session(shell) {
             unsafe { libc::kill(p, libc::SIGKILL) };
         }
-        assert!(took < Duration::from_millis(50), "dropping waited {took:?}");
-        left
+        Closed { took, not_ended, ended_early, others }
+    }
+
+    impl Closed {
+        /// Asserts the outcome: the drop didn't wait, everything expected
+        /// to end did, everything expected to keep running did, and nothing
+        /// else was left running in the session.
+        fn assert(&self, what: &str) {
+            assert!(self.took < Duration::from_millis(50), "dropping waited {:?}", self.took);
+            assert!(self.not_ended.is_empty(), "{what}: still running 3 s after the close: {:?}", self.not_ended);
+            assert!(
+                self.ended_early.is_empty(),
+                "{what}: ended within {KEEPS_RUNNING_FOR:?} of the close, but should keep running: {:?}",
+                self.ended_early
+            );
+            assert!(self.others.is_empty(), "{what}: something else still runs in the session: {:?}", self.others);
+        }
+    }
+
+    #[test]
+    fn dropping_ends_an_interactive_shell() {
+        let (pty, _rx, shell) = interactive_shell();
+        // Control: the shell is running.
+        assert!(!ended(shell));
+        close(pty, shell, &[shell], &[]).assert("the interactive shell");
+    }
+
+    #[test]
+    fn dropping_ends_a_foreground_program() {
+        let (pty, rx, shell) = interactive_shell();
+        pty.write(b"sh -c 'printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
+        let fg = marker(&collect(&rx, "ENDX"), "FG-PID");
+        std::thread::sleep(Duration::from_millis(300));
+        // Control: a running foreground job of this terminal's shell that
+        // doesn't ignore hangup.
+        assert!(!ended(fg));
+        assert_eq!(session(fg), shell);
+        assert_ne!(pgrp(fg), pgrp(shell), "a job of its own");
+        assert_eq!(pgrp(fg), foreground_group(fg), "in the foreground");
+        assert!(!ignores_hangup(fg));
+        close(pty, shell, &[shell, fg], &[]).assert(&format!("foreground program {fg}"));
+    }
+
+    #[test]
+    fn dropping_leaves_a_foreground_program_that_ignores_hangup_running() {
+        let (pty, rx, shell) = interactive_shell();
+        pty.write(b"sh -c 'trap \"\" HUP; printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
+        let fg = marker(&collect(&rx, "ENDX"), "FG-PID");
+        std::thread::sleep(Duration::from_millis(300));
+        // Control: a running foreground job that ignores hangup.
+        assert!(!ended(fg));
+        assert_eq!(session(fg), shell);
+        assert_ne!(pgrp(fg), pgrp(shell), "a job of its own");
+        assert_eq!(pgrp(fg), foreground_group(fg), "in the foreground");
+        assert!(ignores_hangup(fg));
+        // Control that the hangup was sent: the shell ends.
+        close(pty, shell, &[shell], &[fg]).assert(&format!("hangup-ignoring foreground program {fg}"));
+    }
+
+    #[test]
+    fn dropping_leaves_a_shell_that_ignores_hangup_running() {
+        // No job control: a non-interactive sh that ignores hangup leads the
+        // session and its process group is the foreground one. A child in
+        // that group resets hangup to the default.
+        let (pty, rx) = spawn(&[
+            "/bin/sh",
+            "-c",
+            "trap '' HUP; printf 'SH%s=%s;RDY%s\\n' -PID $$ X; \
+             perl -e '$SIG{HUP} = q(DEFAULT); printf(qq(FG%s=%d;END%s\\n), q(-PID), $$, q(X)); sleep 30' & \
+             exec sleep 30",
+        ]);
+        let out = collect(&rx, "ENDX");
+        let leader = marker(&out, "SH-PID");
+        let child = marker(&out, "FG-PID");
+        std::thread::sleep(Duration::from_millis(300));
+        // Control: the leader ignores hangup; the child, in the foreground
+        // group of the same session, doesn't.
+        assert!(!ended(leader) && !ended(child));
+        assert_eq!(session(leader), leader, "leads the terminal's session");
+        assert_eq!(session(child), leader);
+        assert_eq!(pgrp(child), foreground_group(child), "in the foreground");
+        assert!(ignores_hangup(leader));
+        assert!(!ignores_hangup(child));
+        // Control that the hangup was sent: the foreground child ends.
+        close(pty, leader, &[child], &[leader]).assert(&format!("hangup-ignoring session leader {leader}"));
     }
 
     #[test]
@@ -440,28 +508,34 @@ mod tests {
         assert_ne!(pgrp(job), pgrp(shell), "a job of its own");
         assert_ne!(pgrp(job), foreground_group(job), "in the background");
         assert!(!ignores_hangup(job));
-        let left = close(pty, shell, &[shell, job]);
-        assert!(left.is_empty(), "still running after the terminal was closed: {left:?} (job {job})");
+        close(pty, shell, &[shell, job], &[]).assert(&format!("background job {job}"));
     }
 
     #[test]
-    fn dropping_ends_a_background_job_that_ignores_hangup() {
+    fn dropping_leaves_a_background_job_that_ignores_hangup_running() {
         let (pty, rx, shell) = interactive_shell();
         pty.write(b"sh -c 'trap \"\" HUP; printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
         let job = marker(&collect(&rx, "ENDX"), "BG-PID");
+        // A sibling job that doesn't ignore hangup.
+        pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ Y; exec sleep 30' &\n").unwrap();
+        let sibling = marker(&collect(&rx, "ENDY"), "SB-PID");
         std::thread::sleep(Duration::from_millis(300));
-        // Control: a running background job that ignores hangup.
-        assert!(!ended(job));
-        assert_eq!(session(job), session(shell));
-        assert_ne!(pgrp(job), pgrp(shell), "a job of its own");
-        assert_ne!(pgrp(job), foreground_group(job), "in the background");
+        // Control: two running background jobs, one ignoring hangup.
+        for p in [job, sibling] {
+            assert!(!ended(p));
+            assert_eq!(session(p), session(shell));
+            assert_ne!(pgrp(p), pgrp(shell), "a job of its own");
+            assert_ne!(pgrp(p), foreground_group(p), "in the background");
+        }
         assert!(ignores_hangup(job));
-        let left = close(pty, shell, &[shell, job]);
-        assert!(left.is_empty(), "still running after the terminal was closed: {left:?} (job {job})");
+        assert!(!ignores_hangup(sibling));
+        // Control that the hangup was sent and passed on: the shell and the
+        // sibling job end.
+        close(pty, shell, &[shell, sibling], &[job]).assert(&format!("hangup-ignoring background job {job}"));
     }
 
     #[test]
-    fn dropping_ends_a_disowned_job() {
+    fn dropping_leaves_a_disowned_job_running() {
         let (pty, rx, shell) = interactive_shell();
         pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
         let job = marker(&collect(&rx, "ENDX"), "BG-PID");
@@ -469,38 +543,88 @@ mod tests {
         let before = collect(&rx, "ENDY");
         pty.write(b"disown -a; jobs; printf 'END%s\\n' Z\n").unwrap();
         let after = collect(&rx, "ENDZ");
+        // A sibling job, started after the disown, so still the shell's.
+        pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ W; exec sleep 30' &\n").unwrap();
+        let sibling = marker(&collect(&rx, "ENDW"), "SB-PID");
+        pty.write(b"jobs; printf 'END%s\\n' V\n").unwrap();
+        let listed = collect(&rx, "ENDV");
         std::thread::sleep(Duration::from_millis(300));
         // Control: it was a job, the shell no longer lists it, and it runs on
-        // in this terminal's session.
+        // in this terminal's session; the sibling is listed.
         assert!(before.contains("Running"), "{before:?}");
         assert!(!after.contains("Running"), "{after:?}");
-        assert!(!ended(job));
-        assert_eq!(session(job), session(shell));
-        let left = close(pty, shell, &[shell, job]);
-        assert!(left.is_empty(), "still running after the terminal was closed: {left:?} (disowned job {job})");
+        assert!(listed.contains("Running"), "{listed:?}");
+        for p in [job, sibling] {
+            assert!(!ended(p));
+            assert_eq!(session(p), session(shell));
+            assert!(!ignores_hangup(p));
+        }
+        // Control that the hangup was sent and passed on: the shell and the
+        // sibling job end.
+        close(pty, shell, &[shell, sibling], &[job]).assert(&format!("disowned job {job}"));
     }
 
     #[test]
-    fn dropping_ends_a_program_that_started_its_own_process_group() {
+    fn dropping_leaves_a_program_that_started_its_own_process_group_running() {
         let (pty, rx, shell) = interactive_shell();
         // A foreground program whose child moves to a new process group
-        // (setpgid, not setsid) and waits.
+        // (setpgid, not setsid) and waits. Neither the shell's jobs nor the
+        // foreground group include it, so no hangup reaches it.
         pty.write(
-            b"perl -e 'if (!fork) { setpgrp(0, 0); printf(\"OG%s=%d;END%s\\n\", \"-PID\", $$, \"X\"); sleep 30; exit } wait'\n",
+            b"perl -e 'if (!fork) { setpgrp(0, 0); printf(\"OG%s=%d;PP%s=%d;END%s\\n\", \"-PID\", $$, \"-PID\", getppid(), \"X\"); sleep 30; exit } wait'\n",
         )
         .unwrap();
-        let own = marker(&collect(&rx, "ENDX"), "OG-PID");
+        let out = collect(&rx, "ENDX");
+        let own = marker(&out, "OG-PID");
+        let parent = marker(&out, "PP-PID");
         std::thread::sleep(Duration::from_millis(300));
         // Control: running in this terminal's session, leading a group that
-        // is neither the shell's nor the foreground one.
-        assert!(!ended(own));
+        // is neither the shell's nor the foreground one; its parent is the
+        // foreground program.
+        assert!(!ended(own) && !ended(parent));
         assert_eq!(session(own), session(shell));
         assert_eq!(pgrp(own), own);
         assert_ne!(pgrp(own), pgrp(shell));
         assert_ne!(pgrp(own), foreground_group(own));
-        assert_ne!(pgrp(own), pgrp(stat(own).unwrap().1), "not its parent's group");
-        let left = close(pty, shell, &[shell, own]);
-        assert!(left.is_empty(), "still running after the terminal was closed: {left:?} (own group {own})");
+        assert_eq!(stat(own).unwrap().1, parent);
+        assert_eq!(pgrp(parent), foreground_group(parent), "the parent is in the foreground");
+        assert!(!ignores_hangup(own) && !ignores_hangup(parent));
+        // Control that the hangup was sent: the shell and the foreground
+        // parent end.
+        close(pty, shell, &[shell, parent], &[own]).assert(&format!("own-group program {own}"));
+    }
+
+    #[test]
+    fn dropping_signals_nothing_outside_the_session() {
+        let (pty, rx, shell) = interactive_shell();
+        // A program that leaves the session (setsid) and records any hangup
+        // or termination signal it gets.
+        let record = std::env::temp_dir().join(format!("pty-test-signals-{}-{}", std::process::id(), shell));
+        let _ = std::fs::remove_file(&record);
+        let cmd = format!(
+            "setsid sh -c 'trap \"echo HUP >> {r}\" HUP; trap \"echo TERM >> {r}\" TERM; \
+             printf \"OS%s=%s;END%s\\n\" -PID $$ X; while :; do sleep 0.1; done' &\n",
+            r = record.display()
+        );
+        pty.write(cmd.as_bytes()).unwrap();
+        let outside = marker(&collect(&rx, "ENDX"), "OS-PID");
+        std::thread::sleep(Duration::from_millis(300));
+        // Control: running, in a session of its own, not ignoring hangup.
+        assert!(!ended(outside));
+        assert_eq!(session(outside), outside);
+        assert_ne!(session(outside), shell);
+        assert!(!ignores_hangup(outside));
+        // Control that the hangup was sent: the shell ends.
+        let closed = close(pty, shell, &[shell], &[]);
+        let alive = !ended(outside);
+        let got = std::fs::read_to_string(&record).unwrap_or_default();
+        for p in in_session(outside) {
+            unsafe { libc::kill(p, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_file(&record);
+        closed.assert("the shell");
+        assert!(alive, "the program outside the session {outside} ended");
+        assert!(got.is_empty(), "the program outside the session was signalled: {got:?}");
     }
 
     #[test]

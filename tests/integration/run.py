@@ -12,6 +12,7 @@ Exits non-zero if any check fails. Screenshots go to $UB_ARTIFACTS
 (default /tmp/ub-artifacts).
 """
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -681,16 +682,14 @@ ZSH = "/usr/bin/zsh -f"
 
 def scenario_terminal():
     """M2: the terminal is the launch view; input, output, resize, full-screen
-    programs and shell exit work."""
+    programs work; typing exit closes the terminal (D53)."""
     data = WORK / f"term-{time.time_ns()}"
-    log = run_browser(None, ms=8000, data_dir=data, extra={
+    log = run_browser(None, ms=6000, data_dir=data, extra={
         "UB_TEST_SHELL": BASH,
         **script((2000, "type", "echo m2-$((40+2))\r"),
                  (3000, "screen", ""),
                  (3500, "type", "printf '\\033[?1049h\\033[2J\\033[5;5HFULLSCREEN-UP'; sleep 2\r"),
-                 (4500, "screen", ""),
-                 (6000, "type", "exit\r"),
-                 (7200, "screen", ""))})
+                 (4500, "screen", ""))})
     ev = events(log)
     arr = [e["detail"] for e in ev if e["event"] == "arrange"]
     check("the terminal is shown at launch", arr and arr[0]["shown"] == "e1", arr[:1])
@@ -699,8 +698,96 @@ def scenario_terminal():
     sc = screens(log)
     check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
     check("full-screen programs draw (alternate screen)", len(sc) > 1 and "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
-    check("shell exit is reported", any(e["event"] == "shell-exited" for e in ev), [])
-    check("the terminal shows the shell has exited", len(sc) > 2 and "shell has exited" in sc[2], sc[2:3])
+
+    # Typing exit closes that terminal (D53), exactly as its close button
+    # does. The same steps are run twice, ending e1 once by typing exit and
+    # once by the pane's close, and the two outcomes are compared. The
+    # shell's PID, printed by the shell itself, is watched from outside the
+    # browser while it still runs.
+    close_run = exit_or_close("close")
+    exit_run = exit_or_close("exit")
+    for r in (close_run, exit_run):
+        check(f"control ({r['how']}): the shell ran a command and reported its PID, which was running",
+              r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
+        check(f"control ({r['how']}): the browser was still running when the shell was observed",
+              r["browser_running"], r["browser_running"])
+    check("control: closing e1 stops it and shows e2",
+          close_run["stopped"] == ["e1"] and close_run["final"] == ("e2", ["e2"]), (close_run["stopped"], close_run["final"]))
+    check("control: closing the terminal ends its shell", close_run["gone_after"], close_run["proc"])
+    check("typing exit logs the entry stopped", exit_run["stopped"] == ["e1"], exit_run["stopped"])
+    check("typing exit changes the shown entry as close does",
+          exit_run["final"] is not None and exit_run["final"] == close_run["final"], (exit_run["final"], close_run["final"]))
+    check("after exit the entry stays listed", 'id = "e1"' in exit_run["nav"], exit_run["nav"])
+    check("typing exit ends the shell process", exit_run["gone_after"], exit_run["proc"])
+    last = exit_run["last_screen"]
+    check("the old exit line isn't how exit ends: the shown screen is another entry's",
+          last is not None and last["entry"] != "e1" and "shell has exited" not in last["text"], last)
+
+
+def proc_state(pid):
+    """The state letter of `pid` from /proc, or None if it is gone."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, IndexError):
+        return None
+
+
+def exit_or_close(how):
+    """Two terminals; e1 shown after e2; e1's shell prints its PID; then e1
+    is ended by typing exit (`how` = "exit") or by the pane's close. Returns
+    what was observed."""
+    data = WORK / f"exit-{how}-{time.time_ns()}"
+    end = (4600, "type", "exit\r") if how == "exit" else (4600, "pane", {"type": "close", "id": "e1"})
+    seen = {"pid": None, "alive_before": False, "proc": [], "gone_after": False, "browser_running": False}
+    before = set(WORK.glob("events-*.log"))
+
+    def watch():
+        start = time.time()
+        log = None
+        while time.time() - start < 4.2:
+            new = sorted(set(WORK.glob("events-*.log")) - before)
+            log = new[-1] if new else None
+            if log:
+                for e in events(log):
+                    if e["event"] == "screen" and "SH-PID=" in e["detail"]["text"]:
+                        t = e["detail"]["text"]
+                        seen["pid"] = int(re.search(r"SH-PID=(\d+);RDYX", t).group(1))
+                if seen["pid"]:
+                    break
+            time.sleep(0.1)
+        pid = seen["pid"]
+        if not pid:
+            return
+        state = proc_state(pid)
+        seen["proc"].append(("before", state))
+        seen["alive_before"] = state is not None and state != "Z"
+        # The exit or close is at 4.6 s; look 1.9 s after it, before the
+        # browser quits at 8 s.
+        time.sleep(max(0, start + 6.5 - time.time()))
+        state = proc_state(pid)
+        seen["proc"].append(("after", state))
+        seen["gone_after"] = state is None or state == "Z"
+        seen["browser_running"] = log is not None and not any(e["event"] == "exit" for e in events(log))
+    log = run_browser(None, ms=8000, data_dir=data, during=watch, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((2000, "type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r"),
+                 (2600, "screen", ""),
+                 (3000, "pane", {"type": "new-terminal"}),
+                 (3800, "pane", {"type": "show", "id": "e1"}),
+                 end,
+                 (7000, "screen", ""))})
+    ev = events(log)
+    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
+    sc = [e["detail"] for e in ev if e["event"] == "screen"]
+    f = data / "navigator.toml"
+    seen.update({
+        "how": how,
+        "stopped": [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped"],
+        "final": (arr[-1]["shown"], sorted(arr[-1]["running"])) if arr else None,
+        "last_screen": sc[-1] if sc else None,
+        "nav": f.read_text() if f.exists() else "",
+    })
+    return seen
 
     # Resizing reaches the shell.
     def resize():
@@ -712,7 +799,6 @@ def scenario_terminal():
         **script((1800, "type", "stty size\r"), (2200, "screen", ""),
                  (4000, "type", "stty size\r"), (4500, "screen", ""))}, during=resize)
     sc = screens(log)
-    import re
     sizes = [re.findall(r"^(\d+) (\d+)$", s, re.M) for s in sc]
     check("the shell sees the window's size change",
           len(sizes) == 2 and sizes[0] and sizes[1] and sizes[0][-1] != sizes[1][-1], sizes)
