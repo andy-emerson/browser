@@ -20,6 +20,7 @@ use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder}
 use crate::platform::Container;
 use crate::testlog;
 use crate::AppEvent;
+use untitled::navigation::Navigator;
 use untitled::{ipc, layout, policy};
 
 /// Where the chrome view's bundled page is served from.
@@ -27,39 +28,6 @@ pub const CHROME_URL: &str = "app://localhost/index.html";
 const CHROME_ORIGIN: &str = "app://localhost/";
 
 const CHROME_HTML: &[u8] = include_bytes!("../assets/chrome/index.html");
-
-/// How long a user action (typing, back, forward, reload) counts as the
-/// user's for the navigation it starts.
-const USER_ACTION_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
-
-/// A navigation the user asked for, waiting for WebKit's policy check.
-pub struct UserAction {
-    /// The URL the user asked for, or `None` for back, forward and reload,
-    /// whose URL WebKit chooses.
-    pub url: Option<String>,
-    pub at: std::time::Instant,
-}
-
-/// What the content view's navigation check needs to know.
-#[derive(Default)]
-pub struct NavState {
-    /// The page currently shown, if any: the initiator of the next navigation.
-    pub current: Option<String>,
-    /// Set when the user asks for a page; used by the next check only.
-    pub user_action: Option<UserAction>,
-}
-
-impl NavState {
-    /// Takes the pending user action if it applies to `url`. A pending
-    /// action is used at most once and expires quickly, so it can't be
-    /// borrowed by a later navigation the page starts itself.
-    fn take_user_action(&mut self, url: &str) -> bool {
-        match self.user_action.take() {
-            Some(a) if a.at.elapsed() <= USER_ACTION_WINDOW => a.url.as_deref().map_or(true, |u| u == url),
-            _ => false,
-        }
-    }
-}
 
 fn to_rect(r: layout::Rect) -> wry::Rect {
     wry::Rect {
@@ -70,6 +38,7 @@ fn to_rect(r: layout::Rect) -> wry::Rect {
 
 pub fn set_bounds(view: &WebView, r: layout::Rect) {
     let _ = view.set_bounds(to_rect(r));
+    crate::platform::place(view, r.x as i32, r.y as i32, r.width as i32, r.height as i32);
 }
 
 fn serve_chrome(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -123,53 +92,72 @@ pub fn build_chrome_view(
     container.build(builder)
 }
 
+/// Judges one navigation of the content view and reports it.
+fn judge(
+    nav: &RefCell<Navigator>,
+    proxy: &EventLoopProxy<AppEvent>,
+    url: String,
+    is_redirect: Option<bool>,
+) -> bool {
+    let judgement = nav.borrow_mut().decide(&url, is_redirect, std::time::Instant::now());
+    testlog::event(
+        "navigation",
+        serde_json::json!({
+            "url": url, "user": judgement.user, "redirect": is_redirect,
+            "decision": format!("{:?}", judgement.decision),
+        }),
+    );
+    match judgement.decision {
+        policy::Decision::Allow => true,
+        policy::Decision::Refuse(reason) => {
+            let _ = proxy.send_event(AppEvent::Refused { url, reason });
+            false
+        }
+    }
+}
+
 /// The untrusted content view. It must never get a message handler.
+///
+/// Every navigation, of the page and of its frames (the engine doesn't tell
+/// them apart), goes through `judge`. On Linux WebKit's own policy hook is
+/// used, because it says whether a navigation is a redirect; on macOS,
+/// wry's hook, which reports only the URL.
 pub fn build_content_view(
     container: &Container,
     context: &mut WebContext,
     bounds: layout::Rect,
-    nav: Rc<RefCell<NavState>>,
+    nav: Rc<RefCell<Navigator>>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> wry::Result<WebView> {
     let load_proxy = proxy.clone();
     let window_proxy = proxy.clone();
+    let download_proxy = proxy.clone();
     let builder = WebViewBuilder::new_with_web_context(context)
         .with_bounds(to_rect(bounds))
-        .with_navigation_handler(move |url| {
-            // wry reports navigations of every frame here, with no way to
-            // tell them apart, so frames are judged as navigations too.
-            let mut state = nav.borrow_mut();
-            let user = state.take_user_action(&url);
-            let kind = policy::Kind::TopLevel { user_initiated: user };
-            let decision = policy::classify(&url, kind, state.current.as_deref());
-            testlog::event(
-                "navigation",
-                serde_json::json!({ "url": url, "user": user, "decision": format!("{decision:?}") }),
-            );
-            match decision {
-                policy::Decision::Allow => {
-                    // A page the user asked for becomes the initiator at once,
-                    // so a redirect it answers with is judged as coming from it.
-                    if user {
-                        state.current = Some(url);
-                    }
-                    true
-                }
-                policy::Decision::Refuse(reason) => {
-                    let _ = proxy.send_event(AppEvent::Refused { url, reason });
-                    false
-                }
-            }
-        })
         .with_new_window_req_handler(move |url, _| {
             // Pop-ups are refused until the banner arrives (M7, D12).
             testlog::event("new-window-refused", serde_json::json!({ "url": url }));
             let _ = window_proxy.send_event(AppEvent::PopupRefused);
             NewWindowResponse::Deny
         })
+        .with_download_started_handler(move |url, _path| {
+            // Downloads are refused until G9 decides where they go (M5).
+            testlog::event("download-refused", serde_json::json!({ "url": url }));
+            let _ = download_proxy.send_event(AppEvent::DownloadRefused);
+            false
+        })
+        // Started is reported when a load commits, on both platforms.
         .with_on_page_load_handler(move |event, url| {
             let started = matches!(event, PageLoadEvent::Started);
             let _ = load_proxy.send_event(AppEvent::PageLoad { started, url });
         });
-    container.build(builder)
+    #[cfg(not(target_os = "linux"))]
+    let builder = {
+        let nav = nav.clone();
+        builder.with_navigation_handler(move |url| judge(&nav, &proxy, url, None))
+    };
+    let view = container.build(builder)?;
+    #[cfg(target_os = "linux")]
+    crate::platform::install_navigation_hook(&view, move |url, is_redirect| judge(&nav, &proxy, url, Some(is_redirect)));
+    Ok(view)
 }

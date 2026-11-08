@@ -74,7 +74,7 @@ def events(log):
     return [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
 
 
-def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None):
+def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None):
     """Runs the browser to completion and returns its event log path."""
     log = WORK / f"events-{time.time_ns()}.log"
     env = clean_env({
@@ -84,7 +84,7 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None):
         **({"UB_START_URL": start_url} if start_url else {}),
         **(extra or {}),
     })
-    proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env,
+    proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=cwd or str(WORK),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if during:
         during()
@@ -354,7 +354,113 @@ def scenario_ui():
     # screenshot ui-5-resized shows where it actually is.
 
 
+def type_address(wid, text):
+    xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+    time.sleep(0.4)
+    xdo("type", "--delay", "15", text)
+    xdo("key", "Return")
+
+
+def scenario_attacks():
+    """Attacks found in review: each must leave the local app untouched."""
+    from urllib.parse import quote
+    # 1. A local app links to a public page that redirects back to localhost.
+    reset_server_log()
+    run_browser("http://localhost:8080/link-to-public-redirect", ms=5000)
+    p = paths()
+    check("the public page was reached", any(x.startswith("/redirect") for x in p), p)
+    check("its redirect back to localhost was refused", "/PWNED-redirect" not in p, p)
+
+    # 2. Back to a pushState entry; the page navigates on popstate.
+    reset_server_log()
+
+    def press_back():
+        wid = window_id()
+        time.sleep(2.5)
+        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+    log = run_browser("https://public.test:8443/pop", ms=5000, during=press_back)
+    check("back can't be borrowed by the page's own navigation", "/PWNED-pop" not in paths(), paths())
+
+    # 3. A page keeps trying to reach localhost while the user loads it slowly.
+    reset_server_log()
+
+    def type_slow():
+        wid = window_id()
+        time.sleep(2.0)
+        type_address(wid, "localhost:8080/slow")
+    log = run_browser("https://public.test:8443/racer", ms=8000, during=type_slow)
+    p = paths()
+    check("the user's slow local page loaded", "/slow" in p, p)
+    check("the old page couldn't borrow the user's address", "/PWNED-race" not in p, p)
+
+    # 4. A typed javascript: address never runs.
+    reset_server_log()
+
+    def type_js():
+        wid = window_id()
+        time.sleep(2.0)
+        type_address(wid, "javascript:fetch('https://other.test:8443/JSRAN')")
+        time.sleep(1.0)
+    run_browser("https://public.test:8443/download-page", ms=5000, during=type_js)
+    check("a typed javascript: address doesn't run", "/JSRAN" not in paths(), paths())
+
+    # 5. Downloads are refused until G9 is decided.
+    reset_server_log()
+    cwd = WORK / "cwd-download"
+    cwd.mkdir()
+    log = run_browser("https://public.test:8443/download", ms=4000, cwd=str(cwd))
+    written = [f for f in WORK.rglob("evil*.desktop")]
+    check("the download request was refused", any(e["event"] == "download-refused" for e in events(log)), [])
+    check("no downloaded file was written", written == [], written)
+
+    # 6. window.close() can't destroy the content view.
+    reset_server_log()
+
+    def after_close():
+        wid = window_id()
+        time.sleep(2.5)
+        type_address(wid, "localhost:8080/after-close")
+        time.sleep(1.5)
+    run_browser("https://public.test:8443/closer", ms=6000, during=after_close)
+    check("the view still works after the page calls window.close()", "/after-close" in paths(), paths())
+
+
+def scenario_bridge_and_stores():
+    """D7 and D28 in the shipped browser itself: no bridge in content views;
+    the chrome view never sees the content view's cookies."""
+    reset_server_log()
+    run_browser("https://public.test:8443/bridge-probe", ms=4000)
+    reports = [x for x in paths() if x.startswith("/report/bridge-")]
+    check("a page sees no message bridge", reports == ["/report/bridge-undefined-undefined-undefined-undefined"], reports)
+    reset_server_log()
+    log = run_browser("http://localhost:8080/cookie-set", ms=4000, extra={"UB_TEST_COOKIE_PROBE": "http://localhost:8080/"})
+    probes = [e["detail"] for e in events(log) if e["event"] == "cookie-probe"]
+    last = probes[-1] if probes else {}
+    check("the content view holds its cookie", "persist" in last.get("content", []), probes)
+    check("the chrome view shares none of it", last.get("chrome") == [], probes)
+
+
+def scenario_long_domain():
+    """D35: a long look-alike subdomain can't push the real domain out of view.
+    Judged from the screenshot long-domain.png."""
+    long_host = "accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789abcdef.public.test"
+
+    def shoot():
+        wid = window_id()
+        time.sleep(3)
+        xdo("windowsize", wid, "640", "480")
+        time.sleep(1.5)
+        screenshot("long-domain")
+    log = run_browser(f"https://{long_host}:8443/x", ms=4000, during=shoot)
+    addr = [e["detail"] for e in events(log) if e["event"] == "address" and e["detail"]["url"]]
+    check("the long host loaded and public.test is the emphasized domain",
+          addr and addr[-1]["domain"] == "public.test", addr[-1:] if addr else [])
+
+
 SCENARIOS = {
+    "attacks": scenario_attacks,
+    "bridge-stores": scenario_bridge_and_stores,
+    "long-domain": scenario_long_domain,
     "public": scenario_public_subresources,
     "local": scenario_local_app,
     "navigation": scenario_top_level_navigation,

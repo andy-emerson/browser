@@ -7,4 +7,5 @@ pub mod address;
 pub mod content_rules;
 pub mod ipc;
 pub mod layout;
+pub mod navigation;
 pub mod policy;

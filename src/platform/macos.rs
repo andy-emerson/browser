@@ -52,6 +52,18 @@ pub fn harden_content_view(view: &WebView) {
     }
 }
 
+/// The URL back (or forward) would go to, if any.
+pub fn history_url(view: &WebView, back: bool) -> Option<String> {
+    unsafe {
+        let list = view.webview().backForwardList();
+        let item = if back { list.backItem() } else { list.forwardItem() }?;
+        Some(item.URL().absoluteString()?.to_string())
+    }
+}
+
+/// On macOS wry's `set_bounds` places the view; nothing more is needed.
+pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32) {}
+
 /// Stops the current load.
 pub fn stop(view: &WebView) {
     unsafe { view.webview().stopLoading() };

@@ -12,11 +12,15 @@ use std::ptr;
 use std::rc::Rc;
 
 use gtk::glib::translate::ToGlibPtr;
+use gtk::glib::object::{Cast, ObjectType};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use webkit2gtk::{SettingsExt, WebViewExt};
+use webkit2gtk::{
+    BackForwardListExt, BackForwardListItemExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, WebViewExt,
+};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 /// The container the views are placed in.
@@ -38,12 +42,80 @@ impl Container {
     }
 }
 
-/// Settings every content view gets: no page-requested full screen (D20).
+/// Settings every content view gets: no page-requested full screen (D20),
+/// and `window.close()` can't destroy the view.
 pub fn harden_content_view(view: &WebView) {
     let webview = view.webview();
     if let Some(settings) = WebViewExt::settings(&webview) {
         settings.set_enable_fullscreen(false);
     }
+    // wry answers a page's window.close() by destroying the view. Remove
+    // every handler of the view's "close" signal so the request is ignored.
+    unsafe {
+        let instance: *mut gtk::glib::gobject_ffi::GObject = webview.as_ptr() as *mut _;
+        let signal = gtk::glib::gobject_ffi::g_signal_lookup(
+            b"close\0".as_ptr() as *const _,
+            webkit2gtk_sys::webkit_web_view_get_type(),
+        );
+        gtk::glib::gobject_ffi::g_signal_handlers_disconnect_matched(
+            instance as *mut _,
+            gtk::glib::gobject_ffi::G_SIGNAL_MATCH_ID,
+            signal,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+    }
+}
+
+/// Puts the browser's own navigation check on the view, using WebKit's
+/// policy hook directly because it says whether a navigation is a redirect.
+/// Applies to every frame's navigations; new-window requests are left to
+/// wry's handler.
+pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, bool) -> bool + 'static) {
+    view.webview().connect_decide_policy(move |_webview, decision, kind| {
+        if kind != PolicyDecisionType::NavigationAction {
+            return false;
+        }
+        let Some(navigation) = decision.dynamic_cast_ref::<NavigationPolicyDecision>() else {
+            decision.ignore();
+            return true;
+        };
+        let Some(mut action) = navigation.navigation_action() else {
+            decision.ignore();
+            return true;
+        };
+        let Some(uri) = action.request().and_then(|r| r.uri()) else {
+            decision.ignore();
+            return true;
+        };
+        if check(uri.to_string(), action.is_redirect()) {
+            decision.use_();
+        } else {
+            decision.ignore();
+        }
+        true
+    });
+}
+
+/// The URL back (or forward) would go to, if any.
+pub fn history_url(view: &WebView, back: bool) -> Option<String> {
+    let list = view.webview().back_forward_list()?;
+    let item = if back { list.back_item() } else { list.forward_item() }?;
+    item.uri().map(|u| u.to_string())
+}
+
+/// Places a view in its `gtk::Fixed` parent. wry's `set_bounds` only gives
+/// the view a temporary allocation there, which GTK's next layout pass
+/// undoes, so the position and size request are set here.
+pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
+    let webview = view.webview();
+    if let Some(fixed) = webview.parent().and_then(|p| p.downcast::<gtk::Fixed>().ok()) {
+        fixed.move_(&webview, x, y);
+    }
+    webview.set_size_request(width, height);
+    webview.queue_resize();
 }
 
 /// Stops the current load.

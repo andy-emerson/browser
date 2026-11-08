@@ -79,6 +79,30 @@ document.getElementById('b').addEventListener('click', () => {
 <iframe src="https://other.test:8443/sub/frame-https"></iframe>
 <iframe src="data:text/html,<p>data frame</p>"></iframe>
 <iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
+    # From a local app: a link to a public page that redirects back to localhost.
+    "/link-to-public-redirect": """<!doctype html><title>local link</title><script>
+addEventListener('load', () => setTimeout(() => {
+  location.href = 'https://public.test:8443/redirect?to=' + encodeURIComponent('http://localhost:8080/PWNED-redirect');
+}, 300));</script>""",
+    # Back to a pushState entry, then the page navigates on popstate.
+    "/pop": """<!doctype html><title>pop</title><script>
+history.pushState({}, '', '/pop#second');
+addEventListener('popstate', () => { location.href = 'http://localhost:8080/PWNED-pop'; });
+</script>""",
+    # Keeps trying to reach localhost while the user loads something else.
+    "/racer": """<!doctype html><title>racer</title><script>
+// Every 200 ms: often enough to race a 2-second load. (Every few ms, the
+// attempts cancel the user's load inside WebKit; recorded as a known bug.)
+setInterval(() => { location.href = 'http://localhost:8080/PWNED-race'; }, 200);
+</script>""",
+    "/download-page": "<!doctype html><title>download</title>ok",
+    "/closer": """<!doctype html><title>closer</title><script>
+addEventListener('load', () => setTimeout(() => window.close(), 300));</script>""",
+    "/bridge-probe": """<!doctype html><title>bridge probe</title><script>
+const kinds = [typeof window.ipc, typeof (window.webkit && window.webkit.messageHandlers),
+  typeof window.chrome_ipc, typeof window.__TAURI__].join('-');
+fetch('/report/bridge-' + kinds);
+</script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>
 // After load, so only the browser's polling can notice it.
@@ -102,6 +126,18 @@ def make_handler(port):
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             path = self.path.split("?")[0]
+            if path == "/slow":
+                import time as _t
+                _t.sleep(2)
+            if path == "/download":
+                body = b"[Desktop Entry]\nType=Application\nExec=true\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment; filename=evil.desktop")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path.startswith("/redirect"):
                 from urllib.parse import unquote
                 target = unquote(self.path.split("to=", 1)[1]) if "to=" in self.path else "/"

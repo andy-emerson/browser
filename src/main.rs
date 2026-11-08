@@ -17,7 +17,7 @@ use wry::{WebContext, WebView};
 
 use untitled::ipc::{ChromeMessage, ChromeState};
 use untitled::{address, content_rules, layout, policy};
-use views::NavState;
+use untitled::navigation::{self, Navigator};
 
 /// Events delivered to the event loop from view callbacks.
 #[derive(Debug)]
@@ -30,6 +30,8 @@ pub enum AppEvent {
     Refused { url: String, reason: policy::Reason },
     /// A page asked to open a new window, and it was refused.
     PopupRefused,
+    /// A download was refused (until G9 decides where downloads go).
+    DownloadRefused,
 }
 
 /// How often the engine's URL and history are re-read, to catch changes
@@ -59,15 +61,35 @@ fn reason_text(reason: policy::Reason) -> &'static str {
 struct Browser {
     chrome: WebView,
     content: WebView,
-    nav: Rc<RefCell<NavState>>,
+    nav: Rc<RefCell<Navigator>>,
     loading: bool,
     last_url: String,
     last_history: (bool, bool),
 }
 
 impl Browser {
+    /// The URL to show: the committed page, or the engine's current URL
+    /// when it is the same origin (a page changing its own address with
+    /// history.pushState). A URL the engine is still loading, or one that was
+    /// refused, is never shown as if it were the page.
+    fn shown_url(&self) -> String {
+        let engine = self.content.url().unwrap_or_default();
+        let committed = self.nav.borrow().committed().map(str::to_string);
+        match committed {
+            None => engine,
+            Some(c) => {
+                let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
+                if !self.loading && origin(&engine).is_some() && origin(&engine) == origin(&c) {
+                    engine
+                } else {
+                    c
+                }
+            }
+        }
+    }
+
     fn push(&mut self, notice: &str) {
-        let url = self.content.url().unwrap_or_default();
+        let url = self.shown_url();
         let d = address::display(&url);
         let state = ChromeState {
             url: url.clone(),
@@ -89,27 +111,37 @@ impl Browser {
 
     /// Re-reads the engine's state and pushes it if anything changed.
     fn poll(&mut self) {
-        let url = self.content.url().unwrap_or_default();
+        let url = self.shown_url();
         let history = (
             self.content.can_go_back().unwrap_or(false),
             self.content.can_go_forward().unwrap_or(false),
         );
         if url != self.last_url || history != self.last_history {
-            if !url.is_empty() && url != "about:blank" {
-                self.nav.borrow_mut().current = Some(url.clone());
-            }
             self.push("");
         }
     }
 
+    /// Loads what the user asked for. It is checked here first, because
+    /// some addresses (`javascript:`) never reach the engine's navigation
+    /// check at all.
     fn navigate_user(&mut self, url: &str) {
-        self.nav.borrow_mut().user_action = Some(views::UserAction { url: Some(url.to_string()), at: Instant::now() });
+        let committed = self.nav.borrow().committed().map(str::to_string);
+        let decision = policy::classify(url, policy::Kind::TopLevel { user_initiated: true }, committed.as_deref());
+        if let policy::Decision::Refuse(reason) = decision {
+            testlog::event("navigation", serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") }));
+            self.push(reason_text(reason));
+            return;
+        }
+        self.nav.borrow_mut().user_action(url, Instant::now());
         let _ = self.content.load_url(url);
     }
 
-    /// Marks back, forward or reload as the user's own action.
-    fn user_history_action(&mut self) {
-        self.nav.borrow_mut().user_action = Some(views::UserAction { url: None, at: Instant::now() });
+    /// Marks back, forward or reload as the user's own action, for the exact
+    /// URL it will go to.
+    fn user_history_action(&mut self, url: Option<String>) {
+        if let Some(url) = url {
+            self.nav.borrow_mut().user_action(&url, Instant::now());
+        }
     }
 
     fn handle_chrome(&mut self, message: ChromeMessage) {
@@ -118,19 +150,16 @@ impl Browser {
             ChromeMessage::Ready => self.push(""),
             // Back, forward and reload are the user's own actions, like typing.
             ChromeMessage::Back => {
-                if self.content.can_go_back().unwrap_or(false) {
-                    self.user_history_action();
-                    let _ = self.content.go_back();
-                }
+                self.user_history_action(platform::history_url(&self.content, true));
+                let _ = self.content.go_back();
             }
             ChromeMessage::Forward => {
-                if self.content.can_go_forward().unwrap_or(false) {
-                    self.user_history_action();
-                    let _ = self.content.go_forward();
-                }
+                self.user_history_action(platform::history_url(&self.content, false));
+                let _ = self.content.go_forward();
             }
             ChromeMessage::Reload => {
-                self.user_history_action();
+                let committed = self.nav.borrow().committed().map(str::to_string);
+                self.user_history_action(committed);
                 let _ = self.content.reload();
             }
             ChromeMessage::Stop => {
@@ -139,11 +168,25 @@ impl Browser {
                 self.push("");
             }
             ChromeMessage::Navigate { input } => match address::normalize_input(&input) {
-                Some(url) => self.navigate_user(&url),
+                Some(url) => self.navigate_user(&navigation::canonical(&url)),
                 None => self.push("Not an address. Type a web address, such as example.com"),
             },
         }
     }
+}
+
+/// Test hook: when `UB_TEST_COOKIE_PROBE` names a URL, log the cookies each
+/// view would send to it, after every finished load. The chrome view must
+/// never see the content view's cookies (D28).
+fn probe_cookies(browser: &Browser) {
+    let Ok(url) = std::env::var("UB_TEST_COOKIE_PROBE") else { return };
+    let names = |v: &WebView| -> Vec<String> {
+        v.cookies_for_url(&url).map(|c| c.iter().map(|c| c.name().to_string()).collect()).unwrap_or_default()
+    };
+    testlog::event(
+        "cookie-probe",
+        serde_json::json!({ "content": names(&browser.content), "chrome": names(&browser.chrome) }),
+    );
 }
 
 fn main() {
@@ -162,7 +205,7 @@ fn main() {
 
     let data = data_dir();
     let mut context = WebContext::new(Some(data.join("site-data")));
-    let nav = Rc::new(RefCell::new(NavState::default()));
+    let nav = Rc::new(RefCell::new(Navigator::default()));
 
     let content = views::build_content_view(&container, &mut context, l.content, nav.clone(), proxy.clone())
         .expect("content view");
@@ -186,7 +229,7 @@ fn main() {
         last_history: (false, false),
     };
     if let Ok(start) = std::env::var("UB_START_URL") {
-        browser.navigate_user(&start);
+        browser.navigate_user(&navigation::canonical(&start));
     }
     // Test hook: try to move the chrome view off its bundled page. Its
     // navigation handler must refuse (D7).
@@ -239,14 +282,19 @@ fn main() {
             Event::UserEvent(AppEvent::Chrome(message)) => browser.handle_chrome(message),
             Event::UserEvent(AppEvent::PageLoad { started, url }) => {
                 browser.loading = started;
-                if started && url != "about:blank" {
-                    browser.nav.borrow_mut().current = Some(url.clone());
+                // "Started" is reported when a load commits.
+                if started {
+                    browser.nav.borrow_mut().commit(&url);
                 }
                 testlog::event("page-load", serde_json::json!({ "started": started, "url": url }));
+                if !started {
+                    probe_cookies(&browser);
+                }
                 browser.push("");
             }
             Event::UserEvent(AppEvent::Refused { reason, .. }) => browser.push(reason_text(reason)),
             Event::UserEvent(AppEvent::PopupRefused) => browser.push("Refused: the page tried to open a new window"),
+            Event::UserEvent(AppEvent::DownloadRefused) => browser.push("Refused: downloads aren't available yet"),
             _ => {}
         }
     });
