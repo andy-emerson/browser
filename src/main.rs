@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use tao::dpi::{LogicalSize, PhysicalSize};
-use tao::event::{Event, StartCause, WindowEvent};
+use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use wry::{WebContext, WebView};
@@ -198,15 +198,21 @@ fn main() {
         .and_then(|ms| ms.parse::<u64>().ok())
         .map(|ms| Instant::now() + Duration::from_millis(ms));
 
+    let mut next_poll = Instant::now() + POLL;
     event_loop.run(move |event, _target, control_flow| {
-        *control_flow = ControlFlow::WaitUntil(Instant::now() + POLL);
+        // Polls run on a fixed clock: a stream of other events must not keep
+        // pushing them back.
+        if Instant::now() >= next_poll {
+            browser.poll();
+            next_poll = Instant::now() + POLL;
+        }
+        *control_flow = ControlFlow::WaitUntil(next_poll);
         if exit_at.map_or(false, |t| Instant::now() >= t) {
             testlog::event("exit", serde_json::json!({}));
             *control_flow = ControlFlow::Exit;
             return;
         }
         match event {
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => browser.poll(),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *control_flow = ControlFlow::Exit,
             Event::WindowEvent { event: WindowEvent::Resized(physical), .. } => {
                 let physical: PhysicalSize<u32> = physical;
@@ -214,7 +220,21 @@ fn main() {
                 let l = layout::compute(logical.width, logical.height);
                 views::set_bounds(&browser.chrome, l.bar);
                 views::set_bounds(&browser.content, l.content);
-                testlog::event("layout", serde_json::json!({ "width": logical.width, "height": logical.height }));
+                // What the engine reports back, not what was asked for.
+                let applied = |v: &WebView| {
+                    v.bounds().ok().map(|b| {
+                        let size = b.size.to_logical::<f64>(window.scale_factor());
+                        let pos = b.position.to_logical::<f64>(window.scale_factor());
+                        serde_json::json!([pos.x, pos.y, size.width, size.height])
+                    })
+                };
+                testlog::event(
+                    "layout",
+                    serde_json::json!({
+                        "width": logical.width, "height": logical.height,
+                        "bar": applied(&browser.chrome), "content": applied(&browser.content),
+                    }),
+                );
             }
             Event::UserEvent(AppEvent::Chrome(message)) => browser.handle_chrome(message),
             Event::UserEvent(AppEvent::PageLoad { started, url }) => {

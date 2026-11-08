@@ -39,16 +39,17 @@ def check(name, ok, detail=""):
 
 def clean_env(extra):
     # A clean environment: no proxy settings or secrets reach the browser.
+    home = WORK / f"home-{time.time_ns()}"
+    home.mkdir()
     env = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": str(WORK / "home"),
+        "HOME": str(home),
         "DISPLAY": DISPLAY,
         "XDG_RUNTIME_DIR": str(WORK / "run"),
         "LANG": "C.UTF-8",
         "NO_AT_BRIDGE": "1",
     }
     env.update(extra)
-    (WORK / "home").mkdir(exist_ok=True)
     (WORK / "run").mkdir(mode=0o700, exist_ok=True)
     return env
 
@@ -87,7 +88,10 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None):
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if during:
         during()
-    proc.wait(timeout=ms / 1000 + 30)
+    code = proc.wait(timeout=ms / 1000 + 30)
+    ev = events(log)
+    if code != 0 or not any(e["event"] == "content-rules-installed" for e in ev):
+        check(f"browser ran with its content rules ({start_url})", False, f"exit {code}")
     return log
 
 
@@ -120,8 +124,12 @@ def scenario_public_subresources():
     p = paths()
     check("public page loads over HTTPS", "/public-subresources" in p, p)
     check("public page may load HTTPS subresources", "/sub/https-from-public" in p, p)
+    check("public page may open a secure WebSocket", "/sub/wss-from-public" in p, p)
+    # The last five are not mixed content, so only the browser's rules stop them.
     for refused in ["/sub/http-from-public", "/sub/local-from-public", "/sub/creds-from-public",
-                    "/sub/ws-from-public", "/sub/ws-local-from-public", "/sub/fetch-local-from-public"]:
+                    "/sub/ws-from-public", "/sub/ws-local-from-public", "/sub/fetch-local-from-public",
+                    "/sub/https-local-from-public", "/sub/https-loopback-ip-from-public",
+                    "/sub/fetch-https-local-from-public", "/sub/wss-local-from-public"]:
         check(f"refused never reaches the server: {refused}", refused not in p, p)
 
 
@@ -156,11 +164,14 @@ def scenario_top_level_navigation():
                      if e["event"] == "navigation" and e["detail"]["url"].rstrip("/") == target.rstrip("/")]
         want = "Allow" if expected == "Allow" else f"Refuse({expected})"
         committed = [e for e in events(log) if e["event"] == "page-load" and e["detail"]["url"].rstrip("/") == target.rstrip("/")]
+        ran = "/report/nav-ran" in paths()
         if expected == "Allow":
-            ok = want in decisions and committed
+            ok = ran and want in decisions and committed
+        elif expected == "File":
+            # WebKit refuses file: from an HTTPS page before asking the policy.
+            ok = ran and (want in decisions or decisions == []) and not committed
         else:
-            # Refused by the policy, or by WebKit itself before the policy was asked.
-            ok = (want in decisions or decisions == []) and not committed
+            ok = ran and want in decisions and not committed
         check(f"page navigation to {target.split(':')[0]}…: {want}", ok, (decisions, committed))
         if target.startswith("http"):
             reached = any(pth.startswith("/nav-target") for pth in paths())
@@ -191,20 +202,28 @@ def scenario_redirects_and_frames():
     check("a public page can't frame a local app", "/sub/frame-local-from-public" not in p, p)
 
 
+def click_content_after(delay):
+    def drive():
+        wid = window_id()
+        time.sleep(delay)
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+    return drive
+
+
 def scenario_popups_and_fullscreen():
-    """D12 (until M7) and D20: new windows and page full screen are refused."""
+    """D12 (until M7) and D20: new windows and page full screen are refused,
+    even when the page asks on a click."""
     reset_server_log()
-    log = run_browser("https://public.test:8443/popup", ms=4000)
+    log = run_browser("https://public.test:8443/popup", ms=5000, during=click_content_after(2.5))
     p = paths()
-    # Refused by the browser's handler, or by WebKit's own pop-up blocking.
-    check("pop-up refused", "/report/popup-refused" in p
-          or any(e["event"] == "new-window-refused" for e in events(log)), p)
+    check("pop-up asked on a click reaches the browser's handler and is refused",
+          any(e["event"] == "new-window-refused" for e in events(log)), p)
     check("pop-up target never loaded", "/popup-target" not in p, p)
+    check("the page saw the pop-up refused", "/report/popup-refused" in p, p)
     reset_server_log()
-    run_browser("https://public.test:8443/fullscreen", ms=4000)
+    run_browser("https://public.test:8443/fullscreen", ms=5000, during=click_content_after(2.5))
     p = paths()
-    check("page full screen not granted", "/report/fullscreen-granted" not in p
-          and any(x.startswith("/report/fullscreen-") for x in p), p)
+    check("page full screen is switched off (asked on a click)", "/report/fullscreen-unavailable" in p, p)
 
 
 def scenario_persistence():
@@ -217,7 +236,8 @@ def scenario_persistence():
     cookies = [e["cookie"] for e in server_log() if e["path"] == "/cookie-check"]
     check("long-lived cookie survives relaunch", any("persist=yes" in c for c in cookies), cookies)
     check("session cookie ends when the browser quits", not any("session=yes" in c for c in cookies), cookies)
-    check("site data is written under the data folder", (data / "site-data").exists(), list(data.iterdir()) if data.exists() else [])
+    cookie_files = [f for f in (data / "site-data").rglob("*") if f.is_file() and b"persist" in f.read_bytes()] if (data / "site-data").exists() else []
+    check("the cookie is stored in the data folder (Linux)", cookie_files != [], cookie_files)
 
 
 def scenario_store_isolation():
@@ -244,7 +264,7 @@ def scenario_store_isolation():
 def scenario_address_field():
     """D8, D35: the address field shows the engine's URL, not what the page claims."""
     reset_server_log()
-    log = run_browser("https://public.test:8443/title-spoof", ms=4000)
+    log = run_browser("https://public.test:8443/title-spoof", ms=6000)
     addr = [e["detail"] for e in events(log) if e["event"] == "address"]
     last = addr[-1] if addr else {}
     check("address follows the engine after pushState",
@@ -255,9 +275,10 @@ def scenario_address_field():
 
 def scenario_chrome_lock():
     """D7: the chrome view refuses to leave its bundled page."""
-    log = run_browser(None, ms=3000, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     reset_server_log()
+    log = run_browser(None, ms=3000, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     ev = events(log)
+    check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
     check("chrome view refused the navigation",
           any(e["event"] == "chrome-navigation-refused" and "chrome-hijack" in e["detail"]["url"] for e in ev), ev)
 
@@ -326,7 +347,11 @@ def scenario_ui():
           k >= 0 and any(n["url"].endswith("/typed-two") and n["decision"] == "Allow" for n in navs[k + 1:]), navs[k:])
     check("a non-address shows a notice", any(e["event"] == "address" and e["detail"]["notice"].startswith("Not an address") for e in ev), [])
     sizes = [e["detail"] for e in ev if e["event"] == "layout"]
-    check("views re-laid out on resize", any(s["width"] == 900 and s["height"] == 600 for s in sizes), sizes)
+    check("views re-laid out on resize (as the engine reports them)",
+          any(s["width"] == 900 and s["height"] == 600 and s["bar"] == [0, 0, 900, 44]
+              and s["content"][2:] == [900, 556] for s in sizes), sizes[-3:])
+    # wry reports the content view's position as 0,0 under GTK; the
+    # screenshot ui-5-resized shows where it actually is.
 
 
 SCENARIOS = {
@@ -354,6 +379,9 @@ def main():
                                str(CERT_DIR / "srv.crt"), str(CERT_DIR / "srv.key")],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
+    if server.poll() is not None:
+        print("FAIL the test server could not start (are ports 8080 and 8443 free?)")
+        sys.exit(1)
     try:
         for n in names:
             print(f"== {n}")

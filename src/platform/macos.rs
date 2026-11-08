@@ -9,8 +9,9 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::MainThreadMarker;
-use objc2_foundation::{NSDate, NSError, NSRunLoop, NSString};
+use objc2::runtime::NSObjectProtocol;
+use objc2::{sel, MainThreadMarker};
+use objc2_foundation::{ns_string, NSDate, NSError, NSKeyValueCoding, NSNumber, NSRunLoop, NSString};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
 use tao::window::Window;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
@@ -31,11 +32,23 @@ impl<'w> Container<'w> {
 }
 
 /// Settings every content view gets: no page-requested full screen (D20).
+///
+/// wry turns element full screen on for every view, so this turns it off
+/// again, the same way wry set it: the public setter on macOS 12.3 and later,
+/// the `fullScreenEnabled` key before that. Unchecked on a Mac: whether the
+/// preferences reached through `configuration()` are the view's live ones.
+/// The manual check covers it.
 pub fn harden_content_view(view: &WebView) {
     let webview = view.webview();
     unsafe {
         let preferences = webview.configuration().preferences();
-        preferences.setElementFullscreenEnabled(false);
+        if preferences.respondsToSelector(sel!(setElementFullscreenEnabled:)) {
+            preferences.setElementFullscreenEnabled(false);
+        } else {
+            let no = NSNumber::numberWithBool(false);
+            let no: &objc2::runtime::AnyObject = &no;
+            preferences.setValue_forKey(Some(no), ns_string!("fullScreenEnabled"));
+        }
     }
 }
 
@@ -77,13 +90,18 @@ pub fn install_content_rules(view: &WebView, rules_json: &str, _store_dir: &Path
         );
     }
     let run_loop = NSRunLoop::currentRunLoop();
+    let deadline = std::time::Instant::now() + super::RULES_TIMEOUT;
     while !done.get() {
+        if std::time::Instant::now() > deadline {
+            return Err("content rules took too long to compile".into());
+        }
         let until = NSDate::dateWithTimeIntervalSinceNow(0.02);
         run_loop.runUntilDate(&until);
     }
     let list = result.borrow_mut().take().unwrap_or(Err("no result".into()))?;
     unsafe {
-        view.webview().configuration().userContentController().addContentRuleList(&list);
+        // wry's handle on the view's live user content controller.
+        view.manager().addContentRuleList(&list);
     }
     Ok(())
 }

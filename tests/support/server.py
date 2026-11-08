@@ -34,7 +34,13 @@ PAGES = {
 try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}
 try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}
 fetch("http://localhost:8080/sub/fetch-local-from-public").catch(() => {});
-</script>""",
+// Not mixed content: only the browser's own rules can stop these.
+fetch("https://localhost:8443/sub/fetch-https-local-from-public").catch(() => {});
+try { new WebSocket("wss://localhost:8443/sub/wss-local-from-public"); } catch (e) {}
+try { new WebSocket("wss://other.test:8443/sub/wss-from-public"); } catch (e) {}
+</script>
+<img src="https://localhost:8443/sub/https-local-from-public">
+<img src="https://127.0.0.1:8443/sub/https-loopback-ip-from-public">""",
     # A local app making requests back to the local machine and out.
     "/local-app": """<!doctype html><title>local app</title>
 <img src="http://localhost:8080/sub/local-own">
@@ -45,17 +51,28 @@ try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
 </script>""",
     "/cookie-set": "<!doctype html><title>cookie set</title>set",
     "/cookie-check": "<!doctype html><title>cookie check</title>check",
-    "/fullscreen": """<!doctype html><title>fullscreen</title><body>
+    "/fullscreen": """<!doctype html><title>fullscreen</title>
+<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
+<button id="b">full screen</button>
 <script>
 const report = (r) => fetch('/report/fullscreen-' + r);
-const el = document.documentElement;
-if (!el.requestFullscreen) { report('unavailable'); }
-else { el.requestFullscreen().then(() => report('granted'), () => report('refused')); }
+// Asked on a click, so WebKit's user-gesture rule can't be what refuses it.
+document.getElementById('b').addEventListener('click', () => {
+  const el = document.documentElement;
+  const request = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!request || !document.fullscreenEnabled && !document.webkitFullscreenEnabled) { report('unavailable'); return; }
+  Promise.resolve(request.call(el)).then(() => report('granted'), () => report('refused'));
+});
 </script>""",
     "/popup": """<!doctype html><title>popup</title>
+<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
+<button id="b">open</button>
 <script>
-const w = window.open('https://other.test:8443/popup-target');
-fetch('/report/popup-' + (w ? 'opened' : 'refused'));
+// Opened on a click, so WebKit's own pop-up blocking doesn't apply.
+document.getElementById('b').addEventListener('click', () => {
+  const w = window.open('https://other.test:8443/popup-target');
+  fetch('/report/popup-' + (w ? 'opened' : 'refused'));
+});
 </script>""",
     "/frames": """<!doctype html><title>frames</title>
 <iframe srcdoc="<p>srcdoc frame</p>"></iframe>
@@ -63,7 +80,10 @@ fetch('/report/popup-' + (w ? 'opened' : 'refused'));
 <iframe src="data:text/html,<p>data frame</p>"></iframe>
 <iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
-<script>history.pushState({}, '', '/title-spoof/pushed');</script>""",
+<script>
+// After load, so only the browser's polling can notice it.
+addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/title-spoof/pushed'), 800));
+</script>""",
 }
 
 
@@ -96,6 +116,7 @@ def make_handler(port):
                 from urllib.parse import unquote
                 body = (
                     "<!doctype html><title>nav</title><script>"
+                    "fetch('/report/nav-ran');"
                     f"setTimeout(() => {{ location.href = {json.dumps(unquote(target))}; }}, 300);"
                     "</script>"
                 )

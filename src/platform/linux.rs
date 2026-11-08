@@ -99,8 +99,17 @@ pub fn install_content_rules(view: &WebView, rules_json: &str, store_dir: &Path)
             Rc::as_ptr(&state) as *mut c_void,
         );
         let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + super::RULES_TIMEOUT;
         while !state.done.get() {
-            context.iteration(true);
+            if std::time::Instant::now() > deadline {
+                // The callback still holds a pointer to `state`; leak it so
+                // a late callback writes to live memory. The browser exits.
+                std::mem::forget(state);
+                glib::gobject_ffi::g_object_unref(store as *mut _);
+                return Err("content rules took too long to compile".into());
+            }
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         glib::gobject_ffi::g_object_unref(store as *mut _);
         if let Some(message) = state.error.take() {
