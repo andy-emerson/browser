@@ -132,6 +132,30 @@ pub struct ChromeState {
     pub can_go_forward: bool,
     /// A short notice, such as a refused navigation, or empty.
     pub notice: String,
+    pub pane_open: bool,
+    /// A terminal is shown: there is no page address.
+    pub terminal: bool,
+    /// An empty new page is shown: the address field asks for an address.
+    pub empty_page: bool,
+}
+
+/// One navigator entry, as the menu pane displays it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneEntry {
+    pub id: String,
+    pub title: String,
+    /// The page's host, or "Terminal".
+    pub detail: String,
+    pub folder: String,
+    pub open: bool,
+    pub shown: bool,
+}
+
+/// State Rust pushes to the menu pane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneState {
+    pub entries: Vec<PaneEntry>,
+    pub notice: String,
 }
 
 #[cfg(test)]

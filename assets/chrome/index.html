@@ -24,6 +24,8 @@ button { width: 34px; height: 34px; display: flex; align-items: center; justify-
   border: 0; border-radius: 8px; background: transparent; color: var(--button); cursor: pointer; padding: 0; }
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.35; cursor: default; }
+#menu[aria-expanded="true"] { background: var(--hover); }
+#display .placeholder { color: var(--muted); }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .field { position: relative; flex: 1; min-width: 0; height: 32px; margin-left: 4px; }
 #display, #input { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--field-line);
@@ -44,6 +46,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 </head>
 <body>
 <nav aria-label="Navigation bar">
+  <button id="menu" type="button" aria-label="Menu" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
   <button id="back" type="button" aria-label="Back" disabled>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
   </button>
@@ -67,7 +72,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const display = $("display"), input = $("input"), notice = $("notice");
   const [before, domain, after] = display.children;
-  let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false, notice: "" };
+  let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
+    notice: "", paneOpen: false, terminal: false, emptyPage: false };
   let noticeTimer = null;
 
   const overflows = () => display.scrollWidth > display.clientWidth;
@@ -77,6 +83,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // before it from its start, so a long look-alike subdomain is cut where it
   // meets the real domain's left, and the domain stays in view (D35).
   function fit() {
+    display.classList.toggle("placeholder", state.terminal);
+    if (state.terminal) {
+      // A terminal is shown: an address typed here opens a new page (D33).
+      before.textContent = "Type an address to open a page";
+      domain.textContent = "";
+      after.textContent = "";
+      return;
+    }
     before.textContent = state.before;
     domain.textContent = state.domain;
     after.textContent = state.after;
@@ -98,8 +112,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   function render() {
     fit();
+    $("menu").setAttribute("aria-expanded", String(state.paneOpen));
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
+    $("reload").disabled = state.terminal || (!state.url && !state.loading);
     $("reload").setAttribute("aria-label", state.loading ? "Stop" : "Reload");
     $("reload-icon").hidden = state.loading;
     $("stop-icon").hidden = !state.loading;
@@ -108,7 +124,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   function activate() {
     display.hidden = true;
     input.hidden = false;
-    input.value = state.url === "about:blank" ? "" : state.url;
+    input.value = state.terminal || state.url === "about:blank" ? "" : state.url;
     input.focus();
     input.select();
   }
@@ -130,10 +146,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
         clearTimeout(noticeTimer);
         noticeTimer = setTimeout(() => { notice.hidden = true; }, 4000);
       }
-      if (!state.url || state.url === "about:blank") { if (input.hidden) activate(); }
+      // An empty new page asks for an address.
+      if (state.emptyPage && input.hidden) activate();
     },
   };
 
+  $("menu").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));
@@ -149,7 +167,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       deactivate();
     }
   });
-  input.addEventListener("blur", () => { if (state.url && state.url !== "about:blank") deactivate(); });
+  input.addEventListener("blur", () => { if (!state.emptyPage) deactivate(); });
   // Dropped links and files are ignored by the chrome view (D7).
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
 

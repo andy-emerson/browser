@@ -17,17 +17,17 @@ use tao::window::Window;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
 /// The container the views are placed in: the window itself.
-pub struct Container<'w> {
-    window: &'w Window,
+pub struct Container {
+    window: Rc<Window>,
 }
 
-impl<'w> Container<'w> {
-    pub fn new(window: &'w Window) -> Container<'w> {
-        Container { window }
+impl Container {
+    pub fn new(window: &Rc<Window>) -> Container {
+        Container { window: window.clone() }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
-        builder.build_as_child(self.window)
+        builder.build_as_child(&*self.window)
     }
 }
 
@@ -69,10 +69,23 @@ pub fn stop(view: &WebView) {
     unsafe { view.webview().stopLoading() };
 }
 
-/// Compiles the content rules and adds them to a content view. Blocks until
-/// WebKit has compiled them, so no page loads before the rules apply.
+/// The compiled content rules, applied to every content view before it
+/// loads anything.
+pub struct ContentRules {
+    list: Retained<WKContentRuleList>,
+}
+
+impl ContentRules {
+    pub fn apply(&self, view: &WebView) -> Result<(), String> {
+        // wry's handle on the view's live user content controller.
+        unsafe { view.manager().addContentRuleList(&self.list) };
+        Ok(())
+    }
+}
+
+/// Compiles the content rules once. Blocks until WebKit has compiled them.
 /// `store_dir` is unused on macOS: WebKit keeps compiled lists itself.
-pub fn install_content_rules(view: &WebView, rules_json: &str, _store_dir: &Path) -> Result<(), String> {
+pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<ContentRules, String> {
     let mtm = MainThreadMarker::new().ok_or("content rules must be installed on the main thread")?;
     let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or("no content rule list store")?;
     let identifier = NSString::from_str("untitled-request-policy");
@@ -111,9 +124,5 @@ pub fn install_content_rules(view: &WebView, rules_json: &str, _store_dir: &Path
         run_loop.runUntilDate(&until);
     }
     let list = result.borrow_mut().take().unwrap_or(Err("no result".into()))?;
-    unsafe {
-        // wry's handle on the view's live user content controller.
-        view.manager().addContentRuleList(&list);
-    }
-    Ok(())
+    Ok(ContentRules { list })
 }

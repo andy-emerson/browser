@@ -295,7 +295,7 @@ def scenario_chrome_lock():
     ev = events(log)
     check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
     check("chrome view refused the navigation",
-          any(e["event"] == "chrome-navigation-refused" and "chrome-hijack" in e["detail"]["url"] for e in ev), ev)
+          any(e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"] for e in ev), ev)
 
 
 def scenario_ui():
@@ -308,7 +308,9 @@ def scenario_ui():
         out["wid"] = wid
         time.sleep(2.5)
         screenshot("ui-1-start")
-        # Type an address (the field is active when no page is loaded).
+        # Type an address (the terminal has focus at launch, so click the field).
+        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+        time.sleep(0.4)
         xdo("type", "--delay", "20", "localhost:8080/typed-one")
         xdo("key", "Return")
         time.sleep(1.5)
@@ -318,12 +320,12 @@ def scenario_ui():
         xdo("key", "Return")
         time.sleep(1.5)
         screenshot("ui-2-typed")
-        # Back (the first button).
-        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        # Back (the second button; the first is the menu).
+        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
         time.sleep(1.5)
         screenshot("ui-3-back")
-        # Forward (the second button).
-        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
+        # Forward (the third button).
+        xdo("mousemove", "--window", wid, "100", "22", "click", "1")
         time.sleep(1.5)
         # A public page, then back to the local app (the user's own action).
         xdo("mousemove", "--window", wid, "400", "22", "click", "1")
@@ -331,7 +333,7 @@ def scenario_ui():
         xdo("type", "--delay", "20", "public.test:8443/public-page")
         xdo("key", "Return")
         time.sleep(1.5)
-        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
         time.sleep(1.5)
         # Not an address.
         xdo("mousemove", "--window", wid, "400", "22", "click", "1")
@@ -392,7 +394,7 @@ def scenario_attacks():
     def press_back():
         wid = window_id()
         time.sleep(2.5)
-        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
     log = run_browser("https://public.test:8443/pop", ms=5000, during=press_back)
     check("back can't be borrowed by the page's own navigation", "/PWNED-pop" not in paths(), paths())
 
@@ -501,7 +503,7 @@ def scenario_navigation_state():
     def press_back():
         wid = window_id()
         time.sleep(2.0)
-        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
         time.sleep(1.0)
     run_browser("https://public.test:8443/post-racer", ms=5000, during=press_back)
     posts = [e for e in server_log() if e.get("method") == "POST"]
@@ -531,7 +533,184 @@ def scenario_navigation_state():
           addrs and all(not a.startswith("http://localhost") for a in addrs) and addrs[-1].startswith("https://public.test:8443/nav"), addrs[-3:])
 
 
+# ------------------------------------------------------------------ M2
+
+def script(*steps):
+    """UB_TEST_SCRIPT steps: (ms, target, message)."""
+    return {"UB_TEST_SCRIPT": json.dumps([list(x) for x in steps])}
+
+
+def screens(log):
+    return [e["detail"]["text"] for e in events(log) if e["event"] == "screen"]
+
+
+BASH = "/bin/bash --norc --noprofile"
+ZSH = "/usr/bin/zsh -f"
+
+
+def scenario_terminal():
+    """M2: the terminal is the launch view; input, output, resize, full-screen
+    programs and shell exit work."""
+    data = WORK / f"term-{time.time_ns()}"
+    log = run_browser(None, ms=7000, data_dir=data, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((2000, "type", "echo m2-$((40+2))\r"),
+                 (3000, "screen", ""),
+                 (3500, "type", "printf '\\033[?1049h\\033[2J\\033[5;5HFULLSCREEN-UP'; sleep 2\r"),
+                 (4500, "screen", ""),
+                 (6000, "type", "exit\r"))})
+    ev = events(log)
+    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
+    check("the terminal is shown at launch", arr and arr[0]["shown"] == "e1", arr[:1])
+    nav = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    check("navigator.toml records the terminal", 'kind = "terminal"' in nav, nav)
+    sc = screens(log)
+    check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
+    check("full-screen programs draw (alternate screen)", len(sc) > 1 and "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
+    check("shell exit is reported", any(e["event"] == "shell-exited" for e in ev), [])
+
+    # Resizing reaches the shell.
+    def resize():
+        wid = window_id()
+        time.sleep(2.5)
+        xdo("windowsize", wid, "900", "600")
+    log = run_browser(None, ms=6000, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1800, "type", "stty size\r"), (2200, "screen", ""),
+                 (4000, "type", "stty size\r"), (4500, "screen", ""))}, during=resize)
+    sc = screens(log)
+    import re
+    sizes = [re.findall(r"^(\d+) (\d+)$", s, re.M) for s in sc]
+    check("the shell sees the window's size change",
+          len(sizes) == 2 and sizes[0] and sizes[1] and sizes[0][-1] != sizes[1][-1], sizes)
+
+    # The user's default shell starts when none is given.
+    log = run_browser(None, ms=4000, extra=script((2000, "type", "echo default-$((2+2))\r"), (3000, "screen", "")))
+    sc = screens(log)
+    check("the default shell starts", sc and "default-4" in sc[-1], sc[-1:])
+
+    # Full-screen programs: a screenshot of top, for the record.
+    def top():
+        window_id()
+        time.sleep(3.5)
+        screenshot("m2-top")
+    run_browser(None, ms=5000, extra={"UB_TEST_SHELL": BASH, **script((1800, "type", "top\r"))}, during=top)
+
+
+def scenario_paste():
+    """D11: pasted lines don't run until Enter (bracketed paste, in bash and
+    zsh); pastes with hidden or control characters are refused."""
+    for name, shell in [("bash", BASH), ("zsh", ZSH)]:
+        log = run_browser(None, ms=6000, extra={
+            "UB_TEST_SHELL": shell,
+            **script((2000, "paste", "echo pasted-$((1+1))\necho second-$((2+2))\n"),
+                     (3000, "screen", ""),
+                     (3500, "type", "\r"),
+                     (4500, "screen", ""))})
+        sc = screens(log)
+        before = sc[0] if sc else ""
+        after = sc[-1] if sc else ""
+        check(f"{name}: the paste reached the prompt", "echo pasted-$((1+1))" in before, before)
+        check(f"{name}: pasted lines didn't run before Enter", "pasted-2\n" not in before + "\n" and "\npasted-2" not in before, before)
+        check(f"{name}: they run after Enter", "pasted-2" in after.replace("echo pasted-$((1+1))", ""), after)
+
+    for label, text in [("zero-width space", "echo hidden\u200b"), ("escape ending bracketed paste", "x\u001b[201~echo PWNED\n"),
+                        ("text-direction override", "echo \u202eabc")]:
+        log = run_browser(None, ms=4500, extra={
+            "UB_TEST_SHELL": BASH,
+            **script((2000, "paste", text), (3200, "screen", ""))})
+        ev = events(log)
+        pastes = [e["detail"] for e in ev if e["event"] == "paste"]
+        sc = screens(log)
+        check(f"a paste with a {label} is refused", pastes and pastes[0]["accepted"] is False, pastes)
+        check(f"nothing of it reaches the shell ({label})", sc and "echo" not in sc[-1] and "PWNED" not in sc[-1], sc[-1:])
+
+
+def scenario_pane_and_navigator():
+    """M2: the menu button opens and closes the pane, which leaves nothing on
+    screen when closed; New, show, close and delete; hidden pages keep
+    running; the navigator survives relaunch."""
+    # Click the menu button and the pane's "New terminal" button.
+    data = WORK / f"nav-{time.time_ns()}"
+
+    def clicks():
+        wid = window_id()
+        time.sleep(2.5)
+        screenshot("m2-pane-closed")
+        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        time.sleep(1.0)
+        screenshot("m2-pane-open")
+        xdo("mousemove", "--window", wid, "195", "70", "click", "1")
+        time.sleep(1.5)
+        screenshot("m2-new-terminal")
+        xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+        time.sleep(1.0)
+    log = run_browser(None, ms=9000, data_dir=data, extra={"UB_TEST_SHELL": BASH}, during=clicks)
+    arr = [e["detail"] for e in events(log) if e["event"] == "arrange"]
+    check("the menu button opens the pane", any(a["pane"] for a in arr), arr)
+    check("the pane's New terminal makes and shows a second terminal",
+          any(a["shown"] == "e2" for a in arr), [a["shown"] for a in arr])
+    check("the menu button closes the pane, and the content takes the space",
+          arr and arr[-1]["pane"] is False and arr[-1]["content"][0] == 0, arr[-1:])
+    nav = (data / "navigator.toml").read_text()
+    check("two terminals are saved", nav.count('kind = "terminal"') == 2, nav)
+
+    # A hidden page keeps running; closing stops it; deleting removes it.
+    reset_server_log()
+    data = WORK / f"life-{time.time_ns()}"
+    log = run_browser(None, ms=11000, data_dir=data, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/timer"}),
+                 (3500, "pane", {"type": "show", "id": "e1"}),
+                 (6500, "pane", {"type": "close", "id": "e2"}),
+                 (8500, "pane", {"type": "delete", "id": "e2"}))})
+    ev = events(log)
+    t0 = next((e for e in ev if e["event"] == "pane-message" and "Show" in e["detail"]["message"]), None)
+    ticks = [e for e in server_log() if e["path"].startswith("/tick")]
+    # Server log entries have no times; count ticks by run phase from the page's own counter.
+    ns = sorted(int(e["path"].split("=")[1]) for e in ticks)
+    check("a typed address over the terminal makes a page entry", any(e["event"] == "entry-opened" and e["detail"]["entry"] == "e2" for e in ev), [])
+    check("the page keeps running while hidden (about 3 s hidden, at 3 ticks a second)", ns and max(ns) >= 15, ns[-3:])
+    check("closing stops it (no more than ~7 s of ticks in total)", ns and max(ns) <= 24, ns[-3:])
+    stopped = [e for e in ev if e["event"] == "entry-stopped"]
+    check("closing stops the entry's view", any(e["detail"]["entry"] == "e2" for e in stopped), stopped)
+    nav = (data / "navigator.toml").read_text()
+    check("deleting removes it from the navigator", "e2" not in nav, nav)
+
+    # Relaunch: the navigator and its order survive; the terminal is shown;
+    # no page loads until clicked.
+    data = WORK / f"relaunch-{time.time_ns()}"
+    run_browser(None, ms=6000, data_dir=data, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/first-page"}),
+                 (3000, "pane", {"type": "new-terminal"}),
+                 (4000, "pane", {"type": "new-page"}))})
+    saved = (data / "navigator.toml").read_text()
+    reset_server_log()
+    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    again = (data / "navigator.toml").read_text()
+    arr = [e["detail"] for e in events(log) if e["event"] == "arrange"]
+    check("the navigator survives relaunch in its order", saved == again and saved.index("e1") < saved.index("e2") < saved.index("e3"), again)
+    check("the terminal is shown at relaunch", arr and arr[0]["shown"] == "e1" and arr[0]["running"] == ["e1"], arr[:1])
+    check("no page loads until clicked", "/first-page" not in paths(), paths())
+
+    # A damaged navigator file is kept aside and the browser starts.
+    data = WORK / f"damaged-{time.time_ns()}"
+    data.mkdir()
+    (data / "navigator.toml").write_text("version = 1\n[[entry]]\nid = 7\n")
+    log = run_browser(None, ms=3500, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    ev = events(log)
+    kept = list(data.glob("navigator.toml.damaged-*"))
+    panes = [e["detail"] for e in ev if e["event"] == "pane"]
+    check("a damaged navigator file is kept aside", len(kept) == 1 and "id = 7" in kept[0].read_text(), kept)
+    check("the browser starts with a terminal and says so once", panes and "couldn't be read" in panes[0]["notice"]
+          and any(a["shown"] == "e1" for a in [e["detail"] for e in ev if e["event"] == "arrange"]), panes[:1])
+
+
 SCENARIOS = {
+    "terminal": scenario_terminal,
+    "paste": scenario_paste,
+    "pane-navigator": scenario_pane_and_navigator,
     "navigation-state": scenario_navigation_state,
     "attacks": scenario_attacks,
     "bridge-stores": scenario_bridge_and_stores,

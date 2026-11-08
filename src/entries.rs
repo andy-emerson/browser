@@ -116,6 +116,7 @@ impl Entries {
     }
 
     fn new_id(&mut self) -> String {
+        self.next = self.next.max(1);
         let id = format!("e{}", self.next);
         self.next += 1;
         id
@@ -300,6 +301,13 @@ kind = "page"
         assert_eq!(again.list(), e.list());
         assert_eq!(e.list().iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["e1", "e2", "e5"]);
         assert!(e.to_toml().starts_with("version = 1"));
+    }
+
+    #[test]
+    fn a_fresh_navigator_numbers_from_one() {
+        let mut e = Entries::default();
+        e.launch();
+        assert_eq!(e.list()[0].id, "e1");
     }
 
     #[test]

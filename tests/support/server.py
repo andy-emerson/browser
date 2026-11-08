@@ -125,6 +125,11 @@ setInterval(() => document.getElementById('f').submit(), 100);</script>""",
     "/slow-same-origin": """<!doctype html><title>slow same origin</title><script>
 addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 300));
 </script>""",
+    # Reports every 300 ms while it runs (to see hidden pages keep running
+    # and closed ones stop).
+    "/timer": """<!doctype html><title>Timer page</title><script>
+let n = 0; setInterval(() => { fetch('/tick?n=' + (n++)); }, 300);
+</script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>
 // After load, so only the browser's polling can notice it.

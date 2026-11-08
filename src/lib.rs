@@ -11,3 +11,4 @@ pub mod layout;
 pub mod navigation;
 pub mod paste;
 pub mod policy;
+pub mod pty;

@@ -30,7 +30,7 @@ pub struct Container {
 }
 
 impl Container {
-    pub fn new(window: &Window) -> Container {
+    pub fn new(window: &std::rc::Rc<Window>) -> Container {
         let fixed = gtk::Fixed::new();
         let vbox = window.default_vbox().expect("tao provides a default vbox");
         vbox.pack_start(&fixed, true, true, 0);
@@ -175,12 +175,34 @@ unsafe extern "C" fn on_saved(
     state.done.set(true);
 }
 
-/// Compiles the content rules and adds them to a content view. Blocks until
-/// WebKit has compiled them, so no page loads before the rules apply.
-pub fn install_content_rules(view: &WebView, rules_json: &str, store_dir: &Path) -> Result<(), String> {
+/// The compiled content rules, applied to every content view before it
+/// loads anything.
+pub struct ContentRules {
+    filter: *mut webkit2gtk_sys::WebKitUserContentFilter,
+}
+
+impl ContentRules {
+    pub fn apply(&self, view: &WebView) -> Result<(), String> {
+        let manager = view.webview().user_content_manager().ok_or("no user content manager")?;
+        unsafe {
+            webkit2gtk_sys::webkit_user_content_manager_add_filter(
+                ToGlibPtr::<*mut webkit2gtk_sys::WebKitUserContentManager>::to_glib_none(&manager).0,
+                self.filter,
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ContentRules {
+    fn drop(&mut self) {
+        unsafe { webkit2gtk_sys::webkit_user_content_filter_unref(self.filter) };
+    }
+}
+
+/// Compiles the content rules once. Blocks until WebKit has compiled them.
+pub fn compile_content_rules(rules_json: &str, store_dir: &Path) -> Result<ContentRules, String> {
     std::fs::create_dir_all(store_dir).map_err(|e| e.to_string())?;
-    let webview = view.webview();
-    let manager = webview.user_content_manager().ok_or("no user content manager")?;
     let path = CString::new(store_dir.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
     let identifier = CString::new("untitled-request-policy").unwrap();
     let bytes = glib::Bytes::from(rules_json.as_bytes());
@@ -216,11 +238,6 @@ pub fn install_content_rules(view: &WebView, rules_json: &str, store_dir: &Path)
         if filter.is_null() {
             return Err("content rules did not compile".into());
         }
-        webkit2gtk_sys::webkit_user_content_manager_add_filter(
-            ToGlibPtr::<*mut webkit2gtk_sys::WebKitUserContentManager>::to_glib_none(&manager).0,
-            filter,
-        );
-        webkit2gtk_sys::webkit_user_content_filter_unref(filter);
+        Ok(ContentRules { filter })
     }
-    Ok(())
 }
