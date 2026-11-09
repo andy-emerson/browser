@@ -41,6 +41,8 @@ so each declaration names its generated file.
 - `paste`: checking a paste before it reaches a shell.
 - `policy`: the request policy.
 - `pty`: running a shell on a pseudo-terminal.
+- `rows`: the navigator as rows of one or two pages, the selected row and
+  the focus. It replaces `entries` during M3.
 
 ```rust
 #[path = "../tangled/address.rs"]
@@ -61,4 +63,6 @@ pub mod paste;
 pub mod policy;
 #[path = "../tangled/pty.rs"]
 pub mod pty;
+#[path = "../tangled/rows.rs"]
+pub mod rows;
 ```
