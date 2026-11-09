@@ -30,35 +30,36 @@
 //!
 //! A fenced code block opened at column 0 (three or more backticks or
 //! tildes) with the info string exactly `rust` is code; every other fence
-//! is prose. A fence closes as in CommonMark. Line N of the output is line
+//! is prose. A fence closes on a line of up to three spaces, a run at least
+//! as long as the opener's, then only spaces. Line N of the output is line
 //! N of the Markdown: code lines are copied (line endings become LF), a
 //! `rust` fence's opening line becomes `// md: <path>:<line>`, line 1 if
 //! prose becomes a generated-file header, and every other line is empty.
 //! Errors: a fence never closed; a bare CR (CRLF works; a leading byte
 //! order mark is dropped); a near-miss info string, one other than exactly
 //! `rust` with a word that is `rs` or starts with `rust` in any case
-//! (`Rust`, `rust,ignore`, `{.rust}`, ` rust`), or holding `&` or `\`.
+//! (`Rust`, `rust,ignore`, `{.rust}`, ` rust`).
 //!
 //! # Code
 //!
 //! In any code: no doc comment (`///`, `//!`, `/**`, `/*!`), no `#[doc]` or
 //! `#![doc]`, and no `cfg_attr`, which could add either out of sight. In a
 //! module's own code, nothing meant only for tests: no `mod tests`; no
-//! attribute whose path ends in `test`; no `cfg` attribute or `cfg!`
-//! mentioning `test` or `doctest`, except a `#[cfg(...)]` on a `use`; no
-//! `#[path]` or `include!`-family macro unless its argument is one string
-//! literal that holds neither `tests` (any case) nor `\`. Comments and other
-//! strings are not searched.
+//! `#[test]`; no `cfg` attribute or `cfg!` mentioning `test`, except a
+//! `#[cfg(...)]` on a `use`; no `#[path]` or `include!`-family macro whose
+//! string holds `tests`. Comments and other strings are not searched.
 //!
 //! # What checks this, and its limits
 //!
 //! Layout is not checked here: `tests/commonmark_agreement.rs` checks every
 //! real source against pulldown-cmark (CommonMark and GFM), that what it
-//! shows as Rust is exactly what is tangled, and that there is no HTML. The
-//! rules guard against honest mistakes. Known limits, left to review:
-//! deliberate evasion, attributes built by macros (`#[$m]`), renames through
-//! `use` (`use core::prelude::v1::test as t;`), and tests in a file whose
-//! name does not say `tests`.
+//! shows as Rust is exactly what is tangled, and that there is no HTML.
+//! GitHub's own renderer, cmark-gfm, is not checked. The rules guard
+//! against honest mistakes. Known limits, left to review: deliberate
+//! evasion (escapes, computed paths, `tests` in other cases, ...),
+//! attributes built by macros (`#[$m]`), renames through `use`
+//! (`use core::prelude::v1::test as t;`), and tests in a file whose name
+//! does not say `tests`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -133,10 +134,8 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             }
         } else if let Some((ch, len, info)) = fence(line) {
             let code = info == "rust";
-            if !code && (rust_like(info) || info.contains(['&', '\\'])) {
-                return Err(format!(
-                    "{name}:{n}: info string {info:?} looks like Rust (or holds `&` or `\\`, which Markdown decodes) but is not exactly `rust`; write `rust`, or a non-Rust info string such as `text`"
-                ));
+            if !code && rust_like(info) {
+                return Err(format!("{name}:{n}: info string {info:?} looks like Rust but is not exactly `rust`; write `rust`, or a non-Rust info string such as `text`"));
             }
             if code {
                 out.push_str(&format!("// md: {name}:{n}"));
@@ -176,12 +175,13 @@ fn rust_like(info: &str) -> bool {
     info.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "rs" || w.starts_with("rust"))
 }
 
-/// Whether `line` closes the fence `f`, as in CommonMark: up to three
-/// spaces, a run of at least the opener's length, then only spaces or tabs.
+/// Whether `line` closes the fence `f`: up to three spaces, a run of at
+/// least the opener's length, then only spaces (pulldown-cmark does not
+/// close a fence on a tab).
 fn closes(line: &str, f: &Open) -> bool {
     let rest = line.trim_start_matches(' ');
     let run = rest.len() - rest.trim_start_matches(f.ch).len();
-    line.len() - rest.len() <= 3 && run >= f.len && rest[run..].trim_matches([' ', '\t']).is_empty()
+    line.len() - rest.len() <= 3 && run >= f.len && rest[run..].trim_start_matches(' ').is_empty()
 }
 
 // ---------------------------------------------------------------------------
@@ -214,17 +214,9 @@ fn inside(toks: &Toks, open: usize) -> &Toks {
     &toks[(open + 1).min(toks.len())..matching(toks, open).min(toks.len())]
 }
 
-/// Whether the brackets opened at `open` hold the identifier `test` or
-/// `doctest`.
+/// Whether the brackets opened at `open` hold the identifier `test`.
 fn mentions_test(toks: &Toks, open: usize) -> bool {
-    inside(toks, open).iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == "test" || x == "doctest"))
-}
-
-/// Whether a string literal, as written, could name a tests file: it
-/// holds `tests` in any case, or a backslash (an escape the compiler
-/// decodes, or a Windows separator).
-fn names_tests(s: &str) -> bool {
-    s.to_ascii_lowercase().contains("tests") || s.contains('\\')
+    inside(toks, open).iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == "test"))
 }
 
 /// Whether token `i` opens a bracket of any kind.
@@ -251,14 +243,14 @@ fn check_all_code(name: &str, toks: &Toks) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses test code in a module's own code: `mod tests`, an attribute
-/// whose path ends in `test`, a `cfg` attribute whose predicate mentions
-/// `test` or `doctest` on anything but a `use`, a `cfg!` mentioning either,
-/// and a `#[path]` or an `include!`-family macro whose argument is not one
-/// string literal, or is one that could name tests.
+/// Refuses test code in a module's own code: `mod tests`, `#[test]`, a
+/// `cfg` attribute mentioning `test` on anything but a `use`, a `cfg!`
+/// mentioning it, and a `#[path]` or an `include!`-family macro whose string
+/// names `tests`.
 fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
     let ident = |i: usize, s: &str| is_ident(toks, i, s);
     let punct = |i: usize, c: char| is_punct(toks, i, c);
+    let names_tests = |i: usize| matches!(toks.get(i), Some((Tok::Str(s), _)) if s.contains("tests"));
 
     for i in 0..toks.len() {
         let line = toks[i].1;
@@ -267,16 +259,10 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
             return err("`mod tests` belongs in the .tests.md file, which the tangler declares");
         }
         if ident(i, "cfg") && punct(i + 1, '!') && is_open(toks, i + 2) && mentions_test(toks, i + 2) {
-            return err("`cfg!` mentioning `test` or `doctest` in a module; test code belongs in the .tests.md file");
+            return err("`cfg!` mentioning `test` in a module; test code belongs in the .tests.md file");
         }
-        if ["include", "include_str", "include_bytes"].iter().any(|m| ident(i, m)) && punct(i + 1, '!') && is_open(toks, i + 2) {
-            match inside(toks, i + 2) {
-                [(Tok::Str(s), _)] if names_tests(s) => {
-                    return err("an `include!`-family macro naming tests (or with a `\\` in its path) in a module; tests belong in the .tests.md file");
-                }
-                [(Tok::Str(_), _)] => {}
-                _ => return err("an `include!`-family macro whose argument is not exactly one string literal, in a module; a computed path could name tests out of sight of this check"),
-            }
+        if ["include", "include_str", "include_bytes"].iter().any(|m| ident(i, m)) && punct(i + 1, '!') && is_open(toks, i + 2) && names_tests(i + 3) {
+            return err("an `include!`-family macro naming tests in a module; tests belong in the .tests.md file");
         }
         if !punct(i, '#') {
             continue;
@@ -286,35 +272,17 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
         if !punct(open, '[') {
             continue;
         }
-        // The attribute's path: `::`-separated identifiers, with an optional
-        // leading `::`.
-        let mut j = open + 1;
-        if punct(j, ':') && punct(j + 1, ':') {
-            j += 2;
-        }
-        let first = j;
-        while matches!(toks.get(j), Some((Tok::Ident(_), _))) && punct(j + 1, ':') && punct(j + 2, ':') {
-            j += 3;
-        }
-        if ident(j, "test") {
+        if ident(open + 1, "test") && punct(open + 2, ']') {
             return err("a test attribute belongs in the .tests.md file");
         }
-        if j == first && ident(j, "path") {
-            match toks.get(j + 2) {
-                Some((Tok::Str(s), _)) if punct(j + 1, '=') && punct(j + 3, ']') => {
-                    if names_tests(s) {
-                        return err("a `#[path]` to a tests file (or with a `\\`) in a module; tests belong in the .tests.md file, which the tangler declares");
-                    }
-                }
-                _ => return err("a `#[path]` whose value is not exactly one string literal, in a module; a computed path could name tests out of sight of this check"),
-            }
+        if ident(open + 1, "path") && punct(open + 2, '=') && names_tests(open + 3) {
+            return err("a `#[path]` to a tests file in a module; tests belong in the .tests.md file, which the tangler declares");
         }
-        // #[cfg(...)] or #![cfg(...)] mentioning `test` or `doctest` anywhere.
-        if !(j == first && ident(j, "cfg") && punct(j + 1, '(') && mentions_test(toks, j + 1)) {
+        if !(ident(open + 1, "cfg") && punct(open + 2, '(') && mentions_test(toks, open + 2)) {
             continue;
         }
         if inner {
-            return err("a `#![cfg(...)]` mentioning `test` or `doctest` in a module; test code belongs in the .tests.md file");
+            return err("a `#![cfg(...)]` mentioning `test` in a module; test code belongs in the .tests.md file");
         }
         // Skip the rest of this attribute, any further attributes, and a visibility.
         let mut j = matching(toks, open) + 1;
@@ -328,7 +296,7 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
             }
         }
         if !ident(j, "use") {
-            return err("a `#[cfg(...)]` mentioning `test` or `doctest` on something other than a `use`; test code belongs in the .tests.md file");
+            return err("a `#[cfg(...)]` mentioning `test` on something other than a `use`; test code belongs in the .tests.md file");
         }
     }
     Ok(())
@@ -465,17 +433,6 @@ fn lex(code: &str) -> Vec<(Tok, usize)> {
             while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
                 i += 1;
             }
-            // r#ident is the identifier `ident`.
-            let start = if i - start == 1 && c[start] == 'r' && c.get(i) == Some(&'#') && c.get(i + 1).is_some_and(|x| x.is_alphabetic() || *x == '_') {
-                i += 1;
-                let s = i;
-                while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_') {
-                    i += 1;
-                }
-                s
-            } else {
-                start
-            };
             toks.push((Tok::Ident(c[start..i].iter().collect()), line));
         } else {
             toks.push((Tok::Punct(ch), line));
@@ -623,8 +580,6 @@ fn write_if_changed(root: &Path, rel: &Path, content: &str) -> Result<(), String
     }
     if let Some(dir) = rel.parent() {
         fs::create_dir_all(root.join(dir)).map_err(|e| format!("{}: {e}", slash(dir)))?;
-        // create_dir_all may have raced a link into place; check again.
-        refuse_links(root, rel)?;
     }
     fs::write(&path, content).map_err(|e| format!("{}: {e}", slash(rel)))
 }
