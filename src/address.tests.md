@@ -208,3 +208,37 @@ fn trailing_dot_hosts_emphasize_the_domain() {
     );
 }
 ```
+
+A backslash before an `@` is read as the URL parser and the engine read it,
+as a `/`: `hello\@evil.example` is `hello/@evil.example`, and
+`a.example\@evil.example` is `a.example/@evil.example`. So the host is the
+text before the `\`, and the text after the `@` is only a path. Each is
+checked against its `/` form, which the tests above pin. The `/` forms are
+also checked to differ from each other (one is an address, one isn't), so
+the comparison isn't between two results that are always the same.
+`a.example\@1.2.3` is the case where taking the host from after the `@`
+would refuse an address the `/` form accepts.
+
+```rust
+#[test]
+fn a_backslash_before_an_at_is_read_as_a_slash() {
+    // Control: the forms compared give different results, and the
+    // hostile one is pinned above.
+    assert_eq!(normalize_input("hello/@evil.example"), None, "control");
+    assert_eq!(
+        normalize_input("a.example/@evil.example").as_deref(),
+        Some("https://a.example/@evil.example"),
+        "control"
+    );
+    let differ: Vec<_> = [
+        ("hello\\@evil.example", "hello/@evil.example"),
+        ("a.example\\@evil.example", "a.example/@evil.example"),
+        ("a.example\\@1.2.3", "a.example/@1.2.3"),
+    ]
+    .into_iter()
+    .map(|(backslash, slash)| (backslash, normalize_input(backslash), normalize_input(slash)))
+    .filter(|(_, b, s)| b != s)
+    .collect();
+    assert!(differ.is_empty(), "read differently from the / form (input, got, / form gives): {differ:?}");
+}
+```

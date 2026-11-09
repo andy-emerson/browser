@@ -707,6 +707,8 @@ def scenario_terminal():
     check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
     check("full-screen programs draw (alternate screen)", len(sc) > 1 and "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
 
+    terminal_cursor_still()
+
     # Resizing reaches the shell.
     def resize():
         wid = window_id()
@@ -767,6 +769,57 @@ def scenario_terminal():
     last = exit_run["last_screen"]
     check("the old exit line isn't how exit ends: the shown screen is another entry's",
           last is not None and last["entry"] != "e1" and "shell has exited" not in last["text"], last)
+
+
+def region_hash(wid, geometry):
+    """A hash of the window's pixels in `geometry` (WxH+X+Y, window
+    coordinates) as the display shows them now."""
+    import hashlib
+    shot = WORK / f"rg-{time.time_ns()}.png"
+    env = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
+    subprocess.run(["import", "-window", str(wid), str(shot)], env=env, capture_output=True)
+    raw = subprocess.run(["convert", str(shot), "-crop", geometry, "+repage", "rgb:-"], env=env,
+                         capture_output=True).stdout
+    return hashlib.sha256(raw).hexdigest() if raw else None
+
+
+# The content area at the window's launch size, below the bar.
+CONTENT_GEOMETRY = "1200x756+0+44"
+
+
+def terminal_cursor_still():
+    """The terminal's cursor doesn't blink. Observed on the display: with
+    the terminal focused and idle, its area is read every 0.1 s for 3 s and
+    must not change (xterm.js blinks every 0.6 s). The option itself can't be
+    read through the page from here (the harness reads only the screen's
+    text), so this is what is observed. Controls: keys typed from outside
+    (xdotool) reach the terminal, so it has the keyboard focus (an unfocused
+    xterm.js never blinks); the same reading sees the typing change the
+    display; and the readings are taken."""
+    seen = {"before": None, "after_typing": None, "idle": [], "wid": None}
+
+    def drive():
+        seen["wid"] = wid = window_id()
+        time.sleep(2.5)
+        seen["before"] = region_hash(wid, CONTENT_GEOMETRY)
+        xdo("type", "--delay", "30", "echo focus-ok")
+        time.sleep(0.8)
+        seen["after_typing"] = region_hash(wid, CONTENT_GEOMETRY)
+        end = time.time() + 3.0
+        while time.time() < end:
+            seen["idle"].append((round(time.time(), 2), region_hash(wid, CONTENT_GEOMETRY)))
+            time.sleep(0.1)
+    log = run_browser(None, ms=9000, during=drive, extra={"UB_TEST_SHELL": BASH, **script((8000, "screen", ""))})
+    sc = screens(log)
+    idle = [h for t, h in seen["idle"]]
+    check("cursor: control: keys typed from outside reach the terminal (it has the focus)",
+          sc and "echo focus-ok" in sc[-1], sc[-1][-200:] if sc else sc)
+    check("cursor: control: the display reading sees the typing",
+          seen["before"] and seen["after_typing"] and seen["before"] != seen["after_typing"], seen["wid"])
+    check("cursor: control: the idle terminal was read at least 10 times over 3 s",
+          len(idle) >= 10 and all(idle), len(idle))
+    check("the terminal's cursor doesn't blink: the idle terminal's display doesn't change for 3 s",
+          len(idle) >= 10 and len(set(idle)) == 1, f"{len(set(idle))} different images in {len(idle)} readings")
 
 
 def proc_state(pid):
@@ -1447,8 +1500,9 @@ def scenario_page_changes_wait_for_the_user():
     check("quitting writes the page's new title", LATE in final, final)
 
 
-def notice_pixel_run(label, point, trigger, notice_seen, action, hold):
-    """Runs the browser, triggers a notice (`trigger`, a script step), and
+def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=()):
+    """Runs the browser, triggers a notice (`trigger`, a script step, after
+    the steps in `setup`, if any), and
     reads the display's colour at `point` (window coordinates, inside the
     notice's padding): before the notice, 1 s after it, `hold` s after it
     with no action, and 1 s after `action` (a function of the window id), a
@@ -1489,7 +1543,7 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold):
         seen["after"] = window_pixels(wid, [point])
         screenshot(f"notice-{label}-after-action")
 
-    log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, extra={"UB_TEST_SHELL": BASH, **script(trigger)})
+    log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, extra={"UB_TEST_SHELL": BASH, **script(*setup, trigger)})
     seen["events"] = events(log)
     return seen
 
@@ -1498,6 +1552,9 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold):
 # 8 px inside the field's right edge, which is 8 px inside the window's;
 # the terminal's notice ends 12 px from the content view's right and bottom.
 BAR_NOTICE_POINT = (1180, 22)
+# The first entry in the open pane: the pane starts below the bar (44 px);
+# its buttons take 53 px, the list's padding 8 px, and a row is 40 px tall.
+PANE_FIRST_ENTRY = ("100", "125")
 TERMINAL_NOTICE_POINT = (1184, 784)
 
 
@@ -1538,6 +1595,198 @@ def scenario_notices():
         type_key, hold=7.0)
     check_run("terminal (refused paste)", term, 7.0)
 
+    # The bar's notice also goes with a user action in the side pane: a
+    # click on an entry there. The pane is opened by the script before the
+    # notice (as the bar's menu message, so no click in the bar is made), and
+    # the click selects the first entry, the launch terminal e1. Control: the
+    # click reached the pane (its show message is logged after the notice),
+    # and nothing was clicked in the bar.
+    def click_pane_entry(wid):
+        xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
+
+    pane = notice_pixel_run(
+        "bar-pane-click", BAR_NOTICE_POINT, (2500, "bar", {"type": "navigate", "input": "http://public.test/"}),
+        lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
+        click_pane_entry, hold=4.0, setup=[(1500, "bar", {"type": "toggle-pane"})])
+    ev = pane["events"]
+    t_notice = pane["t_notice"]
+    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
+    shows = [e["detail"]["message"] for e in ev if e["event"] == "pane-message"
+             and t_notice is not None and e["t"] > t_notice and "Show" in e["detail"]["message"]]
+    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
+                and t_notice is not None and e["t"] > t_notice]
+    check("bar notice, pane click: control: the pane was open", any(a["pane"] for a in arr), arr[-1:])
+    check("bar notice, pane click: control: the click reached the pane (it selected e1)",
+          any('"e1"' in m for m in shows), shows)
+    check("bar notice, pane click: control: nothing reached the bar after the notice", bar_msgs == [], bar_msgs)
+    check_run("bar (refused address), cleared from the pane", pane, 4.0)
+
+
+def scenario_user_navigation_saves():
+    """A navigation the user started is written to navigator.toml when it
+    commits, holding the new URL: an address typed on the page already
+    shown, with no further action, and Back from the bar. Observed from
+    outside, by the file's text, as navigator-writes does."""
+    data = WORK / f"user-nav-{time.time_ns()}"
+    f = data / "navigator.toml"
+    FIRST, SECOND = "http://localhost:8080/commit-first", "http://localhost:8080/commit-second"
+    ms = 13000
+    polls = []
+    reset_server_log()
+    log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/commit-first"}),   # e2, a page
+                 (4000, "bar", {"type": "navigate", "input": "localhost:8080/commit-second"}),  # on e2, shown
+                 # 3 s with no action
+                 (7000, "pane", {"type": "new-terminal"}),  # e3: a user action that saves
+                 (8000, "pane", {"type": "show", "id": "e2"}),
+                 (9500, "bar", {"type": "back"}))})
+    ev = events(log)
+
+    def t_of(pred):
+        return next((e["t"] for e in ev if pred(e)), None)
+
+    def page_url(text):
+        import tomllib
+        try:
+            entries = tomllib.loads(text).get("entry", []) if text else []
+        except tomllib.TOMLDecodeError:
+            return None
+        return next((e.get("url") for e in entries if e.get("id") == "e2"), None)
+
+    t_typed = t_of(lambda e: e["event"] == "chrome-message" and "commit-second" in e["detail"]["message"])
+    t_commit2 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                     and e["detail"]["url"] == SECOND)
+    t_new = t_of(lambda e: e["event"] == "pane-message" and "NewTerminal" in e["detail"]["message"])
+    t_back = t_of(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Back")
+    t_commit1 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                     and e["detail"]["url"] == FIRST and t_back is not None and e["t"] > t_back)
+    t_exit = t_of(lambda e: e["event"] == "exit")
+    at = lambda a, b: [page_url(txt) for t, st, txt in polls if a is not None and b is not None and a <= t < b]
+
+    # Typed on the page already shown. Controls: the timeline happened (the
+    # typed address committed with 2 s and more of quiet before the next
+    # action), it loaded in e2 (no new entry), and before it was typed the
+    # file held the first address, not the second.
+    ok = bool(t_typed and t_commit2 and t_new and t_commit2 + 2.0 < t_new)
+    check("user nav: control: the typed address committed on the shown page, 2 s before the next action",
+          ok and "/commit-second" in paths(), (t_typed, t_commit2, t_new))
+    opened_before_new = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened"
+                         and t_new is not None and e["t"] < t_new]
+    check("user nav: control: the typed address made no new entry (it loaded in e2)",
+          opened_before_new == ["e1", "e2"], opened_before_new)
+    before = at(t_typed - 1.0 if t_typed else None, t_typed)
+    check("user nav: control: before it was typed, the file held the first address",
+          bool(before) and all(u == FIRST for u in before), before[-1:])
+    after = at(t_commit2, t_commit2 + 1.0 if t_commit2 else None)
+    check("a typed address on the shown page is written when it commits (within 1 s, no further action)",
+          ok and SECOND in after, after[-1:])
+    quiet_end = at(t_new - 0.3 if t_new else None, t_new)
+    check("a typed address on the shown page: the file holds it before the next action",
+          ok and bool(quiet_end) and all(u == SECOND for u in quiet_end), quiet_end[-1:])
+
+    # Back from the bar. Controls: Back committed the first address again,
+    # well before quit; just before Back the file held the second address
+    # (the New at 7 s saves it, whatever the commit did).
+    okb = bool(t_back and t_commit1 and t_exit and t_commit1 + 1.5 < t_exit)
+    check("user nav, back: control: Back committed the earlier page, 1.5 s before quit",
+          okb, (t_back, t_commit1, t_exit))
+    pre_back = at(t_back - 0.5 if t_back else None, t_back)
+    check("user nav, back: control: just before Back the file held the later address",
+          bool(pre_back) and all(u == SECOND for u in pre_back), pre_back[-1:])
+    after_back = at(t_commit1, t_commit1 + 1.0 if t_commit1 else None)
+    check("Back from the bar is written when it commits: the file holds the earlier address (within 1 s)",
+          okb and FIRST in after_back, after_back[-1:])
+
+
+def browser_pid(launcher_pid, timeout=10):
+    """The browser's own process under `launcher_pid` (dbus-run-session):
+    the descendant whose executable is BIN."""
+    want = os.path.realpath(BIN)
+    end = time.time() + timeout
+    while time.time() < end:
+        todo, seen = [launcher_pid], []
+        while todo:
+            p = todo.pop()
+            seen.append(p)
+            try:
+                for t in Path(f"/proc/{p}/task").iterdir():
+                    todo += [int(c) for c in (t / "children").read_text().split()]
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        for p in seen[1:]:
+            try:
+                if os.path.realpath(f"/proc/{p}/exe") == want:
+                    return p
+            except OSError:
+                pass
+        time.sleep(0.1)
+    return None
+
+
+def scenario_signals():
+    """SIGTERM, SIGINT and SIGHUP make the browser save navigator.toml and
+    exit cleanly. A page changes its own title (not written yet, as
+    page-changes shows); then the signal is sent to the browser's process.
+    The process exits within a few seconds with status 0, and the file holds
+    the new title."""
+    import signal as sigmod
+    LATE = "LATE-TITLE-SET"
+    for name in ["SIGTERM", "SIGINT", "SIGHUP"]:
+        sig = getattr(sigmod, name)
+        data = WORK / f"signal-{name}-{time.time_ns()}"
+        f = data / "navigator.toml"
+        log = WORK / f"events-{time.time_ns()}.log"
+        env = clean_env({
+            "UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
+            # A far exit time, so the run can't end by itself during the check.
+            "UB_EXIT_AFTER_MS": "60000",
+            **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"})),
+        })
+        proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        seen = {"pid": None, "title": False, "file_before": "", "code": None, "secs": None, "gone": False}
+        try:
+            seen["pid"] = pid = browser_pid(proc.pid)
+            end = time.time() + 15
+            while time.time() < end and not seen["title"]:
+                seen["title"] = any(e["event"] == "pane" and any(x["title"] == LATE for x in e["detail"]["entries"])
+                                    for e in events(log))
+                time.sleep(0.1)
+            time.sleep(0.5)
+            seen["file_before"] = f.read_text() if f.exists() else ""
+            if pid:
+                t0 = time.time()
+                os.kill(pid, sig)
+                try:
+                    seen["code"] = proc.wait(timeout=5)
+                    seen["secs"] = round(time.time() - t0, 2)
+                except subprocess.TimeoutExpired:
+                    pass
+                st = proc_state(pid)
+                seen["gone"] = st is None or st == "Z"
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, 9)
+                proc.wait(timeout=10)
+            for _ in range(50):
+                if not xdo("search", "--name", "Untitled Browser"):
+                    break
+                time.sleep(0.1)
+        final = f.read_text() if f.exists() else ""
+        # Controls: the browser's process was found; the page's title reached
+        # the browser; before the signal the file held the page but not its
+        # title.
+        check(f"{name}: control: the browser's process was found", seen["pid"] is not None, seen)
+        check(f"{name}: control: the page's title reached the browser", seen["title"], seen)
+        check(f"{name}: control: before the signal the file holds the page but not its new title",
+              "localhost:8080/late-title" in seen["file_before"] and LATE not in seen["file_before"],
+              seen["file_before"])
+        check(f"{name}: the browser exits within 5 s", seen["secs"] is not None and seen["gone"],
+              (seen["secs"], seen["gone"]))
+        check(f"{name}: it exits cleanly (status 0)", seen["code"] == 0, seen["code"])
+        check(f"{name}: the file holds the page's new title after it", LATE in final, final)
+
 
 def scenario_test_hooks():
     """The test hooks exist only in a test-hooks build: the plain binary
@@ -1554,6 +1803,29 @@ def scenario_test_hooks():
           all(h.encode() in hooked for h in HOOKS), [h for h in HOOKS if h.encode() not in hooked])
     check("the plain binary holds none of the test hooks",
           plain and not any(h.encode() in plain for h in HOOKS), [h for h in HOOKS if h.encode() in plain])
+
+    # window.ub.screen(), the terminal's text for the checks, is a test
+    # hook: the terminal page embedded in the plain binary doesn't define it.
+    # Controls: the page is found in the binary and is the real one, and the
+    # pattern finds the definition the page used to carry. That the
+    # test-hooks build still supplies it is checked here by a run that reads
+    # the screen (and by every scenario that does).
+    defines = re.compile(rb"""\bscreen\s*\([^)]*\)\s*\{|\bscreen\s*:|\.screen\s*=[^=]|["']screen["']\s*:""")
+    title = plain.find(b"<title>Terminal</title>")
+    start = plain.lower().rfind(b"<!doctype html>", 0, title) if title >= 0 else -1
+    end = plain.find(b"</html>", title) if title >= 0 else -1
+    page = plain[start:end + 7] if start >= 0 and end >= 0 else b""
+    check("test hooks: control: the pattern finds the old screen() definition",
+          bool(defines.search(b"window.ub = {\n    screen() {\n")), [])
+    check("test hooks: control: the plain binary's terminal page is found",
+          b"pasteAccepted" in page and b"new Terminal(" in page, len(page))
+    found = [m.group(0) for m in defines.finditer(page)]
+    check("the plain binary's terminal page defines no window.ub.screen", page and found == [], found)
+    log = run_browser(None, ms=4000, extra={
+        "UB_TEST_SHELL": BASH, **script((2000, "type", "echo hook-$((1+1))\r"), (3000, "screen", ""))})
+    sc = screens(log)
+    check("test hooks: a test-hooks build still reads the terminal's screen",
+          sc and "hook-2" in sc[-1].replace("echo hook-$((1+1))", ""), sc[-1:])
 
     def launch(binary, log, data):
         env = clean_env({"UB_EXIT_AFTER_MS": "500", "UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data),
@@ -1612,6 +1884,8 @@ SCENARIOS = {
     "page-changes": scenario_page_changes_wait_for_the_user,
     "notices": scenario_notices,
     "test-hooks": scenario_test_hooks,
+    "user-navigation-saves": scenario_user_navigation_saves,
+    "signals": scenario_signals,
     "navigation-state": scenario_navigation_state,
     "attacks": scenario_attacks,
     "bridge-stores": scenario_bridge_and_stores,

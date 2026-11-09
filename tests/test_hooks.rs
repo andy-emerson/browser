@@ -40,3 +40,53 @@ fn the_binary_holds_the_test_hooks_only_in_a_test_hooks_build() {
         assert!(present.is_empty(), "a plain build holds test hooks: {present:?} (in {path})");
     }
 }
+
+// `window.ub.screen()`, the terminal's text for the tests, is a test hook
+// too. The terminal page embedded in the binary (found from its title to its
+// `</html>`) must not define it in a plain build, and the binary must hold
+// no such definition anywhere else. In a test-hooks build some definition
+// of it must be in the binary (the control that the search can find one,
+// and that the hook is still supplied). The strict pattern is used across
+// the whole binary, because its debug symbols are full of `screen:` (gdk's
+// `auto::screen::Screen`); the page itself is searched more loosely.
+// Controls: the page is found and is the real one, and both patterns match
+// the definition the page used to carry.
+
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    hay[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+}
+
+fn terminal_page(bin: &[u8]) -> Option<&[u8]> {
+    let title = find(bin, b"<title>Terminal</title>", 0)?;
+    let start = bin[..title].windows(15).rposition(|w| w.eq_ignore_ascii_case(b"<!doctype html>"))?;
+    let end = find(bin, b"</html>", title)? + 7;
+    Some(&bin[start..end])
+}
+
+fn strict_screen() -> regex::bytes::Regex {
+    regex::bytes::Regex::new(r"\bscreen\s*\(\s*\)\s*\{|\.screen\s*=\s*(function|\()|\bscreen\s*:\s*(function|\()").unwrap()
+}
+
+fn loose_screen() -> regex::bytes::Regex {
+    regex::bytes::Regex::new(r#"\bscreen\s*\([^)]*\)\s*\{|\bscreen\s*:|\.screen\s*=[^=]|["']screen["']\s*:"#).unwrap()
+}
+
+#[test]
+fn window_ub_screen_is_only_in_a_test_hooks_build() {
+    let old = b"window.ub = {\n    screen() {\n      const lines = [];";
+    assert!(strict_screen().is_match(old) && loose_screen().is_match(old), "control: the old definition is found");
+    assert!(!strict_screen().is_match(b"t.view.evaluate_script(\"window.ub.screen()\")"), "control: a call isn't a definition");
+    let path = env!("CARGO_BIN_EXE_untitled-browser");
+    let bin = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let page = terminal_page(&bin).expect("control: the terminal page is embedded in the binary");
+    assert!(contains(page, "pasteAccepted") && contains(page, "new Terminal("), "control: it is the real page");
+    let lossy = |m: regex::bytes::Match| String::from_utf8_lossy(m.as_bytes()).into_owned();
+    if cfg!(feature = "test-hooks") {
+        assert!(strict_screen().is_match(&bin), "a test-hooks build should supply window.ub.screen ({path})");
+    } else {
+        let in_page: Vec<String> = loose_screen().find_iter(page).map(lossy).collect();
+        assert!(in_page.is_empty(), "the plain binary's terminal page defines screen: {in_page:?}");
+        let anywhere: Vec<String> = strict_screen().find_iter(&bin).map(lossy).collect();
+        assert!(anywhere.is_empty(), "the plain binary defines screen: {anywhere:?}");
+    }
+}
