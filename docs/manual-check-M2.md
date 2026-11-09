@@ -31,9 +31,23 @@ Support/untitled-browser on macOS, `~/.local/share/untitled-browser` on Linux.
 | 13 | Hover an entry and click its delete (bin) button. | It disappears from the pane. |
 | 14 | Quit and restart the browser. | The pane lists the same entries in the same order. The terminal is shown. No page loads until you click it. |
 | 15 | Quit, add a stray line such as `oops` to `navigator.toml`, and restart. | The browser starts with an empty navigator and a terminal. The pane says the saved navigator couldn't be read and names the copy it kept. |
-| 16 | In a terminal, run `exit`. | A line says the shell has exited. Closing the entry and opening it again starts a new shell. |
-| 17 | With only one terminal, close it. | A new terminal is shown; the closed one stays listed and stopped. |
+| 16 | Open a second terminal (New terminal). In it, run `exit`. | That terminal closes, as its close button would: it stops (its dot goes out) but stays listed, and the other terminal is shown. No "shell has exited" line is left on screen, and no notice appears. |
+| 16a | In a terminal, run `exec false` (the shell replaces itself with a program that exits with an error). | The terminal closes, and a one-line notice in the bar says the shell ended with an error (exit status 1). |
+| 16b | In a terminal, run `sleep 300` and, while it runs, close that terminal with its close button. In another terminal, run `pgrep -fl "sleep 300"`. | Nothing is found: closing ended the program that was running in the foreground. |
+| 16c | In a terminal, run `nohup sleep 300 >/dev/null 2>&1 &`, then close that terminal. In another terminal, run `pgrep -fl "sleep 300"`, then `pkill -f "sleep 300"`. | The `sleep` is still running (it was deliberately detached, so it survives, as on a desktop) and `pkill` ends it. |
+| 16d | Close every terminal and page until nothing is left, then type `example.com` in the address field. | With nothing left, the view is empty and the address field shows "Type an address, or click New in the menu". Typing works, and the page opens. |
+| 17 | With only one terminal and nothing else listed, close it with its close button. | A new terminal is shown; the closed one stays listed and stopped. (A shell that ends by itself is never replaced automatically; see 16d.) |
 | 18 | Type `file:///etc/passwd` (or `http://example.com`) in the address field over a terminal. | A refusal notice appears in the bar. No entry is added to the pane. |
+
+## macOS only
+
+These check code that has only ever been read, never run, on macOS.
+
+| # | Do | Expect |
+|---|---|---|
+| M1 | Start the browser and type into the terminal for a while, including a full-screen program (`top`). | Output appears promptly and typing always reaches the shell. (The terminal waits for input with `select` on macOS; a mistake there would show as a terminal that prints nothing.) |
+| M2 | Open a page whose script calls `window.close()`, e.g. a local file served with `python3 -m http.server` containing `<script>setTimeout(()=>window.close(),500)</script>`, and open it at `localhost:8000`. | The page stays. (On Linux this is prevented on purpose; the macOS code may not prevent it. Record what happens.) |
+| M3 | Run `cargo test` once. | Record the result. Some tests read Linux's `/proc` and are expected to fail on macOS; note which. |
 
 ## Notes
 
