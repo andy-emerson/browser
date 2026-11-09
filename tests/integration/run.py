@@ -3420,6 +3420,192 @@ def scenario_divider():
     extra = sorted({k for k in (nav or {}) if k not in ("version", "row")}
                    | {k for r in (nav or {}).get("row", []) for k in r if k not in ("id", "folder", "left", "right")})
     check("divider: the file keeps no divider (only version and rows)", nav is not None and extra == [], extra)
+    divider_buttons()
+    divider_repair()
+
+
+def pair_widths(ev, a, b=None, shown=("e1", "e3")):
+    """The left page's widths in the arranges of the pair `shown` logged in [a, b)."""
+    return [e["detail"]["left"][2] for e in ev if e["event"] == "arrange" and e["detail"]["shown"] == list(shown)
+            and isinstance(e["detail"]["left"], list) and a is not None and e["t"] >= a and (b is None or e["t"] < b)]
+
+
+def divider_start(before):
+    """Waits for the red | blue pair; returns (window id, origin, divider x) or None."""
+    wid = window_id()
+    if not (wid and wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)):
+        return None
+    time.sleep(1.0)
+    return wid, window_origin(wid), divider_x(before)
+
+
+def divider_x(before, shown=("e1", "e3")):
+    """The divider's centre, from the last arrange of the pair `shown`."""
+    arr = [a for a in arranges(events(latest_log(before))) if a["shown"] == list(shown) and isinstance(a["left"], list)]
+    return arr[-1]["left"][0] + arr[-1]["left"][2] + DIVIDER_WIDTH // 2 if arr else None
+
+
+def divider_buttons():
+    """T11 review: only button 1 drags the divider. On the divider:
+    (1) button 3 alone, pressed and moved: the split must not move;
+    (2) button 1 pressed and moved 40 px (a real drag, which may move the
+    split there), then button 3 pressed, button 1 released, and moved with
+    button 3 held, then with nothing held: the split must stay where it was
+    when button 1 was released. Control (3): button 1 alone, pressed and
+    moved, moves it, and it stays when moved on with no button."""
+    reset_server_log()
+    data = WORK / f"divider-buttons-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/red", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/blue", "page"), None)])
+    before = set(WORK.glob("events-*.log"))
+    seen = {}
+    y = 400
+
+    def drive():
+        got = divider_start(before)
+        if not got or not got[1] or not got[2]:
+            return
+        wid, o, d = got
+
+        def mv(x):
+            xdo("mousemove", str(o[0] + x), str(o[1] + y))
+            time.sleep(0.2)
+
+        def btn(*a):
+            xdo(*a)
+            time.sleep(0.25)
+        # 1. Button 3 alone.
+        mv(d)
+        seen["b3"] = time.time()
+        btn("mousedown", "3")
+        for x in (d - 40, d - 80, d - 120):
+            mv(x)
+        btn("mouseup", "3")
+        mv(d - 140)
+        time.sleep(0.5)
+        seen["b3-end"] = time.time()
+        btn("key", "Escape")
+        # 2. Button 1, moved; then 3; then 1 released; moved with 3 held, then with none.
+        d = divider_x(before) or d
+        mv(d)
+        seen["b13"] = time.time()
+        btn("mousedown", "1")
+        mv(d + 40)
+        btn("mousedown", "3")
+        btn("mouseup", "1")
+        seen["b13-up1"], seen["b13-at"] = time.time(), d + 40
+        for x in (d + 40, d + 80, d + 120):
+            mv(x)
+        btn("mouseup", "3")
+        for x in (d + 140, d + 160):
+            mv(x)
+        time.sleep(0.5)
+        seen["b13-end"] = time.time()
+        btn("key", "Escape")
+        # 3. Control: button 1 alone.
+        d = divider_x(before) or d
+        mv(d)
+        seen["b1"] = time.time()
+        btn("mousedown", "1")
+        for x in (d + 40, d + 80, d + 100):
+            mv(x)
+        btn("mouseup", "1")
+        time.sleep(0.6)
+        seen["b1-end"], seen["b1-to"] = time.time(), d + 100
+        mv(d + 200)  # moved on with no button: the split stays
+        time.sleep(0.5)
+        seen["end"] = time.time()
+
+    log = run_browser(None, ms=16000, data_dir=data, during=drive, extra=script(
+        (300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+        (600, "pane", {"type": "select", "row": "e2"})))
+    ev = events(log)
+    start = (WIN_W - DIVIDER_WIDTH) // 2
+
+    def last(t):
+        w = pair_widths(ev, 0, t)
+        return w[-1] if w else None
+    check("divider buttons: control: all three presses were made", all(k in seen for k in ("b3-end", "b13-end", "end")),
+          sorted(seen))
+    w3 = pair_widths(ev, seen.get("b3"), seen.get("b13"))
+    check("divider buttons: button 3 alone, pressed on the divider and moved, doesn't move the split",
+          seen.get("b3") is not None and last(seen["b3"]) == start and set(w3) <= {start}, sorted(set(w3)))
+    held = seen.get("b13-at", 0) - DIVIDER_WIDTH // 2
+    w13 = pair_widths(ev, seen.get("b13-up1"), seen.get("b1"))
+    check("divider buttons: control: button 1 pressed and moved 40 px moved the split there",
+          seen.get("b13-up1") is not None and last(seen["b13-up1"]) == held, (last(seen.get("b13-up1")), held))
+    check("divider buttons: after button 3 is pressed and button 1 released, moving doesn't move the split",
+          seen.get("b13-up1") is not None and set(w13) <= {held} and last(seen.get("b1")) == held,
+          (sorted(set(w13)), held))
+    w1 = pair_widths(ev, seen.get("b1"), seen.get("b1-end"))
+    want = seen.get("b1-to", 0) - DIVIDER_WIDTH // 2
+    check("divider buttons: control: button 1 alone moves the split, to where it was released",
+          w1 and w1[-1] == want and len(set(w1)) >= 2, (sorted(set(w1)), want))
+    after = pair_widths(ev, seen.get("b1-end"), None)
+    check("divider buttons: control: after button 1 is released, moving on leaves the split",
+          seen.get("end") is not None and set(after) <= {want} and last(seen["end"]) == want, sorted(set(after)))
+
+
+def divider_repair():
+    """T11 review, D39: a pair formed again in the selected row starts at
+    50/50. Row e2 (red e1 | blue e3) is selected and the split dragged to x
+    800; unpairing e2 and pairing e3 back into it, on the right, must show
+    50/50. Dragged again (to x 900), then unpaired and paired with the sides swapped
+    (e3 on the left), it must show 50/50 again. Controls: each drag took
+    effect, and the unpair showed e1 alone."""
+    reset_server_log()
+    data = WORK / f"divider-repair-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/red", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/blue", "page"), None)])
+    before = set(WORK.glob("events-*.log"))
+    seen = {"moves": [], "drags": []}
+    y = 400
+    half = (WIN_W - DIVIDER_WIDTH) // 2
+
+    def drive():
+        got = divider_start(before)
+        if not got or not got[1] or not got[2]:
+            return
+        wid, seen["origin"], d = got
+        seen["drags"].append(pointer_drag(list(range(d, 801, 40)) + [800], y, seen))
+        pairs = lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("Pair")  # noqa: E731
+        # The second pair (the first is the script's at 300 ms), then drag again.
+        end = time.time() + 12
+        while time.time() < end and len([e for e in events(latest_log(before)) if pairs(e)]) < 2:
+            time.sleep(0.05)
+        time.sleep(1.0)
+        d = divider_x(before)
+        if d:
+            seen["drags"].append(pointer_drag(list(range(d, 901, 40)) + [900], y, seen))
+
+    log = run_browser(None, ms=17000, data_dir=data, during=drive, extra=script(
+        (300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+        (600, "pane", {"type": "select", "row": "e2"}),
+        (8000, "pane", {"type": "unpair", "row": "e2"}),
+        (9000, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+        (14000, "pane", {"type": "unpair", "row": "e2"}),
+        (15000, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "left"})))
+    ev = events(log)
+    unpairs = [e["t"] for e in ev if is_pane_msg("Unpair")(e)]
+    pairs = [e["t"] for e in ev if is_pane_msg("Pair")(e)]
+    ok = len(unpairs) == 2 and len(pairs) == 3 and len(seen["drags"]) == 2 \
+        and seen["drags"][0][1] < unpairs[0] < pairs[1] < seen["drags"][1][0] < seen["drags"][1][1] < unpairs[1] < pairs[2]
+    check("divider re-pair: control: drag, unpair, pair, drag, unpair, pair (swapped) happened in that order", ok,
+          (seen["drags"], unpairs, pairs))
+    if not ok:
+        return
+    check("divider re-pair: control: the first drag moved the split (left 797)",
+          pair_widths(ev, 0, unpairs[0])[-1:] == [797], pair_widths(ev, 0, unpairs[0])[-3:])
+    single = [e["detail"]["shown"] for e in ev if e["event"] == "arrange" and unpairs[0] <= e["t"] < pairs[1]]
+    check("divider re-pair: control: unpairing showed e1 alone in the selected row", single[-1:] == [["e1"]], single)
+    again = pair_widths(ev, pairs[1], seen["drags"][1][0])
+    check("divider re-pair: the pair formed again in the selected row starts at 50/50",
+          again[:1] == [half], again[:3])
+    w2 = pair_widths(ev, seen["drags"][1][0], unpairs[1])
+    check("divider re-pair: control: the second drag moved the split (to left 897)", w2[-1:] == [897], w2[-3:])
+    swapped = pair_widths(ev, pairs[2], None, shown=("e3", "e1"))
+    check("divider re-pair: formed again with the sides swapped (e3 | e1), it starts at 50/50",
+          swapped[:1] == [half], swapped[:3])
 
 
 def scenario_relaunch_rows():
