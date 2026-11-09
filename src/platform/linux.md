@@ -1,0 +1,469 @@
+# Platform: Linux (WebKitGTK)
+
+On Linux the engine is WebKitGTK, reached through wry and, where wry doesn't
+reach, through the `webkit2gtk` crate's bindings. Two things make this the
+larger of the platform modules:
+
+- Views are GTK widgets. They sit in a `gtk::Fixed` inside tao's window,
+  and wry's `set_bounds` alone doesn't keep them where they are put (see
+  `place`).
+- Content rules use WebKitGTK's user content filters, which have no safe
+  binding in the `webkit2gtk` crate, so a small, contained amount of FFI is
+  used here (in `compile_content_rules`, `on_saved` and `ContentRules`).
+  The one other `unsafe` block is in `harden_content_view`.
+
+WebKitGTK also says more about each navigation than wry passes on: whether
+it is a redirect, and whether it is a form submission. The request policy
+(D20) uses both, so this module offers hooks that `views.rs` uses on Linux
+in place of wry's navigation handler.
+
+Everything here runs on the GTK main thread, the one tao's event loop runs
+on.
+
+```rust
+use std::cell::Cell;
+use std::ffi::{c_void, CString};
+use std::path::Path;
+use std::ptr;
+use std::rc::Rc;
+
+use gtk::glib::translate::ToGlibPtr;
+use gtk::glib::object::{Cast, ObjectType};
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use tao::platform::unix::WindowExtUnix;
+use tao::window::Window;
+use untitled::navigation::NavInfo;
+use webkit2gtk::{
+    LoadEvent, NavigationType, BackForwardListExt, BackForwardListItemExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, WebViewExt,
+};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
+```
+
+## The container
+
+tao's window on Linux holds a vertical box. The container is a `gtk::Fixed`
+packed into it to fill the window: a `Fixed` places each child at an exact
+position, which is what the layout (`layout.md`) needs, since it gives every
+view its own rectangle and they never overlap. Every view, trusted or
+content, is built into this one container.
+
+```rust
+pub struct Container {
+    fixed: gtk::Fixed,
+}
+
+impl Container {
+    pub fn new(window: &std::rc::Rc<Window>) -> Container {
+        let fixed = gtk::Fixed::new();
+        let vbox = window.default_vbox().expect("tao provides a default vbox");
+        vbox.pack_start(&fixed, true, true, 0);
+        fixed.show_all();
+        Container { fixed }
+    }
+
+    pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
+        builder.build_gtk(&self.fixed)
+    }
+}
+```
+
+## Hardening a content view
+
+`main.rs` calls this on every content view right after building it, before
+it loads anything. It changes two things wry leaves as they are:
+
+- **No page-requested full screen.** D20 refuses pages' requests to go full
+  screen. WebKit's `enable-fullscreen` setting is turned off, so the
+  Fullscreen API is not available to the page.
+- **`window.close()` can't destroy the view.** WebKit emits the view's
+  `close` signal when a page asks to close its window, and wry answers that
+  signal by destroying the view. Here every handler of the view's `close`
+  signal is disconnected, wry's included, so the request is ignored. This
+  is done through GLib's `g_signal_handlers_disconnect_matched`, matching
+  on the signal's id alone. Only handlers connected before this call are
+  removed; nothing in the browser's code connects one later.
+
+```rust
+pub fn harden_content_view(view: &WebView) {
+    let webview = view.webview();
+    if let Some(settings) = WebViewExt::settings(&webview) {
+        settings.set_enable_fullscreen(false);
+    }
+    unsafe {
+        let instance: *mut gtk::glib::gobject_ffi::GObject = webview.as_ptr() as *mut _;
+        let signal = gtk::glib::gobject_ffi::g_signal_lookup(
+            b"close\0".as_ptr() as *const _,
+            webkit2gtk_sys::webkit_web_view_get_type(),
+        );
+        gtk::glib::gobject_ffi::g_signal_handlers_disconnect_matched(
+            instance as *mut _,
+            gtk::glib::gobject_ffi::G_SIGNAL_MATCH_ID,
+            signal,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+    }
+}
+```
+
+## The navigation hook
+
+The request policy judges every navigation of a content view (D20,
+`navigation.rs`). wry's navigation handler reports only the URL, but the
+policy needs to know whether a navigation is a redirect (a redirect is
+judged against the server that answered with it) and whether it is a form
+submission (a form is never taken as the user's own action). WebKit's
+`decide-policy` signal says both, so `views.rs` puts the browser's check
+there on Linux instead of using wry's handler.
+
+The hook handles only navigation actions, which covers the navigations of
+every frame, not only the main frame. Other kinds of decision return
+`false`, which leaves them to WebKit's default handling: a new-window
+request then reaches wry's new-window handler (which `views.rs` uses to
+refuse it). Returning `true` after deciding a navigation stops the signal
+there, so nothing else decides it again.
+
+The check is given the URL and a `NavInfo` with both fields filled in. A
+navigation WebKit doesn't fully describe (no navigation action, no request
+or no URI) is refused without asking the check: the policy can't judge what
+it can't see.
+
+```rust
+pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, NavInfo) -> bool + 'static) {
+    view.webview().connect_decide_policy(move |_webview, decision, kind| {
+        if kind != PolicyDecisionType::NavigationAction {
+            return false;
+        }
+        let navigation = || {
+            let mut action = decision.dynamic_cast_ref::<NavigationPolicyDecision>()?.navigation_action()?;
+            let uri = action.request().and_then(|r| r.uri())?;
+            let is_form = matches!(
+                action.navigation_type(),
+                NavigationType::FormSubmitted | NavigationType::FormResubmitted
+            );
+            Some((uri.to_string(), NavInfo { is_redirect: Some(action.is_redirect()), is_form: Some(is_form) }))
+        };
+        if navigation().map_or(false, |(uri, info)| check(uri, info)) {
+            decision.use_();
+        } else {
+            decision.ignore();
+        }
+        true
+    });
+}
+```
+
+## Following the main frame's load
+
+To judge a redirect against the server that sent it, the navigator follows
+the main frame's load in flight: the URL it started loading, and each URL it
+was redirected to. WebKitGTK's `load-changed` signal reports these for the
+main frame only, so there is no frame load to filter out. `MainLoad` carries
+the two events the navigator uses, each with the view's URL at the time.
+When a page starts a navigation, that URL is still the old page's at the
+start, so the navigator uses it only as a fallback (`navigation.rs`). The
+other load events (committed, finished) reach the browser through wry's
+page-load handler instead.
+
+```rust
+pub enum MainLoad {
+    Started(String),
+    Redirected(String),
+}
+
+pub fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
+    view.webview().connect_load_changed(move |webview, event| {
+        let uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
+        match event {
+            LoadEvent::Started => on(MainLoad::Started(uri)),
+            LoadEvent::Redirected => on(MainLoad::Redirected(uri)),
+            _ => {}
+        }
+    });
+}
+```
+
+## Where back and forward would go
+
+Back and forward use WebKit's own per-view history (D50). `main.rs` asks
+for the URL back or forward would load before going there, so it can be
+recorded as the user's own action and judged as one. `None` means there is
+nowhere to go.
+
+```rust
+pub fn history_url(view: &WebView, back: bool) -> Option<String> {
+    let list = view.webview().back_forward_list()?;
+    let item = if back { list.back_item() } else { list.forward_item() }?;
+    item.uri().map(|u| u.to_string())
+}
+```
+
+## Placing a view
+
+`views.rs` places a view by calling wry's `set_bounds` and then this
+function. Inside a `gtk::Fixed`, `set_bounds` only gives the view a
+temporary allocation, which GTK's next layout pass undoes, so here the
+view's position in the `Fixed` and its size request are set as well, and a
+new layout pass is queued. Positions may be negative: a hidden entry's view
+is placed left of the window (`views.rs`).
+
+```rust
+pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
+    let webview = view.webview();
+    if let Some(fixed) = webview.parent().and_then(|p| p.downcast::<gtk::Fixed>().ok()) {
+        fixed.move_(&webview, x, y);
+    }
+    webview.set_size_request(width, height);
+    webview.queue_resize();
+}
+```
+
+## Watching the address and history
+
+The navigation bar shows the shown page's address and whether back and
+forward are possible, so `main.rs` needs to hear whenever either changes.
+That includes changes a page makes without loading (`history.pushState`, a
+hash change), and history changes that leave the address as it was (a
+`pushState` to the same address). Two GTK signals cover these: the view's
+`uri` property notification, and the back-forward list's `changed` signal.
+The `webkit2gtk` crate doesn't bind `changed`, so it is connected by name.
+
+WebKit changes the address and history before it reports the load start or
+commit that goes with them. Reporting at once would let the bar show a page
+that is still loading as if it had committed. So each change is reported
+once GTK is idle, after those reports (`install_main_load_hook` above, and
+wry's page-load handler in `views.rs`) have been handled.
+
+The handlers live as long as the view itself, so there is nothing to keep
+or to undo. `UrlWatch` exists so that both platforms return the same type:
+on macOS the watch is an object that must be kept alive and dropped with
+the view.
+
+```rust
+pub struct UrlWatch;
+
+pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlWatch {
+    let webview = view.webview();
+    let on_change = Rc::new(on_change);
+    let later = move || {
+        let on_change = on_change.clone();
+        glib::idle_add_local_once(move || on_change());
+    };
+    let on_uri = later.clone();
+    webview.connect_uri_notify(move |_| on_uri());
+    if let Some(list) = webview.back_forward_list() {
+        list.connect_local("changed", false, move |_| {
+            later();
+            None
+        });
+    }
+    UrlWatch
+}
+```
+
+## Waking the event loop
+
+The event loop sleeps until something happens, except for work on a clock
+(saving the navigator, the test hooks), for which `main.rs` asks tao to wake
+at a deadline with `ControlFlow::WaitUntil`. tao's GTK loop doesn't honour
+that deadline: it blocks in GTK until the next GTK event, which on an idle
+window can be seconds away. So `main.rs` also calls `wake_at`, which makes
+that event: a one-shot GLib timeout at the deadline.
+
+`main.rs` calls this on every pass of the loop that has a deadline, usually
+with the same deadline as last time, so `ARMED` remembers the deadline whose timeout is
+armed and hasn't yet fired, and a call for that same deadline adds nothing.
+
+GLib counts timeouts in whole milliseconds, so a timeout can fire just
+before the deadline. tao then doesn't call the browser's event handler at
+all (the deadline hasn't passed, so it blocks again), and the work would
+wait for some later event. Rounding the wait up by one millisecond usually
+avoids this, and an early timeout is handled anyway: it arms another for
+whatever time remains. When a new deadline replaces the armed one, the old
+timeout still fires, sees that `ARMED` holds another deadline, and does
+nothing; the replacement has its own timeout.
+
+```rust
+pub fn wake_at(deadline: std::time::Instant) {
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static ARMED: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    fn arm(deadline: Instant) {
+        let wait = deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+        glib::timeout_add_local_once(wait, move || {
+            if ARMED.with(Cell::get) != Some(deadline) {
+                return;
+            }
+            if Instant::now() < deadline {
+                arm(deadline);
+            } else {
+                ARMED.with(|armed| armed.set(None));
+            }
+        });
+    }
+    if ARMED.with(|armed| armed.replace(Some(deadline))) == Some(deadline) {
+        return;
+    }
+    arm(deadline);
+}
+```
+
+## Stopping a load
+
+```rust
+pub fn stop(view: &WebView) {
+    view.webview().stop_loading();
+}
+```
+
+## Content rules
+
+The request policy (D20) is enforced in two places. Top-level navigations
+go through the navigation hook above. Everything a page loads (images,
+scripts, fetches, WebSockets and frames) is checked by WebKit itself,
+against content-blocking rules that `content_rules.rs` writes as JSON. On
+Linux WebKit compiles that JSON into a user content filter, and the filter
+is added to each content view's user content manager. Trusted views never
+get it: they load only bundled pages, which their own Content-Security-Policy
+restricts (`views.rs`).
+
+The rules are compiled once at launch and the one compiled filter is
+shared by every content view. If they can't be compiled, `main.rs` refuses
+to show any web content and exits, since without them the policy doesn't
+hold for anything a page loads.
+
+### Compiling
+
+WebKitGTK compiles rules through a filter store, which keeps compiled
+filters in a folder on disk (`main.rs` passes `content-rules` in the
+browser's data folder) under an identifier. The compile is asynchronous:
+`webkit_user_content_filter_store_save` returns at once, and WebKit calls
+back when it is done. The browser can't build any content view until it has
+the filter, so `compile_content_rules` blocks until then, running the GLib
+main context itself so the callback can be delivered.
+
+The callback, `on_saved`, receives a pointer to a `SaveState` through
+GLib's `user_data`, and leaves there either the compiled filter or WebKit's
+error message.
+
+```rust
+type SaveState = Cell<Option<Result<*mut webkit2gtk_sys::WebKitUserContentFilter, String>>>;
+
+unsafe extern "C" fn on_saved(
+    source: *mut gtk::glib::gobject_ffi::GObject,
+    result: *mut gio::ffi::GAsyncResult,
+    user_data: *mut c_void,
+) {
+    let state = &*(user_data as *const SaveState);
+    let mut error: *mut glib::ffi::GError = ptr::null_mut();
+    let filter = webkit2gtk_sys::webkit_user_content_filter_store_save_finish(
+        source as *mut webkit2gtk_sys::WebKitUserContentFilterStore,
+        result,
+        &mut error,
+    );
+    let outcome = if error.is_null() {
+        Ok(filter)
+    } else {
+        let message = std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned();
+        glib::ffi::g_error_free(error);
+        Err(message)
+    };
+    state.set(Some(outcome));
+}
+```
+
+### The compiled rules
+
+`ContentRules` owns one reference to the compiled filter, and releases it
+when dropped; `main.rs` keeps it for the life of the browser. `apply` adds
+the filter to a view's user content manager. `main.rs` calls it on every
+content view before the view loads anything, so no request of the page
+escapes the rules, and refuses to open the entry if it fails.
+
+```rust
+pub struct ContentRules {
+    filter: *mut webkit2gtk_sys::WebKitUserContentFilter,
+}
+
+impl ContentRules {
+    pub fn apply(&self, view: &WebView) -> Result<(), String> {
+        let manager = view.webview().user_content_manager().ok_or("no user content manager")?;
+        unsafe {
+            webkit2gtk_sys::webkit_user_content_manager_add_filter(
+                ToGlibPtr::<*mut webkit2gtk_sys::WebKitUserContentManager>::to_glib_none(&manager).0,
+                self.filter,
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ContentRules {
+    fn drop(&mut self) {
+        unsafe { webkit2gtk_sys::webkit_user_content_filter_unref(self.filter) };
+    }
+}
+```
+
+### Waiting for the compile
+
+The wait polls: each turn it takes the outcome if the callback has left
+one, and otherwise runs one non-blocking iteration of the GLib main context
+and sleeps a millisecond. The state is kept in an `Rc`, and WebKit is given
+its address.
+
+The wait is limited by `RULES_TIMEOUT` (`mod.md`). If it runs out, WebKit
+may still call back later with the pointer it was given, so `state` is
+deliberately leaked rather than freed: a late callback then writes to live
+memory. The leak is harmless because the browser exits when the rules
+don't compile.
+
+A compile that reports no error but returns no filter is also treated as a
+failure.
+
+```rust
+pub fn compile_content_rules(rules_json: &str, store_dir: &Path) -> Result<ContentRules, String> {
+    std::fs::create_dir_all(store_dir).map_err(|e| e.to_string())?;
+    let path = CString::new(store_dir.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    let identifier = CString::new("untitled-request-policy").unwrap();
+    let bytes = glib::Bytes::from(rules_json.as_bytes());
+    let state: Rc<SaveState> = Rc::new(Cell::new(None));
+    unsafe {
+        let store = webkit2gtk_sys::webkit_user_content_filter_store_new(path.as_ptr());
+        webkit2gtk_sys::webkit_user_content_filter_store_save(
+            store,
+            identifier.as_ptr(),
+            ToGlibPtr::<*const glib::ffi::GBytes>::to_glib_none(&bytes).0 as *mut _,
+            ptr::null_mut(),
+            Some(on_saved),
+            Rc::as_ptr(&state) as *mut c_void,
+        );
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + super::RULES_TIMEOUT;
+        let outcome = loop {
+            if let Some(outcome) = state.take() {
+                break outcome;
+            }
+            if std::time::Instant::now() > deadline {
+                // A late callback still writes to `state`: leak it.
+                std::mem::forget(state);
+                glib::gobject_ffi::g_object_unref(store as *mut _);
+                return Err("content rules took too long to compile".into());
+            }
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        glib::gobject_ffi::g_object_unref(store as *mut _);
+        let filter = outcome?;
+        if filter.is_null() {
+            return Err("content rules did not compile".into());
+        }
+        Ok(ContentRules { filter })
+    }
+}
+```
