@@ -59,6 +59,14 @@
 //! - a fence (any info string) not at column 0: indented by spaces or tabs,
 //!   or after a list marker (`-`, `*`, `+`, `1.`, `1)`);
 //! - a fence (any info string) on a blockquote line (`>`);
+//! - two backticks at column 0 then a Rust-like info string (` ``rust `),
+//!   a fence typo that would leave the code as prose;
+//! - an indented code block: a line indented four or more columns (a tab
+//!   reaching the next multiple of four) that does not continue a paragraph
+//!   (the line before is blank, a heading or a closing fence) and is not in
+//!   a list. A list begins at a list-marker line and lasts until the next
+//!   unindented line that is not a list item, so indented continuation
+//!   paragraphs of list items are fine;
 //! - a line beginning an HTML block: a `<` at the start of a line, after up
 //!   to three spaces. HTML comments are included. A `<` later in a line is
 //!   fine;
@@ -78,12 +86,14 @@
 //!
 //! Blocks are joined in order; there are no named chunks.
 //!
-//! # No documentation in code
+//! # No documentation or `cfg_attr` in code
 //!
 //! The prose is the documentation, so the code of a module and of its tests
 //! file may hold no doc comment (`///`, `//!`, `/**`, `/*!`; `////` and
 //! `/***` are plain comments) and no `#[doc ...]` or `#![doc ...]`
-//! attribute. Plain comments are fine.
+//! attribute. Plain comments are fine. Neither may carry a `cfg_attr`,
+//! inner or outer, which could add any attribute (a doc, a test, a path)
+//! out of sight of these checks.
 //!
 //! # Tests only in `.tests.md`
 //!
@@ -92,18 +102,23 @@
 //! - declare `mod tests` (with any visibility, inline or as `mod tests;`);
 //! - carry an attribute whose path ends in `test` (`#[test]`,
 //!   `#[core::prelude::v1::test]`);
-//! - carry any `cfg_attr`, inner or outer;
-//! - carry a `#[cfg(...)]` whose predicate mentions `test` in any way
-//!   (`not(test)` included) on anything but a `use` item, or a
-//!   `#![cfg(...)]` mentioning `test`;
-//! - use `cfg!` with a predicate mentioning `test`;
-//! - carry a `#[path = "..."]` whose string contains `tests` (so
-//!   `../tangled/testlog.rs` is fine).
+//! - carry a `#[cfg(...)]` whose predicate mentions `test` or `doctest`
+//!   in any way (`not(test)` included) on anything but a `use` item, or a
+//!   `#![cfg(...)]` mentioning either;
+//! - use `cfg!`, with any delimiter, with a predicate mentioning either;
+//! - carry a `#[path = "..."]`, or use `include!`, `include_str!` or
+//!   `include_bytes!` with a string, that holds `tests` in any case or a
+//!   `\` (an escape could spell `tests`); `../tangled/testlog.rs` is fine.
 //!
 //! Tests belong in the `.tests.md` file, whose module the tangler declares.
 //! A `cfg` that does not name `test` (a platform, or
 //! `feature = "test-hooks"`) is allowed. Comments and string literals are
-//! not searched for any of these, except the string of a `#[path]`.
+//! not searched for any of these, except the strings of `#[path]` and the
+//! `include!` family.
+//!
+//! These checks are lexical, so they have known limits: an attribute built
+//! by a macro (`#[$m]` inside `macro_rules!`) is not seen, nor is `test`
+//! renamed through `use` (`use core::prelude::v1::test as t; #[t]`).
 //!
 //! # Lines and markers
 //!
@@ -153,7 +168,7 @@ pub fn tangle_file(md_path: &Path, md_text: &str, tests_text: Option<&str>) -> R
 
     let mut module = tangle_text(&name, md_text)?;
     let toks = lex(&module);
-    check_no_docs(&name, &toks)?;
+    check_all_code(&name, &toks)?;
     check_no_tests(&name, &toks)?;
 
     let tests = match tests_text {
@@ -162,7 +177,7 @@ pub fn tangle_file(md_path: &Path, md_text: &str, tests_text: Option<&str>) -> R
             let tests_path = md_path.with_file_name(format!("{stem}.tests.md"));
             let tests_name = slash(&tests_path);
             let tests = tangle_text(&tests_name, text)?;
-            check_no_docs(&tests_name, &lex(&tests))?;
+            check_all_code(&tests_name, &lex(&tests))?;
             module.push_str(&format!("// md: {tests_name}\n"));
             module.push_str(&format!("#[cfg(test)] #[path = \"{stem}.tests.rs\"] mod tests;\n"));
             Some(tests)
@@ -196,6 +211,12 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
 
     let mut out = String::new();
     let mut open: Option<Open> = None;
+    // For telling an indented code block from an indented line that
+    // continues a paragraph or a list item: whether the previous line is
+    // paragraph text, and whether a list has begun since the last line of
+    // other unindented text.
+    let mut in_paragraph = false;
+    let mut in_list = false;
 
     for (i, raw) in text.split_terminator('\n').enumerate() {
         let n = i + 1;
@@ -204,7 +225,11 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
 
         if let Some(f) = &open {
             match closes(line, f) {
-                Close::Yes => open = None,
+                Close::Yes => {
+                    open = None;
+                    in_paragraph = false;
+                    in_list = false;
+                }
                 Close::Odd => return err("a closing fence followed by whitespace other than spaces and tabs; end the line after the fence"),
                 Close::No if f.kind == Kind::Code => out.push_str(line),
                 Close::No => {}
@@ -229,6 +254,8 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
                 out.push_str(&header(name));
             }
             open = Some(Open { ch, len, kind, line: n });
+        } else if two_backtick_rust(line) {
+            return err("two backticks then a Rust-like info string: a fence needs three; write ```rust");
         } else {
             match container_fence(line) {
                 Some(true) => return err("a fence on a blockquote line is not used in this project; start the fence at column 0, outside the quote"),
@@ -237,6 +264,23 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             }
             if line.len() - line.trim_start_matches(' ').len() <= 3 && line.trim_start_matches(' ').starts_with('<') {
                 return err("a line starting with `<` begins an HTML block (comments included), which this project does not use; reword it, or put it in a ```text fence");
+            }
+            let blank = line.trim_matches([' ', '\t']).is_empty();
+            let indent = columns(line);
+            if !blank && indent >= 4 && !in_paragraph && !in_list {
+                return err("an indented code block (four or more columns after a blank line or a block) is not used in this project; use a ```rust or ```text fence");
+            }
+            if blank {
+                in_paragraph = false;
+            } else if indent <= 3 && strip_list_marker(line.trim_start_matches(' ')).is_some() {
+                in_paragraph = true;
+                in_list = true;
+            } else if indent <= 3 && is_heading(line) {
+                in_paragraph = false;
+                in_list = false;
+            } else {
+                in_paragraph = true;
+                in_list &= indent > 0;
             }
             if n == 1 {
                 out.push_str(&header(name));
@@ -268,13 +312,39 @@ fn container_fence(line: &str) -> Option<bool> {
             rest = t;
         } else if let Some(t) = strip_list_marker(t) {
             rest = t;
-        } else if t.len() != rest.len() {
-            rest = t;
         } else {
-            break;
+            return fence(t).map(|_| quoted);
         }
     }
-    fence(rest).map(|_| quoted)
+}
+
+/// The columns of leading spaces and tabs in `line`, a tab reaching the
+/// next multiple of four.
+fn columns(line: &str) -> usize {
+    let mut col = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => col += 1,
+            '\t' => col += 4 - col % 4,
+            _ => break,
+        }
+    }
+    col
+}
+
+/// Whether `line` is an ATX heading: one to six `#`, then a space, a tab or
+/// the end of the line, after up to three spaces.
+fn is_heading(line: &str) -> bool {
+    let t = line.trim_start_matches(' ');
+    let hashes = t.len() - t.trim_start_matches('#').len();
+    (1..=6).contains(&hashes) && (t.len() == hashes || t[hashes..].starts_with([' ', '\t']))
+}
+
+/// Whether `line` is a fence typo: exactly two backticks at column 0, then
+/// a Rust-like info string and no further backtick.
+fn two_backtick_rust(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("``") else { return false };
+    !rest.starts_with('`') && !rest.contains('`') && !matches!(classify(rest), Info::Other)
 }
 
 /// `s` after a list marker (`-`, `*`, `+`, or up to nine digits and `.` or
@@ -364,7 +434,7 @@ fn closes(line: &str, f: &Open) -> Close {
 }
 
 // ---------------------------------------------------------------------------
-// Checks on the code: no docs anywhere, tests only in .tests.md.
+// Checks on the code: no docs or cfg_attr anywhere, tests only in .tests.md.
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, PartialEq)]
@@ -388,14 +458,32 @@ fn is_punct(toks: &Toks, i: usize, c: char) -> bool {
     matches!(toks.get(i), Some((Tok::Punct(x), _)) if *x == c)
 }
 
-/// Whether the brackets opened at `open` hold the identifier `test`.
-fn mentions_test(toks: &Toks, open: usize) -> bool {
-    let close = matching(toks, open);
-    toks[open + 1..close.min(toks.len())].iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == "test"))
+/// The tokens inside the brackets opened at `open`.
+fn inside(toks: &Toks, open: usize) -> &Toks {
+    &toks[(open + 1).min(toks.len())..matching(toks, open).min(toks.len())]
 }
 
-/// Refuses doc comments and `#[doc]` / `#![doc]` attributes in code.
-fn check_no_docs(name: &str, toks: &Toks) -> Result<(), String> {
+/// Whether the brackets opened at `open` hold the identifier `test` or
+/// `doctest`.
+fn mentions_test(toks: &Toks, open: usize) -> bool {
+    inside(toks, open).iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == "test" || x == "doctest"))
+}
+
+/// Whether a string literal, as written, could name a tests file: it
+/// holds `tests` in any case, or a backslash (an escape the compiler
+/// decodes, or a Windows separator).
+fn names_tests(s: &str) -> bool {
+    s.to_ascii_lowercase().contains("tests") || s.contains('\\')
+}
+
+/// Whether token `i` opens a bracket of any kind.
+fn is_open(toks: &Toks, i: usize) -> bool {
+    is_punct(toks, i, '(') || is_punct(toks, i, '[') || is_punct(toks, i, '{')
+}
+
+/// Refuses, in any code (module or tests): doc comments, `#[doc]` /
+/// `#![doc]` attributes, and `cfg_attr`.
+fn check_all_code(name: &str, toks: &Toks) -> Result<(), String> {
     for i in 0..toks.len() {
         let line = toks[i].1;
         if toks[i].0 == Tok::Doc {
@@ -405,14 +493,18 @@ fn check_no_docs(name: &str, toks: &Toks) -> Result<(), String> {
         if is_punct(toks, i, '#') && is_punct(toks, open, '[') && is_ident(toks, open + 1, "doc") {
             return Err(format!("{name}:{line}: a `doc` attribute in code; write the documentation as prose around the block"));
         }
+        if is_punct(toks, i, '#') && is_punct(toks, open, '[') && is_ident(toks, open + 1, "cfg_attr") {
+            return Err(format!("{name}:{line}: `cfg_attr` is not used in this project's code; write the attribute plainly"));
+        }
     }
     Ok(())
 }
 
 /// Refuses test code in a module's own code: `mod tests`, an attribute
-/// whose path ends in `test`, any `cfg_attr`, a `cfg` attribute whose
-/// predicate mentions `test` on anything but a `use`, a `cfg!` mentioning
-/// `test`, and a `#[path]` whose string mentions `tests`.
+/// whose path ends in `test`, a `cfg` attribute whose predicate mentions
+/// `test` or `doctest` on anything but a `use`, a `cfg!` mentioning either,
+/// and a `#[path]` or an `include!`-family macro whose string could name
+/// tests.
 fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
     let ident = |i: usize, s: &str| is_ident(toks, i, s);
     let punct = |i: usize, c: char| is_punct(toks, i, c);
@@ -423,8 +515,15 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
         if ident(i, "mod") && ident(i + 1, "tests") {
             return err("`mod tests` belongs in the .tests.md file, which the tangler declares");
         }
-        if ident(i, "cfg") && punct(i + 1, '!') && punct(i + 2, '(') && mentions_test(toks, i + 2) {
-            return err("`cfg!` mentioning `test` in a module; test code belongs in the .tests.md file");
+        if ident(i, "cfg") && punct(i + 1, '!') && is_open(toks, i + 2) && mentions_test(toks, i + 2) {
+            return err("`cfg!` mentioning `test` or `doctest` in a module; test code belongs in the .tests.md file");
+        }
+        if ["include", "include_str", "include_bytes"].iter().any(|m| ident(i, m))
+            && punct(i + 1, '!')
+            && is_open(toks, i + 2)
+            && inside(toks, i + 2).iter().any(|(t, _)| matches!(t, Tok::Str(s) if names_tests(s)))
+        {
+            return err("an `include!`-family macro naming tests (or with a `\\` in its path) in a module; tests belong in the .tests.md file");
         }
         if !punct(i, '#') {
             continue;
@@ -447,18 +546,15 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
         if ident(j, "test") {
             return err("a test attribute belongs in the .tests.md file");
         }
-        if j == first && ident(j, "cfg_attr") {
-            return err("`cfg_attr` is not used in a module's code; write the attribute plainly, and keep test code in the .tests.md file");
+        if j == first && ident(j, "path") && punct(j + 1, '=') && matches!(toks.get(j + 2), Some((Tok::Str(s), _)) if names_tests(s)) {
+            return err("a `#[path]` to a tests file (or with a `\\`) in a module; tests belong in the .tests.md file, which the tangler declares");
         }
-        if j == first && ident(j, "path") && punct(j + 1, '=') && matches!(toks.get(j + 2), Some((Tok::Str(s), _)) if s.contains("tests")) {
-            return err("a `#[path]` to a tests file in a module; tests belong in the .tests.md file, which the tangler declares");
-        }
-        // #[cfg(...)] or #![cfg(...)] mentioning `test` anywhere.
+        // #[cfg(...)] or #![cfg(...)] mentioning `test` or `doctest` anywhere.
         if !(j == first && ident(j, "cfg") && punct(j + 1, '(') && mentions_test(toks, j + 1)) {
             continue;
         }
         if inner {
-            return err("a `#![cfg(...)]` mentioning `test` in a module; test code belongs in the .tests.md file");
+            return err("a `#![cfg(...)]` mentioning `test` or `doctest` in a module; test code belongs in the .tests.md file");
         }
         // Skip the rest of this attribute, any further attributes, and a visibility.
         let mut j = matching(toks, open) + 1;
@@ -472,7 +568,7 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
             }
         }
         if !ident(j, "use") {
-            return err("a `#[cfg(...)]` mentioning `test` on something other than a `use`; test code belongs in the .tests.md file");
+            return err("a `#[cfg(...)]` mentioning `test` or `doctest` on something other than a `use`; test code belongs in the .tests.md file");
         }
     }
     Ok(())
