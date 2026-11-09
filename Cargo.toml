@@ -7,11 +7,11 @@ publish = false
 
 [lib]
 name = "untitled"
-path = "src/lib.rs"
+path = "src/roots/lib.rs"
 
 [[bin]]
 name = "untitled-browser"
-path = "src/main.rs"
+path = "src/roots/main.rs"
 
 [dependencies]
 wry = "0.57"
