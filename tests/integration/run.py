@@ -1788,6 +1788,123 @@ def scenario_signals():
         check(f"{name}: the file holds the page's new title after it", LATE in final, final)
 
 
+def cursor_escape_run(command):
+    """One terminal: the shell runs `command` (a printf of cursor escapes),
+    then '#' is typed from outside (xdotool) as the focus control, and the
+    idle terminal area is read every 0.1 s for 3 s. Returns the readings and
+    the screen's text at the end."""
+    seen = {"idle": [], "wid": None}
+
+    def drive():
+        seen["wid"] = wid = window_id()
+        time.sleep(3.0)
+        xdo("type", "--delay", "30", "#")
+        time.sleep(0.8)
+        end = time.time() + 3.0
+        while time.time() < end:
+            seen["idle"].append(region_hash(wid, CONTENT_GEOMETRY))
+            time.sleep(0.1)
+    log = run_browser(None, ms=9000, during=drive, extra={
+        "UB_TEST_SHELL": BASH, **script((2000, "type", command + "\r"), (8000, "screen", ""))})
+    sc = screens(log)
+    seen["screen"] = sc[-1] if sc else ""
+    return seen
+
+
+def scenario_cursor_escapes():
+    """The cursor stays steady even when a program asks for blinking:
+    ESC[n q with n = 0, 1, 3 or 5 (blinking shapes) and ESC[?12h (blink
+    on). The shape may still change. Each case is paired with a control run
+    whose command is the same length but asks for a steady cursor of another
+    shape, so the two runs' screens differ only in the cursor: if any idle
+    image of the case differs from the control's, the escape reached the
+    terminal (its shape changed). ESC[?12h changes no shape, so its case
+    also sets a steady bar first (ESC[6 q), against a steady block."""
+    cases = [  # (label, asks for blinking, steady control of another shape)
+        ("ESC[0 q (blinking block)", r"printf '\033[0 q'", r"printf '\033[4 q'"),
+        ("ESC[1 q (blinking block)", r"printf '\033[1 q'", r"printf '\033[4 q'"),
+        ("ESC[3 q (blinking underline)", r"printf '\033[3 q'", r"printf '\033[2 q'"),
+        ("ESC[5 q (blinking bar)", r"printf '\033[5 q'", r"printf '\033[2 q'"),
+        ("ESC[?12h (blink on, after a steady bar)", r"printf '\033[6 q\033[?12h'", r"printf '\033[2 q\033[?12l'"),
+    ]
+    controls = {}
+    for label, case, control in cases:
+        if control not in controls:
+            controls[control] = cursor_escape_run(control)
+        c = controls[control]
+        r = cursor_escape_run(case)
+        for name, x in (("control run", c), ("case", r)):
+            check(f"cursor {label}: {name}: keys typed from outside reached the terminal after the printf",
+                  re.search(r"[$#] #\s*$", x["screen"]) is not None and "printf" in x["screen"], x["screen"][-200:])
+            check(f"cursor {label}: {name}: the idle terminal was read at least 10 times",
+                  len(x["idle"]) >= 10 and all(x["idle"]), len(x["idle"]))
+        check(f"cursor {label}: control: the steady control run's display doesn't change",
+              len(set(c["idle"])) == 1, f"{len(set(c['idle']))} different images")
+        check(f"cursor {label}: control: the escape reached the terminal (the cursor differs from the control's)",
+              c["idle"] and r["idle"] and any(h != c["idle"][0] for h in r["idle"]), [])
+        check(f"cursor stays steady after {label}: the idle display doesn't change for 3 s",
+              len(r["idle"]) >= 10 and len(set(r["idle"])) == 1,
+              f"{len(set(r['idle']))} different images in {len(r['idle'])} readings")
+
+
+def scenario_signal_at_startup():
+    """A termination signal during startup still exits cleanly: with a
+    fresh data folder, SIGTERM is sent to the browser's process 0.05, 0.1,
+    0.2 and 0.4 s after it starts (when its process is first seen), and its
+    exit status must be 0 each time. Timed from outside; whether the file
+    was written is reported, not checked (at the earliest points there may
+    be nothing to save yet)."""
+    import signal as sigmod
+    for delay in [0.05, 0.1, 0.2, 0.4]:
+        data = WORK / f"sig-start-{time.time_ns()}"
+        log = WORK / f"events-{time.time_ns()}.log"
+        env = clean_env({"UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
+                         "UB_EXIT_AFTER_MS": "60000"})
+        proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        seen = {"pid": None, "sent_after": None, "code": None, "secs": None}
+        try:
+            want, end = os.path.realpath(BIN), time.time() + 10
+            while time.time() < end and not seen["pid"]:
+                for p in Path("/proc").iterdir():
+                    if p.name.isdigit():
+                        try:
+                            if os.path.realpath(p / "exe") == want and os.getsid(int(p.name)) == proc.pid:
+                                seen["pid"] = int(p.name)
+                                break
+                        except OSError:
+                            pass
+                time.sleep(0.005)
+            t_seen = time.time()
+            if seen["pid"]:
+                time.sleep(max(0, t_seen + delay - time.time()))
+                seen["sent_after"] = round(time.time() - t_seen, 3)
+                os.kill(seen["pid"], sigmod.SIGTERM)
+                t0 = time.time()
+                try:
+                    seen["code"] = proc.wait(timeout=10)
+                    seen["secs"] = round(time.time() - t0, 2)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, 9)
+                proc.wait(timeout=10)
+            for _ in range(50):
+                if not xdo("search", "--name", "Untitled Browser"):
+                    break
+                time.sleep(0.1)
+        ev = [e["event"] for e in events(log)]
+        stage = "rules installed" if "content-rules-installed" in ev else "before the rules were installed"
+        saved = (data / "navigator.toml").exists()
+        check(f"SIGTERM {delay} s into startup: control: the browser's process was found and signalled",
+              seen["pid"] is not None and seen["sent_after"] is not None, seen)
+        check(f"SIGTERM {delay} s into startup: the browser exits",
+              seen["secs"] is not None, seen)
+        check(f"SIGTERM {delay} s into startup: it exits cleanly (status 0)", seen["code"] == 0,
+              f"status {seen['code']}, sent {seen['sent_after']} s after start, {stage}, navigator.toml written: {saved}")
+
+
 def scenario_test_hooks():
     """The test hooks exist only in a test-hooks build: the plain binary
     holds none of their names, and run with UB_EXIT_AFTER_MS and UB_TEST_LOG
@@ -1886,6 +2003,8 @@ SCENARIOS = {
     "test-hooks": scenario_test_hooks,
     "user-navigation-saves": scenario_user_navigation_saves,
     "signals": scenario_signals,
+    "cursor-escapes": scenario_cursor_escapes,
+    "signal-at-startup": scenario_signal_at_startup,
     "navigation-state": scenario_navigation_state,
     "attacks": scenario_attacks,
     "bridge-stores": scenario_bridge_and_stores,
