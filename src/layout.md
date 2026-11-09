@@ -155,7 +155,6 @@ pub struct Arrangement {
     pub divider: Option<Rect>,
     pub right: Option<Rect>,
 }
-
 ```
 
 `arrange` takes the bar, pane and area from `compute`, then places the views
@@ -194,16 +193,24 @@ pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: 
 ```
 
 `ratio_at` turns a drag into a ratio: given the pointer's x in window
-coordinates, the ratio whose split centres the divider on it, once clamped.
-The left page would end half a divider left of x; its share of the available
-width is the ratio, kept between 0 and 1 (`arrange` applies the minimums).
-The height plays no part, so any is passed to `compute`.
+coordinates, the ratio whose split centres the divider on it. The left page
+would end half a divider left of x, and its share of the available width is
+the ratio. That share is clamped to the range the minimum widths allow here,
+from a minimum left page to a minimum right page, so the ratio kept is the one
+on screen; an infinite or huge x gives an end of the range. An area too narrow
+for two minimum pages has no range and is split equally whatever the ratio,
+so it gets 0.5, as does a NaN x. The height plays no part, so any is passed
+to `compute`.
 
 ```rust
 pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
     let area = compute(window_width, 0, pane_open).content;
-    let available = (area.width - DIVIDER_WIDTH) as f64;
+    let available = area.width - DIVIDER_WIDTH;
+    if available < 2 * MIN_PAGE_WIDTH || x.is_nan() {
+        return 0.5;
+    }
+    let (available, min) = (available as f64, MIN_PAGE_WIDTH as f64);
     let left = x - area.x as f64 - DIVIDER_WIDTH as f64 / 2.0;
-    (left / available).clamp(0.0, 1.0)
+    (left / available).clamp(min / available, (available - min) / available)
 }
 ```
