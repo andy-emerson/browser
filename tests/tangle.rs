@@ -1007,6 +1007,41 @@ fn include_macros_naming_tests_in_a_module_are_errors() {
 }
 
 #[test]
+fn include_macros_and_path_with_a_computed_argument_are_errors() {
+    // An argument that is not exactly one string literal could spell a tests
+    // path out of sight of the check, so it is refused whatever it names.
+    for (code, line) in [
+        ("include!(concat!(\"m.\", \"tests.rs\"));", 4),
+        ("include!(concat!(\"../tangled/\", \"layout.rs\"));", 4),
+        ("const S: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/x.txt\"));", 4),
+        ("const S: &str = include_str!(env!(\"FIXTURE\"));", 4),
+        ("const B: &[u8] = include_bytes!(my_path!());", 4),
+        ("const B: &[u8] = include_bytes![concat!(\"a\", \"b\")];", 4),
+        ("const B: &[u8] = include_bytes!{concat!(\"a\", \"b\")};", 4),
+        ("const S: &str = include_str!(PATH);", 4),
+        ("const S: &str = include_str!(\"a.txt\", \"b.txt\");", 4),
+        ("include!();", 4),
+        ("pub fn x() {}\ninclude ! ( concat ! ( \"m.\" , \"rs\" ) );", 5),
+    ] {
+        refused(&in_block(code), Some(line), &format!("include macro with a computed argument: {code:?}"));
+    }
+    for code in [
+        "#[path = concat!(\"m.\", \"tests.rs\")]\nmod helpers;",
+        "#[path = concat!(\"../tangled/\", \"layout.rs\")]\nmod layout;",
+        "#[path = p!()]\nmod helpers;",
+        "#[path = PATH]\nmod helpers;",
+        "#[path = \"../tangled/\" \"layout.rs\"]\nmod layout;",
+        "#[ path = concat ! ( \"a\" , \"b\" ) ]\nmod helpers;",
+    ] {
+        refused(&in_block(code), Some(4), &format!("#[path] with a computed argument: {code:?}"));
+    }
+    // Controls: single literals tangle, as does `concat!` outside an
+    // include, and the computed forms written in a string.
+    let md = in_block("const P: &[u8] = include_bytes!(\"../assets/chrome/pane.html\");\n#[path = \"../tangled/layout.rs\"]\npub mod layout;\nconst C: &str = concat!(\"a\", \"b\");\nconst S: &str = \"include!(concat!(\\\"m.\\\", \\\"tests.rs\\\"))\";");
+    assert_eq!(code_lines(&accepted(&md, "single-literal include_bytes! and #[path]")).len(), 5);
+}
+
+#[test]
 fn cfg_mentioning_doctest_in_a_module_is_an_error() {
     for (code, line) in [
         ("#[cfg(doctest)]\npub fn helper() {}", 4),
@@ -1040,45 +1075,140 @@ fn cfg_attr_in_a_tests_files_code_is_an_error() {
     tangle_file(Path::new(MD), SIMPLE, Some(tests)).expect("control: plain attributes in a tests file");
 }
 
-#[test]
-fn an_indented_code_block_is_an_error() {
-    for (md, line) in [
-        ("# M\n\nProse.\n\n    fn hidden() {}\n\n```rust\nfn shown() {}\n```\n", 5),
-        ("# M\n\nProse.\n\n        fn hidden() {}\n", 5),
-        ("# M\n\nProse.\n\n\tfn hidden() {}\n", 5),
-        ("# M\n\n    fn hidden() {}\n", 3),
-        ("# M\n\nProse.\n\n    let a = 1;\n    let b = 2;\n", 5),
-        // After a fence and a blank line: the previous line is no list item.
-        ("# M\n\n```rust\nfn shown() {}\n```\n\n    fn hidden() {}\n", 7),
-        // After a blockquote.
-        ("# M\n\n> A quote.\n\n    fn hidden() {}\n", 5),
-    ] {
-        refused(md, Some(line), &format!("indented code block: {md:?}"));
-    }
-    // In a tests file too.
-    refused_in_tests("# tests\n\nProse.\n\n    #[test] fn hidden() {}\n", 5, "indented code block in a tests file");
+// The indentation rule. The project never indents Markdown four or more
+// columns outside a fence, so the tangler does not follow CommonMark's list
+// state: outside a fence, a non-blank line whose leading whitespace reaches
+// column 4 (a tab reaching the next multiple of four), once `>` markers (each
+// with one optional following space) and list markers (each with exactly one
+// following space) are stripped, is an error. The one exception is a wrapped
+// list item: a line directly after a list-item line or its wrapped lines (no
+// blank line between) whose indentation equals that item's text column, the
+// column where its text begins after the marker and its spaces. A tab before
+// non-blank text is an error; whitespace-only lines are fine.
+
+/// `body` at line 3 of a module, then a `rust` block that must be the only
+/// code. A line `k` of `body` is line `k + 2` of the module.
+fn around(body: &str) -> String {
+    format!("# M\n\n{body}\n\n```rust\nfn shown() {{}}\n```\n")
 }
 
 #[test]
-fn indented_lines_that_are_not_code_blocks_are_fine() {
-    // Controls, each followed by a rust block that must still be the only code.
-    for (md, why) in [
-        ("- An item.\n\n    Its second paragraph.\n", "list continuation after a blank line"),
-        ("1. An item.\n\n    Its second paragraph.\n", "ordered list continuation"),
-        ("- An item\n  wrapped.\n\n    Its second paragraph.\n", "continuation after a wrapped item"),
-        ("- An item.\n\n    Second paragraph.\n\n    Third paragraph.\n", "two continuation paragraphs"),
-        ("- An item.\n  - A nested item.\n\n    More of the item.\n", "continuation after a nested item"),
-        ("A paragraph\n    continued lazily, with no blank line.\n", "indented line inside a paragraph"),
-        ("Prose.\n\n   Three spaces is still a paragraph.\n", "three spaces after a blank line"),
-        ("Prose.\n\n    \n\nMore prose.\n", "a line of spaces only"),
-        ("```text\nshown\n\n    indented inside a prose fence\n```\n", "indented line inside a prose fence"),
+fn an_indented_line_outside_a_fence_is_an_error() {
+    // (body, line of `body` the error must name, what it is)
+    for (body, line, why) in [
+        // Indented code blocks, after a blank line or a block.
+        ("Prose.\n\n    fn hidden() {}", 3, "four spaces after a blank line"),
+        ("Prose.\n\n        fn hidden() {}", 3, "eight spaces after a blank line"),
+        ("    fn hidden() {}", 1, "four spaces after a heading"),
+        ("Prose.\n\n    let a = 1;\n    let b = 2;", 3, "two indented lines: the first is named"),
+        ("```rust\nfn a() {}\n```\n\n    fn hidden() {}", 5, "after a closing fence"),
+        ("> A quote.\n\n    fn hidden() {}", 3, "after a blockquote"),
+        // With no blank line before: a paragraph's indented line.
+        ("para\n    x", 2, "four spaces right after a paragraph line"),
+        ("A paragraph\n    continued lazily, with no blank line.", 2, "an indented lazy paragraph line"),
+        // Gaps the review found in the old list-state rule.
+        ("Title\n===\n    x", 3, "after a setext heading (===)"),
+        ("Title\n---\n\n    x", 4, "after a setext heading (---) and a blank line"),
+        ("* * *\n    x", 2, "after a thematic break `* * *`"),
+        ("- - -\n    x", 2, "after a thematic break `- - -`"),
+        ("***\n    x", 2, "after a thematic break `***`"),
+        ("***\n\n    x", 3, "after `***` and a blank line"),
+        ("- a\n\n      x", 3, "code inside a list item (six spaces)"),
+        ("-     x", 1, "code right after a list marker (five spaces)"),
+        ("1.     x", 1, "code right after an ordered marker (five spaces)"),
+        (">     x", 1, "code after `>` (five spaces)"),
+        ("> a\n>\n>     x", 3, "code in a blockquote after a blank quoted line"),
+        ("> > x\n>\n> >     x", 3, "code in a nested blockquote"),
+        ("- a\nlazy\n\n    x", 4, "after a lazy line that ends a list"),
+        ("- a\n\n Para.\n\n    x", 5, "after a dedent that ends a list"),
+        ("- item\nlazy line\n\n    item para", 4, "a continuation paragraph after a lazy line"),
+        // List continuation paragraphs and over-indented items.
+        ("- a\n\n    para", 3, "a list continuation paragraph"),
+        ("1. a\n\n    para", 3, "an ordered list continuation paragraph"),
+        ("- a\n  wrapped.\n\n    para", 4, "a continuation paragraph after a wrapped item"),
+        ("- a\n    continuation", 2, "a wrap deeper than the item's text column (2)"),
+        ("- a\n  b\n    c", 3, "a wrap deeper than the item's text column, after a wrap"),
+        ("- a\n    - b", 2, "a nested item indented four spaces"),
+        ("- a\n  - b\n      - c", 3, "a third-level item at six spaces"),
+        // Tabs.
+        ("\tx", 1, "a tab at the start of a line"),
+        ("para\n\tx", 2, "a tab right after a paragraph line"),
+        ("- a\n\tb", 2, "a tab-indented wrap"),
+        ("  \tx", 1, "spaces then a tab"),
     ] {
-        let md = format!("# M\n\n{md}\n```rust\nfn shown() {{}}\n```\n");
-        assert_eq!(code_lines(&accepted(&md, why)), vec!["fn shown() {}"], "{why}");
+        refused(&around(body), Some(line + 2), &format!("{why}: {body:?}"));
     }
-    // Inside a rust fence an indented line after a blank line is code.
-    let out = accepted("# M\n\n```rust\nfn a() {\n\n    let _x = 1;\n}\n```\n", "indented code inside a rust fence");
-    assert_eq!(code_lines(&out), vec!["fn a() {", "    let _x = 1;", "}"]);
+    // In a tests file too.
+    refused_in_tests("# tests\n\nProse.\n\n    #[test] fn hidden() {}\n", 5, "indented code block in a tests file");
+    refused_in_tests("# tests\n\n- a\n\n    para\n", 5, "list continuation paragraph in a tests file");
+}
+
+#[test]
+fn a_wrapped_list_item_at_its_text_column_is_fine_and_nothing_else_at_4_plus() {
+    // The real source's shape (src/address.md:187-189): a nested item whose
+    // text begins at column 4, wrapped at column 4.
+    let wrap = "- no label is empty, and\n  - for an IPv4 host, four numbers;\n  - for a name, a loopback name, or more than one label and\n    some letter in it.";
+    assert_eq!(code_lines(&accepted(&around(wrap), "wrap at the text column")), vec!["fn shown() {}"]);
+    for (body, why) in [
+        ("  - nested item\n    wrap one\n    wrap two", "two wraps at the text column (4)"),
+        ("-   item\n    wrap", "item text at column 4 after `-` and three spaces"),
+        ("10. item\n    wrap", "ordered item whose text begins at column 4"),
+        ("> - a\n>   - nested item\n>     wrap", "a wrap at the text column inside a blockquote"),
+    ] {
+        assert_eq!(code_lines(&accepted(&around(body), why)), vec!["fn shown() {}"], "{why}");
+    }
+    // The same wrap one column deeper is an error.
+    refused(
+        &around("  - for a name, a loopback name, or more than one label and\n     some letter in it."),
+        Some(4),
+        "a wrap one column deeper than the text column",
+    );
+    // The same line after a blank line is an error.
+    refused(
+        &around("  - for a name, a loopback name, or more than one label and\n\n    some letter in it."),
+        Some(5),
+        "the wrap after a blank line",
+    );
+    // After a paragraph rather than a list item, an error.
+    refused(&around("A paragraph line.\n    some letter in it."), Some(4), "four spaces after a paragraph");
+}
+
+#[test]
+fn lines_indented_less_than_four_columns_are_fine() {
+    // Controls, each followed by a rust block that must still be the only code.
+    for (body, why) in [
+        ("Prose.\n\n x", "one space"),
+        ("Prose.\n\n  x", "two spaces"),
+        ("Prose.\n\n   Three spaces is still a paragraph.", "three spaces after a blank line"),
+        ("para\n   x", "three spaces right after a paragraph"),
+        ("- a\n  - b", "a nested item at two spaces"),
+        ("1. a\n   - b", "a nested item at three spaces"),
+        ("- a\n  - b\n    - c", "a third level whose indent equals the parent's text column"),
+        ("- a\n  continuation", "a wrap at the item's text column (2)"),
+        ("- An item\n  wrapped.\n\n  Its second paragraph.", "a continuation paragraph at two spaces"),
+        ("-  a", "two spaces after a marker"),
+        ("-   a", "three spaces after a marker"),
+        ("-    x", "four spaces after a marker: three after the one stripped"),
+        ("1.    x", "four spaces after an ordered marker"),
+        (">    x", "four spaces after `>`: three after the one stripped"),
+        ("> > x", "a nested blockquote"),
+        ("Prose.\n\n    \n\nMore prose.", "a line of spaces only"),
+        ("Prose.\n\t\nMore prose.", "a line holding only a tab"),
+        ("Prose.\n \t  \nMore prose.", "a line of spaces and tabs only"),
+    ] {
+        assert_eq!(code_lines(&accepted(&around(body), why)), vec!["fn shown() {}"], "{why}");
+    }
+}
+
+#[test]
+fn any_indentation_inside_a_fence_is_fine() {
+    // In a rust fence, indented lines (after a blank line, eight spaces, a
+    // tab) are code, kept as written.
+    let out = accepted("# M\n\n```rust\nfn a() {\n\n    let _x = 1;\n        let _y = 2;\n\tlet _z = 3;\n}\n```\n", "indented code inside a rust fence");
+    assert_eq!(code_lines(&out), vec!["fn a() {", "    let _x = 1;", "        let _y = 2;", "\tlet _z = 3;", "}"]);
+    // In a prose fence, they are prose.
+    let md = around("```text\nshown\n\n    four spaces\n        eight spaces\n\ta tab\n```\n\n~~~\n    under tildes\n~~~");
+    assert_eq!(code_lines(&accepted(&md, "indented lines inside prose fences")), vec!["fn shown() {}"]);
 }
 
 #[test]
@@ -1094,6 +1224,43 @@ fn a_two_backtick_rust_fence_typo_is_an_error() {
     // Controls: inline code at the start of a line, and the typo shown inside a fence.
     let md = "# M\n\n`rust` is the info string.\n\n````text\n``rust\n````\n\n```rust\nfn shown() {}\n```\n";
     assert_eq!(code_lines(&accepted(md, "single backtick and typo inside a fence")), vec!["fn shown() {}"]);
+}
+
+#[test]
+fn a_two_character_fence_typo_is_an_error_in_any_container() {
+    for opener in [
+        "- ``rust",
+        "* ``rust",
+        "1. ``rust",
+        "- ``rust,ignore",
+        "> ``rust",
+        ">``rust",
+        "> - ``rust",
+        " ``rust",
+        "  ``rust",
+        "   ``rust",
+        "~~rust",
+        "~~Rust",
+        "- ~~rust",
+        "> ~~rust",
+        "  ~~rust",
+    ] {
+        let close = if opener.contains('~') { "~~" } else { "``" };
+        let md = format!("# M\n\nProse.\n\n{opener}\nfn hidden() {{}}\n{close}\n\n```rust\nfn shown() {{}}\n```\n");
+        refused(&md, Some(5), &format!("fence typo {opener:?}"));
+    }
+    // Controls: inline code and strikethrough at the start of a line, plain
+    // and in containers.
+    for body in [
+        "``rust`` is inline code.",
+        "- ``rust`` is inline code in an item.",
+        "> ``rust`` is inline code in a quote.",
+        "  ``rust`` after two spaces.",
+        "~~rust~~ text is struck through.",
+        "- ~~rust~~ struck in an item.",
+    ] {
+        assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------
