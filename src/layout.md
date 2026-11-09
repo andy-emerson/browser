@@ -1,9 +1,10 @@
 # Layout: where each view sits in the window
 
-The window holds several web views side by side: the navigation bar, the menu
-pane, and the shown entry (a page or a terminal). This module decides the
-rectangle each of them gets. `main.rs` asks for a layout whenever the window
-is resized or the pane opens or closes, and moves the views to match.
+The window holds several web views: the navigation bar across the top, and
+below it the menu pane and the shown entry (a page or a terminal), side by
+side. This module decides the rectangle each of them gets. `main.rs` asks for
+a layout whenever the window is resized or the pane opens or closes, and
+moves the views to match.
 
 Layout is a pure function of three inputs: the window's width, its height, and
 whether the menu pane is open. Nothing here touches a window or a view, so the
@@ -67,8 +68,8 @@ A layout holds one rectangle per view:
 
 - `bar`: the navigation bar, a trusted view.
 - `pane`: the menu pane, or `None` when it is closed. A closed pane takes no
-  space and leaves nothing on screen, not even an edge to click (D14), so there
-  is no rectangle to give it; the caller hides the pane's view instead.
+  space and leaves no edge or strip on screen (D14), so there is no rectangle
+  to give it; the caller hides the pane's view instead.
 - `content`: where the shown entry goes. Only one entry is shown at a time, so
   one rectangle serves pages and terminals alike. Hidden entries are not laid
   out here; `main.rs` moves them off the window.
