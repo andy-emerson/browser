@@ -61,8 +61,9 @@ through it to the view (spike T3). `dim` lays it over a rectangle, or hides
 it. A `Fixed` draws its children in the order they were put, so the box is
 put again, last, above any view built since. `set_no_show_all` keeps the
 window's own `show_all` from showing it. The box is shown before it is
-sized: GTK can keep the size a hidden widget was last laid out at, and an
-old, wider size would make the window grow.
+sized: sized while hidden, it was seen to keep an old, wider size that made
+the window grow, and showing it first fixed that. Why GTK did so is not
+confirmed.
 
 ```rust
 pub struct Container {
@@ -118,18 +119,19 @@ impl Container {
 The divider between the two pages of a pair (D39) is a `gtk::EventBox` in
 the container: a GTK widget rather than a web view, with a GDK window of
 its own, so it gets the pointer's events, and a `col-resize` cursor. A
-press of the first button on it starts GTK's implicit grab, so the strip
-keeps getting the pointer's events until the button is released, even
-while the pointer is over a content view (spike T3). The strip asks only
-for motion with that button held, so a pointer passing over it does
-nothing.
+press of any button on it starts GTK's implicit grab, so the strip keeps
+getting the pointer's events until the button is released, even while the
+pointer is over a content view (spike T3). Only the first button drags:
+the strip acts on a motion or a leave only while that button is held, as
+the event's state says, so a pointer passing over it, or a drag with
+another button, does nothing.
 
 `on_drag` is called with the pointer's x in the container's coordinates
 (the layout's) on every move of a drag. GTK merges motions that queue up,
 but each one it delivers has the pointer's current position. Each move
 moves the strip under the pointer, and the next move, the one that takes
 the pointer off the strip again, comes as a leave event rather than a
-motion, so a leave with the button held is a move too. The x is taken from
+motion, so a leave is a move too. The x is taken from
 the pointer's position on the screen, less the container's, rather than
 from the event's position in the strip, because the strip itself moves. The
 container has no window of its own, so its allocation is relative to the
@@ -159,7 +161,10 @@ impl Container {
         });
         strip.connect_button_press_event(|_, _| glib::Propagation::Stop);
         let fixed = self.fixed.clone();
-        let moved = Rc::new(move |root_x: f64| {
+        let moved = Rc::new(move |state: gdk::ModifierType, root_x: f64| {
+            if !state.contains(gdk::ModifierType::BUTTON1_MASK) {
+                return;
+            }
             if let Some(window) = fixed.window() {
                 let (_, origin_x, _) = window.origin();
                 on_drag(root_x - (origin_x + fixed.allocation().x()) as f64);
@@ -167,13 +172,11 @@ impl Container {
         });
         let on_motion = moved.clone();
         strip.connect_motion_notify_event(move |_, event| {
-            on_motion(event.root().0);
+            on_motion(event.state(), event.root().0);
             glib::Propagation::Stop
         });
         strip.connect_leave_notify_event(move |_, event| {
-            if event.state().contains(gdk::ModifierType::BUTTON1_MASK) {
-                moved(event.root().0);
-            }
+            moved(event.state(), event.root().0);
             glib::Propagation::Stop
         });
         strip.set_no_show_all(true);

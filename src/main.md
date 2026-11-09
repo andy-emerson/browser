@@ -324,7 +324,8 @@ impl Running {
 - `data`, the data folder;
 - the bar and pane views, and whether the pane is open;
 - the divider between a pair's pages, `ratio`, the split it was dragged to,
-  and `ratio_row`, the row selected when it was: the split is not part of
+  and `split_of`, the pair that split belongs to: the selected row's id
+  followed by its shown pages' ids, left first. The split is not part of
   the navigator, and is never saved (D39);
 - `rows`, the navigator, and `running`, the running view of each page that
   has one, by page id;
@@ -351,7 +352,7 @@ struct Browser {
     pane_open: bool,
     divider: platform::Divider,
     ratio: f64,
-    ratio_row: Option<String>,
+    split_of: Vec<String>,
     rows: rows::Navigator,
     running: HashMap<String, Running>,
     pane_notice: String,
@@ -397,9 +398,10 @@ impl Browser {
 pane is open, and the selected row (`layout::arrange`): the bar; the pane
 if open (hidden if not); the selected row's page, full width, or its two
 pages side by side at `ratio`, with the divider between them (D37, D39).
-The split starts at 50/50, and goes back to it whenever the selected row
-changes, so selecting another row and this one again resets it, as does a
-restart. Every other running view is
+The split starts at 50/50, and goes back to it whenever what is shown
+changes: the selected row, or its pages or their order. So selecting
+another row and this one again resets it, as does a pair formed again in
+the same row, or a restart. Every other running view is
 moved off the window to the left rather than hidden: WebKit throttles a
 hidden page until it all but stops, and hidden pages must keep running
 (D30). A position left of the window doesn't make GTK's container ask for a
@@ -413,12 +415,12 @@ otherwise nothing is.
 
 ```rust
     fn arrange(&mut self) {
-        let selected = self.rows.selected().map(str::to_string);
-        if selected != self.ratio_row {
-            self.ratio = 0.5;
-            self.ratio_row = selected;
-        }
         let shown = self.shown();
+        let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.clone()).collect();
+        if split_of != self.split_of {
+            self.ratio = 0.5;
+            self.split_of = split_of;
+        }
         let content = match shown.len() {
             0 => Content::None,
             1 => Content::Single,
@@ -1542,7 +1544,7 @@ open, at launch below. Generations start at 1.
         pane_open: false,
         divider,
         ratio: 0.5,
-        ratio_row: None,
+        split_of: Vec::new(),
         rows,
         running: HashMap::new(),
         pane_notice,
