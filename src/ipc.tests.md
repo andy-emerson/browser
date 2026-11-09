@@ -151,12 +151,12 @@ For each view, the array forms serde's tagged enums would otherwise accept
 are dropped, as are scalars, `null`, and objects whose `type` is not a
 string. Each test first checks that the object form of the same messages
 parses, so a test can't pass by dropping everything. The list of shapes is
-shared; its doc comment says what it holds.
+shared; its comment says what it holds.
 
 ```rust
-/// Shapes other than a JSON object with a string `type`: arrays (which
-/// serde's internally tagged enums would read as `[type, fields...]`),
-/// scalars, null, and objects whose `type` is not a string.
+// Shapes other than a JSON object with a string `type`: arrays (which
+// serde's internally tagged enums would read as `[type, fields...]`),
+// scalars, null, and objects whose `type` is not a string.
 const NOT_AN_OBJECT_WITH_A_STRING_TYPE: &[&str] = &[
     "\"ready\"",
     "42",

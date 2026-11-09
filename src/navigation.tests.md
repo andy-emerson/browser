@@ -11,9 +11,13 @@ submission as Linux reports them, and the nothing macOS reports. `main_nav`
 reports a navigation and, if it is allowed, starts the main frame's load
 the way WebKitGTK does, with the old page's URL.
 
+The clock types are imported here, not taken from `super::*`, so the
+tests don't depend on what the module itself imports.
+
 ```rust
 use super::*;
 use crate::policy::Reason;
+use std::time::{Duration, Instant};
 
 const LOCAL: &str = "http://localhost:9080/app";
 const PUBLIC: &str = "https://public.example/page";
@@ -30,7 +34,7 @@ fn allowed(n: &mut Navigator, url: &str, info: NavInfo) -> bool {
     n.decide(url, info, t0()).decision == Decision::Allow
 }
 
-/// Simulates the engine starting the main frame's load (Linux).
+// Simulates the engine starting the main frame's load (Linux).
 fn main_nav(n: &mut Navigator, url: &str) -> bool {
     let ok = allowed(n, url, NAV);
     if ok {
@@ -100,8 +104,7 @@ Linux or macOS). The committed page is the last one committed. A redirect
 after earlier redirects is judged by the server that answered last. A page
 can't use up the token by navigating elsewhere first; a form submission
 never counts as the user and leaves the token in place; tokens end at a
-commit and at stop, expire after `USER_ACTION_WINDOW` (inclusive), and match
-in canonical form. A typed address the policy refuses is refused even though
+commit and at stop, are used once, and match in canonical form. A typed address the policy refuses is refused even though
 it is the user's.
 
 ```rust
@@ -195,17 +198,107 @@ fn tokens_end_at_commit_and_stop() {
 }
 
 #[test]
-fn user_tokens_expire_and_are_used_once() {
+fn user_tokens_are_used_once() {
     let mut n = Navigator::default();
     n.commit(PUBLIC);
     let then = t0();
     n.user_action("http://localhost:9080/x", then);
-    assert_eq!(n.decide("http://localhost:9080/x", NAV, then + USER_ACTION_WINDOW).decision, Decision::Allow);
-    n.user_action("http://localhost:9080/x", then);
-    let late = then + USER_ACTION_WINDOW + Duration::from_millis(1);
-    assert_ne!(n.decide("http://localhost:9080/x", NAV, late).decision, Decision::Allow);
+    let first = n.decide("http://localhost:9080/x", NAV, then);
+    assert!(first.user && first.decision == Decision::Allow, "control: the first use is the user's: {first:?}");
+    let again = n.decide("http://localhost:9080/x", NAV, then);
+    assert!(!again.user, "a used token was used again: {again:?}");
+    assert_eq!(again.decision, Decision::Refuse(Reason::LocalFromPublic));
 }
 
+```
+
+## The token is not cleared by time
+
+The token says "the user asked for this address". Time doesn't end it:
+only the engine's report that a navigation began (the main frame's load
+started, or a page committed), or the user stopping the load. A token
+recorded long ago is still honoured if nothing else happened. Each test that
+an event clears the token first shows, at the same instant and with nothing
+else changed, that without the event the token is honoured; so the event
+alone makes the difference. The navigation judged is one a public page could
+not make by itself (to a local app), so `user` and the decision both show
+whether the token was used.
+
+```rust
+fn token_at(then: Instant) -> Navigator {
+    let mut n = Navigator::default();
+    n.commit(PUBLIC);
+    n.user_action(LOCAL, then);
+    n
+}
+
+#[test]
+fn a_token_older_than_five_seconds_is_still_honoured() {
+    let then = t0();
+    for later in [Duration::from_secs(5) + Duration::from_millis(1), Duration::from_secs(60), Duration::from_secs(3600)] {
+        let mut n = token_at(then);
+        let j = n.decide(LOCAL, NAV, then + later);
+        assert!(j.user, "a token {later:?} old was not honoured: {j:?}");
+        assert_eq!(j.decision, Decision::Allow, "{later:?}");
+    }
+    // Control: the same navigation with no token is refused.
+    let mut n = Navigator::default();
+    n.commit(PUBLIC);
+    assert_eq!(n.decide(LOCAL, NAV, then).decision, Decision::Refuse(Reason::LocalFromPublic));
+}
+
+#[test]
+fn an_old_token_is_still_used_once() {
+    let then = t0();
+    let late = then + Duration::from_secs(60);
+    let mut n = token_at(then);
+    assert!(n.decide(LOCAL, NAV, late).user, "control: the old token is honoured once");
+    let again = n.decide(LOCAL, NAV, late);
+    assert!(!again.user && again.decision != Decision::Allow, "an old token was used twice: {again:?}");
+}
+
+#[test]
+fn the_main_loads_start_clears_the_token() {
+    let then = t0();
+    // Control: the page navigates somewhere else first; the token survives that.
+    let mut n = token_at(then);
+    assert!(allowed(&mut n, "https://public.example/next", NAV));
+    assert!(n.decide(LOCAL, NAV, then).user, "control: the token survives a page's own navigation");
+    // With the main frame's load starting for that navigation, it is gone.
+    let mut n = token_at(then);
+    assert!(main_nav(&mut n, "https://public.example/next"));
+    let j = n.decide(LOCAL, NAV, then);
+    assert!(!j.user, "the token outlived the main load's start: {j:?}");
+    assert_ne!(j.decision, Decision::Allow);
+    // The same when the load that started is for the user's own address but
+    // was never judged as theirs (the engine reports it as started).
+    let mut n = token_at(then);
+    n.main_load_started(LOCAL);
+    assert!(!n.decide(LOCAL, NAV, then).user, "the token outlived the start of a load of its own URL");
+}
+
+#[test]
+fn a_commit_clears_the_token() {
+    let then = t0();
+    let mut n = token_at(then);
+    n.commit(PUBLIC);
+    let j = n.decide(LOCAL, NAV, then);
+    assert!(!j.user && j.decision != Decision::Allow, "the token outlived a commit: {j:?}");
+}
+
+#[test]
+fn stop_clears_the_token() {
+    let then = t0();
+    let mut n = token_at(then);
+    n.stop();
+    let j = n.decide(LOCAL, NAV, then);
+    assert!(!j.user && j.decision != Decision::Allow, "the token outlived stop: {j:?}");
+}
+```
+
+## Canonical form and refused schemes
+
+```rust
 #[test]
 fn the_users_url_matches_in_canonical_form() {
     let mut n = Navigator::default();

@@ -11,6 +11,14 @@
 //!   into `tangled/`, removes stale generated files, and returns the files it
 //!   wrote.
 //!
+//! Claims 5 to 9, at the end, are the layouts the project never uses, which
+//! the tangler refuses rather than guess at: fences anywhere but column 0,
+//! fences in blockquotes, HTML blocks, Rust-like info strings in any form,
+//! doc comments in code, test attributes in a module's own code, and a
+//! symlinked tests file. Each refusal has a control beside it that tangles,
+//! so a tangler that refused everything would fail too. The last test holds
+//! the real sources to the same rules.
+//!
 //! Crafted packages are built in a fresh folder under the system temporary
 //! directory and removed afterwards. Only the standard library is used.
 
@@ -117,10 +125,11 @@ fn rust_fence_in_html_comment_is_an_error() {
     refused(md, None, "```rust inside a multi-paragraph comment");
 }
 
+// An HTML comment, even one with no code in it, now begins an HTML block,
+// which the project's sources never use: see claim 5 below.
 #[test]
-fn html_comment_without_rust_is_fine() {
-    let md = "# M\n\n<!-- just a note -->\n\n```rust\nfn shown() {}\n```\n";
-    assert_eq!(code_lines(&accepted(md, "comment with no code")), vec!["fn shown() {}"]);
+fn html_comment_without_rust_is_an_error() {
+    refused("# M\n\n<!-- just a note -->\n\n```rust\nfn shown() {}\n```\n", Some(3), "a one-line HTML comment");
 }
 
 #[test]
@@ -496,4 +505,292 @@ fn source_search_does_not_follow_a_symlinked_directory() {
         assert_eq!(relative(d.path(), files), vec![PathBuf::from("tangled/a.rs")]);
     }
     assert!(!d.path().join("tangled/ext/m.rs").exists(), "tangled a source reached through a symlink");
+}
+
+// ---------------------------------------------------------------------------
+// Claim 5: fences only at column 0, never in a blockquote; no HTML blocks.
+// ---------------------------------------------------------------------------
+
+/// Asserts that `tests` (the tests text of a trivial module) is refused with
+/// an error naming `src/m.tests.md:<line>:`.
+fn refused_in_tests(tests: &str, line: usize, why: &str) {
+    match tangle_file(Path::new(MD), SIMPLE, Some(tests)) {
+        Ok((_, t)) => panic!("{why}: expected an error in the tests file, but it tangled to:\n{}", t.unwrap_or_default()),
+        Err(e) => assert!(e.starts_with(&format!("src/m.tests.md:{line}: ")), "{why}: error should be src/m.tests.md:{line}: …, got {e:?}"),
+    }
+}
+
+#[test]
+fn a_fence_not_at_column_0_is_an_error_whatever_its_info_string() {
+    for opener in [
+        "- ```rust",
+        "* ```rust",
+        "+ ```rust",
+        "1. ```rust",
+        "2) ```rust",
+        "- ```text",
+        "1. ~~~toml",
+        "-   ```",
+        " ```text",
+        "  ```text",
+        "   ~~~",
+        "   ```sh",
+        "    ```text",
+        "\t```text",
+        " ```rust",
+    ] {
+        let close = opener.trim_start_matches(|c: char| c != '`' && c != '~');
+        let close: String = close.chars().take_while(|c| *c == '`' || *c == '~').collect();
+        let md = format!("# M\n\nSome prose.\n\n{opener}\nfn hidden() {{}}\n{close}\n\n```rust\nfn shown() {{}}\n```\n");
+        refused(&md, Some(5), &format!("fence opened by {opener:?}"));
+    }
+}
+
+#[test]
+fn fence_like_text_inside_a_column_0_code_block_is_content() {
+    // Control: inside a fence at column 0, an indented fence line is just a
+    // line of the block, in code and in prose blocks alike.
+    let md = "# M\n\n````rust\nconst S: &str = \"\n  ```rust\n  - ```text\n\";\n````\n\n````text\n  ```rust\n- ```\n````\n";
+    let out = accepted(md, "indented fence text inside fences");
+    assert_eq!(code_lines(&out), vec!["const S: &str = \"", "  ```rust", "  - ```text", "\";"]);
+    // And a list item that only mentions a fence in its text is prose.
+    let md = "# M\n\n- write ```rust at column 0\n- `~~~` works too\n\n```rust\nfn shown() {}\n```\n";
+    assert_eq!(code_lines(&accepted(md, "fences mentioned in a list")), vec!["fn shown() {}"]);
+}
+
+#[test]
+fn any_fence_on_a_blockquote_line_is_an_error() {
+    for line in ["> ```text", ">```", "> ~~~toml", "> > ```", "   > ```text", "> - ```rust"] {
+        let md = format!("# M\n\n{line}\n> quoted\n> ```\n\n```rust\nfn shown() {{}}\n```\n");
+        refused(&md, Some(3), &format!("blockquote fence {line:?}"));
+    }
+    // Control: a blockquote without a fence is fine.
+    let md = "# M\n\n> A quoted note,\n> over two lines.\n\n```rust\nfn shown() {}\n```\n";
+    assert_eq!(code_lines(&accepted(md, "a plain blockquote")), vec!["fn shown() {}"]);
+}
+
+#[test]
+fn a_line_beginning_an_html_block_is_an_error() {
+    for line in ["<!-- note -->", "<!--", "<div>", "<details>", "<summary>More</summary>", "</div>", "<br>", "<p>text</p>", " <div>", "   <!-- x -->", "<?php ?>", "<![CDATA[x]]>", "<!DOCTYPE html>"] {
+        let md = format!("# M\n\nProse.\n\n{line}\n\n```rust\nfn shown() {{}}\n```\n");
+        refused(&md, Some(5), &format!("HTML line {line:?}"));
+    }
+}
+
+#[test]
+fn angle_brackets_elsewhere_are_not_html_blocks() {
+    // Controls: `<` inside a line of prose, inside code, inside a prose
+    // fence, and after four spaces of indentation inside a fence.
+    let md = "# M\n\nA `Vec<T>` and a <b>bold</b> word, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n";
+    let out = accepted(md, "angle brackets in prose and code");
+    assert_eq!(code_lines(&out), vec!["fn f() -> Vec<u8> {", "<Vec<u8>>::new()", "}"]);
+}
+
+#[test]
+fn layout_rules_hold_in_tests_files_too() {
+    refused_in_tests("# tests\n\n- ```rust\nfn t() {}\n```\n", 3, "list-item fence in tests text");
+    refused_in_tests("# tests\n\n> ```text\n> x\n> ```\n", 3, "blockquote fence in tests text");
+    refused_in_tests("# tests\n\n<div>\n", 3, "HTML in tests text");
+    // Control: a plain tests file tangles.
+    tangle_file(Path::new(MD), SIMPLE, Some(SIMPLE_TESTS)).expect("control: a plain tests file tangles");
+}
+
+// ---------------------------------------------------------------------------
+// Claim 6: `rust` or `rs` in an info string in any other form is an error.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rust_in_any_other_form_of_info_string_is_an_error() {
+    for info in [
+        "{ .rust }",
+        "{.rust}",
+        "{#x .rust}",
+        "{ #x .rust .numberLines }",
+        "{.rs}",
+        "{ .rs }",
+        ".rust",
+        "rust-ignore",
+        "rust:ignore",
+        "rust;ignore",
+        "rust{ignore}",
+        "RUST-ignore",
+        "rs-x",
+        "rs:x",
+        "text rust",
+        "text,rust",
+        "rust ",
+        " rust",
+    ] {
+        let md = format!("# M\n\n```{info}\nfn hidden() {{}}\n```\n");
+        refused(&md, Some(3), &format!("info string {info:?}"));
+    }
+}
+
+#[test]
+fn info_strings_that_only_contain_the_letters_are_prose() {
+    // Controls: `rust` inside another word is not `rust`.
+    for info in ["trust", "text", "crust-notes", "first"] {
+        let md = format!("# M\n\n```{info}\nnot code\n```\n\n```rust\nfn kept() {{}}\n```\n");
+        assert_eq!(code_lines(&accepted(&md, &format!("```{info}"))), vec!["fn kept() {}"], "```{info} should be prose");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Claim 7: no doc comments or doc attributes in code blocks.
+// ---------------------------------------------------------------------------
+
+const DOC_FORMS: &[&str] = &[
+    "/// A doc comment.\npub fn x() {}",
+    "    /// Indented, on a field.\npub struct S { a: u8 }",
+    "pub struct S {\n    /// On a field.\n    a: u8,\n}",
+    "//! An inner doc comment.\npub fn x() {}",
+    "/** A block doc comment. */\npub fn x() {}",
+    "/*! An inner block doc comment. */\npub fn x() {}",
+    "#[doc = \"Doc.\"]\npub fn x() {}",
+    "#[doc(hidden)]\npub fn x() {}",
+    "#![doc = \"Doc.\"]\npub fn x() {}",
+    "#[ doc = \"Spaced.\" ]\npub fn x() {}",
+    "#[doc = include_str!(\"x.md\")]\npub fn x() {}",
+    "pub fn x() {} /// Trailing.",
+];
+
+#[test]
+fn doc_comments_in_a_modules_code_are_errors() {
+    for code in DOC_FORMS {
+        let md = format!("# M\n\n```rust\n{code}\n```\n");
+        refused(&md, None, &format!("doc form in module: {code:?}"));
+    }
+}
+
+#[test]
+fn doc_comments_in_a_tests_files_code_are_errors() {
+    for code in DOC_FORMS {
+        let tests = format!("# tests\n\n```rust\nuse super::*;\n{code}\n```\n");
+        match tangle_file(Path::new(MD), SIMPLE, Some(&tests)) {
+            Ok(_) => panic!("doc form in tests file was accepted: {code:?}"),
+            Err(e) => assert!(e.starts_with("src/m.tests.md:"), "doc form in tests file: error should name the tests file: {e:?}"),
+        }
+    }
+}
+
+#[test]
+fn plain_comments_and_doc_text_outside_code_are_fine() {
+    // Controls: ordinary comments, comments that merely contain the
+    // markers, four slashes and `/***` (not doc comments in Rust), strings
+    // holding the markers, and doc syntax in prose and in a text fence.
+    let md = "# M\n\nProse may say /// and #[doc] freely.\n\n```text\n/// shown, not tangled\n#[doc(hidden)]\n```\n\n```rust\n// A plain comment; see /// in the prose.\n//// Four slashes.\n/*** Not a doc comment. */\n/* plain block */\nconst A: &str = \"/// in a string\";\nconst B: &str = r\"#[doc = 1]\";\npub fn x() {} // trailing /// text\n```\n";
+    let out = accepted(md, "plain comments and markers in strings");
+    assert_eq!(code_lines(&out).len(), 5, "{out}");
+    let tests = "# tests\n\n```rust\nuse super::*;\n// A plain comment.\n#[test]\nfn t() { x(); }\n```\n";
+    tangle_file(Path::new(MD), "# M\n\n```rust\npub fn x() {}\n```\n", Some(tests)).expect("control: plain comments in a tests file");
+}
+
+// ---------------------------------------------------------------------------
+// Claim 8: a module's code has no test attributes.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_attribute_in_a_module_is_an_error() {
+    refused("# M\n\n```rust\n#[test]\nfn t() {}\n```\n", Some(4), "#[test] in a module");
+    refused("# M\n\n```rust\n#[ test ]\nfn t() {}\n```\n", Some(4), "#[ test ] in a module");
+    refused("# M\n\n```rust\npub fn x() {}\n#[test] fn t() {}\n```\n", Some(5), "one-line #[test] in a module");
+}
+
+#[test]
+fn cfg_mentioning_test_on_anything_but_a_use_is_an_error() {
+    for (code, line) in [
+        ("#[cfg(test)]\nfn helper() {}", 4),
+        ("#[cfg(test)]\npub const X: u8 = 1;", 4),
+        ("#[cfg(test)]\nimpl S {}\npub struct S;", 4),
+        ("#[cfg(not(test))]\npub fn real() {}", 4),
+        ("#[cfg(all(test, unix))]\nfn helper() {}", 4),
+        ("#[cfg(any(unix, test))]\nstatic Y: u8 = 0;", 4),
+        ("pub struct S {\n    #[cfg(test)]\n    a: u8,\n}", 5),
+        ("pub fn x() {\n    #[cfg(test)]\n    let _ = 1;\n}", 5),
+        ("#![cfg(not(test))]\npub fn x() {}", 4),
+        ("#[cfg(not(test))]\nmod real {}", 4),
+    ] {
+        let md = format!("# M\n\n```rust\n{code}\n```\n");
+        refused(&md, Some(line), &format!("cfg in a module: {code:?}"));
+    }
+}
+
+#[test]
+fn cfg_on_a_use_and_other_cfgs_are_allowed() {
+    // Controls: the forms the project uses, and the test-hooks feature gate
+    // the browser's test hooks are built behind (its predicate names a
+    // feature, not `test`).
+    let md = "# M\n\n```rust\n#[cfg(test)]\nuse std::time::Duration;\n#[cfg(not(test))] use std::cell::Cell;\n#[cfg(target_os = \"linux\")]\nmod linux {}\n#[cfg(unix)]\nmod device {}\n#[cfg(not(target_os = \"linux\"))]\npub fn other() {}\n#[cfg(feature = \"test-hooks\")]\npub fn hook() {}\n#[cfg(not(feature = \"test-hooks\"))]\npub fn no_hook() {}\nconst S: &str = \"#[test] #[cfg(test)] fn x()\";\n// #[test] in a comment\n```\n";
+    accepted(md, "cfg on a use, platform and feature cfgs, markers in strings and comments");
+    // In a tests file, #[test] and #[cfg(test)] items are what it is for.
+    let tests = "# tests\n\n```rust\nuse super::*;\n#[cfg(unix)]\nfn helper() {}\n#[test]\nfn t() { x(); }\n```\n";
+    tangle_file(Path::new(MD), SIMPLE, Some(tests)).expect("control: #[test] and #[cfg] in a tests file");
+}
+
+// ---------------------------------------------------------------------------
+// Claim 9: a symlinked tests file is an error.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_tests_file_is_an_error() {
+    use std::os::unix::fs::symlink;
+    // Control: the same tests file as a regular file tangles with its module.
+    let d = TempDir::new("tests-regular");
+    d.write("src/x.md", SIMPLE);
+    d.write("src/x.tests.md", SIMPLE_TESTS);
+    let files = tangle_tree(d.path()).expect("control: a regular tests file tangles");
+    assert!(relative(d.path(), files).contains(&PathBuf::from("tangled/x.tests.rs")), "control: tests output written");
+
+    let d = TempDir::new("tests-link");
+    let outside = TempDir::new("tests-link-target");
+    let target = outside.write("x.tests.md", SIMPLE_TESTS);
+    d.write("src/x.md", SIMPLE);
+    symlink(&target, d.path().join("src/x.tests.md")).unwrap();
+    match tree_within_5s(d.path()) {
+        Ok(files) => panic!("a symlinked src/x.tests.md was accepted; tangled {:?}", relative(d.path(), files)),
+        Err(e) => assert!(e.starts_with("src/x.tests.md:"), "error should start with the tests file's path: {e:?}"),
+    }
+    assert!(!d.path().join("tangled/x.rs").exists(), "nothing should be written when a source is refused");
+}
+
+// ---------------------------------------------------------------------------
+// The real sources follow every rule above.
+// ---------------------------------------------------------------------------
+
+fn real_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let path = entry.path();
+        if kind.is_dir() {
+            real_sources(&path, out);
+        } else if kind.is_file() && path.extension().is_some_and(|e| e == "md") && !path.to_string_lossy().ends_with(".tests.md") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_real_source_tangles() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut modules = Vec::new();
+    real_sources(&root.join("src"), &mut modules);
+    modules.sort();
+    // Control: the walk found the modules, with and without tests files.
+    assert!(modules.len() >= 15, "found only {} modules", modules.len());
+    let mut with_tests = 0;
+    let mut errors = Vec::new();
+    for path in &modules {
+        let rel = path.strip_prefix(root).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        let tests_path = path.with_file_name(format!("{}.tests.md", path.file_stem().unwrap().to_string_lossy()));
+        let tests = fs::read_to_string(&tests_path).ok();
+        with_tests += tests.is_some() as usize;
+        if let Err(e) = tangle_file(rel, &text, tests.as_deref()) {
+            errors.push(e);
+        }
+    }
+    assert!(with_tests >= 9, "found only {with_tests} tests files");
+    assert!(errors.is_empty(), "real sources the tangler refuses:\n{}", errors.join("\n"));
 }

@@ -132,14 +132,74 @@ fn numbers_and_malformed_names_are_not_addresses() {
 ```
 
 Typed credentials are kept, so the policy can refuse them with its own
-reason; and a trailing dot falls outside the emphasized domain.
+reason.
 
 ```rust
 #[test]
 fn credentials_in_input_are_kept_for_the_policy_to_refuse() {
     assert_eq!(normalize_input("user:pass@example.com").as_deref(), Some("https://user:pass@example.com/"));
 }
+```
 
+An `@` after the host, in the path, query or fragment, is part of the
+address, not credentials: such text is an address of the site before the
+`@`, with that path, and its host is never the text after the `@`. Each
+case is checked twice: the URL as a whole, and the host the URL parser
+reads from it, so a URL that kept the text but moved the host can't pass.
+`a.example/@evil.example` is the hostile form: what follows the `@` looks
+like a host and must not become one. A typed scheme and typed credentials
+still work as before alongside such a path, and the controls show that a
+single word before the `/` is still not an address, so these cases pass
+only because the host before the `@` is read.
+
+```rust
+fn host_of(url: &str) -> String {
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
+}
+
+#[test]
+fn an_at_sign_after_the_host_is_part_of_the_address() {
+    for (input, want, host) in [
+        ("youtube.com/@channel", "https://youtube.com/@channel", "youtube.com"),
+        ("medium.com/@writer/post", "https://medium.com/@writer/post", "medium.com"),
+        ("https://example.com/a@b", "https://example.com/a@b", "example.com"),
+        ("example.com/?q=a@b", "https://example.com/?q=a@b", "example.com"),
+        ("example.com/a@b", "https://example.com/a@b", "example.com"),
+        ("example.com#x@y", "https://example.com/#x@y", "example.com"),
+        ("a.example/@evil.example", "https://a.example/@evil.example", "a.example"),
+        ("a.example/x@evil.example/y", "https://a.example/x@evil.example/y", "a.example"),
+        ("localhost:3000/@me", "http://localhost:3000/@me", "localhost"),
+    ] {
+        let got = normalize_input(input);
+        assert_eq!(got.as_deref(), Some(want), "{input}");
+        assert_eq!(host_of(got.as_deref().unwrap_or("")), host, "host of {input}");
+    }
+}
+
+#[test]
+fn credentials_before_the_host_are_still_credentials_beside_an_at_in_the_path() {
+    let got = normalize_input("user:pass@example.com/@channel");
+    assert_eq!(got.as_deref(), Some("https://user:pass@example.com/@channel"));
+    let parsed = url::Url::parse(got.as_deref().unwrap()).unwrap();
+    assert_eq!((parsed.username(), parsed.password(), parsed.host_str()), ("user", Some("pass"), Some("example.com")));
+    // And the policy still refuses it for its credentials.
+    assert_eq!(
+        crate::policy::classify(got.as_deref().unwrap(), crate::policy::Kind::TopLevel { user_initiated: true }, None),
+        crate::policy::Decision::Refuse(crate::policy::Reason::Credentials)
+    );
+}
+
+#[test]
+fn a_single_word_before_an_at_path_is_still_not_an_address() {
+    for input in ["hello/@channel", "hello/?q=a@b.example", "hello#a@b.example"] {
+        assert_eq!(normalize_input(input), None, "{input}");
+    }
+}
+```
+
+A trailing dot falls outside the emphasized domain.
+
+```rust
 #[test]
 fn trailing_dot_hosts_emphasize_the_domain() {
     assert_eq!(

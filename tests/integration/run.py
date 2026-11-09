@@ -10,6 +10,12 @@ tests/support/setup-linux.sh.
 Usage: tests/integration/run.py [scenario ...]   (default: all)
 Exits non-zero if any check fails. Screenshots go to $UB_ARTIFACTS
 (default /tmp/ub-artifacts).
+
+The browser's test hooks (UB_TEST_SCRIPT, UB_EXIT_AFTER_MS and the rest) are
+built only with the Cargo feature `test-hooks`. So the suite first builds the
+plain binary and keeps a copy of it (for the `test-hooks` scenario, which
+checks that it ignores the hooks), then builds the binary with the feature,
+which every scenario runs.
 """
 import json
 import re
@@ -23,6 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "target" / "debug" / "untitled-browser"
+TEST_HOOKS_FEATURE = "test-hooks"
 SPIKE = ROOT / "target" / "debug" / "examples" / "spike_stores"
 CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
 ART = Path(os.environ.get("UB_ARTIFACTS", "/tmp/ub-artifacts"))
@@ -30,6 +37,7 @@ DISPLAY = ":99"
 
 WORK = Path(tempfile.mkdtemp(prefix="ub-it-"))
 SERVER_LOG = WORK / "server.log"
+PLAIN_BIN = WORK / "untitled-browser-plain"
 results = []
 
 
@@ -1186,14 +1194,33 @@ def scenario_pane_and_navigator():
           sc and sc[-1]["entry"] == "e1" and "again-9" in sc[-1]["text"].replace("echo again-$((3*3))", "")
           and "shell has exited" not in sc[-1]["text"], sc[-1:])
 
-    # Changes a page makes are saved in batches, not on every change.
-    data = WORK / f"batched-{time.time_ns()}"
+    # Changes a page makes by itself are not written as they happen: a page
+    # changing its title 50 times is written once, at quit (no user action
+    # follows the typed address). Adapted from the check that such changes
+    # were batched once a second.
+    data = WORK / f"title-flood-{time.time_ns()}"
     log = run_browser(None, ms=7000, data_dir=data, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/title-flood"}))})
-    saves = [e for e in events(log) if e["event"] == "navigator-saved"]
+    ev = events(log)
     nav = (data / "navigator.toml").read_text()
-    check("a page changing its title often is saved at most about once a second", 0 < len(saves) <= 9, len(saves))
+    i_nav = next((i for i, e in enumerate(ev) if e["event"] == "chrome-message" and "title-flood" in e["detail"]["message"]), None)
+    i_typed = next((i for i, e in enumerate(ev) if i_nav is not None and i > i_nav and e["event"] == "navigator-saved"), None)
+    i_exit = next((i for i, e in enumerate(ev) if e["event"] == "exit"), None)
+    titles = [x["title"] for e in ev if e["event"] == "pane" for x in e["detail"]["entries"]]
+    # Positive controls: the typed address was saved at once, the flood
+    # reached the browser, and the browser quit by itself.
+    check("title flood: the typed address is saved at once", i_typed is not None, [e["event"] for e in ev[i_nav or 0:][:12]])
+    check("title flood: the page's titles reached the browser (Title 50 seen)", "Title 50" in titles, titles[-3:])
+    check("title flood: the browser quit by itself", i_exit is not None, [])
+    saves = [i for i, e in enumerate(ev) if e["event"] == "navigator-saved"]
+    # The save at quit is the one logged just before or just after "exit".
+    during = [i for i in saves if i_typed is not None and i_exit is not None
+              and i_typed < i and i not in (i_exit - 1, i_exit + 1)]
+    check("a page changing its title often is not written while it changes", i_exit is not None and during == [],
+          (during, i_exit))
+    check("title flood: it is written at quit", i_exit is not None and (i_exit - 1 in saves or i_exit + 1 in saves),
+          (saves[-2:], i_exit))
     check("its last title is saved", 'title = "Title 50"' in nav, nav)
 
     # Relaunch: the navigator and its order survive; the terminal is shown;
@@ -1261,11 +1288,12 @@ def scenario_navigator_writes():
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}),  # e2, a page
                  (2500, "pane", {"type": "new-terminal"}),                                      # e3
-                 # quiet: the page's load and title are saved by ~3.5 s
+                 # quiet: the page's own title, from ~1.7 s, is written with
+                 # the new terminal at 2.5 s (a user action that saves)
                  (5000, "pane", {"type": "show", "id": "e2"}),
                  (5500, "pane", {"type": "show", "id": "e1"}),
                  (6000, "pane", {"type": "show", "id": "e3"}),
-                 # 1.5 s quiet, well past the 1 s batching
+                 # 1.5 s quiet
                  (7500, "pane", {"type": "close", "id": "e2"}),
                  (8000, "pane", {"type": "close", "id": "e1"}),
                  # 1.5 s quiet
@@ -1324,13 +1352,254 @@ def scenario_navigator_writes():
           'id = "e1"' in nav and 'id = "e3"' in nav and "e2" not in nav
           and nav.count('kind = "terminal"') == 2 and 'kind = "page"' not in nav, nav)
     # Positive control for exit: a page's title, set about a second before
-    # exit, is in the file after it (saved by the batch or the exit flush).
+    # exit with no user action after it, is in the file after it (written at
+    # quit).
     data2 = WORK / f"writes-exit-{time.time_ns()}"
     run_browser(None, ms=2600, data_dir=data2, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}))})
     nav2 = (data2 / "navigator.toml").read_text() if (data2 / "navigator.toml").exists() else ""
     check("a page title set just before exit is in the file after it",'title = "download"' in nav2, nav2)
+
+
+def poll_file(f, until, polls):
+    """Appends (wall time, stat, text) for `f` every 50 ms until `until`."""
+    while time.time() < until:
+        st = file_stat(f)
+        try:
+            text = f.read_text() if st else ""
+        except FileNotFoundError:
+            text = ""
+        polls.append((time.time(), st, text))
+        time.sleep(0.05)
+
+
+def scenario_page_changes_wait_for_the_user():
+    """No timers: the navigator file is written at once after a user action
+    that changes it, and at quit; a page's own title change is not written
+    on a timer, only with the next user action that saves, or at quit.
+    Observed from outside, by the file's stat and text."""
+    LATE = "LATE-TITLE-SET"
+
+    def t_of(ev, pred):
+        return next((e["t"] for e in ev if pred(e)), None)
+
+    def title_seen(ev):
+        return t_of(ev, lambda e: e["event"] == "pane" and any(x["title"] == LATE for x in e["detail"]["entries"]))
+
+    # 1. A following user action writes it.
+    data = WORK / f"late-title-{time.time_ns()}"
+    f = data / "navigator.toml"
+    ms = 10000
+    polls = []
+    log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}),  # e2; the page
+                 # sets its title 1.5 s after it loads, about 3.2 s
+                 (7500, "pane", {"type": "new-terminal"}))})                            # e3: a user action
+    ev = events(log)
+    t_typed = t_of(ev, lambda e: e["event"] == "chrome-message" and "late-title" in e["detail"]["message"])
+    t_title = title_seen(ev)
+    t_new = t_of(ev, lambda e: e["event"] == "pane-message" and "NewTerminal" in e["detail"]["message"])
+    ok = bool(t_typed and t_title and t_new)
+    # Positive controls: the timeline happened (typed address, the page's
+    # title reaching the browser, then the user's New, with 3 s of quiet
+    # between the title and New); the typed address was written at once; the
+    # polls cover the run.
+    check("late title: the typed address, the page's title and the user's New happened in order, 3 s apart",
+          ok and t_typed < t_title and t_title + 3.0 < t_new, (t_typed, t_title, t_new))
+    after_typed = [txt for t, st, txt in polls if ok and t_typed < t < t_typed + 0.5]
+    check("late title: the typed address is written at once (within 0.5 s)",
+          any("localhost:8080/late-title" in x for x in after_typed), after_typed[-1:])
+    check("late title: the file was polled through the run",
+          ok and polls and polls[0][0] < t_typed and polls[-1][0] > t_new + 1.0, len(polls))
+    # The claim: nothing is written from shortly after the typed address
+    # until the user's next action, though the page set its title (and its
+    # first title) in between; then the action writes the new title.
+    quiet = [(t, st, txt) for t, st, txt in polls if ok and t_typed + 0.5 <= t < t_new]
+    stats = {st for t, st, txt in quiet}
+    check("a page's own title change is not written while the user does nothing (3 s and more)",
+          ok and quiet and len(stats) == 1, f"{len(stats)} different file states in {len(quiet)} polls")
+    check("a page's own title change is not in the file before the user's next action",
+          ok and quiet and all(LATE not in txt for t, st, txt in quiet), [txt for t, st, txt in quiet][-1:])
+    after_new = [txt for t, st, txt in polls if ok and t_new <= t < t_new + 1.0]
+    check("the user's next action writes the page's new title (within 1 s)",
+          any(LATE in x for x in after_new), after_new[-1:])
+
+    # 2. Quitting writes it.
+    data = WORK / f"late-title-quit-{time.time_ns()}"
+    f = data / "navigator.toml"
+    ms = 6500
+    polls = []
+    log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
+        "UB_TEST_SHELL": BASH,
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}))})
+    ev = events(log)
+    t_title = title_seen(ev)
+    t_exit = t_of(ev, lambda e: e["event"] == "exit")
+    final = f.read_text() if f.exists() else ""
+    check("late title at quit: the page's title reached the browser, 3 s before quit",
+          t_title and t_exit and t_title + 3.0 < t_exit, (t_title, t_exit))
+    before_exit = [txt for t, st, txt in polls if t_title and t_exit and t_title < t < t_exit - 0.2]
+    check("late title at quit: the file existed and was polled before quit", bool(before_exit) and all(before_exit), len(before_exit))
+    check("late title at quit: not in the file while the browser ran",
+          bool(before_exit) and all(LATE not in x for x in before_exit), before_exit[-1:])
+    check("quitting writes the page's new title", LATE in final, final)
+
+
+def notice_pixel_run(label, point, trigger, notice_seen, action, hold):
+    """Runs the browser, triggers a notice (`trigger`, a script step), and
+    reads the display's colour at `point` (window coordinates, inside the
+    notice's padding): before the notice, 1 s after it, `hold` s after it
+    with no action, and 1 s after `action` (a function of the window id), a
+    user action in the view. `notice_seen(event)` says which logged event
+    is the notice. Returns what was observed."""
+    seen = {"before": None, "shown": None, "held": None, "after": None, "t_before": None, "t_notice": None}
+    before_logs = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        seen["wid"] = wid
+        start = time.time()
+        log = None
+        while time.time() - start < 15 and seen["t_notice"] is None:
+            new = sorted(set(WORK.glob("events-*.log")) - before_logs)
+            log = new[-1] if new else None
+            evs = events(log) if log else []
+            if seen["before"] is None and any(e["event"] == "content-rules-installed" for e in evs):
+                time.sleep(1.0)
+                seen["t_before"] = time.time()
+                seen["before"] = window_pixels(wid, [point])
+            hit = next((e for e in evs if notice_seen(e)), None)
+            if hit:
+                seen["t_notice"] = hit["t"]
+            time.sleep(0.05)
+        t = seen["t_notice"]
+        if t is None or not wid:
+            return
+        time.sleep(max(0, t + 1.0 - time.time()))
+        seen["shown"] = window_pixels(wid, [point])
+        screenshot(f"notice-{label}-shown")
+        time.sleep(max(0, t + hold - time.time()))
+        seen["held"] = window_pixels(wid, [point])
+        seen["t_held"] = round(time.time() - t, 1)
+        screenshot(f"notice-{label}-held")
+        action(wid)
+        time.sleep(1.0)
+        seen["after"] = window_pixels(wid, [point])
+        screenshot(f"notice-{label}-after-action")
+
+    log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, extra={"UB_TEST_SHELL": BASH, **script(trigger)})
+    seen["events"] = events(log)
+    return seen
+
+
+# Inside the notices' padding, clear of their text: the bar's notice ends
+# 8 px inside the field's right edge, which is 8 px inside the window's;
+# the terminal's notice ends 12 px from the content view's right and bottom.
+BAR_NOTICE_POINT = (1180, 22)
+TERMINAL_NOTICE_POINT = (1184, 784)
+
+
+def scenario_notices():
+    """No timers: the bar's notice and the terminal's notice stay until the
+    user's next action in that view, rather than hiding after 4 or 6 s.
+    Observed on the display, at a point inside each notice."""
+    def check_run(label, r, hold):
+        # Positive controls: the notice was logged; the point was read before
+        # it and shows something else once it appears (so the point is on
+        # the notice, and an unchanged display can't pass).
+        check(f"{label}: control: the notice was given", r["t_notice"] is not None, [])
+        check(f"{label}: control: the display was read before the notice",
+              r["before"] is not None and r["t_before"] is not None and r["t_notice"] is not None
+              and r["t_before"] < r["t_notice"], (r["t_before"], r["t_notice"]))
+        check(f"{label}: control: the notice shows on screen at the point", r["shown"] and r["before"]
+              and r["shown"] != r["before"], (r["before"], r["shown"]))
+        check(f"{label}: the notice is still on screen {hold} s later, with no user action",
+              r["shown"] and r["held"] == r["shown"], (r["shown"], r["held"], r.get("t_held")))
+        check(f"{label}: the notice goes with the user's next action in that view",
+              r["after"] and r["after"] != r["shown"], (r["shown"], r["after"]))
+
+    def click_field(wid):
+        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+
+    bar = notice_pixel_run(
+        "bar", BAR_NOTICE_POINT, (2000, "bar", {"type": "navigate", "input": "http://public.test/"}),
+        lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
+        click_field, hold=6.5)
+    check_run("bar (refused address)", bar, 6.5)
+
+    def type_key(wid):
+        xdo("key", "x")  # to the focused view: the terminal, shown at launch
+
+    term = notice_pixel_run(
+        "terminal", TERMINAL_NOTICE_POINT, (2000, "paste", "echo one\necho two"),
+        lambda e: e["event"] == "paste" and e["detail"]["accepted"] is False,
+        type_key, hold=7.0)
+    check_run("terminal (refused paste)", term, 7.0)
+
+
+def scenario_test_hooks():
+    """The test hooks exist only in a test-hooks build: the plain binary
+    holds none of their names, and run with UB_EXIT_AFTER_MS and UB_TEST_LOG
+    set it neither exits by itself nor writes the log."""
+    HOOKS = ["UB_TEST_LOG", "UB_TEST_SCRIPT", "UB_TEST_SHELL", "UB_TEST_COOKIE_PROBE",
+             "UB_TEST_CHROME_NAV", "UB_START_URL", "UB_EXIT_AFTER_MS"]
+    plain = PLAIN_BIN.read_bytes() if PLAIN_BIN.exists() else b""
+    hooked = BIN.read_bytes() if BIN.exists() else b""
+    # Controls: the search finds a name that is not a hook in both, and the
+    # hooks in the test-hooks build.
+    check("test hooks: control: the plain binary was built and is searchable", b"UB_DATA_DIR" in plain, len(plain))
+    check("test hooks: control: the test-hooks binary holds every hook",
+          all(h.encode() in hooked for h in HOOKS), [h for h in HOOKS if h.encode() not in hooked])
+    check("the plain binary holds none of the test hooks",
+          plain and not any(h.encode() in plain for h in HOOKS), [h for h in HOOKS if h.encode() in plain])
+
+    def launch(binary, log, data):
+        env = clean_env({"UB_EXIT_AFTER_MS": "500", "UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data),
+                         "UB_TEST_SHELL": BASH})
+        return subprocess.Popen(["dbus-run-session", "--", str(binary)], env=env, cwd=str(WORK),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def stop(proc):
+        if proc.poll() is None:
+            os.killpg(proc.pid, 15)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, 9)
+                proc.wait(timeout=10)
+        for _ in range(50):
+            if not xdo("search", "--name", "Untitled Browser"):
+                break
+            time.sleep(0.1)
+
+    # Control: the test-hooks binary, with the same environment, exits by
+    # itself and writes its log.
+    log = WORK / f"hooks-{time.time_ns()}.log"
+    proc = launch(BIN, log, WORK / f"hooks-data-{time.time_ns()}")
+    try:
+        code = proc.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        code = None
+    stop(proc)
+    check("test hooks: control: the test-hooks binary exits by itself and writes its log",
+          code == 0 and log.exists(), (code, log.exists()))
+
+    if not PLAIN_BIN.exists():
+        check("the plain binary ignores UB_EXIT_AFTER_MS", False, "no plain binary")
+        return
+    log = WORK / f"plain-{time.time_ns()}.log"
+    proc = launch(PLAIN_BIN, log, WORK / f"plain-data-{time.time_ns()}")
+    try:
+        wid = window_id()
+        time.sleep(4.0)
+        running = proc.poll() is None
+    finally:
+        stop(proc)
+    check("test hooks: control: the plain binary started and opened its window", wid is not None, wid)
+    check("the plain binary ignores UB_EXIT_AFTER_MS=500 (still running 4 s later)", running, proc.returncode)
+    check("the plain binary ignores UB_TEST_LOG (no log written)", not log.exists(), log)
 
 
 SCENARIOS = {
@@ -1340,6 +1609,9 @@ SCENARIOS = {
     "paste": scenario_paste,
     "pane-navigator": scenario_pane_and_navigator,
     "navigator-writes": scenario_navigator_writes,
+    "page-changes": scenario_page_changes_wait_for_the_user,
+    "notices": scenario_notices,
+    "test-hooks": scenario_test_hooks,
     "navigation-state": scenario_navigation_state,
     "attacks": scenario_attacks,
     "bridge-stores": scenario_bridge_and_stores,
@@ -1357,8 +1629,32 @@ SCENARIOS = {
 }
 
 
+def build():
+    """Builds the plain binary and keeps a copy as PLAIN_BIN, then builds the
+    test-hooks binary at BIN. If the test-hooks build fails, that is a
+    failed check, and the scenarios run the plain binary left at BIN (whose
+    hooks, if it still has them, let them run)."""
+    plain = subprocess.run(["cargo", "build", "--bin", "untitled-browser"], cwd=ROOT,
+                           capture_output=True, text=True)
+    check("the plain binary builds", plain.returncode == 0, plain.stderr[-2000:])
+    if plain.returncode == 0:
+        shutil.copy2(BIN, PLAIN_BIN)
+    hooks = subprocess.run(["cargo", "build", "--bin", "untitled-browser", "--features", TEST_HOOKS_FEATURE],
+                           cwd=ROOT, capture_output=True, text=True)
+    check(f"the test-hooks binary builds (cargo build --features {TEST_HOOKS_FEATURE})", hooks.returncode == 0,
+          hooks.stderr[-600:])
+    HOOKS_BUILT["ok"] = hooks.returncode == 0
+    if hooks.returncode != 0:
+        # The failed build leaves the plain binary at BIN.
+        print("     (running the scenarios with the plain binary)")
+
+
+HOOKS_BUILT = {"ok": False}
+
+
 def main():
     names = sys.argv[1:] or list(SCENARIOS)
+    build()
     xvfb = None
     if subprocess.run(["xdpyinfo", "-display", DISPLAY], capture_output=True).returncode != 0:
         xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1400x900x24"],

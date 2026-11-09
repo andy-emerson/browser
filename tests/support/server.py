@@ -134,9 +134,14 @@ addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 30
     "/timer": """<!doctype html><title>Timer page</title><script>
 let n = 0; setInterval(() => { fetch('/tick?n=' + (n++)); }, 300);
 </script>""",
-    # Changes its title 50 times in about 2.5 s (saves must be batched).
+    # Changes its title 50 times in about 2.5 s (none of the changes is saved
+    # until the user acts or the browser quits).
     "/title-flood": """<!doctype html><title>Title 0</title><script>
 let n = 0; const t = setInterval(() => { document.title = 'Title ' + (++n); if (n >= 50) clearInterval(t); }, 50);
+</script>""",
+    # Changes its title once, 1.5 s after load, when nothing else is happening.
+    "/late-title": """<!doctype html><title>late-title-before</title><script>
+addEventListener('load', () => setTimeout(() => { document.title = 'LATE-TITLE-SET'; }, 1500));
 </script>""",
     # Changes its address 3 s after load, when nothing else is happening.
     "/idle-push": """<!doctype html><title>idle push</title><script>
