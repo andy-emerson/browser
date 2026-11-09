@@ -18,9 +18,11 @@
 //! that folder.
 //!
 //! The claims held here: the checker tangles the Markdown for itself (a
-//! stale `tangled/` file cannot make it pass), and it ignores only plain doc
-//! comments: `#[doc(hidden)]`, `#[doc = include_str!(…)]`, and a doc comment
-//! carrying a fenced doctest, added or removed, are differences.
+//! stale `tangled/` file cannot make it pass); a doc form in the Markdown's
+//! code (a doc comment or a `doc` attribute) is refused, never reported
+//! equivalent; and of the doc forms in the original `.rs`, it ignores only
+//! plain doc comments: removing `#[doc(hidden)]`, `#[doc = include_str!(…)]`,
+//! or a doc comment carrying a fenced doctest is a difference.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,6 +70,19 @@ impl Outcome {
         assert!(
             self.code == Some(0) && self.stdout.contains("equivalent") && !self.stderr.contains("NOT equivalent"),
             "{why}: expected equivalent\n{}",
+            self.text()
+        );
+    }
+    /// The tangler refused the Markdown: exit 2, naming `src/m.md` and the
+    /// Markdown line, with `reason`, and no equivalence claimed either way.
+    fn assert_refused(&self, line: usize, reason: &str, why: &str) {
+        let at = format!("literate_check: src/m.md:{line}: {reason}");
+        assert!(
+            self.code == Some(2)
+                && self.stderr.contains(&at)
+                && !self.stdout.contains("equivalent")
+                && !self.stderr.contains("equivalent"),
+            "{why}: expected refusal (exit 2) with {at:?}\n{}",
             self.text()
         );
     }
@@ -157,6 +172,15 @@ pub fn add(a: u32, b: u32) -> u32 {
 pub struct S;
 ";
 
+/// The Markdown line of line `n` (from 1) of the code that `as_markdown`
+/// wraps: its block opens on line 5.
+fn md_line(n: usize) -> usize {
+    5 + n
+}
+
+const DOC_COMMENT: &str = "a doc comment in code";
+const DOC_ATTRIBUTE: &str = "a `doc` attribute in code";
+
 // ---------------------------------------------------------------------------
 // Controls: what must still pass.
 // ---------------------------------------------------------------------------
@@ -175,8 +199,9 @@ fn identical_code_is_equivalent() {
 
 #[test]
 fn plain_doc_comments_are_ignored() {
-    let converted = "\
-//! Module docs added.
+    // Every plain doc form, in the original only: the Markdown may hold none.
+    let original = "\
+//! Module docs.
 
 /// Adds two numbers.
 /// Second line, with `code` in it.
@@ -188,7 +213,10 @@ pub fn add(a: u32, b: u32) -> u32 {
 #[doc = \"A literal doc attribute.\"]
 pub struct S;
 ";
-    check(ORIGINAL, converted).assert_equivalent("added ///, //!, /** */ and #[doc = \"…\"]");
+    check(original, ORIGINAL).assert_equivalent("original with //!, ///, /** */ and #[doc = \"…\"]");
+    // Control: skipping them must not hide a change in the code around them.
+    check(original, &ORIGINAL.replace("a + b", "a * b"))
+        .assert_not_equivalent("original with plain doc comments, a + b became a * b");
 }
 
 #[test]
@@ -223,47 +251,79 @@ fn missing_tangled_folder_is_not_needed() {
 }
 
 // ---------------------------------------------------------------------------
-// Claim: only plain doc comments are ignored.
+// Claim: a doc form in the Markdown is refused, not reported equivalent.
+// Each adds, to the Markdown only, a form that would change the program or
+// its documentation tests.
 // ---------------------------------------------------------------------------
+
+const DOC_HIDDEN: &str = "#[doc(hidden)]\npub struct S;";
+const INNER_DOC_HIDDEN: &str = "#![doc(hidden)]\n";
+const DOC_INCLUDE_STR: &str = "#[doc = include_str!(\"../README.md\")]\npub struct S;";
+const DOCTEST: &str = "/// Adds.\n///\n/// ```\n/// assert_eq!(untitled::add(1, 2), 3);\n/// ```\npub fn add";
+const BLOCK_DOCTEST: &str = "/**\n```\nlet _ = 1;\n```\n*/\npub struct S;";
 
 #[test]
 fn added_doc_hidden_is_not_equivalent() {
-    let converted = ORIGINAL.replace("pub struct S;", "#[doc(hidden)]\npub struct S;");
-    check(ORIGINAL, &converted).assert_not_equivalent("added #[doc(hidden)]");
+    let converted = ORIGINAL.replace("pub struct S;", DOC_HIDDEN);
+    check(ORIGINAL, &converted).assert_refused(md_line(5), DOC_ATTRIBUTE, "added #[doc(hidden)]");
 }
 
 #[test]
 fn added_inner_doc_hidden_is_not_equivalent() {
-    let converted = format!("#![doc(hidden)]\n{ORIGINAL}");
-    check(ORIGINAL, &converted).assert_not_equivalent("added #![doc(hidden)]");
+    let converted = format!("{INNER_DOC_HIDDEN}{ORIGINAL}");
+    check(ORIGINAL, &converted).assert_refused(md_line(1), DOC_ATTRIBUTE, "added #![doc(hidden)]");
 }
 
 #[test]
 fn added_doc_include_str_is_not_equivalent() {
-    let converted = ORIGINAL.replace("pub struct S;", "#[doc = include_str!(\"../README.md\")]\npub struct S;");
-    check(ORIGINAL, &converted).assert_not_equivalent("added #[doc = include_str!(…)]");
+    let converted = ORIGINAL.replace("pub struct S;", DOC_INCLUDE_STR);
+    check(ORIGINAL, &converted).assert_refused(md_line(5), DOC_ATTRIBUTE, "added #[doc = include_str!(…)]");
 }
 
 #[test]
 fn added_doctest_is_not_equivalent() {
-    let converted = ORIGINAL.replace(
-        "pub fn add",
-        "/// Adds.\n///\n/// ```\n/// assert_eq!(untitled::add(1, 2), 3);\n/// ```\npub fn add",
-    );
-    check(ORIGINAL, &converted).assert_not_equivalent("added /// doc comment with a ``` doctest");
+    let converted = ORIGINAL.replace("pub fn add", DOCTEST);
+    check(ORIGINAL, &converted).assert_refused(md_line(1), DOC_COMMENT, "added /// doc comment with a ``` doctest");
 }
 
 #[test]
 fn added_block_doctest_is_not_equivalent() {
-    let converted = ORIGINAL.replace("pub struct S;", "/**\n```\nlet _ = 1;\n```\n*/\npub struct S;");
-    check(ORIGINAL, &converted).assert_not_equivalent("added /** */ doc comment with a ``` doctest");
+    let converted = ORIGINAL.replace("pub struct S;", BLOCK_DOCTEST);
+    check(ORIGINAL, &converted).assert_refused(md_line(5), DOC_COMMENT, "added /** */ doc comment with a ``` doctest");
+}
+
+// ---------------------------------------------------------------------------
+// Claim: of the doc forms in the original, only plain doc comments are
+// ignored. The Markdown cannot carry the others, so a conversion that drops
+// one is a difference.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn removed_doc_hidden_is_not_equivalent() {
+    let original = ORIGINAL.replace("pub struct S;", DOC_HIDDEN);
+    check(&original, ORIGINAL).assert_not_equivalent("removed #[doc(hidden)]");
+}
+
+#[test]
+fn removed_inner_doc_hidden_is_not_equivalent() {
+    let original = format!("{INNER_DOC_HIDDEN}{ORIGINAL}");
+    check(&original, ORIGINAL).assert_not_equivalent("removed #![doc(hidden)]");
+}
+
+#[test]
+fn removed_doc_include_str_is_not_equivalent() {
+    let original = ORIGINAL.replace("pub struct S;", DOC_INCLUDE_STR);
+    check(&original, ORIGINAL).assert_not_equivalent("removed #[doc = include_str!(…)]");
 }
 
 #[test]
 fn removed_doctest_is_not_equivalent() {
-    let original = ORIGINAL.replace(
-        "pub fn add",
-        "/// Adds.\n///\n/// ```\n/// assert_eq!(untitled::add(1, 2), 3);\n/// ```\npub fn add",
-    );
+    let original = ORIGINAL.replace("pub fn add", DOCTEST);
     check(&original, ORIGINAL).assert_not_equivalent("removed /// doc comment with a ``` doctest");
+}
+
+#[test]
+fn removed_block_doctest_is_not_equivalent() {
+    let original = ORIGINAL.replace("pub struct S;", BLOCK_DOCTEST);
+    check(&original, ORIGINAL).assert_not_equivalent("removed /** */ doc comment with a ``` doctest");
 }

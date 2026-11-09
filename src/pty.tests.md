@@ -104,7 +104,7 @@ outcome.
 
 These helpers read `/proc`. `ended` is true once a process has gone, or is a
 zombie nobody has reaped yet. `stat` reads the fields after the command name
-in `/proc/<pid>/stat`: state, parent, process group, session, and the
+in `/proc/PID/stat`: state, parent, process group, session, and the
 terminal's foreground group. `pgrp`, `session` and `foreground_group` pick
 one of them out. `ignores_hangup` reads the process's ignored-signal mask.
 `in_session` lists the live (not zombie) processes in a session.

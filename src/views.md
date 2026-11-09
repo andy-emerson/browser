@@ -293,7 +293,7 @@ pub fn build_terminal(
 
 ## View keys
 
-Each view an entry gets has a key, `<entry>#<generation>`, and every event
+Each view an entry gets has a key, `ENTRY#GENERATION`, and every event
 from the view carries it. An entry whose view is stopped and started again
 gets a new generation, so an event still arriving from the stopped view
 can be told apart from the new view's, and ignored. `main.rs` hands out the
