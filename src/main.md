@@ -1262,17 +1262,14 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         "pane-rects" => {
-            const RECTS: &str = "JSON.stringify([...document.querySelectorAll('[data-ub]')].map((el) => { \
+            const RECTS: &str = "[...document.querySelectorAll('[data-ub]')].map((el) => { \
                 const r = el.getBoundingClientRect(); \
                 const seen = r.width > 0 && r.height > 0 \
                     && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
-                return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; }))";
+                return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; })";
             let label = message.as_str().unwrap_or("").to_string();
             let _ = browser.pane.evaluate_script_with_callback(RECTS, move |json| {
-                let mut items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-                if let Some(inner) = items.as_str().and_then(|s| serde_json::from_str(s).ok()) {
-                    items = inner;
-                }
+                let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
                 testlog::event!("pane-rects", { "label": label, "items": items });
             });
         }
