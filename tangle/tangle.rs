@@ -87,18 +87,16 @@
 //!   - a tab before text is an error; lines of only spaces and tabs are
 //!     fine;
 //! - whitespace other than spaces and tabs (U+00A0, ...) where text begins;
-//! - a line whose text, once containers are set aside, starts with `<`: an
-//!   HTML block, in a list item or blockquote too (`- <!--`). HTML comments
-//!   are included;
 //! - a `<` followed by an ASCII letter, `!`, `?` or `/` anywhere outside a
-//!   fence, inside backtick code spans too: it may be inline HTML or an
-//!   autolink (`<https://...>`), and telling a code span from HTML needs a
-//!   parser. Write placeholders in capitals, a bare URL or `[text](url)`,
-//!   or put the text in a fence. Past the start of a line's text, a `<`
-//!   before a space, a digit or `=`, or ending the line, is fine;
-//! - a footnote definition: a line whose text, after its containers, is
-//!   `[^label]:` and more, the label being one or more characters other
-//!   than `]`. A footnote mark mid-line (`a note[^1]`) is fine;
+//!   fence, at the start of a line or mid-line, inside backtick code spans
+//!   too: it may begin an HTML block, inline HTML (comments included) or
+//!   an autolink (`<https://...>`), and telling a code span from HTML needs
+//!   a parser. Write placeholders in capitals, a bare URL or `[text](url)`,
+//!   or put the text in a fence. Every other `<` is fine anywhere: `<=`,
+//!   `< x`, `<3`, `<-`, or one ending a line;
+//! - a footnote definition: a line whose text, after its containers,
+//!   starts with `[^` and holds `]:` anywhere. A footnote mark mid-line
+//!   (`a note[^1]`) is fine;
 //! - an info string with `rs`, or a word starting with `rust`, in any case
 //!   and any form other than exactly `rust` (words are runs of letters and
 //!   digits): `Rust`, `rs`, `rust,ignore`, `rust ignore`, `rust-ignore`,
@@ -151,13 +149,18 @@
 //! These checks are lexical, so they have known limits. They do not see:
 //!
 //! - an attribute built by a macro (`#[$m]` inside `macro_rules!`);
-//! - `test` or `cfg` renamed through `use`
-//!   (`use core::prelude::v1::test as t; #[t]`, or `use core::cfg as c;
-//!   c!(test)`);
+//! - `test`, `cfg` or the `include!` family renamed through `use`
+//!   (`use core::prelude::v1::test as t; #[t]`, `use core::cfg as c;
+//!   c!(test)`, or `use core::include_str as i; i!("m.tests.rs")`);
 //! - tests in a file whose path does not say `tests`, reached by an
 //!   ordinary `#[path]` or `include!` (`#[path = "helpers.rs"]`). Such a
 //!   file is hand-written Rust outside these rules, which review must
 //!   catch.
+//!
+//! The Markdown and code rules guard against honest mistakes: a block the
+//! reader takes for code that is not tangled, or test code that reaches the
+//! product by accident. Deliberate evasion, by someone writing Markdown or
+//! Rust to slip past them, is a known limit; review must catch it.
 //!
 //! The Markdown rules are not a parser either. `tests/commonmark_agreement.rs`
 //! checks, for the real sources, a corpus of accepted inputs and generated
@@ -314,9 +317,6 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             if inner.starts_with(|c: char| c.is_whitespace()) {
                 return err("whitespace other than spaces and tabs before text is not used in this project; use plain spaces");
             }
-            if inner.starts_with('<') {
-                return err("a line whose text starts with `<` (after any indentation, `>` or list markers) begins an HTML block, comments included, which this project does not use; reword it, or put it in a ```text fence");
-            }
             if is_footnote_definition(inner) {
                 return err("a footnote definition is not used in this project; write the note as prose");
             }
@@ -342,15 +342,10 @@ fn has_html_lt(line: &str) -> bool {
     line.match_indices('<').any(|(i, _)| line[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '!' | '?' | '/')))
 }
 
-/// Whether `s` (a line's text after its containers) starts a footnote
-/// definition: `[^`, a label of one or more characters other than `]`,
-/// then `]:`.
+/// Whether `s` (a line's text after its containers) may start a footnote
+/// definition: it starts with `[^` and holds `]:` anywhere.
 fn is_footnote_definition(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix("[^") else { return false };
-    match rest.find(']') {
-        Some(end) => end > 0 && rest[end..].starts_with("]:"),
-        None => false,
-    }
+    s.starts_with("[^") && s.contains("]:")
 }
 
 fn header(name: &str) -> String {
