@@ -4,7 +4,7 @@ The navigator is the list in the menu pane: rows, in the user's order, each
 holding one or two pages, a page being a web page or a terminal (D37). This
 module is that list as data, together with the rules for which row is
 selected, which half of it has the focus, and how the user rearranges it.
-It holds no views, and it replaces `entries` once M3 wires it in.
+It holds no views: `main.rs` builds and places them from what it says.
 
 The rules it implements:
 
@@ -31,6 +31,8 @@ The rules it implements:
   was the selected row nothing is selected afterwards (D41, D54).
 - **Ids.** Every page and every row has an id unique among the current rows.
   A new id never repeats one already present.
+- **Titles and URLs** come from web pages, so they are bounded before they
+  are kept.
 
 An operation given an id it doesn't know changes nothing and reports false.
 
@@ -39,7 +41,7 @@ The tests are in `rows.tests.md`.
 ## Pages and rows
 
 A page is a web page or a terminal. In the file, the kind is written in lower
-case, as in `entries`.
+case.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,10 +52,11 @@ pub enum Kind {
 }
 ```
 
-The two halves of a row.
+The two halves of a row. The pane names a side in lower case (`ipc.md`).
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Left,
     Right,
@@ -64,7 +67,7 @@ A page has an id, a title, a URL and its kind. A row has an id, its folder
 (a folder's name, or empty for the top level), and one or two pages. They
 are written to the file as they are, so every field is required but the
 right page, and a key the format doesn't define makes the file damaged
-(`deny_unknown_fields`), as in `entries`.
+(`deny_unknown_fields`).
 
 ```rust
 use serde::{Deserialize, Serialize};
@@ -86,6 +89,35 @@ pub struct Row {
     pub left: Page,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right: Option<Page>,
+}
+```
+
+`pages` gives a row's pages, left first, and `ids` every id a row holds, its
+own first.
+
+```rust
+impl Row {
+    pub fn pages(&self) -> impl Iterator<Item = &Page> {
+        std::iter::once(&self.left).chain(&self.right)
+    }
+
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.id).chain(self.pages().map(|p| &p.id))
+    }
+}
+```
+
+## Ids
+
+An id is `e` followed by 1 to 9 decimal digits, without a leading zero, so
+no two spellings name the same number, and the number always fits a `u64`.
+The file is refused with any other id, and `ipc.rs` uses the same check on
+ids in messages from the menu pane.
+
+```rust
+pub fn valid_id(id: &str) -> bool {
+    let digits = id.strip_prefix('e').unwrap_or("");
+    (1..=9).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()) && !digits.starts_with('0')
 }
 ```
 
@@ -121,10 +153,9 @@ pub struct Navigator {
 A new id is `e` and the next number, for rows and pages alike. Loaded,
 `next` starts above the highest number among the ids of that form, so no new
 id repeats a present one; ids of other forms can't collide with it. `ipc`
-accepts an id (`entries::valid_id`) only while its number has at most nine
-digits, so it is the highest loaded id that decides how far new ids stay
-valid: a loaded `e999999999` makes the very next new id, `e1000000000`,
-invalid.
+accepts an id (`valid_id`) only while its number has at most nine digits,
+so it is the highest loaded id that decides how far new ids stay valid: a
+loaded `e999999999` makes the very next new id, `e1000000000`, invalid.
 
 ```rust
 impl Navigator {
@@ -135,8 +166,8 @@ impl Navigator {
     pub fn from_rows(rows: Vec<Row>) -> Self {
         let next = rows
             .iter()
-            .flat_map(|r| [&r.id, &r.left.id].into_iter().chain(r.right.as_ref().map(|p| &p.id)))
-            .filter(|id| crate::entries::valid_id(id))
+            .flat_map(Row::ids)
+            .filter(|id| valid_id(id))
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
@@ -153,7 +184,7 @@ impl Navigator {
     }
 
     fn row_of(&self, page: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.left.id == page || r.right.as_ref().is_some_and(|p| p.id == page))
+        self.rows.iter().position(|r| r.pages().any(|p| p.id == page))
     }
 
     fn is_selected(&self, row: &str) -> bool {
@@ -228,6 +259,56 @@ What is shown.
             *focus = side;
         }
         self.refocus();
+    }
+
+    pub fn page(&self, id: &str) -> Option<&Page> {
+        self.rows.iter().flat_map(Row::pages).find(|p| p.id == id)
+    }
+}
+```
+
+## Titles and URLs
+
+A page's title and URL come from the page, through its view. A title is
+kept to 200 characters, counted as characters so cutting never splits one,
+and a URL to 8 KiB, counted in bytes.
+
+```rust
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_URL: usize = 8 * 1024;
+```
+
+Both setters return whether anything changed. An unknown id is no change. A
+URL over the limit is refused whole, not cut, and the page keeps its old
+one. A title is trimmed and cut before it is compared, so a long title that
+keeps arriving counts as changed only once, and one that is empty after
+trimming is ignored.
+
+```rust
+impl Navigator {
+    fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
+        self.rows.iter_mut().flat_map(|r| std::iter::once(&mut r.left).chain(&mut r.right)).find(|p| p.id == id)
+    }
+
+    pub fn set_url(&mut self, id: &str, url: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if url.len() <= MAX_URL && p.url != url => {
+                p.url = url.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_title(&mut self, id: &str, title: &str) -> bool {
+        let title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
+        match self.page_mut(id) {
+            Some(p) if !title.is_empty() && p.title != title => {
+                p.title = title;
+                true
+            }
+            _ => false,
+        }
     }
 ```
 
@@ -334,8 +415,8 @@ one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
 divider are not saved, so the file changes only when the rows do.
 
 A version-1 file (D31) is read as one row per entry, the entry becoming the
-row's left page, with the entry's folder as the row's. Its entries are
-checked as `entries` checks them. Each converted row gets a fresh id.
+row's left page, with the entry's folder as the row's. `entries.md` reads
+it. Each converted row gets a fresh id.
 
 A file that can't be used is `Damaged`, with what is wrong. This module only
 reports it; `main.rs` keeps the file aside (D31).
@@ -350,6 +431,8 @@ version-2 file is the version and the rows, each written as a `[[row]]`
 table; unknown top-level keys are refused.
 
 ```rust
+pub const FORMAT_VERSION: u32 = 2;
+
 #[derive(Deserialize)]
 struct Version {
     version: u32,
@@ -368,25 +451,20 @@ fn damaged(e: toml::de::Error) -> Damaged {
 }
 ```
 
-`from_toml` reads version 1 through `entries::Entries::from_toml`, so it is
-checked exactly as `entries` checks it, and gives the rows ids only after
-`from_rows` has counted the page ids, so a row's new id is no page's. For
-version 2, besides what serde checks, every id, row or page, must be one
-`entries::valid_id` accepts and used once, since every operation finds rows
-and pages by id. `from_rows` leaves nothing selected.
+`from_toml` gives converted rows their ids only after `from_rows` has
+counted the page ids, so a row's new id is no page's. For version 2, besides
+what serde checks, every id, row or page, must be one `valid_id` accepts and
+used once, since every operation finds rows and pages by id. `from_rows`
+leaves nothing selected.
 
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => {
-                let entries = crate::entries::Entries::from_toml(text).map_err(|e| Damaged(e.0))?;
+                let entries = crate::entries::Entries::from_toml(text)?;
                 let rows = entries.list().iter().map(|e| {
-                    let kind = match e.kind {
-                        crate::entries::Kind::Page => Kind::Page,
-                        crate::entries::Kind::Terminal => Kind::Terminal,
-                    };
-                    let left = Page { id: e.id.clone(), title: e.title.clone(), url: e.url.clone(), kind };
+                    let left = Page { id: e.id.clone(), title: e.title.clone(), url: e.url.clone(), kind: e.kind };
                     Row { id: String::new(), folder: e.folder.clone(), left, right: None }
                 });
                 let mut n = Navigator::from_rows(rows.collect());
@@ -395,12 +473,12 @@ impl Navigator {
                 }
                 Ok(n)
             }
-            2 => {
+            FORMAT_VERSION => {
                 let file: File = toml::from_str(text).map_err(damaged)?;
                 let mut ids = std::collections::HashSet::new();
                 for r in &file.rows {
-                    for id in [&r.id, &r.left.id].into_iter().chain(r.right.as_ref().map(|p| &p.id)) {
-                        if !crate::entries::valid_id(id) || !ids.insert(id) {
+                    for id in r.ids() {
+                        if !valid_id(id) || !ids.insert(id) {
                             return Err(Damaged(format!("bad or repeated id {id:?}")));
                         }
                     }
@@ -417,7 +495,7 @@ only strings and an enum, so the `expect` treats a failure as a bug.
 
 ```rust
     pub fn to_toml(&self) -> String {
-        toml::to_string(&File { version: 2, rows: self.rows.clone() }).expect("navigator serializes")
+        toml::to_string(&File { version: FORMAT_VERSION, rows: self.rows.clone() }).expect("navigator serializes")
     }
 }
 ```

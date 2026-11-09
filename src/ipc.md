@@ -26,12 +26,12 @@ Every message has a size limit, checked before it is parsed, so a view can't
 make Rust parse an arbitrarily large string.
 
 - Messages from the navigation bar and the menu pane are at most 16 KiB.
-- A URL in a navigate message is at most the longest URL an entry keeps
-  (`entries::MAX_URL`).
+- A URL in a navigate message is at most the longest URL a page keeps
+  (`rows::MAX_URL`).
 
 ```rust
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
-pub const MAX_URL_BYTES: usize = crate::entries::MAX_URL;
+pub const MAX_URL_BYTES: usize = crate::rows::MAX_URL;
 ```
 
 A terminal sends two kinds of text, with separate limits: typed text
@@ -50,7 +50,7 @@ pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 Each view has its own enum, so a message one view may send is not accepted
 from another: the bar can't send a pane message, and a terminal can't
 navigate. All three are read the same way. A message is a JSON object whose
-`type` field names the variant in kebab case (`toggle-pane`, `new-terminal`),
+`type` field names the variant in kebab case (`toggle-pane`, `new`),
 with the variant's fields beside it. `deny_unknown_fields` drops a message
 with any field the variant doesn't have.
 
@@ -84,10 +84,11 @@ pub enum ChromeMessage {
 
 ### The menu pane
 
-The pane may say it is ready, show, close or delete an entry by its id, or
-create a new page or a new terminal. Here an id is only checked for its
-form; whether an entry with that id exists is checked against the navigator
-by the receiver in `main.rs`.
+The pane's messages are the navigator's operations on rows (`rows.md`): it
+may say it is ready, `select` a row, ask for a `new` terminal, `move` a row
+to a place, `pair` a page into a row on a side, `unpair` a row, or `close` a
+page. Rows and pages are named by id. Here an id is only checked for its
+form; whether it names a row or a page is the navigator's to say.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -95,13 +96,13 @@ by the receiver in `main.rs`.
 pub enum PaneMessage {
     #[serde(deserialize_with = "no_fields")]
     Ready,
-    Show { id: String },
+    Select { row: String },
     #[serde(deserialize_with = "no_fields")]
-    NewPage,
-    #[serde(deserialize_with = "no_fields")]
-    NewTerminal,
-    Close { id: String },
-    Delete { id: String },
+    New,
+    Move { row: String, to: usize },
+    Pair { page: String, row: String, side: crate::rows::Side },
+    Unpair { row: String },
+    Close { page: String },
 }
 ```
 
@@ -198,17 +199,20 @@ pub fn parse(raw: &str) -> Option<ChromeMessage> {
 }
 ```
 
-The pane's messages that name an entry are dropped unless the id has the
-form the navigator gives ids (`entries::valid_id`: `e` followed by a number),
-so a pane message can't carry a path or other text into Rust as an id.
+A pane message is dropped unless every id it carries has the form the
+navigator gives ids (`rows::valid_id`: `e` followed by a number), so it can't
+carry a path or other text into Rust as an id.
 
 ```rust
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
     let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    match &message {
-        PaneMessage::Show { id } | PaneMessage::Close { id } | PaneMessage::Delete { id } if !crate::entries::valid_id(id) => None,
-        _ => Some(message),
-    }
+    let ids: &[&String] = match &message {
+        PaneMessage::Ready | PaneMessage::New => &[],
+        PaneMessage::Select { row } | PaneMessage::Move { row, .. } | PaneMessage::Unpair { row } => &[row],
+        PaneMessage::Pair { page, row, .. } => &[page, row],
+        PaneMessage::Close { page } => &[page],
+    };
+    ids.iter().all(|id| crate::rows::valid_id(id)).then_some(message)
 }
 ```
 
@@ -255,12 +259,12 @@ page reads (`assets/chrome/index.html`).
 - `notice` is a short message, such as why a navigation was refused, or
   empty for none.
 - `pane_open` is whether the menu pane is open.
-- `terminal` is set when a terminal is shown, so there is no page address
-  to display.
-- `empty_page` is set when an empty new page is shown, so the address field
-  asks for an address.
-- `nothing_shown` is set when no entry is shown at all: the address field
-  asks for an address, with a hint. This follows D53, which is provisional.
+- `terminal` is set when the focused page is a terminal, so there is no
+  address to display.
+- `empty_page` is set when the focused page is an empty new page, so the
+  address field asks for an address.
+- `nothing_shown` is set when no row is selected, the empty view (D54): the
+  address field asks for an address, with a hint.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -283,27 +287,33 @@ pub struct ChromeState {
 
 ### The menu pane
 
-The pane is sent the list of navigator entries, each as the pane displays
-it, and a notice. An entry's `detail` is the page's host, or "Terminal" for
-a terminal (`main.rs` uses "Empty" for a page with no host yet). `folder` is
-the folder the entry is in, empty for the top level; `open` is whether the
-entry is open, and `shown` whether it is the one on screen. These field names are single words, so they need no
-renaming.
+The pane is sent the navigator's rows, each as the pane displays it, and a
+notice. A row has its id, its folder (empty for the top level), whether it
+is selected, and its left page and right page (`null` for a single row). A
+page has its id, its title, and a `detail` line: the page's host, or
+"Terminal" for a terminal (`main.rs` uses "Empty" for a page with no host
+yet). These field names are single words, so they need no renaming.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PaneEntry {
+pub struct PanePage {
     pub id: String,
     pub title: String,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneRow {
+    pub id: String,
     pub folder: String,
-    pub open: bool,
-    pub shown: bool,
+    pub selected: bool,
+    pub left: PanePage,
+    pub right: Option<PanePage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaneState {
-    pub entries: Vec<PaneEntry>,
+    pub rows: Vec<PaneRow>,
     pub notice: String,
 }
 ```

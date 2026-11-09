@@ -32,8 +32,7 @@ so each declaration names its generated file.
   address for display in the bar.
 - `content_rules`: the content-blocking rules that enforce the request policy
   for everything a page loads.
-- `entries`: the navigator: which entries exist, which are open, which is
-  shown, and its file.
+- `entries`: reading the navigator's old file, version 1.
 - `ipc`: the messages the bar, the pane and terminals send, and their
   validation.
 - `layout`: where each view sits in the window.
@@ -41,8 +40,8 @@ so each declaration names its generated file.
 - `paste`: checking a paste before it reaches a shell.
 - `policy`: the request policy.
 - `pty`: running a shell on a pseudo-terminal.
-- `rows`: the navigator as rows of one or two pages, the selected row and
-  the focus. It replaces `entries` during M3.
+- `rows`: the navigator: rows of one or two pages, the selected row, the
+  focus, and its file.
 
 ```rust
 #[path = "../tangled/address.rs"]
