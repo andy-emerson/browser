@@ -135,7 +135,7 @@ fn a_row_never_holds_three_pages() {
 ## 2. At most one row is selected
 
 A new navigator and a loaded one have nothing selected (D54), and a loaded
-one keeps its rows as given. `select` of a known row selects it, and
+one keeps its rows as given. With nothing selected, `focus()` is Left. `select` of a known row selects it, and
 selecting another replaces it; an unknown row returns false and leaves the
 selection alone.
 
@@ -145,11 +145,13 @@ fn selection_is_one_row_or_none() {
     let n = Navigator::new();
     assert!(n.rows().is_empty());
     assert_eq!(n.selected(), None);
+    assert_eq!(n.focus(), Side::Left);
     assert!(n.focused_page().is_none());
 
     let mut n = sample();
     assert_eq!(n.rows(), sample_rows().as_slice());
     assert_eq!(n.selected(), None);
+    assert_eq!(n.focus(), Side::Left);
     assert!(n.focused_page().is_none());
 
     assert!(n.select("r2"));
@@ -164,7 +166,8 @@ fn selection_is_one_row_or_none() {
 ## 3. The focus
 
 A single-page row counts as both sides: whichever half is clicked, its only
-page is focused.
+page is focused. Only `focused_page` is checked here: after `click(Right)` on
+a single row, `focus()` may say Right.
 
 ```rust
 #[test]
@@ -238,9 +241,9 @@ fn the_focus_is_not_part_of_the_rows() {
 
 ## 4. New
 
-New makes a terminal in a new single row at the end, selects that row and
-focuses its page, and leaves the other rows alone. It works on an empty
-navigator too.
+New makes a terminal in a new single row at the end, at the top level
+(folder `""`), selects that row and focuses its page, and leaves the other
+rows alone. It works on an empty navigator too.
 
 ```rust
 #[test]
@@ -254,6 +257,7 @@ fn new_makes_a_selected_terminal_row_at_the_end() {
     let last = &n.rows()[4];
     assert_eq!(last.left.id, id);
     assert_eq!(last.left.kind, Kind::Terminal);
+    assert_eq!(last.folder, "");
     assert!(last.right.is_none());
     assert_eq!(n.selected(), Some(last.id.as_str()));
     assert_eq!(n.focus(), Side::Left);
@@ -269,9 +273,9 @@ fn new_makes_a_selected_terminal_row_at_the_end() {
 ## 5. A typed URL
 
 With a row selected, a typed URL navigates the focused page, even a
-terminal (D42): it becomes a web page with that URL, keeps its id, and
-nothing else changes, neither the other rows nor the selection nor the focus.
-The title is not checked: the rule doesn't say whether it is kept.
+terminal (D42): it keeps its id, becomes a web page with that URL, and its
+title becomes empty until the engine reports one. Nothing else changes,
+neither the other rows nor the selection nor the focus.
 
 ```rust
 #[test]
@@ -283,9 +287,10 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     let r1 = &n.rows()[0];
     assert_eq!(r1.left.kind, Kind::Page);
     assert_eq!(r1.left.url, "https://a.example/");
+    assert_eq!(r1.left.title, "");
     want[0].left.kind = Kind::Page;
     want[0].left.url = "https://a.example/".to_string();
-    want[0].left.title = r1.left.title.clone();
+    want[0].left.title = String::new();
     assert_eq!(n.rows(), want.as_slice());
     assert_eq!(n.selected(), Some("r1"));
     assert_eq!(focused(&n).as_deref(), Some("p1"));
@@ -296,15 +301,20 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     assert_eq!(n.typed("https://b.example/"), Typed::Navigated { page: "e2".to_string() });
     let r2 = get(&n, "r2");
     assert_eq!(r2.left, page("e1", Kind::Page));
-    assert_eq!(r2.right.as_ref().unwrap().url, "https://b.example/");
+    let mut e2 = page("e2", Kind::Page);
+    e2.url = "https://b.example/".to_string();
+    e2.title = String::new();
+    assert_eq!(r2.right.as_ref(), Some(&e2));
+    assert_eq!(r2.folder, "Local");
     assert_eq!(n.rows().len(), 4);
     assert_eq!(n.focus(), Side::Right);
     assert_eq!(focused(&n).as_deref(), Some("e2"));
 }
 ```
 
-With nothing selected, a typed URL makes a new page row at the end, selected
-and focused, and leaves the other rows alone.
+With nothing selected, a typed URL makes a new page row at the end, at the
+top level (folder `""`), selected and focused, and leaves the other rows
+alone.
 
 ```rust
 #[test]
@@ -319,6 +329,7 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     assert_eq!(last.left.id, id);
     assert_eq!(last.left.kind, Kind::Page);
     assert_eq!(last.left.url, "https://c.example/");
+    assert_eq!(last.folder, "");
     assert!(last.right.is_none());
     assert_eq!(n.selected(), Some(last.id.as_str()));
     assert_eq!(focused(&n), Some(id));
@@ -332,11 +343,19 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
 ## 6. Moving a row
 
 `to` is the row's place in the list after the move, clamped to the last
-place. The selection and focus follow the row, and an unknown row is refused.
+place. So moving the first of four rows to 1 swaps it with the second, where
+"insert before the row now at 1" would leave the list as it was. The
+selection and focus follow the row, and an unknown row is refused.
 
 ```rust
 #[test]
 fn moving_a_row_reorders_and_clamps() {
+    let mut n = sample();
+    assert!(n.move_row("r1", 1));
+    assert_eq!(row_ids(&n), ["r2", "r1", "r3", "r4"]);
+    assert!(n.move_row("r3", 1));
+    assert_eq!(row_ids(&n), ["r2", "r3", "r1", "r4"]);
+
     let mut n = sample();
     assert!(n.select("r2"));
     n.click(Side::Right);
@@ -403,6 +422,41 @@ fn pairing_out_of_a_pair_leaves_a_single_row() {
 }
 ```
 
+Pairing and the selection. When the page was the selected row's only page,
+that row disappears, the row it was paired into becomes selected, and the
+focus is on the side where it was dropped. When the page left a selected
+pair, the pair, now a single row, stays selected with the focus on Left,
+whichever half was focused and whichever half left.
+
+```rust
+#[test]
+fn pairing_the_selected_rows_only_page_selects_its_new_row() {
+    for side in [Side::Left, Side::Right] {
+        let mut n = sample();
+        assert!(n.select("r4"));
+        assert!(n.pair("p2", "r1", side));
+        assert_eq!(n.selected(), Some("r1"));
+        assert_eq!(n.focus(), side);
+        assert_eq!(focused(&n).as_deref(), Some("p2"));
+    }
+}
+
+#[test]
+fn pairing_out_of_the_selected_pair_keeps_it_selected() {
+    for (leaving, staying) in [("e1", "e2"), ("e2", "e1")] {
+        for clicked in [Side::Left, Side::Right] {
+            let mut n = sample();
+            assert!(n.select("r2"));
+            n.click(clicked);
+            assert!(n.pair(leaving, "r3", Side::Right));
+            assert_eq!(n.selected(), Some("r2"), "{leaving} left, {clicked:?} clicked");
+            assert_eq!(n.focus(), Side::Left, "{leaving} left, {clicked:?} clicked");
+            assert_eq!(focused(&n).as_deref(), Some(staying), "{leaving} left, {clicked:?} clicked");
+        }
+    }
+}
+```
+
 Pairing is refused, with nothing changed, into a two-page row, into the
 page's own row, into a row in another folder (G15), and with an unknown page
 or row. The positive control is that after all of them a valid pairing still
@@ -435,8 +489,9 @@ fn pairing_is_refused_where_it_cannot_apply() {
 ## 8. Unpairing
 
 A pair becomes two single rows in its place, left page first, both in the
-pair's folder. The new row's id is new. On a single row, or an unknown one,
-it is refused.
+pair's folder. The left page stays in the original row, which keeps its id;
+the right page goes into a new row, with a new id, right after it. On a
+single row, or an unknown one, it is refused.
 
 ```rust
 #[test]
@@ -453,17 +508,38 @@ fn unpairing_makes_two_rows_left_first() {
     assert_eq!(rows[1].folder, "Local");
     assert_eq!(rows[2].folder, "Local");
     assert_eq!(&rows[3..], &sample_rows()[2..]);
-    assert_ne!(rows[1].id, rows[2].id);
-    let made: Vec<&String> = [&rows[1].id, &rows[2].id].into_iter().filter(|id| !before_ids.contains(*id)).collect();
-    assert!(!made.is_empty(), "at least one of the two rows has a new id");
-    for id in made {
-        assert!(!before_ids.contains(id));
-    }
+    assert_eq!(rows[1].id, "r2");
+    assert!(!before_ids.contains(&rows[2].id), "the new row's id {} is new", rows[2].id);
 
     let before = snap(&n);
     assert!(!n.unpair("r1"));
     assert!(!n.unpair("x9"));
     assert_eq!(snap(&n), before);
+}
+```
+
+If the pair was selected, the original row stays selected, holding the left
+page, with the focus on Left, whichever half was focused. If another row was
+selected, it stays selected.
+
+```rust
+#[test]
+fn unpairing_the_selected_pair_keeps_its_left_selected() {
+    for clicked in [Side::Left, Side::Right] {
+        let mut n = sample();
+        assert!(n.select("r2"));
+        n.click(clicked);
+        assert!(n.unpair("r2"));
+        assert_eq!(n.selected(), Some("r2"), "{clicked:?} clicked");
+        assert_eq!(n.focus(), Side::Left, "{clicked:?} clicked");
+        assert_eq!(focused(&n).as_deref(), Some("e1"), "{clicked:?} clicked");
+    }
+
+    let mut n = sample();
+    assert!(n.select("r4"));
+    assert!(n.unpair("r2"));
+    assert_eq!(n.selected(), Some("r4"));
+    assert_eq!(focused(&n).as_deref(), Some("p2"));
 }
 ```
 
@@ -486,7 +562,8 @@ fn closing_removes_the_page_and_an_empty_row() {
 }
 ```
 
-When the selected row disappears, nothing is selected (D54). The control:
+When the selected row disappears, nothing is selected (D54), and `focus()`
+is Left, even if the right half was clicked before. The control:
 closing one page of the selected pair keeps it selected, and closing a page
 in another row leaves the selection alone.
 
@@ -499,8 +576,10 @@ fn closing_the_selected_row_selects_nothing() {
     assert_eq!(n.selected(), Some("r2"));
     assert!(n.close("e1"));
     assert_eq!(n.selected(), Some("r2"));
+    n.click(Side::Right);
     assert!(n.close("e2"));
     assert_eq!(n.selected(), None);
+    assert_eq!(n.focus(), Side::Left);
     assert!(n.focused_page().is_none());
 }
 ```
@@ -634,13 +713,18 @@ operation above, with ids picked from the current rows or unknown. After each
 operation the model's invariants are checked:
 
 - page ids are unique among pages, and row ids among rows;
-- the selection is a row that exists, or none;
+- the selection is a row that exists, or none, and with none `focus()` is
+  Left;
 - whenever a row is selected, the focused page exists and is in that row;
 - no row is empty and none holds more than two pages (the type ensures both;
   the check reads the rows to confirm they are whole).
 
 Each operation's result is also checked against what the rules say it
 should be, and an operation that returns false must have changed nothing.
+New, a typed URL, pairing and unpairing are checked further, as their tests
+above pin them: new rows are at the top level, a navigated page's title is
+empty, pairing and unpairing move the selection and focus as stated, and an
+unpaired row keeps its id with the right page in a new row after it.
 
 The generator is a 64-bit linear congruential generator with Knuth's MMIX
 constants; its high bits are used, since the low ones of an LCG cycle
@@ -678,7 +762,7 @@ fn check_invariants(n: &Navigator, step: usize) {
         assert!(!r.left.id.is_empty() && r.right.as_ref().is_none_or(|p| !p.id.is_empty()), "step {step}");
     }
     match n.selected() {
-        None => {}
+        None => assert_eq!(n.focus(), Side::Left, "step {step}: nothing selected but the focus is Right"),
         Some(sel) => {
             let r = n.rows().iter().find(|r| r.id == sel).unwrap_or_else(|| panic!("step {step}: selected {sel} is gone"));
             let f = n.focused_page().unwrap_or_else(|| panic!("step {step}: a row is selected but no page is focused"));
@@ -714,13 +798,26 @@ fn random_operations_keep_the_invariants() {
             2 => {
                 let id = n.new_terminal();
                 assert_eq!(focused(&n), Some(id), "step {step}");
+                let last = n.rows().last().unwrap();
+                assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
+                assert_eq!(last.folder, "", "step {step}");
                 (true, true)
             }
             3 => {
                 let was = before.focused.clone();
                 match (n.typed("https://r.example/"), was) {
-                    (Typed::Navigated { page }, Some(f)) => assert_eq!(page, f, "step {step}"),
-                    (Typed::NewRow { .. }, None) => {}
+                    (Typed::Navigated { page }, Some(f)) => {
+                        assert_eq!(page, f, "step {step}");
+                        assert_eq!(n.focused_page().unwrap().title, "", "step {step}");
+                        assert_eq!(n.selected(), before.selected.as_deref(), "step {step}");
+                        assert_eq!(n.rows().len(), before.rows.len(), "step {step}");
+                    }
+                    (Typed::NewRow { page }, None) => {
+                        let last = n.rows().last().unwrap();
+                        assert_eq!(last.left.id, page, "step {step}");
+                        assert_eq!(last.folder, "", "step {step}");
+                        assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
+                    }
                     (t, was) => panic!("step {step}: typed gave {t:?} with focus {was:?}"),
                 }
                 assert_eq!(n.focused_page().unwrap().url, "https://r.example/", "step {step}");
@@ -735,6 +832,7 @@ fn random_operations_keep_the_invariants() {
                 let p = pick(&mut rng, &pages);
                 let r = pick(&mut rng, &rows);
                 let side = rng.side();
+                let from = row_of(&n, &p).map(|x| (x.id.clone(), x.right.is_some()));
                 let expected = match (row_of(&n, &p), n.rows().iter().find(|x| x.id == r)) {
                     (Some(from), Some(into)) => from.id != into.id && into.right.is_none() && from.folder == into.folder,
                     _ => false,
@@ -747,13 +845,41 @@ fn random_operations_keep_the_invariants() {
                         Side::Right => &into.right.as_ref().unwrap().id,
                     };
                     assert_eq!(landed, &p, "step {step}");
+                    let (from, was_pair) = from.unwrap();
+                    if before.selected.as_deref() == Some(from.as_str()) {
+                        if was_pair {
+                            assert_eq!(n.selected(), Some(from.as_str()), "step {step}");
+                            assert_eq!(n.focus(), Side::Left, "step {step}");
+                        } else {
+                            assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+                            assert_eq!(n.focus(), side, "step {step}");
+                            assert_eq!(focused(&n), Some(p.clone()), "step {step}");
+                        }
+                    }
                 }
                 (ok, expected)
             }
             6 => {
                 let r = pick(&mut rng, &rows);
                 let expected = n.rows().iter().any(|x| x.id == r && x.right.is_some());
-                (n.unpair(&r), expected)
+                let ok = n.unpair(&r);
+                if ok {
+                    let i = before.rows.iter().position(|x| x.id == r).unwrap();
+                    let old = &before.rows[i];
+                    let (kept, made) = (&n.rows()[i], &n.rows()[i + 1]);
+                    assert_eq!(kept.id, r, "step {step}");
+                    assert_eq!(&kept.left, &old.left, "step {step}");
+                    assert!(kept.right.is_none(), "step {step}");
+                    assert_eq!(Some(&made.left), old.right.as_ref(), "step {step}");
+                    assert!(made.right.is_none(), "step {step}");
+                    assert_eq!(made.folder, old.folder, "step {step}");
+                    assert_eq!(kept.folder, old.folder, "step {step}");
+                    if before.selected.as_deref() == Some(r.as_str()) {
+                        assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+                        assert_eq!(n.focus(), Side::Left, "step {step}");
+                    }
+                }
+                (ok, expected)
             }
             7 => {
                 // Unknown ids into every operation that takes one.
