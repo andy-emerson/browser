@@ -117,6 +117,13 @@ the `if-top-url` list of the exception rule below.
 const LOOPBACK_PAGES: &[&str] = &[r"^https?://"];
 ```
 
+The schemes a local app may use to reach the local machine, for the
+exception rule below.
+
+```rust
+const LOOPBACK_SCHEMES: &[&str] = &[r"^https?://", r"^wss?://"];
+```
+
 ## Kinds of load
 
 These are WebKit's names for the kinds of load a page makes itself. The
@@ -171,20 +178,41 @@ pub fn rules_json() -> String {
 WebKit applies the rules in order, and order is how exceptions are written:
 an `ignore-previous-rules` action undoes the blocks of the rules before it
 that matched, and has no effect on rules after it. So the list is built in
-four parts.
+five parts.
 
-First, plain HTTP and unencrypted WebSockets are blocked for every page,
+First, every scheme is blocked except the ones the policy can allow for a
+subresource. The policy refuses every scheme it doesn't name (`ftp:`,
+`mailto:`, app schemes and the rest), along with `javascript:`, `file:` and
+`about:` pages other than `about:blank` and `about:srcdoc`, and the rules
+must never be looser than the policy. A list of schemes to block could
+never be complete, so instead everything is blocked, by a URL filter that
+matches every URL, and the schemes the policy can allow are let through by
+an `ignore-previous-rules` rule each: `http:` and `https:` (one pattern,
+`^https?:`), `ws:` and `wss:`, `data:` and `blob:`, and the two `about:`
+pages, matched as the whole URL, as the policy matches them. These
+exceptions come before every other rule, so they lift only this first
+block; whatever the later rules block for these schemes stays blocked.
+WebKit's rule regexes have no alternation, so each exception is a rule of
+its own.
+
+```rust
+const ALLOWED_SCHEMES: &[&str] = &[r"^https?:", r"^wss?:", r"^data:", r"^blob:", r"^about:blank$", r"^about:srcdoc$"];
+```
+
+Second, plain HTTP and unencrypted WebSockets are blocked for every page,
 first- or third-party (D9, D20).
 
-Second, the local machine and local network are blocked for third-party
+Third, the local machine and local network are blocked for third-party
 loads only, so a page's own host stays reachable. The patterns are
 `localhost`, then one pattern per local suffix (any host ending in the
-suffix, with an optional trailing dot), then the `LOCAL_NETWORK` list. After
-these, `file:` is blocked for every page.
+suffix, with an optional trailing dot), then the `LOCAL_NETWORK` list.
 
 ```rust
 fn rules() -> Vec<Value> {
-    let mut rules = Vec::new();
+    let mut rules = block(".*", false);
+    for p in ALLOWED_SCHEMES {
+        rules.push(json!({ "trigger": { "url-filter": p }, "action": { "type": "ignore-previous-rules" } }));
+    }
     rules.extend(block(r"^http:", false));
     rules.extend(block(r"^ws:", false));
     let suffixes = crate::policy::LOCAL_SUFFIXES.iter().map(|s| format!(r"[^/:@]*{}\.?[:/]", s.replace('.', r"\.")));
@@ -192,10 +220,9 @@ fn rules() -> Vec<Value> {
     for p in local {
         rules.extend(block(&format!("{ANY_SCHEME}{p}"), true));
     }
-    rules.extend(block(r"^file:", false));
 ```
 
-Third, the one exception: a local app's own requests back to the local
+Fourth, the one exception: a local app's own requests back to the local
 machine. For each loopback host there is a rule that matches requests to that
 host, but only when the top page is itself on a loopback host
 (`if-top-url`), and that ignores the previous rules. This lifts the plain
@@ -204,17 +231,27 @@ no resource type, so it covers every kind of load the blocks did. It does not
 lift the block on the LAN: a local app's request to `192.168.1.1` matches no
 loopback pattern, so it stays blocked.
 
+Because it ignores every previous rule, it would also lift the first block,
+on schemes the policy refuses. So it matches only the schemes the policy
+lets a local app use to reach the local machine, `http:`, `https:`, `ws:`
+and `wss:` (`LOOPBACK_SCHEMES`), and not any scheme: a local app's request
+to `ftp://localhost/` stays blocked, as the policy refuses it. Without
+alternation that is two scheme patterns, each joined with each loopback
+host.
+
 The policy judges this case by the initiator, the page making the request;
 the rules can only judge it by the top page. For a request made from inside
 a frame, the two can be different pages.
 
 ```rust
     let pages: Vec<String> = LOOPBACK_PAGES.iter().flat_map(|s| LOOPBACK.iter().map(move |h| format!("{s}{h}"))).collect();
-    for p in LOOPBACK {
-        rules.push(json!({
-            "trigger": { "url-filter": format!("{ANY_SCHEME}{p}"), "if-top-url": pages },
-            "action": { "type": "ignore-previous-rules" }
-        }));
+    for s in LOOPBACK_SCHEMES {
+        for p in LOOPBACK {
+            rules.push(json!({
+                "trigger": { "url-filter": format!("{s}{p}"), "if-top-url": pages },
+                "action": { "type": "ignore-previous-rules" }
+            }));
+        }
     }
 ```
 
