@@ -36,38 +36,57 @@
 //! file submodules must be converted too, or be declared with a `#[path]`
 //! back into `src/`.
 //!
-//! Symbolic links are never followed. The source search skips them, and a
-//! link anywhere on the way to a file this would write is an error, so
-//! nothing is ever written or deleted through one.
+//! Symbolic links are never followed. The source search skips them, a
+//! `b.tests.md` that is a link is an error (rather than a module silently
+//! without its tests), and a link anywhere on the way to a file this would
+//! write is an error, so nothing is ever written or deleted through one.
 //!
 //! # Which blocks
 //!
 //! Only fenced code blocks whose info string is exactly `rust`, opened with
 //! three or more backticks or tildes at column 0, are tangled. Clearly other
-//! info strings (`text`, `toml`, none) are prose. Fences are matched as
-//! CommonMark matches them, so a fence shown inside a longer fence stays
-//! prose. Because a block the reader takes for code must never be silently
-//! left out, these are errors:
+//! info strings (`text`, `toml`, none) are prose. A fence is closed as
+//! CommonMark closes it, so a fence shown inside a longer fence stays prose,
+//! and every line inside a fence is that block's content.
 //!
-//! - a near-miss info string, in any case: `Rust`, `rs`, `rust,ignore`,
-//!   `rust ignore`, `rust,no_run`, `{.rust}` (any whose first word is
-//!   `rust` or `rs` and that is not exactly `rust`);
-//! - a `rust` fence indented by spaces or tabs, or inside a blockquote;
-//! - a `rust` fence inside an HTML comment (`<!--` at the start of a line,
-//!   up to the line holding `-->`);
+//! This is not a Markdown parser. Outside fences, layouts the project never
+//! uses are refused rather than interpreted, so a mistake can neither hide
+//! code nor change what is compiled. These are errors:
+//!
+//! - a fence (any info string) not at column 0: indented by spaces or tabs,
+//!   or after a list marker (`-`, `*`, `+`, `1.`, `1)`);
+//! - a fence (any info string) on a blockquote line (`>`);
+//! - a line beginning an HTML block: a `<` at the start of a line, after up
+//!   to three spaces. HTML comments are included. A `<` later in a line is
+//!   fine;
+//! - an info string with `rs`, or a word starting with `rust`, in any case
+//!   and any form other than exactly `rust` (words are runs of letters and
+//!   digits): `Rust`, `rs`, `rust,ignore`, `rust ignore`, `rust-ignore`,
+//!   `rust:ignore`, `{.rust}`, `{#x .rust}`, `text rust`, and `rust` with a
+//!   space before or after. `trust` and `crust-notes` are prose;
 //! - any fence, `rust` or not, that is never closed;
 //! - a bare CR line ending. CRLF works like LF, and a leading UTF-8 byte
 //!   order mark is dropped.
 //!
 //! Blocks are joined in order; there are no named chunks.
 //!
+//! # No documentation in code
+//!
+//! The prose is the documentation, so the code of a module and of its tests
+//! file may hold no doc comment (`///`, `//!`, `/**`, `/*!`; `////` and
+//! `/***` are plain comments) and no `#[doc ...]` or `#![doc ...]`
+//! attribute. Plain comments are fine.
+//!
 //! # Tests only in `.tests.md`
 //!
-//! A module's own blocks may not declare `mod tests` (with any visibility,
-//! inline or as `mod tests;`) or put a `#[cfg(test)]` on any `mod`, nor
-//! carry `#![cfg(test)]`. Tests belong in the `.tests.md` file, whose module
-//! the tangler declares. `#[cfg(test)]` on anything else (a `use`, say) is
-//! allowed. Comments and string literals are not searched.
+//! A module's own code may not declare `mod tests` (with any visibility,
+//! inline or as `mod tests;`), carry a `#[test]` attribute, or carry a
+//! `#[cfg(...)]` whose predicate mentions `test` in any way (`not(test)`
+//! included) on anything but a `use` item; a `#![cfg(...)]` mentioning
+//! `test` is refused too. Tests belong in the `.tests.md` file, whose module
+//! the tangler declares. A `cfg` that does not name `test` (a platform, or
+//! `feature = "test-hooks"`) is allowed. Comments and string literals are
+//! not searched for any of these.
 //!
 //! # Lines and markers
 //!
@@ -116,6 +135,7 @@ pub fn tangle_file(md_path: &Path, md_text: &str, tests_text: Option<&str>) -> R
         .ok_or_else(|| format!("{name}: not a UTF-8 .md file name"))?;
 
     let mut module = tangle_text(&name, md_text)?;
+    check_no_docs(&name, &module)?;
     check_no_tests(&name, &module)?;
 
     let tests = match tests_text {
@@ -124,6 +144,7 @@ pub fn tangle_file(md_path: &Path, md_text: &str, tests_text: Option<&str>) -> R
             let tests_path = md_path.with_file_name(format!("{stem}.tests.md"));
             let tests_name = slash(&tests_path);
             let tests = tangle_text(&tests_name, text)?;
+            check_no_docs(&tests_name, &tests)?;
             module.push_str(&format!("// md: {tests_name}\n"));
             module.push_str(&format!("#[cfg(test)] #[path = \"{stem}.tests.rs\"] mod tests;\n"));
             Some(tests)
@@ -139,11 +160,10 @@ enum Kind {
     Prose,
 }
 
-/// An open fence: its character, run length, blockquote depth, kind and line.
+/// An open fence: its character, run length, kind and line.
 struct Open {
     ch: char,
     len: usize,
-    depth: usize,
     kind: Kind,
     line: usize,
 }
@@ -158,7 +178,6 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
 
     let mut out = String::new();
     let mut open: Option<Open> = None;
-    let mut comment: Option<usize> = None;
 
     for (i, raw) in text.split_terminator('\n').enumerate() {
         let n = i + 1;
@@ -171,51 +190,31 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             } else if f.kind == Kind::Code {
                 out.push_str(line);
             }
-        } else if comment.is_some() {
-            if looks_like_rust_fence(line) {
-                return err("a ```rust fence inside an HTML comment is not tangled; move it out of the comment");
-            }
-            if line.contains("-->") {
-                comment = None;
-            }
-        } else {
-            let (depth, rest) = strip_quotes(line);
-            let indent = rest.len() - rest.trim_start_matches(' ').len();
-            let opener = if rest.starts_with(|c: char| c.is_whitespace() && c != ' ') || indent > 3 {
-                None
-            } else {
-                fence(&rest[indent..])
+        } else if let Some((ch, len, info)) = fence(line) {
+            let kind = match classify(info) {
+                Info::Rust => Kind::Code,
+                Info::NearMiss => {
+                    return err(&format!("info string {info:?} looks like Rust but is not exactly `rust`; write `rust`, or a non-Rust info string such as `text`"))
+                }
+                Info::Other => Kind::Prose,
             };
-            match opener {
-                Some((ch, len, info)) => {
-                    let kind = match classify(info) {
-                        Info::Rust if depth > 0 => return err("a ```rust fence in a blockquote is not tangled; start it at column 0"),
-                        Info::Rust if indent > 0 => return err("an indented ```rust fence is not tangled; start it at column 0"),
-                        Info::Rust => Kind::Code,
-                        Info::NearMiss => {
-                            return err(&format!("info string {info:?} looks like Rust but is not exactly `rust`; write `rust`, or a non-Rust info string such as `text`"))
-                        }
-                        Info::Other => Kind::Prose,
-                    };
-                    if kind == Kind::Code {
-                        out.push_str(&format!("// md: {name}:{n}"));
-                    } else if n == 1 {
-                        out.push_str(&header(name));
-                    }
-                    open = Some(Open { ch, len, depth, kind, line: n });
-                }
-                None => {
-                    if looks_like_rust_fence(line) {
-                        return err("an indented ```rust fence is not tangled; start it at column 0");
-                    }
-                    let rest = rest.trim_start_matches(' ');
-                    if indent <= 3 && rest.starts_with("<!--") && !rest[4..].contains("-->") {
-                        comment = Some(n);
-                    }
-                    if n == 1 {
-                        out.push_str(&header(name));
-                    }
-                }
+            if kind == Kind::Code {
+                out.push_str(&format!("// md: {name}:{n}"));
+            } else if n == 1 {
+                out.push_str(&header(name));
+            }
+            open = Some(Open { ch, len, kind, line: n });
+        } else {
+            match container_fence(line) {
+                Some(true) => return err("a fence on a blockquote line is not used in this project; start the fence at column 0, outside the quote"),
+                Some(false) => return err("a fence not at column 0 (indented, or in a list item) is not used in this project; start it at column 0"),
+                None => {}
+            }
+            if line.len() - line.trim_start_matches(' ').len() <= 3 && line.trim_start_matches(' ').starts_with('<') {
+                return err("a line starting with `<` begins an HTML block (comments included), which this project does not use; reword it, or put it in a ```text fence");
+            }
+            if n == 1 {
+                out.push_str(&header(name));
             }
         }
         out.push('\n');
@@ -231,25 +230,46 @@ fn header(name: &str) -> String {
     format!("// Generated from {name} by tangle/tangle.rs. Edit the Markdown, not this file.")
 }
 
-/// Strips blockquote markers (`>`, each after up to three spaces and with
-/// one optional space after it). Returns how many, and the rest.
-fn strip_quotes(line: &str) -> (usize, &str) {
+/// Whether `line`, which does not open a fence at column 0, holds one once
+/// indentation, blockquote markers and list markers are set aside: `None`
+/// if not, otherwise whether a blockquote marker was among them.
+fn container_fence(line: &str) -> Option<bool> {
     let mut rest = line;
-    let mut depth = 0;
+    let mut quoted = false;
     loop {
-        let t = rest.trim_start_matches(' ');
-        if rest.len() - t.len() > 3 || !t.starts_with('>') {
-            return (depth, rest);
+        let t = rest.trim_start();
+        if let Some(t) = t.strip_prefix('>') {
+            quoted = true;
+            rest = t;
+        } else if let Some(t) = strip_list_marker(t) {
+            rest = t;
+        } else if t.len() != rest.len() {
+            rest = t;
+        } else {
+            break;
         }
-        rest = &t[1..];
-        rest = rest.strip_prefix(' ').unwrap_or(rest);
-        depth += 1;
     }
+    fence(rest).map(|_| quoted)
+}
+
+/// `s` after a list marker (`-`, `*`, `+`, or up to nine digits and `.` or
+/// `)`) that is followed by whitespace, or `None` if `s` starts with none.
+fn strip_list_marker(s: &str) -> Option<&str> {
+    let digits = s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let marker = if s.starts_with(['-', '*', '+']) {
+        1
+    } else if (1..=9).contains(&digits) && s[digits..].starts_with(['.', ')']) {
+        digits + 1
+    } else {
+        return None;
+    };
+    let rest = &s[marker..];
+    rest.starts_with(char::is_whitespace).then_some(rest)
 }
 
 /// A fence opener at the start of `s`: three or more backticks or tildes,
 /// then the info string. Returns the character, the run length and the
-/// trimmed info string.
+/// info string exactly as written (untrimmed).
 fn fence(s: &str) -> Option<(char, usize, &str)> {
     let ch = s.chars().next()?;
     if ch != '`' && ch != '~' {
@@ -259,7 +279,7 @@ fn fence(s: &str) -> Option<(char, usize, &str)> {
     if len < 3 {
         return None;
     }
-    let info = s[len..].trim();
+    let info = &s[len..];
     if ch == '`' && info.contains('`') {
         return None;
     }
@@ -272,42 +292,29 @@ enum Info {
     Other,
 }
 
+/// `rust`, exactly, is Rust. An info string with any other word (a run of
+/// letters and digits) that is `rs` or starts with `rust`, in any case, is a
+/// near miss; everything else is prose.
 fn classify(info: &str) -> Info {
     if info == "rust" {
         return Info::Rust;
     }
     let lower = info.to_ascii_lowercase();
-    let first = lower
-        .trim_start_matches(['{', '.'])
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '{' | '}'))
-        .next()
-        .unwrap_or("");
-    if first == "rust" || first == "rs" {
+    if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "rs" || w.starts_with("rust")) {
         Info::NearMiss
     } else {
         Info::Other
     }
 }
 
-/// Whether `line`, once any indentation and blockquote markers are set
-/// aside, opens a fence whose info string is `rust` or a near miss.
-fn looks_like_rust_fence(line: &str) -> bool {
-    let rest = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
-    matches!(fence(rest), Some((_, _, info)) if !matches!(classify(info), Info::Other))
-}
-
-/// Whether `line` closes the fence `f`: the same blockquote depth, up to
-/// three spaces, a run of at least the opener's length, then only spaces.
+/// Whether `line` closes the fence `f`: up to three spaces, a run of at
+/// least the opener's length, then only whitespace.
 fn closes(line: &str, f: &Open) -> bool {
-    let (depth, rest) = strip_quotes(line);
-    if depth != f.depth {
-        return false;
-    }
-    let indent = rest.len() - rest.trim_start_matches(' ').len();
+    let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
         return false;
     }
-    let rest = &rest[indent..];
+    let rest = &line[indent..];
     let run = rest.len() - rest.trim_start_matches(f.ch).len();
     run >= f.len && rest[run..].trim().is_empty()
 }
@@ -320,10 +327,31 @@ fn closes(line: &str, f: &Open) -> bool {
 enum Tok {
     Ident(String),
     Punct(char),
+    /// A doc comment: `///`, `//!`, `/**` or `/*!`.
+    Doc,
     Other,
 }
 
-/// Refuses `mod tests` and `#[cfg(test)]` on a `mod` in a module's code.
+/// Refuses doc comments and `#[doc]` / `#![doc]` attributes in code.
+fn check_no_docs(name: &str, code: &str) -> Result<(), String> {
+    let toks = lex(code);
+    let ident = |i: usize, s: &str| matches!(toks.get(i), Some((Tok::Ident(x), _)) if x == s);
+    let punct = |i: usize, c: char| matches!(toks.get(i), Some((Tok::Punct(x), _)) if *x == c);
+    for i in 0..toks.len() {
+        let line = toks[i].1;
+        if toks[i].0 == Tok::Doc {
+            return Err(format!("{name}:{line}: a doc comment in code; write the documentation as prose around the block, or use a plain `//` comment"));
+        }
+        let open = i + 1 + punct(i + 1, '!') as usize;
+        if punct(i, '#') && punct(open, '[') && ident(open + 1, "doc") {
+            return Err(format!("{name}:{line}: a `doc` attribute in code; write the documentation as prose around the block"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses test code in a module's own code: `mod tests`, `#[test]`, and a
+/// `cfg` attribute whose predicate mentions `test` on anything but a `use`.
 fn check_no_tests(name: &str, code: &str) -> Result<(), String> {
     let toks = lex(code);
     let ident = |i: usize, s: &str| matches!(toks.get(i), Some((Tok::Ident(x), _)) if x == s);
@@ -334,23 +362,28 @@ fn check_no_tests(name: &str, code: &str) -> Result<(), String> {
         if ident(i, "mod") && ident(i + 1, "tests") {
             return Err(format!("{name}:{line}: `mod tests` belongs in the .tests.md file, which the tangler declares"));
         }
-        // #[cfg(...)] or #![cfg(...)] mentioning `test` and not `not`.
         if !punct(i, '#') {
             continue;
         }
         let inner = punct(i + 1, '!');
         let open = i + 1 + inner as usize;
-        if !(punct(open, '[') && ident(open + 1, "cfg") && punct(open + 2, '(')) {
+        if !punct(open, '[') {
+            continue;
+        }
+        if ident(open + 1, "test") && punct(open + 2, ']') {
+            return Err(format!("{name}:{line}: `#[test]` belongs in the .tests.md file"));
+        }
+        // #[cfg(...)] or #![cfg(...)] mentioning `test` anywhere.
+        if !(ident(open + 1, "cfg") && punct(open + 2, '(')) {
             continue;
         }
         let close = matching(&toks, open + 2);
         let pred = &toks[open + 3..close.min(toks.len())];
-        let has = |s: &str| pred.iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == s));
-        if !has("test") || has("not") {
+        if !pred.iter().any(|(t, _)| matches!(t, Tok::Ident(x) if x == "test")) {
             continue;
         }
         if inner {
-            return Err(format!("{name}:{line}: `#![cfg(test)]` makes the module test-only; tests belong in the .tests.md file"));
+            return Err(format!("{name}:{line}: a `#![cfg(...)]` mentioning `test` in a module; test code belongs in the .tests.md file"));
         }
         // Skip the rest of this attribute, any further attributes, and a visibility.
         let mut j = matching(&toks, open) + 1;
@@ -363,8 +396,8 @@ fn check_no_tests(name: &str, code: &str) -> Result<(), String> {
                 j = matching(&toks, j) + 1;
             }
         }
-        if ident(j, "mod") {
-            return Err(format!("{name}:{line}: `#[cfg(test)]` on a `mod`: test code belongs in the .tests.md file"));
+        if !ident(j, "use") {
+            return Err(format!("{name}:{line}: a `#[cfg(...)]` mentioning `test` on something other than a `use`; test code belongs in the .tests.md file"));
         }
     }
     Ok(())
@@ -389,7 +422,7 @@ fn matching(toks: &[(Tok, usize)], open: usize) -> usize {
 }
 
 /// A rough Rust lexer: identifiers and punctuation with their lines.
-/// Comments are dropped, and literals (strings, raw strings, characters,
+/// Plain comments are dropped, doc comments become `Tok::Doc`, and literals (strings, raw strings, characters,
 /// numbers) become `Tok::Other`, so neither is searched.
 fn lex(code: &str) -> Vec<(Tok, usize)> {
     let c: Vec<char> = code.chars().collect();
@@ -411,10 +444,20 @@ fn lex(code: &str) -> Vec<(Tok, usize)> {
         if ch.is_whitespace() {
             bump!();
         } else if ch == '/' && next == Some('/') {
+            // `///` (not `////`) and `//!` are doc comments.
+            let third = c.get(i + 2).copied();
+            if third == Some('!') || (third == Some('/') && c.get(i + 3) != Some(&'/')) {
+                toks.push((Tok::Doc, line));
+            }
             while i < c.len() && c[i] != '\n' {
                 i += 1;
             }
         } else if ch == '/' && next == Some('*') {
+            // `/**` (not `/***` or `/**/`) and `/*!` are doc comments.
+            let third = c.get(i + 2).copied();
+            if third == Some('!') || (third == Some('*') && !matches!(c.get(i + 3), Some('*' | '/'))) {
+                toks.push((Tok::Doc, line));
+            }
             let mut depth = 0;
             while i < c.len() {
                 if c[i] == '/' && c.get(i + 1) == Some(&'*') {
@@ -563,6 +606,11 @@ pub fn tangle_tree(package_root: &Path) -> Result<Vec<PathBuf>, String> {
             return Err(format!("{name}: {} exists too; a module has one source, so remove the stale one", slash(&twin)));
         }
         let tests_rel = rel.with_file_name(format!("{stem}.tests.md"));
+        // The search skips links, so a linked tests file would otherwise
+        // leave the module silently without its tests.
+        if fs::symlink_metadata(package_root.join(&tests_rel)).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{}: is a symbolic link; a tests file must be a regular file", slash(&tests_rel)));
+        }
         let text = read(package_root, rel)?;
         let tests = if md.contains(&tests_rel) { Some(read(package_root, &tests_rel)?) } else { None };
         let (module, tests_out) = tangle_file(rel, &text, tests.as_deref())?;
