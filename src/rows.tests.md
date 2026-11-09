@@ -167,8 +167,8 @@ fn selection_is_one_row_or_none() {
 ## 3. The focus
 
 A single-page row counts as both sides: whichever half is clicked, its only
-page is focused. Only `focused_page` is checked here: after `click(Right)` on
-a single row, `focus()` may say Right.
+page is focused, and `focus()` stays Left. No hidden side is kept for a
+single row, so nothing remembered there can decide the focus later.
 
 ```rust
 #[test]
@@ -177,9 +177,53 @@ fn a_single_row_counts_as_both_sides() {
     assert!(n.select("r1"));
     assert_eq!(focused(&n).as_deref(), Some("p1"));
     n.click(Side::Right);
+    assert_eq!(n.focus(), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("p1"));
     n.click(Side::Left);
+    assert_eq!(n.focus(), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("p1"));
+}
+```
+
+When one half of the selected pair closes, the row left is a single row, so
+the focus is Left, whichever half was clicked and whichever half closed.
+
+```rust
+#[test]
+fn closing_half_of_the_selected_pair_leaves_the_focus_left() {
+    for (closing, staying) in [("e1", "e2"), ("e2", "e1")] {
+        for clicked in [Side::Left, Side::Right] {
+            let mut n = sample();
+            assert!(n.select("r2"));
+            n.click(clicked);
+            assert!(n.close(closing));
+            assert_eq!(n.focus(), Side::Left, "{closing} closed, {clicked:?} clicked");
+            assert_eq!(focused(&n).as_deref(), Some(staying), "{closing} closed, {clicked:?} clicked");
+        }
+    }
+}
+```
+
+Pairing a page into the selected row, a single row, focuses the dropped
+page, on whichever side it lands. A click on the single row beforehand makes
+no difference: the click on Right before a drop on Left, and the click on
+Left before a drop on Right, are the cases a remembered side would get
+wrong.
+
+```rust
+#[test]
+fn pairing_into_the_selected_row_focuses_the_dropped_page() {
+    for side in [Side::Left, Side::Right] {
+        for clicked in [Side::Left, Side::Right] {
+            let mut n = sample();
+            assert!(n.select("r1"));
+            n.click(clicked);
+            assert!(n.pair("p2", "r1", side));
+            assert_eq!(n.selected(), Some("r1"), "dropped {side:?}, {clicked:?} clicked");
+            assert_eq!(n.focus(), side, "dropped {side:?}, {clicked:?} clicked");
+            assert_eq!(focused(&n).as_deref(), Some("p2"), "dropped {side:?}, {clicked:?} clicked");
+        }
+    }
 }
 ```
 
@@ -716,9 +760,11 @@ operation the model's invariants are checked:
 - page ids are unique among pages, and row ids among rows;
 - the selection is a row that exists, or none, and with none `focus()` is
   Left;
-- whenever a row is selected, the focused page exists and is in that row;
-- no row is empty and none holds more than two pages (the type ensures both;
-  the check reads the rows to confirm they are whole).
+- whenever a row is selected, the focused page is the page on the side
+  `focus()` names in that row, so a single row's focus is Left.
+
+That no row is empty or holds more than two pages is not checked here: a
+`Row` has one left page and an optional right one, so neither can be built.
 
 Each operation's result is also checked against what the rules say it
 should be, and an operation that returns false must have changed nothing.
@@ -759,15 +805,16 @@ fn pick(rng: &mut Lcg, ids: &[String]) -> String {
 
 fn check_invariants(n: &Navigator, step: usize) {
     assert_ids_unique(n);
-    for r in n.rows() {
-        assert!(!r.left.id.is_empty() && r.right.as_ref().is_none_or(|p| !p.id.is_empty()), "step {step}");
-    }
     match n.selected() {
         None => assert_eq!(n.focus(), Side::Left, "step {step}: nothing selected but the focus is Right"),
         Some(sel) => {
             let r = n.rows().iter().find(|r| r.id == sel).unwrap_or_else(|| panic!("step {step}: selected {sel} is gone"));
             let f = n.focused_page().unwrap_or_else(|| panic!("step {step}: a row is selected but no page is focused"));
-            assert!(page_ids(r).contains(&f.id), "step {step}: focused {} not in selected row {sel}", f.id);
+            let on_side = match n.focus() {
+                Side::Left => Some(&r.left),
+                Side::Right => r.right.as_ref(),
+            };
+            assert_eq!(on_side, Some(f), "step {step}: focus {:?} in row {sel} is not the focused page {}", n.focus(), f.id);
         }
     }
 }
@@ -847,6 +894,11 @@ fn random_operations_keep_the_invariants() {
                     };
                     assert_eq!(landed, &p, "step {step}");
                     let (from, was_pair) = from.unwrap();
+                    if before.selected.as_deref() == Some(r.as_str()) {
+                        assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+                        assert_eq!(n.focus(), side, "step {step}");
+                        assert_eq!(focused(&n), Some(p.clone()), "step {step}");
+                    }
                     if before.selected.as_deref() == Some(from.as_str()) {
                         if was_pair {
                             assert_eq!(n.selected(), Some(from.as_str()), "step {step}");
