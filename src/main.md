@@ -742,9 +742,9 @@ again. A notice is always sent, so the same notice twice still shows.
 ```
 
 `push_pane` sends the pane its state (`ipc::PaneState`): every row, with its
-folder, whether it is selected, and its pages, each with its title and a
+folder, whether it is selected, and its pages, each with its title, a
 detail line (the page's host, "Empty" for a page with no host, or
-"Terminal"); and the pane's notice.
+"Terminal") and whether it has a running view; and the pane's notice.
 
 ```rust
     fn push_pane(&self) {
@@ -758,6 +758,7 @@ detail line (the page's host, "Empty" for a page with no host, or
                     .and_then(|u| u.host_str().map(str::to_string))
                     .unwrap_or_else(|| "Empty".to_string()),
             },
+            running: self.running.contains_key(&p.id),
         };
         let rows = self
             .rows
@@ -1236,8 +1237,14 @@ message goes through. The targets are:
 - `type`: keystrokes to the focused terminal, sent through its page as the
   page sends typed input.
 - `screen`: logs the focused terminal's text, as the page reports it.
+- `pane-rects`: logs where the pane's elements are, with the message as a
+  label the tests can wait for. A script of the browser's own, not the pane
+  page's, lists each element with a `data-ub` attribute: the attribute, its
+  rectangle as `[x, y, width, height]`, and whether it can be seen (it has a
+  size, and neither it nor what holds it is hidden or fully transparent).
 
-The last three do nothing when the focused page isn't a terminal.
+`paste`, `type` and `screen` do nothing when the focused page isn't a
+terminal.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -1253,6 +1260,18 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             if let Some(m) = untitled::ipc::parse_pane(&raw) {
                 browser.handle_pane(m);
             }
+        }
+        "pane-rects" => {
+            const RECTS: &str = "[...document.querySelectorAll('[data-ub]')].map((el) => { \
+                const r = el.getBoundingClientRect(); \
+                const seen = r.width > 0 && r.height > 0 \
+                    && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
+                return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; })";
+            let label = message.as_str().unwrap_or("").to_string();
+            let _ = browser.pane.evaluate_script_with_callback(RECTS, move |json| {
+                let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+                testlog::event!("pane-rects", { "label": label, "items": items });
+            });
         }
         "paste" | "type" | "screen" => {
             let Some(id) = browser.focused() else { return };

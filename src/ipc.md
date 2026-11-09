@@ -290,9 +290,10 @@ pub struct ChromeState {
 The pane is sent the navigator's rows, each as the pane displays it, and a
 notice. A row has its id, its folder (empty for the top level), whether it
 is selected, and its left page and right page (`null` for a single row). A
-page has its id, its title, and a `detail` line: the page's host, or
-"Terminal" for a terminal (`main.rs` uses "Empty" for a page with no host
-yet). These field names are single words, so they need no renaming.
+page has its id, its title, a `detail` line (the page's host, or
+"Terminal" for a terminal; `main.rs` uses "Empty" for a page with no host
+yet), and whether it is running, which the pane shows as a dot. These field
+names are single words, so they need no renaming.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -300,6 +301,7 @@ pub struct PanePage {
     pub id: String,
     pub title: String,
     pub detail: String,
+    pub running: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
