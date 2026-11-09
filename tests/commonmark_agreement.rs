@@ -383,6 +383,31 @@ fn the_latest_reviews_cases_are_refused_or_agree() {
     assert!(problems.is_empty(), "{} of {} review cases fail:\n\n{}", problems.len(), bodies.len(), problems.join("\n\n"));
 }
 
+/// A tab after a fence's characters: pulldown-cmark does not close a fence
+/// there, so the tangler must refuse every such line rather than close it.
+#[test]
+fn a_tab_after_a_fence_is_refused_or_agrees() {
+    let mut problems = Vec::new();
+    for tail in ["\t", " \t ", "\t\t"] {
+        for md in [
+            format!("# M\n\n```rust\nfn a() {{}}\n```{tail}\nfn prose_only() {{}}\n```\n"),
+            format!("# M\n\n~~~rust\nfn b() {{}}\n~~~~{tail}\n\n~~~rust\nfn c() {{}}\n~~~\n"),
+            format!("# M\n\n```text\nnote\n```{tail}\n\n```rust\nfn c() {{}}\n```\n"),
+            format!("# M\n\n```text{tail}\nnote\n```\n"),
+        ] {
+            match check(Path::new(MD), &md, None) {
+                Outcome::Refused(_) | Outcome::Agrees => {}
+                Outcome::Disagrees(e) => problems.push(format!("{e}\n--- document ---\n{md}")),
+                Outcome::Panicked(e) => problems.push(format!("the tangler panicked: {e}\n--- document ---\n{md}")),
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+    // Control: with spaces instead, the tangler accepts and agrees.
+    let md = "# M\n\n```rust\nfn a() {}\n```  \n\n```text\nnote\n``` \n";
+    assert!(matches!(check(Path::new(MD), md, None), Outcome::Agrees), "control: spaces after closers agree");
+}
+
 // ---------------------------------------------------------------------------
 // A generated corpus.
 // ---------------------------------------------------------------------------
@@ -485,12 +510,15 @@ fn gen_doc(r: &mut Rng) -> String {
 
 #[test]
 fn generated_documents_the_tangler_accepts_agree_with_commonmark() {
-    const DOCS: usize = 40_000;
-    let mut r = Rng(0x5eed_d52c_0de5_0001);
+    // AGREEMENT_SEED and AGREEMENT_DOCS override the corpus for one-off
+    // runs; the defaults are what the suite runs.
+    let docs: usize = std::env::var("AGREEMENT_DOCS").ok().and_then(|s| s.parse().ok()).unwrap_or(40_000);
+    let seed: u64 = std::env::var("AGREEMENT_SEED").ok().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0x5eed_d52c_0de5_0001);
+    let mut r = Rng(seed | 1);
     let mut seen = HashSet::new();
     let (mut accepted, mut refused) = (0, 0);
     let mut failures = Vec::new();
-    for _ in 0..DOCS {
+    for _ in 0..docs {
         let md = gen_doc(&mut r);
         if !seen.insert(md.clone()) {
             continue;
@@ -507,7 +535,7 @@ fn generated_documents_the_tangler_accepts_agree_with_commonmark() {
     }
     let distinct = seen.len();
     let stats = format!(
-        "generated {DOCS} documents, {distinct} distinct; the tangler accepted {accepted} and refused {refused}; {} disagree or panic",
+        "seed {seed:#x}: generated {docs} documents, {distinct} distinct; the tangler accepted {accepted} and refused {refused}; {} disagree or panic",
         failures.len()
     );
     eprintln!("{stats}");

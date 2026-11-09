@@ -60,7 +60,7 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
     m("# M\n\n```rust\n#[cfg(test)]\nuse std::time::Duration;\n#[cfg(not(test))] use std::cell::Cell;\n#[cfg(target_os = \"linux\")]\nmod linux {}\n#[cfg(unix)]\nmod device {}\n#[cfg(not(target_os = \"linux\"))]\npub fn other() {}\n#[cfg(feature = \"test-hooks\")]\npub fn hook() {}\n#[cfg(not(feature = \"test-hooks\"))]\npub fn no_hook() {}\nconst S: &str = \"#[test] #[cfg(test)] fn x()\";\n// #[test] in a comment\n```\n");
 
     // Claim 10.
-    for tail in [" ", "   ", "\t", " \t ", "\t\t"] {
+    for tail in [" ", "   "] {
         m(&format!("# M\n\n```rust\nfn a() {{}}\n```{tail}\nfn prose_only() {{}}\n\n~~~rust\nfn b() {{}}\n~~~~{tail}\n\n```text\nnote\n```{tail}\n\n```rust\nfn c() {{}}\n```\n"));
     }
     m("# M\n\n```rust\n#[rustfmt::skip]\npub fn a() {}\n#[test_case]\npub fn b() {}\n#[test::helper]\npub fn c() {}\n#[allow(unused)]\npub fn d() {}\n#[my::testing]\npub fn e() {}\n```\n");

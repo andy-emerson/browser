@@ -806,13 +806,33 @@ fn odd_whitespace_on_fence_lines_is_refused_in_tests_files_too() {
 }
 
 #[test]
-fn a_closing_fence_followed_by_spaces_or_tabs_still_closes() {
-    // Control: CommonMark allows spaces and tabs after a closer.
-    for tail in [" ", "   ", "\t", " \t ", "\t\t"] {
+fn a_closing_fence_followed_by_spaces_still_closes() {
+    // Control: spaces after a closer are allowed and ignored.
+    for tail in [" ", "   "] {
         let md = format!("# M\n\n```rust\nfn a() {{}}\n```{tail}\nfn prose_only() {{}}\n\n~~~rust\nfn b() {{}}\n~~~~{tail}\n\n```text\nnote\n```{tail}\n\n```rust\nfn c() {{}}\n```\n");
         let out = accepted(&md, &format!("closers followed by {tail:?}"));
         assert_eq!(code_lines(&out), vec!["fn a() {}", "fn b() {}", "fn c() {}"], "closers followed by {tail:?}");
     }
+}
+
+#[test]
+fn a_tab_after_the_fence_characters_is_an_error() {
+    // Parsers disagree on whether a tab after a closer closes the fence
+    // (pulldown-cmark, used by rustdoc and mdBook, does not), and the project
+    // never writes one, so a tab after a fence's characters is an error on
+    // any fence line, naming that line.
+    for tail in ["\t", " \t ", "\t\t", "  \t"] {
+        refused(&format!("# M\n\n```rust\nfn a() {{}}\n```{tail}\nfn b() {{}}\n```\n"), Some(5), &format!("rust closer ``` then {tail:?}"));
+        refused(&format!("# M\n\n~~~rust\nfn a() {{}}\n~~~~{tail}\n"), Some(5), &format!("rust closer ~~~~ then {tail:?}"));
+        refused(&format!("# M\n\n```text\nnote\n```{tail}\n\n```rust\nfn c() {{}}\n```\n"), Some(5), &format!("prose closer then {tail:?}"));
+        refused(&format!("# M\n\n```{tail}\nnote\n```\n"), Some(3), &format!("opener ``` then {tail:?}"));
+        refused(&format!("# M\n\n```text{tail}\nnote\n```\n"), Some(3), &format!("opener ```text then {tail:?}"));
+        refused(&format!("# M\n\n~~~rust{tail}\nfn a() {{}}\n~~~\n"), Some(3), &format!("opener ~~~rust then {tail:?}"));
+    }
+    refused_in_tests("# tests\n\n```rust\nuse super::*;\n```\t\n#[test] fn t() {}\n```\n", 5, "a closer then a tab in a tests file");
+    // Control: a tab inside a fence's content is content.
+    let out = accepted("# M\n\n```rust\nfn a() {\n\tlet _x = 1;\n}\n```\n", "a tab inside code");
+    assert_eq!(code_lines(&out), vec!["fn a() {", "\tlet _x = 1;", "}"]);
 }
 
 #[test]
