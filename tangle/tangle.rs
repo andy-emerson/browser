@@ -48,38 +48,48 @@
 //! three or more backticks or tildes at column 0, are tangled. Clearly other
 //! info strings (`text`, `toml`, none) are prose. A fence is closed as
 //! CommonMark closes it (up to three spaces, a run at least as long as the
-//! opener's, then only spaces and tabs), so a fence shown inside a longer
-//! fence stays prose, and every other line inside a fence is that block's
+//! opener's, then only spaces), so a fence shown inside a longer fence
+//! stays prose, and every other line inside a fence is that block's
 //! content.
+//!
+//! Outside fences, each line is taken apart the same way for every rule
+//! below: leading `>` markers (each after fewer than four spaces, with one
+//! optional following space), the spaces after them (the lead), then any
+//! run of further `>` and list markers (`-`, `*`, `+`, `1.`, `1)`; a list
+//! marker must be followed by a space, a tab or the end of the line, and
+//! takes exactly one space), and the text.
 //!
 //! This is not a Markdown parser. Outside fences, layouts the project never
 //! uses are refused rather than interpreted, so a mistake can neither hide
 //! code nor change what is compiled. These are errors:
 //!
 //! - a fence (any info string) not at column 0: indented by spaces or tabs,
-//!   or after a list marker (`-`, `*`, `+`, `1.`, `1)`);
+//!   or after a list marker;
 //! - a fence (any info string) on a blockquote line (`>`);
 //! - a fence typo, in any container or indentation: two backticks then a
 //!   Rust-like info string (` ``rust `) with no later backtick on the line,
 //!   or two tildes (`~~rust`, any case) with no later tilde. Inline code
 //!   (` ``rust`` `) and strikethrough (`~~rust~~`) are fine;
-//! - a non-blank line indented to column 4 or more. Indentation is measured
-//!   once `>` markers (each with one optional following space) are
-//!   stripped, and counts the spaces before a list marker plus those after
-//!   it beyond the one it needs. So indented code blocks, list continuation
-//!   paragraphs and over-indented items are all refused, whatever CommonMark
-//!   would make of them; the tangler keeps no list state beyond this:
+//! - a non-blank line indented to column 4 or more: its lead plus the
+//!   spaces after its first marker beyond the one it takes, or the spaces
+//!   after any later marker on the line (so `- >     x` is refused). So
+//!   indented code blocks, list continuation paragraphs and over-indented
+//!   items are all refused, whatever CommonMark would make of them; the
+//!   tangler keeps no list state beyond this:
 //!   - the one exception is a wrapped list item: a line directly after a
 //!     list-item line, or after that item's earlier wraps, with no blank
-//!     line between, whose indentation equals the item's text column (where
-//!     its text begins after the marker and its spaces). A nested item at
-//!     its parent's text column counts too, and this holds inside
-//!     blockquotes;
+//!     line between, whose lead equals the item's text column (where its
+//!     text begins after the marker and its spaces). A nested item at its
+//!     parent's text column counts too, and this holds inside blockquotes.
+//!     Only a line with exactly one marker, a list marker, followed by text
+//!     opens the exception: not one with a second marker (`- > a`), and not
+//!     a thematic break or setext underline (`- - -`, `*  * *`, `-   `);
 //!   - a tab before text is an error; lines of only spaces and tabs are
 //!     fine;
-//! - a line beginning an HTML block: a `<` at the start of a line, after up
-//!   to three spaces. HTML comments are included. A `<` later in a line is
-//!   fine;
+//! - whitespace other than spaces and tabs (U+00A0, ...) where text begins;
+//! - a line whose text, once containers are set aside, starts with `<`: an
+//!   HTML block, in a list item or blockquote too (`- <!--`). HTML comments
+//!   are included. A `<` later in a line is fine;
 //! - an info string with `rs`, or a word starting with `rust`, in any case
 //!   and any form other than exactly `rust` (words are runs of letters and
 //!   digits): `Rust`, `rs`, `rust,ignore`, `rust ignore`, `rust-ignore`,
@@ -88,8 +98,9 @@
 //! - an info string holding `&` or `\`, which Markdown decodes as an
 //!   entity or an escape (`&#114;ust` renders as `rust`);
 //! - a fence line, opening or closing, with whitespace other than spaces
-//!   and tabs after the run (U+00A0, form feed, U+3000, ...): CommonMark
-//!   does not close a fence there, and Rust's `trim` would;
+//!   after the run: a tab (parsers disagree on whether it closes; the
+//!   project never writes one), or U+00A0, form feed, U+3000 and the like,
+//!   after which CommonMark does not close a fence and Rust's `trim` would;
 //! - any fence, `rust` or not, that is never closed;
 //! - a bare CR line ending. CRLF works like LF, and a leading UTF-8 byte
 //!   order mark is dropped.
@@ -246,13 +257,13 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
                     open = None;
                     item = None;
                 }
-                Close::Odd => return err("a closing fence followed by whitespace other than spaces and tabs; end the line after the fence"),
+                Close::Odd => return err("a closing fence followed by whitespace other than spaces (a tab, U+00A0, ...); end the line after the fence"),
                 Close::No if f.kind == Kind::Code => out.push_str(line),
                 Close::No => {}
             }
         } else if let Some((ch, len, info)) = fence(line) {
-            if info.contains(|c: char| c.is_whitespace() && c != ' ' && c != '\t') {
-                return err("a fence line with whitespace other than spaces and tabs; use plain spaces");
+            if info.contains(|c: char| c.is_whitespace() && c != ' ') {
+                return err("a fence line with whitespace other than spaces (a tab, U+00A0, ...); use plain spaces");
             }
             if info.contains(['&', '\\']) {
                 return err(&format!("info string {info:?} holds `&` or `\\`, which Markdown decodes (an entity or an escape); write the info string plainly"));
@@ -271,9 +282,10 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             }
             open = Some(Open { ch, len, kind, line: n });
         } else {
-            let (quoted, inner) = strip_containers(line);
+            let parts = split_line(line);
+            let inner = parts.text;
             if fence(inner).is_some() {
-                if quoted {
+                if parts.quoted {
                     return err("a fence on a blockquote line is not used in this project; start the fence at column 0, outside the quote");
                 }
                 return err("a fence not at column 0 (indented, or in a list item) is not used in this project; start it at column 0");
@@ -281,10 +293,13 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             if fence_typo(inner) {
                 return err("two backticks or tildes then a Rust-like info string: a fence needs three; write ```rust at column 0");
             }
-            if line.len() - line.trim_start_matches(' ').len() <= 3 && line.trim_start_matches(' ').starts_with('<') {
-                return err("a line starting with `<` begins an HTML block (comments included), which this project does not use; reword it, or put it in a ```text fence");
+            if inner.starts_with(|c: char| c.is_whitespace()) {
+                return err("whitespace other than spaces and tabs before text is not used in this project; use plain spaces");
             }
-            indentation(line, &mut item).map_err(|message| format!("{name}:{n}: {message}"))?;
+            if inner.starts_with('<') {
+                return err("a line whose text starts with `<` (after any indentation, `>` or list markers) begins an HTML block, comments included, which this project does not use; reword it, or put it in a ```text fence");
+            }
+            indentation(&parts, &mut item).map_err(|message| format!("{name}:{n}: {message}"))?;
             if n == 1 {
                 out.push_str(&header(name));
             }
@@ -302,24 +317,6 @@ fn header(name: &str) -> String {
     format!("// Generated from {name} by tangle/tangle.rs. Edit the Markdown, not this file.")
 }
 
-/// `line` with indentation, blockquote markers and list markers set aside,
-/// and whether a blockquote marker was among them.
-fn strip_containers(line: &str) -> (bool, &str) {
-    let mut rest = line;
-    let mut quoted = false;
-    loop {
-        let t = rest.trim_start();
-        if let Some(t) = t.strip_prefix('>') {
-            quoted = true;
-            rest = t;
-        } else if let Some(t) = strip_list_marker(t) {
-            rest = t;
-        } else {
-            return (quoted, t);
-        }
-    }
-}
-
 /// Whether `s` (a line with its containers set aside) is a fence typo:
 /// exactly two backticks or tildes, then a Rust-like info string with no
 /// further backtick or tilde on the line.
@@ -333,67 +330,112 @@ fn fence_typo(s: &str) -> bool {
     })
 }
 
-/// Holds a line outside fences to the indentation rule: once `>` markers
-/// (each with one optional following space) are stripped, its leading
-/// spaces, plus those after a list marker beyond the one it needs, must
-/// reach no further than column 3, and hold no tab. The exception is a line
-/// right after a list item (or its earlier wraps) whose indentation is that
-/// item's text column: a wrap, or a nested item. `item` carries that item
-/// from line to line as its blockquote depth and text column.
-fn indentation(line: &str, item: &mut Option<(usize, usize)>) -> Result<(), &'static str> {
-    const TAB: &str = "a tab before text outside a fence is not used in this project; indent with spaces";
-    const DEEP: &str = "a line indented four or more columns outside a fence (an indented code block, or a list continuation) is not used in this project; use a fence, or indent less";
+/// A line outside fences, taken apart by its containers.
+struct Parts<'a> {
+    /// Whether any `>` marker was stripped.
+    quoted: bool,
+    /// How many `>` markers lead the line (each after fewer than four
+    /// spaces, with no tab).
+    depth: usize,
+    /// The width of the spaces after those, before the first other marker
+    /// or the text.
+    lead: usize,
+    /// Every marker after the lead, in order: whether it is a list marker,
+    /// and the spaces after it beyond the one it takes.
+    markers: Vec<(bool, usize)>,
+    /// Whether a tab appears in any of that whitespace.
+    tab: bool,
+    /// The column of the text, counted from after the leading `>` markers.
+    text_col: usize,
+    /// The text, with every container set aside.
+    text: &'a str,
+}
+
+/// Takes `line` apart: leading `>` markers (each with one optional
+/// following space), the spaces after them, then any run of further `>`
+/// and list markers (a list marker takes exactly one following space), and
+/// the text. Whitespace here is spaces and tabs only.
+fn split_line(line: &str) -> Parts<'_> {
+    let ws = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
     let mut rest = line;
     let mut depth = 0;
+    let mut tab = false;
     loop {
-        let t = rest.trim_start_matches([' ', '\t']);
-        let ws = &rest[..rest.len() - t.len()];
-        match t.strip_prefix('>') {
-            Some(after) if ws.len() < 4 && !ws.contains('\t') => {
+        let n = ws(rest);
+        match rest[n..].strip_prefix('>') {
+            Some(after) if n < 4 && !rest[..n].contains('\t') => {
                 rest = after.strip_prefix(' ').unwrap_or(after);
                 depth += 1;
             }
             _ => break,
         }
     }
-    let text = rest.trim_start_matches([' ', '\t']);
-    if text.is_empty() {
+    let lead = ws(rest);
+    tab |= rest[..lead].contains('\t');
+    rest = &rest[lead..];
+    let mut col = lead;
+    let mut markers = Vec::new();
+    loop {
+        let (list, after) = match rest.strip_prefix('>') {
+            Some(after) => (false, after),
+            None => match strip_list_marker(rest) {
+                Some(after) => (true, after),
+                None => break,
+            },
+        };
+        let taken = after.strip_prefix(' ').unwrap_or(after);
+        let gap = ws(taken);
+        tab |= taken[..gap].contains('\t');
+        col += rest.len() - taken.len() + gap;
+        markers.push((list, gap));
+        rest = &taken[gap..];
+    }
+    Parts { quoted: depth > 0 || markers.iter().any(|&(list, _)| !list), depth, lead, markers, tab, text_col: col, text: rest }
+}
+
+/// Whether `s` is a thematic break or a setext underline once spaces and
+/// tabs are removed: only `-`, only `*`, only `_` or only `=`.
+fn is_rule(s: &str) -> bool {
+    let t: String = s.chars().filter(|c| *c != ' ' && *c != '\t').collect();
+    ['-', '*', '_', '='].iter().any(|&ch| !t.is_empty() && t.chars().all(|c| c == ch))
+}
+
+/// Holds a line outside fences to the indentation rule. Its lead, plus the
+/// spaces after its first marker beyond the one that marker takes, must
+/// reach no further than column 3; so must the spaces after every further
+/// marker; and none of that whitespace may hold a tab. The exception is a
+/// line right after a list item (or its earlier wraps) whose lead is that
+/// item's text column: a wrap, or a nested item. Only a line with exactly
+/// one marker, a list marker, and some text that is not a rule opens that
+/// exception. `item` carries it from line to line as the item's blockquote
+/// depth and text column.
+fn indentation(p: &Parts, item: &mut Option<(usize, usize)>) -> Result<(), &'static str> {
+    const TAB: &str = "a tab before text outside a fence is not used in this project; indent with spaces";
+    const DEEP: &str = "a line indented four or more columns outside a fence (an indented code block, or a list continuation) is not used in this project; use a fence, or indent less";
+    if p.text.is_empty() && p.markers.is_empty() {
         *item = None;
         return Ok(());
     }
-    let lead = &rest[..rest.len() - text.len()];
-    if lead.contains('\t') {
+    if p.tab {
         return Err(TAB);
     }
-    let col = lead.len();
-    let wraps = *item == Some((depth, col));
-    match strip_list_marker(text) {
-        Some(after) => {
-            let body = after.trim_start_matches([' ', '\t']);
-            let gap = &after[..after.len() - body.len()];
-            if gap.contains('\t') {
-                return Err(TAB);
-            }
-            let extra = gap.len() - 1;
-            if extra >= 4 || (!wraps && col + extra >= 4) {
-                return Err(DEEP);
-            }
-            *item = Some((depth, col + (text.len() - after.len()) + gap.len()));
-        }
-        None => {
-            if !wraps {
-                if col >= 4 {
-                    return Err(DEEP);
-                }
-                *item = None;
-            }
-        }
+    let wraps = *item == Some((p.depth, p.lead));
+    let first_gap = p.markers.first().map_or(0, |&(_, gap)| gap);
+    if p.markers.iter().any(|&(_, gap)| gap >= 4) || (!wraps && p.lead + first_gap >= 4) {
+        return Err(DEEP);
+    }
+    let opens = matches!(p.markers.as_slice(), [(true, _)]) && !p.text.is_empty() && !is_rule(p.text);
+    if opens {
+        *item = Some((p.depth, p.text_col));
+    } else if !(wraps && p.markers.is_empty()) {
+        *item = None;
     }
     Ok(())
 }
 
 /// `s` after a list marker (`-`, `*`, `+`, or up to nine digits and `.` or
-/// `)`) that is followed by whitespace, or `None` if `s` starts with none.
+/// `)`) that is followed by a space, a tab or the end of the line, or
+/// `None` if `s` starts with none.
 fn strip_list_marker(s: &str) -> Option<&str> {
     let digits = s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let marker = if s.starts_with(['-', '*', '+']) {
@@ -404,7 +446,7 @@ fn strip_list_marker(s: &str) -> Option<&str> {
         return None;
     };
     let rest = &s[marker..];
-    rest.starts_with(char::is_whitespace).then_some(rest)
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then_some(rest)
 }
 
 /// A fence opener at the start of `s`: three or more backticks or tildes,
@@ -451,16 +493,17 @@ fn classify(info: &str) -> Info {
 enum Close {
     /// It closes the fence.
     Yes,
-    /// It would close the fence but for whitespace other than spaces and
-    /// tabs after the run, which CommonMark does not allow and `str::trim`
-    /// would: refused rather than guessed at.
+    /// It would close the fence but for whitespace other than spaces after
+    /// the run: a tab (which parsers treat differently), or whitespace that
+    /// CommonMark does not allow there and `str::trim` would remove. The
+    /// project writes neither, so it is refused rather than guessed at.
     Odd,
     /// It is content.
     No,
 }
 
 /// Whether `line` closes the fence `f`: up to three spaces, a run of at
-/// least the opener's length, then only spaces and tabs.
+/// least the opener's length, then only spaces.
 fn closes(line: &str, f: &Open) -> Close {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
@@ -471,7 +514,7 @@ fn closes(line: &str, f: &Open) -> Close {
     let tail = &rest[run..];
     if run < f.len || !tail.chars().all(char::is_whitespace) {
         Close::No
-    } else if tail.chars().all(|c| c == ' ' || c == '\t') {
+    } else if tail.chars().all(|c| c == ' ') {
         Close::Yes
     } else {
         Close::Odd
