@@ -600,10 +600,10 @@ fn a_line_beginning_an_html_block_is_an_error() {
 
 #[test]
 fn angle_brackets_elsewhere_are_not_html_blocks() {
-    // Controls: `<` in a code span mid-line, inside code, inside a prose
-    // fence, and after four spaces of indentation inside a fence. (Inline
-    // HTML in prose is refused: see claim 13.)
-    let md = "# M\n\nA `Vec<T>` and a `<b>` tag, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n";
+    // Controls: `<` before a space mid-line, inside code, inside a prose
+    // fence, and after four spaces of indentation inside a fence. (A `<`
+    // that could begin HTML is refused in prose, spans included: claim 13.)
+    let md = "# M\n\nA `Vec` and a < b, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n";
     let out = accepted(md, "angle brackets in prose and code");
     assert_eq!(code_lines(&out), vec!["fn f() -> Vec<u8> {", "<Vec<u8>>::new()", "}"]);
 }
@@ -1465,7 +1465,6 @@ fn ordinary_lists_wraps_and_nested_containers_stay_fine() {
         "1. - a nested item on one line",
         "> - a\n>   wrapped",
         "- a\n  > a quote in an item",
-        "- a `<b>` in code, mid-line",
         "para\n\n- - -\n\nMore prose.",
         "Title\n---\n\nprose",
     ] {
@@ -1474,12 +1473,15 @@ fn ordinary_lists_wraps_and_nested_containers_stay_fine() {
 }
 
 // ---------------------------------------------------------------------------
-// Claim 13: no inline HTML in prose. Outside code spans and fences, a `<`
-// followed by a letter, `!`, `?` or `/` is an error, since CommonMark may
-// read it as inline HTML, which can hide text (`<title>`, `<details>`, a
-// comment). Autolinks (`<https://…>`, `<me@example.com>`) start with a
-// letter, so they are refused too; the project writes bare URLs or
-// `[text](url)` instead.
+// Claim 13: no `<` that could begin HTML, anywhere outside fences. Outside
+// fences, a `<` followed by an ASCII letter, `!`, `?` or `/` is an error,
+// inside backtick code spans as well: there is no span pairing, since the
+// tangler cannot tell where CommonMark's spans, links and table cells begin
+// and end. That refuses inline HTML (`<title>`, `<details>`, comments),
+// autolinks (`<https://…>`, `<me@example.com>`) and spans such as
+// `Vec<u8>`; write `Vec` of `u8`, or put the code in a fence. A `<`
+// followed by anything else (a space, `=`, `-`, a digit, `_`, the end of the
+// line) is fine, as is an entity such as `&lt;`.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1500,6 +1502,8 @@ fn inline_html_in_prose_is_an_error() {
         "An autolink <https://example.com/> mid-line.",
         "<https://example.com/> at the start.",
         "Mail <me@example.com> mid-line.",
+        "An escaped \\<b> is refused too.",
+        "&#96;<b>`",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -1509,83 +1513,120 @@ fn inline_html_in_prose_is_an_error() {
 }
 
 #[test]
-fn angle_brackets_that_are_not_html_are_fine() {
-    // Controls: `<` in a code span (single and double backticks), `<`
-    // followed by a space, `=` or a digit, and HTML-like text in a fence.
-    for body in [
-        "A `Vec<T>` in a code span.",
+fn lt_in_a_code_span_is_an_error() {
+    let bodies: Vec<String> = [
+        // Spans in prose, headings, lists and quotes.
+        "A `Vec<u8>` in a span.",
+        "A `<b>` in a span.",
         "A ``a<b>c`` span with two backticks.",
         "A `<!-- not a comment -->` in a span.",
-        "So a < b in prose.",
-        "Then x <= y and y < 3.",
-        "Less than <3 or <10.",
-        "A lone < at the end <",
-        "- an item where a < b",
-        "> a quote where 1 < 2",
-    ] {
-        assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Claim 14: a `<` counts as inside a code span only when CommonMark agrees.
-// The tangler's idea of where a paragraph starts and ends differs from
-// CommonMark's, so a backtick left open on one line can pair with a later
-// one. The rule these cases pin: in a stretch between blank lines or
-// fences, a `<` counts as inside a span only when every line of the stretch
-// pairs all its backticks on its own line and no backslash comes before a
-// backtick; and a span holding both `<` and `|` is refused (a GFM table
-// splits it at the pipe). A footnote definition (text after the containers
-// starting with `[^`) is refused, since the project never writes one.
-// ---------------------------------------------------------------------------
-
-#[test]
-fn a_backtick_left_open_on_one_line_does_not_make_a_later_lt_safe() {
-    let bodies: Vec<String> = [
-        // CommonMark ends the paragraph (or not) where the tangler does not.
-        "a `\n#b `<x>` c",
-        "a `\n__\nb `<x>` c",
-        "a `\n**\nb `<x>` c",
-        "a `\n= =\nb `<x>` c",
-        "a `\n*\nb `<x>` c",
-        "a `\n+\nb `<x>` c",
-        "a `\n1.\nb `<x>` c",
-        "a `\n2. b `<x>` c",
-        "a `\n2) b `<x>` c",
-        "> a `\nb `<x>` c",
-        "> - a `\nb `<x>` c",
-        "- > a `\n  > b `<x>` c",
-        "- a `\n==\nb `<x>` c",
-        "> a `\nb\n===\nc `<x>` d",
-        "[a]: /u '`'\nb `\n`<x>` c",
-        "[a]: /u\n'`'\nb `\n`<x>` c",
-        "- a\n\n  b `\n  `<x>` c",
-        // GFM tables split a span at a pipe.
+        "A closure `|x: Vec<u8>| x.len()` here.",
+        "# Heading `Vec<u8>`",
+        "Title `<b>`\n---",
+        "- item `Vec<u8>`\n  wrap `Box<T>`",
+        "- a `<b>` in code, mid-line",
+        "> a `<b>` in a quote",
+        "*`<b>`*",
+        // Spans in GFM tables.
+        "| `Vec<u8>` | b |\n|---|---|",
         "| h | i |\n|---|---|\n| `a | <x> b` |",
         "h | i\n--|--\n`a | <x> b`",
+        "`|` `<b>`\n--|--",
+        "`a|b` `<c>`\n--|--",
+        "h | `|` `<b>`\n--|--|--",
+        "x | y\n--|--\n`|` `<b>` | z",
+        "| `a\\|b` | `<c>` |\n|--|--|",
+        // Link destinations and titles that open or close a span.
+        "[a](x \"`\") <b>`",
+        "[a](`) <b>`",
+        "[a](<`>) <b>`",
+        "![a](`) <b>`",
+        "[a]: <`> \"<b>`\"",
+        "[a](x\n\"`\") <b>`",
+        "[a]\n\n[a]: `\n`<b>`",
+        "[a](u '`') <b>`",
+        "[a](u (`)) <b>`",
+        "[r][`] <b>`\n\n[`]: /u",
+        "See [a](`) <span hidden>secret</span> `.",
+        "[a](<b`>) `<c>`",
+        // Backticks left open across lines the tangler and CommonMark read
+        // differently.
+        "a `\n#b `<x>` c",
+        "a `\n2. b `<x>` c",
+        "> a `\nb `<x>` c",
+        "[a]: /u '`'\nb `\n`<x>` c",
+        // Autolinks and strikethrough around spans.
+        "www.example.com/`<b>`",
+        "https://x.com/a`b <c>`",
+        "~~`<b>`~~ and ~~a`~~ `<c>`",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
-    all_refused(&bodies, "a `<` after an unpaired backtick, or in a span with a pipe");
+    all_refused(&bodies, "`<` then a letter, `!`, `?` or `/`, in a code span");
 }
+
+/// Asserts that every `around(body)` tangles to just `fn shown`, reporting
+/// every body that does not rather than only the first.
+fn all_accepted(bodies: &[&str], why: &str) {
+    let problems: Vec<String> = bodies
+        .iter()
+        .filter_map(|b| match std::panic::catch_unwind(|| accepted(&around(b), b)) {
+            Ok(out) if code_lines(&out) == vec!["fn shown() {}"] => None,
+            Ok(out) => Some(format!("{b:?}: tangled to unexpected code:\n{out}")),
+            Err(p) => Some(p.downcast_ref::<String>().cloned().unwrap_or_else(|| format!("{b:?}: panicked"))),
+        })
+        .collect();
+    assert!(problems.is_empty(), "{why}: {} of {} controls fail:\n\n{}", problems.len(), bodies.len(), problems.join("\n\n"));
+}
+
+#[test]
+fn angle_brackets_that_cannot_begin_html_are_fine() {
+    // Controls: `<` followed by a space, `=`, `-`, a digit or `_`; a `<` at
+    // the end of a line followed by a letter on the next line (CommonMark
+    // does not read `<` and a newline as HTML); entities; spans without `<`.
+    all_accepted(&[
+        "So a < b in prose.",
+        "Then x <= y and y < 3.",
+        "An arrow <- and <-> here.",
+        "Less than <3 or <10.",
+        "A name like <_x stays prose.",
+        "A lone < at the end <",
+        "- an item where a < b",
+        "> a quote where 1 < 2",
+        "Use `a < b || c` here.",
+        "a <\ndiv> b",
+        "a `x` <\n/b> b",
+        "x <\n!-- c --> d",
+        "> a <\n> b",
+        "&lt;b&gt; is an entity.",
+        "A `Vec` of `u8`.",
+    ], "angle brackets that cannot begin html are fine");
+}
+
+// ---------------------------------------------------------------------------
+// Claim 14: footnote definitions. A line whose text after its containers
+// matches `[^label]:` is an error, since the project never writes one (a
+// GFM renderer can open a rust fence inside it). `[^` anywhere else is fine.
+// ---------------------------------------------------------------------------
 
 #[test]
 fn a_footnote_definition_is_an_error() {
     let bodies: Vec<String> = [
         "[^1]: a note",
-        "[^a]: x `\ny `<x>` z",
+        "[^a]: x `\ny z",
         "#[^1]: a\n[^1]: ~~~rust",
         "[^1]:\n    fn hidden(){}",
         "> [^1]: a quoted note",
         "- [^1]: a note in an item",
         "  [^note]: indented two spaces",
+        "[^a-z]: looks like a class, but defines a footnote",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     all_refused(&bodies, "a footnote definition");
-    // `#[^1]: a\n[^1]: ~~~rust` must not tangle a block GFM opens in the footnote.
+    // A rust fence inside a footnote definition must not tangle.
     assert!(
         refusal_problem("#[^1]: a\n[^1]: ~~~rust\nfn hidden(){}\n~~~").is_none(),
         "a rust fence inside a footnote definition must be refused"
@@ -1593,28 +1634,14 @@ fn a_footnote_definition_is_an_error() {
 }
 
 #[test]
-fn spans_the_planned_rule_refuses_though_commonmark_reads_them_as_code() {
-    // Intended false refusals: a span wrapped across lines that holds `<`,
-    // and a backslash before a backtick in the stretch. Rewrap or reword.
-    let bodies: Vec<String> = ["The type `Result<T,\nString>` is used.", "a span `Vec<\nu8>` wraps", "a\\` then `Vec<u8>`"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    all_refused(&bodies, "an intended false refusal");
-}
-
-#[test]
-fn spans_paired_on_their_own_lines_and_mid_line_footnote_marks_are_fine() {
-    for body in [
-        "A `Vec<u8>` here.",
-        "A `Vec<u8>` here,\nand `Option<T>` there,\nand plain text.",
-        "- item `Vec<u8>`\n  wrap `Box<T>`",
-        "# Heading `Vec<u8>`",
-        "| `Vec<u8>` | b |\n|---|---|",
+fn footnote_marks_and_brackets_that_are_not_definitions_are_fine() {
+    all_accepted(&[
         "A note[^1] mid-line.",
         "Text with [^1]: mid-line.",
-        "Use `<!-- -->` sparingly",
-    ] {
-        assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
-    }
+        "[^1]",
+        "[^1] at the start, with no colon.",
+        "regex [^a-z] here",
+        "a wrapped line\n[^a-z] starts this one",
+        "- an item\n  [^a-z] wraps it",
+    ], "footnote marks and brackets that are not definitions are fine");
 }

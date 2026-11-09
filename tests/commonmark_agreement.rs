@@ -292,7 +292,9 @@ fn control_an_html_block_is_a_disagreement() {
     assert!(e.contains("inline HTML"), "{e}");
     // Any inline HTML, since the tangler refuses it all (claim 13).
     agreement(MD, "# M\n\nA <b>bold</b> word.\n", out, Mode::CommonMark).expect_err("<b> is inline HTML");
-    // Control of the control: `<` in a code span, or before a space, is not HTML.
+    // Control of the control: the parser does not see HTML in a code span, or
+    // before a space. (The tangler refuses the span anyway, claim 13; this
+    // only checks the agreement function.)
     agreement(MD, "# M\n\nA `<b>` span, and a < b.\n", out, Mode::CommonMark).expect("not HTML");
 }
 
@@ -543,6 +545,82 @@ fn the_eighth_reviews_cases_are_refused_or_agree() {
     assert!(problems.is_empty(), "{} of {} cases fail:\n\n{}", problems.len(), cases.len(), problems.join("\n\n"));
 }
 
+/// The ninth review's cases (claims 13 and 14 in `tests/tangle.rs`): link
+/// destinations and titles, GFM tables, spans, `<` at the end of a line, and
+/// footnote marks. Each is refused, or agrees under both modes.
+#[test]
+fn the_ninth_reviews_cases_are_refused_or_agree() {
+    let cases = [
+        "[a](x \"`\") <b>`\n",
+        "[a](`) <b>`\n",
+        "[a](<`>) <b>`\n",
+        "![a](`) <b>`\n",
+        "[a]: <`> \"<b>`\"\n",
+        "[a](x\n\"`\") <b>`\n",
+        "[a]\n\n[a]: `\n`<b>`\n",
+        "`|` `<b>`\n--|--\n",
+        "`a|b` `<c>`\n--|--\n",
+        "h | `|` `<b>`\n--|--|--\n",
+        "x | y\n--|--\n`|` `<b>` | z\n",
+        "a <\ndiv> b\n",
+        "a `x` <\n/b> b\n",
+        "&#96;<b>`\n",
+        "`a&#96;<b>`\n",
+        "- a `x`\n\n  `<b>`\n",
+        "- a `\n\n  ` <b>`\n",
+        "Title `<b>`\n---\n",
+        "~~`<b>`~~ and ~~a`~~ `<c>`\n",
+        "www.example.com/`<b>`\n",
+        "https://x.com/a`b <c>`\n",
+        "a@b.c`<d>`\n",
+        "~a`~ `<b>`\n",
+        "[x]: /u\n`<b>`\n",
+        "a [^1] b `<c>`\n",
+        "[^1]\n",
+        "regex [^a-z] here\n",
+        "x\n[^a-z] wraps\n",
+        "[a](<b`>) `<c>`\n",
+        "[a]: <b`> `<c>`\n",
+        "<`<b>`\n",
+        "a <`b>` c\n",
+        "*`<b>`*\n",
+        "- [ ] `<b>`\n",
+        "# M\n\nSee [the docs](`) <!-- hidden\nprose --> `.\n\n```rust\nfn a(){}\n```\n",
+        "See [a](`) <span hidden>secret</span> `.\n",
+        "[r][`] <b>`\n\n[`]: /u\n",
+        "[a][r`] <b>`\n\n[r`]: /u\n",
+        "[a](u '`') <b>`\n",
+        "[a](u (`)) <b>`\n",
+        "[a](u\n'`\n') <b>`\n",
+        "`x` | `a|` <b> `\n--|--\n",
+        "| `a|b` | `<c>` |\n|--|--|\n",
+        "| `a\\|b` | `<c>` |\n|--|--|\n",
+        "a\n\n`|` `<b>`\n-|-\n",
+        "- `|` `<b>`\n  -|-\n",
+        "> `|` `<b>`\n> -|-\n",
+        "x <\n!-- c --> d\n",
+        "Use `a < b || c` here.\n",
+        "A closure `|x: Vec<u8>| x.len()` here.\n",
+        "The `x | y` operator.\n\nAnd `Vec<u8>`.\n",
+        "A span `x\ny` wraps, and later `Vec<u8>` is fine.\n",
+        "Line one has `Vec<u8>`.\nLine two `wraps\nhere`.\n",
+        "> a <\n> b\n",
+        "a <\nb\n",
+        "- a `x`\n- b `Vec<u8>`\n",
+        "A `` ` `` then `Vec<u8>`.\n",
+        "A ``` `` ``` then `Vec<u8>`.\n",
+    ];
+    let mut problems = Vec::new();
+    for md in cases {
+        match check(Path::new(MD), md, None) {
+            Outcome::Agrees | Outcome::Refused(_) => {}
+            Outcome::Disagrees(e) => problems.push(format!("{md:?}: accepted, but disagrees:\n{e}")),
+            Outcome::Panicked(e) => problems.push(format!("{md:?}: the tangler panicked: {e}")),
+        }
+    }
+    assert!(problems.is_empty(), "{} of {} cases fail:\n\n{}", problems.len(), cases.len(), problems.join("\n\n"));
+}
+
 /// A tab after a fence's characters: pulldown-cmark does not close a fence
 /// there, so the tangler must refuse every such line rather than close it.
 #[test]
@@ -594,9 +672,10 @@ const CONTENT: &[&str] = &[
     "text", "a b c", "fn hidden(){}", "fn hidden(){}", "fn hidden(){}", "# H", "## H", "===", "---", "***", "* * *", "- - -", "___", "",
     // `<` forms: inline HTML, autolinks, and controls that are not HTML.
     "a <b>x</b> c", "<title> x", "see <details> here", "x <!-- c", "-->", "</p>", "a <?x?> b", "<!x> y", "<https://e.x/>", "<me@e.x>",
-    "a < b", "x <3", "`<b>` y", "``a<b``", "a <= b",
+    "a < b", "x <3", "`<b>` y", "``a<b``", "a <= b", "a <", "div> b", "/b> c", "!-- c -->", "a <- b", "<_x", "&lt;b&gt;", "`a < b || c`",
+    "[a](`) <b>`", "[a](x \"`\") <b>`", "![a](`) <b>`", "[r][`] <b>`", "[`]: /u",
     // GFM: footnotes, tables, strikethrough.
-    "[^1]: note", "[^1]:     fn hidden(){}", "x[^1] y", "| a | b |", "|---|---|", "a | b", "~~x~~", "~~rust~~",
+    "[^1]: note", "[^1]:     fn hidden(){}", "x[^1] y", "[^1]", "[^a-z] x", "[^a-z]: x", "| a | b |", "|---|---|", "a | b", "~~x~~", "~~rust~~",
 ];
 
 /// One generated line, and the prefix a line continuing its innermost

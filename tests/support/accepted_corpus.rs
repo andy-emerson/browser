@@ -46,7 +46,7 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
     m("# M\n\n````rust\nconst S: &str = \"\n  ```rust\n  - ```text\n\";\n````\n\n````text\n  ```rust\n- ```\n````\n");
     m("# M\n\n- write ```rust at column 0\n- `~~~` works too\n\n```rust\nfn shown() {}\n```\n");
     m("# M\n\n> A quoted note,\n> over two lines.\n\n```rust\nfn shown() {}\n```\n");
-    m("# M\n\nA `Vec<T>` and a `<b>` tag, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n");
+    m("# M\n\nA `Vec` and a < b, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n");
 
     // Claim 6.
     for info in ["trust", "text", "crust-notes", "first"] {
@@ -136,7 +136,6 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
         "1. - a nested item on one line",
         "> - a\n>   wrapped",
         "- a\n  > a quote in an item",
-        "- a `<b>` in code, mid-line",
         "para\n\n- - -\n\nMore prose.",
         "Title\n---\n\nprose",
     ] {
@@ -149,29 +148,34 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
 
     // Claim 13: controls.
     for body in [
-        "A `Vec<T>` in a code span.",
-        "A ``a<b>c`` span with two backticks.",
-        "A `<!-- not a comment -->` in a span.",
         "So a < b in prose.",
         "Then x <= y and y < 3.",
+        "An arrow <- and <-> here.",
         "Less than <3 or <10.",
+        "A name like <_x stays prose.",
         "A lone < at the end <",
         "- an item where a < b",
         "> a quote where 1 < 2",
+        "Use `a < b || c` here.",
+        "a <\ndiv> b",
+        "a `x` <\n/b> b",
+        "x <\n!-- c --> d",
+        "> a <\n> b",
+        "&lt;b&gt; is an entity.",
+        "A `Vec` of `u8`.",
     ] {
         m(&around(body));
     }
 
     // Claim 14: controls.
     for body in [
-        "A `Vec<u8>` here.",
-        "A `Vec<u8>` here,\nand `Option<T>` there,\nand plain text.",
-        "- item `Vec<u8>`\n  wrap `Box<T>`",
-        "# Heading `Vec<u8>`",
-        "| `Vec<u8>` | b |\n|---|---|",
         "A note[^1] mid-line.",
         "Text with [^1]: mid-line.",
-        "Use `<!-- -->` sparingly",
+        "[^1]",
+        "[^1] at the start, with no colon.",
+        "regex [^a-z] here",
+        "a wrapped line\n[^a-z] starts this one",
+        "- an item\n  [^a-z] wraps it",
     ] {
         m(&around(body));
     }
