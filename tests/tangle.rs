@@ -11,11 +11,12 @@
 //!   into `tangled/`, removes stale generated files, and returns the files it
 //!   wrote.
 //!
-//! Claims 5 to 9, at the end, are the layouts the project never uses, which
+//! Claims 5 to 10, at the end, are the layouts the project never uses, which
 //! the tangler refuses rather than guess at: fences anywhere but column 0,
 //! fences in blockquotes, HTML blocks, Rust-like info strings in any form,
-//! doc comments in code, test attributes in a module's own code, and a
-//! symlinked tests file. Each refusal has a control beside it that tangles,
+//! doc comments in code, test attributes in a module's own code, a
+//! symlinked tests file, and (claim 10) the gaps a review found in those
+//! rules. Each refusal has a control beside it that tangles,
 //! so a tangler that refused everything would fail too. The last test holds
 //! the real sources to the same rules.
 //!
@@ -752,6 +753,191 @@ fn a_symlinked_tests_file_is_an_error() {
         Err(e) => assert!(e.starts_with("src/x.tests.md:"), "error should start with the tests file's path: {e:?}"),
     }
     assert!(!d.path().join("tangled/x.rs").exists(), "nothing should be written when a source is refused");
+}
+
+// ---------------------------------------------------------------------------
+// Claim 10: the gaps a review found are closed.
+// ---------------------------------------------------------------------------
+
+/// Whitespace that CommonMark does not allow after a closing fence (only
+/// spaces and tabs are), but that Rust's `str::trim` removes.
+const ODD_WHITESPACE: &[char] = &['\u{a0}', '\u{c}', '\u{b}', '\u{3000}', '\u{2003}', '\u{85}', '\u{2028}'];
+
+#[test]
+fn a_closing_fence_followed_by_odd_whitespace_is_an_error() {
+    // CommonMark does not close the block at `fence + U+00A0`, so `fn hidden`
+    // and `fn b` belong to code the tangler must not silently drop. Today it
+    // closes there and tangles only `fn a`.
+    for ws in ODD_WHITESPACE {
+        let md = format!("# M\n\n```rust\nfn a(){{}}\n```{ws}\nfn hidden(){{}}\n```\n\n```rust\nfn b(){{}}\n```\n");
+        refused(&md, None, &format!("closing ``` followed by {ws:?}"));
+        // Tildes, and a longer closer, the same.
+        let md = format!("# M\n\n~~~rust\nfn a(){{}}\n~~~~{ws}\nfn hidden(){{}}\n~~~\n\n~~~rust\nfn b(){{}}\n~~~\n");
+        refused(&md, None, &format!("closing ~~~~ followed by {ws:?}"));
+        // A closer with odd whitespace that is the last line: whether read as
+        // a closer or not, it must not tangle.
+        let md = format!("# M\n\n```rust\nfn a(){{}}\n```{ws}\n");
+        refused(&md, None, &format!("last-line closer followed by {ws:?}"));
+        // A prose fence closed this way would turn the rest into prose.
+        let md = format!("# M\n\n```text\nnote\n```{ws}\n\n```rust\nfn b(){{}}\n```\n");
+        refused(&md, None, &format!("prose closer followed by {ws:?}"));
+    }
+}
+
+#[test]
+fn a_fence_line_with_odd_whitespace_is_an_error() {
+    // Openers too: a fence line with non-ASCII or other unusual whitespace is
+    // a layout the project never uses.
+    for ws in ODD_WHITESPACE {
+        refused(&format!("# M\n\n```{ws}\nnote\n```\n"), Some(3), &format!("opener ``` then {ws:?}"));
+        refused(&format!("# M\n\n```text{ws}\nnote\n```\n"), Some(3), &format!("opener ```text then {ws:?}"));
+    }
+}
+
+#[test]
+fn odd_whitespace_on_fence_lines_is_refused_in_tests_files_too() {
+    // The same shape as the module case: today it tangles, dropping `t`
+    // and `u`.
+    let tests = "# tests\n\n```rust\nuse super::*;\n```\u{a0}\n#[test] fn t() {}\n```\n\n```rust\n#[test] fn u() {}\n```\n";
+    match tangle_file(Path::new(MD), SIMPLE, Some(tests)) {
+        Ok((_, t)) => panic!("closer + U+00A0 in a tests file tangled to:\n{}", t.unwrap_or_default()),
+        Err(e) => assert!(e.starts_with("src/m.tests.md:"), "error should name the tests file: {e:?}"),
+    }
+}
+
+#[test]
+fn a_closing_fence_followed_by_spaces_or_tabs_still_closes() {
+    // Control: CommonMark allows spaces and tabs after a closer.
+    for tail in [" ", "   ", "\t", " \t ", "\t\t"] {
+        let md = format!("# M\n\n```rust\nfn a() {{}}\n```{tail}\nfn prose_only() {{}}\n\n~~~rust\nfn b() {{}}\n~~~~{tail}\n\n```text\nnote\n```{tail}\n\n```rust\nfn c() {{}}\n```\n");
+        let out = accepted(&md, &format!("closers followed by {tail:?}"));
+        assert_eq!(code_lines(&out), vec!["fn a() {}", "fn b() {}", "fn c() {}"], "closers followed by {tail:?}");
+    }
+}
+
+#[test]
+fn cfg_attr_in_a_modules_code_is_an_error() {
+    for (code, line) in [
+        ("#[cfg_attr(test, test)]\nfn t() {}", 4),
+        ("#[cfg_attr(not(test), test)]\nfn t() {}", 4),
+        ("#[cfg_attr(all(), doc = \"x\")]\npub fn x() {}", 4),
+        ("#[cfg_attr(all(), path = \"m.tests.rs\")]\nmod helpers;", 4),
+        // Any cfg_attr, even one that names neither tests nor docs.
+        ("#[cfg_attr(unix, allow(dead_code))]\npub fn x() {}", 4),
+        ("#![cfg_attr(unix, allow(dead_code))]\npub fn x() {}", 4),
+        ("#[ cfg_attr ( test , test ) ]\nfn t() {}", 4),
+        ("pub fn x() {}\n#[cfg_attr(test, derive(Debug))]\npub struct S;", 5),
+    ] {
+        let md = format!("# M\n\n```rust\n{code}\n```\n");
+        refused(&md, Some(line), &format!("cfg_attr in a module: {code:?}"));
+    }
+}
+
+#[test]
+fn a_path_qualified_test_attribute_in_a_module_is_an_error() {
+    for code in [
+        "#[core::prelude::v1::test]\nfn t() {}",
+        "#[::core::prelude::v1::test]\nfn t() {}",
+        "#[std::prelude::v1::test]\nfn t() {}",
+        "#[ core :: prelude :: v1 :: test ]\nfn t() {}",
+        "#[some::other::test]\nfn t() {}",
+    ] {
+        let md = format!("# M\n\n```rust\n{code}\n```\n");
+        refused(&md, Some(4), &format!("path-qualified test attribute: {code:?}"));
+    }
+}
+
+#[test]
+fn attributes_whose_path_does_not_end_in_test_are_allowed() {
+    // Controls: `test` as a first or middle segment, as a prefix of the last
+    // segment, or inside an attribute's arguments, is not a test attribute.
+    let md = "# M\n\n```rust\n#[rustfmt::skip]\npub fn a() {}\n#[test_case]\npub fn b() {}\n#[test::helper]\npub fn c() {}\n#[allow(unused)]\npub fn d() {}\n#[my::testing]\npub fn e() {}\n```\n";
+    accepted(md, "attribute paths not ending in `test`");
+}
+
+#[test]
+fn cfg_macro_mentioning_test_in_a_module_is_an_error() {
+    for (code, line) in [
+        ("pub fn x() {\n    if cfg!(test) {}\n}", 5),
+        ("pub fn x() -> bool {\n    cfg!(not(test))\n}", 5),
+        ("pub fn x() -> bool { cfg!(any(unix, test)) }", 4),
+        ("pub fn x() -> bool { cfg ! ( test ) }", 4),
+        ("pub fn x() -> bool { core::cfg!(test) }", 4),
+        ("pub const T: bool = cfg!(test);", 4),
+    ] {
+        let md = format!("# M\n\n```rust\n{code}\n```\n");
+        refused(&md, Some(line), &format!("cfg! in a module: {code:?}"));
+    }
+}
+
+#[test]
+fn cfg_macro_not_mentioning_test_is_allowed() {
+    // Controls: cfg! on a platform or a feature, and cfg!(test) in a string
+    // or a comment. In a tests file, cfg!(test) is fine.
+    let md = "# M\n\n```rust\npub fn a() -> bool { cfg!(unix) }\npub fn b() -> bool { cfg!(feature = \"test-hooks\") }\npub fn c() -> bool { cfg!(not(target_os = \"linux\")) }\nconst S: &str = \"cfg!(test)\";\n// if cfg!(test) {}\n```\n";
+    accepted(md, "cfg! without `test`");
+    let tests = "# tests\n\n```rust\nuse super::*;\n#[test]\nfn t() { assert!(cfg!(test)); }\n```\n";
+    tangle_file(Path::new(MD), SIMPLE, Some(tests)).expect("control: cfg!(test) in a tests file");
+}
+
+#[test]
+fn a_path_attribute_pointing_at_tests_in_a_module_is_an_error() {
+    for code in [
+        "#[path = \"m.tests.rs\"]\nmod helpers;",
+        "#[path = \"../tangled/m.tests.rs\"]\npub mod helpers;",
+        "#[path = \"x.tests.rs\"] mod t;",
+        "#[path = \"../tests/support.rs\"]\nmod support;",
+        "#[path = r\"m.tests.rs\"]\nmod helpers;",
+        "#[ path = \"m.tests.rs\" ]\nmod helpers;",
+    ] {
+        let md = format!("# M\n\n```rust\n{code}\n```\n");
+        refused(&md, Some(4), &format!("#[path] to tests in a module: {code:?}"));
+    }
+}
+
+#[test]
+fn path_attributes_to_tangled_modules_are_allowed() {
+    // Controls: the forms `src/lib.md` and `src/main.md` use, including
+    // `testlog.rs`, whose name starts with `test` but is not a tests file.
+    let md = "# M\n\n```rust\n#[path = \"../tangled/layout.rs\"]\npub mod layout;\n#[path = \"../tangled/platform/mod.rs\"]\nmod platform;\n#[path = \"../tangled/testlog.rs\"]\nmod testlog;\nconst S: &str = \"#[path = \\\"m.tests.rs\\\"]\";\n```\n";
+    let out = accepted(md, "#[path] to tangled modules");
+    assert_eq!(code_lines(&out).len(), 7, "{out}");
+}
+
+#[test]
+fn an_info_string_with_an_entity_or_a_backslash_is_an_error() {
+    // CommonMark decodes entities and backslash escapes in info strings, so
+    // some of these render as `rust` while the tangler reads them as prose.
+    for info in ["&#114;ust", "&#x72;ust", "r&#117;st", "rus&#116;", "r\\ust", "\\rust", "rust\\", "&amp;", "text&nbsp;", "a\\b", "&"] {
+        refused(&format!("# M\n\n```{info}\nfn hidden() {{}}\n```\n"), Some(3), &format!("info string {info:?}"));
+        refused(&format!("# M\n\n~~~{info}\nfn hidden() {{}}\n~~~\n"), Some(3), &format!("tilde info string {info:?}"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_named_like_a_tests_file_is_an_error() {
+    // Control: a regular tests file is tangled (see also claim 9).
+    let d = TempDir::new("tests-dir-control");
+    d.write("src/b.md", SIMPLE);
+    d.write("src/b.tests.md", SIMPLE_TESTS);
+    let files = tangle_tree(d.path()).expect("control: a regular tests file tangles");
+    assert!(relative(d.path(), files).contains(&PathBuf::from("tangled/b.tests.rs")), "control: tests output written");
+
+    // An empty directory, and one holding a non-Markdown file.
+    for inside in [None, Some("notes.txt")] {
+        let d = TempDir::new("tests-dir");
+        d.write("src/b.md", SIMPLE);
+        fs::create_dir_all(d.path().join("src/b.tests.md")).unwrap();
+        if let Some(f) = inside {
+            d.write(&format!("src/b.tests.md/{f}"), "x\n");
+        }
+        match tree_within_5s(d.path()) {
+            Ok(files) => panic!("a directory src/b.tests.md (holding {inside:?}) was accepted; tangled {:?}", relative(d.path(), files)),
+            Err(e) => assert!(e.starts_with("src/b.tests.md: "), "error should be `src/b.tests.md: …`: {e:?}"),
+        }
+        assert!(!d.path().join("tangled/b.rs").exists(), "nothing should be written when a source is refused");
+    }
 }
 
 // ---------------------------------------------------------------------------
