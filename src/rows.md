@@ -14,8 +14,9 @@ The rules it implements:
 - **Selection.** At most one row is selected and shown. A new navigator, and
   one loaded from the file, has none selected: the empty view (D54).
 - **Focus.** The focus is the left or right half of the selected row, the
-  half clicked last. A single-page row counts as both sides. Selecting
-  another row puts the focus on its left. The focus is runtime state only and
+  half clicked last. A single-page row counts as both sides, and its focus
+  is Left. Selecting another row puts the focus on its left; pairing a page
+  into the selected row puts it on the dropped page. The focus is runtime state only and
   is never saved (D38).
 - **New.** New makes a terminal in a new row at the end, selects it, and
   focuses it (D43).
@@ -107,11 +108,13 @@ pub struct Navigator {
 }
 ```
 
-A new id is `e` and the next number, for rows and pages alike, so it is
-always one `ipc` accepts (`entries::valid_id`). Loaded, `next` starts above
-the highest number among the ids of that form, so no new id repeats a
-present one; ids of other forms can't collide with it. Past `e999999999` the
-ids would no longer be valid, which a billion new pages would take.
+A new id is `e` and the next number, for rows and pages alike. Loaded,
+`next` starts above the highest number among the ids of that form, so no new
+id repeats a present one; ids of other forms can't collide with it. `ipc`
+accepts an id (`entries::valid_id`) only while its number has at most nine
+digits, so it is the highest loaded id that decides how far new ids stay
+valid: a loaded `e999999999` makes the very next new id, `e1000000000`,
+invalid.
 
 ```rust
 impl Navigator {
@@ -148,8 +151,40 @@ impl Navigator {
     }
 ```
 
-What is shown. With the focus on the right of a single-page row, its only
-page is the focused one.
+After any change to the rows or the focus, `refocus` applies the focus rule
+in one place: a selected row that has gone leaves nothing selected, and a
+selected single row is focused on Left. So the selected row always exists,
+which `focus_at` relies on, and Right is focused only in a pair.
+
+```rust
+    fn refocus(&mut self) {
+        self.selected = self.selected.take().and_then(|(row, side)| {
+            let pair = self.rows[self.index(&row)?].right.is_some();
+            Some((row, if pair { side } else { Side::Left }))
+        });
+    }
+
+    fn focus_at(&self) -> Option<(usize, Side)> {
+        let (row, side) = self.selected.as_ref()?;
+        Some((self.index(row).expect("the selected row exists"), *side))
+    }
+}
+```
+
+`half` picks a row's page on a side, for reading and for writing alike.
+
+```rust
+fn half<T>(side: Side, left: T, right: Option<T>) -> T {
+    match (side, right) {
+        (Side::Right, Some(p)) => p,
+        _ => left,
+    }
+}
+
+impl Navigator {
+```
+
+What is shown.
 
 ```rust
     pub fn rows(&self) -> &[Row] {
@@ -165,12 +200,9 @@ page is the focused one.
     }
 
     pub fn focused_page(&self) -> Option<&Page> {
-        let (row, side) = self.selected.as_ref()?;
-        let r = &self.rows[self.index(row)?];
-        Some(match (side, &r.right) {
-            (Side::Right, Some(p)) => p,
-            _ => &r.left,
-        })
+        let (i, side) = self.focus_at()?;
+        let r = &self.rows[i];
+        Some(half(side, &r.left, r.right.as_ref()))
     }
 
     pub fn select(&mut self, row: &str) -> bool {
@@ -185,12 +217,13 @@ page is the focused one.
         if let Some((_, focus)) = &mut self.selected {
             *focus = side;
         }
+        self.refocus();
     }
 ```
 
 New and a typed URL with nothing selected both add a single row at the end,
 at the top level, selected, and return its page's id. A navigated page keeps
-its id; the same match as in `focused_page` picks it.
+its id; `half` picks it, as in `focused_page`.
 
 ```rust
     fn push(&mut self, kind: Kind, url: &str) -> String {
@@ -207,14 +240,11 @@ its id; the same match as in `focused_page` picks it.
     }
 
     pub fn typed(&mut self, url: &str) -> Typed {
-        let Some((row, side)) = &self.selected else {
+        let Some((i, side)) = self.focus_at() else {
             return Typed::NewRow { page: self.push(Kind::Page, url) };
         };
-        let r = self.rows.iter_mut().find(|r| &r.id == row).expect("the selected row exists");
-        let p = match (side, &mut r.right) {
-            (Side::Right, Some(p)) => p,
-            _ => &mut r.left,
-        };
+        let r = &mut self.rows[i];
+        let p = half(side, &mut r.left, r.right.as_mut());
         *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
         Typed::Navigated { page: p.id.clone() }
     }
@@ -228,22 +258,24 @@ its id; the same match as in `focused_page` picks it.
 ```
 
 Taking a page out of row `i`, for pairing and closing: from a pair, the page
-left behind ends up on the left; from a single-page row, the row goes.
+left behind ends up on the left; from a single-page row, the row goes. It
+returns the page and whether the row went; nothing else works that out.
 
 ```rust
-    fn take(&mut self, i: usize, page: &str) -> Page {
+    fn take(&mut self, i: usize, page: &str) -> (Page, bool) {
         let row = &mut self.rows[i];
         match row.right.take() {
-            Some(p) if p.id == page => p,
-            Some(p) => std::mem::replace(&mut row.left, p),
-            None => self.rows.remove(i).left,
+            Some(p) if p.id == page => (p, false),
+            Some(p) => (std::mem::replace(&mut row.left, p), false),
+            None => (self.rows.remove(i).left, true),
         }
     }
 ```
 
-Pairing. If the page's old row was selected, the selection follows the page
-when that row disappears, and stays on the row, focused on Left, when it was
-a pair. Removing the old row moves the target up by one if it came after.
+Pairing. If the target row is selected, or the page's old row was selected
+and disappears, the selection is the target, focused on the dropped page. If
+the old row was a selected pair, the selection stays on it, now a single
+row. Removing the old row moves the target up by one if it came after.
 
 ```rust
     pub fn pair(&mut self, page: &str, into_row: &str, side: Side) -> bool {
@@ -252,16 +284,16 @@ a pair. Removing the old row moves the target up by one if it came after.
             return false;
         }
         let from_id = self.rows[from].id.clone();
-        let single = self.rows[from].right.is_none();
-        let p = self.take(from, page);
-        let t = &mut self.rows[into - usize::from(single && from < into)];
+        let (p, gone) = self.take(from, page);
+        let t = &mut self.rows[into - usize::from(gone && from < into)];
         t.right = Some(match side {
             Side::Left => std::mem::replace(&mut t.left, p),
             Side::Right => p,
         });
-        if self.is_selected(&from_id) {
-            self.selected = Some(if single { (into_row.to_string(), side) } else { (from_id, Side::Left) });
+        if self.is_selected(into_row) || (gone && self.is_selected(&from_id)) {
+            self.selected = Some((into_row.to_string(), side));
         }
+        self.refocus();
         true
     }
 
@@ -270,18 +302,14 @@ a pair. Removing the old row moves the target up by one if it came after.
         let Some(right) = self.rows[i].right.take() else { return false };
         let new = Row { id: self.new_id(), folder: self.rows[i].folder.clone(), left: right, right: None };
         self.rows.insert(i + 1, new);
-        if self.is_selected(row) {
-            self.selected = Some((row.to_string(), Side::Left));
-        }
+        self.refocus();
         true
     }
 
     pub fn close(&mut self, page: &str) -> bool {
         let Some(i) = self.row_of(page) else { return false };
-        if self.rows[i].right.is_none() && self.is_selected(&self.rows[i].id) {
-            self.selected = None;
-        }
         self.take(i, page);
+        self.refocus();
         true
     }
 }
