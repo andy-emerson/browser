@@ -350,10 +350,12 @@ GLib does the signal handling: `unix_signal_add_local` installs a handler
 for the signal that does almost nothing; GLib's own worker thread then marks
 the source ready and wakes the main context, and the source's function runs
 on the main thread the next time the main context is iterated. Nothing polls
-or waits on a clock. The main context is iterated by tao's event loop, by
-GTK during startup, and by the blocking wait for the content rules (below),
-so a signal that comes while the rules compile is handled there: the quit
-event is queued, and the event loop handles it as soon as it runs.
+or waits on a clock. What is known to iterate the default main context is
+the blocking wait for the content rules (below) and tao's event loop. So a
+signal that comes while the rules compile is handled in that wait: the quit
+event is queued, and the event loop handles it as soon as it runs. A signal
+whose source is still pending when the event loop starts is dispatched by
+the loop's first iteration.
 
 Each source is kept (`Continue`), so a second signal calls the function
 again, which is harmless. The function is `Send` because the macOS version

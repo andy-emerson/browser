@@ -86,8 +86,8 @@ whose key isn't the entry's current view, so an event from a view already
 stopped never reaches the view that replaced it.
 
 One more event comes from outside the views: `Quit`, sent when the
-operating system asks the browser to end (a termination signal; see "The
-browser").
+operating system asks the browser to end (a termination signal; see "Starting
+the browser").
 
 ```rust
 #[derive(Debug)]
@@ -1336,14 +1336,18 @@ impl Hooks {
 ## Starting the browser
 
 First of all, `main` catches termination signals (SIGTERM, SIGINT, SIGHUP;
-`platform::catch_termination`), so that from the start of the process a
-signal no longer ends it outright. Then it builds the event loop, and as
+`platform::catch_termination`), so that from the first line of `main` a
+signal no longer ends the process outright. (One that arrives before
+`main`, while the program is still being loaded, still does.) Then it builds the event loop, and as
 soon as the loop's proxy exists, a signal is made to send `AppEvent::Quit`
 through it (`Termination::on`), with no timer or polling (see
 `platform/linux.md`). A signal that came before that, or comes during the
-rest of startup (while the content rules compile, say), is not lost: its
-`Quit` waits in the loop's queue, and the loop handles it in its turn,
-once startup is done. Startup then finishes as usual, so quitting saves
+rest of startup (while the content rules compile, say), is not lost. If the
+main context is iterated before the loop runs (the content rules' wait
+iterates it), the signal's `Quit` is sent then and waits in the loop's
+queue; if not, what waits is the signal's GLib source, already marked
+ready, which the loop's first iteration dispatches, sending `Quit` then.
+Either way the loop handles it in its turn, once startup is done. Startup then finishes as usual, so quitting saves
 whatever there is to save by then and exits with status 0, as at any other
 time; nothing is quit half-built.
 
