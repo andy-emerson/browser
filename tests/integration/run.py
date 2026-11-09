@@ -142,7 +142,7 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
         during()
     code = proc.wait(timeout=ms / 1000 + 30)
     ev = events(log)
-    if code != 0 and _retry and "Failed to initialize gtk backend" in err.read_text(errors="replace"):
+    if code != 0 and _retry and GTK_FLAKE in err.read_text(errors="replace"):
         RETRIES.append(start_url)
         time.sleep(1)
         return run_browser(start_url, ms, data_dir, extra, during, cwd, _retry=False)
@@ -1883,19 +1883,28 @@ def sigterm_caught(pid):
     return None
 
 
-def signal_during_startup(delay):
+GTK_FLAKE = "Failed to initialize gtk backend"
+
+
+def signal_during_startup(delay, _retry=True):
     """Launches the browser with a fresh data folder and sends its process
     SIGTERM. With `delay` a number, the signal is sent that many seconds
     after /proc first shows the process catching SIGTERM (the first line of
     main has run); with `delay` None, as soon as the browser's process is
-    seen, before it catches it. Returns what was observed."""
+    seen, before it catches it. Returns what was observed.
+
+    The browser's stderr is kept. If it exits non-zero because GTK couldn't
+    connect to the virtual display (the display's start-up flake, before
+    any browser code runs, which `run_browser` also retries), the run is
+    retried once and the retry reported. Any other non-zero exit is kept."""
     import signal as sigmod
     data = WORK / f"sig-start-{time.time_ns()}"
     log = WORK / f"events-{time.time_ns()}.log"
     env = clean_env({"UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
                      "UB_EXIT_AFTER_MS": "60000"})
+    err = WORK / f"stderr-{time.time_ns()}.log"
     proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                            stdout=subprocess.DEVNULL, stderr=open(err, "w"), start_new_session=True)
     seen = {"pid": None, "caught_at_send": None, "sent_after": None, "code": None, "secs": None}
     try:
         want, end = os.path.realpath(BIN), time.time() + 10
@@ -1934,9 +1943,18 @@ def signal_during_startup(delay):
             if not xdo("search", "--name", "Untitled Browser"):
                 break
             time.sleep(0.1)
+    stderr = err.read_text(errors="replace") if err.exists() else ""
+    if seen["code"] not in (0, None) and _retry and GTK_FLAKE in stderr:
+        RETRIES.append(f"signal at startup ({delay})")
+        time.sleep(1)
+        return signal_during_startup(delay, _retry=False)
+    if seen["code"] != 0:
+        ART.mkdir(parents=True, exist_ok=True)
+        shutil.copy(err, ART / f"signal-startup-{time.time_ns()}.log")
     ev = [e["event"] for e in events(log)]
     seen["stage"] = "rules installed" if "content-rules-installed" in ev else "before the rules were installed"
     seen["saved"] = (data / "navigator.toml").exists()
+    seen["stderr"] = [l for l in stderr.splitlines() if "panicked" in l or GTK_FLAKE in l][:2]
     return seen
 
 
@@ -1956,7 +1974,8 @@ def scenario_signal_at_startup():
               r["pid"] is not None and r["caught_at_send"] is True and r["sent_after"] is not None, r)
         check(f"{label}: the browser exits", r["secs"] is not None, r)
         check(f"{label}: it exits cleanly (status 0)", r["code"] == 0,
-              f"status {r['code']}, sent {r['sent_after']} s after, {r['stage']}, navigator.toml written: {r['saved']}")
+              f"status {r['code']}, sent {r['sent_after']} s after, {r['stage']}, navigator.toml written: {r['saved']}, "
+              f"stderr {r['stderr']}")
     r = signal_during_startup(None)
     print(f"     (reported, not checked) SIGTERM before the handler: caught at send {r['caught_at_send']}, "
           f"status {r['code']}, {r['stage']}")
@@ -2130,11 +2149,21 @@ def loaded(page):
     return lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == page
 
 
+TAB_MARKER = "localhost:8080/tab-escaped"   # typed after the Tabs
+BAR_MARKER = "localhost:8080/bar-control"   # typed into the address field
+
+
 def scenario_focus_keys():
     """T8, D38: keys reach only the focused view. Two web pages are paired;
     a real click on the right one focuses it, and typed keys reach it alone.
-    Then a click on the left one, Tab pressed six times, and more typing:
-    the right one gets nothing. Each page reports its keys to the server."""
+    Then a click on the left one, Tab pressed six times, and an address-like
+    marker typed with Return: every key, the Tabs included, reaches the left
+    page, and none reaches the right page or the bar. Each page reports its
+    keys to the server; had the keys reached the address field, Return
+    would send the marker as an address, which the bar logs and the server
+    sees, and a key on one of its buttons would send that button's message.
+    Control: the marker typed into the address field itself does reach the
+    bar and the server."""
     reset_server_log()
     data = WORK / f"keys-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=L", "page"), None),
@@ -2162,9 +2191,13 @@ def scenario_focus_keys():
         for _ in range(6):
             xdo("key", "Tab")
             time.sleep(0.15)
-        xdo("type", "--delay", "60", "xyz")
+        xdo("type", "--delay", "60", TAB_MARKER)
+        xdo("key", "Return")
         time.sleep(1.5)
         seen["end"] = time.time()
+        # Control: the same text typed into the address field reaches the bar.
+        type_address(wid, BAR_MARKER)
+        time.sleep(1.5)
     log = run_browser(None, ms=16000, data_dir=data, during=drive, extra={
         **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
                  (600, "pane", {"type": "select", "row": "e2"}))})
@@ -2193,7 +2226,24 @@ def scenario_focus_keys():
     check("after clicking the left page, Tab and typing never reach the right one",
           l is not None and keys("R", l, end + 1.0 if end else None) == [], keys("R", l, end + 1.0 if end else None))
     lx = keys("L", l, end)
-    print(f"     (reported, not checked) the left page's keys after its click: {lx}")
+    # Whether the page sees the Tab keys themselves is the fix's choice (a
+    # guard may keep Tab from leaving without passing it on), so only the
+    # text typed after them is checked.
+    check("after clicking the left page and pressing Tab 6 times, the typed text still reaches it, whole",
+          [k for k in lx if k != "Tab"] == ["p"] + list(TAB_MARKER) + ["Enter"], lx)
+    print(f"     (reported, not checked) Tab keys the left page saw: {lx.count('Tab')} of 6")
+    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
+    check("focus keys: control: text typed into the address field reaches the bar and loads",
+          any(BAR_MARKER in m for m in bar_msgs) and any(p.endswith(BAR_MARKER.split("/", 1)[1]) for p in paths()),
+          (bar_msgs, paths()))
+    # The bar: no message at all from it between the left click and the end
+    # (a key on its address field or one of its buttons would send one), and
+    # the marker never sent as an address.
+    from_bar = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
+                and l is not None and end is not None and l <= e["t"] <= end]
+    check("after clicking the left page, Tab and typing never reach the bar (no bar message, no marker)",
+          l is not None and from_bar == [] and not any(TAB_MARKER in m for m in bar_msgs)
+          and not any("tab-escaped" in p for p in paths()), from_bar or bar_msgs)
 
 
 def scenario_hidden_timer():
