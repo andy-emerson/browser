@@ -419,9 +419,10 @@ fn dropping_leaves_a_program_that_started_its_own_process_group_running() {
     // A foreground program whose child moves to a new process group
     // (setpgid, not setsid) and waits. Neither the shell's jobs nor the
     // foreground group include it, so no hangup reaches it. The program is
-    // a perl script in a file, so the line typed to the shell is short (it
-    // doesn't wrap at the terminal's width) and has nothing the shell could
-    // expand or need quoted.
+    // a perl script in a file, ending in `wait;`: typed as a `perl -e`
+    // one-liner it failed in some environments (perl misread a final bare
+    // `wait`), and a file also keeps the typed line short, with nothing to
+    // quote.
     let script = std::env::temp_dir().join(format!("pty-test-own-group-{}-{}.pl", std::process::id(), shell));
     std::fs::write(
         &script,

@@ -232,12 +232,11 @@ Installed with `libc::signal`, the handlers restart interrupted system
 calls (BSD semantics, as macOS gives).
 
 The `fcntl` calls' results are not checked. They act on descriptors `pipe`
-has just returned, so the only failure they document for these commands,
-`EBADF`, can't happen; and if one failed anyway, the cost would be a
-descriptor inherited by a shell or a handler that could block, not a lost
-signal.
+has just returned, so they are expected not to fail.
 
-Unchecked on a Mac, since this file isn't built here: that it compiles
+Unchecked on a Mac, since this file isn't built here: that `fcntl` with
+these commands can fail on such descriptors only with `EBADF`, so it
+doesn't fail here; that it compiles
 (the `libc` names used, `__error` among them); that a signal sent to the
 running browser makes it save and exit with status 0; and that a signal
 arriving before the event loop runs works too, which relies on tao queuing

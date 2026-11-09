@@ -343,8 +343,10 @@ exists or while the content rules compile, so it is set up in two steps:
   outright.
 - `Termination::on` is called as soon as there is something to tell:
   `main.rs` passes a function that sends the event loop a quit event, once
-  the loop and its proxy exist. A signal that arrived before then is
-  remembered, and `on` calls the function at once for it.
+  the loop and its proxy exist. If a signal's source ran before then (the
+  main context was iterated), the request is remembered, and `on` calls the
+  function at once for it; otherwise the source waits, and runs once the
+  main context is next iterated.
 
 GLib does the signal handling: `unix_signal_add_local` installs a handler
 for the signal that does almost nothing; GLib's own worker thread then marks

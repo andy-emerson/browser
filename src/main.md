@@ -1342,12 +1342,12 @@ signal no longer ends the process outright. (One that arrives before
 soon as the loop's proxy exists, a signal is made to send `AppEvent::Quit`
 through it (`Termination::on`), with no timer or polling (see
 `platform/linux.md`). A signal that came before that, or comes during the
-rest of startup (while the content rules compile, say), is not lost. If the
-main context is iterated before the loop runs (the content rules' wait
-iterates it), the signal's `Quit` is sent then and waits in the loop's
-queue; if not, what waits is the signal's GLib source, already marked
-ready, which the loop's first iteration dispatches, sending `Quit` then.
-Either way the loop handles it in its turn, once startup is done. Startup then finishes as usual, so quitting saves
+rest of startup (while the content rules compile, say), is not lost. A
+signal that arrives while the content rules' wait is still iterating the
+main context has its `Quit` sent there, and it waits in the loop's queue.
+One that arrives after that wait has its GLib source wait until the loop
+iterates the main context, which dispatches it and sends `Quit`. Either
+way the loop handles it in its turn, once startup is done. Startup then finishes as usual, so quitting saves
 whatever there is to save by then and exits with status 0, as at any other
 time; nothing is quit half-built.
 
