@@ -236,7 +236,7 @@ has just returned, so they are expected not to fail.
 
 Unchecked on a Mac, since this file isn't built here: that `fcntl` with
 these commands can fail on such descriptors only with `EBADF`, so it
-doesn't fail here; that it compiles
+doesn't fail here; that the file compiles
 (the `libc` names used, `__error` among them); that a signal sent to the
 running browser makes it save and exit with status 0; and that a signal
 arriving before the event loop runs works too, which relies on tao queuing
