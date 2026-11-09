@@ -19,7 +19,8 @@ place of wry's navigation handler.
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
 drags with the widget they started in (spike T1). Focus is GTK's, and the
-dimming of an unfocused view is a GTK widget (spike T3).
+dimming of an unfocused view and the divider of a pair are GTK widgets
+(spike T3).
 
 Everything here runs on the GTK main thread, the one tao's event loop runs
 on.
@@ -59,7 +60,9 @@ which has no window of its own, so it draws over a view and clicks pass
 through it to the view (spike T3). `dim` lays it over a rectangle, or hides
 it. A `Fixed` draws its children in the order they were put, so the box is
 put again, last, above any view built since. `set_no_show_all` keeps the
-window's own `show_all` from showing it.
+window's own `show_all` from showing it. The box is shown before it is
+sized: GTK can keep the size a hidden widget was last laid out at, and an
+old, wider size would make the window grow.
 
 ```rust
 pub struct Container {
@@ -104,8 +107,90 @@ impl Container {
         };
         self.fixed.remove(&self.dim);
         self.fixed.put(&self.dim, r.x as i32, r.y as i32);
-        self.dim.set_size_request(r.width as i32, r.height as i32);
         self.dim.show();
+        self.dim.set_size_request(r.width as i32, r.height as i32);
+    }
+}
+```
+
+## The divider
+
+The divider between the two pages of a pair (D39) is a `gtk::EventBox` in
+the container: a GTK widget rather than a web view, with a GDK window of
+its own, so it gets the pointer's events, and a `col-resize` cursor. A
+press of the first button on it starts GTK's implicit grab, so the strip
+keeps getting the pointer's events until the button is released, even
+while the pointer is over a content view (spike T3). The strip asks only
+for motion with that button held, so a pointer passing over it does
+nothing.
+
+`on_drag` is called with the pointer's x in the container's coordinates
+(the layout's) on every move of a drag. GTK merges motions that queue up,
+but each one it delivers has the pointer's current position. Each move
+moves the strip under the pointer, and the next move, the one that takes
+the pointer off the strip again, comes as a leave event rather than a
+motion, so a leave with the button held is a move too. The x is taken from
+the pointer's position on the screen, less the container's, rather than
+from the event's position in the strip, because the strip itself moves. The
+container has no window of its own, so its allocation is relative to the
+window's, whose origin is the screen position.
+
+`place` puts the strip over a rectangle, or hides it.
+
+```rust
+pub struct Divider {
+    fixed: gtk::Fixed,
+    strip: gtk::EventBox,
+}
+
+impl Container {
+    pub fn add_divider(&self, on_drag: impl Fn(f64) + 'static) -> Divider {
+        let strip = gtk::EventBox::new();
+        strip.set_events(
+            gdk::EventMask::BUTTON_PRESS_MASK | gdk::EventMask::BUTTON1_MOTION_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK,
+        );
+        let css = gtk::CssProvider::new();
+        css.load_from_data(b"* { background-color: #c8c8c8; }").expect("valid CSS");
+        strip.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        strip.connect_realize(|strip| {
+            if let Some(window) = strip.window() {
+                window.set_cursor(gdk::Cursor::from_name(&window.display(), "col-resize").as_ref());
+            }
+        });
+        strip.connect_button_press_event(|_, _| glib::Propagation::Stop);
+        let fixed = self.fixed.clone();
+        let moved = Rc::new(move |root_x: f64| {
+            if let Some(window) = fixed.window() {
+                let (_, origin_x, _) = window.origin();
+                on_drag(root_x - (origin_x + fixed.allocation().x()) as f64);
+            }
+        });
+        let on_motion = moved.clone();
+        strip.connect_motion_notify_event(move |_, event| {
+            on_motion(event.root().0);
+            glib::Propagation::Stop
+        });
+        strip.connect_leave_notify_event(move |_, event| {
+            if event.state().contains(gdk::ModifierType::BUTTON1_MASK) {
+                moved(event.root().0);
+            }
+            glib::Propagation::Stop
+        });
+        strip.set_no_show_all(true);
+        self.fixed.put(&strip, 0, 0);
+        Divider { fixed: self.fixed.clone(), strip }
+    }
+}
+
+impl Divider {
+    pub fn place(&self, at: Option<Rect>) {
+        let Some(r) = at else {
+            self.strip.hide();
+            return;
+        };
+        self.fixed.move_(&self.strip, r.x as i32, r.y as i32);
+        self.strip.show();
+        self.strip.set_size_request(r.width as i32, r.height as i32);
     }
 }
 ```
