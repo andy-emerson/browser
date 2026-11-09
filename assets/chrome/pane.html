@@ -6,86 +6,215 @@
 <style>
 :root {
   --bg: #f4f4f6; --line: #dcdde1; --text: #1d1e22; --muted: #5d6068; --hover: #e4e5ea;
-  --shown: #e1e8f7; --accent: #2457c5; --notice-bg: #fff4e5; --notice-text: #7a4a00;
+  --shown: #e1e8f7; --accent: #2457c5; --running: #2f9e5b; --notice-bg: #fff4e5; --notice-text: #7a4a00;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #23242a; --line: #34363d; --text: #ececf0; --muted: #a2a5ae; --hover: #33353d;
-    --shown: #2b3550; --accent: #8ab4ff; --notice-bg: #3a2c12; --notice-text: #ffd59a;
+    --shown: #2b3550; --accent: #8ab4ff; --running: #5ccf8a; --notice-bg: #3a2c12; --notice-text: #ffd59a;
   }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
   font: 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
 body { display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+button { flex: none; display: flex; align-items: center; justify-content: center; padding: 0; border: 0;
+  background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 .actions { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
-.actions button { flex: 1; height: 32px; border: 1px solid var(--line); border-radius: 8px; background: transparent;
-  color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.actions button { flex: 1; height: 32px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-size: 13px; }
 .actions button:hover { background: var(--hover); }
 #list { flex: 1; overflow-y: auto; padding: 8px 6px 12px; }
 .heading { padding: 10px 8px 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
-.row { display: flex; align-items: stretch; gap: 4px; min-height: 40px; border-radius: 8px; cursor: pointer; }
+.row { position: relative; display: flex; align-items: center; min-height: 44px; margin-bottom: 2px; padding-right: 2px;
+  border-radius: 8px; cursor: pointer; }
 .row:hover { background: var(--hover); }
 .row.selected { background: var(--shown); }
-.pill { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; padding: 4px 0 4px 8px; }
-.pill + .pill { border-left: 1px solid var(--line); }
+.grip { flex: none; width: 18px; align-self: stretch; display: flex; align-items: center; justify-content: center;
+  color: var(--muted); opacity: 0.6; cursor: grab; }
+.grip:hover { opacity: 1; }
+.grip svg { width: 10px; height: 16px; fill: currentColor; stroke: none; }
+.pill { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 4px; padding: 4px 0 4px 2px; border-radius: 6px; }
+.pill + .pill { border-left: 1px solid var(--line); padding-left: 6px; border-radius: 0; }
+.slot { flex: none; width: 8px; display: flex; justify-content: center; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--running); }
 .pill .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pill .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill .detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pill .close { flex: none; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
-  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: 0; }
-.row:hover .close, .row.selected .close, .pill .close:focus-visible { opacity: 1; }
-.pill .close:hover { background: var(--line); color: var(--text); }
+.close, .unpair { width: 26px; height: 26px; border-radius: 6px; }
+.close { opacity: 0; }
+.pill:hover .close, .close:focus-visible { opacity: 1; }
+.close:hover, .unpair:hover { background: var(--line); color: var(--text); }
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* While dragging: what is dragged fades, and where it would go is marked. */
+.dragging { opacity: 0.4; }
+.row.drop-above::before, .row.drop-below::before { content: ""; position: absolute; left: 4px; right: 4px; height: 2px;
+  border-radius: 1px; background: var(--accent); pointer-events: none; }
+.row.drop-above::before { top: -2px; }
+.row.drop-below::before { bottom: -2px; }
+.row.drop-left::after, .row.drop-right::after { content: ""; position: absolute; top: 4px; bottom: 4px; width: calc(50% - 12px);
+  border: 2px dashed var(--accent); border-radius: 6px; background: var(--shown); opacity: 0.85; pointer-events: none; }
+.row.drop-left::after { left: 18px; }
+.row.drop-right::after { right: 4px; }
 #notice { margin: 8px; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); font-size: 13px; }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <div class="actions">
-  <button id="new" type="button">New terminal</button>
+  <button id="new" type="button" data-ub="new">New terminal</button>
 </div>
 <div id="notice" role="status" hidden></div>
 <nav id="list" aria-label="Page navigator"></nav>
+<template id="row">
+  <div class="row">
+    <span class="grip" draggable="true" title="Drag to move"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="7" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="7" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="7" cy="13" r="1.4"/></svg></span>
+  </div>
+</template>
 <template id="pill">
-  <div class="pill">
+  <div class="pill" draggable="true">
+    <span class="slot"></span>
     <span class="text"><span class="title"></span><span class="detail"></span></span>
     <button class="close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
+</template>
+<template id="unpair">
+  <button class="unpair" type="button" aria-label="Unpair" title="Unpair"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 12H3m3-3-3 3 3 3M14 12h7m-3-3 3 3-3 3"/></svg></button>
 </template>
 <script>
 "use strict";
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const list = document.getElementById("list");
-  const template = document.getElementById("pill");
   const notice = document.getElementById("notice");
+  const make = (id) => document.getElementById(id).content.firstElementChild.cloneNode(true);
+  // A button sends its own message and nothing else: not the row's select.
+  const button = (el, msg) => el.addEventListener("click", (e) => { e.stopPropagation(); send(msg); });
 
-  // A page's pill: its title (or its detail, while it has no title), its
-  // detail, and a button that closes it.
-  function pill(page) {
-    const el = template.content.firstElementChild.cloneNode(true);
+  // What each row element shows: its row and the row's place in the
+  // navigator, which is what `move` counts in.
+  const rowOf = new WeakMap();
+
+  // A drag in progress, started in this page: a row by its grip, or a page by
+  // its pill. Drags from anywhere else never reach the page (the drag guard);
+  // a drop with nothing started here is ignored all the same.
+  let drag = null;
+  let mark = null;
+
+  // A page's pill: a dot while it runs, its title (or its detail, while it
+  // has no title), its detail, and a close button shown on hover. Titles are
+  // a page's own text, so they are set as text, never as markup.
+  function pill(page, r) {
+    const el = make("pill");
+    el.dataset.ub = "pill " + page.id;
+    if (page.running) {
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      dot.dataset.ub = "dot " + page.id;
+      dot.title = "Running";
+      el.querySelector(".slot").appendChild(dot);
+    }
     const name = page.title || page.detail;
     el.querySelector(".title").textContent = name;
     el.querySelector(".detail").textContent = page.detail;
     const close = el.querySelector(".close");
+    close.dataset.ub = "close " + page.id;
     close.setAttribute("aria-label", "Close " + name);
-    close.addEventListener("click", (e) => { e.stopPropagation(); send({ type: "close", page: page.id }); });
+    button(close, { type: "close", page: page.id });
+    el.addEventListener("dragstart", (e) => {
+      // The page's name, beside the pointer, so the place it would go stays in view.
+      e.dataTransfer.setDragImage(el.querySelector(".text"), -16, -12);
+      start(e, el, { kind: "page", id: page.id, folder: r.folder });
+    });
     return el;
   }
 
-  // A row: one pill, or two side by side, left first. A click anywhere but
-  // on a close button selects the row.
-  function row(r) {
-    const el = document.createElement("div");
-    el.className = "row";
+  // A row: its grip, one pill or two side by side (left first), and for a
+  // pair the unpair button. A click anywhere else on it selects it.
+  function row(r, index) {
+    const el = make("row");
+    el.dataset.ub = "row " + r.id;
     el.classList.toggle("selected", r.selected);
     el.setAttribute("aria-current", r.selected ? "page" : "false");
-    el.appendChild(pill(r.left));
-    if (r.right) el.appendChild(pill(r.right));
+    rowOf.set(el, { r, index });
+    const grip = el.querySelector(".grip");
+    grip.dataset.ub = "grip " + r.id;
+    grip.addEventListener("dragstart", (e) => {
+      e.dataTransfer.setDragImage(el, e.offsetX, e.offsetY);
+      start(e, el, { kind: "row", id: r.id, index, folder: r.folder });
+    });
+    el.appendChild(pill(r.left, r));
+    if (r.right) {
+      el.appendChild(pill(r.right, r));
+      const unpair = make("unpair");
+      unpair.dataset.ub = "unpair " + r.id;
+      button(unpair, { type: "unpair", row: r.id });
+      el.appendChild(unpair);
+    }
     el.addEventListener("click", () => send({ type: "select", row: r.id }));
     return el;
   }
+
+  function start(e, el, what) {
+    e.stopPropagation();
+    // Empty text, so a page the drag passes over is given nothing.
+    e.dataTransfer.setData("text/plain", "");
+    e.dataTransfer.effectAllowed = "move";
+    drag = { ...what, el };
+    el.classList.add("dragging");
+  }
+
+  function unmark() {
+    if (mark) mark.el.classList.remove(mark.cls);
+    mark = null;
+  }
+
+  // Where the drag would drop, and the message the drop sends, or null.
+  // A row dropped on the top half of a row goes above it, on the bottom half
+  // below it. A page dropped on a single-page row other than its own pairs
+  // into it, on the side of the row's pill it lands on. Either stays within
+  // its folder, as the navigator does.
+  function target(e) {
+    const el = drag && e.target instanceof Element ? e.target.closest(".row") : null;
+    const t = el && rowOf.get(el);
+    if (!t || t.r.folder !== drag.folder) return null;
+    if (drag.kind === "row") {
+      const box = el.getBoundingClientRect();
+      const below = e.clientY >= box.top + box.height / 2;
+      const gap = t.index + (below ? 1 : 0);
+      const to = gap > drag.index ? gap - 1 : gap;
+      if (to === drag.index) return null;
+      return { el, cls: below ? "drop-below" : "drop-above", msg: { type: "move", row: drag.id, to } };
+    }
+    if (t.r.right || t.r.left.id === drag.id) return null;
+    const box = el.querySelector(".pill").getBoundingClientRect();
+    const side = e.clientX < box.left + box.width / 2 ? "left" : "right";
+    return { el, cls: "drop-" + side, msg: { type: "pair", page: drag.id, row: t.r.id, side } };
+  }
+
+  list.addEventListener("dragover", (e) => {
+    const t = target(e);
+    e.dataTransfer.dropEffect = t ? "move" : "none";
+    if (mark && (!t || mark.el !== t.el || mark.cls !== t.cls)) unmark();
+    if (t && !mark) {
+      t.el.classList.add(t.cls);
+      mark = t;
+    }
+  });
+  list.addEventListener("drop", (e) => {
+    const t = target(e);
+    unmark();
+    if (t) send(t.msg);
+  });
+  // WebKit gives dragleave no relatedTarget, so leaving the pane is told by
+  // where the pointer went.
+  document.addEventListener("dragleave", (e) => {
+    if (e.clientX <= 0 || e.clientY <= 0 || e.clientX >= innerWidth || e.clientY >= innerHeight) unmark();
+  });
+  document.addEventListener("dragend", () => {
+    unmark();
+    if (drag) drag.el.classList.remove("dragging");
+    drag = null;
+  });
 
   // Called by Rust with the navigator. Only displayed, never trusted back.
   window.ub = {
@@ -93,10 +222,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       list.replaceChildren();
       const folders = [];
       const byFolder = new Map();
-      for (const r of state.rows) {
+      state.rows.forEach((r, index) => {
         if (!byFolder.has(r.folder)) { byFolder.set(r.folder, []); folders.push(r.folder); }
-        byFolder.get(r.folder).push(r);
-      }
+        byFolder.get(r.folder).push([r, index]);
+      });
       // Top-level rows first, then each folder in the order it first appears.
       folders.sort((a, b) => (a === "" ? -1 : b === "" ? 1 : 0));
       for (const folder of folders) {
@@ -106,7 +235,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
           h.textContent = folder;
           list.appendChild(h);
         }
-        for (const r of byFolder.get(folder)) list.appendChild(row(r));
+        for (const [r, index] of byFolder.get(folder)) list.appendChild(row(r, index));
       }
       notice.textContent = state.notice || "";
       notice.hidden = !state.notice;
@@ -114,7 +243,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   };
 
   document.getElementById("new").addEventListener("click", () => send({ type: "new" }));
-  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
+  // WebKit lets a drag drop only where its dragenter and dragover were
+  // cancelled; and nothing dropped here is ever opened or inserted.
+  for (const ev of ["dragenter", "dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
   send({ type: "ready" });
 })();
 </script>
