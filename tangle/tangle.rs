@@ -91,14 +91,21 @@
 //!   HTML block, in a list item or blockquote too (`- <!--`). HTML comments
 //!   are included;
 //! - inline HTML: anywhere in prose outside a code span, a `<` followed by
-//!   an ASCII letter, `!`, `?` or `/`. Autolinks (`<https://...>`) are
-//!   included; write a bare URL or `[text](url)`. A `<` before a space, a
-//!   digit or `=` is fine. Code spans pair as CommonMark pairs them (a run
-//!   of N backticks, closed by the next run of exactly N), but to stay safe
-//!   a `<` counts as inside one only if the span opens and closes on its
-//!   own line, both when that line is read alone and when it is read with
-//!   the rest of its paragraph; and a paragraph holding a backslash before
-//!   a backtick has no spans at all;
+//!   an ASCII letter, `!`, `?` or `/` (a `<` ending a line is followed by
+//!   the next line's text). Autolinks (`<https://...>`) are included; write
+//!   a bare URL or `[text](url)`. A `<` before a space, a digit or `=` is
+//!   fine. The tangler does not trust its own idea of paragraphs, only
+//!   blank lines and fences: in each stretch of prose between them, a `<`
+//!   counts as inside a code span (pairing as CommonMark pairs them, a run
+//!   of N backticks closed by the next run of exactly N) only when every
+//!   line of the stretch pairs all of its own backticks on that line and no
+//!   backslash comes before a backtick anywhere in the stretch. Otherwise
+//!   every such `<` in the stretch is an error, so a span wrapped across
+//!   lines must not hold one;
+//! - a code span holding both `<` and `|`, which a GFM table would split at
+//!   the pipe;
+//! - a footnote definition: a line whose text, after its containers, starts
+//!   with `[^`;
 //! - an info string with `rs`, or a word starting with `rust`, in any case
 //!   and any form other than exactly `rust` (words are runs of letters and
 //!   digits): `Rust`, `rs`, `rust,ignore`, `rust ignore`, `rust-ignore`,
@@ -160,9 +167,11 @@
 //!   catch.
 //!
 //! The Markdown rules are not a parser either. `tests/commonmark_agreement.rs`
-//! holds every text the tangler accepts (the real sources, a corpus and
-//! generated documents) to pulldown-cmark, with CommonMark and with GFM
-//! options. GitHub's own renderer, cmark-gfm, is not checked.
+//! checks, for the real sources, a corpus of accepted inputs and generated
+//! documents (only those, not every text the tangler would accept), that
+//! pulldown-cmark, with CommonMark and with GFM options, sees exactly the
+//! code the tangler emits. GitHub's own renderer, cmark-gfm, is not
+//! checked.
 //!
 //! # Lines and markers
 //!
@@ -261,10 +270,9 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
     // depth and text column, for the wrapped-item exception to the
     // indentation rule.
     let mut item: Option<(usize, usize)> = None;
-    // The prose paragraph so far, as (line number, text) pairs, and its
-    // blockquote depth, for the inline-HTML rule.
-    let mut para: Vec<(usize, String)> = Vec::new();
-    let mut para_depth = 0;
+    // The prose lines since the last blank line or fence, as (line number,
+    // line) pairs, for the inline-HTML rule.
+    let mut stretch: Vec<(usize, &str)> = Vec::new();
 
     for (i, raw) in text.split_terminator('\n').enumerate() {
         let n = i + 1;
@@ -282,8 +290,8 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
                 Close::No => {}
             }
         } else if let Some((ch, len, info)) = fence(line) {
-            no_inline_html(name, &para)?;
-            para.clear();
+            no_inline_html(name, &stretch)?;
+            stretch.clear();
             if info.contains(|c: char| c.is_whitespace() && c != ' ') {
                 return err("a fence line with whitespace other than spaces (a tab, U+00A0, ...); use plain spaces");
             }
@@ -321,23 +329,15 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             if inner.starts_with('<') {
                 return err("a line whose text starts with `<` (after any indentation, `>` or list markers) begins an HTML block, comments included, which this project does not use; reword it, or put it in a ```text fence");
             }
+            if inner.starts_with("[^") {
+                return err("a footnote definition is not used in this project; write the note as prose");
+            }
             indentation(&parts, &mut item).map_err(|message| format!("{name}:{n}: {message}"))?;
-            // Paragraphs for code spans: a blank line ends one; a line with
-            // a marker, a new blockquote depth, a heading or a rule starts
-            // one, and a heading or a rule is one by itself.
-            let blank = inner.is_empty() && parts.markers.is_empty();
-            let alone = inner.starts_with('#') || is_rule(inner);
-            if blank || alone || !parts.markers.is_empty() || parts.depth != para_depth {
-                no_inline_html(name, &para)?;
-                para.clear();
-            }
-            if !blank {
-                para.push((n, inner.to_string()));
-                para_depth = parts.depth;
-            }
-            if alone {
-                no_inline_html(name, &para)?;
-                para.clear();
+            if line.trim_matches([' ', '\t']).is_empty() {
+                no_inline_html(name, &stretch)?;
+                stretch.clear();
+            } else {
+                stretch.push((n, line));
             }
             if n == 1 {
                 out.push_str(&header(name));
@@ -349,14 +349,15 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
         let what = if f.kind == Kind::Code { "```rust fence" } else { "fence" };
         return Err(format!("{name}:{}: {what} is never closed", f.line));
     }
-    no_inline_html(name, &para)?;
+    no_inline_html(name, &stretch)?;
     Ok(out)
 }
 
 /// The byte ranges of the code spans in `s`, delimiters included, paired
-/// as CommonMark pairs them: a run of N backticks opens a span closed by
-/// the next run of exactly N; a run with no such closer is literal.
-fn code_spans(s: &str) -> Vec<(usize, usize)> {
+/// as CommonMark pairs them (a run of N backticks opens a span closed by
+/// the next run of exactly N; a run with no such closer is literal), and
+/// whether every run was paired.
+fn code_spans(s: &str) -> (Vec<(usize, usize)>, bool) {
     let b = s.as_bytes();
     let mut runs = Vec::new();
     let mut i = 0;
@@ -383,35 +384,43 @@ fn code_spans(s: &str) -> Vec<(usize, usize)> {
             None => k += 1,
         }
     }
-    spans
+    let all = spans.len() * 2 == runs.len();
+    (spans, all)
 }
 
-/// Refuses inline HTML in a prose paragraph: a `<` followed by an ASCII
-/// letter, `!`, `?` or `/`, outside code spans. Autolinks are included. To
-/// stay safe without a parser, a `<` counts as inside a code span only when
-/// it is inside a span that opens and closes on its own line, both when
-/// the line is read alone and when it is read as part of the paragraph,
-/// and a paragraph with a backslash before a backtick has no spans.
-fn no_inline_html(name: &str, para: &[(usize, String)]) -> Result<(), String> {
-    let joined = para.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
-    let escaped = joined.contains("\\`");
-    let inside = |spans: &[(usize, usize)], text: &str, at: usize| spans.iter().any(|&(a, z)| a < at && at < z && !text[a..z].contains('\n'));
-    let para_spans = code_spans(&joined);
-    let mut offset = 0;
-    for (n, text) in para {
-        let line_spans = code_spans(text);
+/// Refuses inline HTML in a stretch of prose lines (those between blank
+/// lines and fences): a `<` followed by an ASCII letter, `!`, `?` or `/`,
+/// outside code spans, autolinks included (a `<` ending a line is followed
+/// by the start of the next line's text). Paragraph boundaries are not
+/// trusted, so a `<` counts as inside a span only when every line of the
+/// stretch pairs all its own backticks and no backslash comes before a
+/// backtick anywhere in it. A span holding both `<` and `|` is refused, as a
+/// GFM table would split it at the pipe.
+fn no_inline_html(name: &str, stretch: &[(usize, &str)]) -> Result<(), String> {
+    let lines: Vec<(usize, &str, Vec<(usize, usize)>, bool)> = stretch
+        .iter()
+        .map(|&(n, text)| {
+            let (spans, all) = code_spans(text);
+            (n, text, spans, all)
+        })
+        .collect();
+    let trusted = lines.iter().all(|(_, text, _, all)| *all && !text.contains("\\`"));
+    for (k, (n, text, spans, _)) in lines.iter().enumerate() {
+        if spans.iter().any(|&(a, z)| text[a..z].contains('<') && text[a..z].contains('|')) {
+            return Err(format!("{name}:{n}: a code span holding both `<` and `|` is not used in this project (a GFM table would split it at the pipe); reword it"));
+        }
         for (i, _) in text.match_indices('<') {
-            let next = text[i + 1..].chars().next();
+            // A `<` ending a line is followed by the next line's text.
+            let next = text[i + 1..].chars().next().or_else(|| lines.get(k + 1).and_then(|l| l.1.trim_start().chars().next()));
             if !next.is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '!' | '?' | '/')) {
                 continue;
             }
-            if escaped || !inside(&line_spans, text, i) || !inside(&para_spans, &joined, offset + i) {
+            if !trusted || !spans.iter().any(|&(a, z)| a < i && i < z) {
                 return Err(format!(
-                    "{name}:{n}: a `<` followed by a letter, `!`, `?` or `/` is inline HTML or an autolink, which this project does not use; put it in a code span, or write a bare URL or [text](url)"
+                    "{name}:{n}: a `<` followed by a letter, `!`, `?` or `/` outside a code span this check can trust is inline HTML or an autolink, which this project does not use; put it in a code span that opens and closes on its line, or write a bare URL or [text](url)"
                 ));
             }
         }
-        offset += text.len() + 1;
     }
     Ok(())
 }
