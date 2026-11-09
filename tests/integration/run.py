@@ -15,7 +15,23 @@ The browser's test hooks (UB_TEST_SCRIPT, UB_EXIT_AFTER_MS and the rest) are
 built only with the Cargo feature `test-hooks`. So the suite first builds the
 plain binary and keeps a copy of it (for the `test-hooks` scenario, which
 checks that it ignores the hooks), then builds the binary with the feature,
-which every scenario runs.
+which every scenario runs. It also builds the T1 spike's drag source
+(examples/spike_pane_drag.rs), a second program the outside-drops scenario
+drags text from.
+
+At launch the browser shows the empty view (D54): nothing is selected and
+nothing runs. So a scenario that needs a terminal makes one first, with the
+pane's `new` (the step `NEW`), and one that types an address with nothing
+selected gets a new page row (UB_START_URL does the same).
+
+Ids: the navigator gives a new page its id before its row, so in a run that
+starts with no rows the first New (or typed address) makes page e1 in row
+e2, the next page e3 in row e4, and so on. Pane messages name rows by row id
+(`select`, `move`, `unpair`, `pair`'s `row`) and pages by page id (`close`,
+`pair`'s `page`). The test log's `entry` fields hold page ids.
+
+The test-log events the scenarios read are listed under "M3: test-log
+events" below.
 """
 import json
 import re
@@ -30,7 +46,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "target" / "debug" / "untitled-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
-SPIKE = ROOT / "target" / "debug" / "examples" / "spike_stores"
+DRAG_SOURCE = ROOT / "target" / "debug" / "examples" / "spike_pane_drag"
 CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
 ART = Path(os.environ.get("UB_ARTIFACTS", "/tmp/ub-artifacts"))
 DISPLAY = ":99"
@@ -81,10 +97,25 @@ def reset_server_log():
     SERVER_LOG.write_text("")
 
 
+class Fields(dict):
+    """An event's detail. A field it lacks reads as MISSING rather than
+    raising, so an event of another shape fails the checks that read it
+    instead of ending the run."""
+    def __missing__(self, key):
+        return MISSING
+
+
+MISSING = "<missing>"
+
+
 def events(log):
     if not log.exists():
         return []
-    return [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+    ev = [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+    for e in ev:
+        if isinstance(e.get("detail"), dict):
+            e["detail"] = Fields(e["detail"])
+    return ev
 
 
 RETRIES = []
@@ -111,7 +142,7 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
         during()
     code = proc.wait(timeout=ms / 1000 + 30)
     ev = events(log)
-    if code != 0 and _retry and "Failed to initialize gtk backend" in err.read_text(errors="replace"):
+    if code != 0 and _retry and GTK_FLAKE in err.read_text(errors="replace"):
         RETRIES.append(start_url)
         time.sleep(1)
         return run_browser(start_url, ms, data_dir, extra, during, cwd, _retry=False)
@@ -275,45 +306,6 @@ def scenario_popups_and_fullscreen():
     check("page full screen is switched off (asked on a click)", "/report/fullscreen-unavailable" in p, p)
 
 
-def scenario_persistence():
-    """D10, D26, D27, D28: long-lived cookies survive relaunch; session cookies don't."""
-    data = WORK / "persist-data"
-    reset_server_log()
-    run_browser("http://localhost:8080/cookie-set?then=check", data_dir=data, ms=4000)
-    same = [e["cookie"] for e in server_log() if e["path"] == "/cookie-check?same-session"]
-    # Positive control: both cookies were set and sent while the browser ran.
-    check("both cookies are sent within the session",
-          any("session=yes" in c and "persist=yes" in c for c in same), same)
-    reset_server_log()
-    run_browser("http://localhost:8080/cookie-check", data_dir=data, ms=4000)
-    cookies = [e["cookie"] for e in server_log() if e["path"] == "/cookie-check"]
-    check("long-lived cookie survives relaunch", any("persist=yes" in c for c in cookies), cookies)
-    check("session cookie ends when the browser quits", not any("session=yes" in c for c in cookies), cookies)
-    cookie_files = [f for f in (data / "site-data").rglob("*") if f.is_file() and b"persist" in f.read_bytes()] if (data / "site-data").exists() else []
-    check("the cookie is stored in the data folder (Linux)", cookie_files != [], cookie_files)
-
-
-def scenario_store_isolation():
-    """A3 (T3): a never-on-disk view shares nothing with the persistent store."""
-    data = WORK / "spike-data"
-
-    def spike(persistent, private):
-        env = clean_env({"SPIKE_DATA_DIR": str(data), "SPIKE_PERSISTENT_URL": persistent,
-                         "SPIKE_PRIVATE_URL": private})
-        subprocess.run(["dbus-run-session", "--", str(SPIKE)], env=env, timeout=60,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    reset_server_log()
-    spike("http://localhost:8080/cookie-set", "http://localhost:8080/ok?view=private-first")
-    reset_server_log()
-    spike("http://localhost:8080/cookie-check?view=persistent", "http://localhost:8080/cookie-check?view=private")
-    log = server_log()
-    persistent = [e["cookie"] for e in log if "view=persistent" in e["path"]]
-    private = [e["cookie"] for e in log if "view=private" in e["path"]]
-    check("persistent store keeps its cookie across relaunch", any("persist=yes" in c for c in persistent), persistent)
-    check("never-on-disk view sees none of it", private != [] and all(c == "" for c in private), private)
-
-
 def scenario_address_field():
     """D8, D35: the address field shows the engine's URL, not what the page claims."""
     reset_server_log()
@@ -323,7 +315,7 @@ def scenario_address_field():
     last = addr[-1] if addr else {}
     nav = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
     # Positive control: the browser did see the page's spoofing title.
-    check("the page's title reached the browser (navigator entry)", "https://bank.example/login" in nav, nav)
+    check("the page's title reached the browser (its saved page)", "https://bank.example/login" in nav, nav)
     check("address follows the engine after pushState",
           last.get("url") == "https://public.test:8443/title-spoof/pushed", last)
     check("registrable domain is emphasized", last.get("domain") == "public.test", last)
@@ -343,19 +335,19 @@ def scenario_address_field():
     lag = round(t_shown - t_loaded - 3.0, 2) if t_loaded and t_shown else None
     check("an idle page's pushState reaches the address within 1.5 s", lag is not None and lag <= 1.5,
           f"lag after the push: {lag} s")
-    # The same pushState is saved to the page's navigator entry. Positive
+    # The same pushState is saved to the page in the navigator. Positive
     # control: the address field showed the pushed address (so the page
-    # loaded and pushed), and a page entry was saved.
+    # loaded and pushed), and a page was saved.
     final = last_address(ev)
     saved = saved_page_urls(data)
     check("an idle page's pushState: the address field ends on the pushed address",
           final == "https://public.test:8443/idle-push/pushed", final)
-    check("an idle page's pushState: a page entry is saved", len(saved) == 1, saved)
-    check("an idle page's pushState is saved to its navigator entry (what the address field shows)",
+    check("an idle page's pushState: a page is saved", len(saved) == 1, saved)
+    check("an idle page's pushState is saved to its page in the navigator (what the address field shows)",
           saved == [final], (saved, final))
 
-    # A page that changes its address while it is still loading: its entry
-    # must hold the address it ends on, the one the address field shows.
+    # A page that changes its address while it is still loading: its saved
+    # page must hold the address it ends on, the one the address field shows.
     reset_server_log()
     data = WORK / f"load-push-{time.time_ns()}"
     log = run_browser("https://public.test:8443/load-push", ms=7000, data_dir=data)
@@ -377,8 +369,8 @@ def scenario_address_field():
           ran is not None and t_done is not None and ran["t"] < t_done, (ran and ran["t"], t_done))
     check("load-time replaceState: the address field ends on the replaced address",
           final == "https://public.test:8443/load-push/replaced", final)
-    check("load-time replaceState: a page entry is saved", len(saved) == 1, saved)
-    check("load-time replaceState is saved to its navigator entry (what the address field shows)",
+    check("load-time replaceState: a page is saved", len(saved) == 1, saved)
+    check("load-time replaceState is saved to its page in the navigator (what the address field shows)",
           saved == [final], (saved, final))
 
     # An idle page's hash change reaches the address as promptly as pushState.
@@ -404,13 +396,70 @@ def last_address(ev):
     return addr[-1] if addr else None
 
 
-def saved_page_urls(data):
-    """The URLs of the page entries in the navigator.toml saved in `data`."""
+def parse_nav(text):
+    """A navigator.toml's text, parsed, or None if it is empty or not TOML."""
     import tomllib
+    try:
+        return tomllib.loads(text) if text else None
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def read_nav(data):
+    """The navigator.toml in `data`, parsed, or None."""
     f = data / "navigator.toml"
-    if not f.exists():
-        return []
-    return [e.get("url", "") for e in tomllib.loads(f.read_text()).get("entry", []) if e.get("kind") == "page"]
+    return parse_nav(f.read_text()) if f.exists() else None
+
+
+def nav_rows(nav):
+    """A parsed version-2 file's rows as (row id, [page, ...]), left first;
+    each page a dict with id, title, url and kind. None if `nav` is not a
+    version-2 file."""
+    if not nav or nav.get("version") != 2:
+        return None
+    return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
+
+
+def nav_pages(nav):
+    """Every page in a parsed version-2 file, in row order, left first."""
+    return [p for _, pages in (nav_rows(nav) or []) for p in pages]
+
+
+def nav_shape(nav):
+    """A version-2 file's rows as [(row id, [page id, ...])], or None."""
+    rows = nav_rows(nav)
+    return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
+
+
+def saved_page_urls(data):
+    """The URLs of the web pages in the navigator.toml saved in `data`."""
+    return [p.get("url", "") for p in nav_pages(read_nav(data)) if p.get("kind") == "page"]
+
+
+def write_rows(data, rows):
+    """Writes a version-2 navigator.toml into `data` (D44), as the browser
+    would have saved it. `rows` is [(row id, left, right or None)], each page
+    (page id, url, kind)."""
+    data.mkdir(parents=True, exist_ok=True)
+    q = json.dumps
+    out = ["version = 2", ""]
+    for row, *pages in rows:
+        out += ["[[row]]", f"id = {q(row)}", 'folder = ""', ""]
+        for side, page in zip(["left", "right"], pages):
+            if page:
+                pid, url, kind = page
+                out += [f"[row.{side}]", f"id = {q(pid)}", 'title = ""', f"url = {q(url)}", f"kind = {q(kind)}", ""]
+    (data / "navigator.toml").write_text("\n".join(out))
+
+
+def pane_pages(detail):
+    """The pages a `pane` event lists: its rows' left and right pages."""
+    return [p for r in detail.get("rows", []) for p in [r.get("left"), r.get("right")] if p]
+
+
+def pane_titles(ev):
+    """Every page title the pane was sent, in order."""
+    return [p.get("title") for e in ev if e["event"] == "pane" for p in pane_pages(e["detail"])]
 
 
 def scenario_chrome_lock():
@@ -433,7 +482,8 @@ def scenario_ui():
         out["wid"] = wid
         time.sleep(2.5)
         screenshot("ui-1-start")
-        # Type an address (the terminal has focus at launch, so click the field).
+        # Type an address (click the field first: the launch shows the empty
+        # view, D54, and the field may not have the keyboard).
         xdo("mousemove", "--window", wid, "400", "22", "click", "1")
         time.sleep(0.4)
         xdo("type", "--delay", "20", "localhost:8080/typed-one")
@@ -684,25 +734,42 @@ def screens(log):
     return [e["detail"]["text"] for e in events(log) if e["event"] == "screen"]
 
 
+# The launch shows nothing (D54), so a scenario that needs a terminal makes
+# one first: page e1 in row e2, selected and focused (D43).
+NEW = (0, "pane", {"type": "new"})
+
+
+def arranges(ev):
+    return [e["detail"] for e in ev if e["event"] == "arrange"]
+
+
+def pane_message_times(ev, name):
+    """When each pane message whose Debug form starts with `name` was handled."""
+    return [e["t"] for e in ev if e["event"] == "pane-message" and e["detail"]["message"].split(" ")[0] == name]
+
+
 BASH = "/bin/bash --norc --noprofile"
 ZSH = "/usr/bin/zsh -f"
 
 
 def scenario_terminal():
-    """M2: the terminal is the launch view; input, output, resize, full-screen
-    programs work; typing exit closes the terminal (D53)."""
+    """M2: New makes a terminal (D43); input, output, resize, full-screen
+    programs work; typing exit closes the terminal (D53), removing it (D41)."""
     data = WORK / f"term-{time.time_ns()}"
     log = run_browser(None, ms=6000, data_dir=data, extra={
         "UB_TEST_SHELL": BASH,
-        **script((2000, "type", "echo m2-$((40+2))\r"),
+        **script(NEW,
+                 (2000, "type", "echo m2-$((40+2))\r"),
                  (3000, "screen", ""),
                  (3500, "type", "printf '\\033[?1049h\\033[2J\\033[5;5HFULLSCREEN-UP'; sleep 2\r"),
                  (4500, "screen", ""))})
     ev = events(log)
-    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
-    check("the terminal is shown at launch", arr and arr[0]["shown"] == "e1", arr[:1])
-    nav = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
-    check("navigator.toml records the terminal", 'kind = "terminal"' in nav, nav)
+    arr = arranges(ev)
+    check("nothing is shown at launch (D54)", arr and arr[0]["selected"] is None and arr[0]["shown"] == [], arr[:1])
+    check("New shows a terminal in a new row", any(a["selected"] == "e2" and a["shown"] == ["e1"] for a in arr), arr[-1:])
+    pages = nav_pages(read_nav(data))
+    check("navigator.toml (version 2) records the terminal",
+          [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "terminal")], pages)
     sc = screens(log)
     check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
     check("full-screen programs draw (alternate screen)", len(sc) > 1 and "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
@@ -714,7 +781,7 @@ def scenario_terminal():
         xdo("windowsize", wid, "900", "600")
     log = run_browser(None, ms=6000, extra={
         "UB_TEST_SHELL": BASH,
-        **script((1800, "type", "stty size\r"), (2200, "screen", ""),
+        **script(NEW, (1800, "type", "stty size\r"), (2200, "screen", ""),
                  (4000, "type", "stty size\r"), (4500, "screen", ""))}, during=resize)
     sc = screens(log)
     sizes = [re.findall(r"^(\d+) (\d+)$", s, re.M) for s in sc]
@@ -722,7 +789,7 @@ def scenario_terminal():
           len(sizes) == 2 and sizes[0] and sizes[1] and sizes[0][-1] != sizes[1][-1], sizes)
 
     # The user's default shell starts when none is given.
-    log = run_browser(None, ms=4000, extra=script((2000, "type", "echo default-$((2+2))\r"), (3000, "screen", "")))
+    log = run_browser(None, ms=4000, extra=script(NEW, (2000, "type", "echo default-$((2+2))\r"), (3000, "screen", "")))
     sc = screens(log)
     check("the default shell starts", sc and "default-4" in sc[-1], sc[-1:])
 
@@ -731,7 +798,7 @@ def scenario_terminal():
         window_id()
         time.sleep(3.5)
         screenshot("m2-top")
-    run_browser(None, ms=5000, extra={"UB_TEST_SHELL": BASH, **script((1800, "type", "top\r"))}, during=top)
+    run_browser(None, ms=5000, extra={"UB_TEST_SHELL": BASH, **script(NEW, (1800, "type", "top\r"))}, during=top)
 
     # A shell that can't start, or ends at once, closes its terminal and
     # says so in the bar if it was an error (D53): see scenario_shell_end.
@@ -739,16 +806,18 @@ def scenario_terminal():
     # Endless output doesn't keep the terminal from responding.
     log = run_browser(None, ms=9000, extra={
         "UB_TEST_SHELL": BASH,
-        **script((2000, "type", "yes flood\r"), (5000, "type", "\u0003"), (5500, "type", "echo after-$((6*7))\r"),
+        **script(NEW, (2000, "type", "yes flood\r"), (5000, "type", "\u0003"), (5500, "type", "echo after-$((6*7))\r"),
                  (8000, "screen", ""))})
     sc = screens(log)
     check("Ctrl-C stops endless output promptly, and the shell responds", sc and "after-42" in sc[-1], sc[-1][-300:] if sc else sc)
 
     # Typing exit closes that terminal (D53), exactly as its close button
-    # does. The same steps are run twice, ending e1 once by typing exit and
-    # once by the pane's close, and the two outcomes are compared. The
-    # shell's PID, printed by the shell itself, is watched from outside the
-    # browser while it still runs.
+    # does: the page is removed, and its row with it (D41), and as it was
+    # the selected row, nothing is selected afterwards (D54). The same steps
+    # are run twice, ending e1 once by typing exit and once by the pane's
+    # close, and the two outcomes are compared. The shell's PID, printed by
+    # the shell itself, is watched from outside the browser while it still
+    # runs.
     close_run = exit_or_close("close")
     exit_run = exit_or_close("exit")
     for r in (close_run, exit_run):
@@ -756,17 +825,22 @@ def scenario_terminal():
               r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
         check(f"control ({r['how']}): the browser was still running when the shell was observed",
               r["browser_running"], r["browser_running"])
-    check("control: closing e1 stops it and shows e2",
-          close_run["stopped"] == ["e1"] and close_run["final"] == ("e2", ["e2"]), (close_run["stopped"], close_run["final"]))
+        check(f"control ({r['how']}): before the end, the file held both terminals",
+              [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
+    empty = (None, [], ["e3"])  # nothing selected or shown; e3 still runs
+    check("control: closing e1 stops it and shows the empty view (its row goes, D41, D54)",
+          close_run["stopped"] == ["e1"] and close_run["final"] == empty, (close_run["stopped"], close_run["final"]))
     check("control: closing the terminal ends its shell", close_run["gone_after"], close_run["proc"])
-    check("typing exit logs the entry stopped", exit_run["stopped"] == ["e1"], exit_run["stopped"])
-    check("typing exit changes the shown entry as close does",
+    check("control: closing removes the page and its row from the file",
+          nav_shape(parse_nav(close_run["nav"])) == [("e4", ["e3"])], close_run["nav"])
+    check("typing exit logs the page stopped", exit_run["stopped"] == ["e1"], exit_run["stopped"])
+    check("typing exit changes what is shown as close does",
           exit_run["final"] is not None and exit_run["final"] == close_run["final"], (exit_run["final"], close_run["final"]))
-    check("after exit the entry stays listed", 'id = "e1"' in exit_run["nav"], exit_run["nav"])
+    check("after exit the page and its row are removed from the file, as close removes them",
+          nav_shape(parse_nav(exit_run["nav"])) == [("e4", ["e3"])], exit_run["nav"])
     check("typing exit ends the shell process", exit_run["gone_after"], exit_run["proc"])
-    last = exit_run["last_screen"]
-    check("the old exit line isn't how exit ends: the shown screen is another entry's",
-          last is not None and last["entry"] != "e1" and "shell has exited" not in last["text"], last)
+    check("the ended terminal's screen is never read again (no screen of e1 after it stopped)",
+          exit_run["dead_screens"] == [], exit_run["dead_screens"])
 
 
 def proc_state(pid):
@@ -778,12 +852,14 @@ def proc_state(pid):
 
 
 def exit_or_close(how):
-    """Two terminals; e1 shown after e2; e1's shell prints its PID; then e1
-    is ended by typing exit (`how` = "exit") or by the pane's close. Returns
-    what was observed."""
+    """Two terminals in two rows (e1 in e2, e3 in e4); row e2 selected again
+    after New made e4; e1's shell prints its PID; then e1 is ended by typing
+    exit (`how` = "exit") or by the pane's close. Returns what was
+    observed."""
     data = WORK / f"exit-{how}-{time.time_ns()}"
-    end = (4600, "type", "exit\r") if how == "exit" else (4600, "pane", {"type": "close", "id": "e1"})
-    seen = {"pid": None, "alive_before": False, "proc": [], "gone_after": False, "browser_running": False}
+    end = (4600, "type", "exit\r") if how == "exit" else (4600, "pane", {"type": "close", "page": "e1"})
+    seen = {"pid": None, "alive_before": False, "proc": [], "gone_after": False, "browser_running": False,
+            "nav_before": ""}
     before = set(WORK.glob("events-*.log"))
 
     def watch():
@@ -803,6 +879,12 @@ def exit_or_close(how):
         pid = seen["pid"]
         if not pid:
             return
+        # The file once the select (3.8 s) is handled, before the end (4.6 s).
+        while time.time() - start < 6.0 and not any(
+                e["event"] == "pane-message" and e["detail"]["message"].startswith("Select") for e in events(log)):
+            time.sleep(0.05)
+        f = data / "navigator.toml"
+        seen["nav_before"] = f.read_text() if f.exists() else ""
         state = proc_state(pid)
         seen["proc"].append(("before", state))
         seen["alive_before"] = state is not None and state != "Z"
@@ -815,21 +897,23 @@ def exit_or_close(how):
         seen["browser_running"] = log is not None and not any(e["event"] == "exit" for e in events(log))
     log = run_browser(None, ms=8000, data_dir=data, during=watch, extra={
         "UB_TEST_SHELL": BASH,
-        **script((2000, "type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r"),
+        **script(NEW,
+                 (2000, "type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r"),
                  (2600, "screen", ""),
-                 (3000, "pane", {"type": "new-terminal"}),
-                 (3800, "pane", {"type": "show", "id": "e1"}),
+                 (3000, "pane", {"type": "new"}),
+                 (3800, "pane", {"type": "select", "row": "e2"}),
                  end,
                  (7000, "screen", ""))})
     ev = events(log)
-    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
-    sc = [e["detail"] for e in ev if e["event"] == "screen"]
+    arr = arranges(ev)
+    i_stop = next((i for i, e in enumerate(ev) if e["event"] == "entry-stopped"), len(ev))
     f = data / "navigator.toml"
     seen.update({
         "how": how,
         "stopped": [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped"],
-        "final": (arr[-1]["shown"], sorted(arr[-1]["running"])) if arr else None,
-        "last_screen": sc[-1] if sc else None,
+        "final": (arr[-1]["selected"], arr[-1]["shown"], sorted(arr[-1]["running"])) if arr else None,
+        "dead_screens": [e["detail"]["text"][-120:] for e in ev[i_stop:]
+                         if e["event"] == "screen" and e["detail"]["entry"] == "e1"],
         "nav": f.read_text() if f.exists() else "",
     })
     return seen
@@ -843,12 +927,12 @@ NOT_AN_ADDRESS = "Not an address"
 
 
 def shell_end_run(label, shell, pidfile=None):
-    """One terminal, whose shell ends by itself. The steps after the end
-    observe: the shown terminal's text (5.5 s), a bar notice that has nothing
-    to do with the shell (typing a non-address, 5.7 s: a control that bar
-    notices are seen at all), then the pane's New (6.2 s: a control that the
-    browser still handles messages). Returns what was observed; `pre` is the
-    events before New."""
+    """One terminal, made by New at start, whose shell ends by itself. The
+    steps after the end observe: the focused terminal's text (5.5 s), a bar
+    notice that has nothing to do with the shell (typing a non-address,
+    5.7 s: a control that bar notices are seen at all), then the pane's
+    second New (6.2 s: a control that the browser still handles messages).
+    Returns what was observed; `pre` is the events before the second New."""
     data = WORK / f"end-{time.time_ns()}"
     seen = {"pid": None, "proc": [], "alive_before": False, "gone_after": False}
 
@@ -870,20 +954,21 @@ def shell_end_run(label, shell, pidfile=None):
             seen["gone_after"] = s is None or s == "Z"
     log = run_browser(None, ms=8000, data_dir=data, during=watch, extra={
         "UB_TEST_SHELL": shell,
-        **script((2200, "screen", ""),
+        **script(NEW,
+                 (2200, "screen", ""),
                  (5500, "screen", ""),
                  (5700, "bar", {"type": "navigate", "input": "hello"}),
-                 (6200, "pane", {"type": "new-terminal"}),
+                 (6200, "pane", {"type": "new"}),
                  (7200, "screen", ""))})
     ev = events(log)
-    i_new = next((i for i, e in enumerate(ev) if e["event"] == "pane-message"
-                  and "NewTerminal" in e["detail"]["message"]), None)
+    news = [i for i, e in enumerate(ev) if e["event"] == "pane-message" and e["detail"]["message"] == "New"]
+    i_new = news[1] if len(news) > 1 else None
     pre = ev[:i_new] if i_new is not None else ev
     post = ev[i_new:] if i_new is not None else []
     i_end = next((i for i, e in enumerate(pre) if e["event"] in ("shell-exited", "shell-failed")
                   and e["detail"]["entry"] == "e1"), None)
     after_end = pre[i_end:] if i_end is not None else []
-    arr = [e["detail"] for e in pre if e["event"] == "arrange"]
+    arr = arranges(pre)
     notices = [e["detail"]["notice"] for e in after_end if e["event"] == "address" and e["detail"]["notice"]]
     f = data / "navigator.toml"
     seen.update({
@@ -901,6 +986,8 @@ def shell_end_run(label, shell, pidfile=None):
                         and e["detail"]["kind"] == "terminal"],
         "new_handled": i_new is not None,
         "ran_to_exit": any(e["event"] == "exit" for e in ev),
+        "listed": any(e["event"] == "pane" and any(p.get("id") == "e1" for p in pane_pages(e["detail"]))
+                      for e in pre),
         "nav": f.read_text() if f.exists() else "",
     })
     return seen
@@ -934,12 +1021,17 @@ def scenario_shell_end():
         check(f"control ({label}): a bar notice (a typed non-address) is seen after the end",
               r["control_notice"], r["shell_notices"])
         check(f"control ({label}): the browser ran to its scheduled exit", r["ran_to_exit"], [])
-        # Claim 1: it closes as the close button does.
+        # Claim 1: it closes as the close button does: the page is removed
+        # (D41), and as its row was the selected one, the empty view shows.
         la = r["last_arrange"]
-        check(f"{label}: the terminal closes (entry stopped, not running, not shown)",
-              r["stopped"] == ["e1"] and la is not None and "e1" not in la["running"] and la["shown"] != "e1",
-              (r["stopped"], la))
-        check(f"{label}: the closed entry stays listed", 'id = "e1"' in r["nav"], r["nav"])
+        check(f"{label}: the terminal closes (page stopped, not running, nothing selected)",
+              r["stopped"] == ["e1"] and la is not None and "e1" not in la["running"] and la["shown"] == []
+              and la["selected"] is None, (r["stopped"], la))
+        check(f"control ({label}): the pane listed the terminal before it ended", r["listed"], [])
+        pages = nav_pages(parse_nav(r["nav"]))
+        check(f"{label}: the ended terminal is removed from the file (version 2)",
+              parse_nav(r["nav"]) is not None and parse_nav(r["nav"]).get("version") == 2
+              and "e1" not in [p.get("id") for p in pages], r["nav"])
         check(f"{label}: the dead terminal's text isn't shown afterwards", r["dead_screens"] == [], r["dead_screens"])
         if pf:
             check(f"{label}: the shell's process is gone", r["gone_after"], r["proc"])
@@ -949,13 +1041,13 @@ def scenario_shell_end():
                   any(ERROR_NOTICE.search(n) and "\n" not in n for n in r["shell_notices"]), r["shell_notices"])
         else:
             check(f"{label}: no notice appears in the bar", r["shell_notices"] == [], r["shell_notices"])
-        # Claim 3: no automatic replacement. Before New, only the launch
-        # terminal was made; New makes exactly one more (whose shell ends
-        # the same way, and isn't replaced either).
-        check(f"{label}: no terminal is made automatically (only the launch one, through 6.2 s)",
+        # Claim 3: no automatic replacement. Before the second New, only the
+        # first New's terminal was made; the second makes exactly one more
+        # (whose shell ends the same way, and isn't replaced either).
+        check(f"{label}: no terminal is made automatically (only the first New's, through 6.2 s)",
               r["opened_pre"] == ["e1"], r["opened_pre"])
-        check(f"control ({label}): the pane's New is handled afterwards and makes one terminal",
-              r["new_handled"] and r["opened_post"][:1] == ["e2"], r["opened_post"])
+        check(f"control ({label}): the pane's second New is handled afterwards and makes one terminal",
+              r["new_handled"] and r["opened_post"][:1] == ["e3"], r["opened_post"])
         check(f"{label}: the new terminal isn't replaced automatically either (2 made in all)",
               r["new_handled"] and len(r["opened_pre"]) + len(r["opened_post"]) == 2,
               (r["opened_pre"], r["opened_post"]))
@@ -978,7 +1070,8 @@ def scenario_address_after_last_terminal():
     check("control: the start page loaded", "/start-control" in p, p)
     check("control: an address typed into the field loads", "/typed-control" in p, p)
 
-    # The only terminal's shell ends at once; then an address is typed.
+    # The only terminal (made by New) has a shell that ends at once; then an
+    # address is typed.
     reset_server_log()
     seen = {"wid": None, "typed_at": None}
     t0 = time.time()
@@ -992,26 +1085,27 @@ def scenario_address_after_last_terminal():
         time.sleep(2.0)
     data = WORK / f"last-term-{time.time_ns()}"
     log = run_browser(None, ms=7500, data_dir=data, during=type_after_end,
-                      extra={"UB_TEST_SHELL": "/bin/true"})
+                      extra={"UB_TEST_SHELL": "/bin/true", **script(NEW)})
     ev = events(log)
     i_end = next((i for i, e in enumerate(ev) if e["event"] in ("shell-exited", "shell-failed")
                   and e["detail"]["entry"] == "e1"), None)
     i_nav = next((i for i, e in enumerate(ev) if e["event"] == "chrome-message"
                   and "after-last-terminal" in e["detail"]["message"]), None)
     before_typing = ev[:i_nav] if i_nav is not None else ev
-    arr = [e["detail"] for e in before_typing if e["event"] == "arrange"]
+    arr = arranges(before_typing)
     opened = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened"]
     p = paths()
     # Controls: the terminal was opened, its shell really ended and the
-    # browser stopped the entry; before the typing, the empty view showed
-    # (nothing shown, nothing running); the window was found to type into.
-    check("control (last terminal): the launch terminal opened", opened[:1] == ["e1"], opened)
+    # browser stopped the page; before the typing, the empty view showed
+    # (nothing selected or shown, nothing running); the window was found to
+    # type into.
+    check("control (last terminal): New's terminal opened", opened[:1] == ["e1"], opened)
     check("control (last terminal): its shell ended", i_end is not None,
           [e["event"] for e in ev][:20])
-    check("control (last terminal): the entry stopped",
+    check("control (last terminal): the page stopped",
           any(e["event"] == "entry-stopped" and e["detail"]["entry"] == "e1" for e in ev), [])
-    check("control (last terminal): the empty view showed before typing (nothing shown or running)",
-          bool(arr) and arr[-1]["shown"] is None and arr[-1]["running"] == [], arr[-1:])
+    check("control (last terminal): the empty view showed before typing (nothing selected, shown or running)",
+          bool(arr) and arr[-1]["selected"] is None and arr[-1]["shown"] == [] and arr[-1]["running"] == [], arr[-1:])
     check("control (last terminal): the window was found and typed into", seen["wid"] is not None, seen)
     # Claim: the address field works after the last terminal closed.
     check("after the last terminal closes, the typed address reaches the browser", i_nav is not None,
@@ -1026,7 +1120,7 @@ def scenario_paste():
     for name, shell in [("bash", BASH), ("zsh", ZSH)]:
         log = run_browser(None, ms=6000, extra={
             "UB_TEST_SHELL": shell,
-            **script((2000, "paste", "echo pasted-$((1+1))"),
+            **script(NEW, (2000, "paste", "echo pasted-$((1+1))"),
                      (3000, "screen", ""),
                      (3500, "type", "\r"),
                      (4500, "screen", ""))})
@@ -1045,7 +1139,7 @@ def scenario_paste():
         # pass for a refused paste, and Enter would run anything that got in.
         log = run_browser(None, ms=5500, extra={
             "UB_TEST_SHELL": BASH,
-            **script((2000, "paste", text), (3000, "type", "\r"), (3300, "type", "echo alive-$((3+4))\r"),
+            **script(NEW, (2000, "paste", text), (3000, "type", "\r"), (3300, "type", "echo alive-$((3+4))\r"),
                      (4300, "screen", ""))})
         ev = events(log)
         pastes = [e["detail"] for e in ev if e["event"] == "paste"]
@@ -1063,7 +1157,7 @@ def scenario_paste():
     big = "#" + "x" * (100 * 1024)
     log = run_browser(None, ms=7000, extra={
         "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}",
-        **script((2000, "paste", big), (6000, "screen", ""))})
+        **script(NEW, (2000, "paste", big), (6000, "screen", ""))})
     sc = screens(log)
     pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
     check("a 100 KB paste is accepted", pastes and pastes[0]["accepted"] is True, pastes)
@@ -1071,10 +1165,12 @@ def scenario_paste():
 
 
 def scenario_pane_and_navigator():
-    """M2: the menu button opens and closes the pane, which leaves nothing on
-    screen when closed; New, show, close and delete; hidden pages keep
-    running; the navigator survives relaunch."""
-    # Click the menu button and the pane's "New terminal" button.
+    """M2 and M3: the menu button opens and closes the pane, which leaves
+    nothing on screen when closed; New and close (D41: close removes the
+    page); hidden pages keep running; the navigator survives relaunch, and
+    the launch shows the empty view (D54)."""
+    # Click the menu button, open and closed; New in between (as the pane's
+    # message: the pane's buttons are T10's).
     data = WORK / f"nav-{time.time_ns()}"
     # Points inside where the pane opens, away from any text, and a point
     # well inside the content area (last), read from the display with the
@@ -1091,13 +1187,13 @@ def scenario_pane_and_navigator():
         time.sleep(1.0)
         screenshot("m2-pane-open")
         px["open"] = window_pixels(wid, PANE_POINTS)
-        xdo("mousemove", "--window", wid, "195", "70", "click", "1")
-        time.sleep(1.5)
+        time.sleep(1.5)  # the second New, at 4.0 s
         screenshot("m2-new-terminal")
         xdo("mousemove", "--window", wid, "25", "22", "click", "1")
         time.sleep(1.0)
         px["after"] = window_pixels(wid, PANE_POINTS)
-    log = run_browser(None, ms=9000, data_dir=data, extra={"UB_TEST_SHELL": BASH}, during=clicks)
+    log = run_browser(None, ms=9000, data_dir=data, during=clicks, extra={
+        "UB_TEST_SHELL": BASH, **script(NEW, (4000, "pane", {"type": "new"}))})
     def content_fills(shot):
         # The pane's area shows exactly what the content area shows.
         return bool(shot) and shot[0] == shot[2] and shot[1] == shot[2]
@@ -1106,93 +1202,77 @@ def scenario_pane_and_navigator():
           and all(o != b for o, b in zip(px["open"][:2], px["before"][:2])), px)
     check("on screen, the closed pane leaves nothing: its area shows the content again",
           content_fills(px.get("after")), px)
-    arr = [e["detail"] for e in events(log) if e["event"] == "arrange"]
+    arr = arranges(events(log))
     check("the menu button opens the pane", any(a["pane"] for a in arr), arr)
-    check("the pane's New terminal makes and shows a second terminal",
-          any(a["shown"] == "e2" for a in arr), [a["shown"] for a in arr])
+    check("New makes and shows a second terminal, in a second row",
+          any(a["selected"] == "e4" and a["shown"] == ["e3"] for a in arr), [a["shown"] for a in arr])
     check("the menu button closes the pane, and the content takes the space",
-          arr and arr[-1]["pane"] is False and arr[-1]["content"][0] == 0, arr[-1:])
-    nav = (data / "navigator.toml").read_text()
-    check("two terminals are saved", nav.count('kind = "terminal"') == 2, nav)
+          arr and arr[-1]["pane"] is False and arr[-1]["area"][0] == 0 and (arr[-1]["left"] or [None])[0] == 0,
+          arr[-1:])
+    check("two terminals are saved, one row each",
+          nav_shape(read_nav(data)) == [("e2", ["e1"]), ("e4", ["e3"])]
+          and [p.get("kind") for p in nav_pages(read_nav(data))] == ["terminal", "terminal"], read_nav(data))
 
-    # A hidden page keeps running; closing stops it; deleting removes it.
+    # A hidden page keeps running; closing stops it and removes it (D41).
     reset_server_log()
     data = WORK / f"life-{time.time_ns()}"
     snap = {}
 
-    def before_delete():
-        # Between close (6.5 s) and delete (8.5 s): the closed entry is still
-        # listed, so the delete check below can't pass for want of an entry.
-        time.sleep(7.7)
+    def before_close():
+        # Between New (3.5 s) and close (6.5 s): the page is still listed, so
+        # the removal check below can't pass for want of a page.
+        time.sleep(5.5)
         f = data / "navigator.toml"
         snap["nav"] = f.read_text() if f.exists() else ""
-    log = run_browser(None, ms=11000, data_dir=data, during=before_delete, extra={
+    log = run_browser(None, ms=9000, data_dir=data, during=before_close, extra={
         "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/timer"}),
-                 (3500, "pane", {"type": "show", "id": "e1"}),
-                 (6500, "pane", {"type": "close", "id": "e2"}),
-                 (8500, "pane", {"type": "delete", "id": "e2"}))})
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/timer"}),  # e1 in e2
+                 (3500, "pane", {"type": "new"}),                                      # e3 in e4; e1 hidden
+                 (6500, "pane", {"type": "close", "page": "e1"}))})
     ev = events(log)
-    t_hide = next((e["t"] for e in ev if e["event"] == "pane-message" and "Show" in e["detail"]["message"]), None)
-    t_close = next((e["t"] for e in ev if e["event"] == "pane-message" and "Close" in e["detail"]["message"]), None)
+    t_hide = next(iter(pane_message_times(ev, "New")), None)
+    t_close = next(iter(pane_message_times(ev, "Close")), None)
     ticks = [e["t"] for e in server_log() if e["path"].startswith("/tick")]
-    check("a typed address over the terminal makes a page entry", any(e["event"] == "entry-opened" and e["detail"]["entry"] == "e2" for e in ev), [])
+    check("a typed address with nothing selected makes a page in a new row",
+          any(e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "page"} for e in ev), [])
     hidden = [t for t in ticks if t_hide and t_close and t_hide + 0.5 < t < t_close] if t_hide and t_close else []
     after = [t for t in ticks if t_close and t > t_close + 0.7]
     check("the page keeps running while hidden (3 s hidden)", len(hidden) >= 5, (len(hidden), t_hide, t_close))
     check("closing stops it", t_close is not None and after == [], len(after))
     stopped = [e for e in ev if e["event"] == "entry-stopped"]
-    check("closing stops the entry's view", any(e["detail"]["entry"] == "e2" for e in stopped), stopped)
-    nav = (data / "navigator.toml").read_text()
-    check("a closed entry stays listed (saved before the delete)",
-          'id = "e2"' in snap.get("nav", "") and "localhost:8080/timer" in snap.get("nav", ""), snap)
-    check("deleting removes it from the navigator", "e2" not in nav and 'id = "e1"' in nav, nav)
+    check("closing stops the page's view", any(e["detail"]["entry"] == "e1" for e in stopped), stopped)
+    check("control: before the close, the file held the page and its address",
+          nav_shape(parse_nav(snap.get("nav", ""))) == [("e2", ["e1"]), ("e4", ["e3"])]
+          and "localhost:8080/timer" in snap.get("nav", ""), snap)
+    check("closing removes the page, and its row, from the navigator (D41)",
+          nav_shape(read_nav(data)) == [("e4", ["e3"])], read_nav(data))
 
-    # A refused typed address makes no entry; closing the only terminal shows
-    # a new one, and the old shell's last events don't reach it.
+    # A refused typed address makes no page; closing the only terminal shows
+    # the empty view (D54), and the old shell's last events are dropped.
     data = WORK / f"refused-{time.time_ns()}"
     log = run_browser(None, ms=6000, data_dir=data, extra={
         "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "http://public.test/"}),
-                 (2500, "pane", {"type": "close", "id": "e1"}))})
+        **script(NEW,
+                 (1500, "bar", {"type": "navigate", "input": "http://public.test/"}),
+                 (2500, "pane", {"type": "close", "page": "e1"}))})
     ev = events(log)
     opened = [e["detail"] for e in ev if e["event"] == "entry-opened"]
-    nav = (data / "navigator.toml").read_text()
+    nav = read_nav(data)
     # Positive control: the typed address was handled, and refused.
     check("the typed address was refused with a notice",
           any(e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP") for e in ev), [])
-    check("a typed address the policy refuses makes no entry",
-          not any(o["kind"] == "page" for o in opened) and 'kind = "page"' not in nav, (opened, nav))
-    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
-    check("closing the only terminal shows a new one, not the closed one",
-          arr and arr[-1]["shown"] == "e2" and arr[-1]["running"] == ["e2"], arr[-1:])
+    check("a typed address the policy refuses makes no page",
+          not any(o["kind"] == "page" for o in opened)
+          and not any(p.get("kind") == "page" for p in nav_pages(nav)), (opened, nav))
+    arr = arranges(ev)
+    check("closing the only terminal shows the empty view (nothing selected, shown or running)",
+          arr and arr[-1]["selected"] is None and arr[-1]["shown"] == [] and arr[-1]["running"] == [], arr[-1:])
+    check("closing the only terminal leaves no rows", nav_shape(nav) == [], nav)
     exited = [e for e in ev if e["event"] == "shell-exited"]
     stale = [e["detail"]["key"] for e in ev if e["event"] == "stale-event"]
     # Positive control: the closed shell's exit did happen, and was dropped.
     check("the closed shell's exit arrives and is dropped as stale", any(k.startswith("e1#") for k in stale), stale)
-    check("the closed shell's exit doesn't reach its replacement", exited == [], exited)
-
-    # The same entry closed and opened again at once: the old shell's exit
-    # arrives after the new view exists under the same entry id, and must
-    # not end the new one (events are keyed by view generation). Observed on
-    # the new terminal's screen: it still runs commands.
-    data = WORK / f"reopen-{time.time_ns()}"
-    log = run_browser(None, ms=6000, data_dir=data, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((2500, "pane", {"type": "new-terminal"}),
-                 (3000, "pane", {"type": "close", "id": "e1"}),
-                 (3000, "pane", {"type": "show", "id": "e1"}),
-                 (4000, "type", "echo again-$((3*3))\r"),
-                 (5000, "screen", ""))})
-    ev = events(log)
-    sc = [e["detail"] for e in ev if e["event"] == "screen"]
-    stale = [e["detail"]["key"] for e in ev if e["event"] == "stale-event"]
-    opened = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened"]
-    check("closing and reopening an entry starts a new view for it", opened.count("e1") == 2, opened)
-    check("the old view's shell exit is dropped as stale", any(k.startswith("e1#") for k in stale), stale)
-    check("the reopened terminal still runs commands",
-          sc and sc[-1]["entry"] == "e1" and "again-9" in sc[-1]["text"].replace("echo again-$((3*3))", "")
-          and "shell has exited" not in sc[-1]["text"], sc[-1:])
+    check("the closed shell's exit is not handled", exited == [], exited)
 
     # Changes a page makes by itself are not written as they happen: a page
     # changing its title 50 times is written once, at quit (no user action
@@ -1207,7 +1287,7 @@ def scenario_pane_and_navigator():
     i_nav = next((i for i, e in enumerate(ev) if e["event"] == "chrome-message" and "title-flood" in e["detail"]["message"]), None)
     i_typed = next((i for i, e in enumerate(ev) if i_nav is not None and i > i_nav and e["event"] == "navigator-saved"), None)
     i_exit = next((i for i, e in enumerate(ev) if e["event"] == "exit"), None)
-    titles = [x["title"] for e in ev if e["event"] == "pane" for x in e["detail"]["entries"]]
+    titles = pane_titles(ev)
     # Positive controls: the typed address was saved at once, the flood
     # reached the browser, and the browser quit by itself.
     check("title flood: the typed address is saved at once", i_typed is not None, [e["event"] for e in ev[i_nav or 0:][:12]])
@@ -1221,42 +1301,53 @@ def scenario_pane_and_navigator():
           (during, i_exit))
     check("title flood: it is written at quit", i_exit is not None and (i_exit - 1 in saves or i_exit + 1 in saves),
           (saves[-2:], i_exit))
-    check("its last title is saved", 'title = "Title 50"' in nav, nav)
+    check("its last title is saved", [p.get("title") for p in nav_pages(parse_nav(nav))] == ["Title 50"], nav)
 
-    # Relaunch: the navigator and its order survive; the terminal is shown;
-    # no page loads until clicked.
+    # Relaunch: the rows and their order survive; the launch shows the empty
+    # view, and nothing loads or runs until a row is selected (D54).
     data = WORK / f"relaunch-{time.time_ns()}"
     run_browser(None, ms=6000, data_dir=data, extra={
         "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/first-page"}),
-                 (3000, "pane", {"type": "new-terminal"}),
-                 (4000, "pane", {"type": "new-page"}))})
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/first-page"}),  # e1 in e2
+                 (3000, "pane", {"type": "new"}))})                                         # e3 in e4
     saved = (data / "navigator.toml").read_text()
     reset_server_log()
     log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": BASH})
     again = (data / "navigator.toml").read_text()
-    arr = [e["detail"] for e in events(log) if e["event"] == "arrange"]
-    check("the saved page entry holds its address", "http://localhost:8080/first-page" in saved, saved)
-    check("the navigator survives relaunch in its order", saved == again and saved.index("e1") < saved.index("e2") < saved.index("e3"), again)
-    check("the terminal is shown at relaunch", arr and arr[0]["shown"] == "e1" and arr[0]["running"] == ["e1"], arr[:1])
-    check("no page loads until clicked", "/first-page" not in paths(), paths())
-    # Positive control: clicking the saved page loads it.
+    ev = events(log)
+    arr = arranges(ev)
+    check("the saved page holds its address",
+          [p.get("url") for p in nav_pages(parse_nav(saved))][:1] == ["http://localhost:8080/first-page"], saved)
+    check("the rows survive relaunch in their order, unchanged",
+          saved == again and nav_shape(parse_nav(again)) == [("e2", ["e1"]), ("e4", ["e3"])], again)
+    check("nothing is selected or running at relaunch",
+          arr and all(a["selected"] is None and a["shown"] == [] and a["running"] == [] for a in arr), arr[:1])
+    check("no page or terminal is opened at relaunch", not any(e["event"] == "entry-opened" for e in ev), [])
+    check("no page loads until its row is selected", "/first-page" not in paths(), paths())
+    # Positive control: selecting the saved page's row loads it.
     reset_server_log()
     run_browser(None, ms=4000, data_dir=data, extra={
-        "UB_TEST_SHELL": BASH, **script((1500, "pane", {"type": "show", "id": "e2"}))})
-    check("the saved page loads when clicked", "/first-page" in paths(), paths())
+        "UB_TEST_SHELL": BASH, **script((1500, "pane", {"type": "select", "row": "e2"}))})
+    check("the saved page loads when its row is selected", "/first-page" in paths(), paths())
 
-    # A damaged navigator file is kept aside and the browser starts.
-    data = WORK / f"damaged-{time.time_ns()}"
-    data.mkdir()
-    (data / "navigator.toml").write_text("version = 1\n[[entry]]\nid = 7\n")
-    log = run_browser(None, ms=3500, data_dir=data, extra={"UB_TEST_SHELL": BASH})
-    ev = events(log)
-    kept = list(data.glob("navigator.toml.damaged-*"))
-    panes = [e["detail"] for e in ev if e["event"] == "pane"]
-    check("a damaged navigator file is kept aside", len(kept) == 1 and "id = 7" in kept[0].read_text(), kept)
-    check("the browser starts with a terminal and says so once", panes and "couldn't be read" in panes[0]["notice"]
-          and any(a["shown"] == "e1" for a in [e["detail"] for e in ev if e["event"] == "arrange"]), panes[:1])
+    # A damaged navigator file is kept aside and the browser starts with the
+    # empty view, and says so: a damaged version-1 file, and a version-2 file
+    # with an id `ipc` would refuse.
+    for label, text in [("version 1", "version = 1\n[[entry]]\nid = 7\n"),
+                        ("version 2", 'version = 2\n[[row]]\nid = "x"\nfolder = ""\n[row.left]\n'
+                                      'id = "e1"\ntitle = ""\nurl = ""\nkind = "terminal"\n')]:
+        data = WORK / f"damaged-{time.time_ns()}"
+        data.mkdir()
+        (data / "navigator.toml").write_text(text)
+        log = run_browser(None, ms=3500, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+        ev = events(log)
+        kept = list(data.glob("navigator.toml.damaged-*"))
+        panes = [e["detail"] for e in ev if e["event"] == "pane"]
+        arr = arranges(ev)
+        check(f"a damaged navigator file ({label}) is kept aside", len(kept) == 1 and kept[0].read_text() == text, kept)
+        check(f"after a damaged file ({label}) the browser starts with the empty view and says so",
+              panes and "couldn't be read" in panes[0]["notice"] and panes[0].get("rows") == []
+              and arr and all(a["selected"] is None for a in arr), (panes[:1], arr[:1]))
 
 
 def file_stat(f):
@@ -1270,46 +1361,76 @@ def file_stat(f):
         return None
 
 
+def latest_log(before):
+    """The newest event log not in `before` (the run that has just started)."""
+    new = sorted(set(WORK.glob("events-*.log")) - before)
+    return new[-1] if new else None
+
+
 def scenario_navigator_writes():
-    """The navigator file is written only when something it holds changes:
-    showing and closing entries don't rewrite it; deleting one does; exit
-    with nothing pending doesn't."""
+    """navigator.toml (version 2, D44) is written when its text changes, and
+    only then: after each structural action (pair, unpair, move, close) the
+    file holds the rows as they now are; selecting rows and clicking views,
+    which change only the selection and the focus, don't rewrite it; exit
+    with nothing pending doesn't either. Observed from outside, by the
+    file's stat and text."""
     data = WORK / f"writes-{time.time_ns()}"
     f = data / "navigator.toml"
-    ms = 11500
-    polls = []  # (wall time, stat), taken while the browser runs
+    ms = 12500
+    polls = []  # (wall time, stat, text), taken while the browser runs
+    clicked = {}
+    before = set(WORK.glob("events-*.log"))
 
-    def poll():
+    def drive():
+        # Polls the file; once the third select is handled, clicks the right
+        # view of the selected pair, then its left view: real clicks, which
+        # move the focus (D38) and change nothing in the file.
+        wid = window_id()
         end = time.time() + ms / 1000 + 3
         while time.time() < end:
-            polls.append((time.time(), file_stat(f)))
+            st = file_stat(f)
+            try:
+                text = f.read_text() if st else ""
+            except FileNotFoundError:
+                text = ""
+            polls.append((time.time(), st, text))
+            if wid and "right" not in clicked:
+                log = latest_log(before)
+                if log and len(pane_message_times(events(log), "Select")) >= 3:
+                    time.sleep(0.4)
+                    clicked["right"] = time.time()
+                    xdo("mousemove", "--window", wid, "900", "400", "click", "1")
+                    time.sleep(0.5)
+                    clicked["left"] = time.time()
+                    xdo("mousemove", "--window", wid, "300", "400", "click", "1")
             time.sleep(0.05)
-    log = run_browser(None, ms=ms, data_dir=data, during=poll, extra={
+    log = run_browser(None, ms=ms, data_dir=data, during=drive, extra={
         "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}),  # e2, a page
-                 (2500, "pane", {"type": "new-terminal"}),                                      # e3
-                 # quiet: the page's own title, from ~1.7 s, is written with
-                 # the new terminal at 2.5 s (a user action that saves)
-                 (5000, "pane", {"type": "show", "id": "e2"}),
-                 (5500, "pane", {"type": "show", "id": "e1"}),
-                 (6000, "pane", {"type": "show", "id": "e3"}),
-                 # 1.5 s quiet
-                 (7500, "pane", {"type": "close", "id": "e2"}),
-                 (8000, "pane", {"type": "close", "id": "e1"}),
-                 # 1.5 s quiet
-                 (9500, "pane", {"type": "delete", "id": "e2"}))})
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}),  # e1 in e2
+                 (2500, "pane", {"type": "new"}),                                               # e3 in e4
+                 (3000, "pane", {"type": "new"}),                                               # e5 in e6
+                 (3500, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),  # e2 = e1 | e3
+                 # quiet: 2 s
+                 (5500, "pane", {"type": "select", "row": "e2"}),
+                 (6000, "pane", {"type": "select", "row": "e6"}),
+                 (6500, "pane", {"type": "select", "row": "e2"}),
+                 # the clicks, about 7 and 7.5 s; quiet to 9 s
+                 (9000, "pane", {"type": "unpair", "row": "e2"}),     # e2 = e1, then e7 = e3
+                 (10000, "pane", {"type": "move", "row": "e6", "to": 0}),
+                 (11000, "pane", {"type": "close", "page": "e5"}))})  # e6 goes
     final = file_stat(f)
     ev = events(log)
 
     def first(kind):
-        return next((e["t"] for e in ev if e["event"] == "pane-message" and e["detail"]["message"].startswith(kind)), None)
-    t_show, t_close, t_delete = first("Show"), first("Close"), first("Delete")
+        return next(iter(pane_message_times(ev, kind)), None)
+    t_pair, t_unpair, t_move, t_close = first("Pair"), first("Unpair"), first("Move"), first("Close")
+    t_select = first("Select")
 
     def changes(a, b):
         """Rewrites seen between wall times a and b: stat changes from the
         last poll before a."""
-        before = [s for t, s in polls if t < a]
-        inside = [s for t, s in polls if a <= t < b]
+        before = [s for t, s, _ in polls if t < a]
+        inside = [s for t, s, _ in polls if a <= t < b]
         if not before or not inside:
             return None
         seen, n = before[-1], 0
@@ -1318,39 +1439,55 @@ def scenario_navigator_writes():
                 n, seen = n + 1, s
         return n
 
-    # Positive controls: the timeline happened as scripted, the polls cover
-    # it, and the file was settled before the shows.
-    check("the show, close and delete messages arrived in order",
-          t_show and t_close and t_delete and t_show < t_close < t_delete, (t_show, t_close, t_delete))
-    ok = bool(t_show and t_close and t_delete)
-    check("the file existed and was polled through the run",
-          ok and polls and polls[0][0] < t_show and polls[-1][0] > t_delete + 1.0
-          and all(s is not None for t, s in polls if t > t_show - 1.0), (len(polls),))
-    check("the file was quiet for 1 s before the shows (a settled baseline)",
-          ok and changes(t_show - 1.0, t_show) == 0, changes(t_show - 1.0, t_show) if ok else None)
-    arr = [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"]
-    shown = [a["shown"] for t, a in arr if ok and t_show <= t < t_close]
-    check("showing really changed the shown entry (e2, e1, e3)",
-          [s for i, s in enumerate(shown) if i == 0 or s != shown[i - 1]][:3] == ["e2", "e1", "e3"], shown)
-    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and ok and t_close <= e["t"] < t_delete]
-    check("closing really stopped e2 and e1", "e2" in stopped and "e1" in stopped, stopped)
-    running = [a["running"] for t, a in arr if ok and t_close <= t < t_delete]
-    check("the closed entries are no longer running", running and sorted(running[-1]) == ["e3"], running[-1:])
+    def shape_at(t):
+        """The rows the file held at wall time t (the last poll before it)."""
+        texts = [x for tt, _, x in polls if tt < t]
+        return nav_shape(parse_nav(texts[-1])) if texts else None
 
-    # The claim.
-    n = changes(t_show, t_close) if ok else None
-    check("showing entries doesn't rewrite navigator.toml (1.5 s quiet after)", n == 0, f"{n} rewrites")
-    n = changes(t_close, t_delete) if ok else None
-    check("closing entries doesn't rewrite navigator.toml (1.5 s quiet after)", n == 0, f"{n} rewrites")
-    # Positive control: the same observation sees a change that must be saved.
-    n = changes(t_delete, t_delete + 1.5) if ok else None
-    check("deleting an entry does rewrite navigator.toml (seen the same way)", n and n >= 1, f"{n} rewrites")
+    # Positive controls: the timeline happened as scripted, the polls cover
+    # it, the file was settled before the selects, the selects changed the
+    # selected row, and the clicks reached the browser and moved the focus.
+    ok = bool(t_pair and t_select and t_unpair and t_move and t_close
+              and t_pair < t_select < t_unpair < t_move < t_close)
+    check("writes: control: pair, selects, unpair, move and close arrived in order",
+          ok, (t_pair, t_select, t_unpair, t_move, t_close))
+    check("writes: control: the file existed and was polled through the run",
+          ok and polls and polls[0][0] < t_pair and polls[-1][0] > t_close + 1.0
+          and all(s is not None for t, s, _ in polls if t > t_pair), (len(polls),))
+    check("writes: control: the file was quiet for 1 s before the selects (a settled baseline)",
+          ok and changes(t_select - 1.0, t_select) == 0, changes(t_select - 1.0, t_select) if ok else None)
+    arr = [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"]
+    sel = [a["selected"] for t, a in arr if ok and t_select <= t < t_unpair]
+    check("writes: control: selecting really changed the selected row (e2, e6, e2)",
+          [s for i, s in enumerate(sel) if i == 0 or s != sel[i - 1]][:3] == ["e2", "e6", "e2"], sel)
+    clicks = [(e["t"], e["detail"]["page"]) for e in ev if e["event"] == "view-clicked"]
+    focus = [e["detail"]["page"] for e in ev if e["event"] == "focus" and clicked and e["t"] >= clicked["right"]]
+    check("writes: control: both clicks reached the browser (the right view's page e3, then the left's e1)",
+          [p for t, p in clicks if clicked and t >= clicked["right"]][:2] == ["e3", "e1"], (clicks, clicked))
+    check("writes: control: the clicks moved the focus (to e3, then to e1)", focus[:2] == ["e3", "e1"], focus)
+
+    # The claim, quiet part: selects and clicks don't rewrite the file.
+    n = changes(t_select, t_unpair) if ok else None
+    check("selecting rows and clicking views doesn't rewrite navigator.toml", n == 0, f"{n} rewrites")
+    # The claim, structural part: each action rewrites the file, which then
+    # holds version 2 with the rows as they now are.
+    for label, t, want in [
+        ("pairing e3 into e2 on the right", t_pair, [("e2", ["e1", "e3"]), ("e6", ["e5"])]),
+        ("unpairing e2 (left first; the right page gets a new row after it)", t_unpair,
+         [("e2", ["e1"]), ("e7", ["e3"]), ("e6", ["e5"])]),
+        ("moving e6 to the top", t_move, [("e6", ["e5"]), ("e2", ["e1"]), ("e7", ["e3"])]),
+        ("closing e5 (its row goes)", t_close, [("e2", ["e1"]), ("e7", ["e3"])]),
+    ]:
+        n = changes(t, t + 0.9) if ok else None
+        check(f"{label} rewrites navigator.toml (within 0.9 s)", n and n >= 1, f"{n} rewrites")
+        got = shape_at(t + 0.9) if ok else None
+        check(f"after {label}, the file is version 2 with those rows", got == want, (got, want))
     last = polls[-1][1] if polls else None
     check("exit with nothing pending doesn't rewrite it", final is not None and final == last, (last, final))
-    nav = f.read_text() if f.exists() else ""
-    check("the final file lists e1 and e3, both terminals, and not the deleted page",
-          'id = "e1"' in nav and 'id = "e3"' in nav and "e2" not in nav
-          and nav.count('kind = "terminal"') == 2 and 'kind = "page"' not in nav, nav)
+    pages = nav_pages(read_nav(data))
+    check("the final file holds the page and the terminal, with their kinds and the page's address",
+          [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "page"), ("e3", "terminal")]
+          and pages[0].get("url") == "http://localhost:8080/download-page", pages)
     # Positive control for exit: a page's title, set about a second before
     # exit with no user action after it, is in the file after it (written at
     # quit).
@@ -1358,8 +1495,8 @@ def scenario_navigator_writes():
     run_browser(None, ms=2600, data_dir=data2, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}))})
-    nav2 = (data2 / "navigator.toml").read_text() if (data2 / "navigator.toml").exists() else ""
-    check("a page title set just before exit is in the file after it",'title = "download"' in nav2, nav2)
+    titles = [p.get("title") for p in nav_pages(read_nav(data2))]
+    check("a page title set just before exit is in the file after it", titles == ["download"], titles)
 
 
 def poll_file(f, until, polls):
@@ -1385,7 +1522,7 @@ def scenario_page_changes_wait_for_the_user():
         return next((e["t"] for e in ev if pred(e)), None)
 
     def title_seen(ev):
-        return t_of(ev, lambda e: e["event"] == "pane" and any(x["title"] == LATE for x in e["detail"]["entries"]))
+        return t_of(ev, lambda e: e["event"] == "pane" and any(x.get("title") == LATE for x in pane_pages(e["detail"])))
 
     # 1. A following user action writes it.
     data = WORK / f"late-title-{time.time_ns()}"
@@ -1394,13 +1531,13 @@ def scenario_page_changes_wait_for_the_user():
     polls = []
     log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
         "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}),  # e2; the page
-                 # sets its title 1.5 s after it loads, about 3.2 s
-                 (7500, "pane", {"type": "new-terminal"}))})                            # e3: a user action
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}),  # e1 in e2; the
+                 # page sets its title 1.5 s after it loads, about 3.2 s
+                 (7500, "pane", {"type": "new"}))})                                     # e3 in e4: a user action
     ev = events(log)
     t_typed = t_of(ev, lambda e: e["event"] == "chrome-message" and "late-title" in e["detail"]["message"])
     t_title = title_seen(ev)
-    t_new = t_of(ev, lambda e: e["event"] == "pane-message" and "NewTerminal" in e["detail"]["message"])
+    t_new = next(iter(pane_message_times(ev, "New")), None)
     ok = bool(t_typed and t_title and t_new)
     # Positive controls: the timeline happened (typed address, the page's
     # title reaching the browser, then the user's New, with 3 s of quiet
@@ -1499,8 +1636,9 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=())
 # 8 px inside the field's right edge, which is 8 px inside the window's;
 # the terminal's notice ends 12 px from the content view's right and bottom.
 BAR_NOTICE_POINT = (1180, 22)
-# The first entry in the open pane: the pane starts below the bar (44 px);
-# its buttons take 53 px, the list's padding 8 px, and a row is 40 px tall.
+# The first row in the open pane, as the pane is laid out today: the pane
+# starts below the bar (44 px); its buttons take 53 px, the list's padding
+# 8 px, and a row is 40 px tall. T10 redraws the pane and may move it.
 PANE_FIRST_ENTRY = ("100", "125")
 TERMINAL_NOTICE_POINT = (1184, 784)
 
@@ -1534,37 +1672,39 @@ def scenario_notices():
     check_run("bar (refused address)", bar, 6.5)
 
     def type_key(wid):
-        xdo("key", "x")  # to the focused view: the terminal, shown at launch
+        xdo("key", "x")  # to the focused view: the terminal New made
 
     term = notice_pixel_run(
         "terminal", TERMINAL_NOTICE_POINT, (2000, "paste", "echo one\necho two"),
         lambda e: e["event"] == "paste" and e["detail"]["accepted"] is False,
-        type_key, hold=7.0)
+        type_key, hold=7.0, setup=[NEW])
     check_run("terminal (refused paste)", term, 7.0)
 
     # The bar's notice also goes with a user action in the side pane: a
-    # click on an entry there. The pane is opened by the script before the
-    # notice (as the bar's menu message, so no click in the bar is made), and
-    # the click selects the first entry, the launch terminal e1. Control: the
-    # click reached the pane (its show message is logged after the notice),
-    # and nothing was clicked in the bar.
+    # click on a row there. A terminal is made and the pane opened by the
+    # script before the notice (the pane as the bar's menu message, so no
+    # click in the bar is made), and the click selects the first row, the
+    # terminal's row e2. Control: the click reached the pane (its select
+    # message is logged after the notice), and nothing was clicked in the
+    # bar. The click's position assumes today's pane layout
+    # (PANE_FIRST_ENTRY); T10 redraws the pane.
     def click_pane_entry(wid):
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
 
     pane = notice_pixel_run(
         "bar-pane-click", BAR_NOTICE_POINT, (2500, "bar", {"type": "navigate", "input": "http://public.test/"}),
         lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
-        click_pane_entry, hold=4.0, setup=[(1500, "bar", {"type": "toggle-pane"})])
+        click_pane_entry, hold=4.0, setup=[NEW, (1500, "bar", {"type": "toggle-pane"})])
     ev = pane["events"]
     t_notice = pane["t_notice"]
-    arr = [e["detail"] for e in ev if e["event"] == "arrange"]
+    arr = arranges(ev)
     shows = [e["detail"]["message"] for e in ev if e["event"] == "pane-message"
-             and t_notice is not None and e["t"] > t_notice and "Show" in e["detail"]["message"]]
+             and t_notice is not None and e["t"] > t_notice and e["detail"]["message"].startswith("Select")]
     bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
                 and t_notice is not None and e["t"] > t_notice]
     check("bar notice, pane click: control: the pane was open", any(a["pane"] for a in arr), arr[-1:])
-    check("bar notice, pane click: control: the click reached the pane (it selected e1)",
-          any('"e1"' in m for m in shows), shows)
+    check("bar notice, pane click: control: the click reached the pane (it selected row e2)",
+          any('"e2"' in m for m in shows), shows)
     check("bar notice, pane click: control: nothing reached the bar after the notice", bar_msgs == [], bar_msgs)
     check_run("bar (refused address), cleared from the pane", pane, 4.0)
 
@@ -1582,11 +1722,11 @@ def scenario_user_navigation_saves():
     reset_server_log()
     log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
         "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/commit-first"}),   # e2, a page
-                 (4000, "bar", {"type": "navigate", "input": "localhost:8080/commit-second"}),  # on e2, shown
+        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/commit-first"}),   # e1 in e2
+                 (4000, "bar", {"type": "navigate", "input": "localhost:8080/commit-second"}),  # on e1, focused
                  # 3 s with no action
-                 (7000, "pane", {"type": "new-terminal"}),  # e3: a user action that saves
-                 (8000, "pane", {"type": "show", "id": "e2"}),
+                 (7000, "pane", {"type": "new"}),  # e3 in e4: a user action that saves
+                 (8000, "pane", {"type": "select", "row": "e2"}),
                  (9500, "bar", {"type": "back"}))})
     ev = events(log)
 
@@ -1594,17 +1734,12 @@ def scenario_user_navigation_saves():
         return next((e["t"] for e in ev if pred(e)), None)
 
     def page_url(text):
-        import tomllib
-        try:
-            entries = tomllib.loads(text).get("entry", []) if text else []
-        except tomllib.TOMLDecodeError:
-            return None
-        return next((e.get("url") for e in entries if e.get("id") == "e2"), None)
+        return next((p.get("url") for p in nav_pages(parse_nav(text)) if p.get("id") == "e1"), None)
 
     t_typed = t_of(lambda e: e["event"] == "chrome-message" and "commit-second" in e["detail"]["message"])
     t_commit2 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
                      and e["detail"]["url"] == SECOND)
-    t_new = t_of(lambda e: e["event"] == "pane-message" and "NewTerminal" in e["detail"]["message"])
+    t_new = next(iter(pane_message_times(ev, "New")), None)
     t_back = t_of(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Back")
     t_commit1 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
                      and e["detail"]["url"] == FIRST and t_back is not None and e["t"] > t_back)
@@ -1613,15 +1748,15 @@ def scenario_user_navigation_saves():
 
     # Typed on the page already shown. Controls: the timeline happened (the
     # typed address committed with 2 s and more of quiet before the next
-    # action), it loaded in e2 (no new entry), and before it was typed the
+    # action), it loaded in e1 (no new page), and before it was typed the
     # file held the first address, not the second.
     ok = bool(t_typed and t_commit2 and t_new and t_commit2 + 2.0 < t_new)
     check("user nav: control: the typed address committed on the shown page, 2 s before the next action",
           ok and "/commit-second" in paths(), (t_typed, t_commit2, t_new))
     opened_before_new = [e["detail"]["entry"] for e in ev if e["event"] == "entry-opened"
                          and t_new is not None and e["t"] < t_new]
-    check("user nav: control: the typed address made no new entry (it loaded in e2)",
-          opened_before_new == ["e1", "e2"], opened_before_new)
+    check("user nav: control: the typed address made no new page (it loaded in e1)",
+          opened_before_new == ["e1"], opened_before_new)
     before = at(t_typed - 1.0 if t_typed else None, t_typed)
     check("user nav: control: before it was typed, the file held the first address",
           bool(before) and all(u == FIRST for u in before), before[-1:])
@@ -1697,7 +1832,7 @@ def scenario_signals():
             seen["pid"] = pid = browser_pid(proc.pid)
             end = time.time() + 15
             while time.time() < end and not seen["title"]:
-                seen["title"] = any(e["event"] == "pane" and any(x["title"] == LATE for x in e["detail"]["entries"])
+                seen["title"] = any(e["event"] == "pane" and any(x.get("title") == LATE for x in pane_pages(e["detail"]))
                                     for e in events(log))
                 time.sleep(0.1)
             time.sleep(0.5)
@@ -1748,19 +1883,28 @@ def sigterm_caught(pid):
     return None
 
 
-def signal_during_startup(delay):
+GTK_FLAKE = "Failed to initialize gtk backend"
+
+
+def signal_during_startup(delay, _retry=True):
     """Launches the browser with a fresh data folder and sends its process
     SIGTERM. With `delay` a number, the signal is sent that many seconds
     after /proc first shows the process catching SIGTERM (the first line of
     main has run); with `delay` None, as soon as the browser's process is
-    seen, before it catches it. Returns what was observed."""
+    seen, before it catches it. Returns what was observed.
+
+    The browser's stderr is kept. If it exits non-zero because GTK couldn't
+    connect to the virtual display (the display's start-up flake, before
+    any browser code runs, which `run_browser` also retries), the run is
+    retried once and the retry reported. Any other non-zero exit is kept."""
     import signal as sigmod
     data = WORK / f"sig-start-{time.time_ns()}"
     log = WORK / f"events-{time.time_ns()}.log"
     env = clean_env({"UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
                      "UB_EXIT_AFTER_MS": "60000"})
+    err = WORK / f"stderr-{time.time_ns()}.log"
     proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                            stdout=subprocess.DEVNULL, stderr=open(err, "w"), start_new_session=True)
     seen = {"pid": None, "caught_at_send": None, "sent_after": None, "code": None, "secs": None}
     try:
         want, end = os.path.realpath(BIN), time.time() + 10
@@ -1799,9 +1943,18 @@ def signal_during_startup(delay):
             if not xdo("search", "--name", "Untitled Browser"):
                 break
             time.sleep(0.1)
+    stderr = err.read_text(errors="replace") if err.exists() else ""
+    if seen["code"] not in (0, None) and _retry and GTK_FLAKE in stderr:
+        RETRIES.append(f"signal at startup ({delay})")
+        time.sleep(1)
+        return signal_during_startup(delay, _retry=False)
+    if seen["code"] != 0:
+        ART.mkdir(parents=True, exist_ok=True)
+        shutil.copy(err, ART / f"signal-startup-{time.time_ns()}.log")
     ev = [e["event"] for e in events(log)]
     seen["stage"] = "rules installed" if "content-rules-installed" in ev else "before the rules were installed"
     seen["saved"] = (data / "navigator.toml").exists()
+    seen["stderr"] = [l for l in stderr.splitlines() if "panicked" in l or GTK_FLAKE in l][:2]
     return seen
 
 
@@ -1821,7 +1974,8 @@ def scenario_signal_at_startup():
               r["pid"] is not None and r["caught_at_send"] is True and r["sent_after"] is not None, r)
         check(f"{label}: the browser exits", r["secs"] is not None, r)
         check(f"{label}: it exits cleanly (status 0)", r["code"] == 0,
-              f"status {r['code']}, sent {r['sent_after']} s after, {r['stage']}, navigator.toml written: {r['saved']}")
+              f"status {r['code']}, sent {r['sent_after']} s after, {r['stage']}, navigator.toml written: {r['saved']}, "
+              f"stderr {r['stderr']}")
     r = signal_during_startup(None)
     print(f"     (reported, not checked) SIGTERM before the handler: caught at send {r['caught_at_send']}, "
           f"status {r['code']}, {r['stage']}")
@@ -1861,7 +2015,7 @@ def scenario_test_hooks():
     found = [m.group(0) for m in defines.finditer(page)]
     check("the plain binary's terminal page defines no window.ub.screen", page and found == [], found)
     log = run_browser(None, ms=4000, extra={
-        "UB_TEST_SHELL": BASH, **script((2000, "type", "echo hook-$((1+1))\r"), (3000, "screen", ""))})
+        "UB_TEST_SHELL": BASH, **script(NEW, (2000, "type", "echo hook-$((1+1))\r"), (3000, "screen", ""))})
     sc = screens(log)
     check("test hooks: a test-hooks build still reads the terminal's screen",
           sc and "hook-2" in sc[-1].replace("echo hook-$((1+1))", ""), sc[-1:])
@@ -1913,6 +2067,625 @@ def scenario_test_hooks():
     check("the plain binary ignores UB_TEST_LOG (no log written)", not log.exists(), log)
 
 
+# ------------------------------------------------------------------ M3
+
+# M3: test-log events. What the scenarios read from UB_TEST_LOG, emitted by
+# main.md (and views.md and the platform code). An `entry` field holds a
+# page id; a `row` field a row id. Each is {"event", "detail", "t"}.
+#
+# Kept from M2, with page ids for entries:
+#   chrome-message {message}      the bar's message, Rust's Debug form
+#   pane-message   {message}      the pane's message, Debug form: "Ready",
+#                                 "New", 'Select { row: "e2" }',
+#                                 'Move { row: "e6", to: 0 }',
+#                                 'Pair { page: "e3", row: "e2", side: Right }',
+#                                 'Unpair { row: "e2" }', 'Close { page: "e5" }'
+#   entry-opened   {entry, kind}  a page's view was built ("page"/"terminal")
+#   entry-stopped  {entry}        a page's view was dropped
+#   entry-open-failed {entry}
+#   stale-event    {key}          key "PAGE#GEN"
+#   shell-exited   {entry, how}; shell-failed {entry, error}
+#   page-load      {entry, started, user, url}
+#   navigation     {entry, url, user, redirect, form, decision}
+#   new-window-refused, download-refused {entry, url}
+#   main-load-started {entry, url}; main-load-failed {entry}
+#   screen {entry, text}; paste {entry, accepted, ...}
+#   address        {url, domain, notice, terminal}   for the focused page
+#   layout         {width, height, bar, content}     content: the applied
+#                                 bounds of the selected row's left (or only)
+#                                 view, null with nothing selected
+#   navigator-saved {}; navigator-save-failed {error}; navigator-damaged {kept, saving}
+#   cookie-probe   {content, chrome, pane}; content-rules-installed; exit; quit
+#   ipc-dropped; trusted-navigation-refused
+#
+# Changed:
+#   arrange  {pane, selected, shown, focus, dimmed, running, area, left, right}
+#            selected: the selected row's id, or null (the empty view);
+#            shown: the page ids on screen, left first ([] for none);
+#            focus: the focused page's id, or null with nothing selected;
+#            dimmed: the unfocused page of a selected pair, else null;
+#            running: every page with a running view;
+#            area, left, right: the layout's rectangles [x, y, w, h]
+#            (layout::Arrangement), left and right null when absent.
+#            Logged at launch (the empty view) and whenever the views are
+#            placed.
+#   pane     the PaneState sent to the pane: {rows, notice}; rows a list of
+#            {id, folder, selected, left, right}, left and right each a page
+#            {id, title, detail, ...} (right null for a single row). The
+#            scenarios read only rows[].id, the pages' id and title, and
+#            notice; T10 may add fields.
+#
+# New:
+#   view-clicked {page}
+#            the platform reported a mouse press on a content or terminal
+#            view (spike T2), logged as it arrives, before it is acted on.
+#   focus    {page, dimmed}  the focus was applied to a view (keys go only
+#            to `page`; `dimmed` is the page dimmed, or null), logged after
+#            a select, a click, and any action that moves the focus.
+#   drag-refused {view}  a trusted view ("bar", "pane" or "terminal")
+#            refused a drag that started outside it (the drag guard, spike
+#            T1, B15); logged at least once per refused drag.
+#
+# Script targets (UB_TEST_SCRIPT): "type", "paste" and "screen" act on the
+# focused page when it is a terminal, and do nothing otherwise.
+
+L_PAIR, R_PAIR = (300, 400), (900, 400)  # inside each half of a pair, pane closed, 1200 wide
+
+
+def wait_for(before, pred, timeout):
+    """Waits for the run started after `before` to log an event matching
+    `pred`; returns that event, or None."""
+    end = time.time() + timeout
+    while time.time() < end:
+        log = latest_log(before)
+        hit = next((e for e in events(log) if pred(e)), None) if log else None
+        if hit:
+            return hit
+        time.sleep(0.05)
+    return None
+
+
+def loaded(page):
+    return lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == page
+
+
+TAB_MARKER = "localhost:8080/tab-escaped"   # typed after the Tabs
+BAR_MARKER = "localhost:8080/bar-control"   # typed into the address field
+
+
+def scenario_focus_keys():
+    """T8, D38: keys reach only the focused view. Two web pages are paired;
+    a real click on the right one focuses it, and typed keys reach it alone.
+    Then a click on the left one, Tab pressed six times, and an address-like
+    marker typed with Return: every key, the Tabs included, reaches the left
+    page, and none reaches the right page or the bar. Each page reports its
+    keys to the server; had the keys reached the address field, Return
+    would send the marker as an address, which the bar logs and the server
+    sees, and a key on one of its buttons would send that button's message.
+    Control: the marker typed into the address field itself does reach the
+    bar and the server."""
+    reset_server_log()
+    data = WORK / f"keys-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=L", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/keys?name=R", "page"), None)])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        ok = wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)
+        seen["loaded"] = bool(ok)
+        if not wid or not ok:
+            return
+        time.sleep(1.0)
+        seen["right"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        time.sleep(0.5)
+        xdo("type", "--delay", "60", "abc")
+        time.sleep(1.0)
+        seen["left"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        time.sleep(0.5)
+        xdo("type", "--delay", "60", "p")
+        time.sleep(0.5)
+        for _ in range(6):
+            xdo("key", "Tab")
+            time.sleep(0.15)
+        xdo("type", "--delay", "60", TAB_MARKER)
+        xdo("key", "Return")
+        time.sleep(1.5)
+        seen["end"] = time.time()
+        # Control: the same text typed into the address field reaches the bar.
+        type_address(wid, BAR_MARKER)
+        time.sleep(1.5)
+    log = run_browser(None, ms=16000, data_dir=data, during=drive, extra={
+        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                 (600, "pane", {"type": "select", "row": "e2"}))})
+    ev = events(log)
+    srv = server_log()
+
+    def keys(name, a, b):
+        from urllib.parse import parse_qs, urlsplit
+        return [parse_qs(urlsplit(e["path"]).query).get("k", [""])[0] for e in srv
+                if e["path"].startswith(f"/key?name={name}&") and a is not None and b is not None and a <= e["t"] < b]
+    r, l, end = seen.get("right"), seen.get("left"), seen.get("end")
+    arr = arranges(ev)
+    # Controls: the pair was shown; both pages loaded; both clicks reached
+    # the browser; the focused page gets the keys typed after each click.
+    check("focus keys: control: the pair e1 | e3 is shown", any(a["shown"] == ["e1", "e3"] for a in arr), arr[-1:])
+    check("focus keys: control: both pages loaded", seen.get("loaded") and "/keys?name=L" in paths()
+          and "/keys?name=R" in paths(), paths())
+    clicks = [e["detail"]["page"] for e in ev if e["event"] == "view-clicked"]
+    check("focus keys: control: the clicks reached the browser (e3, then e1)", clicks[:2] == ["e3", "e1"], clicks)
+    check("focus keys: control: after clicking the right page, it gets the typed keys",
+          keys("R", r, l) == ["a", "b", "c"], keys("R", r, l))
+    check("focus keys: control: after clicking the left page, it gets the typed key",
+          keys("L", l, end)[:1] == ["p"], keys("L", l, end))
+    # The claim.
+    check("keys typed after clicking the right page don't reach the left one", keys("L", r, l) == [], keys("L", r, l))
+    check("after clicking the left page, Tab and typing never reach the right one",
+          l is not None and keys("R", l, end + 1.0 if end else None) == [], keys("R", l, end + 1.0 if end else None))
+    lx = keys("L", l, end)
+    # Whether the page sees the Tab keys themselves is the fix's choice (a
+    # guard may keep Tab from leaving without passing it on), so only the
+    # text typed after them is checked.
+    check("after clicking the left page and pressing Tab 6 times, the typed text still reaches it, whole",
+          [k for k in lx if k != "Tab"] == ["p"] + list(TAB_MARKER) + ["Enter"], lx)
+    print(f"     (reported, not checked) Tab keys the left page saw: {lx.count('Tab')} of 6")
+    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
+    check("focus keys: control: text typed into the address field reaches the bar and loads",
+          any(BAR_MARKER in m for m in bar_msgs) and any(p.endswith(BAR_MARKER.split("/", 1)[1]) for p in paths()),
+          (bar_msgs, paths()))
+    # The bar: no message at all from it between the left click and the end
+    # (a key on its address field or one of its buttons would send one), and
+    # the marker never sent as an address.
+    from_bar = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
+                and l is not None and end is not None and l <= e["t"] <= end]
+    check("after clicking the left page, Tab and typing never reach the bar (no bar message, no marker)",
+          l is not None and from_bar == [] and not any(TAB_MARKER in m for m in bar_msgs)
+          and not any("tab-escaped" in p for p in paths()), from_bar or bar_msgs)
+
+
+def scenario_hidden_timer():
+    """T8, D41: a hidden page keeps running. A page whose timer changes its
+    title every 300 ms (and reports each change) is shown, then another row
+    is selected; its title keeps changing while hidden, as the server's
+    reports and the title saved at quit show."""
+    reset_server_log()
+    data = WORK / f"hidden-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/title-timer", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/download-page", "page"), None)])
+    log = run_browser(None, ms=8500, data_dir=data, extra={
+        **script((300, "pane", {"type": "select", "row": "e2"}),
+                 (3000, "pane", {"type": "select", "row": "e4"}))})
+    ev = events(log)
+    sel = pane_message_times(ev, "Select")
+    t_show, t_hide = (sel + [None, None])[:2]
+    t_exit = next((e["t"] for e in ev if e["event"] == "exit"), None)
+    from urllib.parse import parse_qs, urlsplit
+    ticks = [(e["t"], int(parse_qs(urlsplit(e["path"]).query)["n"][0])) for e in server_log()
+             if e["path"].startswith("/tick?n=")]
+    ok = bool(t_show and t_hide and t_exit)
+    shown = [t for t, n in ticks if ok and t_show < t < t_hide]
+    hidden = [t for t, n in ticks if ok and t_hide + 0.5 < t < t_exit - 0.2]
+    n_hide = max((n for t, n in ticks if ok and t < t_hide), default=None)
+    titles = [p.get("title") for p in nav_pages(read_nav(data)) if p.get("id") == "e1"]
+    n_saved = int(titles[0].split()[1]) if titles and re.fullmatch(r"T \d+", titles[0] or "") else None
+    arr = [a for t, a in [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"] if ok and t > t_hide]
+    hidden_titles = [p.get("title") for e in ev if e["event"] == "pane" and ok and e["t"] > t_hide + 0.5
+                     for p in pane_pages(e["detail"]) if p.get("id") == "e1"]
+    # Controls: the timeline happened; the timer ran while shown.
+    check("hidden timer: control: shown, then another row selected, then quit", ok, (t_show, t_hide, t_exit))
+    check("hidden timer: control: the timer ran while its page was shown", len(shown) >= 3, len(shown))
+    check("hidden timer: control: the other row is shown, and the timer's page still runs",
+          arr and arr[-1]["shown"] == ["e3"] and "e1" in arr[-1]["running"], arr[-1:])
+    # The claim.
+    check("a hidden page's timer keeps running (reports while hidden)", len(hidden) >= 10,
+          (len(hidden), round(t_exit - t_hide, 1) if ok else None))
+    check("a hidden page's title keeps changing (the title saved at quit is 10 changes past the one at hiding)",
+          n_hide is not None and n_saved is not None and n_saved >= n_hide + 10, (n_hide, titles))
+    check("the pane is told the hidden page's new titles", len(set(hidden_titles)) >= 5, hidden_titles[-3:])
+
+
+def data_listing(data):
+    """Every file in the data folder, relative to it, except the compiled
+    content rules (the browser's own files, D28)."""
+    return sorted(str(f.relative_to(data)) for f in data.rglob("*")
+                  if f.is_file() and f.relative_to(data).parts[0] != "content-rules")
+
+
+def scenario_page_stores():
+    """T8, D46: every page has its own store, in memory only. A cookie set in
+    one page is absent from another page on the same site, and absent from
+    the first page's after a restart; the data folder holds no site data,
+    and nothing is written outside it."""
+    reset_server_log()
+    data = WORK / f"stores-{time.time_ns()}"
+    # e1 sets a long-lived and a session cookie, then visits
+    # /cookie-check?same-session itself; e3 is on the same site.
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/cookie-set?then=check", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/cookie-check?view=other", "page"), None)])
+    run_browser(None, ms=6000, data_dir=data, extra={
+        **script((300, "pane", {"type": "select", "row": "e2"}),
+                 (3000, "pane", {"type": "select", "row": "e4"}))})
+    home1 = LAST_HOME["path"]
+    srv = server_log()
+    same = [e["cookie"] for e in srv if e["path"] == "/cookie-check?same-session"]
+    other = [e["cookie"] for e in srv if e["path"] == "/cookie-check?view=other"]
+    # Control: the page that set the cookies sends them back.
+    check("page stores: control: the page that set its cookies sends them",
+          any("persist=yes" in c and "session=yes" in c for c in same), same)
+    check("page stores: control: the other page on the same site was loaded", other != [], other)
+    check("a cookie set in one page is absent from another page on the same site",
+          other != [] and all(c == "" for c in other), other)
+
+    # Restart, with page e1 now pointing at the check (the file is the
+    # browser's own; only e1's address is changed).
+    nav = read_nav(data)
+    check("page stores: control: the first run saved both rows", nav_shape(nav) == [("e2", ["e1"]), ("e4", ["e3"])], nav)
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/cookie-check?after-restart", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/cookie-check?view=other", "page"), None)])
+    reset_server_log()
+    run_browser(None, ms=3500, data_dir=data, extra={**script((300, "pane", {"type": "select", "row": "e2"}))})
+    home2 = LAST_HOME["path"]
+    after = [e["cookie"] for e in server_log() if e["path"] == "/cookie-check?after-restart"]
+    check("page stores: control: after the restart the page loaded", after != [], after)
+    check("a page's cookie is absent after a restart", after != [] and all(c == "" for c in after), after)
+
+    # Nothing a page stored is on disk: the data folder holds only the
+    # navigator (and the compiled content rules), and nothing is written
+    # outside it. Control: the listing sees the navigator file.
+    listing = data_listing(data)
+    check("page stores: control: the data folder listing sees navigator.toml", "navigator.toml" in listing, listing)
+    check("the data folder holds no site data (only navigator.toml)", listing == ["navigator.toml"], listing)
+    check("no shared site-data folder is made (D46)", not (data / "site-data").exists(),
+          sorted(str(p.relative_to(data)) for p in data.iterdir()))
+    for n, home in [(1, home1), (2, home2)]:
+        # The GPU driver's shader cache is the graphics stack's, not a web store.
+        written = sorted(str(f.relative_to(home)) for f in home.rglob("*")
+                         if f.is_file() and not f.relative_to(home).parts[:2] == (".cache", "mesa_shader_cache"))
+        check(f"nothing is written outside the data folder (run {n})", written == [], written)
+
+
+def scenario_empty_launch():
+    """T8, D54: with saved rows, the browser launches with no row selected
+    and nothing running: no page loads (the server sees nothing) and no
+    shell starts (its PID file is never written), and the launch doesn't
+    rewrite the file. Control: selecting the rows starts both."""
+    reset_server_log()
+    data = WORK / f"empty-{time.time_ns()}"
+    pidfile = WORK / f"empty-pid-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/should-not-load", "page"), None),
+                      ("e4", ("e3", "", "terminal"), None)])
+    f = data / "navigator.toml"
+    text_before, stat_before = f.read_text(), file_stat(f)
+    shell = f"/bin/sh {SHELL_END} {pidfile} 30 status 0"
+    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": shell})
+    ev = events(log)
+    arr = arranges(ev)
+    panes = [e["detail"] for e in ev if e["event"] == "pane"]
+    check("empty launch: control: the browser ran to its exit", any(e["event"] == "exit" for e in ev), [])
+    check("empty launch: control: the pane was told the saved rows",
+          panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e2", "e4"], panes[-1:])
+    check("at launch no row is selected and nothing is shown or running (logged at launch)",
+          arr and all(a["selected"] is None and a["shown"] == [] and a["running"] == [] and a["focus"] is None
+                      for a in arr), arr[:2])
+    check("at launch no page or terminal view is built", not any(e["event"] == "entry-opened" for e in ev), [])
+    check("at launch no saved page loads (the server sees no request)", server_log() == [], paths())
+    check("at launch no shell starts (its PID file is never written)", not pidfile.exists(), pidfile)
+    check("the launch doesn't rewrite navigator.toml", file_stat(f) == stat_before and f.read_text() == text_before,
+          (stat_before, file_stat(f)))
+    # Control: the same file, with the rows selected, starts both.
+    reset_server_log()
+    log = run_browser(None, ms=5000, data_dir=data, extra={
+        "UB_TEST_SHELL": shell,
+        **script((800, "pane", {"type": "select", "row": "e4"}), (1600, "pane", {"type": "select", "row": "e2"}))})
+    opened = [e["detail"] for e in events(log) if e["event"] == "entry-opened"]
+    check("empty launch: control: selecting the rows starts the terminal and the page",
+          {"entry": "e3", "kind": "terminal"} in opened and {"entry": "e1", "kind": "page"} in opened, opened)
+    check("empty launch: control: the shell then starts (its PID file is written)", pidfile.exists(), pidfile)
+    check("empty launch: control: the page then loads", "/should-not-load" in paths(), paths())
+
+
+def region_brightness(shot, box):
+    """The mean grey level (0 to 255) of `box` (x0, y0, x1, y1) in `shot`."""
+    x0, y0, x1, y1 = box
+    out = subprocess.run(["convert", str(shot), "-crop", f"{x1 - x0}x{y1 - y0}+{x0}+{y0}", "+repage",
+                          "-colorspace", "Gray", "-format", "%[fx:mean*255]", "info:"],
+                         env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True).stdout
+    try:
+        return round(float(out.strip()), 1)
+    except ValueError:
+        return None
+
+
+def scenario_dimming():
+    """T8, G18: in a selected pair the unfocused view is dimmed and the
+    focused one isn't, read as brightness from screenshots (as spike T3
+    did). Both pages are plain white, so a darker half is the dimming.
+    Clicking the other half swaps them; a single row is not dimmed."""
+    data = WORK / f"dim-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=L", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None),
+                      ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None)])
+    LEFT, RIGHT = (50, 100, 550, 750), (650, 100, 1150, 750)  # inside each half, window coordinates
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def shoot(name):
+        ART.mkdir(parents=True, exist_ok=True)
+        shot = ART / f"dim-{name}.png"
+        subprocess.run(["import", "-window", seen["wid"], str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
+                       capture_output=True)
+        seen[name] = (region_brightness(shot, LEFT), region_brightness(shot, RIGHT))
+
+    def drive():
+        seen["wid"] = wid = window_id()
+        ok = wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)
+        if not wid or not ok:
+            return
+        time.sleep(1.0)
+        shoot("left-focused")
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        time.sleep(1.0)
+        shoot("right-focused")
+        if wait_for(before, lambda e: e["event"] == "pane-message" and '"e6"' in e["detail"]["message"], 10):
+            wait_for(before, loaded("e5"), 8)
+            time.sleep(1.0)
+            shoot("single")
+    log = run_browser(None, ms=12000, data_dir=data, during=drive, extra={
+        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                 (600, "pane", {"type": "select", "row": "e2"}),
+                 (8000, "pane", {"type": "select", "row": "e6"}))})
+    ev = events(log)
+    lf, rf, single = seen.get("left-focused"), seen.get("right-focused"), seen.get("single")
+
+    def bright(v):
+        return v is not None and v >= 200
+
+    def dim(v, than):
+        return v is not None and than is not None and v <= 0.75 * than
+
+    focus = [(e["detail"]["page"], e["detail"]["dimmed"]) for e in ev if e["event"] == "focus"]
+    check("dimming: control: the screenshots were taken", lf and rf and single, seen)
+    check("dimming: control: a single page (no pair) is not dimmed, and the page is white",
+          single and bright(single[0]) and bright(single[1]), single)
+    check("in a pair focused on the left, the left view is not dimmed", lf and bright(lf[0]), lf)
+    check("in a pair focused on the left, the right view is dimmed", lf and dim(lf[1], lf[0]), lf)
+    check("after a click on the right view, it is not dimmed", rf and bright(rf[1]), rf)
+    check("after a click on the right view, the left view is dimmed", rf and dim(rf[0], rf[1]), rf)
+    check("dimming: the log agrees (focus e1 with e3 dimmed, then e3 with e1 dimmed, then e5 with none)",
+          ("e1", "e3") in focus and ("e3", "e1") in focus and ("e5", None) in focus
+          and focus.index(("e1", "e3")) < focus.index(("e3", "e1")) < focus.index(("e5", None)), focus)
+
+
+def window_origin(wid):
+    """The window's top-left corner on the screen."""
+    m = re.search(r"Position: (-?\d+),(-?\d+)", xdo("getwindowgeometry", wid))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def drag(x1, y1, x2, y2):
+    """A real pointer drag on the screen, in 20 steps, as spike T1 made."""
+    xdo("mousemove", str(x1), str(y1))
+    time.sleep(0.3)
+    xdo("mousedown", "1")
+    time.sleep(0.2)
+    for i in range(1, 21):
+        xdo("mousemove", str(x1 + (x2 - x1) * i // 20), str(y1 + (y2 - y1) * i // 20))
+        time.sleep(0.05)
+    time.sleep(0.3)
+    xdo("mousemove", str(x2), str(y2 + 1))
+    time.sleep(0.3)
+    xdo("mouseup", "1")
+    time.sleep(0.8)
+
+
+def scenario_outside_drops():
+    """T8, D7, D45, B15: a text dragged in from another program reaches no
+    trusted view's page: the address field (then Return, which would send
+    what was dropped), a terminal, and the pane. The drag source is the T1
+    spike's source window (a second process), and the source is told no
+    drop happened. Control: the same drag onto a web page reaches it."""
+    if not DRAG_SOURCE.exists():
+        check("outside drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    reset_server_log()
+    data = WORK / f"drops-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/drop-target", "page"), None)])
+    src_out = WORK / f"drag-source-{time.time_ns()}.log"
+    seen = {"drags": []}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        env = clean_env({"SPIKE_ROLE": "source", "SPIKE_SECONDS": "40"})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sid = None
+            for _ in range(100):
+                found = xdo("search", "--name", "spike-source")
+                if found:
+                    sid = found.split()[0]
+                    break
+                time.sleep(0.1)
+            if not wid or not sid or not wait_for(before, lambda e: e["event"] == "entry-opened", 10):
+                return
+            time.sleep(3.0)  # the terminal and the source page load
+            bo, so = window_origin(wid), window_origin(sid)
+            seen["origins"] = (bo, so)
+            if not bo or not so:
+                return
+            start = (so[0] + 100, so[1] + 20)  # "outside text", the source's first item
+
+            def to(x, y):
+                return (bo[0] + x, bo[1] + y)
+            # 1. Onto the address field, then Return.
+            seen["drags"].append(("bar", time.time()))
+            drag(*start, *to(300, 22))
+            xdo("key", "Return")
+            time.sleep(1.0)
+            screenshot("drops-bar")
+            # 2. Onto the terminal (New's, shown full width).
+            seen["drags"].append(("terminal", time.time()))
+            drag(*start, *to(300, 600))
+            time.sleep(0.5)
+            # 3. Onto the open pane.
+            xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+            time.sleep(1.0)
+            seen["drags"].append(("pane", time.time()))
+            drag(*start, *to(130, 600))
+            time.sleep(0.5)
+            xdo("mousemove", "--window", wid, "25", "22", "click", "1")
+            time.sleep(0.5)
+            # 4. Control: onto a web page, once the script has selected it.
+            if wait_for(before, lambda e: e["event"] == "pane-message" and '"e2"' in e["detail"]["message"], 20) \
+                    and wait_for(before, loaded("e1"), 8):
+                time.sleep(1.0)
+                seen["drags"].append(("page", time.time()))
+                drag(*start, *to(300, 600))
+                time.sleep(1.0)
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                try:
+                    src.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(src.pid, 9)
+    log = run_browser(None, ms=26000, data_dir=data, during=drive, extra={
+        "UB_TEST_SHELL": BASH,
+        **script(NEW, (17000, "pane", {"type": "select", "row": "e2"}))})
+    ev = events(log)
+    ends = []
+    for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
+        if line.startswith("IPC source "):
+            try:
+                m = json.loads(line[len("IPC source "):])
+            except json.JSONDecodeError:
+                continue
+            if m.get("ev") == "source-dragend":
+                ends.append(m.get("dropEffect"))
+    names = [n for n, _ in seen["drags"]]
+    effects = dict(zip(names, ends)) if len(ends) == len(names) else {}
+    refused = {e["detail"].get("view") for e in ev if e["event"] == "drag-refused"}
+    drops = [e["path"] for e in server_log() if e["path"].startswith("/report/drop")]
+    # Controls: every drag was made, the source saw each one end, and the
+    # drag onto a web page reached the page with its text.
+    check("outside drops: control: all four drags were made", names == ["bar", "terminal", "pane", "page"], seen)
+    check("outside drops: control: the source saw each drag end", len(ends) == len(names), ends)
+    check("outside drops: control: the text dragged onto a web page reached it",
+          drops == ["/report/drop?text=outside-text"], drops)
+    # The claim.
+    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
+    check("text dropped on the address field never reaches the bar (Return sends nothing of it)",
+          not any("outside-text" in m for m in bar_msgs), bar_msgs)
+    for view in ["bar", "terminal", "pane"]:
+        check(f"the {view} refuses the outside drag (drag-refused logged)", view in refused, sorted(refused))
+        check(f"the source is told no drop happened on the {view} (dropEffect none, B15)",
+              effects.get(view) == "none", effects)
+    print(f"     (reported, not checked) the source's dropEffect on the web page: {effects.get('page')}")
+
+
+# The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop
+# while a page loads), each 34 px wide, 4 px apart, from x 8.
+BAR_BUTTONS = {"back": (63, 22), "forward": (101, 22), "reload": (139, 22), "stop": (139, 22)}
+BB_ONE, BB_TWO = "http://localhost:8080/bb-one", "http://localhost:8080/bb-two"
+
+
+def bar_button_run(button, how):
+    """One run: page bb-one is typed, then bb-two in the same page; for
+    Forward, Back is sent first; for Stop, the slow page (2 s) is typed and
+    the button pressed while it loads. Then `button` is pressed, by a real click
+    on it (`how` = "click") or as the bar's message ("script"). Returns what
+    was observed."""
+    reset_server_log()
+    steps = [(1500, "bar", {"type": "navigate", "input": "localhost:8080/bb-one"}),
+             (3500, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"})]
+    if button == "forward":
+        steps.append((5500, "bar", {"type": "back"}))
+    if button == "stop":
+        steps.append((5500, "bar", {"type": "navigate", "input": "localhost:8080/slow"}))
+    ready = {"back": "bb-two", "reload": "bb-two", "forward": "bb-one", "stop": None}[button]
+    action_ms = 7500 if button != "stop" else 6000
+    if how == "script":
+        steps.append((action_ms, "bar", {"type": button}))
+    seen = {"t_action": None}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        if how != "click" or not wid:
+            return
+        if button == "stop":
+            hit = wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"], 15)
+            time.sleep(0.5)
+        else:
+            # The page the button acts on has loaded (for Forward, the one Back returned to).
+            time.sleep(0.2)
+            hit = wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                           and e["detail"]["url"].endswith("/" + ready)
+                           and (button != "forward" or any(x["event"] == "chrome-message" and x["detail"]["message"] == "Back"
+                                                           for x in events(latest_log(before)))), 15)
+            time.sleep(1.0)
+        if hit:
+            seen["t_action"] = time.time()
+            xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS[button]), "click", "1")
+            time.sleep(0.3)
+            xdo("mousemove", "--window", wid, "600", "500")  # off the button, so a hover doesn't linger
+    log = run_browser(None, ms=11000, during=drive, extra=script(*steps))
+    ev = events(log)
+    name = button.capitalize()
+    t_msg = next((e["t"] for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == name), None)
+    after = [e for e in ev if t_msg is not None and e["t"] >= t_msg]
+    srv = server_log()
+    return {
+        "events": ev,
+        "t_msg": t_msg,
+        "ran_to_exit": any(e["event"] == "exit" for e in ev),
+        "addr_after": [e["detail"]["url"] for e in after if e["event"] == "address"],
+        "last_addr": last_address(ev),
+        "fetched_after": [e["path"] for e in srv if t_msg is not None and e["t"] >= t_msg],
+        "committed_after": [e["detail"]["url"] for e in after if e["event"] == "page-load" and e["detail"]["started"]],
+        "clicked": seen["t_action"],
+    }
+
+
+def scenario_bar_buttons():
+    """M1 (T9 of M1), M3 T9: the bar's Reload, Back, Forward and Stop, each
+    pressed on a shown page by a real click on the button and by the bar's
+    message: the browser keeps running, Reload fetches the page again, and
+    the address field still shows the page (for Back and Forward, the page
+    they go to; for Stop, bb-two, the page showing when the slow load was
+    stopped, and never, even briefly, the stopped page: D8)."""
+    want = {"reload": BB_TWO, "back": BB_ONE, "forward": BB_TWO, "stop": BB_TWO}
+    for button in ["reload", "back", "forward", "stop"]:
+        for how in ["click", "script"]:
+            label = f"{button} ({'real click' if how == 'click' else 'bar message'})"
+            r = bar_button_run(button, how)
+            # Controls: the press reached the browser as the bar's message
+            # (for a real click, made on the button after the page loaded).
+            if how == "click":
+                check(f"{label}: control: the button was clicked once the page was ready", r["clicked"] is not None, r)
+            check(f"{label}: control: the bar's {button} message reached the browser", r["t_msg"] is not None,
+                  [e["detail"]["message"] for e in r["events"] if e["event"] == "chrome-message"])
+            # The claim.
+            check(f"{label}: the browser doesn't crash (it runs to its scheduled exit)", r["ran_to_exit"],
+                  [e["event"] for e in r["events"]][-5:])
+            if button == "reload":
+                check(f"{label}: the page is fetched again (the server sees it after the press)",
+                      "/bb-two" in r["fetched_after"], r["fetched_after"])
+            if button == "stop":
+                check(f"{label}: the stopped page never commits", not any(u.endswith("/slow") for u in r["committed_after"]),
+                      r["committed_after"])
+                check(f"{label}: the address never shows the stopped page",
+                      not any(u.endswith("/slow") for u in r["addr_after"]), r["addr_after"])
+            check(f"{label}: the address field shows {want[button].rsplit('/', 1)[1]} afterwards",
+                  r["t_msg"] is not None and r["last_addr"] == want[button], (r["last_addr"], r["addr_after"][-3:]))
+            if button in ("back", "forward"):
+                print(f"     (reported, not checked) {label}: fetched after the press: {r['fetched_after']}")
+
+
 SCENARIOS = {
     "terminal": scenario_terminal,
     "shell-end": scenario_shell_end,
@@ -1935,11 +2708,16 @@ SCENARIOS = {
     "navigation": scenario_top_level_navigation,
     "redirects-frames": scenario_redirects_and_frames,
     "popups": scenario_popups_and_fullscreen,
-    "persistence": scenario_persistence,
-    "isolation": scenario_store_isolation,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,
     "ui": scenario_ui,
+    "focus-keys": scenario_focus_keys,
+    "hidden-timer": scenario_hidden_timer,
+    "page-stores": scenario_page_stores,
+    "empty-launch": scenario_empty_launch,
+    "dimming": scenario_dimming,
+    "outside-drops": scenario_outside_drops,
+    "bar-buttons": scenario_bar_buttons,
 }
 
 
@@ -1961,6 +2739,11 @@ def build():
     if hooks.returncode != 0:
         # The failed build leaves the plain binary at BIN.
         print("     (running the scenarios with the plain binary)")
+    # The outside-drops scenario's drag source: the T1 spike, as a second
+    # program. Building it doesn't touch BIN.
+    source = subprocess.run(["cargo", "build", "--example", DRAG_SOURCE.name], cwd=ROOT,
+                            capture_output=True, text=True)
+    check("the drag source (T1 spike) builds", source.returncode == 0, source.stderr[-600:])
 
 
 HOOKS_BUILT = {"ok": False}

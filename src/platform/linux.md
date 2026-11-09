@@ -14,8 +14,12 @@ larger of the platform modules:
 
 WebKitGTK also says more about each navigation than wry passes on: whether
 it is a redirect, and whether it is a form submission. The request policy
-(D20) uses both, so this module offers hooks that `views.rs` uses on Linux
-in place of wry's navigation handler.
+(D20) uses both, so content views are built here, with WebKit's own hooks in
+place of wry's navigation handler.
+
+GTK also reports what wry doesn't: which view was clicked (spike T2), and
+drags with the widget they started in (spike T1). Focus is GTK's, and the
+dimming of an unfocused view is a GTK widget (spike T3).
 
 Everything here runs on the GTK main thread, the one tao's event loop runs
 on.
@@ -30,9 +34,10 @@ use std::rc::Rc;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::glib::object::{Cast, ObjectType};
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
+use untitled::layout::Rect;
 use untitled::navigation::NavInfo;
 use webkit2gtk::{
     LoadEvent, NavigationType, BackForwardListExt, BackForwardListItemExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
@@ -49,9 +54,18 @@ position, which is what the layout (`layout.md`) needs, since it gives every
 view its own rectangle and they never overlap. Every view, trusted or
 content, is built into this one container.
 
+The container also holds the dimming (D56): a `gtk::Box` painted 50% black,
+which has no window of its own, so it draws over a view and clicks pass
+through it to the view (spike T3). `dim` lays it over a rectangle, or hides
+it. A `Fixed` draws its children in the order they were put, so the box is
+put again, last, above any view built since. `set_no_show_all` keeps the
+window's own `show_all` from showing it.
+
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
+    dim: gtk::Box,
+    focused: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk::Widget>>>>,
 }
 
 impl Container {
@@ -60,11 +74,38 @@ impl Container {
         let vbox = window.default_vbox().expect("tao provides a default vbox");
         vbox.pack_start(&fixed, true, true, 0);
         fixed.show_all();
-        Container { fixed }
+        let dim = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let css = gtk::CssProvider::new();
+        css.load_from_data(b"* { background-color: rgba(0, 0, 0, 0.5); }").expect("valid CSS");
+        dim.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        dim.set_no_show_all(true);
+        fixed.put(&dim, 0, 0);
+        let focused: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk::Widget>>>> = Rc::default();
+        let locked = focused.clone();
+        window.gtk_window().connect_focus(move |w, _| {
+            let held = locked.borrow().as_ref().and_then(|f| f.upgrade());
+            if held.is_some() && w.focused_widget() == held {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        Container { fixed, dim, focused }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
         builder.build_gtk(&self.fixed)
+    }
+
+    pub fn dim(&self, over: Option<Rect>) {
+        let Some(r) = over else {
+            self.dim.hide();
+            return;
+        };
+        self.fixed.remove(&self.dim);
+        self.fixed.put(&self.dim, r.x as i32, r.y as i32);
+        self.dim.set_size_request(r.width as i32, r.height as i32);
+        self.dim.show();
     }
 }
 ```
@@ -110,6 +151,27 @@ pub fn harden_content_view(view: &WebView) {
 }
 ```
 
+## Building a content view
+
+`views.rs` hands over a content view's builder, the check every navigation
+goes through, and what to do as the main frame loads. The view is built,
+then given the two hooks below. Both are installed before the view loads
+anything, since `main.rs` navigates it only later.
+
+```rust
+pub fn build_content(
+    container: &Container,
+    builder: WebViewBuilder,
+    check: impl Fn(String, NavInfo) -> bool + 'static,
+    on_load: impl Fn(MainLoad) + 'static,
+) -> wry::Result<WebView> {
+    let view = container.build(builder)?;
+    install_navigation_hook(&view, check);
+    install_main_load_hook(&view, on_load);
+    Ok(view)
+}
+```
+
 ## The navigation hook
 
 The request policy judges every navigation of a content view (D20,
@@ -117,8 +179,8 @@ The request policy judges every navigation of a content view (D20,
 policy needs to know whether a navigation is a redirect (a redirect is
 judged against the server that answered with it) and whether it is a form
 submission (a form is never taken as the user's own action). WebKit's
-`decide-policy` signal says both, so `views.rs` puts the browser's check
-there on Linux instead of using wry's handler.
+`decide-policy` signal says both, so the browser's check goes there instead
+of in wry's handler.
 
 The hook handles only navigation actions, which covers the navigations of
 every frame, not only the main frame. Other kinds of decision return
@@ -133,7 +195,7 @@ or no URI) is refused without asking the check: the policy can't judge what
 it can't see.
 
 ```rust
-pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, NavInfo) -> bool + 'static) {
+fn install_navigation_hook(view: &WebView, check: impl Fn(String, NavInfo) -> bool + 'static) {
     view.webview().connect_decide_policy(move |_webview, decision, kind| {
         if kind != PolicyDecisionType::NavigationAction {
             return false;
@@ -182,7 +244,7 @@ pub enum MainLoad {
     Failed,
 }
 
-pub fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
+fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
     let on = Rc::new(on);
     let on_failed = on.clone();
     view.webview().connect_load_changed(move |webview, event| {
@@ -221,7 +283,7 @@ pub fn history_url(view: &WebView, back: bool) -> Option<String> {
 function. Inside a `gtk::Fixed`, `set_bounds` only gives the view a
 temporary allocation, which GTK's next layout pass undoes, so here the
 view's position in the `Fixed` and its size request are set as well, and a
-new layout pass is queued. Positions may be negative: a hidden entry's view
+new layout pass is queued. Positions may be negative: a hidden page's view
 is placed left of the window (`views.rs`).
 
 ```rust
@@ -235,9 +297,92 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
 }
 ```
 
+## Which view was clicked
+
+Content views have no bridge (D7), so a click in one is reported by GTK:
+`button-press-event` on the view's widget, for any mouse button, before
+WebKit handles it (spike T2). The press goes on to WebKit as usual.
+
+```rust
+pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
+    view.webview().connect_button_press_event(move |_, _| {
+        on();
+        glib::Propagation::Proceed
+    });
+}
+```
+
+## Keeping the focus
+
+Keys go only to the focused view (D38). `main.rs` calls `set_focusable` on
+every page's view, `on` for the focused one only, and then gives that one
+the keyboard. A view with `can-focus` off can't take the keyboard, so GTK
+never moves it to another page (spike T2). The container also remembers the
+focused view, weakly, so a dropped view is forgotten.
+
+Tab mustn't take the keyboard out of the focused page either, to the bar or
+the pane, which keep `can-focus` so that a click can still put the keyboard
+in them. When a page has no more to move to, GTK moves the focus by asking
+the window to (its `focus` signal); while the focused page holds the
+keyboard, the handler `new` connects to that signal stops it, so the
+keyboard stays in the page. A click in the bar or the pane gives them the
+keyboard directly, without that signal.
+
+```rust
+impl Container {
+    pub fn set_focusable(&self, view: &WebView, on: bool) {
+        let webview: gtk::Widget = view.webview().upcast();
+        webview.set_can_focus(on);
+        let mut focused = self.focused.borrow_mut();
+        if on {
+            *focused = Some(webview.downgrade());
+        } else if focused.as_ref().and_then(|f| f.upgrade()) == Some(webview) {
+            *focused = None;
+        }
+    }
+}
+```
+
+## Refusing drags from outside
+
+A trusted view takes no drop that started outside it (D7, D45, B15). GTK
+emits `drag-motion` and `drag-drop` to the handlers connected here before
+WebKit's own, and one that returns `true` ends the signal, so WebKit, and
+the page, never see such a drag. The source is told nothing was dropped.
+A drag that started in the view itself goes on as usual (spike T1). wry's
+own handlers were connected when the view was built and still run first.
+`on_refused` is called for every refused motion, which GTK reports each
+time the pointer moves over the view, and for a refused drop.
+
+```rust
+pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static) {
+    let webview = view.webview();
+    let me: gtk::Widget = webview.clone().upcast();
+    let foreign = Rc::new(move |ctx: &gdk::DragContext| ctx.drag_get_source_widget().as_ref() != Some(&me));
+    let on_refused = Rc::new(on_refused);
+    let (is_foreign, refused) = (foreign.clone(), on_refused.clone());
+    webview.connect_drag_motion(move |_, ctx, _, _, time| {
+        if !is_foreign(ctx) {
+            return false;
+        }
+        refused();
+        ctx.drag_status(gdk::DragAction::empty(), time);
+        true
+    });
+    webview.connect_drag_drop(move |_, ctx, _, _, time| {
+        if !foreign(ctx) {
+            return false;
+        }
+        on_refused();
+        ctx.drag_finish(false, false, time);
+        true
+    });
+}
+```
+
 ## Watching the address and history
 
-The navigation bar shows the shown page's address and whether back and
+The navigation bar shows the focused page's address and whether back and
 forward are possible, so `main.rs` needs to hear whenever either changes.
 That includes changes a page makes without loading (`history.pushState`, a
 hash change), and history changes that leave the address as it was (a
@@ -471,7 +616,7 @@ unsafe extern "C" fn on_saved(
 when dropped; `main.rs` keeps it for the life of the browser. `apply` adds
 the filter to a view's user content manager. `main.rs` calls it on every
 content view before the view loads anything, so no request of the page
-escapes the rules, and refuses to open the entry if it fails.
+escapes the rules, and gives the page no view if it fails.
 
 ```rust
 pub struct ContentRules {

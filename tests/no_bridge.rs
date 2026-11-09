@@ -16,11 +16,28 @@ use std::path::{Path, PathBuf};
 
 const MESSAGE_BRIDGE: &str = ".with_ipc_handler(";
 
+/// What a content view's builder must never be given: a message bridge,
+/// the bridge's parsers or page API, or a custom scheme.
+const FORBIDDEN: &[&str] =
+    &["with_ipc_handler", "ipc::", "postMessage", "with_custom_protocol", "with_asynchronous_custom_protocol"];
+
+/// A content view is begun in `views::build_content_view` and finished in
+/// `platform::build_content`, which each platform module defines and which
+/// is handed the builder. Both are checked: every definition of
+/// `build_content`, one per platform, and there must be at least two, so a
+/// platform's version can't be skipped by moving it.
 #[test]
 fn content_view_has_no_message_handler() {
-    let body = function_body(&product_files(), "build_content_view");
-    for forbidden in ["with_ipc_handler", "ipc::", "postMessage", "with_custom_protocol", "with_asynchronous_custom_protocol"] {
-        assert!(!body.contains(forbidden), "build_content_view must not use {forbidden}");
+    let files = product_files();
+    let mut bodies = vec![("build_content_view".to_string(), function_body(&files, "build_content_view"))];
+    let finished = function_bodies(&files, "build_content");
+    assert!(finished.len() >= 2, "build_content should be defined by each platform module; found {:?}",
+        finished.iter().map(|(p, _)| p).collect::<Vec<_>>());
+    bodies.extend(finished.into_iter().map(|(path, body)| (format!("build_content in {}", path.display()), body)));
+    for (name, body) in &bodies {
+        for forbidden in FORBIDDEN {
+            assert!(!body.contains(forbidden), "{name} must not use {forbidden}");
+        }
     }
 }
 
@@ -62,15 +79,27 @@ fn is_tests_file(path: &Path) -> bool {
 /// The text of `fn name` from its signature to its closing brace. Panics
 /// unless exactly one product file defines it exactly once.
 fn function_body(files: &[(PathBuf, String)], name: &str) -> String {
+    let defs = function_bodies(files, name);
+    assert_eq!(defs.len(), 1, "{name} defined more than once: {:?}", defs.iter().map(|d| &d.0).collect::<Vec<_>>());
+    defs.into_iter().next().unwrap().1
+}
+
+/// Every definition of `fn name` in the product, with its file, each from
+/// its signature to its closing brace. Panics if there is none.
+fn function_bodies(files: &[(PathBuf, String)], name: &str) -> Vec<(PathBuf, String)> {
     let needle = format!("fn {name}(");
-    let defs: Vec<(&PathBuf, usize)> =
-        files.iter().flat_map(|(path, text)| text.match_indices(&needle).map(move |(i, _)| (path, i))).collect();
+    let defs: Vec<(&PathBuf, &String, usize)> = files
+        .iter()
+        .flat_map(|(path, text)| text.match_indices(&needle).map(move |(i, _)| (path, text, i)))
+        .collect();
     assert!(!defs.is_empty(), "{name} not found in any product source");
-    assert_eq!(defs.len(), 1, "{name} defined more than once: {:?}", defs.iter().map(|d| d.0).collect::<Vec<_>>());
-    let (path, start) = defs[0];
-    let text = &files.iter().find(|f| &f.0 == path).unwrap().1;
-    let end = matching_brace_end(&text[start..]).unwrap_or_else(|| panic!("{name} in {} has no balanced body", path.display()));
-    text[start..start + end].to_string()
+    defs.into_iter()
+        .map(|(path, text, start)| {
+            let end = matching_brace_end(&text[start..])
+                .unwrap_or_else(|| panic!("{name} in {} has no balanced body", path.display()));
+            (path.clone(), text[start..start + end].to_string())
+        })
+        .collect()
 }
 
 /// Byte offset just past the brace closing the first `{` in `code`, ignoring

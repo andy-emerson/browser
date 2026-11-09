@@ -963,7 +963,7 @@ when the text changed, are `main.rs`'s part, checked by the integration
 tests of T8 and T12.
 
 The sample above has ids the file refuses (`r1`, `p1`), so the file tests
-use their own rows, every id of the form `entries::valid_id` accepts: a
+use their own rows, every id of the form `valid_id` accepts: a
 terminal row, a pair in a folder, a single row in the same folder, and a
 pair with a terminal on the right. The ids are out of order and skip, and
 the highest belongs to a row.
@@ -1181,8 +1181,7 @@ fn random_navigators_write_only_their_rows() {
 
 ### 14. A version-1 file is converted
 
-`VERSION_1` is a version-1 file in today's format, the fixture of
-`entries.tests.md`: a terminal with no URL and no folder, a page in a
+`VERSION_1` is a version-1 file in the format of D31: a terminal with no URL and no folder, a page in a
 folder, and a page at the top level, with ids that skip.
 
 ```rust
@@ -1211,8 +1210,8 @@ kind = "page"
 
 It reads as one row per entry, in order, each entry the row's left page with
 nothing on the right, keeping the entry's id, title, URL and kind, and the
-entry's folder as the row's. The expected values are written out, and also
-compared with what `entries` reads from the same text. Nothing is selected.
+entry's folder as the row's. The expected values are written out by hand.
+Nothing is selected.
 
 ```rust
 #[test]
@@ -1230,16 +1229,6 @@ fn a_version_1_file_reads_as_one_row_per_entry() {
         assert_eq!(r.right, None);
         assert_eq!(r.folder, folder);
     }
-
-    let entries = crate::entries::Entries::from_toml(VERSION_1).unwrap();
-    for (r, e) in n.rows().iter().zip(entries.list()) {
-        let kind = match e.kind {
-            crate::entries::Kind::Page => Kind::Page,
-            crate::entries::Kind::Terminal => Kind::Terminal,
-        };
-        assert_eq!(r.left, Page { id: e.id.clone(), title: e.title.clone(), url: e.url.clone(), kind });
-        assert_eq!(r.folder, e.folder);
-    }
 }
 ```
 
@@ -1254,7 +1243,7 @@ fn converted_rows_get_fresh_ids() {
     assert_ids_unique(&n);
     let pages: HashSet<String> = all_page_ids(&n).into_iter().collect();
     for r in row_ids(&n) {
-        assert!(crate::entries::valid_id(&r), "{r}");
+        assert!(valid_id(&r), "{r}");
         assert!(!pages.contains(&r), "row id {r} is a page's");
     }
     assert!(Navigator::from_toml("version = 1").unwrap().rows().is_empty());
@@ -1432,7 +1421,7 @@ fn ids_made_after_loading_are_new() {
         let fresh = |n: &Navigator, id: String, seen: &mut HashSet<String>| {
             assert!(!loaded.contains(&id), "{id} was in the file");
             assert!(seen.insert(id.clone()), "{id} was given before");
-            assert!(crate::entries::valid_id(&id), "{id}");
+            assert!(valid_id(&id), "{id}");
             assert_ids_unique(n);
         };
         for _ in 0..10 {
@@ -1536,5 +1525,133 @@ fn the_text_changes_exactly_when_the_rows_do() {
     }
     // The sequence exercises both outcomes.
     assert!(changed > 300 && changed < 2700, "{changed}");
+}
+```
+
+## 18. Titles and URLs
+
+`set_url` and `set_title` record what a page reports. Each returns whether
+the page changed, and `saves` checks every call against the saved text: a
+call reports a change exactly when `to_toml` then writes different text.
+
+```rust
+fn saves(n: &mut Navigator, set: impl FnOnce(&mut Navigator) -> bool) -> bool {
+    let before = n.to_toml();
+    let changed = set(n);
+    assert_eq!(changed, n.to_toml() != before, "the result must say whether the saved text changed");
+    changed
+}
+
+fn url_of(n: &Navigator, id: &str) -> String {
+    n.page(id).unwrap().url.clone()
+}
+
+fn title_of(n: &Navigator, id: &str) -> String {
+    n.page(id).unwrap().title.clone()
+}
+```
+
+A URL is set on the page with that id, on either side of a row or on a
+terminal, and setting the same URL again is no change.
+
+```rust
+#[test]
+fn set_url_sets_the_page_and_only_a_new_value_changes_it() {
+    let mut n = sample();
+    for id in ["e1", "e2", "p1"] {
+        let url = format!("https://new-{id}.example/");
+        assert!(saves(&mut n, |n| n.set_url(id, &url)), "{id}");
+        assert_eq!(url_of(&n, id), url);
+        assert!(!saves(&mut n, |n| n.set_url(id, &url)), "{id}: the same URL again");
+    }
+    // Only that page changed.
+    assert_eq!(url_of(&n, "e3"), "https://e3.example/");
+    assert_eq!(url_of(&n, "p2"), "https://p2.example/");
+}
+```
+
+A URL of `MAX_URL` bytes is kept; one byte more is refused whole, and the page
+keeps its old URL. The limit is in bytes: a URL of two-byte characters is
+refused at half as many characters.
+
+```rust
+#[test]
+fn set_url_refuses_a_url_over_the_limit_whole() {
+    let mut n = sample();
+    let at_limit = format!("https://x.example/{}", "a".repeat(MAX_URL - "https://x.example/".len()));
+    assert_eq!(at_limit.len(), MAX_URL);
+    assert!(saves(&mut n, |n| n.set_url("e1", &at_limit)));
+    assert_eq!(url_of(&n, "e1"), at_limit);
+    let over = format!("{at_limit}a");
+    assert!(!saves(&mut n, |n| n.set_url("e1", &over)));
+    assert_eq!(url_of(&n, "e1"), at_limit, "the old URL is kept");
+    let wide = |chars: usize| format!("https://x.example/{}", "é".repeat(chars));
+    let fits = (MAX_URL - "https://x.example/".len()) / 2;
+    assert_eq!(wide(fits).len(), MAX_URL);
+    assert!(saves(&mut n, |n| n.set_url("e2", &wide(fits))));
+    assert!(!saves(&mut n, |n| n.set_url("e2", &wide(fits + 1))), "counted in bytes, not characters");
+    assert_eq!(url_of(&n, "e2"), wide(fits));
+    // Refused whole, not cut: a page with a short URL keeps it, though the
+    // long URL's first `MAX_URL` bytes would be a different, valid URL.
+    let long = format!("https://y.example/{}", "b".repeat(MAX_URL));
+    assert!(!saves(&mut n, |n| n.set_url("e3", &long)));
+    assert_eq!(url_of(&n, "e3"), "https://e3.example/");
+}
+```
+
+A title is trimmed, then set; the same title again, with or without the
+spaces, is no change. A title that is empty after trimming is ignored, and
+the page keeps its old one.
+
+```rust
+#[test]
+fn set_title_trims_and_only_a_new_value_changes_it() {
+    let mut n = sample();
+    assert!(saves(&mut n, |n| n.set_title("e2", "  Docs  ")));
+    assert_eq!(title_of(&n, "e2"), "Docs");
+    assert!(!saves(&mut n, |n| n.set_title("e2", "Docs")));
+    assert!(!saves(&mut n, |n| n.set_title("e2", "\tDocs\n")));
+    for blank in ["", "   ", "\n\t "] {
+        assert!(!saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?}");
+        assert_eq!(title_of(&n, "e2"), "Docs");
+    }
+    assert!(saves(&mut n, |n| n.set_title("p1", "Terminal")));
+    assert_eq!(title_of(&n, "p1"), "Terminal");
+    assert_eq!(title_of(&n, "e1"), "e1", "only that page changed");
+}
+```
+
+A title of `MAX_TITLE_CHARS` characters is kept whole; a longer one is cut to
+that many characters, counted as characters (two-byte ones here, so a cut
+in bytes would differ). The same long title arriving again is no change.
+
+```rust
+#[test]
+fn set_title_cuts_a_long_title_once() {
+    let mut n = sample();
+    let exact = "t".repeat(MAX_TITLE_CHARS);
+    assert!(saves(&mut n, |n| n.set_title("e1", &exact)));
+    assert_eq!(title_of(&n, "e1"), exact);
+    let long = "é".repeat(MAX_TITLE_CHARS + 50);
+    assert!(saves(&mut n, |n| n.set_title("e1", &long)));
+    assert_eq!(title_of(&n, "e1"), "é".repeat(MAX_TITLE_CHARS));
+    assert!(!saves(&mut n, |n| n.set_title("e1", &long)), "the same long title again");
+    assert!(!saves(&mut n, |n| n.set_title("e1", &format!("{long}more"))), "it cuts to the same title");
+}
+```
+
+An unknown page id is no change, and changes nothing, whatever the value; so
+is a row's id, which names no page.
+
+```rust
+#[test]
+fn unknown_pages_are_no_change() {
+    let mut n = sample();
+    let rows = n.rows().to_vec();
+    for id in ["e99", "r2", "", "E1"] {
+        assert!(!saves(&mut n, |n| n.set_url(id, "https://other.example/")), "{id}");
+        assert!(!saves(&mut n, |n| n.set_title(id, "Other")), "{id}");
+    }
+    assert_eq!(n.rows(), rows.as_slice());
 }
 ```

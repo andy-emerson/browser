@@ -4,23 +4,26 @@ This is the browser program itself. It opens the window, builds the web
 views, and runs tao's event loop, which every click, message and shell
 output passes through.
 
-Most decisions are made elsewhere. The navigator (`untitled::entries`)
-decides which entries are open and which is shown; this file turns that into
-views. Every open entry has a running view: a content view for a page, or a
-terminal view with its own shell. The shown entry is placed beside the menu
-pane; the rest are hidden and keep running (D30). The request policy, the
-address display, the layout and the paste check are likewise decided in the
-library (`lib.md`), and this file calls them and acts on the answer.
+Most decisions are made elsewhere. The navigator (`untitled::rows`) holds
+the rows, which row is selected and which of its pages has the focus; this
+file turns that into views. A page gets a view when the user first selects
+its row, or makes it with New: a content view for a web page, or a terminal
+view with its own shell. The selected row's pages are placed beside the
+menu pane; every other view is moved out of sight and keeps running (D30).
+The request policy, the address display, the layout and the paste check are
+likewise decided in the library (`lib.md`), and this file calls them and
+acts on the answer.
 
 The program is in these parts, in this order:
 
 - the **events** that views and shells send to the event loop;
-- the **running views**, one per open entry, and the **`Browser`** that
-  holds them with the rest of the window's state;
-- placing the views (**arranging**), **saving the navigator**, and
-  **opening** entries;
+- the **running views**, one per page that has one, and the **`Browser`**
+  that holds them with the rest of the window's state;
+- placing the views and the focus (**arranging**), **saving the
+  navigator**, **applying** a change to the rows, and **opening** a page's
+  view;
 - telling the bar and the pane what to show;
-- **handling** messages from the bar, the pane and the entries' views;
+- **handling** messages from the bar, the pane and the pages' views;
 - the **test hooks** the integration tests drive the browser with, built
   only with the `test-hooks` feature;
 - **`main`**: startup, then the event loop.
@@ -60,12 +63,13 @@ use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
-use wry::{WebContext, WebView};
+use wry::WebView;
 
-use untitled::entries::{Effects, Entries, Kind};
-use untitled::ipc::{ChromeMessage, ChromeState, PaneEntry, PaneMessage, PaneState, TerminalMessage};
+use untitled::ipc::{ChromeMessage, ChromeState, PaneMessage, PanePage, PaneRow, PaneState, TerminalMessage};
+use untitled::layout::{Content, Rect};
 use untitled::navigation::Navigator;
 use untitled::pty::{Ended, Pty};
+use untitled::rows::{self, Kind, Side, Typed};
 use untitled::{address, content_rules, layout, paste, policy};
 ```
 
@@ -77,13 +81,13 @@ sends an event through tao's proxy rather than touching the browser's state
 itself. Messages from the bar and the pane have already been validated by
 `ipc` before they become events.
 
-An event from an entry's view or shell carries that view's *key*
-(`views::view_key`): the entry's id and the view's generation, a number
-that is new for every view the browser builds. Closing an entry and opening
-it again gives it a new view with a new generation, while events from the
-old view may still be queued. `Browser::resolve`, below, drops any event
-whose key isn't the entry's current view, so an event from a view already
-stopped never reaches the view that replaced it.
+An event from a page's view or shell carries that view's *key*
+(`views::view_key`): the page's id and the view's generation, a number that
+is new for every view the browser builds. A page whose view is dropped and
+built again (a typed URL over a terminal) gets a new generation, while
+events from the old view may still be queued. `Browser::resolve`, below,
+drops any event whose key isn't the page's current view, so an event from a
+view already dropped never reaches the view that replaced it.
 
 One more event comes from outside the views: `Quit`, sent when the
 operating system asks the browser to end (a termination signal; see "Starting
@@ -99,9 +103,10 @@ pub enum AppEvent {
 }
 ```
 
-What an entry's view or shell reports:
+What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
+- `Clicked`: the user pressed a mouse button on the view.
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
   navigation the user started (`Navigator::commit`).
@@ -119,6 +124,7 @@ What an entry's view or shell reports:
 #[derive(Debug)]
 pub enum ViewEvent {
     Terminal(TerminalMessage),
+    Clicked,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
     LoadBegan,
@@ -131,10 +137,10 @@ pub enum ViewEvent {
 
 ## Small pieces
 
-The browser keeps its files (the navigator, the site data, the compiled
-content rules) in the platform's data folder, under `untitled-browser`, or in
-the folder `UB_DATA_DIR` names. The integration tests set it so that each
-run starts from a folder of its own.
+The browser keeps its files (the navigator and the compiled content rules)
+in the platform's data folder, under `untitled-browser`, or in the folder
+`UB_DATA_DIR` names. The integration tests set it so that each run starts
+from a folder of its own. Pages keep nothing there (D46).
 
 ```rust
 fn data_dir() -> PathBuf {
@@ -163,11 +169,19 @@ fn reason_text(reason: policy::Reason) -> &'static str {
 }
 ```
 
+The test log writes a rectangle as `[x, y, width, height]`, or `null`.
+
+```rust
+fn rect_json(r: Option<Rect>) -> serde_json::Value {
+    serde_json::json!(r.map(|r| [r.x, r.y, r.width, r.height]))
+}
+```
+
 ## Running views
 
 ### Pages
 
-A page entry's running view holds:
+A web page's running view holds:
 
 - `gen`, the view's generation (see "Events");
 - the web view;
@@ -226,9 +240,9 @@ impl PageView {
 
 ### Terminals
 
-A terminal entry's running view holds its generation, the web view, and the
-shell. `pty` is `None` if the shell couldn't start; the entry closes when the
-`PtyExited` event sent for that (see "Opening an entry") arrives.
+A terminal's running view holds its generation, the web view, and the
+shell. `pty` is `None` if the shell couldn't start; the terminal closes when
+the `PtyExited` event sent for that (see "Opening a page's view") arrives.
 
 The terminal's page can't be written to until it has loaded and said it is
 ready, so shell output is held in `pending` until then, and `pending` is
@@ -247,8 +261,8 @@ struct TerminalView {
 
 Output reaches the page as base64 text passed to the page's `window.ub.write`;
 base64 has no character that could end the script's string, whatever bytes
-the shell writes. `focus` gives the
-terminal the keyboard: the view first, then the terminal inside its page.
+the shell writes. `focus_terminal` tells the page to give the keyboard to
+the terminal inside it.
 
 ```rust
 impl TerminalView {
@@ -257,14 +271,16 @@ impl TerminalView {
         let _ = self.view.evaluate_script(&format!("window.ub.write('{b64}');"));
     }
 
-    fn focus(&self) {
-        let _ = self.view.focus();
+    fn focus_terminal(&self) {
         let _ = self.view.evaluate_script("window.ub && window.ub.focus();");
     }
 }
 ```
 
 ### Either
+
+`focus` gives a view the keyboard; a terminal's page is also told to focus
+the terminal inside it.
 
 ```rust
 enum Running {
@@ -286,6 +302,13 @@ impl Running {
             Running::Terminal(t) => &t.view,
         }
     }
+
+    fn focus(&self) {
+        let _ = self.view().focus();
+        if let Running::Terminal(t) = self {
+            t.focus_terminal();
+        }
+    }
 }
 ```
 
@@ -293,20 +316,19 @@ impl Running {
 
 `Browser` holds everything the event loop works on:
 
-- the window, the platform container the views are placed in, the shared
-  `WebContext` content views are built with, and the compiled content rules;
+- the window, the platform container the views are placed in, and the
+  compiled content rules;
 - the event loop proxy, which every view and shell is given to send events;
 - `data`, the data folder;
 - the bar and pane views, and whether the pane is open;
-- `entries`, the navigator, and `running`, the running view of each open
-  entry by entry id;
+- `rows`, the navigator, and `running`, the running view of each page that
+  has one, by page id;
 - `pane_notice`, a notice for the pane (a damaged navigator file, or a save
   that failed), kept until the user acts in the pane;
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
 - `next_gen`, the generation the next view gets;
-- the saving state, described under "Saving the navigator": `dirty` (the
-  navigator may have changes not yet written), `saved` (the
+- the saving state, described under "Saving the navigator": `saved` (the
   navigator as the file last held it, read at launch or written since, so
   an unchanged navigator is never rewritten), `no_save` (the navigator file
   couldn't be moved aside, so it isn't written over) and
@@ -316,19 +338,17 @@ impl Running {
 struct Browser {
     window: Rc<tao::window::Window>,
     container: platform::Container,
-    context: WebContext,
     rules: platform::ContentRules,
     proxy: EventLoopProxy<AppEvent>,
     data: PathBuf,
     bar: WebView,
     pane: WebView,
     pane_open: bool,
-    entries: Entries,
+    rows: rows::Navigator,
     running: HashMap<String, Running>,
     pane_notice: String,
     last_bar: String,
     next_gen: u64,
-    dirty: bool,
     saved: Option<String>,
     no_save: bool,
     save_failure_reported: bool,
@@ -345,33 +365,53 @@ fn size(window: &tao::window::Window) -> (u32, u32) {
 }
 ```
 
-## Arranging the views
+## What is on screen
 
-`layout` computes the layout (`untitled::layout`) for the window's current
-size and whether the pane is open.
+`shown` is the pages of the selected row, left first: none, one or two.
+`focused` is the focused page's id.
 
 ```rust
 impl Browser {
-    fn layout(&self) -> layout::Layout {
-        let (w, h) = size(&self.window);
-        layout::compute(w, h, self.pane_open)
+    fn shown(&self) -> Vec<String> {
+        let selected = self.rows.selected();
+        let row = self.rows.rows().iter().find(|r| Some(r.id.as_str()) == selected);
+        row.map_or(Vec::new(), |r| r.pages().map(|p| p.id.clone()).collect())
+    }
+
+    fn focused(&self) -> Option<String> {
+        self.rows.focused_page().map(|p| p.id.clone())
     }
 ```
 
-`arrange` places every view: the bar, the pane if open (hidden if not), and
-the running entries. The shown entry goes in the content rectangle. Every
-other running entry is moved off the window to the left rather than hidden:
-WebKit throttles a hidden page until it all but stops, and hidden entries
-must keep running (D30). A position left of the window doesn't make GTK's
-container ask for a larger window. So every
-running view is made visible, wherever it is placed. A shown terminal is
-given the keyboard.
+## Arranging the views
+
+`arrange` places every view, for the window's current size, whether the
+pane is open, and the selected row (`layout::arrange`): the bar; the pane
+if open (hidden if not); the selected row's page, full width, or its two
+pages side by side, split 50/50 (D37, D39). Every other running view is
+moved off the window to the left rather than hidden: WebKit throttles a
+hidden page until it all but stops, and hidden pages must keep running
+(D30). A position left of the window doesn't make GTK's container ask for a
+larger window.
+
+Then the focus (D38). Every view but the focused page's is made unable to
+take the keyboard, and the focused one is given it; Tab can't take it out
+of that page, to another page or to the bar or the pane
+(`Container::set_focusable`). In a pair, the other page is dimmed (D56);
+otherwise nothing is.
 
 ```rust
     fn arrange(&mut self) {
-        let l = self.layout();
-        views::set_bounds(&self.bar, l.bar);
-        match l.pane {
+        let shown = self.shown();
+        let content = match shown.len() {
+            0 => Content::None,
+            1 => Content::Single,
+            _ => Content::Split { ratio: 0.5 },
+        };
+        let (w, h) = size(&self.window);
+        let a = layout::arrange(w, h, self.pane_open, content);
+        views::set_bounds(&self.bar, a.bar);
+        match a.pane {
             Some(r) => {
                 views::set_bounds(&self.pane, r);
                 let _ = self.pane.set_visible(true);
@@ -380,36 +420,39 @@ given the keyboard.
                 let _ = self.pane.set_visible(false);
             }
         }
-        let shown = self.entries.shown().map(|e| e.id.clone());
+        let places = [a.left, a.right];
+        let focus = self.focused();
         for (id, running) in &self.running {
-            let view = running.view();
-            if Some(id) == shown.as_ref() {
-                views::set_bounds(view, l.content);
-            } else {
-                views::set_bounds_offscreen(view, l.content);
+            match shown.iter().position(|s| s == id).and_then(|i| places[i]) {
+                Some(r) => views::set_bounds(running.view(), r),
+                None => views::set_bounds_offscreen(running.view(), a.area),
             }
-            let _ = view.set_visible(true);
+            self.container.set_focusable(running.view(), Some(id) == focus.as_ref());
         }
-        if let Some(Running::Terminal(t)) = shown.as_ref().and_then(|id| self.running.get(id)) {
-            t.focus();
-        }
+        let dimmed = shown.iter().position(|s| shown.len() == 2 && Some(s) != focus.as_ref());
+        self.container.dim(dimmed.and_then(|i| places[i]));
+        let dimmed = dimmed.map(|i| shown[i].clone());
         testlog::event!(
             "arrange",
             {
-                "pane": self.pane_open, "shown": shown,
-                "running": self.running.keys().collect::<Vec<_>>(),
-                "content": [l.content.x, l.content.y, l.content.width, l.content.height],
+                "pane": self.pane_open, "selected": self.rows.selected(), "shown": shown, "focus": focus,
+                "dimmed": dimmed, "running": self.running.keys().collect::<Vec<_>>(),
+                "area": rect_json(Some(a.area)), "left": rect_json(a.left), "right": rect_json(a.right),
             },
         );
+        if let Some((page, running)) = focus.and_then(|f| self.running.get(&f).map(|r| (f, r))) {
+            running.focus();
+            testlog::event!("focus", { "page": page, "dimmed": dimmed });
+        }
     }
 ```
 
-## Routing an entry's events
+## Routing a page's events
 
-`resolve` turns an event's view key back into an entry id, but only if the
-view that sent it is still that entry's running view: the entry is running,
-and its view has the key's generation. Otherwise the event is stale, and it
-is logged and dropped.
+`resolve` turns an event's view key back into a page id, but only if the
+view that sent it is still that page's running view: the page has one, and
+it has the key's generation. Otherwise the event is stale, and it is logged
+and dropped.
 
 ```rust
     fn resolve(&self, key: &str) -> Option<String> {
@@ -426,47 +469,27 @@ is logged and dropped.
 
 ## Saving the navigator
 
-The navigator is saved to `navigator.toml` in the data folder. The browser
-uses no timer to save it, so there are two ways a change reaches the file:
-
-- `note_change` only notes that there may be a change, and writes nothing.
-  It is used for changes pages make by themselves (their address, their
-  title), which can come many times a second. They are held in memory and
-  written with the next save, or at quit (`flush`, from the event loop).
-- `save` writes now. It is used for the user's own changes: those made
-  through `apply`, and the commit of a navigation the user started (see
-  "Events from an entry's view"). So it also writes any change a page made
-  before them.
-
-```rust
-    fn note_change(&mut self) {
-        self.dirty = true;
-    }
-
-    fn save(&mut self) {
-        self.dirty = true;
-        self.flush();
-    }
-```
-
-`flush` does the writing, and writes only when the navigator changed: what
-it would write is compared with `saved`, what the file last held, and an
-unchanged navigator is never rewritten. Nothing is written while `no_save`
-is set. The file is written whole to a temporary file beside it, synced, then
+The navigator is saved to `navigator.toml` in the data folder, and the
+browser uses no timer to save it (D58). `save` writes the rows only when
+they changed: what it would write is compared with `saved`, what the file
+last held, and an unchanged navigator is never rewritten. It is called
+right after each of the user's actions (`apply`), when a navigation the
+user started commits, at quit and on a termination signal. A change a page
+makes by itself (its address, its title) only changes the rows in memory,
+so it is written with the next save. Nothing is written while `no_save` is
+set. The file is written whole to a temporary file beside it, synced, then
 renamed over the old file, so a crash leaves the old file or the new one,
 never part of one.
 
 A write that fails is reported in the pane, once per run, and the change
-stays unsaved in memory (`dirty` is cleared either way; the next change tries
-again).
+stays unsaved in memory; the next save tries again.
 
 ```rust
-    fn flush(&mut self) {
-        if !self.dirty || self.no_save {
+    fn save(&mut self) {
+        if self.no_save {
             return;
         }
-        self.dirty = false;
-        let text = self.entries.to_toml();
+        let text = self.rows.to_toml();
         if self.saved.as_ref() == Some(&text) {
             return;
         }
@@ -499,75 +522,71 @@ again).
     }
 ```
 
-## Applying the navigator's effects
+## Applying a change to the rows
 
-The navigator's operations return `Effects`: the entries to stop and the
-entries to open. `apply` turns them into views. Stopping an entry drops its
-running view, and dropping a view destroys it; dropping a shell ends it. An
-entry whose view couldn't be built is reported to the navigator as not
-running, so a later click tries again, and the bar says so.
+Every user action on the rows comes through `apply`, after the navigator
+has made the change. The views follow the rows: a page that is gone (closed,
+D41) has its view dropped, and dropping a view destroys it; dropping a
+terminal's ends its shell. A shown page without a view gets one now. If it
+couldn't be built the bar says so, and the next action that shows the page
+tries again.
 
-Then the views are arranged, the shown page's address recorded, the
-navigator saved, and the bar and the pane told what changed. Every user
-action on the navigator comes through here, so every one is saved at once.
+Then the views are arranged, the navigator saved, and the bar and the pane
+told what changed. So every user action is saved at once.
 
 ```rust
-    fn apply(&mut self, fx: Effects) {
-        for id in &fx.stop {
-            self.running.remove(id);
+    fn stop(&mut self, id: &str) {
+        if self.running.remove(id).is_some() {
             testlog::event!("entry-stopped", { "entry": id });
         }
+    }
+
+    fn apply(&mut self) {
+        let gone: Vec<String> = self.running.keys().filter(|id| self.rows.page(id).is_none()).cloned().collect();
+        for id in gone {
+            self.stop(&id);
+        }
         let mut failed = false;
-        for id in &fx.open {
-            if !self.open(id) {
-                self.entries.failed_to_open(id);
+        for id in self.shown() {
+            if !self.running.contains_key(&id) && !self.open(&id) {
                 failed = true;
             }
         }
         self.arrange();
-        self.record_shown_url();
         self.save();
         self.push_pane();
-        self.push_bar(if failed { "This entry couldn't be opened. Click it to try again." } else { "" });
+        self.push_bar(if failed { "This page couldn't be opened. Select its row to try again." } else { "" });
     }
 ```
 
-## Opening an entry
+## Opening a page's view
 
-`open` starts an entry's view, with a new generation, at the content
-rectangle. It returns false if the view couldn't be built.
+`open` starts a page's view, with a new generation. It returns false if the
+view couldn't be built.
 
 ```rust
     fn open(&mut self, id: &str) -> bool {
-        let Some(entry) = self.entries.get(id).cloned() else { return false };
-        let l = self.layout();
+        let Some(page) = self.rows.page(id).cloned() else { return false };
         let gen = self.next_gen;
         self.next_gen += 1;
         let key = views::view_key(id, gen);
-        match entry.kind {
+        match page.kind {
 ```
 
-A page gets its own `Navigator` and a content view built by
+A web page gets its own `Navigator` and a content view built by
 `views::build_content_view`. Before the view loads anything it is hardened
 (`platform::harden_content_view`) and given the content rules; a view the
-rules can't be applied to is not used. It starts hidden, until `arrange`
-places it, and gets a URL watch that sends `UrlChanged` with its key.
+rules can't be applied to is not used. It gets a URL watch that sends
+`UrlChanged` with its key.
 
-A page entry that already has an address (a saved page being clicked) loads
-it at once, as an address the user asked for: clicking a saved page is the
-user asking for it.
+A page that already has an address (a saved page being selected, or a typed
+one) loads it at once, as an address the user asked for: selecting a saved
+page is the user asking for it.
 
 ```rust
             Kind::Page => {
                 let nav = Rc::new(RefCell::new(Navigator::default()));
-                let view = match views::build_content_view(
-                    &self.container,
-                    &mut self.context,
-                    key.clone(),
-                    l.content,
-                    nav.clone(),
-                    self.proxy.clone(),
-                ) {
+                let view = match views::build_content_view(&self.container, key.clone(), nav.clone(), self.proxy.clone()) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("content view failed: {e}");
@@ -581,7 +600,6 @@ user asking for it.
                     testlog::event!("entry-open-failed", { "entry": id });
                     return false;
                 }
-                let _ = view.set_visible(false);
                 let proxy = self.proxy.clone();
                 let watch = platform::install_url_watch(&view, move || {
                     let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::UrlChanged });
@@ -591,8 +609,8 @@ user asking for it.
                     Running::Page(PageView { gen, view, nav, loading: false, requested: false, _watch: watch }),
                 );
                 testlog::event!("entry-opened", { "entry": id, "kind": "page" });
-                if !entry.url.is_empty() {
-                    self.navigate_user(id, &entry.url);
+                if !page.url.is_empty() {
+                    self.navigate_user(id, &page.url);
                 }
             }
 ```
@@ -601,7 +619,8 @@ A terminal gets a terminal view and a shell. The shell is the user's own,
 unless a test hook names another program (`test_shell`, under "Test hooks"),
 which the integration tests use to run a known shell or a test program. It
 starts at 80 by 24; the page reports its real size as soon as it has
-loaded, and again whenever it changes. The shell's output and its end are sent as events with the view's key.
+loaded, and again whenever it changes. The shell's output and its end are
+sent as events with the view's key.
 
 A shell that couldn't start ends its terminal as one that ended by itself
 does: a `PtyExited` event is sent at once, and handled once the terminal is
@@ -609,7 +628,7 @@ running, like any other.
 
 ```rust
             Kind::Terminal => {
-                let view = match views::build_terminal(&self.container, key.clone(), l.content, self.proxy.clone()) {
+                let view = match views::build_terminal(&self.container, key.clone(), self.proxy.clone()) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("terminal view failed: {e}");
@@ -617,7 +636,6 @@ running, like any other.
                         return false;
                     }
                 };
-                let _ = view.set_visible(false);
                 let (out_proxy, exit_proxy) = (self.proxy.clone(), self.proxy.clone());
                 let (out_key, exit_key) = (key.clone(), key.clone());
                 let program = test_shell();
@@ -654,41 +672,39 @@ running, like any other.
 
 ## Telling the bar and the pane
 
-`shown_page` is the shown entry's running page view, if the shown entry is a
-page that is running.
+`focused_view` is the focused page's running web page view, if the focused
+page is a web page with one.
 
 ```rust
-    fn shown_page(&self) -> Option<(&str, &PageView)> {
-        let id = self.entries.shown()?.id.as_str();
-        match self.running.get(id)? {
-            Running::Page(p) => Some((id, p)),
+    fn focused_view(&self) -> Option<&PageView> {
+        match self.running.get(&self.focused()?)? {
+            Running::Page(p) => Some(p),
             _ => None,
         }
     }
 ```
 
-`push_bar` sends the bar its state (`ipc::ChromeState`): the shown page's
+`push_bar` sends the bar its state (`ipc::ChromeState`): the focused page's
 address, split for display by `untitled::address`, whether it is loading,
 whether back and forward are possible, a notice, whether the pane is open,
-and what kind of thing is shown. Two states are for when there is no page
-address to show:
+and whether the focused page is a terminal. Two states are for when there
+is no address to show:
 
-- `empty_page`: an empty new page is shown. The page is shown, but has no
-  address, isn't loading, and was never asked for one. The bar then opens
-  its address field, ready for typing.
-- `nothing_shown`: no entry is shown at all, which happens when the shown
-  terminal's shell ends and nothing replaces it (D53). The bar then shows a
-  hint instead of an address.
+- `empty_page`: the focused page is an empty new page. It has no address,
+  isn't loading, and was never asked for one. The bar then opens its
+  address field, ready for typing.
+- `nothing_shown`: no row is selected, the empty view (D54). The bar then
+  shows a hint instead of an address.
 
 A state that is the same as the last one sent, with no notice, isn't sent
 again. A notice is always sent, so the same notice twice still shows.
 
 ```rust
     fn push_bar(&mut self, notice: &str) {
-        let terminal = matches!(self.entries.shown().map(|e| e.kind), Some(Kind::Terminal));
-        let nothing_shown = self.entries.shown().is_none();
-        let (url, loading, requested, back, forward) = match self.shown_page() {
-            Some((_, p)) => (
+        let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
+        let nothing_shown = self.rows.selected().is_none();
+        let (url, loading, requested, back, forward) = match self.focused_view() {
+            Some(p) => (
                 p.shown_url(),
                 p.loading,
                 p.requested,
@@ -699,7 +715,7 @@ again. A notice is always sent, so the same notice twice still shows.
         };
         let d = address::display(&url);
         let state = ChromeState {
-            empty_page: !terminal && url.is_empty() && !loading && !requested,
+            empty_page: !terminal && !nothing_shown && url.is_empty() && !loading && !requested,
             url,
             before: d.before,
             domain: d.domain,
@@ -725,34 +741,37 @@ again. A notice is always sent, so the same notice twice still shows.
     }
 ```
 
-`push_pane` sends the pane its state (`ipc::PaneState`): every entry, with
-its title, a detail line (the page's host, "Empty" for a page with no host,
-or "Terminal"), its folder, whether it is open and whether it is shown, and
-the pane's notice.
+`push_pane` sends the pane its state (`ipc::PaneState`): every row, with its
+folder, whether it is selected, and its pages, each with its title and a
+detail line (the page's host, "Empty" for a page with no host, or
+"Terminal"); and the pane's notice.
 
 ```rust
     fn push_pane(&self) {
-        let shown = self.entries.shown().map(|e| e.id.clone());
-        let entries = self
-            .entries
-            .list()
+        let page = |p: &rows::Page| PanePage {
+            id: p.id.clone(),
+            title: p.title.clone(),
+            detail: match p.kind {
+                Kind::Terminal => "Terminal".to_string(),
+                Kind::Page => url::Url::parse(&p.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| "Empty".to_string()),
+            },
+        };
+        let rows = self
+            .rows
+            .rows()
             .iter()
-            .map(|e| PaneEntry {
-                id: e.id.clone(),
-                title: e.title.clone(),
-                detail: match e.kind {
-                    Kind::Terminal => "Terminal".to_string(),
-                    Kind::Page => url::Url::parse(&e.url)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_string))
-                        .unwrap_or_else(|| "Empty".to_string()),
-                },
-                folder: e.folder.clone(),
-                open: self.entries.is_open(&e.id),
-                shown: Some(&e.id) == shown.as_ref(),
+            .map(|r| PaneRow {
+                id: r.id.clone(),
+                folder: r.folder.clone(),
+                selected: Some(r.id.as_str()) == self.rows.selected(),
+                left: page(&r.left),
+                right: r.right.as_ref().map(page),
             })
             .collect();
-        let state = PaneState { entries, notice: self.pane_notice.clone() };
+        let state = PaneState { rows, notice: self.pane_notice.clone() };
         testlog::event!("pane", state);
         if let Ok(json) = serde_json::to_string(&state) {
             let _ = self.pane.evaluate_script(&format!("window.ub && window.ub.update({json});"));
@@ -769,12 +788,12 @@ navigation check. What the user asked for doesn't depend on the page it
 replaces, so there is no initiator.
 
 ```rust
-    fn refused_for_user(&mut self, entry: Option<&str>, url: &str) -> bool {
+    fn refused_for_user(&mut self, page: Option<&str>, url: &str) -> bool {
         let decision = policy::classify(url, policy::Kind::TopLevel { user_initiated: true }, None);
         let policy::Decision::Refuse(reason) = decision else { return false };
         if testlog::enabled() {
             let mut detail = serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") });
-            if let Some(id) = entry {
+            if let Some(id) = page {
                 detail["entry"] = id.into();
             }
             testlog::write("navigation", detail);
@@ -784,10 +803,10 @@ replaces, so there is no initiator.
     }
 ```
 
-`navigate_user` checks and loads an address in a page entry; `load_user`
-loads one already checked. Loading records the address with the page's
-navigator as a user action, so the navigator treats the navigation that
-follows as the user's, and marks the page as having been asked for an
+`navigate_user` checks and loads an address in a web page's view;
+`load_user` loads one already checked. Loading records the address with the
+page's navigator as a user action, so the navigator treats the navigation
+that follows as the user's, and marks the page as having been asked for an
 address.
 
 ```rust
@@ -811,14 +830,20 @@ When the bar's page says it is ready, it is sent its state, even if that is
 the same as the last one sent. Toggling the pane rearranges the views.
 
 An address typed in the bar is normalized (`address::normalize_input`) and
-checked first: an address the policy refuses never becomes an entry. The
-navigator then says where it goes (`Entries::typed`). If that made a new page
-entry, the entry loads its URL as it opens; otherwise the shown page loads
-it.
+checked first: an address the policy refuses never reaches a page. The
+navigator then says which page it goes to (`rows::Navigator::typed`): the
+focused page, or with nothing selected a new page in a new row. A web page
+that has a view loads it there. Any other page is given a new view by
+`apply`, which loads the address the navigator gave it; so a terminal's view
+is dropped first, which ends its shell (D42).
 
-Back, forward and reload are the user's own actions, so each is recorded
-with the page's navigator before the view acts. Stop stops the load in the
-navigator and in the engine.
+Back, forward and reload act on the focused page, and are the user's own
+actions, so each is recorded with the page's navigator before the view
+acts. Stop stops the load in the navigator and in the engine. The page
+stays `loading` until the engine reports the stopped load finished, as
+for any load: until then the engine may still give the stopped address as
+its URL, which `shown_url` would otherwise take for the page's own change
+(D8).
 
 ```rust
     fn handle_chrome(&mut self, message: ChromeMessage) {
@@ -841,41 +866,40 @@ navigator and in the engine.
                     if self.refused_for_user(None, &url) {
                         return;
                     }
-                    let (id, fx) = self.entries.typed(&url);
-                    let created = !fx.open.is_empty();
-                    self.apply(fx);
-                    if !created {
-                        self.load_user(&id, &url);
+                    let (Typed::Navigated { page } | Typed::NewRow { page }) = self.rows.typed(&url);
+                    if matches!(self.running.get(&page), Some(Running::Page(_))) {
+                        self.load_user(&page, &url);
+                    } else {
+                        self.stop(&page);
                     }
+                    self.apply();
                 }
                 None => self.push_bar("Not an address. Type a web address, such as example.com"),
             },
             ChromeMessage::Back => self.go(true),
             ChromeMessage::Forward => self.go(false),
             ChromeMessage::Reload => {
-                let Some((_, page)) = self.shown_page() else { return };
-                page.nav.borrow_mut().user_action(&page.shown_url());
+                let Some(page) = self.focused_view() else { return };
+                let url = page.shown_url();
+                page.nav.borrow_mut().user_action(&url);
                 let _ = page.view.reload();
             }
             ChromeMessage::Stop => {
-                let Some(id) = self.entries.shown().map(|e| e.id.clone()) else { return };
-                let Some(Running::Page(page)) = self.running.get_mut(&id) else { return };
+                let Some(page) = self.focused_view() else { return };
                 page.nav.borrow_mut().stop();
                 platform::stop(&page.view);
-                page.loading = false;
-                self.push_bar("");
             }
         }
     }
 ```
 
-`go` goes back (or forward) in the shown page. It asks the engine where that
-will go (`platform::history_url`) so the navigator can record it as the
-user's action.
+`go` goes back (or forward) in the focused page. It asks the engine where
+that will go (`platform::history_url`) so the navigator can record it as
+the user's action.
 
 ```rust
     fn go(&self, back: bool) {
-        let Some((_, page)) = self.shown_page() else { return };
+        let Some(page) = self.focused_view() else { return };
         if let Some(url) = platform::history_url(&page.view, back) {
             page.nav.borrow_mut().user_action(&url);
         }
@@ -885,13 +909,14 @@ user's action.
 
 ## Messages from the pane
 
-Each of the pane's actions is an operation on the navigator, and its effects
-are applied. Any action other than the pane saying it is ready is the user
-acting, so it clears the pane's notice and the bar's: the bar is told to
-hide its notice (`window.ub.clearNotice`) before the action is applied, so
-a notice the action itself brings (an entry that couldn't be opened) still
-shows. This adds no message from the bar: the pane's message was validated
-by `ipc` like every other.
+Each of the pane's actions is an operation on the navigator. One that
+changes something is applied; one naming a row or page the navigator
+doesn't know changes nothing. Any action other than the pane saying it is
+ready is the user acting, so it clears the pane's notice and the bar's: the
+bar is told to hide its notice (`window.ub.clearNotice`) before the action
+is applied, so a notice the action itself brings (a page that couldn't be
+opened) still shows. This adds no message from the bar: the pane's message
+was validated by `ipc` like every other.
 
 ```rust
     fn handle_pane(&mut self, message: PaneMessage) {
@@ -900,57 +925,75 @@ by `ipc` like every other.
             self.pane_notice.clear();
             let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         }
-        let fx = match message {
+        let changed = match message {
             PaneMessage::Ready => {
                 self.push_pane();
                 return;
             }
-            PaneMessage::Show { id } => self.entries.show(&id),
-            PaneMessage::NewPage => self.entries.new_page().1,
-            PaneMessage::NewTerminal => self.entries.new_terminal().1,
-            PaneMessage::Close { id } => self.entries.close(&id),
-            PaneMessage::Delete { id } => self.entries.delete(&id),
+            PaneMessage::Select { row } => self.rows.select(&row),
+            PaneMessage::New => {
+                self.rows.new_terminal();
+                true
+            }
+            PaneMessage::Move { row, to } => self.rows.move_row(&row, to),
+            PaneMessage::Pair { page, row, side } => self.rows.pair(&page, &row, side),
+            PaneMessage::Unpair { row } => self.rows.unpair(&row),
+            PaneMessage::Close { page } => self.rows.close(&page),
         };
-        self.apply(fx);
+        if changed {
+            self.apply();
+        }
     }
 ```
 
-## Events from an entry's view
+## Events from a page's view
 
 `handle_view` acts on an event whose view `resolve` has already confirmed is
-the entry's running one.
+the page's running one.
+
+A click on one of the selected row's views focuses that side (D38), and the
+views are arranged again for it.
 
 When a shell ends, its terminal closes as its close button would close it,
-except that nothing replaces it (D53); if it ended in an error, the bar says
-so.
+removing the page (D41, D53); if it ended in an error, the bar says so.
 
-When a page's load commits, its address is the entry's new address. If the
-commit is of a navigation the user started (an address typed on the shown
-page, back, forward or reload, or a saved page clicked), the navigator is
-saved then; otherwise the change is noted, to write with the next save
-(`note_change`). The save is made even when the commit leaves the entry's
-address as it was, because the address may already have been recorded,
-unsaved, before the commit: a load to the same origin as the page showing
-can change the engine's address first, and `record_shown_url` takes that
-for the page's own change (see `shown_url`). A save with nothing changed
-writes nothing. An address the page
-changed while it loaded is shown only once the load finishes (see
-`shown_url`), so it is recorded then. The cookie probe, a test hook below,
-runs when a load finishes.
+When a page's load commits, its address is the page's new address. If the
+commit is of a navigation the user started (an address typed, back,
+forward or reload, or a saved page selected), the navigator is saved then;
+otherwise the change waits for the next save. The save is made even when
+the commit leaves the page's address as it was, because the address may
+already have been recorded, unsaved, before the commit: a load to the same
+origin as the page showing can change the engine's address first, and
+`record_url` takes that for the page's own change (see `shown_url`). A save
+with nothing changed writes nothing. An address the page changed while it
+loaded is shown only once the load finishes (see `shown_url`), so it is
+recorded then. The cookie probe, a test hook below, runs when a load
+finishes.
 
-A change of address or history updates the bar, and records the shown page's
-address. A title change is noted the same way. A refusal is shown in the bar
-only if the entry it came from is shown.
+A change of address or history updates the bar, and records the page's
+address. A title change is recorded the same way. A refusal is shown in the
+bar only if the page it came from is focused.
 
 ```rust
     fn handle_view(&mut self, id: &str, event: ViewEvent) {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
+            ViewEvent::Clicked => {
+                testlog::event!("view-clicked", { "page": id });
+                let side = match self.shown().iter().position(|s| s == id) {
+                    Some(0) => Side::Left,
+                    Some(_) => Side::Right,
+                    None => return,
+                };
+                self.rows.click(side);
+                self.arrange();
+                self.push_bar("");
+            }
             ViewEvent::PtyExited(how) => {
                 testlog::event!("shell-exited", { "entry": id, "how": format!("{how:?}") });
-                let fx = self.entries.ended(id);
-                self.apply(fx);
+                self.rows.close(id);
+                self.apply();
                 if let Some(notice) = how.notice() {
                     self.push_bar(&notice);
                 }
@@ -961,27 +1004,24 @@ only if the entry it came from is shown.
                 }
                 testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
                 if started {
-                    let changed = self.entries.set_url(id, &url);
+                    let changed = self.rows.set_url(id, &url);
                     if user {
                         self.save();
-                    } else if changed {
-                        self.note_change();
                     }
                     if changed {
                         self.push_pane();
                     }
-                }
-                if !started && self.record_shown_url() {
-                    self.push_pane();
-                }
-                if !started {
+                } else {
+                    if self.record_url(id) {
+                        self.push_pane();
+                    }
                     probe_cookies(self, id);
                 }
                 self.push_bar("");
             }
             ViewEvent::UrlChanged => {
                 self.push_bar("");
-                if self.record_shown_url() {
+                if self.record_url(id) {
                     self.push_pane();
                 }
             }
@@ -992,13 +1032,12 @@ only if the entry it came from is shown.
                 self.push_bar("");
             }
             ViewEvent::Title(title) => {
-                if self.entries.set_title(id, &title) {
-                    self.note_change();
+                if self.rows.set_title(id, &title) {
                     self.push_pane();
                 }
             }
             ViewEvent::Refused(notice) => {
-                if self.entries.shown().map(|e| e.id == id).unwrap_or(false) {
+                if self.focused().as_deref() == Some(id) {
                     self.push_bar(notice);
                 }
             }
@@ -1009,8 +1048,8 @@ only if the entry it came from is shown.
 ### Terminal messages
 
 When a terminal's page is ready, the output held for it is written, and it
-takes the keyboard if it is shown. Keystrokes go to the shell, as do resizes
-and acknowledgements of the output the page has written.
+takes the keyboard if it is focused. Keystrokes go to the shell, as do
+resizes and acknowledgements of the output the page has written.
 
 A paste is checked first (`untitled::paste`). An accepted paste is written to
 the shell and the page told so; a refused one is not written, and the page
@@ -1018,14 +1057,15 @@ shows why.
 
 ```rust
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
+        let focused = self.focused().as_deref() == Some(id);
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
         match message {
             TerminalMessage::Ready => {
                 if let Some(pending) = t.pending.take().filter(|p| !p.is_empty()) {
                     t.write(&pending);
                 }
-                if self.entries.shown().map(|e| e.id.as_str()) == Some(id) {
-                    t.focus();
+                if focused {
+                    t.focus_terminal();
                 }
             }
             TerminalMessage::Input { data } => {
@@ -1075,21 +1115,16 @@ page after that.
     }
 ```
 
-### Recording the shown address
+### Recording a page's address
 
-`record_shown_url` records the shown page's address in its entry, and
-returns whether that changed it. Only the shown page's is recorded; a hidden
-page's address is recorded when it is shown (`apply` calls this after
-arranging).
+`record_url` records a web page's shown address (`shown_url`) in its page,
+and returns whether that changed it.
 
 ```rust
-    fn record_shown_url(&mut self) -> bool {
-        let Some((id, url)) = self.shown_page().map(|(id, p)| (id.to_string(), p.shown_url())) else { return false };
-        let changed = !url.is_empty() && self.entries.set_url(&id, &url);
-        if changed {
-            self.note_change();
-        }
-        changed
+    fn record_url(&mut self, id: &str) -> bool {
+        let Some(Running::Page(p)) = self.running.get(id) else { return false };
+        let url = p.shown_url();
+        !url.is_empty() && self.rows.set_url(id, &url)
     }
 }
 ```
@@ -1196,11 +1231,13 @@ Each message is sent as raw text through the same validation a real view's
 message goes through. The targets are:
 
 - `bar` and `pane`: a message as if from the bar or the pane.
-- `paste`: text pasted into the shown terminal, as a real paste event in its
-  page, so the page's own paste handling runs.
-- `type`: keystrokes to the shown terminal, sent through its page as the
+- `paste`: text pasted into the focused terminal, as a real paste event in
+  its page, so the page's own paste handling runs.
+- `type`: keystrokes to the focused terminal, sent through its page as the
   page sends typed input.
-- `screen`: logs the shown terminal's text, as the page reports it.
+- `screen`: logs the focused terminal's text, as the page reports it.
+
+The last three do nothing when the focused page isn't a terminal.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -1218,7 +1255,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         "paste" | "type" | "screen" => {
-            let Some(id) = browser.entries.shown().map(|e| e.id.clone()) else { return };
+            let Some(id) = browser.focused() else { return };
             let Some(Running::Terminal(t)) = browser.running.get(&id) else { return };
             let text = serde_json::to_string(message.as_str().unwrap_or("")).unwrap_or_default();
             match target {
@@ -1299,7 +1336,7 @@ because tao's GTK loop doesn't honour the deadline by itself (see
             run_script_step(browser, &target, message);
         }
         if self.exit_at.map_or(false, |t| Instant::now() >= t) {
-            browser.flush();
+            browser.save();
             testlog::event!("exit", {});
             return ControlFlow::Exit;
         }
@@ -1393,9 +1430,10 @@ browser refuses to show web content rather than run without them: it exits.
 
 ### Reading the navigator
 
-The navigator is read from its file, along with what the file holds (as the
-navigator would write it), so an unchanged navigator is never rewritten. No
-file is an empty navigator. A file that can't be read, or can't be parsed, is
+The navigator is read from its file (`rows::Navigator::from_toml`, which
+also reads version 1), along with what the file holds as the navigator
+would write it, so an unchanged navigator is never rewritten. No file is an
+empty navigator. A file that can't be read, or can't be parsed, is
 kept aside, not lost (D31): it is renamed with a timestamp, the navigator
 starts empty, and the pane says so. If it can't even be moved aside, the
 navigator is never saved this run, so the file is never written over.
@@ -1405,16 +1443,16 @@ navigator is never saved this run, so the file is never written over.
     let mut pane_notice = String::new();
     let mut no_save = false;
     let read = match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Entries::default(), None)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((rows::Navigator::new(), None)),
         Err(e) => Err(e.to_string()),
-        Ok(text) => Entries::from_toml(&text)
-            .map(|entries| {
-                let saved = entries.to_toml();
-                (entries, Some(saved))
+        Ok(text) => rows::Navigator::from_toml(&text)
+            .map(|rows| {
+                let saved = rows.to_toml();
+                (rows, Some(saved))
             })
             .map_err(|damaged| damaged.0),
     };
-    let (entries, saved) = match read {
+    let (rows, saved) = match read {
         Ok(read) => read,
         Err(why) => {
             let stamp = std::time::SystemTime::now()
@@ -1436,64 +1474,48 @@ navigator is never saved this run, so the file is never written over.
                 }
             };
             testlog::event!("navigator-damaged", { "kept": kept, "saving": !no_save });
-            (Entries::default(), None)
+            (rows::Navigator::new(), None)
         }
     };
 ```
 
 ### The views and the state
 
-The bar is built at its place in the layout with the pane closed. The pane
-is built at its place with the pane open, and hidden.
+The bar and the pane are built; they are placed, and the pane hidden unless
+it is open, at launch below. Generations start at 1.
 
 ```rust
-    let (w, h) = size(&window);
-    let l = layout::compute(w, h, false);
-    let bar = views::build_bar(&container, l.bar, proxy.clone()).expect("navigation bar");
-    let pane_rect = layout::compute(w, h, true).pane.expect("pane");
-    let pane = views::build_pane(&container, pane_rect, proxy.clone()).expect("menu pane");
-    let _ = pane.set_visible(false);
-```
-
-Content views keep their site data in `site-data` in the data folder,
-through the one `WebContext`. Generations start at 1.
-
-```rust
+    let bar = views::build_bar(&container, proxy.clone()).expect("navigation bar");
+    let pane = views::build_pane(&container, proxy.clone()).expect("menu pane");
     let mut browser = Browser {
         window: window.clone(),
         container,
-        context: WebContext::new(Some(data.join("site-data"))),
         rules,
         proxy: proxy.clone(),
         data,
         bar,
         pane,
         pane_open: false,
-        entries,
+        rows,
         running: HashMap::new(),
         pane_notice,
         last_bar: String::new(),
         next_gen: 1,
-        dirty: false,
         saved,
         no_save,
         save_failure_reported: false,
     };
 ```
 
-At launch a terminal is shown (D23). If reading the navigator left a notice,
-the pane opens so that the user sees it. Then the test hooks start (in a
-plain build, nothing happens).
+At launch nothing is selected and nothing runs: the empty view (D54). If
+reading the navigator left a notice, the pane opens so that the user sees
+it. The views are placed; the bar and the pane are sent their state when
+their pages say they are ready. Then the test hooks start (in a plain
+build, nothing happens).
 
 ```rust
-    let fx = browser.entries.launch();
-    browser.apply(fx);
-    if !browser.pane_notice.is_empty() {
-        browser.pane_open = true;
-        browser.arrange();
-        browser.push_pane();
-        browser.push_bar("");
-    }
+    browser.pane_open = !browser.pane_notice.is_empty();
+    browser.arrange();
     let mut hooks = Hooks::start(&mut browser);
 ```
 
@@ -1523,15 +1545,16 @@ The events themselves:
 - `Quit` does the same: so a termination signal saves the navigator and
   ends the browser with status 0, as closing the window does.
 - A resize rearranges the views, and logs the window's size with the
-  bounds the bar and the shown view actually got, for the tests.
+  bounds the bar and the selected row's left (or only) view actually got,
+  for the tests.
 - Messages from the bar and the pane go to their handlers.
-- An event from an entry's view or shell is resolved by its key, and
+- An event from a page's view or shell is resolved by its key, and
   dropped if stale.
 
 ```rust
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                browser.flush();
+                browser.save();
                 *control_flow = ControlFlow::Exit
             }
             Event::WindowEvent { event: WindowEvent::Resized(physical), .. } => {
@@ -1545,17 +1568,17 @@ The events themselves:
                         serde_json::json!([pos.x, pos.y, size.width, size.height])
                     })
                 };
-                let shown = browser.entries.shown().and_then(|e| browser.running.get(&e.id)).map(|r| applied(r.view()));
+                let left = browser.shown().first().and_then(|id| browser.running.get(id)).and_then(|r| applied(r.view()));
                 testlog::event!(
                     "layout",
                     {
                         "width": logical.width, "height": logical.height,
-                        "bar": applied(&browser.bar), "content": shown,
+                        "bar": applied(&browser.bar), "content": left,
                     },
                 );
             }
             Event::UserEvent(AppEvent::Quit) => {
-                browser.flush();
+                browser.save();
                 testlog::event!("quit", {});
                 *control_flow = ControlFlow::Exit
             }

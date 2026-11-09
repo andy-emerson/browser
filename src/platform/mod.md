@@ -6,8 +6,12 @@ but not all of them. Everything the browser needs that wry doesn't give it
 the same way everywhere lives behind this boundary, in one module per
 platform (D49):
 
-- the **container** the views are placed in, and how a view is moved and
-  sized inside it;
+- the **container** the views are placed in, how a view is moved and
+  sized inside it, and the dimming of an unfocused view;
+- **building a content view** with the engine's own navigation and load
+  hooks;
+- which view was **clicked**, keeping the **focus** on one view, and
+  refusing **drags** from outside a trusted view;
 - the **content rules**: compiling the request policy's content-blocking
   rules (see `content_rules.rs`) and attaching them to a content view;
 - **engine settings** wry doesn't expose, which harden a content view;
@@ -26,15 +30,13 @@ itself doesn't compile for Windows. This module is declared in `main.rs`,
 not in the library (`lib.rs`), which is what lets the shared library be
 compiled for Windows as a check.
 
-The two modules don't offer exactly the same items. Both offer `Container`,
-`ContentRules`, `UrlWatch`, `compile_content_rules`, `harden_content_view`,
-`history_url`, `install_url_watch`, `catch_termination` (with its
-`Termination`), `place` and `stop`, and, only when the `test-hooks` feature
-is on, `wake_at`. Linux
-also offers `install_navigation_hook`, `install_main_load_hook` and
-`MainLoad`, because WebKitGTK says more about a navigation than wry passes
-on; `views.rs` uses them only on Linux and falls back to wry's own
-navigation hook elsewhere.
+Both modules offer the same items: `Container` (with its `dim` and
+`set_focusable`), `ContentRules`, `MainLoad`, `UrlWatch`, `build_content`,
+`compile_content_rules`, `guard_drags`, `harden_content_view`,
+`history_url`, `install_url_watch`, `on_click`, `catch_termination` (with
+its `Termination`), `place` and `stop`, and, only when the `test-hooks`
+feature is on, `wake_at`. Where a platform can't do what an item asks, the
+item does less, and its file says so.
 
 ## Waiting for the content rules
 

@@ -8,18 +8,19 @@ rules use `WKContentRuleListStore`, which compiles the same JSON as
 WebKitGTK's filters (`content_rules.rs`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
-isn't compiled where the rest is checked. Four parts below are marked as not
-yet checked on a Mac.
+isn't compiled where the rest is checked. The parts not yet checked on a
+Mac say so.
 
-This module offers no navigation hook or main-load hook. On macOS
-`views.rs` uses wry's navigation handler instead, which reports the URL
-alone, so the request policy works without redirect or form information
-(`navigation.rs` describes how it stays conservative without them).
+Content views use wry's navigation handler, which reports the URL alone, so
+the request policy works without redirect or form information
+(`navigation.rs` describes how it stays conservative without them), and
+nothing follows the main frame's load.
 
 ```rust
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::Path;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use block2::RcBlock;
@@ -28,16 +29,24 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{
     ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueCoding,
-    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSRunLoop, NSString,
+    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSRunLoop, NSString,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
+use untitled::layout::Rect;
+use untitled::navigation::NavInfo;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 ```
 
 ## The container
 
 The container is the window itself: every view is built as a child of it.
+
+Dimming (D56) is not done on macOS: `dim` does nothing, so the unfocused
+view of a pair looks like the focused one. An overlay that lets clicks
+through to the view below needs an `NSView` subclass whose `hitTest:`
+returns nil, and AppKit's bindings (`objc2-app-kit`) aren't a dependency
+yet.
 
 ```rust
 pub struct Container {
@@ -52,7 +61,104 @@ impl Container {
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
         builder.build_as_child(&*self.window)
     }
+
+    pub fn dim(&self, _over: Option<Rect>) {}
 }
+```
+
+## Building a content view
+
+Every navigation goes through wry's navigation handler, which gives the
+check the URL and a `NavInfo` that says nothing. Nothing reports the main
+frame's load, so `on_load` is never called, and `MainLoad` is never made
+here; it exists so that `views.rs` is the same on every platform.
+
+```rust
+#[allow(dead_code)]
+pub enum MainLoad {
+    Started(String),
+    Redirected(String),
+    Failed,
+}
+
+pub fn build_content(
+    container: &Container,
+    builder: WebViewBuilder,
+    check: impl Fn(String, NavInfo) -> bool + 'static,
+    _on_load: impl Fn(MainLoad) + 'static,
+) -> wry::Result<WebView> {
+    container.build(builder.with_navigation_handler(move |url| check(url, NavInfo::default())))
+}
+```
+
+## Which view was clicked
+
+A local event monitor sees every mouse press in the browser's windows
+before AppKit handles it, and reports the ones inside this view's bounds;
+the event goes on unchanged. The monitor holds the view weakly, so a view
+that is gone is never reported. The first press after the view is gone
+removes the monitor, which then releases its handler; until then the
+monitor costs one check per press. `monitor` holds the monitor for its own
+handler to remove. Unchecked on a Mac.
+
+```rust
+pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let weak = objc2::rc::Weak::from_retained(&webview);
+    let monitor: Rc<std::cell::Cell<*mut AnyObject>> = Rc::new(std::cell::Cell::new(std::ptr::null_mut()));
+    let mine = monitor.clone();
+    let block = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
+        let Some(webview) = weak.load() else {
+            let m = mine.replace(std::ptr::null_mut());
+            if !m.is_null() {
+                let _: () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: m] };
+            }
+            return event.as_ptr();
+        };
+        unsafe {
+            let event_window: *mut AnyObject = msg_send![event.as_ref(), window];
+            let view_window: *mut AnyObject = msg_send![&*webview, window];
+            let at: NSPoint = msg_send![event.as_ref(), locationInWindow];
+            let at: NSPoint = msg_send![&*webview, convertPoint: at, fromView: std::ptr::null::<AnyObject>()];
+            let b: NSRect = msg_send![&*webview, bounds];
+            let inside = at.x >= b.origin.x
+                && at.x < b.origin.x + b.size.width
+                && at.y >= b.origin.y
+                && at.y < b.origin.y + b.size.height;
+            if !event_window.is_null() && event_window == view_window && inside {
+                on();
+            }
+        }
+        event.as_ptr()
+    });
+    let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
+    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: presses, handler: &*block] });
+}
+```
+
+## Keeping the focus
+
+Not done on macOS: `set_focusable` does nothing. Whether a `WKWebView` may
+take the keyboard is its `acceptsFirstResponder`, which wry's view class
+decides, so Tab may still move the keyboard out of the focused page, to the
+other page of a pair or to the bar.
+
+```rust
+impl Container {
+    pub fn set_focusable(&self, _view: &WebView, _on: bool) {}
+}
+```
+
+## Refusing drags from outside
+
+Not done on macOS: `guard_drags` does nothing. Refusing a drag by where it
+started needs the view's own dragging methods, which wry's view class
+decides. wry's drag handler (`views.rs`) is expected to block dropped files
+on the bar and the terminals, but not text, and not on the pane; that is
+unchecked on a Mac.
+
+```rust
+pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static) {}
 ```
 
 ## Hardening a content view

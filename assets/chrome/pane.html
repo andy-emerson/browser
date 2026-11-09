@@ -24,21 +24,18 @@ body { display: flex; flex-direction: column; border-right: 1px solid var(--line
 .actions button:hover { background: var(--hover); }
 #list { flex: 1; overflow-y: auto; padding: 8px 6px 12px; }
 .heading { padding: 10px 8px 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
-.row { display: flex; align-items: center; gap: 2px; border-radius: 8px; }
+.row { display: flex; align-items: stretch; gap: 4px; min-height: 40px; border-radius: 8px; cursor: pointer; }
 .row:hover { background: var(--hover); }
-.row.shown { background: var(--shown); }
-.row .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px;
-  border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.row .text { min-width: 0; display: flex; flex-direction: column; }
-.row .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row .detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: transparent; }
-.dot.running { background: var(--accent); }
-.row .icon { flex: none; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
+.row.selected { background: var(--shown); }
+.pill { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; padding: 4px 0 4px 8px; }
+.pill + .pill { border-left: 1px solid var(--line); }
+.pill .text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pill .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill .detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill .close { flex: none; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
   border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; opacity: 0; }
-.row:hover .icon, .row.shown .icon, .row .icon:focus-visible { opacity: 1; }
-.row .icon:hover { background: var(--line); color: var(--text); }
-.row .icon[hidden] { display: none; }
+.row:hover .close, .row.selected .close, .pill .close:focus-visible { opacity: 1; }
+.pill .close:hover { background: var(--line); color: var(--text); }
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 #notice { margin: 8px; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); font-size: 13px; }
 [hidden] { display: none !important; }
@@ -46,16 +43,14 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 </head>
 <body>
 <div class="actions">
-  <button id="new-page" type="button">New page</button>
-  <button id="new-terminal" type="button">New terminal</button>
+  <button id="new" type="button">New terminal</button>
 </div>
 <div id="notice" role="status" hidden></div>
 <nav id="list" aria-label="Page navigator"></nav>
-<template id="row">
-  <div class="row">
-    <button class="open" type="button"><span class="dot"></span><span class="text"><span class="title"></span><span class="detail"></span></span></button>
-    <button class="icon close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-    <button class="icon delete" type="button" aria-label="Delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></button>
+<template id="pill">
+  <div class="pill">
+    <span class="text"><span class="title"></span><span class="detail"></span></span>
+    <button class="close" type="button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
 </template>
 <script>
@@ -63,25 +58,32 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const list = document.getElementById("list");
-  const template = document.getElementById("row");
+  const template = document.getElementById("pill");
   const notice = document.getElementById("notice");
 
-  function row(entry) {
+  // A page's pill: its title (or its detail, while it has no title), its
+  // detail, and a button that closes it.
+  function pill(page) {
     const el = template.content.firstElementChild.cloneNode(true);
-    el.classList.toggle("shown", entry.shown);
-    el.querySelector(".title").textContent = entry.title;
-    el.querySelector(".detail").textContent = entry.detail;
-    el.querySelector(".dot").classList.toggle("running", entry.open);
-    const open = el.querySelector(".open");
-    open.setAttribute("aria-current", entry.shown ? "page" : "false");
-    open.addEventListener("click", () => send({ type: "show", id: entry.id }));
+    const name = page.title || page.detail;
+    el.querySelector(".title").textContent = name;
+    el.querySelector(".detail").textContent = page.detail;
     const close = el.querySelector(".close");
-    close.hidden = !entry.open;
-    close.setAttribute("aria-label", "Close " + entry.title);
-    close.addEventListener("click", () => send({ type: "close", id: entry.id }));
-    const del = el.querySelector(".delete");
-    del.setAttribute("aria-label", "Delete " + entry.title);
-    del.addEventListener("click", () => send({ type: "delete", id: entry.id }));
+    close.setAttribute("aria-label", "Close " + name);
+    close.addEventListener("click", (e) => { e.stopPropagation(); send({ type: "close", page: page.id }); });
+    return el;
+  }
+
+  // A row: one pill, or two side by side, left first. A click anywhere but
+  // on a close button selects the row.
+  function row(r) {
+    const el = document.createElement("div");
+    el.className = "row";
+    el.classList.toggle("selected", r.selected);
+    el.setAttribute("aria-current", r.selected ? "page" : "false");
+    el.appendChild(pill(r.left));
+    if (r.right) el.appendChild(pill(r.right));
+    el.addEventListener("click", () => send({ type: "select", row: r.id }));
     return el;
   }
 
@@ -91,11 +93,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       list.replaceChildren();
       const folders = [];
       const byFolder = new Map();
-      for (const e of state.entries) {
-        if (!byFolder.has(e.folder)) { byFolder.set(e.folder, []); folders.push(e.folder); }
-        byFolder.get(e.folder).push(e);
+      for (const r of state.rows) {
+        if (!byFolder.has(r.folder)) { byFolder.set(r.folder, []); folders.push(r.folder); }
+        byFolder.get(r.folder).push(r);
       }
-      // Top-level entries first, then each folder in the order it first appears.
+      // Top-level rows first, then each folder in the order it first appears.
       folders.sort((a, b) => (a === "" ? -1 : b === "" ? 1 : 0));
       for (const folder of folders) {
         if (folder !== "") {
@@ -104,15 +106,14 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
           h.textContent = folder;
           list.appendChild(h);
         }
-        for (const e of byFolder.get(folder)) list.appendChild(row(e));
+        for (const r of byFolder.get(folder)) list.appendChild(row(r));
       }
       notice.textContent = state.notice || "";
       notice.hidden = !state.notice;
     },
   };
 
-  document.getElementById("new-page").addEventListener("click", () => send({ type: "new-page" }));
-  document.getElementById("new-terminal").addEventListener("click", () => send({ type: "new-terminal" }));
+  document.getElementById("new").addEventListener("click", () => send({ type: "new" }));
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
   send({ type: "ready" });
 })();

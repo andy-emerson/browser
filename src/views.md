@@ -8,15 +8,14 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   served from the browser's own `app` scheme with a strict
   Content-Security-Policy. Each gets a message bridge to Rust, and every
   message it sends is validated (by `ipc.rs`) and dropped unless it came
-  from the view's own page. They never navigate away from that page, ignore
-  dropped links and files, open no windows, have no developer tools, and
+  from the view's own page. They never navigate away from that page, refuse
+  drags from outside (D45), open no windows, have no developer tools, and
   keep no data on disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
   policy (D20, `navigation.rs` and `policy.rs`), pop-ups and downloads are
-  refused, and they all share the one persistent site-data store (D10,
-  D26).
+  refused, and each has a site-data store of its own, in memory only (D46).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
 the pane and the terminals are all built through it. `tests/no_bridge.rs`
@@ -28,8 +27,8 @@ Two more layers sit outside this file. `main.rs` hardens each content view
 that enforce the request policy for everything a page loads
 (`platform::ContentRules`), both before the view loads anything.
 
-This file also places views in the window, and names the views of entries
-by key.
+This file also places views in the window, names the views of pages by
+key, and reports clicks on them.
 
 ```rust
 use std::borrow::Cow;
@@ -38,9 +37,9 @@ use std::rc::Rc;
 
 use tao::event_loop::EventLoopProxy;
 use wry::http::{header, Request, Response};
-use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
-use crate::platform::Container;
+use crate::platform::{Container, MainLoad};
 use crate::testlog;
 use crate::{AppEvent, ViewEvent};
 use untitled::navigation::{NavInfo, Navigator};
@@ -143,16 +142,8 @@ fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
 
 The layout (`layout.md`) gives each view a rectangle in logical pixels, and
 views are placed in logical pixels too, so the screen's scale factor never
-enters the arithmetic. `to_rect` converts a layout rectangle to wry's.
-
-```rust
-fn to_rect(r: layout::Rect) -> wry::Rect {
-    wry::Rect {
-        position: wry::dpi::LogicalPosition::new(r.x, r.y).into(),
-        size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
-    }
-}
-```
+enters the arithmetic. Views are built without bounds, and `main.rs` places
+each one before anything is drawn.
 
 `place_at` gives a view the size of `r` at a position that may differ from
 `r`'s own. It sets the bounds through wry and then calls `platform::place`,
@@ -173,8 +164,8 @@ fn place_at(view: &WebView, x: i32, y: i32, r: layout::Rect) {
 
 `set_bounds` places a view at its rectangle. `set_bounds_offscreen` places
 it, at the same size, entirely to the left of the window, with a 100-pixel
-margin. That is how hidden entries are hidden: the view is not stopped,
-so it keeps running unseen (D30).
+margin. That is how hidden pages are hidden: the view is not stopped, so it
+keeps running unseen (D30).
 
 ```rust
 pub fn set_bounds(view: &WebView, r: layout::Rect) {
@@ -207,16 +198,19 @@ the trusted view's contract (D7):
   not its content.
 - **Navigation.** The only navigation allowed is to the page's own URL.
   Anything else is refused and logged.
-- **Drops.** The drag-and-drop handler returns `true`, which tells wry to
-  block the system's default handling, so a link or file dropped on a
-  trusted view does nothing.
+- **Drags.** A drag that starts outside the view is refused before the
+  page sees it (`platform::guard_drags`), and logged with `name`, once for
+  each refused pointer motion over the view and once for a refused drop. wry's drag-and-drop handler returns `true` on the bar and the
+  terminals, which blocks the system's handling of anything dropped from
+  inside, too. On the pane it returns `false`, so drags that start in the
+  pane reach its page (D45; spike T1).
 - **New windows** are denied.
 
 ```rust
 pub fn build_trusted_view(
     container: &Container,
     page: &'static str,
-    bounds: layout::Rect,
+    name: &'static str,
     proxy: EventLoopProxy<AppEvent>,
     setup: Option<String>,
     on_message: impl Fn(&str) -> Option<AppEvent> + 'static,
@@ -232,7 +226,6 @@ pub fn build_trusted_view(
         .with_devtools(false)
         .with_custom_protocol("app".into(), |_id, request| serve(request))
         .with_url(&page_url)
-        .with_bounds(to_rect(bounds))
         .with_ipc_handler(move |request: Request<String>| {
             let from_page = request.uri().to_string() == page_url;
             match on_message(request.body()) {
@@ -249,28 +242,31 @@ pub fn build_trusted_view(
             }
             allowed
         })
-        .with_drag_drop_handler(|_| true)
+        .with_drag_drop_handler(move |_| page != PANE_PAGE)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
-    container.build(builder)
+    let view = container.build(builder)?;
+    crate::platform::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }));
+    Ok(view)
 }
 ```
 
-The three trusted views differ only in their page, their parser, and the
-event their messages become. The bar's messages become `AppEvent::Chrome`,
-the pane's `AppEvent::Pane`.
+The three trusted views differ only in their page, their name, their
+parser, and the event their messages become. The bar's messages become
+`AppEvent::Chrome`, the pane's `AppEvent::Pane`.
 
 ```rust
-pub fn build_bar(container: &Container, bounds: layout::Rect, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, BAR_PAGE, bounds, proxy, None, |raw| ipc::parse(raw).map(AppEvent::Chrome))
+pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(container, BAR_PAGE, "bar", proxy, None, |raw| ipc::parse(raw).map(AppEvent::Chrome))
 }
 
-pub fn build_pane(container: &Container, bounds: layout::Rect, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, PANE_PAGE, bounds, proxy, None, |raw| ipc::parse_pane(raw).map(AppEvent::Pane))
+pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    build_trusted_view(container, PANE_PAGE, "pane", proxy, None, |raw| ipc::parse_pane(raw).map(AppEvent::Pane))
 }
 ```
 
-There can be several terminals (D32), so a terminal's messages carry its
-view key (below), `id`, to tell `main.rs` which terminal sent them.
+There can be several terminals, so a terminal's messages carry its view key
+(below), `key`, to tell `main.rs` which terminal sent them. Clicks on it are
+reported like a content view's.
 
 The terminal page is told the paste size limit by its setup script, which
 defines a frozen `window.ubLimits` before the page runs. The page then
@@ -295,44 +291,56 @@ fn terminal_test_hooks() -> &'static str {
     ""
 }
 
-pub fn build_terminal(
-    container: &Container,
-    id: String,
-    bounds: layout::Rect,
-    proxy: EventLoopProxy<AppEvent>,
-) -> wry::Result<WebView> {
+pub fn build_terminal(container: &Container, key: String, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ipc::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
-    build_trusted_view(container, TERMINAL_PAGE, bounds, proxy, Some(setup), move |raw| {
+    let id = key.clone();
+    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", proxy.clone(), Some(setup), move |raw| {
         ipc::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
-    })
+    })?;
+    report_clicks(&view, key, proxy);
+    Ok(view)
 }
 ```
 
 ## View keys
 
-Each view an entry gets has a key, `ENTRY#GENERATION`, and every event
-from the view carries it. An entry whose view is stopped and started again
-gets a new generation, so an event still arriving from the stopped view
-can be told apart from the new view's, and ignored. `main.rs` hands out the
+Each view a page gets has a key, `PAGE#GENERATION`, and every event from
+the view carries it. A page whose view is dropped and built again gets a
+new generation, so an event still arriving from the dropped view can be
+told apart from the new view's, and ignored. `main.rs` hands out the
 generations.
 
 ```rust
-pub fn view_key(entry: &str, gen: u64) -> String {
-    format!("{entry}#{gen}")
+pub fn view_key(page: &str, gen: u64) -> String {
+    format!("{page}#{gen}")
 }
 
 pub fn parse_view_key(key: &str) -> Option<(&str, u64)> {
-    let (entry, gen) = key.split_once('#')?;
-    Some((entry, gen.parse().ok()?))
+    let (page, gen) = key.split_once('#')?;
+    Some((page, gen.parse().ok()?))
 }
 ```
 
-The test log names entries without the generation.
+The test log names pages without the generation.
 
 ```rust
 fn entry_of(key: &str) -> &str {
-    parse_view_key(key).map_or(key, |(entry, _)| entry)
+    parse_view_key(key).map_or(key, |(page, _)| page)
+}
+```
+
+## Clicks
+
+A click on a content view or a terminal is reported by the platform
+(`platform::on_click`) and sent to the event loop as `Clicked`, with the
+view's key, so `main.rs` can move the focus to it (D38).
+
+```rust
+fn report_clicks(view: &WebView, key: String, proxy: EventLoopProxy<AppEvent>) {
+    crate::platform::on_click(view, move || {
+        let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::Clicked });
+    });
 }
 ```
 
@@ -371,11 +379,10 @@ fn judge(id: &str, nav: &RefCell<Navigator>, proxy: &EventLoopProxy<AppEvent>, u
 `nav` the navigator it shares with `main.rs`. It must never get a message
 handler.
 
-The view is built on the shared `WebContext`, whose site data lives in the
-browser's data folder, so every content view shares one persistent store
-(D10, D26). It is built with no URL: nothing loads until `main.rs`
-navigates it, after it has hardened the view and attached the content
-rules, and after the hooks below are in place.
+The view is built incognito, which gives it a site-data store of its own,
+in memory only (D46; spike T4). It is built with no URL: nothing loads
+until `main.rs` navigates it, after it has hardened the view and attached
+the content rules, and after the hooks below are in place.
 
 What the builder adds:
 
@@ -393,33 +400,29 @@ What the builder adds:
   goes to the event loop as well, saying whether the navigator took the
   commit for that of a navigation the user started.
 
-Then every navigation, of the page and of its frames (the engine doesn't
-tell them apart), goes through `judge`. Which hook carries it depends on
-the platform. On Linux it is WebKit's own policy hook
-(`platform::install_navigation_hook`), because that one says whether a
-navigation is a redirect or a form; it can only be installed once the view
-exists, so it is added after `build`. On other platforms it is wry's
-navigation handler, which reports only the URL, so the navigator is given
-a `NavInfo` that says nothing.
+Then the platform builds the view (`platform::build_content`). Every
+navigation, of the page and of its frames (the engine doesn't tell them
+apart), goes through `judge`, with as much as the platform knows about it:
+on Linux, whether it is a redirect or a form.
 
-On Linux the main frame's load is also followed
-(`platform::install_main_load_hook`): its start and redirects update the
-navigator, so that a redirect is judged against the server that sent it,
-and the start is reported to the event loop as `LoadBegan`, before the
-commit. Its start and its failure also end the user's pending action in the
-navigator (`navigation.rs`, "The user's action").
+Where the platform follows the main frame's load (Linux), its start and
+redirects update the navigator, so that a redirect is judged against the
+server that sent it, and the start is reported to the event loop as
+`LoadBegan`, before the commit. Its start and its failure also end the
+user's pending action in the navigator (`navigation.rs`, "The user's
+action").
+
+Last, clicks on the view are reported.
 
 ```rust
 pub fn build_content_view(
     container: &Container,
-    context: &mut WebContext,
     id: String,
-    bounds: layout::Rect,
     nav: Rc<RefCell<Navigator>>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> wry::Result<WebView> {
-    let builder = WebViewBuilder::new_with_web_context(context)
-        .with_bounds(to_rect(bounds))
+    let builder = WebViewBuilder::new()
+        .with_incognito(true)
         .with_new_window_req_handler({
             let (id, proxy) = (id.clone(), proxy.clone());
             move |url, _| {
@@ -453,32 +456,27 @@ pub fn build_content_view(
                 let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
             }
         });
-    #[cfg(not(target_os = "linux"))]
-    let builder = {
+    let check = {
         let (id, nav, proxy) = (id.clone(), nav.clone(), proxy.clone());
-        builder.with_navigation_handler(move |url| judge(&id, &nav, &proxy, url, NavInfo::default()))
+        move |url, info| judge(&id, &nav, &proxy, url, info)
     };
-    let view = container.build(builder)?;
-    #[cfg(target_os = "linux")]
-    {
-        let (hook_id, hook_nav, hook_proxy) = (id.clone(), nav.clone(), proxy.clone());
-        crate::platform::install_navigation_hook(&view, move |url, info| judge(&hook_id, &hook_nav, &hook_proxy, url, info));
-        crate::platform::install_main_load_hook(&view, move |event| {
-            use crate::platform::MainLoad;
-            match event {
-                MainLoad::Started(url) => {
-                    testlog::event!("main-load-started", { "entry": entry_of(&id), "url": url });
-                    nav.borrow_mut().main_load_started(&url);
-                    let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
-                }
-                MainLoad::Redirected(url) => nav.borrow_mut().main_redirected(&url),
-                MainLoad::Failed => {
-                    testlog::event!("main-load-failed", { "entry": entry_of(&id) });
-                    nav.borrow_mut().load_failed();
-                }
+    let on_load = {
+        let (id, proxy) = (id.clone(), proxy.clone());
+        move |event| match event {
+            MainLoad::Started(url) => {
+                testlog::event!("main-load-started", { "entry": entry_of(&id), "url": url });
+                nav.borrow_mut().main_load_started(&url);
+                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
             }
-        });
-    }
+            MainLoad::Redirected(url) => nav.borrow_mut().main_redirected(&url),
+            MainLoad::Failed => {
+                testlog::event!("main-load-failed", { "entry": entry_of(&id) });
+                nav.borrow_mut().load_failed();
+            }
+        }
+    };
+    let view = crate::platform::build_content(container, builder, check, on_load)?;
+    report_clicks(&view, id, proxy);
     Ok(view)
 }
 ```
