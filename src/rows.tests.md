@@ -2,8 +2,9 @@
 
 These tests check the rules set out in `rows.md`, one test per rule: rows of
 one or two pages, the selection, the focus, New, a typed URL, moving,
-pairing, unpairing and closing, ids, and unknown ids. A last test applies a
+pairing, unpairing and closing, ids, and unknown ids. A test then applies a
 few thousand random operations and checks the model's invariants after each.
+The last group checks the file, `navigator.toml` version 2.
 They are the body of the `tests` module inside `rows`, so `super::*` is the
 rows module.
 
@@ -897,5 +898,591 @@ fn random_operations_keep_the_invariants() {
         }
         check_invariants(&n, step);
     }
+}
+```
+
+## The file
+
+These tests check `navigator.toml` version 2 (D44): the rows survive the
+file, nothing else is written, a version-1 file is converted, a damaged file
+is reported, ids made after loading are new, and the file's text changes
+exactly when the rows do. Keeping a damaged file aside, and writing only
+when the text changed, are `main.rs`'s part, checked by the integration
+tests of T8 and T12.
+
+The sample above has ids the file refuses (`r1`, `p1`), so the file tests
+use their own rows, every id of the form `entries::valid_id` accepts: a
+terminal row, a pair in a folder, a single row in the same folder, and a
+pair with a terminal on the right. The ids are out of order and skip, and
+the highest belongs to a row.
+
+```rust
+fn file_rows() -> Vec<Row> {
+    vec![
+        row("e1", "", page("e2", Kind::Terminal), None),
+        row("e3", "Local", page("e4", Kind::Page), Some(page("e5", Kind::Page))),
+        row("e6", "Local", page("e9", Kind::Page), None),
+        row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
+    ]
+}
+
+fn file_sample() -> Navigator {
+    Navigator::from_rows(file_rows())
+}
+
+fn reload(n: &Navigator) -> Navigator {
+    Navigator::from_toml(&n.to_toml()).unwrap_or_else(|e| panic!("{e:?} reading\n{}", n.to_toml()))
+}
+```
+
+Every id in a navigator, pages and rows together.
+
+```rust
+fn all_ids(n: &Navigator) -> HashSet<String> {
+    all_page_ids(n).into_iter().chain(row_ids(n)).collect()
+}
+```
+
+One random operation, drawn from every operation the model has, with ids
+picked from the current rows or unknown. Typed URLs include text that TOML
+has to escape. As in the invariants test, the list is kept from growing
+past 12 rows by closing.
+
+```rust
+const URLS: [&str; 6] = [
+    "https://r.example/",
+    "https://x/\"quoted\"\\back",
+    "https://x/[[row]]",
+    "line\nbreak",
+    "https://x/\u{202e}rtl'''",
+    "",
+];
+
+fn random_op(n: &mut Navigator, rng: &mut Lcg) {
+    let rows = row_ids(n);
+    let pages = all_page_ids(n);
+    let op = if rows.len() > 12 { 7 } else { rng.below(8) };
+    match op {
+        0 => {
+            n.select(&pick(rng, &rows));
+        }
+        1 => n.click(rng.side()),
+        2 => {
+            n.new_terminal();
+        }
+        3 => {
+            n.typed(URLS[rng.below(URLS.len())]);
+        }
+        4 => {
+            let r = pick(rng, &rows);
+            let to = rng.below(rows.len() + 2);
+            n.move_row(&r, to);
+        }
+        5 => {
+            let p = pick(rng, &pages);
+            let r = pick(rng, &rows);
+            let side = rng.side();
+            n.pair(&p, &r, side);
+        }
+        6 => {
+            n.unpair(&pick(rng, &rows));
+        }
+        _ => {
+            n.close(&pick(rng, &pages));
+        }
+    }
+}
+```
+
+### 12. The rows survive the file
+
+The file sample, an empty navigator and a single new terminal each come back
+from the file with identical rows: ids, folders, sides and pages, in order.
+Writing what was read gives the same text again, so a navigator read from
+the file and not changed is never found to differ from it. Nothing is
+selected after reading (D54).
+
+```rust
+#[test]
+fn hand_made_rows_survive_the_file() {
+    let mut one = Navigator::new();
+    one.new_terminal();
+    for n in [file_sample(), Navigator::new(), one] {
+        let again = reload(&n);
+        assert_eq!(again.rows(), n.rows());
+        assert_eq!(again.selected(), None);
+        assert_eq!(again.to_toml(), n.to_toml());
+    }
+}
+```
+
+Titles, URLs and folders holding quotes, backslashes, line breaks, TOML
+syntax, control characters and bidirectional marks survive too.
+
+```rust
+#[test]
+fn hostile_text_survives_the_file() {
+    for t in ["\"quoted\" \\ back", "line\nbreak", "[[row]]", "[row.left]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\n", "kind = \"page\""] {
+        let mut rows = file_rows();
+        rows[1].folder = t.to_string();
+        rows[2].folder = t.to_string();
+        rows[1].left.title = t.to_string();
+        rows[1].right.as_mut().unwrap().url = format!("https://x/{t}");
+        rows[3].right.as_mut().unwrap().title = t.to_string();
+        let n = Navigator::from_rows(rows);
+        assert_eq!(reload(&n).rows(), n.rows(), "{t:?}");
+    }
+}
+```
+
+Every navigator a fixed-seed sequence of random operations passes through,
+starting empty and starting from the file sample, survives the file with
+identical rows and nothing selected, and writes the same text after
+reading.
+
+```rust
+#[test]
+fn rows_made_by_random_operations_survive_the_file() {
+    for (seed, start) in [(0x7e57_f11e_u64, Navigator::new()), (0xf11e_0002, file_sample())] {
+        let mut rng = Lcg(seed);
+        let mut n = start;
+        for step in 1..=2000 {
+            random_op(&mut n, &mut rng);
+            let again = reload(&n);
+            assert_eq!(again.rows(), n.rows(), "step {step}");
+            assert_eq!(again.selected(), None, "step {step}");
+            assert_eq!(again.to_toml(), n.to_toml(), "step {step}");
+        }
+    }
+}
+```
+
+### 13. Nothing else is written
+
+The text written is the same whichever row is selected and whichever half
+has the focus, or with none selected. It is version 2, first, and holds
+only the keys D44 names: `version` and `row` at the top, `id`, `folder`,
+`left` and `right` in a row, and `id`, `title`, `url` and `kind` in a page.
+The check reads the text as TOML, so it doesn't depend on how the writer
+lays it out.
+
+```rust
+fn assert_only_rows(text: &str) {
+    assert!(text.starts_with("version = 2\n"), "{text}");
+    let file: toml::Table = toml::from_str(text).unwrap();
+    let only = |t: &toml::Table, allowed: &[&str], required: &[&str], what: &str| {
+        for k in t.keys() {
+            assert!(allowed.contains(&k.as_str()), "{what} holds {k:?}:\n{text}");
+        }
+        for k in required {
+            assert!(t.contains_key(*k), "{what} lacks {k:?}:\n{text}");
+        }
+    };
+    only(&file, &["version", "row"], &["version"], "the file");
+    assert_eq!(file["version"].as_integer(), Some(2));
+    let Some(rows) = file.get("row") else { return };
+    for r in rows.as_array().expect("row is an array") {
+        let r = r.as_table().expect("a row is a table");
+        only(r, &["id", "folder", "left", "right"], &["id", "left"], "a row");
+        for side in ["left", "right"] {
+            if let Some(p) = r.get(side) {
+                only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "kind"], "a page");
+            }
+        }
+    }
+}
+
+#[test]
+fn neither_the_selection_nor_the_focus_is_written() {
+    let mut n = file_sample();
+    let text = n.to_toml();
+    assert_only_rows(&text);
+    for r in row_ids(&n) {
+        assert!(n.select(&r));
+        assert_eq!(n.to_toml(), text, "{r} selected");
+        for side in [Side::Right, Side::Left, Side::Right] {
+            n.click(side);
+            assert_eq!(n.to_toml(), text, "{r} selected, {side:?} clicked");
+        }
+    }
+    assert_only_rows(&Navigator::new().to_toml());
+}
+```
+
+A navigator selected and focused by random operations writes exactly the
+text a copy of its rows with nothing selected writes, and only the keys
+above.
+
+```rust
+#[test]
+fn random_navigators_write_only_their_rows() {
+    let mut rng = Lcg(0x0f0c_5dea);
+    let mut n = file_sample();
+    for step in 1..=1000 {
+        random_op(&mut n, &mut rng);
+        let text = n.to_toml();
+        assert_eq!(text, Navigator::from_rows(n.rows().to_vec()).to_toml(), "step {step}");
+        assert_only_rows(&text);
+    }
+}
+```
+
+### 14. A version-1 file is converted
+
+`VERSION_1` is a version-1 file in today's format, the fixture of
+`entries.tests.md`: a terminal with no URL and no folder, a page in a
+folder, and a page at the top level, with ids that skip.
+
+```rust
+const VERSION_1: &str = r#"
+version = 1
+
+[[entry]]
+id = "e1"
+title = "Terminal"
+kind = "terminal"
+
+[[entry]]
+id = "e2"
+title = "Notes app"
+url = "http://localhost:5173/"
+kind = "page"
+folder = "Local"
+
+[[entry]]
+id = "e5"
+title = "Docs"
+url = "https://docs.example/"
+kind = "page"
+"#;
+```
+
+It reads as one row per entry, in order, each entry the row's left page with
+nothing on the right, keeping the entry's id, title, URL and kind, and the
+entry's folder as the row's. The expected values are written out, and also
+compared with what `entries` reads from the same text. Nothing is selected.
+
+```rust
+#[test]
+fn a_version_1_file_reads_as_one_row_per_entry() {
+    let n = Navigator::from_toml(VERSION_1).unwrap();
+    assert_eq!(n.selected(), None);
+    let expected = [
+        ("e1", "Terminal", "", Kind::Terminal, ""),
+        ("e2", "Notes app", "http://localhost:5173/", Kind::Page, "Local"),
+        ("e5", "Docs", "https://docs.example/", Kind::Page, ""),
+    ];
+    assert_eq!(n.rows().len(), expected.len());
+    for (r, (id, title, url, kind, folder)) in n.rows().iter().zip(expected) {
+        assert_eq!(r.left, Page { id: id.into(), title: title.into(), url: url.into(), kind });
+        assert_eq!(r.right, None);
+        assert_eq!(r.folder, folder);
+    }
+
+    let entries = crate::entries::Entries::from_toml(VERSION_1).unwrap();
+    for (r, e) in n.rows().iter().zip(entries.list()) {
+        let kind = match e.kind {
+            crate::entries::Kind::Page => Kind::Page,
+            crate::entries::Kind::Terminal => Kind::Terminal,
+        };
+        assert_eq!(r.left, Page { id: e.id.clone(), title: e.title.clone(), url: e.url.clone(), kind });
+        assert_eq!(r.folder, e.folder);
+    }
+}
+```
+
+Each converted row gets a fresh id: one the file accepts, unique among the
+rows, and not any page's id. A version-1 file with no entries is an empty
+navigator.
+
+```rust
+#[test]
+fn converted_rows_get_fresh_ids() {
+    let n = Navigator::from_toml(VERSION_1).unwrap();
+    assert_ids_unique(&n);
+    let pages: HashSet<String> = all_page_ids(&n).into_iter().collect();
+    for r in row_ids(&n) {
+        assert!(crate::entries::valid_id(&r), "{r}");
+        assert!(!pages.contains(&r), "row id {r} is a page's");
+    }
+    assert!(Navigator::from_toml("version = 1").unwrap().rows().is_empty());
+}
+```
+
+Saving a converted file writes version 2, which reads back to the same rows,
+row ids included, and writes the same text again.
+
+```rust
+#[test]
+fn a_converted_file_is_saved_as_version_2() {
+    let n = Navigator::from_toml(VERSION_1).unwrap();
+    let text = n.to_toml();
+    assert_only_rows(&text);
+    let again = Navigator::from_toml(&text).unwrap();
+    assert_eq!(again.rows(), n.rows());
+    assert_eq!(again.to_toml(), text);
+}
+```
+
+### 15. A damaged file is reported
+
+`VERSION_2` is a version-2 file written by hand in the shape D44 gives, and
+reads to the rows it describes, as a positive control for the damaged
+variants below, each built from pieces of it.
+
+```rust
+fn page_toml(table: &str, id: &str, kind: &str) -> String {
+    format!("[{table}]\nid = \"{id}\"\ntitle = \"t {id}\"\nurl = \"https://{id}.example/\"\nkind = \"{kind}\"\n")
+}
+
+fn row_toml(id: &str) -> String {
+    format!("[[row]]\nid = \"{id}\"\nfolder = \"\"\n")
+}
+
+const VERSION_2: &str = r#"version = 2
+
+[[row]]
+id = "e1"
+folder = ""
+
+[row.left]
+id = "e2"
+title = "Terminal"
+url = ""
+kind = "terminal"
+
+[[row]]
+id = "e3"
+folder = "Local"
+
+[row.left]
+id = "e4"
+title = "Notes app"
+url = "http://localhost:5173/"
+kind = "page"
+
+[row.right]
+id = "e5"
+title = "Docs"
+url = "https://docs.example/"
+kind = "page"
+"#;
+
+#[test]
+fn a_hand_written_version_2_file_reads() {
+    let n = Navigator::from_toml(VERSION_2).unwrap();
+    assert_eq!(n.selected(), None);
+    let p = |id: &str, title: &str, url: &str, kind| Page { id: id.into(), title: title.into(), url: url.into(), kind };
+    assert_eq!(
+        n.rows(),
+        [
+            row("e1", "", p("e2", "Terminal", "", Kind::Terminal), None),
+            row(
+                "e3",
+                "Local",
+                p("e4", "Notes app", "http://localhost:5173/", Kind::Page),
+                Some(p("e5", "Docs", "https://docs.example/", Kind::Page))
+            ),
+        ]
+    );
+    let built = format!("version = 2\n{}{}", row_toml("e1"), page_toml("row.left", "e2", "page"));
+    assert_eq!(Navigator::from_toml(&built).unwrap().rows().len(), 1);
+    assert!(Navigator::from_toml("version = 2").unwrap().rows().is_empty());
+}
+```
+
+Each of these is reported as damaged, with a reason: text that isn't TOML;
+an unknown, missing or mistyped version; an unknown key at the top, in a row
+or in a page, the selection, focus and divider among them; a bad kind; a
+repeated page or row id; an id `ipc` would refuse, for a row or a page; a
+row with a right page and no left, or with none; a third page, as another
+key or as a list of pages; a page that isn't a table; and version-1 text
+that is itself damaged or holds rows.
+
+```rust
+#[test]
+fn damaged_files_are_reported() {
+    let v2 = |body: String| format!("version = 2\n{body}");
+    let one = |row: &str, left: &str, kind: &str| format!("{}{}", row_toml(row), page_toml("row.left", left, kind));
+    let pair = |row: &str, left: &str, right: &str| format!("{}{}", one(row, left, "page"), page_toml("row.right", right, "page"));
+    let mut cases: Vec<(&str, String)> = vec![
+        ("not TOML", "not toml at all [".into()),
+        ("broken table", v2("[[row]\nid = \"e1\"\n".into())),
+        ("empty text", String::new()),
+        ("version 3", v2(String::new()).replace("version = 2", "version = 3")),
+        ("version 0", "version = 0".into()),
+        ("version -1", "version = -1".into()),
+        ("version as text", "version = \"2\"".into()),
+        ("no version", one("e1", "e2", "page")),
+        ("unknown top key", format!("surprise = 1\n{}", v2(one("e1", "e2", "page")))),
+        ("selection", format!("selected = \"e1\"\n{}", v2(one("e1", "e2", "page")))),
+        ("divider", format!("divider = 0.5\n{}", v2(one("e1", "e2", "page")))),
+        ("entries in v2", v2("[[entry]]\nid = \"e1\"\ntitle = \"x\"\nkind = \"page\"\n".into())),
+        ("unknown row key", v2(format!("{}colour = 1\n{}", row_toml("e1"), page_toml("row.left", "e2", "page")))),
+        ("focus in a row", v2(format!("{}focus = \"right\"\n{}", row_toml("e1"), page_toml("row.left", "e2", "page")))),
+        ("unknown page key", v2(format!("{}surprise = 1\n", one("e1", "e2", "page")))),
+        ("bad kind", v2(one("e1", "e2", "spaceship"))),
+        ("capital kind", v2(one("e1", "e2", "Page"))),
+        ("empty kind", v2(one("e1", "e2", ""))),
+        ("page id repeated in a row", v2(pair("e1", "e2", "e2"))),
+        ("page id repeated across rows", v2(format!("{}{}", one("e1", "e2", "page"), one("e3", "e2", "page")))),
+        ("page id repeated across sides", v2(format!("{}{}", pair("e1", "e2", "e4"), one("e3", "e4", "page")))),
+        ("row id repeated", v2(format!("{}{}", one("e1", "e2", "page"), one("e1", "e3", "page")))),
+        ("right but no left", v2(format!("{}{}", row_toml("e1"), page_toml("row.right", "e2", "page")))),
+        ("no pages", v2(row_toml("e1"))),
+        ("a third page", v2(format!("{}{}", pair("e1", "e2", "e3"), page_toml("row.middle", "e4", "page")))),
+        ("left as a list", v2(format!("{}{}{}", row_toml("e1"), page_toml("[row.left]", "e2", "page"), page_toml("[row.left]", "e3", "page")))),
+        ("left as text", v2(format!("{}left = \"e2\"\n", row_toml("e1")))),
+        ("rows in v1", format!("version = 1\n{}", one("e1", "e2", "page"))),
+        ("v1 bad kind", "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"x\"\nkind = \"spaceship\"".into()),
+        ("v1 unknown key", "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"x\"\nkind = \"page\"\nsurprise = 1".into()),
+        ("v1 repeated id", "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"a\"\nkind = \"page\"\n[[entry]]\nid = \"e1\"\ntitle = \"b\"\nkind = \"page\"".into()),
+        ("v1 bad id", "version = 1\n[[entry]]\nid = \"../x\"\ntitle = \"a\"\nkind = \"page\"".into()),
+    ];
+    for bad in ["r1", "p1", "../x", "e01", "e0", "e", "", "e1/", "E1", "e1234567890", " e1"] {
+        cases.push(("bad row id", v2(one(bad, "e2", "page"))));
+        cases.push(("bad left id", v2(one("e1", bad, "page"))));
+        cases.push(("bad right id", v2(pair("e1", "e2", bad))));
+    }
+    for (what, text) in cases {
+        match Navigator::from_toml(&text) {
+            Err(Damaged(why)) => assert!(!why.is_empty(), "{what}: no reason given"),
+            Ok(n) => panic!("{what} was read as {:?} from\n{text}", n.rows()),
+        }
+    }
+}
+```
+
+The "left as a list" case writes `[[row.left]]` twice, an array of two pages
+where one table is expected; it is valid TOML, so only the format refuses it.
+
+### 16. Ids made after loading are new
+
+New, a typed URL with nothing selected, and unpairing, repeated, never give
+an id the file held, for a page or a row, nor one given before. This holds
+for the file sample, whose highest id is a row's, for a converted
+version-1 file, and for a file whose ids are sparse and large.
+
+```rust
+#[test]
+fn ids_made_after_loading_are_new() {
+    let sparse = format!(
+        "version = 2\n{}{}{}{}",
+        row_toml("e40"),
+        page_toml("row.left", "e999999", "page"),
+        page_toml("row.right", "e7", "page"),
+        format!("{}{}", row_toml("e123456"), page_toml("row.left", "e3", "terminal")),
+    );
+    for text in [file_sample().to_toml(), VERSION_1.to_string(), sparse] {
+        let mut n = Navigator::from_toml(&text).unwrap();
+        let mut seen = all_ids(&n);
+        let loaded = seen.clone();
+        let fresh = |n: &Navigator, id: String, seen: &mut HashSet<String>| {
+            assert!(!loaded.contains(&id), "{id} was in the file");
+            assert!(seen.insert(id.clone()), "{id} was given before");
+            assert!(crate::entries::valid_id(&id), "{id}");
+            assert_ids_unique(n);
+        };
+        for _ in 0..10 {
+            let id = n.new_terminal();
+            fresh(&n, id, &mut seen);
+            let r = n.selected().unwrap().to_string();
+            fresh(&n, r, &mut seen);
+            let focused = n.focused_page().unwrap().id.clone();
+            assert!(n.close(&focused));
+            let Typed::NewRow { page } = n.typed("https://e.example/") else { panic!("expected a new row") };
+            fresh(&n, page, &mut seen);
+            let r = n.selected().unwrap().to_string();
+            fresh(&n, r, &mut seen);
+        }
+        let pairs: Vec<String> = n.rows().iter().filter(|r| r.right.is_some()).map(|r| r.id.clone()).collect();
+        for r in pairs {
+            let before: HashSet<String> = row_ids(&n).into_iter().collect();
+            assert!(n.unpair(&r));
+            let made: Vec<String> = row_ids(&n).into_iter().filter(|x| !before.contains(x)).collect();
+            assert_eq!(made.len(), 1);
+            fresh(&n, made[0].clone(), &mut seen);
+        }
+    }
+}
+```
+
+### 17. The file changes exactly when the rows do
+
+`main.rs` writes the file only when `to_toml` gives text other than what
+the file holds, so the text must change exactly when the rows do. Selecting,
+clicking, and every refused operation leave the text as it was.
+
+```rust
+#[test]
+fn selecting_and_clicking_change_nothing_written() {
+    let mut n = Navigator::from_toml(VERSION_2).unwrap();
+    let text = n.to_toml();
+    for r in ["e1", "e3", "e9"] {
+        n.select(r);
+        n.click(Side::Right);
+        n.click(Side::Left);
+        assert!(!n.pair("e2", "e3", Side::Right), "into a full row");
+        assert!(!n.unpair("e1"), "a single row");
+        assert!(!n.close("e9") && !n.move_row("e9", 0) && !n.pair("e2", "e2", Side::Left));
+        assert_eq!(n.to_toml(), text, "with {r} selected");
+    }
+}
+```
+
+Every structural operation that succeeds changes the text: New, a typed
+URL over a page, over a terminal and with nothing selected, a move to
+another place, pairing on either side, unpairing, and closing either a single
+row's page or one half of a pair. Each starts from the file sample, read
+from its file. Pairing is within the `Local` folder, from the pair `e3` into
+the single row `e6`.
+
+```rust
+#[test]
+fn every_change_to_the_rows_changes_what_is_written() {
+    let fresh = || Navigator::from_toml(&file_sample().to_toml()).unwrap();
+    let text = fresh().to_toml();
+    let cases: [(&str, fn(&mut Navigator) -> bool); 10] = [
+        ("new", |n| !n.new_terminal().is_empty()),
+        ("typed, nothing selected", |n| matches!(n.typed("https://t.example/"), Typed::NewRow { .. })),
+        ("typed over a page", |n| n.select("e6") && matches!(n.typed("https://t.example/"), Typed::Navigated { .. })),
+        ("typed over a terminal", |n| n.select("e1") && matches!(n.typed("https://t.example/"), Typed::Navigated { .. })),
+        ("move", |n| n.move_row("e1", 1)),
+        ("pair left", |n| n.pair("e4", "e6", Side::Left)),
+        ("pair right", |n| n.pair("e5", "e6", Side::Right)),
+        ("unpair", |n| n.unpair("e3")),
+        ("close a single row", |n| n.close("e2")),
+        ("close half a pair", |n| n.close("e5")),
+    ];
+    for (what, op) in cases {
+        let mut n = fresh();
+        let before = n.rows().to_vec();
+        assert!(op(&mut n), "{what} was refused");
+        assert_ne!(n.rows(), before.as_slice(), "{what} changed no row");
+        assert_ne!(n.to_toml(), text, "{what} changed the rows but not the text");
+    }
+}
+```
+
+Over a fixed-seed sequence of random operations, the text changes after an
+operation exactly when the rows do. A move to the place a row already has,
+or a URL typed over a page that already has it and no title, succeeds and
+changes no row, so it changes no text either.
+
+```rust
+#[test]
+fn the_text_changes_exactly_when_the_rows_do() {
+    let mut rng = Lcg(0x5a7e_0b1e);
+    let mut n = file_sample();
+    let mut changed = 0;
+    for step in 1..=3000 {
+        let (rows, text) = (n.rows().to_vec(), n.to_toml());
+        random_op(&mut n, &mut rng);
+        let rows_changed = n.rows() != rows.as_slice();
+        assert_eq!(n.to_toml() != text, rows_changed, "step {step}: rows changed {rows_changed}");
+        changed += usize::from(rows_changed);
+    }
+    // The sequence exercises both outcomes.
+    assert!(changed > 300 && changed < 2700, "{changed}");
 }
 ```

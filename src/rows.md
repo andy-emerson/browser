@@ -286,3 +286,34 @@ a pair. Removing the old row moves the target up by one if it came after.
     }
 }
 ```
+
+## The file
+
+The rows are saved as `navigator.toml`, version 2 (D44): a `version`, then
+one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
+`left` page and an optional `right` page, a page being an `id`, a `title`, a
+`url` and a `kind` (`page` or `terminal`). The selection, the focus and the
+divider are not saved, so the file changes only when the rows do.
+
+A version-1 file (D31) is read as one row per entry, the entry becoming the
+row's left page, with the entry's folder as the row's. Its entries are
+checked as `entries` checks them. Each converted row gets a fresh id.
+
+A file that can't be used is `Damaged`, with what is wrong. This module only
+reports it; `main.rs` keeps the file aside (D31).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Damaged(pub String);
+
+impl Navigator {
+    pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
+        let _ = text;
+        todo!()
+    }
+
+    pub fn to_toml(&self) -> String {
+        todo!()
+    }
+}
+```
