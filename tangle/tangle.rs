@@ -321,7 +321,7 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
                 return err("a footnote definition is not used in this project; write the note as prose");
             }
             if has_html_lt(line) {
-                return err("a `<` followed by a letter, `!`, `?` or `/` outside a fence (in a code span too) may be inline HTML or an autolink, which this project does not use; write placeholders in capitals, a bare URL or [text](url), or put the text in a fence");
+                return err("a `<` followed by a letter, `!`, `?` or `/` outside a fence (in a code span too) may begin an HTML block, inline HTML or an autolink, which this project does not use; write placeholders in capitals, a bare URL or [text](url), or put the text in a fence");
             }
             indentation(&parts, &mut item).map_err(|message| format!("{name}:{n}: {message}"))?;
             if n == 1 {
