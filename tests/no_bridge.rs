@@ -1,15 +1,24 @@
 //! M1 T11: the content view must never get a message bridge (WHY.md D7).
 //!
-//! Reads `src/views.rs` and fails if `build_content_view` mentions an IPC
-//! handler, or if any view other than the chrome view does.
+//! Checks the Rust the compiler actually reads (D52): every `.rs` file under
+//! `src/` (hand-written modules, and any stubs that load tangled files) plus
+//! every `.rs` file under `tangled/` (generated from `src/**/*.md` by
+//! `build.rs`, which always runs before this test is compiled). Walking both
+//! trees keeps the check valid when a module moves between `src/x.rs` and
+//! `src/x.md`, or when `main.rs`/`lib.rs` become stubs. The Markdown itself
+//! is not read: its prose is not compiled, and its code is in `tangled/`.
+//!
+//! Generated tests files (`tangled/**/*.tests.rs`) are left out. They are
+//! compiled only under `#[cfg(test)]`, so they are not part of the product,
+//! and a test may name the method in a string to check for it.
+
+use std::path::{Path, PathBuf};
+
+const MESSAGE_BRIDGE: &str = ".with_ipc_handler(";
 
 #[test]
 fn content_view_has_no_message_handler() {
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/views.rs")).unwrap();
-    let start = source.find("pub fn build_content_view").expect("build_content_view exists");
-    let body = &source[start..];
-    let end = body[1..].find("\npub fn ").map(|i| i + 1).unwrap_or(body.len());
-    let body = &body[..end];
+    let body = function_body(&product_files(), "build_content_view");
     for forbidden in ["with_ipc_handler", "ipc::", "postMessage", "with_custom_protocol", "with_asynchronous_custom_protocol"] {
         assert!(!body.contains(forbidden), "build_content_view must not use {forbidden}");
     }
@@ -17,24 +26,130 @@ fn content_view_has_no_message_handler() {
 
 #[test]
 fn only_the_chrome_view_has_a_message_handler() {
-    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-    let mut count = 0;
-    for entry in walk(std::path::Path::new(src)) {
-        let text = std::fs::read_to_string(&entry).unwrap();
-        count += text.matches(".with_ipc_handler(").count();
-    }
-    assert_eq!(count, 1, "exactly one view (the chrome view) may register a message handler");
+    let files = product_files();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|(path, text)| text.match_indices(MESSAGE_BRIDGE).map(move |_| path.display().to_string()))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "exactly one view (the chrome view) may register a message handler; found {MESSAGE_BRIDGE} in {found:?}"
+    );
+    let trusted = function_body(&files, "build_trusted_view");
+    assert!(trusted.contains(MESSAGE_BRIDGE), "the one message handler must be in build_trusted_view");
 }
 
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+/// The product's Rust sources: `src/**/*.rs` and `tangled/**/*.rs`, minus
+/// generated `*.tests.rs`. Panics if `tangled/` is missing or holds no
+/// product Rust, so a broken setup can't pass by checking nothing.
+fn product_files() -> Vec<(PathBuf, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tangled = root.join("tangled");
+    assert!(tangled.is_dir(), "{} is missing: build.rs should have generated it", tangled.display());
+    let generated: Vec<PathBuf> = walk(&tangled).into_iter().filter(|p| !is_tests_file(p)).collect();
+    assert!(!generated.is_empty(), "{} holds no product .rs files: build.rs should have generated them", tangled.display());
+
+    let mut files = walk(&root.join("src"));
+    files.extend(generated);
+    files.into_iter().map(|p| (p.clone(), std::fs::read_to_string(&p).unwrap())).collect()
+}
+
+fn is_tests_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".tests.rs"))
+}
+
+/// The text of `fn name` from its signature to its closing brace. Panics
+/// unless exactly one product file defines it exactly once.
+fn function_body(files: &[(PathBuf, String)], name: &str) -> String {
+    let needle = format!("fn {name}(");
+    let defs: Vec<(&PathBuf, usize)> =
+        files.iter().flat_map(|(path, text)| text.match_indices(&needle).map(move |(i, _)| (path, i))).collect();
+    assert!(!defs.is_empty(), "{name} not found in any product source");
+    assert_eq!(defs.len(), 1, "{name} defined more than once: {:?}", defs.iter().map(|d| d.0).collect::<Vec<_>>());
+    let (path, start) = defs[0];
+    let text = &files.iter().find(|f| &f.0 == path).unwrap().1;
+    let end = matching_brace_end(&text[start..]).unwrap_or_else(|| panic!("{name} in {} has no balanced body", path.display()));
+    text[start..start + end].to_string()
+}
+
+/// Byte offset just past the brace closing the first `{` in `code`, ignoring
+/// braces inside comments, string literals and char literals.
+fn matching_brace_end(code: &str) -> Option<usize> {
+    let b = code.as_bytes();
+    let (mut i, mut depth, mut opened) = (0, 0usize, false);
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'r' if matches!(b.get(i + 1), Some(b'"') | Some(b'#')) && (i == 0 || !is_ident(b[i - 1])) => {
+                let hashes = b[i + 1..].iter().take_while(|&&c| c == b'#').count();
+                if b.get(i + 1 + hashes) == Some(&b'"') {
+                    let close = format!("\"{}", "#".repeat(hashes));
+                    let from = i + 2 + hashes;
+                    i = from + code[from..].find(&close)? + close.len() - 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'\'' => {
+                // A char literal ('x', '\n', '\u{7b}'); otherwise a lifetime.
+                if b.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    while i < b.len() && b[i] != b'\'' {
+                        i += 1;
+                    }
+                } else if let Some(c) = code[i + 1..].chars().next() {
+                    if code[i + 1 + c.len_utf8()..].starts_with('\'') {
+                        i += c.len_utf8() + 1;
+                    }
+                }
+            }
+            b'{' => {
+                depth += 1;
+                opened = true;
+            }
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if opened && depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
         let path = entry.unwrap().path();
         if path.is_dir() {
             files.extend(walk(&path));
-        } else if path.extension().map_or(false, |e| e == "rs") {
+        } else if path.extension().is_some_and(|e| e == "rs") {
             files.push(path);
         }
     }
+    files.sort();
     files
 }
