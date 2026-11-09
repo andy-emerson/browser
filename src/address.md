@@ -127,7 +127,9 @@ colon and an `@` may start with a scheme (`mailto:a@b.c`) or with a username
 and password (`user:pass@host`). It is read as starting with credentials,
 and so as having no scheme, when both of these hold:
 
-- it has an `@` with no `/` before it; and
+- it has an `@` before the first `/`, `?` or `#` (an `@` after one of those
+  is in the path, query or fragment, and is part of the address, as in
+  `youtube.com/@channel`); and
 - it has a colon, and the text before the first colon is not one of the
   schemes known to take an `@` after it (`AT_SCHEMES`), and the text after
   that colon doesn't start with `//`.
@@ -149,7 +151,8 @@ pub fn normalize_input(input: &str) -> Option<String> {
         return None;
     }
     const AT_SCHEMES: &[&str] = &["mailto", "sms", "tel", "xmpp", "data", "javascript", "about", "blob", "file"];
-    let credentials_first = input.find('@').map_or(false, |at| !input[..at].contains('/'))
+    let authority = input.split(['/', '?', '#']).next().unwrap_or("");
+    let credentials_first = authority.contains('@')
         && input.split_once(':').map_or(false, |(s, rest)| {
             !rest.starts_with("//") && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str())
         });
@@ -173,11 +176,12 @@ local app.
 The parsed host isn't enough to judge whether the text looks like an
 address, because the URL parser is generous: it reads `42`, `1.2.3` and
 `2130706433` as IPv4 addresses. So the host is also cut out of the text as
-typed: after the last `@`, up to the first `/`, `?` or `#`, and then
-without its port. (A bracketed IPv6 host is cut at its `]` instead, since its
-colons are not a port.) The last `@` is searched for in the whole input,
-not only before the path; so an `@` in a path, as in `example.com/a@b`,
-makes the text after it be taken for the host.
+typed: up to the first `/`, `?` or `#`, then after the last `@` in that
+part, and then without its port. (A bracketed IPv6 host is cut at its `]`
+instead, since its colons are not a port.) The `@` is searched for only
+before the path, query and fragment, so in `a.example/@evil.example` the
+host is `a.example`, as the URL parser reads it too, and the text after the
+`@` is only a path.
 
 The typed host, without a trailing dot, is split into labels. It looks like
 an address when:
@@ -197,12 +201,7 @@ them, is never true.
     let local = Url::parse(&format!("http://{input}")).ok()?;
     let host = local.host()?;
     let is_local = crate::policy::is_loopback(&host);
-    let typed_host = input
-        .rsplit_once('@')
-        .map_or(input, |(_, h)| h)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
+    let typed_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let typed_host = if typed_host.starts_with('[') {
         typed_host.split(']').next().unwrap_or("")
     } else {
