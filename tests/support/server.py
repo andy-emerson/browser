@@ -182,6 +182,54 @@ document.addEventListener('drop', (e) => {
 // After load, so only the browser's polling can notice it.
 addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/title-spoof/pushed'), 800));
 </script>""",
+    # Plain pages of one colour, so the divider's position can be read from
+    # the screen: which page's colour a point shows.
+    "/red": """<!doctype html><title>red</title>
+<style>html, body { margin: 0; height: 100%; background: #f00; }</style>""",
+    "/blue": """<!doctype html><title>blue</title>
+<style>html, body { margin: 0; height: 100%; background: #00f; }</style>""",
+    # Stores a value in localStorage, IndexedDB and the Cache API, then
+    # visits /store-check?same in the same page, which reads them back.
+    "/store-set": """<!doctype html><title>store set</title><script>
+localStorage.setItem('k', 'v-ls');
+const r = indexedDB.open('db', 1);
+r.onupgradeneeded = () => r.result.createObjectStore('s');
+r.onsuccess = () => {
+  const tx = r.result.transaction('s', 'readwrite');
+  tx.objectStore('s').put('v-idb', 'k');
+  tx.oncomplete = async () => {
+    try { const c = await caches.open('c'); await c.put('/cached', new Response('v-cache')); } catch (e) {}
+    r.result.close();
+    location.href = '/store-check?same';
+  };
+};
+</script>""",
+    # Reports what it finds in the three stores, as
+    # /report/store?at=<its query>&ls=..&idb=..&cache=.. (empty for nothing).
+    "/store-check": """<!doctype html><title>store check</title><script>
+(async () => {
+  const ls = localStorage.getItem('k') || '';
+  const idb = await new Promise((res) => {
+    try {
+      const r = indexedDB.open('db', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('s');
+      r.onerror = () => res('error');
+      r.onsuccess = () => {
+        try {
+          const g = r.result.transaction('s').objectStore('s').get('k');
+          g.onsuccess = () => res(g.result || '');
+          g.onerror = () => res('error');
+        } catch (e) { res('error'); }
+      };
+    } catch (e) { res('error'); }
+  });
+  let cache = '';
+  try { const m = await (await caches.open('c')).match('/cached'); cache = m ? await m.text() : ''; }
+  catch (e) { cache = 'unavailable'; }
+  const q = new URLSearchParams({ at: location.search.slice(1), ls, idb, cache });
+  fetch('/report/store?' + q);
+})();
+</script>""",
 }
 
 

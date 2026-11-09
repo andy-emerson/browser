@@ -2128,6 +2128,32 @@ def scenario_test_hooks():
 #
 # Script targets (UB_TEST_SCRIPT): "type", "paste" and "screen" act on the
 # focused page when it is a terminal, and do nothing otherwise.
+#
+# For T10 (to be added by its writer; the T10 scenario reads them):
+#   pane     each page in rows[].left and rows[].right gains
+#            running: bool   whether the page has a running view (the dot).
+#   pane-rects {label, items}
+#            logged in answer to the script step [ms, "pane-rects", label]:
+#            the pane page's elements that carry a `data-ub` attribute, each
+#            {ub, rect, visible}: `ub` the attribute's value, `rect` its
+#            getBoundingClientRect() as [x, y, width, height] in CSS pixels
+#            of the pane's view, `visible` whether it can be seen (its rect
+#            has a size and el.checkVisibility({opacityProperty: true,
+#            visibilityProperty: true}) is true). `label` is the step's
+#            message, given back so the scenario can wait for that answer.
+#            The script, like `screen`'s, is Rust's (test-hooks only), not
+#            the pane page's. The `data-ub` values the scenario looks for:
+#              "new"            the New button
+#              "row ROW"        a row; "grip ROW" its grip
+#              "pill PAGE"      a page's pill; "close PAGE" its close button
+#              "unpair ROW"     a pair's unpair button (only on pairs)
+#              "dot PAGE"       the running dot (absent, or not visible,
+#                               for a page that isn't running)
+#            Where the elements sit is the pane's choice: the scenario reads
+#            their positions from this event.
+#
+# T11 needs no new event: `arrange` is logged whenever the views are placed,
+# so on every divider motion that moves them. T9 and T12 need none either.
 
 L_PAIR, R_PAIR = (300, 400), (900, 400)  # inside each half of a pair, pane closed, 1200 wide
 
@@ -2686,6 +2712,869 @@ def scenario_bar_buttons():
                 print(f"     (reported, not checked) {label}: fetched after the press: {r['fetched_after']}")
 
 
+# ------------------------------------------------------------- M3, T9 to T12
+
+def loads_between(ev, page, a, b=None):
+    """The URLs page `page` committed (page-load, started) in [a, b)."""
+    return [e["detail"]["url"] for e in ev if e["event"] == "page-load" and e["detail"]["started"]
+            and e["detail"]["entry"] == page and a is not None and e["t"] >= a and (b is None or e["t"] < b)]
+
+
+def addresses_between(ev, a, b=None):
+    """The `address` events' details logged in [a, b)."""
+    return [e["detail"] for e in ev if e["event"] == "address"
+            and a is not None and e["t"] >= a and (b is None or e["t"] < b)]
+
+
+def fetched_between(a, b=None):
+    """The paths the server was asked for in [a, b)."""
+    return [e["path"] for e in server_log() if a is not None and e["t"] >= a and (b is None or e["t"] < b)]
+
+
+def first_time(ev, pred, after=None):
+    """The time of the first event matching `pred` (after `after`), or None."""
+    return next((e["t"] for e in ev if pred(e) and (after is None or e["t"] > after)), None)
+
+
+def is_pane_msg(prefix):
+    return lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith(prefix)
+
+
+def is_bar_msg(text):
+    return lambda e: e["event"] == "chrome-message" and text in e["detail"]["message"]
+
+
+class ProcWatch:
+    """Polls a shell's PID file and the PID's state every 50 ms, in a
+    thread, so a scenario can ask what the state was at a given time."""
+
+    def __init__(self, pidfile):
+        import threading
+        self.pidfile, self.pid, self.states, self.stop = pidfile, None, [], False
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        while not self.stop:
+            if self.pid is None and self.pidfile.exists() and self.pidfile.read_text().strip():
+                self.pid = int(self.pidfile.read_text().strip())
+            if self.pid:
+                self.states.append((time.time(), proc_state(self.pid)))
+            time.sleep(0.05)
+
+    def at(self, t):
+        """Whether the shell was alive at time t: True, False, or None (no sample)."""
+        before = [s for tt, s in self.states if t is not None and tt <= t]
+        if not before:
+            return None
+        return before[-1] is not None and before[-1] != "Z"
+
+    def done(self):
+        self.stop = True
+        self.thread.join(timeout=2)
+        if self.pid and proc_state(self.pid) not in (None, "Z"):
+            os.kill(self.pid, 9)  # leave no stray process if the browser didn't end it
+
+
+T9_LEFT, T9_RIGHT = "http://localhost:8080/t9-left", "http://localhost:8080/t9-right"
+T9_TYPED_R, T9_TYPED_L = "http://localhost:8080/t9-typed-right", "http://localhost:8080/t9-typed-left"
+
+
+def focused_page_run(kind, how):
+    """One run of a pair, e1 (a web page, left) | e3 (a web page, or a
+    terminal, right), selected. The focus goes to e3, by a real click on it
+    (`how` = "click") or by messages (unpairing and pairing e3 into the
+    selected row again, which focuses the dropped page); an address is
+    typed; then the focus goes back to e1 (a click, or selecting the row),
+    and another address is typed. Returns what was observed."""
+    reset_server_log()
+    data = WORK / f"t9-{kind}-{how}-{time.time_ns()}"
+    pidfile = WORK / f"t9-pid-{time.time_ns()}"
+    right = ("e3", T9_RIGHT, "page") if kind == "web" else ("e3", "", "terminal")
+    write_rows(data, [("e2", ("e1", T9_LEFT, "page"), None), ("e4", right, None)])
+    steps = [(300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+             (600, "pane", {"type": "select", "row": "e2"})]
+    if how == "script":
+        steps += [(3500, "pane", {"type": "unpair", "row": "e2"}),
+                  (4000, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                  (5500, "bar", {"type": "navigate", "input": T9_TYPED_R.split("//")[1]}),
+                  (7500, "pane", {"type": "select", "row": "e2"}),
+                  (8500, "bar", {"type": "navigate", "input": T9_TYPED_L.split("//")[1]})]
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+    watch = ProcWatch(pidfile) if kind == "terminal" else None
+
+    def drive():
+        wid = window_id()
+        right_ready = (lambda: wait_for(before, loaded("e3"), 12)) if kind == "web" else \
+            (lambda: wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e3", 12))
+        ok = wait_for(before, loaded("e1"), 12) and right_ready()
+        seen["ready"] = bool(ok)
+        if how != "click" or not wid or not ok:
+            return
+        time.sleep(1.5)
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        time.sleep(1.5)
+        screenshot(f"t9-{kind}-right-focused")
+        type_address(wid, T9_TYPED_R.split("//")[1])
+        time.sleep(2.5)
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        time.sleep(1.5)
+        type_address(wid, T9_TYPED_L.split("//")[1])
+        time.sleep(2.0)
+        screenshot(f"t9-{kind}-end")
+    try:
+        log = run_browser(None, ms=11000 if how == "script" else 15000, data_dir=data, during=drive, extra={
+            "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pidfile} 30 status 0", **script(*steps)})
+    finally:
+        if watch:
+            watch.done()
+    ev = events(log)
+    if how == "click":
+        t_right = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e3")
+    else:
+        pairs = [e["t"] for e in ev if is_pane_msg("Pair")(e)]
+        t_right = pairs[1] if len(pairs) > 1 else None
+    t_typed_r = first_time(ev, is_bar_msg("t9-typed-right"))
+    if how == "click":
+        t_left = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e1", t_typed_r)
+    else:
+        t_left = first_time(ev, is_pane_msg("Select"), t_typed_r)
+    t_typed_l = first_time(ev, is_bar_msg("t9-typed-left"))
+    seen.update({"ev": ev, "data": data, "watch": watch, "t_right": t_right, "t_typed_r": t_typed_r,
+                 "t_left": t_left, "t_typed_l": t_typed_l})
+    return seen
+
+
+def scenario_focused_page():
+    """T9, D38, D42: the bar follows the focused page of a pair. After the
+    focus moves to the right page (a real click on it, or messages), the
+    address field shows that page's address; a typed address navigates it
+    and not the left page; over a terminal, its shell ends and a web page
+    takes its place. Then the same for the left page, which is the control
+    that the other side can be navigated (so "left untouched" can't pass
+    because the left page can't be navigated at all). In a pair of two web
+    pages and in a pair of a web page and a terminal."""
+    for kind in ["web", "terminal"]:
+        for how in ["click", "script"]:
+            label = f"focused page ({kind} pair, {'real clicks' if how == 'click' else 'messages'})"
+            r = focused_page_run(kind, how)
+            ev, t_right, t_typed_r, t_left, t_typed_l = r["ev"], r["t_right"], r["t_typed_r"], r["t_left"], r["t_typed_l"]
+            arr = arranges(ev)
+            ok = bool(t_right and t_typed_r and t_left and t_typed_l and t_right < t_typed_r < t_left < t_typed_l)
+            # Controls: the pair was shown and ready; the timeline happened.
+            check(f"{label}: control: the pair e1 | e3 is shown, and both sides were ready",
+                  r.get("ready") and any(a["shown"] == ["e1", "e3"] for a in arr), arr[-1:])
+            check(f"{label}: control: focus right, type, focus left, type, in that order",
+                  ok, (t_right, t_typed_r, t_left, t_typed_l))
+            pre = addresses_between(ev, 0, t_right)
+            check(f"{label}: control: before the focus moves, the address field shows the left page",
+                  pre and pre[-1]["url"] == T9_LEFT, pre[-1:])
+            # The focus moves right.
+            focus = [e["detail"]["page"] for e in ev if e["event"] == "focus" and ok and t_right <= e["t"] < t_typed_r]
+            check(f"{label}: control: the focus moved to e3", focus[-1:] == ["e3"], focus)
+            after = addresses_between(ev, t_right, t_typed_r)
+            if kind == "web":
+                check(f"{label}: with the right page focused, the address field shows its address",
+                      after and after[-1]["url"] == T9_RIGHT, after[-1:])
+            else:
+                check(f"{label}: with the terminal focused, the address field shows the terminal (no address)",
+                      after and after[-1]["terminal"] is True and after[-1]["url"] == "", after[-1:])
+            # A typed address goes to the right page only.
+            got_r = loads_between(ev, "e3", t_typed_r, t_left)
+            check(f"{label}: an address typed with the right page focused loads in it",
+                  ok and T9_TYPED_R in got_r and "/t9-typed-right" in fetched_between(t_typed_r, t_left), got_r)
+            check(f"{label}: ... and not in the left page", ok and loads_between(ev, "e1", t_typed_r, t_left) == [],
+                  loads_between(ev, "e1", t_typed_r, t_left))
+            addr = addresses_between(ev, t_typed_r, t_left)
+            check(f"{label}: ... and the address field shows it", addr and addr[-1]["url"] == T9_TYPED_R, addr[-1:])
+            if kind == "terminal":
+                w = r["watch"]
+                stopped = first_time(ev, lambda e: e["event"] == "entry-stopped" and e["detail"]["entry"] == "e3", t_typed_r)
+                opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and ok and e["t"] >= t_typed_r]
+                check(f"{label}: control: the terminal's shell was running when the address was typed",
+                      w.at(t_typed_r) is True, w.states[:1])
+                check(f"{label}: typing over the terminal ends its shell (D42)",
+                      ok and w.at(t_typed_r + 1.5) is False, [s for t, s in w.states if t >= t_typed_r][:3])
+                check(f"{label}: ... its view is dropped and a web page's view takes its place",
+                      stopped is not None and {"entry": "e3", "kind": "page"} in opened, (stopped, opened))
+                check(f"{label}: ... in the same place, the right of the pair",
+                      arr and arr[-1]["shown"] == ["e1", "e3"], arr[-1:])
+                pages = {p.get("id"): p for p in nav_pages(read_nav(r["data"]))}
+                check(f"{label}: ... and it is saved as a web page with that address",
+                      pages.get("e3", {}).get("kind") == "page" and pages.get("e3", {}).get("url") == T9_TYPED_R,
+                      pages.get("e3"))
+            # The focus moves back left.
+            back = addresses_between(ev, t_left, t_typed_l)
+            check(f"{label}: with the left page focused again, the address field shows the left page's address",
+                  back and back[-1]["url"] == T9_LEFT, back[-1:])
+            got_l = loads_between(ev, "e1", t_typed_l)
+            check(f"{label}: control: an address typed with the left page focused loads in it",
+                  ok and T9_TYPED_L in got_l, got_l)
+            check(f"{label}: ... and not in the right page", ok and loads_between(ev, "e3", t_typed_l) == [],
+                  loads_between(ev, "e3", t_typed_l))
+
+
+H_A1, H_A2 = "http://localhost:8080/h-a1", "http://localhost:8080/h-a2"
+H_B1, H_B2 = "http://localhost:8080/h-b1", "http://localhost:8080/h-b2"
+
+
+def focused_history_run(how):
+    """A pair e1 | e3 where both pages have two pages of history (e1: a1
+    then a2; e3: b1 then b2), focused on e3. Then Back, Forward and Reload
+    are pressed (real clicks on the bar's buttons, or the bar's messages);
+    then the focus moves to e1 (a real click, or selecting the row) and
+    Back is pressed again. Returns the events."""
+    reset_server_log()
+    data = WORK / f"t9-history-{how}-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", H_A1, "page"), None), ("e4", ("e3", H_B1, "page"), None)])
+    steps = [(300, "pane", {"type": "select", "row": "e4"}),                  # e3: b1
+             (1800, "bar", {"type": "navigate", "input": "localhost:8080/h-b2"}),
+             (3300, "pane", {"type": "select", "row": "e2"}),                 # e1: a1
+             (4800, "bar", {"type": "navigate", "input": "localhost:8080/h-a2"}),
+             (6300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"})]  # focus e3
+    if how == "script":
+        steps += [(8000, "bar", {"type": "back"}), (10000, "bar", {"type": "forward"}),
+                  (12000, "bar", {"type": "reload"}), (14000, "pane", {"type": "select", "row": "e2"}),
+                  (15500, "bar", {"type": "back"})]
+    before = set(WORK.glob("events-*.log"))
+    seen = {}
+
+    def drive():
+        wid = window_id()
+        if how != "click" or not wid:
+            return
+        hit = wait_for(before, is_pane_msg("Pair"), 15) and wait_for(before, loaded("e1"), 5)
+        seen["ready"] = bool(hit)
+        if not hit:
+            return
+        time.sleep(1.5)
+        for button in ["back", "forward", "reload"]:
+            xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS[button]), "click", "1")
+            time.sleep(0.3)
+            xdo("mousemove", "--window", wid, "600", "500")
+            time.sleep(1.7)
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        time.sleep(1.5)
+        xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS["back"]), "click", "1")
+        time.sleep(0.3)
+        xdo("mousemove", "--window", wid, "600", "500")
+        time.sleep(1.5)
+    log = run_browser(None, ms=18000, data_dir=data, during=drive, extra=script(*steps))
+    return events(log), seen
+
+
+def scenario_focused_history():
+    """T9, D38: Back, Forward and Reload act on the focused page of a pair
+    only. Each press is checked against what each page committed and what
+    the server was asked for between it and the next press. Control: Back
+    pressed with the left page focused acts on it, so the left page could
+    have gone back all along."""
+    for how in ["click", "script"]:
+        label = f"focused history ({'real clicks' if how == 'click' else 'bar messages'})"
+        ev, seen = focused_history_run(how)
+        presses = [(e["detail"]["message"], e["t"]) for e in ev if e["event"] == "chrome-message"
+                   and e["detail"]["message"] in ("Back", "Forward", "Reload")]
+        names = [n for n, _ in presses]
+        check(f"{label}: control: Back, Forward, Reload, then Back reached the browser", names == [
+            "Back", "Forward", "Reload", "Back"], names)
+        if names != ["Back", "Forward", "Reload", "Back"]:
+            continue
+        t_pair = first_time(ev, is_pane_msg("Pair"))
+        (_, t_back), (_, t_fwd), (_, t_rel), (_, t_back2) = presses
+        if how == "click":
+            t_left = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e1", t_rel)
+        else:
+            t_left = first_time(ev, is_pane_msg("Select"), t_rel)
+        # Controls: the histories were made; e3 was focused when the presses began.
+        check(f"{label}: control: e3 went b1 then b2, and e1 a1 then a2, before the presses",
+              loads_between(ev, "e3", 0, t_pair) == [H_B1, H_B2] and loads_between(ev, "e1", 0, t_pair) == [H_A1, H_A2],
+              (loads_between(ev, "e3", 0, t_pair), loads_between(ev, "e1", 0, t_pair)))
+        focus = [e["detail"]["page"] for e in ev if e["event"] == "focus" and t_pair is not None
+                 and t_pair <= e["t"] < t_back]
+        check(f"{label}: control: e3 is focused when Back is pressed", focus[-1:] == ["e3"], focus)
+        check(f"{label}: control: the focus moved to e1 before the last Back",
+              t_left is not None and t_left < t_back2, (t_left, t_back2))
+        for name, a, b, page, other, want in [("Back", t_back, t_fwd, "e3", "e1", H_B1),
+                                             ("Forward", t_fwd, t_rel, "e3", "e1", H_B2),
+                                             ("Reload", t_rel, t_left, "e3", "e1", H_B2),
+                                             ("Back, e1 focused", t_back2, None, "e1", "e3", H_A1)]:
+            got = loads_between(ev, page, a, b)
+            check(f"{label}: {name} acts on {page} (it commits {want.rsplit('/', 1)[1]})", got[-1:] == [want], got)
+            check(f"{label}: {name} leaves {other} alone (it commits nothing)", loads_between(ev, other, a, b) == [],
+                  loads_between(ev, other, a, b))
+            addr = addresses_between(ev, a, b)
+            check(f"{label}: after {name}, the address field shows {want.rsplit('/', 1)[1]}",
+                  addr and addr[-1]["url"] == want, addr[-1:])
+        fetched = fetched_between(t_rel, t_left)
+        check(f"{label}: Reload fetches the focused page again, and not the other",
+              "/h-b2" in fetched and not any(p.startswith("/h-a") for p in fetched), fetched)
+
+
+PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (layout::compute)
+
+
+def pane_items(ev, label):
+    """The answer to the script step [ms, "pane-rects", label]: {ub: (rect,
+    visible)}, or None if none was logged."""
+    for e in ev:
+        if e["event"] == "pane-rects" and e["detail"]["label"] == label:
+            items = e["detail"]["items"]
+            return {i.get("ub"): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
+                    if isinstance(i, dict)}
+    return None
+
+
+def shown_in_pane(items, ub):
+    return bool(items) and ub in items and items[ub][1] is True
+
+
+def pane_shape(detail):
+    """A `pane` event's rows as [(row id, left id, right id or None)]."""
+    return [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("right") or {}).get("id"))
+            for r in detail.get("rows", [])]
+
+
+def last_pane(ev, a, b=None):
+    """The last `pane` event's detail logged in [a, b), or None."""
+    hits = [e["detail"] for e in ev if e["event"] == "pane" and a is not None and e["t"] >= a
+            and (b is None or e["t"] < b)]
+    return hits[-1] if hits else None
+
+
+# When the scenario asks the pane where things are ("pane-rects", at these
+# times), and what it does with the answer.
+T10_STEPS = [(3000, "start"), (4500, "hover-e5"), (5500, "no-hover"), (6500, "pair-right"), (11000, "pair-left"),
+             (15500, "paired"), (17000, "unpaired"), (18500, "hover-e3"), (20000, "move"), (24500, "new"),
+             (26000, "select"), (27500, "final")]
+
+
+def scenario_pane_ui():
+    """T10, D40, D41, D45: the pane's interface, used with the real mouse.
+    Four single rows (e2: e1, e4: e3, e6: e5, e8: e7), e2 selected, the
+    pane open. The scenario asks the pane where its elements are (the
+    `pane-rects` hook) and then, with xdotool: hovers a pill (its close
+    button appears), drags pill e5 onto the right of row e2 (pair, right)
+    and pill e7 onto the left of row e4 (pair, left), clicks e4's unpair
+    button, hovers and clicks e3's close button, drags e4's grip above e2
+    (move), clicks New, and clicks row e2 (select). Each action must send
+    its validated message (`pane-message`, logged only once `ipc` accepted
+    it), and the `pane` state that follows must show it done. Screenshots
+    go to $UB_ARTIFACTS as t10-*.png. Outside drops stay refused: see the
+    outside-drops scenario."""
+    reset_server_log()
+    data = WORK / f"t10-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/t10-a", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/t10-b", "page"), None),
+                      ("e6", ("e5", "http://localhost:8080/t10-c", "page"), None),
+                      ("e8", ("e7", "http://localhost:8080/t10-d", "page"), None)])
+    seen = {"acts": [], "rects": {}}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        if not wid:
+            return
+        xdo("mousemove", "--window", wid, "700", "600")  # off the pane
+        bo = window_origin(wid)
+
+        def rects(label):
+            hit = wait_for(before, lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, 12)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            return seen["rects"][label]
+
+        def at(label, ub, fx=0.5, fy=0.5):
+            item = (seen["rects"].get(label) or {}).get(ub)
+            r = item[0] if item else None
+            if not (isinstance(r, list) and len(r) == 4 and bo):
+                return None
+            return (bo[0] + PANE_AT[0] + int(r[0] + r[2] * fx), bo[1] + PANE_AT[1] + int(r[1] + r[3] * fy))
+
+        def click(p, name):
+            if p:
+                seen["acts"].append((name, time.time()))
+                xdo("mousemove", *map(str, p), "click", "1")
+                time.sleep(0.3)
+
+        def drag_from(src, dst, name):
+            if src and dst:
+                seen["acts"].append((name, time.time()))
+                drag(*src, *dst)
+
+        if not rects("start"):
+            return
+        screenshot("t10-start")
+        p = at("start", "pill e5")
+        if p:
+            xdo("mousemove", *map(str, p))
+        rects("hover-e5")
+        screenshot("t10-hover")
+        xdo("mousemove", "--window", wid, "700", "600")
+        rects("no-hover")
+        rects("pair-right")
+        drag_from(at("pair-right", "pill e5"), at("pair-right", "row e2", 0.8), "pair-right")
+        rects("pair-left")
+        drag_from(at("pair-left", "pill e7"), at("pair-left", "row e4", 0.2), "pair-left")
+        rects("paired")
+        screenshot("t10-paired")
+        click(at("paired", "unpair e4"), "unpair")
+        rects("unpaired")
+        p = at("unpaired", "pill e3")
+        if p:
+            xdo("mousemove", *map(str, p))
+        rects("hover-e3")
+        click(at("hover-e3", "close e3"), "close")
+        rects("move")
+        drag_from(at("move", "grip e4"), at("move", "row e2", 0.5, 0.2), "move")
+        rects("new")
+        click(at("new", "new"), "new")
+        rects("select")
+        click(at("select", "pill e1", 0.25), "select")
+        rects("final")
+        screenshot("t10-final")
+
+    log = run_browser(None, ms=29500, data_dir=data, during=drive, extra={
+        "UB_TEST_SHELL": BASH,
+        **script((300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
+                 *[(ms, "pane-rects", label) for ms, label in T10_STEPS])})
+    ev = events(log)
+    R = seen["rects"]
+    start, hover, nohover, paired = R.get("start"), R.get("hover-e5"), R.get("no-hover"), R.get("paired")
+    # Controls: the hook answered; the pane listed the four rows.
+    check("pane ui: control: the pane answered where its elements are (pane-rects)", bool(start),
+          sorted(start)[:12] if start else [e["event"] for e in ev if "rect" in e["event"]])
+    panes = [e for e in ev if e["event"] == "pane"]
+    t_first = seen["acts"][0][1] if seen["acts"] else None
+    p0 = last_pane(ev, 0, t_first)
+    check("pane ui: control: the pane was told the four rows, e2 selected",
+          p0 and pane_shape(p0) == [("e2", "e1", None), ("e4", "e3", None), ("e6", "e5", None), ("e8", "e7", None)]
+          and [r.get("selected") for r in p0["rows"]] == [True, False, False, False], p0)
+    # The rows, grips and pills.
+    for row, page in [("e2", "e1"), ("e4", "e3"), ("e6", "e5"), ("e8", "e7")]:
+        check(f"pane ui: row {row} shows, with a grip and the pill of {page}",
+              all(shown_in_pane(start, u) for u in (f"row {row}", f"grip {row}", f"pill {page}")),
+              {u: (start or {}).get(u) for u in (f"row {row}", f"grip {row}", f"pill {page}")})
+    check("pane ui: the New button shows", shown_in_pane(start, "new"), (start or {}).get("new"))
+    check("pane ui: a single row has no unpair button",
+          bool(start) and not any(u.startswith("unpair ") for u in start), sorted(u for u in start or {} if "unpair" in u))
+    # The close button on hover. Control: it is hidden without the hover.
+    check("pane ui: control: without a hover, e5's close button is hidden",
+          bool(start) and bool(nohover) and not shown_in_pane(start, "close e5") and not shown_in_pane(nohover, "close e5"),
+          ((start or {}).get("close e5"), (nohover or {}).get("close e5")))
+    check("pane ui: hovering e5's pill shows its close button", shown_in_pane(hover, "close e5"),
+          (hover or {}).get("close e5"))
+    check("pane ui: ... and only its own (e7's stays hidden)", bool(hover) and not shown_in_pane(hover, "close e7"),
+          (hover or {}).get("close e7"))
+    # The running dot. Control: a page not running has none, and gets one once it runs.
+    check("pane ui: the running page e1 shows a dot", shown_in_pane(start, "dot e1"), (start or {}).get("dot e1"))
+    check("pane ui: pages not running show no dot (e3, e5, e7)",
+          bool(start) and not any(shown_in_pane(start, f"dot {p}") for p in ("e3", "e5", "e7")),
+          {p: (start or {}).get(f"dot {p}") for p in ("e3", "e5", "e7")})
+    check("pane ui: once e5 runs (paired into the shown row), it shows a dot", shown_in_pane(paired, "dot e5"),
+          (paired or {}).get("dot e5"))
+    running = {pg.get("id"): pg.get("running") for pg in pane_pages(p0 or {})}
+    check("pane ui: the pane state says which pages run (e1 only, at first)",
+          running == {"e1": True, "e3": False, "e5": False, "e7": False}, running)
+    # The pair's unpair buttons.
+    check("pane ui: each pair shows an unpair button",
+          shown_in_pane(paired, "unpair e2") and shown_in_pane(paired, "unpair e4"),
+          sorted(u for u in paired or {} if "unpair" in u))
+
+    # The actions: each sends its message, and only it, and the state follows.
+    acts = seen["acts"]
+    names = [n for n, _ in acts]
+    want = [("pair-right", 'Pair { page: "e5", row: "e2", side: Right }', [("e2", "e1", "e5"), ("e4", "e3", None), ("e8", "e7", None)]),
+            ("pair-left", 'Pair { page: "e7", row: "e4", side: Left }', [("e2", "e1", "e5"), ("e4", "e7", "e3")]),
+            ("unpair", 'Unpair { row: "e4" }', None),
+            ("close", 'Close { page: "e3" }', [("e2", "e1", "e5"), ("e4", "e7", None)]),
+            ("move", 'Move { row: "e4", to: 0 }', [("e4", "e7", None), ("e2", "e1", "e5")]),
+            ("new", "New", None),
+            ("select", 'Select { row: "e2" }', None)]
+    check("pane ui: control: every action was made (its positions were found)", names == [w[0] for w in want], names)
+    times = dict(acts)
+    order = [w[0] for w in want]
+    for i, (name, msg, shape) in enumerate(want):
+        a = times.get(name)
+        b = next((times[n] for n in order[i + 1:] if n in times), None)
+        got = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+               and e["t"] >= a and (b is None or e["t"] < b)]
+        check(f"pane ui: {name} sends {msg}", msg in got, got)
+        check(f"pane ui: {name} sends nothing else", a is not None and got == [msg], got)
+        after = last_pane(ev, a, b)
+        if shape is not None:
+            check(f"pane ui: after {name}, the pane shows the rows as they now are",
+                  after and pane_shape(after) == shape, pane_shape(after) if after else None)
+        if name == "unpair":
+            s = pane_shape(after) if after else []
+            check("pane ui: after unpair, e4 holds e7 alone and e3 has a row of its own right after it",
+                  len(s) == 3 and s[0] == ("e2", "e1", "e5") and s[1] == ("e4", "e7", None) and s[2][1:] == ("e3", None), s)
+        if name == "new":
+            rows = (after or {}).get("rows", [])
+            check("pane ui: after New, a terminal row is added at the end, selected",
+                  len(rows) == 3 and (rows[-1].get("left") or {}).get("detail") == "Terminal" and rows[-1].get("selected"),
+                  rows[-1:] if rows else rows)
+        if name == "select":
+            rows = (after or {}).get("rows", [])
+            check("pane ui: after the click on row e2, it is selected",
+                  [r.get("id") for r in rows if r.get("selected")] == ["e2"], [(r.get("id"), r.get("selected")) for r in rows])
+
+
+def rgb_at(wid, points):
+    """The (r, g, b) at each of `points` (window coordinates), from one
+    screenshot of the window, or None for a point that couldn't be read."""
+    env = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
+    shot = WORK / f"rgb-{time.time_ns()}.png"
+    subprocess.run(["import", "-window", str(wid), str(shot)], env=env, capture_output=True)
+    out = []
+    for x, y in points:
+        s = subprocess.run(["convert", str(shot), "-crop", f"1x1+{x}+{y}", "+repage", "-format",
+                            "%[fx:int(255*r)] %[fx:int(255*g)] %[fx:int(255*b)]", "info:"],
+                           env=env, capture_output=True, text=True).stdout.split()
+        out.append(tuple(int(v) for v in s) if len(s) == 3 else None)
+    return out
+
+
+def hue(rgb):
+    """"red" or "blue" for a point showing one of the two pages (dimmed or not), else "other"."""
+    if not rgb:
+        return None
+    r, g, b = rgb
+    return "red" if r > 60 and r > 2 * b and r > 2 * g else "blue" if b > 60 and b > 2 * r and b > 2 * g else "other"
+
+
+DIVIDER_WIDTH, MIN_PAGE_WIDTH = 6, 200  # layout.md
+WIN_W, WIN_H = 1200, 800                # the window main.md opens
+
+
+def pointer_drag(xs, y, record):
+    """A real drag with the mouse held: presses at window x xs[0], moves to
+    each of xs[1:] in turn, and releases. Window coordinates are made screen
+    coordinates by the caller (`record["origin"]`). Appends (time, x) for
+    each position reached, and returns (time pressed, time released)."""
+    ox, oy = record["origin"]
+    xdo("mousemove", str(ox + xs[0]), str(oy + y))
+    time.sleep(0.3)
+    t_down = time.time()
+    xdo("mousedown", "1")
+    time.sleep(0.2)
+    for x in xs[1:]:
+        xdo("mousemove", str(ox + x), str(oy + y))
+        record["moves"].append((time.time(), x))
+        time.sleep(0.15)
+    time.sleep(0.3)
+    t_up = time.time()
+    xdo("mouseup", "1")
+    time.sleep(0.8)
+    return t_down, t_up
+
+
+def scenario_divider():
+    """T11, D39: the native divider between a pair. A pair of a red page
+    (left) and a blue one (right) is shown, pane closed, 1200 wide. Real
+    xdotool drags on the divider (mousedown, mousemove, mouseup), moving
+    over both content views: the `arrange` event's left and right
+    rectangles follow the pointer (the divider centred on it), never
+    narrower than MIN_PAGE_WIDTH; the screen shows the pages where the log
+    says. A click on a page after the drag keeps the split (the control
+    for the reset); selecting another row and this one again resets it to
+    50/50. A drag that starts on a page, not the divider, moves nothing.
+    navigator.toml is unchanged by the drags."""
+    reset_server_log()
+    data = WORK / f"divider-{time.time_ns()}"
+    f = data / "navigator.toml"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/red", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/blue", "page"), None),
+                      ("e6", ("e5", "http://localhost:8080/bright?n=D", "page"), None)])
+    seen = {"moves": [], "drags": {}}
+    before = set(WORK.glob("events-*.log"))
+    y = 400
+    below = WIN_H - 44
+    available = WIN_W - DIVIDER_WIDTH
+
+    def drive():
+        wid = window_id()
+        ok = wid and wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)
+        if not ok:
+            return
+        time.sleep(1.5)
+        seen["origin"] = window_origin(wid)
+        if not seen["origin"]:
+            return
+        arr = [a for a in arranges(events(latest_log(before))) if a["shown"] == ["e1", "e3"]]
+        left = arr[-1]["left"] if arr else None
+        if not (isinstance(left, list) and len(left) == 4):
+            return
+        x0 = left[0] + left[2] + DIVIDER_WIDTH // 2  # the divider's centre
+        seen["file_before"] = (file_stat(f), f.read_text() if f.exists() else "")
+        seen["rgb_before"] = rgb_at(wid, [(700, y), (500, y)])
+        screenshot("divider-start")
+        # 1. Right, from the divider into the right page, 20 px at a time.
+        seen["drags"]["right"] = pointer_drag([x0 + 20 * i for i in range(11)], y, seen)
+        seen["rgb_after_right"] = rgb_at(wid, [(700, y), (850, y)])
+        screenshot("divider-right")
+        # 2. Past the right minimum, then all the way back past the left one.
+        x1 = x0 + 200
+        seen["drags"]["clamp"] = pointer_drag([x1] + list(range(x1 + 50, 1151, 50)) + list(range(1050, 49, -100)), y, seen)
+        seen["rgb_after_clamp"] = rgb_at(wid, [(150, y), (250, y)])
+        # 3. From the left minimum to x 500.
+        x2 = MIN_PAGE_WIDTH + DIVIDER_WIDTH // 2
+        seen["drags"]["back"] = pointer_drag([x2] + list(range(x2 + 50, 501, 50)) + [500], y, seen)
+        screenshot("divider-500")
+        # Control: a click on the right page (focus moves; the views are placed again).
+        seen["t_click"] = time.time()
+        xdo("mousemove", "--window", wid, "900", str(y), "click", "1")
+        time.sleep(1.0)
+        # A drag that starts on the left page, not the divider.
+        seen["drags"]["page"] = pointer_drag([300, 350, 400, 450], y, {"origin": seen["origin"], "moves": []})
+        seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
+        seen["t_done"] = time.time()
+
+    log = run_browser(None, ms=26000, data_dir=data, during=drive, extra={
+        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                 (600, "pane", {"type": "select", "row": "e2"}),
+                 (22000, "pane", {"type": "select", "row": "e6"}),
+                 (23500, "pane", {"type": "select", "row": "e2"}))})
+    ev = events(log)
+    timed = [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"]
+    pair = [(t, a) for t, a in timed if a["shown"] == ["e1", "e3"]]
+    drags = seen["drags"]
+
+    def width_at(t):
+        """The left page's width in the last arrange of the pair at or before t."""
+        hits = [a["left"][2] for tt, a in pair if tt <= t and isinstance(a["left"], list)]
+        return hits[-1] if hits else None
+
+    def expect(x):
+        return max(MIN_PAGE_WIDTH, min(available - MIN_PAGE_WIDTH, x - DIVIDER_WIDTH // 2))
+
+    check("divider: control: the pair was shown split 50/50 at first",
+          pair and pair[0][1]["left"] == [0, 44, available // 2, below], pair[:1])
+    t_sel6 = first_time(ev, is_pane_msg('Select { row: "e6"'))
+    check("divider: control: all four drags were made before the reselect",
+          set(drags) == {"right", "clamp", "back", "page"} and seen.get("t_done") is not None
+          and t_sel6 is not None and seen["t_done"] < t_sel6, (sorted(drags), seen.get("t_done"), t_sel6))
+    # The claim: the views follow the pointer during the drag.
+    for name in ["right", "clamp", "back"]:
+        if name not in drags:
+            check(f"divider: the {name} drag follows the pointer", False, "not made")
+            continue
+        t_down, t_up = drags[name]
+        moves = [(t, x) for t, x in seen["moves"] if t_down <= t <= t_up]
+        during = {a["left"][2] for t, a in pair if t_down <= t <= t_up + 0.5 and isinstance(a["left"], list)}
+        hit = [x for t, x in moves if expect(x) in during]
+        check(f"divider: the {name} drag follows the pointer (the left page's width tracks each position)",
+              moves and len(hit) >= 0.8 * len(moves), (len(hit), len(moves), sorted(during)[:20]))
+        final = width_at(t_up + 0.7)
+        check(f"divider: after the {name} drag, the left page ends where the pointer let go",
+              moves and final == expect(moves[-1][1]), (final, moves[-1:] and expect(moves[-1][1])))
+    # The right page takes the rest, beside the divider, in every arrange of the pair.
+    bad = [(a["left"], a["right"]) for t, a in pair if not (
+        isinstance(a["left"], list) and isinstance(a["right"], list) and a["left"][:2] == [0, 44]
+        and a["right"] == [a["left"][2] + DIVIDER_WIDTH, 44, available - a["left"][2], below] and a["left"][3] == below)]
+    check("divider: in every arrangement the right page takes the rest, beside the divider", pair and bad == [], bad[:3])
+    # The minimum width. Controls: the pointer went past both limits, and the widths reached them.
+    widths = [w for t, a in pair for w in (a["left"][2] if isinstance(a["left"], list) else None,
+                                           a["right"][2] if isinstance(a["right"], list) else None)]
+    check("divider: no page is ever narrower than MIN_PAGE_WIDTH", widths and all(
+        isinstance(w, int) and w >= MIN_PAGE_WIDTH for w in widths), sorted(w for w in widths if w is not None)[:3])
+    check("divider: control: dragged past the right limit, the left page stops at the largest width",
+          available - MIN_PAGE_WIDTH in {a["left"][2] for t, a in pair if isinstance(a["left"], list)},
+          sorted({a["left"][2] for t, a in pair if isinstance(a["left"], list)})[-3:])
+    check("divider: control: dragged past the left limit, the left page stops at MIN_PAGE_WIDTH",
+          MIN_PAGE_WIDTH in {a["left"][2] for t, a in pair if isinstance(a["left"], list)},
+          sorted({a["left"][2] for t, a in pair if isinstance(a["left"], list)})[:3])
+    # On screen.
+    rb, rr, rc = seen.get("rgb_before"), seen.get("rgb_after_right"), seen.get("rgb_after_clamp")
+    check("divider: control: on screen, x 700 shows the right (blue) page before the drag, x 500 the left (red)",
+          rb and [hue(c) for c in rb] == ["blue", "red"], rb)
+    check("divider: on screen, after dragging to x 800, x 700 shows the left (red) page, x 850 the right (blue)",
+          rr and [hue(c) for c in rr] == ["red", "blue"], rr)
+    check("divider: on screen, at the left limit, x 150 shows the left page and x 250 the right",
+          rc and [hue(c) for c in rc] == ["red", "blue"], rc)
+    # Control for the reset: a click after the drag keeps the split.
+    t_click = seen.get("t_click")
+    click_arr = [a for t, a in pair if t_click and t_click <= t < (seen.get("t_done") or 0)]
+    check("divider: control: a click on a page after the drag keeps the split (the views are placed, at 497)",
+          click_arr and all(isinstance(a["left"], list) and a["left"][2] == expect(500) for a in click_arr),
+          [a["left"] for a in click_arr][:3])
+    if "page" in drags:
+        t_down, t_up = drags["page"]
+        moved = {a["left"][2] for t, a in pair if t_down <= t <= t_up + 0.5 and isinstance(a["left"], list)}
+        check("divider: a drag that starts on a page, not the divider, moves nothing",
+              width_at(t_up + 0.7) == expect(500) and moved <= {expect(500)}, (moved, width_at(t_up + 0.7)))
+    # The reset.
+    t_sel2 = first_time(ev, is_pane_msg('Select { row: "e2"'), t_sel6)
+    other = [a for t, a in timed if t_sel6 and t >= t_sel6 and (t_sel2 is None or t < t_sel2)]
+    check("divider: control: selecting row e6 shows its page alone", other and other[-1]["shown"] == ["e5"], other[-1:])
+    again = [a for t, a in pair if t_sel2 and t >= t_sel2]
+    check("divider: selecting another row and this one again resets the split to 50/50",
+          again and again[0]["left"] == [0, 44, available // 2, below]
+          and again[0]["right"] == [available // 2 + DIVIDER_WIDTH, 44, available - available // 2, below],
+          again[:1])
+    # Not saved.
+    fb, fa = seen.get("file_before"), seen.get("file_after")
+    check("divider: control: before the drags the file held the pair (the pair rewrote it)",
+          fb and nav_shape(parse_nav(fb[1])) == [("e2", ["e1", "e3"]), ("e6", ["e5"])], fb and fb[1])
+    check("divider: the drags don't rewrite navigator.toml", fb and fa and fb == fa, (fb and fb[0], fa and fa[0]))
+    nav = read_nav(data)
+    extra = sorted({k for k in (nav or {}) if k not in ("version", "row")}
+                   | {k for r in (nav or {}).get("row", []) for k in r if k not in ("id", "folder", "left", "right")})
+    check("divider: the file keeps no divider (only version and rows)", nav is not None and extra == [], extra)
+
+
+def scenario_relaunch_rows():
+    """T12, D44, D54: rows, sides and order survive a relaunch, and the
+    relaunch shows the empty view. Run 1 pairs e3 into e2 on the LEFT and e7
+    into e6 on the right, moves e6 to the top, selects both rows (so every
+    page runs, the terminal e5 too) and quits. Run 2 launches on that file:
+    the pane is told the same rows, sides and order, nothing is selected,
+    nothing runs (no view, no request, no shell), and the file is not
+    rewritten. Run 3, the control: selecting e6 shows e5 on the left and e7
+    on the right. Already covered elsewhere: single rows and their order
+    (pane-navigator), nothing running at launch with a page and a terminal
+    saved (empty-launch)."""
+    reset_server_log()
+    data = WORK / f"relaunch-rows-{time.time_ns()}"
+    pid1, pid2 = WORK / f"rr-pid1-{time.time_ns()}", WORK / f"rr-pid2-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/t12-a", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/t12-b", "page"), None),
+                      ("e6", ("e5", "", "terminal"), None),
+                      ("e8", ("e7", "http://localhost:8080/t12-c", "page"), None)])
+    log = run_browser(None, ms=5500, data_dir=data, extra={
+        "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pid1} 30 status 0",
+        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "left"}),
+                 (600, "pane", {"type": "pair", "page": "e7", "row": "e6", "side": "right"}),
+                 (900, "pane", {"type": "move", "row": "e6", "to": 0}),
+                 (1200, "pane", {"type": "select", "row": "e6"}),
+                 (2700, "pane", {"type": "select", "row": "e2"}))})
+    ev1 = events(log)
+    want = [("e6", ["e5", "e7"]), ("e2", ["e3", "e1"])]
+    nav1 = read_nav(data)
+    f = data / "navigator.toml"
+    text1, stat1 = (f.read_text(), file_stat(f)) if f.exists() else ("", None)
+    p1 = [e["detail"] for e in ev1 if e["event"] == "pane"]
+    a1 = arranges(ev1)
+    check("relaunch rows: control: run 1 saved the pairs, sides and order (e6: e5 | e7, then e2: e3 | e1)",
+          nav_shape(nav1) == want, nav_shape(nav1))
+    check("relaunch rows: control: at the end of run 1, e2 was selected and all four pages ran",
+          a1 and a1[-1]["selected"] == "e2" and sorted(a1[-1]["running"]) == ["e1", "e3", "e5", "e7"], a1[-1:])
+    check("relaunch rows: control: run 1's shell started", pid1.exists(), pid1)
+
+    def titled(detail):
+        return [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("left") or {}).get("title"),
+                 (r.get("right") or {}).get("id"), (r.get("right") or {}).get("title")) for r in detail.get("rows", [])]
+    reset_server_log()
+    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pid2} 30 status 0"})
+    ev2 = events(log)
+    p2 = [e["detail"] for e in ev2 if e["event"] == "pane"]
+    a2 = arranges(ev2)
+    check("after a relaunch, the pane is told the same rows, sides and order (and titles)",
+          p1 and p2 and titled(p2[0]) == titled(p1[-1]) and pane_shape(p2[0]) == [("e6", "e5", "e7"), ("e2", "e3", "e1")],
+          (titled(p1[-1]) if p1 else None, titled(p2[0]) if p2 else None))
+    check("after a relaunch, no row is selected (the selection isn't saved)",
+          p2 and all(not r.get("selected") for r in p2[0].get("rows", [])) and a2 and all(a["selected"] is None for a in a2),
+          (p2[:1], a2[:1]))
+    check("after a relaunch, nothing is shown or running", a2 and all(a["shown"] == [] and a["running"] == [] for a in a2),
+          a2[:1])
+    check("after a relaunch, no view is built, no page is asked for, no shell starts",
+          not any(e["event"] == "entry-opened" for e in ev2) and server_log() == [] and not pid2.exists(),
+          ([e["detail"] for e in ev2 if e["event"] == "entry-opened"], paths(), pid2.exists()))
+    check("the relaunch doesn't rewrite navigator.toml", stat1 and file_stat(f) == stat1 and f.read_text() == text1,
+          (stat1, file_stat(f)))
+    # Control: the sides are the sides on screen.
+    log = run_browser(None, ms=4000, data_dir=data, extra={
+        "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pid2} 30 status 0", **script((800, "pane", {"type": "select", "row": "e6"}))})
+    a3 = arranges(events(log))
+    check("relaunch rows: control: selecting e6 after a relaunch shows e5 on the left and e7 on the right",
+          any(a["shown"] == ["e5", "e7"] and isinstance(a["left"], list) and isinstance(a["right"], list)
+              and a["left"][0] < a["right"][0] for a in a3), a3[-1:])
+
+
+def scenario_close_last():
+    """T12, D41, D54: closing the last page shows the empty view. A pair of
+    two web pages is selected; closing its right page leaves the left one
+    shown (the control: closing isn't clearing); closing that one, the last
+    page there is, shows the empty view: nothing selected, shown or
+    running, no rows in the pane or the file, and the bar shows no address.
+    Already covered elsewhere: the only terminal closed (pane-navigator),
+    a terminal's shell ending (shell-end, address-after-last-terminal), and
+    the selected row's last page closed with other rows left (terminal's
+    exit-or-close runs)."""
+    reset_server_log()
+    data = WORK / f"close-last-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/t12-x", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/t12-y", "page"), None)])
+    log = run_browser(None, ms=6500, data_dir=data, extra=script(
+        (300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+        (600, "pane", {"type": "select", "row": "e2"}),
+        (3000, "pane", {"type": "close", "page": "e3"}),
+        (4500, "pane", {"type": "close", "page": "e1"})))
+    ev = events(log)
+    closes = [e["t"] for e in ev if is_pane_msg("Close")(e)]
+    t1, t2 = (closes + [None, None])[:2]
+    mid = [a for t, a in [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"] if t1 and t2 and t1 <= t < t2]
+    end = [a for t, a in [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"] if t2 and t >= t2]
+    check("close last: control: both pages loaded in the pair", any(a["shown"] == ["e1", "e3"] for a in arranges(ev))
+          and "/t12-x" in paths() and "/t12-y" in paths(), paths())
+    check("close last: control: closing the right page leaves the left one shown, running",
+          mid and mid[-1]["selected"] == "e2" and mid[-1]["shown"] == ["e1"] and mid[-1]["running"] == ["e1"], mid[-1:])
+    check("closing the last page shows the empty view (nothing selected, shown or running)",
+          end and end[-1]["selected"] is None and end[-1]["shown"] == [] and end[-1]["running"] == []
+          and end[-1]["focus"] is None, end[-1:])
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped"]
+    check("closing the last page stops both views", stopped == ["e3", "e1"], stopped)
+    pane = last_pane(ev, t2)
+    check("closing the last page leaves the pane no rows", pane is not None and pane.get("rows") == [], pane)
+    addr = addresses_between(ev, t2)
+    check("closing the last page leaves the bar with no address", addr and addr[-1]["url"] == "", addr[-1:])
+    check("closing the last page leaves no rows in the file", nav_shape(read_nav(data)) == [], read_nav(data))
+
+
+def store_reports():
+    """The /store-check reports the server got: [{at, ls, idb, cache}]."""
+    from urllib.parse import parse_qs, urlsplit
+    return [{k: v[0] for k, v in parse_qs(urlsplit(e["path"]).query, keep_blank_values=True).items()}
+            for e in server_log() if e["path"].startswith("/report/store?")]
+
+
+def scenario_relaunch_stores():
+    """T12, D46: nothing a page stored survives a relaunch, read by the page
+    itself. Page e1 stores a value in localStorage, IndexedDB and the Cache
+    API, then reads them back in the same page (the control: the stores
+    work in this run). Page e3, on the same site, finds nothing (each page
+    has its own store). After a relaunch, page e1 finds nothing. Already
+    covered elsewhere: cookies across a restart, no site data in the data
+    folder and nothing written outside it (page-stores)."""
+    reset_server_log()
+    data = WORK / f"relaunch-stores-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/store-set", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
+    run_browser(None, ms=5500, data_dir=data, extra=script(
+        (300, "pane", {"type": "select", "row": "e2"}), (3000, "pane", {"type": "select", "row": "e4"})))
+    reps = {r.get("at"): r for r in store_reports()}
+    same, other = reps.get("same"), reps.get("other")
+    check("relaunch stores: control: the page reads back its localStorage and IndexedDB values in the same run",
+          same and same.get("ls") == "v-ls" and same.get("idb") == "v-idb", same)
+    cache_works = bool(same) and same.get("cache") == "v-cache"
+    print(f"     (reported) the Cache API in a page, same run: {same and same.get('cache')!r}")
+    check("relaunch stores: another page on the same site finds none of them",
+          other and other.get("ls") == "" and other.get("idb") == "" and other.get("cache") in ("", "unavailable"), other)
+    nav = read_nav(data)
+    check("relaunch stores: control: the first run saved both rows", nav_shape(nav) == [("e2", ["e1"]), ("e4", ["e3"])], nav)
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/store-check?after-restart", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
+    reset_server_log()
+    run_browser(None, ms=4000, data_dir=data, extra=script((300, "pane", {"type": "select", "row": "e2"})))
+    after = {r.get("at"): r for r in store_reports()}.get("after-restart")
+    check("relaunch stores: control: after the relaunch the page loaded and reported", after is not None, store_reports())
+    check("after a relaunch, the page's localStorage is empty", after and after.get("ls") == "", after)
+    check("after a relaunch, the page's IndexedDB is empty", after and after.get("idb") == "", after)
+    if cache_works:
+        check("after a relaunch, the page's Cache API store is empty", after and after.get("cache") in ("", "unavailable"), after)
+    check("relaunch stores: the data folder holds no site data (only navigator.toml)",
+          data_listing(data) == ["navigator.toml"], data_listing(data))
+
+
 SCENARIOS = {
     "terminal": scenario_terminal,
     "shell-end": scenario_shell_end,
@@ -2718,6 +3607,13 @@ SCENARIOS = {
     "dimming": scenario_dimming,
     "outside-drops": scenario_outside_drops,
     "bar-buttons": scenario_bar_buttons,
+    "focused-page": scenario_focused_page,
+    "focused-history": scenario_focused_history,
+    "pane-ui": scenario_pane_ui,
+    "divider": scenario_divider,
+    "relaunch-rows": scenario_relaunch_rows,
+    "close-last": scenario_close_last,
+    "relaunch-stores": scenario_relaunch_stores,
 }
 
 
