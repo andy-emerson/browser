@@ -93,65 +93,196 @@ pub enum Typed {
 
 ## The navigator
 
+The navigator holds the rows, the selected row's id with the side that has
+the focus, and the number the next new id will use. The selection and the
+focus are one `Option`, so with nothing selected there is no focus to go
+stale, and `focus()` says Left.
+
 ```rust
 #[derive(Debug)]
-pub struct Navigator {}
+pub struct Navigator {
+    rows: Vec<Row>,
+    selected: Option<(String, Side)>,
+    next: u64,
+}
+```
 
+A new id is `e` and the next number, for rows and pages alike, so it is
+always one `ipc` accepts (`entries::valid_id`). Loaded, `next` starts above
+the highest number among the ids of that form, so no new id repeats a
+present one; ids of other forms can't collide with it. Past `e999999999` the
+ids would no longer be valid, which a billion new pages would take.
+
+```rust
 impl Navigator {
     pub fn new() -> Self {
-        todo!()
+        Navigator::from_rows(Vec::new())
     }
 
     pub fn from_rows(rows: Vec<Row>) -> Self {
-        todo!()
+        let next = rows
+            .iter()
+            .flat_map(|r| [&r.id, &r.left.id].into_iter().chain(r.right.as_ref().map(|p| &p.id)))
+            .filter(|id| crate::entries::valid_id(id))
+            .filter_map(|id| id[1..].parse::<u64>().ok())
+            .max()
+            .map_or(1, |n| n + 1);
+        Navigator { rows, selected: None, next }
     }
 
+    fn new_id(&mut self) -> String {
+        self.next += 1;
+        format!("e{}", self.next - 1)
+    }
+
+    fn index(&self, row: &str) -> Option<usize> {
+        self.rows.iter().position(|r| r.id == row)
+    }
+
+    fn row_of(&self, page: &str) -> Option<usize> {
+        self.rows.iter().position(|r| r.left.id == page || r.right.as_ref().is_some_and(|p| p.id == page))
+    }
+
+    fn is_selected(&self, row: &str) -> bool {
+        self.selected.as_ref().is_some_and(|(s, _)| s == row)
+    }
+```
+
+What is shown. With the focus on the right of a single-page row, its only
+page is the focused one.
+
+```rust
     pub fn rows(&self) -> &[Row] {
-        todo!()
+        &self.rows
     }
 
     pub fn selected(&self) -> Option<&str> {
-        todo!()
+        self.selected.as_ref().map(|(row, _)| row.as_str())
     }
 
     pub fn focus(&self) -> Side {
-        todo!()
+        self.selected.as_ref().map_or(Side::Left, |(_, side)| *side)
     }
 
     pub fn focused_page(&self) -> Option<&Page> {
-        todo!()
+        let (row, side) = self.selected.as_ref()?;
+        let r = &self.rows[self.index(row)?];
+        Some(match (side, &r.right) {
+            (Side::Right, Some(p)) => p,
+            _ => &r.left,
+        })
     }
 
     pub fn select(&mut self, row: &str) -> bool {
-        todo!()
+        let known = self.index(row).is_some();
+        if known {
+            self.selected = Some((row.to_string(), Side::Left));
+        }
+        known
     }
 
     pub fn click(&mut self, side: Side) {
-        todo!()
+        if let Some((_, focus)) = &mut self.selected {
+            *focus = side;
+        }
+    }
+```
+
+New and a typed URL with nothing selected both add a single row at the end,
+at the top level, selected, and return its page's id. A navigated page keeps
+its id; the same match as in `focused_page` picks it.
+
+```rust
+    fn push(&mut self, kind: Kind, url: &str) -> String {
+        let page = self.new_id();
+        let id = self.new_id();
+        let left = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind };
+        self.rows.push(Row { id: id.clone(), folder: String::new(), left, right: None });
+        self.selected = Some((id, Side::Left));
+        page
     }
 
     pub fn new_terminal(&mut self) -> String {
-        todo!()
+        self.push(Kind::Terminal, "")
     }
 
     pub fn typed(&mut self, url: &str) -> Typed {
-        todo!()
+        let Some((row, side)) = &self.selected else {
+            return Typed::NewRow { page: self.push(Kind::Page, url) };
+        };
+        let r = self.rows.iter_mut().find(|r| &r.id == row).expect("the selected row exists");
+        let p = match (side, &mut r.right) {
+            (Side::Right, Some(p)) => p,
+            _ => &mut r.left,
+        };
+        *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
+        Typed::Navigated { page: p.id.clone() }
     }
 
     pub fn move_row(&mut self, row: &str, to: usize) -> bool {
-        todo!()
+        let Some(i) = self.index(row) else { return false };
+        let r = self.rows.remove(i);
+        self.rows.insert(to.min(self.rows.len()), r);
+        true
     }
+```
 
+Taking a page out of row `i`, for pairing and closing: from a pair, the page
+left behind ends up on the left; from a single-page row, the row goes.
+
+```rust
+    fn take(&mut self, i: usize, page: &str) -> Page {
+        let row = &mut self.rows[i];
+        match row.right.take() {
+            Some(p) if p.id == page => p,
+            Some(p) => std::mem::replace(&mut row.left, p),
+            None => self.rows.remove(i).left,
+        }
+    }
+```
+
+Pairing. If the page's old row was selected, the selection follows the page
+when that row disappears, and stays on the row, focused on Left, when it was
+a pair. Removing the old row moves the target up by one if it came after.
+
+```rust
     pub fn pair(&mut self, page: &str, into_row: &str, side: Side) -> bool {
-        todo!()
+        let (Some(from), Some(into)) = (self.row_of(page), self.index(into_row)) else { return false };
+        if from == into || self.rows[into].right.is_some() || self.rows[from].folder != self.rows[into].folder {
+            return false;
+        }
+        let from_id = self.rows[from].id.clone();
+        let single = self.rows[from].right.is_none();
+        let p = self.take(from, page);
+        let t = &mut self.rows[into - usize::from(single && from < into)];
+        t.right = Some(match side {
+            Side::Left => std::mem::replace(&mut t.left, p),
+            Side::Right => p,
+        });
+        if self.is_selected(&from_id) {
+            self.selected = Some(if single { (into_row.to_string(), side) } else { (from_id, Side::Left) });
+        }
+        true
     }
 
     pub fn unpair(&mut self, row: &str) -> bool {
-        todo!()
+        let Some(i) = self.index(row) else { return false };
+        let Some(right) = self.rows[i].right.take() else { return false };
+        let new = Row { id: self.new_id(), folder: self.rows[i].folder.clone(), left: right, right: None };
+        self.rows.insert(i + 1, new);
+        if self.is_selected(row) {
+            self.selected = Some((row.to_string(), Side::Left));
+        }
+        true
     }
 
     pub fn close(&mut self, page: &str) -> bool {
-        todo!()
+        let Some(i) = self.row_of(page) else { return false };
+        if self.rows[i].right.is_none() && self.is_selected(&self.rows[i].id) {
+            self.selected = None;
+        }
+        self.take(i, page);
+        true
     }
 }
 ```
