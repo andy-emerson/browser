@@ -59,14 +59,24 @@
 //! - a fence (any info string) not at column 0: indented by spaces or tabs,
 //!   or after a list marker (`-`, `*`, `+`, `1.`, `1)`);
 //! - a fence (any info string) on a blockquote line (`>`);
-//! - two backticks at column 0 then a Rust-like info string (` ``rust `),
-//!   a fence typo that would leave the code as prose;
-//! - an indented code block: a line indented four or more columns (a tab
-//!   reaching the next multiple of four) that does not continue a paragraph
-//!   (the line before is blank, a heading or a closing fence) and is not in
-//!   a list. A list begins at a list-marker line and lasts until the next
-//!   unindented line that is not a list item, so indented continuation
-//!   paragraphs of list items are fine;
+//! - a fence typo, in any container or indentation: two backticks then a
+//!   Rust-like info string (` ``rust `) with no later backtick on the line,
+//!   or two tildes (`~~rust`, any case) with no later tilde. Inline code
+//!   (` ``rust`` `) and strikethrough (`~~rust~~`) are fine;
+//! - a non-blank line indented to column 4 or more. Indentation is measured
+//!   once `>` markers (each with one optional following space) are
+//!   stripped, and counts the spaces before a list marker plus those after
+//!   it beyond the one it needs. So indented code blocks, list continuation
+//!   paragraphs and over-indented items are all refused, whatever CommonMark
+//!   would make of them; the tangler keeps no list state beyond this:
+//!   - the one exception is a wrapped list item: a line directly after a
+//!     list-item line, or after that item's earlier wraps, with no blank
+//!     line between, whose indentation equals the item's text column (where
+//!     its text begins after the marker and its spaces). A nested item at
+//!     its parent's text column counts too, and this holds inside
+//!     blockquotes;
+//!   - a tab before text is an error; lines of only spaces and tabs are
+//!     fine;
 //! - a line beginning an HTML block: a `<` at the start of a line, after up
 //!   to three spaces. HTML comments are included. A `<` later in a line is
 //!   fine;
@@ -106,9 +116,11 @@
 //!   in any way (`not(test)` included) on anything but a `use` item, or a
 //!   `#![cfg(...)]` mentioning either;
 //! - use `cfg!`, with any delimiter, with a predicate mentioning either;
-//! - carry a `#[path = "..."]`, or use `include!`, `include_str!` or
-//!   `include_bytes!` with a string, that holds `tests` in any case or a
-//!   `\` (an escape could spell `tests`); `../tangled/testlog.rs` is fine.
+//! - carry a `#[path = ...]`, or use `include!`, `include_str!` or
+//!   `include_bytes!`, with anything but exactly one string literal (no
+//!   `concat!`, `env!`, constant or second argument), or with one that
+//!   holds `tests` in any case or a `\` (an escape could spell `tests`);
+//!   `../tangled/testlog.rs` is fine.
 //!
 //! Tests belong in the `.tests.md` file, whose module the tangler declares.
 //! A `cfg` that does not name `test` (a platform, or
@@ -116,9 +128,16 @@
 //! not searched for any of these, except the strings of `#[path]` and the
 //! `include!` family.
 //!
-//! These checks are lexical, so they have known limits: an attribute built
-//! by a macro (`#[$m]` inside `macro_rules!`) is not seen, nor is `test`
-//! renamed through `use` (`use core::prelude::v1::test as t; #[t]`).
+//! These checks are lexical, so they have known limits. They do not see:
+//!
+//! - an attribute built by a macro (`#[$m]` inside `macro_rules!`);
+//! - `test` or `cfg` renamed through `use`
+//!   (`use core::prelude::v1::test as t; #[t]`, or `use core::cfg as c;
+//!   c!(test)`);
+//! - tests in a file whose path does not say `tests`, reached by an
+//!   ordinary `#[path]` or `include!` (`#[path = "helpers.rs"]`). Such a
+//!   file is hand-written Rust outside these rules, which review must
+//!   catch.
 //!
 //! # Lines and markers
 //!
@@ -211,12 +230,10 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
 
     let mut out = String::new();
     let mut open: Option<Open> = None;
-    // For telling an indented code block from an indented line that
-    // continues a paragraph or a list item: whether the previous line is
-    // paragraph text, and whether a list has begun since the last line of
-    // other unindented text.
-    let mut in_paragraph = false;
-    let mut in_list = false;
+    // The list item the previous line belongs to, if any, as its blockquote
+    // depth and text column, for the wrapped-item exception to the
+    // indentation rule.
+    let mut item: Option<(usize, usize)> = None;
 
     for (i, raw) in text.split_terminator('\n').enumerate() {
         let n = i + 1;
@@ -227,8 +244,7 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             match closes(line, f) {
                 Close::Yes => {
                     open = None;
-                    in_paragraph = false;
-                    in_list = false;
+                    item = None;
                 }
                 Close::Odd => return err("a closing fence followed by whitespace other than spaces and tabs; end the line after the fence"),
                 Close::No if f.kind == Kind::Code => out.push_str(line),
@@ -254,34 +270,21 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
                 out.push_str(&header(name));
             }
             open = Some(Open { ch, len, kind, line: n });
-        } else if two_backtick_rust(line) {
-            return err("two backticks then a Rust-like info string: a fence needs three; write ```rust");
         } else {
-            match container_fence(line) {
-                Some(true) => return err("a fence on a blockquote line is not used in this project; start the fence at column 0, outside the quote"),
-                Some(false) => return err("a fence not at column 0 (indented, or in a list item) is not used in this project; start it at column 0"),
-                None => {}
+            let (quoted, inner) = strip_containers(line);
+            if fence(inner).is_some() {
+                if quoted {
+                    return err("a fence on a blockquote line is not used in this project; start the fence at column 0, outside the quote");
+                }
+                return err("a fence not at column 0 (indented, or in a list item) is not used in this project; start it at column 0");
+            }
+            if fence_typo(inner) {
+                return err("two backticks or tildes then a Rust-like info string: a fence needs three; write ```rust at column 0");
             }
             if line.len() - line.trim_start_matches(' ').len() <= 3 && line.trim_start_matches(' ').starts_with('<') {
                 return err("a line starting with `<` begins an HTML block (comments included), which this project does not use; reword it, or put it in a ```text fence");
             }
-            let blank = line.trim_matches([' ', '\t']).is_empty();
-            let indent = columns(line);
-            if !blank && indent >= 4 && !in_paragraph && !in_list {
-                return err("an indented code block (four or more columns after a blank line or a block) is not used in this project; use a ```rust or ```text fence");
-            }
-            if blank {
-                in_paragraph = false;
-            } else if indent <= 3 && strip_list_marker(line.trim_start_matches(' ')).is_some() {
-                in_paragraph = true;
-                in_list = true;
-            } else if indent <= 3 && is_heading(line) {
-                in_paragraph = false;
-                in_list = false;
-            } else {
-                in_paragraph = true;
-                in_list &= indent > 0;
-            }
+            indentation(line, &mut item).map_err(|message| format!("{name}:{n}: {message}"))?;
             if n == 1 {
                 out.push_str(&header(name));
             }
@@ -299,10 +302,9 @@ fn header(name: &str) -> String {
     format!("// Generated from {name} by tangle/tangle.rs. Edit the Markdown, not this file.")
 }
 
-/// Whether `line`, which does not open a fence at column 0, holds one once
-/// indentation, blockquote markers and list markers are set aside: `None`
-/// if not, otherwise whether a blockquote marker was among them.
-fn container_fence(line: &str) -> Option<bool> {
+/// `line` with indentation, blockquote markers and list markers set aside,
+/// and whether a blockquote marker was among them.
+fn strip_containers(line: &str) -> (bool, &str) {
     let mut rest = line;
     let mut quoted = false;
     loop {
@@ -313,38 +315,81 @@ fn container_fence(line: &str) -> Option<bool> {
         } else if let Some(t) = strip_list_marker(t) {
             rest = t;
         } else {
-            return fence(t).map(|_| quoted);
+            return (quoted, t);
         }
     }
 }
 
-/// The columns of leading spaces and tabs in `line`, a tab reaching the
-/// next multiple of four.
-fn columns(line: &str) -> usize {
-    let mut col = 0;
-    for c in line.chars() {
-        match c {
-            ' ' => col += 1,
-            '\t' => col += 4 - col % 4,
+/// Whether `s` (a line with its containers set aside) is a fence typo:
+/// exactly two backticks or tildes, then a Rust-like info string with no
+/// further backtick or tilde on the line.
+fn fence_typo(s: &str) -> bool {
+    ['`', '~'].into_iter().any(|ch| {
+        let two: String = [ch, ch].iter().collect();
+        match s.strip_prefix(two.as_str()) {
+            Some(rest) => !rest.contains(ch) && !matches!(classify(rest), Info::Other),
+            None => false,
+        }
+    })
+}
+
+/// Holds a line outside fences to the indentation rule: once `>` markers
+/// (each with one optional following space) are stripped, its leading
+/// spaces, plus those after a list marker beyond the one it needs, must
+/// reach no further than column 3, and hold no tab. The exception is a line
+/// right after a list item (or its earlier wraps) whose indentation is that
+/// item's text column: a wrap, or a nested item. `item` carries that item
+/// from line to line as its blockquote depth and text column.
+fn indentation(line: &str, item: &mut Option<(usize, usize)>) -> Result<(), &'static str> {
+    const TAB: &str = "a tab before text outside a fence is not used in this project; indent with spaces";
+    const DEEP: &str = "a line indented four or more columns outside a fence (an indented code block, or a list continuation) is not used in this project; use a fence, or indent less";
+    let mut rest = line;
+    let mut depth = 0;
+    loop {
+        let t = rest.trim_start_matches([' ', '\t']);
+        let ws = &rest[..rest.len() - t.len()];
+        match t.strip_prefix('>') {
+            Some(after) if ws.len() < 4 && !ws.contains('\t') => {
+                rest = after.strip_prefix(' ').unwrap_or(after);
+                depth += 1;
+            }
             _ => break,
         }
     }
-    col
-}
-
-/// Whether `line` is an ATX heading: one to six `#`, then a space, a tab or
-/// the end of the line, after up to three spaces.
-fn is_heading(line: &str) -> bool {
-    let t = line.trim_start_matches(' ');
-    let hashes = t.len() - t.trim_start_matches('#').len();
-    (1..=6).contains(&hashes) && (t.len() == hashes || t[hashes..].starts_with([' ', '\t']))
-}
-
-/// Whether `line` is a fence typo: exactly two backticks at column 0, then
-/// a Rust-like info string and no further backtick.
-fn two_backtick_rust(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("``") else { return false };
-    !rest.starts_with('`') && !rest.contains('`') && !matches!(classify(rest), Info::Other)
+    let text = rest.trim_start_matches([' ', '\t']);
+    if text.is_empty() {
+        *item = None;
+        return Ok(());
+    }
+    let lead = &rest[..rest.len() - text.len()];
+    if lead.contains('\t') {
+        return Err(TAB);
+    }
+    let col = lead.len();
+    let wraps = *item == Some((depth, col));
+    match strip_list_marker(text) {
+        Some(after) => {
+            let body = after.trim_start_matches([' ', '\t']);
+            let gap = &after[..after.len() - body.len()];
+            if gap.contains('\t') {
+                return Err(TAB);
+            }
+            let extra = gap.len() - 1;
+            if extra >= 4 || (!wraps && col + extra >= 4) {
+                return Err(DEEP);
+            }
+            *item = Some((depth, col + (text.len() - after.len()) + gap.len()));
+        }
+        None => {
+            if !wraps {
+                if col >= 4 {
+                    return Err(DEEP);
+                }
+                *item = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `s` after a list marker (`-`, `*`, `+`, or up to nine digits and `.` or
@@ -503,8 +548,8 @@ fn check_all_code(name: &str, toks: &Toks) -> Result<(), String> {
 /// Refuses test code in a module's own code: `mod tests`, an attribute
 /// whose path ends in `test`, a `cfg` attribute whose predicate mentions
 /// `test` or `doctest` on anything but a `use`, a `cfg!` mentioning either,
-/// and a `#[path]` or an `include!`-family macro whose string could name
-/// tests.
+/// and a `#[path]` or an `include!`-family macro whose argument is not one
+/// string literal, or is one that could name tests.
 fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
     let ident = |i: usize, s: &str| is_ident(toks, i, s);
     let punct = |i: usize, c: char| is_punct(toks, i, c);
@@ -518,12 +563,14 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
         if ident(i, "cfg") && punct(i + 1, '!') && is_open(toks, i + 2) && mentions_test(toks, i + 2) {
             return err("`cfg!` mentioning `test` or `doctest` in a module; test code belongs in the .tests.md file");
         }
-        if ["include", "include_str", "include_bytes"].iter().any(|m| ident(i, m))
-            && punct(i + 1, '!')
-            && is_open(toks, i + 2)
-            && inside(toks, i + 2).iter().any(|(t, _)| matches!(t, Tok::Str(s) if names_tests(s)))
-        {
-            return err("an `include!`-family macro naming tests (or with a `\\` in its path) in a module; tests belong in the .tests.md file");
+        if ["include", "include_str", "include_bytes"].iter().any(|m| ident(i, m)) && punct(i + 1, '!') && is_open(toks, i + 2) {
+            match inside(toks, i + 2) {
+                [(Tok::Str(s), _)] if names_tests(s) => {
+                    return err("an `include!`-family macro naming tests (or with a `\\` in its path) in a module; tests belong in the .tests.md file");
+                }
+                [(Tok::Str(_), _)] => {}
+                _ => return err("an `include!`-family macro whose argument is not exactly one string literal, in a module; a computed path could name tests out of sight of this check"),
+            }
         }
         if !punct(i, '#') {
             continue;
@@ -546,8 +593,15 @@ fn check_no_tests(name: &str, toks: &Toks) -> Result<(), String> {
         if ident(j, "test") {
             return err("a test attribute belongs in the .tests.md file");
         }
-        if j == first && ident(j, "path") && punct(j + 1, '=') && matches!(toks.get(j + 2), Some((Tok::Str(s), _)) if names_tests(s)) {
-            return err("a `#[path]` to a tests file (or with a `\\`) in a module; tests belong in the .tests.md file, which the tangler declares");
+        if j == first && ident(j, "path") {
+            match toks.get(j + 2) {
+                Some((Tok::Str(s), _)) if punct(j + 1, '=') && punct(j + 3, ']') => {
+                    if names_tests(s) {
+                        return err("a `#[path]` to a tests file (or with a `\\`) in a module; tests belong in the .tests.md file, which the tangler declares");
+                    }
+                }
+                _ => return err("a `#[path]` whose value is not exactly one string literal, in a module; a computed path could name tests out of sight of this check"),
+            }
         }
         // #[cfg(...)] or #![cfg(...)] mentioning `test` or `doctest` anywhere.
         if !(j == first && ident(j, "cfg") && punct(j + 1, '(') && mentions_test(toks, j + 1)) {
