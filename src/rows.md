@@ -37,10 +37,12 @@ The tests are in `rows.tests.md`.
 
 ## Pages and rows
 
-A page is a web page or a terminal.
+A page is a web page or a terminal. In the file, the kind is written in lower
+case, as in `entries`.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Page,
     Terminal,
@@ -58,10 +60,16 @@ pub enum Side {
 ```
 
 A page has an id, a title, a URL and its kind. A row has an id, its folder
-(a folder's name, or empty for the top level), and one or two pages.
+(a folder's name, or empty for the top level), and one or two pages. They
+are written to the file as they are, so every field is required but the
+right page, and a key the format doesn't define makes the file damaged
+(`deny_unknown_fields`), as in `entries`.
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Page {
     pub id: String,
     pub title: String,
@@ -69,11 +77,13 @@ pub struct Page {
     pub kind: Kind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Row {
     pub id: String,
     pub folder: String,
     pub left: Page,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub right: Option<Page>,
 }
 ```
@@ -305,15 +315,81 @@ reports it; `main.rs` keeps the file aside (D31).
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Damaged(pub String);
+```
 
+The version is read first, ignoring the rest, to choose the format. A
+version-2 file is the version and the rows, each written as a `[[row]]`
+table; unknown top-level keys are refused.
+
+```rust
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    version: u32,
+    #[serde(default, rename = "row")]
+    rows: Vec<Row>,
+}
+
+fn damaged(e: toml::de::Error) -> Damaged {
+    Damaged(e.message().to_string())
+}
+```
+
+`from_toml` reads version 1 through `entries::Entries::from_toml`, so it is
+checked exactly as `entries` checks it, and gives the rows ids only after
+`from_rows` has counted the page ids, so a row's new id is no page's. For
+version 2, besides what serde checks, every id, row or page, must be one
+`entries::valid_id` accepts and used once, since every operation finds rows
+and pages by id. `from_rows` leaves nothing selected.
+
+```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
-        let _ = text;
-        todo!()
+        match toml::from_str::<Version>(text).map_err(damaged)?.version {
+            1 => {
+                let entries = crate::entries::Entries::from_toml(text).map_err(|e| Damaged(e.0))?;
+                let rows = entries.list().iter().map(|e| {
+                    let kind = match e.kind {
+                        crate::entries::Kind::Page => Kind::Page,
+                        crate::entries::Kind::Terminal => Kind::Terminal,
+                    };
+                    let left = Page { id: e.id.clone(), title: e.title.clone(), url: e.url.clone(), kind };
+                    Row { id: String::new(), folder: e.folder.clone(), left, right: None }
+                });
+                let mut n = Navigator::from_rows(rows.collect());
+                for i in 0..n.rows.len() {
+                    n.rows[i].id = n.new_id();
+                }
+                Ok(n)
+            }
+            2 => {
+                let file: File = toml::from_str(text).map_err(damaged)?;
+                let mut ids = std::collections::HashSet::new();
+                for r in &file.rows {
+                    for id in [&r.id, &r.left.id].into_iter().chain(r.right.as_ref().map(|p| &p.id)) {
+                        if !crate::entries::valid_id(id) || !ids.insert(id) {
+                            return Err(Damaged(format!("bad or repeated id {id:?}")));
+                        }
+                    }
+                }
+                Ok(Navigator::from_rows(file.rows))
+            }
+            v => Err(Damaged(format!("unknown format version {v}"))),
+        }
     }
+```
 
+`to_toml` writes version 2, version first, and only the rows. The data is
+only strings and an enum, so the `expect` treats a failure as a bug.
+
+```rust
     pub fn to_toml(&self) -> String {
-        todo!()
+        toml::to_string(&File { version: 2, rows: self.rows.clone() }).expect("navigator serializes")
     }
 }
 ```
