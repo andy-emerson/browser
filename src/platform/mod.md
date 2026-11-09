@@ -28,9 +28,9 @@ compiled for Windows as a check.
 
 The two modules don't offer exactly the same items. Both offer `Container`,
 `ContentRules`, `UrlWatch`, `compile_content_rules`, `harden_content_view`,
-`history_url`, `install_url_watch`, `on_termination`, `place` and `stop`,
-and, only when the
-`test-hooks` feature is on, `wake_at`. Linux
+`history_url`, `install_url_watch`, `catch_termination` (with its
+`Termination`), `place` and `stop`, and, only when the `test-hooks` feature
+is on, `wake_at`. Linux
 also offers `install_navigation_hook`, `install_main_load_hook` and
 `MainLoad`, because WebKitGTK says more about a navigation than wry passes
 on; `views.rs` uses them only on Linux and falls back to wry's own

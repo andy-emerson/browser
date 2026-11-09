@@ -335,27 +335,64 @@ pub fn wake_at(deadline: std::time::Instant) {
 
 When the operating system asks the browser to end, with SIGTERM, SIGINT or
 SIGHUP, the browser saves the navigator and exits cleanly, as when its
-window is closed. `on_termination` arranges for `quit` to be called on the
-main thread when one of these arrives; `main.rs` passes a function that
-sends the event loop a quit event.
+window is closed. That must hold from the very start, before the event loop
+exists or while the content rules compile, so it is set up in two steps:
+
+- `catch_termination` is the first thing `main.rs` does. It installs the
+  handlers, so from then on these signals no longer end the process
+  outright.
+- `Termination::on` is called as soon as there is something to tell:
+  `main.rs` passes a function that sends the event loop a quit event, once
+  the loop and its proxy exist. A signal that arrived before then is
+  remembered, and `on` calls the function at once for it.
 
 GLib does the signal handling: `unix_signal_add_local` installs a handler
-for the signal that only wakes the main context, and the source then calls
-`quit` from the main loop, which tao's event loop runs. Nothing polls or
-waits on a clock. Each source is kept (`Continue`), so a second signal
-while the first is being handled calls `quit` again, which is harmless.
-`quit` is `Send` because the macOS version calls it from another thread;
-here it is called on the main thread, and shared by the three sources.
+for the signal that does almost nothing; GLib's own worker thread then marks
+the source ready and wakes the main context, and the source's function runs
+on the main thread the next time the main context is iterated. Nothing polls
+or waits on a clock. The main context is iterated by tao's event loop, by
+GTK during startup, and by the blocking wait for the content rules (below),
+so a signal that comes while the rules compile is handled there: the quit
+event is queued, and the event loop handles it as soon as it runs.
+
+Each source is kept (`Continue`), so a second signal calls the function
+again, which is harmless. The function is `Send` because the macOS version
+calls it from another thread; here it is called on the main thread.
 
 ```rust
-pub fn on_termination(quit: impl Fn() + Send + 'static) {
-    let quit = Rc::new(quit);
+#[derive(Default)]
+struct TerminationState {
+    requested: bool,
+    quit: Option<Box<dyn Fn()>>,
+}
+
+pub struct Termination {
+    state: Rc<std::cell::RefCell<TerminationState>>,
+}
+
+pub fn catch_termination() -> Termination {
+    let state: Rc<std::cell::RefCell<TerminationState>> = Rc::default();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        let quit = quit.clone();
+        let state = state.clone();
         glib::source::unix_signal_add_local(signal, move || {
-            quit();
+            let mut st = state.borrow_mut();
+            match &st.quit {
+                Some(quit) => quit(),
+                None => st.requested = true,
+            }
             glib::ControlFlow::Continue
         });
+    }
+    Termination { state }
+}
+
+impl Termination {
+    pub fn on(self, quit: impl Fn() + Send + 'static) {
+        let mut st = self.state.borrow_mut();
+        if st.requested {
+            quit();
+        }
+        st.quit = Some(Box::new(quit));
     }
 }
 ```

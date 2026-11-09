@@ -208,49 +208,85 @@ pub fn wake_at(_deadline: std::time::Instant) {}
 ## Termination signals
 
 As on Linux, SIGTERM, SIGINT and SIGHUP make the browser save and exit
-cleanly: `on_termination` arranges for `quit` to be called when one
-arrives. There is no GLib here, so it uses a self-pipe. A signal handler
-may do almost nothing safely, so the handler only writes one byte to a
-pipe. A thread of its own blocks reading the other end, and calls `quit`
-for each byte; `quit` (from `main.rs`) only sends an event through the
-event loop's proxy, which may be done from any thread. Nothing polls or
-waits on a clock: the thread sleeps in `read` until a byte arrives. A read
-interrupted by a signal is retried; any other failure ends the thread.
+cleanly, from the very start: `catch_termination` installs the handlers
+first thing in `main.rs`, and `Termination::on` later gives the function to
+call, which sends the event loop a quit event. A signal that came before
+`on` is remembered, and `on` calls the function at once for it.
 
-The handler finds the pipe through `WRITE_END`, set before the handlers are
-installed. Installed with `libc::signal`, the handlers restart interrupted
-system calls (BSD semantics, as macOS gives).
+There is no GLib here, so this uses a self-pipe. A signal handler may do
+almost nothing safely, so the handler only writes one byte to a pipe. A
+thread of its own blocks reading the other end and, for each byte, calls
+the function (or remembers the request, if there is none yet); the function
+only sends an event through the event loop's proxy, which may be done from
+any thread. Nothing polls or waits on a clock: the thread sleeps in `read`
+until a byte arrives. A read interrupted by a signal is retried; any other
+failure ends the thread.
 
-Unchecked on a Mac: this file isn't built here.
+The handler keeps `errno` as it found it, since it interrupts whatever the
+thread was doing, and the write end of the pipe is non-blocking, so a
+handler can never block on a full pipe (a byte that doesn't fit is not
+needed: one already waiting will wake the thread). Both ends are closed on
+`exec`, so a shell the browser starts doesn't inherit them. The handler
+finds the pipe through `WRITE_END`, set before the handlers are installed.
+Installed with `libc::signal`, the handlers restart interrupted system
+calls (BSD semantics, as macOS gives).
+
+Unchecked on a Mac, since this file isn't built here: that it compiles
+(the `libc` names used, `__error` among them), and that a signal sent to
+the running browser makes it save and exit with status 0.
 
 ```rust
-pub fn on_termination(quit: impl Fn() + Send + 'static) {
+#[derive(Default)]
+struct TerminationState {
+    requested: bool,
+    quit: Option<Box<dyn Fn() + Send>>,
+}
+
+pub struct Termination {
+    state: std::sync::Arc<std::sync::Mutex<TerminationState>>,
+}
+
+pub fn catch_termination() -> Termination {
     use std::sync::atomic::{AtomicI32, Ordering};
     static WRITE_END: AtomicI32 = AtomicI32::new(-1);
     extern "C" fn on_signal(_signal: libc::c_int) {
+        let saved = unsafe { *libc::__error() };
         let fd = WRITE_END.load(Ordering::Relaxed);
         if fd >= 0 {
             let byte = 1u8;
             unsafe { libc::write(fd, &byte as *const u8 as *const c_void, 1) };
         }
+        unsafe { *libc::__error() = saved };
     }
+    let state: std::sync::Arc<std::sync::Mutex<TerminationState>> = Default::default();
     let mut fds = [0 as libc::c_int; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         eprintln!("termination signals can't be handled: {}", std::io::Error::last_os_error());
-        return;
+        return Termination { state };
     }
     let [read_end, write_end] = fds;
+    unsafe {
+        libc::fcntl(read_end, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(write_end, libc::F_SETFD, libc::FD_CLOEXEC);
+        let flags = libc::fcntl(write_end, libc::F_GETFL);
+        libc::fcntl(write_end, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
     WRITE_END.store(write_end, Ordering::Relaxed);
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         unsafe { libc::signal(signal, handler) };
     }
+    let thread_state = state.clone();
     std::thread::spawn(move || {
         let mut byte = 0u8;
         loop {
             let n = unsafe { libc::read(read_end, &mut byte as *mut u8 as *mut c_void, 1) };
             if n == 1 {
-                quit();
+                let Ok(mut st) = thread_state.lock() else { return };
+                match &st.quit {
+                    Some(quit) => quit(),
+                    None => st.requested = true,
+                }
             } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
             } else {
@@ -258,6 +294,17 @@ pub fn on_termination(quit: impl Fn() + Send + 'static) {
             }
         }
     });
+    Termination { state }
+}
+
+impl Termination {
+    pub fn on(self, quit: impl Fn() + Send + 'static) {
+        let Ok(mut st) = self.state.lock() else { return };
+        if st.requested {
+            quit();
+        }
+        st.quit = Some(Box::new(quit));
+    }
 }
 ```
 

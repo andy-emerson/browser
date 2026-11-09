@@ -24,9 +24,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const colours = getComputedStyle(document.documentElement);
   const term = new Terminal({
-    // A steady cursor: a blinking one would need a timer (xterm.js blinks
-    // with one), and the browser uses none of its own.
-    cursorBlink: false,
+    // The cursor blinks. In xterm.js's DOM renderer, used here, the blink is
+    // a CSS animation: there is no timer for it in this page or the browser.
+    cursorBlink: true,
     fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
     fontSize: 13,
     scrollback: 5000,

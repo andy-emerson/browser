@@ -87,7 +87,7 @@ stopped never reaches the view that replaced it.
 
 One more event comes from outside the views: `Quit`, sent when the
 operating system asks the browser to end (a termination signal; see "The
-event loop").
+browser").
 
 ```rust
 #[derive(Debug)]
@@ -1335,13 +1335,30 @@ impl Hooks {
 
 ## Starting the browser
 
-`main` builds the event loop and the window, at 1200 by 800 and no smaller
-than the layout's minimum.
+First of all, `main` catches termination signals (SIGTERM, SIGINT, SIGHUP;
+`platform::catch_termination`), so that from the start of the process a
+signal no longer ends it outright. Then it builds the event loop, and as
+soon as the loop's proxy exists, a signal is made to send `AppEvent::Quit`
+through it (`Termination::on`), with no timer or polling (see
+`platform/linux.md`). A signal that came before that, or comes during the
+rest of startup (while the content rules compile, say), is not lost: its
+`Quit` waits in the loop's queue, and the loop handles it in its turn,
+once startup is done. Startup then finishes as usual, so quitting saves
+whatever there is to save by then and exits with status 0, as at any other
+time; nothing is quit half-built.
+
+Then `main` builds the window, at 1200 by 800 and no smaller than the
+layout's minimum.
 
 ```rust
 fn main() {
+    let termination = platform::catch_termination();
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let quit = proxy.clone();
+    termination.on(move || {
+        let _ = quit.send_event(AppEvent::Quit);
+    });
     let window = Rc::new(
         WindowBuilder::new()
             .with_title("Untitled Browser")
@@ -1480,20 +1497,14 @@ plain build, nothing happens).
 
 The browser uses no timer: everything it does is driven by an event, so the
 loop sleeps until the next one (`ControlFlow::Wait`). A termination signal
-(SIGTERM, SIGINT or SIGHUP) becomes one of those events too:
-`platform::on_termination` arranges for the given function to be called
-when one arrives, with no timer or polling (see `platform/linux.md`), and
-the function sends `AppEvent::Quit` through the proxy. Only the test hooks
+(SIGTERM, SIGINT or SIGHUP) becomes one of those events too, `AppEvent::Quit`
+(see "Starting the browser"). Only the test hooks
 work on a clock, and each pass of the loop first gives them their turn
 (`Hooks::pass`), which says how the loop is to wait. In a plain build that
 is always `Wait`. Once a test run's exit time has passed, the hooks have
 written the navigator and the loop ends, without handling the event.
 
 ```rust
-    let quit = proxy.clone();
-    platform::on_termination(move || {
-        let _ = quit.send_event(AppEvent::Quit);
-    });
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = hooks.pass(&mut browser);
         if *control_flow == ControlFlow::Exit {

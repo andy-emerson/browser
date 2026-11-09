@@ -36,9 +36,9 @@ It keeps five pieces of state:
   out.
 - **A user action**: the exact URL the user typed, or chose with back,
   forward or reload. It is used once, only for that URL, never for a form
-  submission. It is dropped when a page commits, when the user stops the
-  load, and, on Linux only, when the engine reports that the main frame's
-  load started or failed. On macOS the engine reports neither, so there the
+  submission. It is dropped when it is used, when a page commits, when the
+  user stops the load, and, on Linux only, when the engine reports that the
+  main frame's load started or failed. On macOS the engine reports neither, so there the
   action ends only at a commit, at stop, or when it is used.
 - **A user load**: whether a navigation judged as the user's was allowed
   and hasn't yet committed. The commit reports it, so `main.rs` can save
@@ -64,7 +64,7 @@ the user go where a page may not, such as to a local app from a public page.
 The action is a token for one navigation: it matches only its own URL, and
 is used up by the first navigation it matches. It is not ended by time,
 since no clock says how long the engine takes to report a navigation, and
-so the functions that record and judge it take no time at all. It is ended
+so the functions that record and judge it take no time argument. It is ended
 instead by the engine's reports that a navigation began (a commit; on
 Linux also the main frame's load starting) or failed (Linux), and by the
 user's own stop: after any of these, the navigation the user asked for has
@@ -106,7 +106,7 @@ It exists for a quirk of WebKitGTK, explained under `main_load_started`
 below: when the main frame starts loading, this is the URL it is loading.
 
 A new navigator knows nothing: no page committed, nothing in flight, no
-user action.
+user action, and no user load.
 
 ```rust
 #[derive(Default)]
