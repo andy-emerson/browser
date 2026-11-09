@@ -15,8 +15,8 @@
 //! the tangler refuses rather than guess at: fences anywhere but column 0,
 //! fences in blockquotes, HTML blocks, Rust-like info strings in any form,
 //! doc comments in code, test attributes in a module's own code, a
-//! symlinked tests file, and (claim 10) the gaps a review found in those
-//! rules. Each refusal has a control beside it that tangles,
+//! symlinked tests file, and (claims 10 and 11) the gaps two reviews found
+//! in those rules. Each refusal has a control beside it that tangles,
 //! so a tangler that refused everything would fail too. The last test holds
 //! the real sources to the same rules.
 //!
@@ -938,6 +938,162 @@ fn a_directory_named_like_a_tests_file_is_an_error() {
         }
         assert!(!d.path().join("tangled/b.rs").exists(), "nothing should be written when a source is refused");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Claim 11: the gaps a second review found are closed.
+// ---------------------------------------------------------------------------
+
+/// Wraps `code` in a module with one `rust` block starting at line 4.
+fn in_block(code: &str) -> String {
+    format!("# M\n\n```rust\n{code}\n```\n")
+}
+
+#[test]
+fn cfg_macro_with_any_delimiter_mentioning_test_is_an_error() {
+    for (code, line) in [
+        ("pub fn x() -> bool { cfg![test] }", 4),
+        ("pub fn x() -> bool { cfg!{test} }", 4),
+        ("pub fn x() -> bool {\n    cfg![not(test)]\n}", 5),
+        ("pub fn x() -> bool { cfg!{any(unix, test)} }", 4),
+        ("pub fn x() -> bool { cfg ! [ test ] }", 4),
+        ("pub fn x() -> bool { core::cfg![test] }", 4),
+    ] {
+        refused(&in_block(code), Some(line), &format!("cfg! with brackets or braces in a module: {code:?}"));
+    }
+    // Control: the same delimiters around a predicate without `test`.
+    let out = accepted(&in_block("pub fn a() -> bool { cfg![unix] }\npub fn b() -> bool { cfg!{unix} }"), "cfg![unix] and cfg!{unix}");
+    assert_eq!(code_lines(&out).len(), 2, "{out}");
+}
+
+#[test]
+fn a_path_attribute_with_a_backslash_or_any_case_of_tests_is_an_error() {
+    for code in [
+        // Escapes, which the compiler decodes and a plain search does not.
+        "#[path = \"m.te\\x73ts.rs\"]\nmod helpers;",
+        "#[path = \"m.\\u{74}ests.rs\"]\nmod helpers;",
+        "#[path = \"..\\\\tangled\\\\layout.rs\"]\nmod layout;",
+        "#[path = r\"..\\tangled\\layout.rs\"]\nmod layout;",
+        // `tests` in any case.
+        "#[path = \"x.Tests.rs\"]\nmod helpers;",
+        "#[path = \"x.TESTS.rs\"]\nmod helpers;",
+        "#[path = \"../Tests/support.rs\"]\nmod support;",
+    ] {
+        refused(&in_block(code), Some(4), &format!("#[path] in a module: {code:?}"));
+    }
+    // Controls: the forms the real sources use.
+    let out = accepted(&in_block("#[path = \"../tangled/testlog.rs\"]\nmod testlog;\n#[path = \"../tangled/layout.rs\"]\npub mod layout;"), "#[path] to testlog.rs and layout.rs");
+    assert_eq!(code_lines(&out).len(), 4, "{out}");
+}
+
+#[test]
+fn include_macros_naming_tests_in_a_module_are_errors() {
+    for (code, line) in [
+        ("include!(\"m.tests.rs\");", 4),
+        ("include!(\"../tangled/m.tests.rs\");", 4),
+        ("pub fn x() {}\ninclude!(\"x.Tests.rs\");", 5),
+        ("const S: &str = include_str!(\"../tests/fixture.txt\");", 4),
+        ("const S: &str = include_str!(\"TESTS.txt\");", 4),
+        ("const B: &[u8] = include_bytes!(\"../tests/fixture.bin\");", 4),
+        ("const B: &[u8] = include_bytes!(\"x.tests.bin\");", 4),
+        ("include ! ( \"m.tests.rs\" );", 4),
+    ] {
+        refused(&in_block(code), Some(line), &format!("include macro naming tests in a module: {code:?}"));
+    }
+    // Controls: the stub roots' form (sanity only: those roots are not
+    // Markdown), and the asset includes `src/views.md` uses.
+    let md = in_block("include!(\"../../tangled/main.rs\");\nconst P: &[u8] = include_bytes!(\"../assets/chrome/pane.html\");\nconst T: &str = include_str!(\"../assets/terminal/terminal.html\");\nconst S: &str = \"include!(\\\"m.tests.rs\\\")\";");
+    assert_eq!(code_lines(&accepted(&md, "include macros not naming tests")).len(), 4);
+}
+
+#[test]
+fn cfg_mentioning_doctest_in_a_module_is_an_error() {
+    for (code, line) in [
+        ("#[cfg(doctest)]\npub fn helper() {}", 4),
+        ("#[cfg(not(doctest))]\npub fn real() {}", 4),
+        ("#[cfg(any(unix, doctest))]\npub struct S;", 4),
+        ("#[cfg(doctest)]\nmod helpers {}", 4),
+        ("#![cfg(not(doctest))]\npub fn x() {}", 4),
+        ("pub fn x() -> bool { cfg!(doctest) }", 4),
+        ("pub fn x() -> bool { cfg!(not(doctest)) }", 4),
+    ] {
+        refused(&in_block(code), Some(line), &format!("cfg mentioning doctest in a module: {code:?}"));
+    }
+    // Controls: `doctest` in a string, a comment, and a feature name.
+    let md = in_block("const S: &str = \"#[cfg(doctest)]\";\n// #[cfg(doctest)] in a comment\n#[cfg(feature = \"doctest-extras\")]\npub fn x() {}");
+    accepted(&md, "doctest outside a cfg predicate");
+}
+
+#[test]
+fn cfg_attr_in_a_tests_files_code_is_an_error() {
+    for (code, line) in [
+        ("#[cfg_attr(test, test)]\nfn t() {}", 5),
+        ("#[cfg_attr(unix, allow(dead_code))]\nfn helper() {}", 5),
+        ("#![cfg_attr(unix, allow(dead_code))]\nfn helper() {}", 5),
+        ("#[test]\n#[cfg_attr(unix, ignore)]\nfn t() {}", 6),
+    ] {
+        let tests = format!("# tests\n\n```rust\nuse super::*;\n{code}\n```\n");
+        refused_in_tests(&tests, line, &format!("cfg_attr in a tests file: {code:?}"));
+    }
+    // Control: plain attributes in a tests file, and cfg_attr in its prose.
+    let tests = "# tests\n\nNo `#[cfg_attr(...)]` here.\n\n```rust\nuse super::*;\n#[cfg(unix)]\n#[allow(dead_code)]\nfn helper() {}\n#[test]\n#[ignore]\nfn t() { x(); }\n```\n";
+    tangle_file(Path::new(MD), SIMPLE, Some(tests)).expect("control: plain attributes in a tests file");
+}
+
+#[test]
+fn an_indented_code_block_is_an_error() {
+    for (md, line) in [
+        ("# M\n\nProse.\n\n    fn hidden() {}\n\n```rust\nfn shown() {}\n```\n", 5),
+        ("# M\n\nProse.\n\n        fn hidden() {}\n", 5),
+        ("# M\n\nProse.\n\n\tfn hidden() {}\n", 5),
+        ("# M\n\n    fn hidden() {}\n", 3),
+        ("# M\n\nProse.\n\n    let a = 1;\n    let b = 2;\n", 5),
+        // After a fence and a blank line: the previous line is no list item.
+        ("# M\n\n```rust\nfn shown() {}\n```\n\n    fn hidden() {}\n", 7),
+        // After a blockquote.
+        ("# M\n\n> A quote.\n\n    fn hidden() {}\n", 5),
+    ] {
+        refused(md, Some(line), &format!("indented code block: {md:?}"));
+    }
+    // In a tests file too.
+    refused_in_tests("# tests\n\nProse.\n\n    #[test] fn hidden() {}\n", 5, "indented code block in a tests file");
+}
+
+#[test]
+fn indented_lines_that_are_not_code_blocks_are_fine() {
+    // Controls, each followed by a rust block that must still be the only code.
+    for (md, why) in [
+        ("- An item.\n\n    Its second paragraph.\n", "list continuation after a blank line"),
+        ("1. An item.\n\n    Its second paragraph.\n", "ordered list continuation"),
+        ("- An item\n  wrapped.\n\n    Its second paragraph.\n", "continuation after a wrapped item"),
+        ("- An item.\n\n    Second paragraph.\n\n    Third paragraph.\n", "two continuation paragraphs"),
+        ("- An item.\n  - A nested item.\n\n    More of the item.\n", "continuation after a nested item"),
+        ("A paragraph\n    continued lazily, with no blank line.\n", "indented line inside a paragraph"),
+        ("Prose.\n\n   Three spaces is still a paragraph.\n", "three spaces after a blank line"),
+        ("Prose.\n\n    \n\nMore prose.\n", "a line of spaces only"),
+        ("```text\nshown\n\n    indented inside a prose fence\n```\n", "indented line inside a prose fence"),
+    ] {
+        let md = format!("# M\n\n{md}\n```rust\nfn shown() {{}}\n```\n");
+        assert_eq!(code_lines(&accepted(&md, why)), vec!["fn shown() {}"], "{why}");
+    }
+    // Inside a rust fence an indented line after a blank line is code.
+    let out = accepted("# M\n\n```rust\nfn a() {\n\n    let _x = 1;\n}\n```\n", "indented code inside a rust fence");
+    assert_eq!(code_lines(&out), vec!["fn a() {", "    let _x = 1;", "}"]);
+}
+
+#[test]
+fn a_two_backtick_rust_fence_typo_is_an_error() {
+    for (md, line) in [
+        ("# M\n\n``rust\nfn hidden() {}\n``\n", 3),
+        ("# M\n\nProse.\n\n``rust\nfn hidden() {}\n``\n\n```rust\nfn shown() {}\n```\n", 5),
+        ("# M\n\n``rust,ignore\nfn hidden() {}\n``\n", 3),
+    ] {
+        refused(md, Some(line), &format!("two-backtick fence typo: {md:?}"));
+    }
+    refused_in_tests("# tests\n\n``rust\n#[test] fn hidden() {}\n``\n", 3, "two-backtick fence typo in a tests file");
+    // Controls: inline code at the start of a line, and the typo shown inside a fence.
+    let md = "# M\n\n`rust` is the info string.\n\n````text\n``rust\n````\n\n```rust\nfn shown() {}\n```\n";
+    assert_eq!(code_lines(&accepted(md, "single backtick and typo inside a fence")), vec!["fn shown() {}"]);
 }
 
 // ---------------------------------------------------------------------------
