@@ -1,8 +1,22 @@
-//! macOS (WKWebView) specifics.
-//!
-//! Views are children of the tao window. Content rules use
-//! `WKContentRuleListStore`, which compiles the same JSON as WebKitGTK.
+# Platform: macOS (WKWebView)
 
+On macOS the engine is WKWebView, reached through wry and, where wry doesn't
+reach, through the `objc2` crates' bindings to WebKit and Foundation. wry
+does more of the work here than on Linux: views are children of tao's
+window, and wry's `set_bounds` places them with nothing more to do. Content
+rules use `WKContentRuleListStore`, which compiles the same JSON as
+WebKitGTK's filters (`content_rules.rs`).
+
+macOS is built and tested by the Human, not by the Agent (D49): this file
+isn't compiled where the rest is checked. Two parts below are marked as not
+yet checked on a Mac.
+
+This module offers no navigation hook or main-load hook. On macOS
+`views.rs` uses wry's navigation handler instead, which reports the URL
+alone, so the request policy works without redirect or form information
+(`navigation.rs` describes how it stays conservative without them).
+
+```rust
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::Path;
@@ -19,8 +33,13 @@ use objc2_foundation::{
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
+```
 
-/// The container the views are placed in: the window itself.
+## The container
+
+The container is the window itself: every view is built as a child of it.
+
+```rust
 pub struct Container {
     window: Rc<Window>,
 }
@@ -34,14 +53,23 @@ impl Container {
         builder.build_as_child(&*self.window)
     }
 }
+```
 
-/// Settings every content view gets: no page-requested full screen (D20).
-///
-/// wry turns element full screen on for every view, so this turns it off
-/// again, the same way wry set it: the public setter on macOS 12.3 and later,
-/// the `fullScreenEnabled` key before that. Unchecked on a Mac: whether the
-/// preferences reached through `configuration()` are the view's live ones.
-/// The manual check covers it.
+## Hardening a content view
+
+D20 refuses pages' requests to go full screen. wry turns element full
+screen on for every view, so this turns it off again, the same way wry set
+it: through the public setter on macOS 12.3 and later, and through the
+`fullScreenEnabled` key before that.
+
+Unchecked on a Mac: whether the preferences reached through
+`configuration()` are the view's live ones, so that changing them after the
+view is built has an effect. The manual check covers it.
+
+The Linux version also stops a page's `window.close()` from destroying the
+view; nothing here does the same on macOS.
+
+```rust
 pub fn harden_content_view(view: &WebView) {
     let webview = view.webview();
     unsafe {
@@ -55,8 +83,14 @@ pub fn harden_content_view(view: &WebView) {
         }
     }
 }
+```
 
-/// The URL back (or forward) would go to, if any.
+## Where back and forward would go
+
+As on Linux: the URL back or forward would load, from WebKit's own
+per-view history (D50), or `None` if there is nowhere to go.
+
+```rust
 pub fn history_url(view: &WebView, back: bool) -> Option<String> {
     unsafe {
         let list = view.webview().backForwardList();
@@ -64,11 +98,32 @@ pub fn history_url(view: &WebView, back: bool) -> Option<String> {
         Some(item.URL().absoluteString()?.to_string())
     }
 }
+```
 
-/// On macOS wry's `set_bounds` places the view; nothing more is needed.
+## Placing a view
+
+On macOS wry's `set_bounds` places the view, so there is nothing more to
+do. The function exists so that `views.rs` can call it on every platform.
+
+```rust
 pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32) {}
+```
 
-/// The WKWebView properties whose changes `install_url_watch` reports.
+## Watching the address and history
+
+As on Linux, `main.rs` needs to hear whenever a page's address changes,
+including changes a page makes without loading (`history.pushState`, a
+hash change), and whenever it can newly go back or forward. WKWebView
+publishes these as the properties `URL`, `canGoBack` and `canGoForward`,
+which can be followed with key-value observation (KVO). Unchecked on a Mac.
+
+KVO reports changes by calling a method on an observer object, so the
+watch defines a small Objective-C class, `UntitledUrlObserver`. It holds the
+view it watches and the callback, and calls the callback on any change to
+any of the `WATCHED` properties: it is registered for those keys of that
+view only, so it doesn't look at which one changed.
+
+```rust
 const WATCHED: [&str; 3] = ["URL", "canGoBack", "canGoForward"];
 
 struct UrlObserverIvars {
@@ -82,7 +137,6 @@ define_class!(
     #[ivars = UrlObserverIvars]
     struct UrlObserver;
 
-    /// NSKeyValueObserving: only `WATCHED` keys of `webview` are observed.
     impl UrlObserver {
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe_value_for_key_path(
@@ -98,9 +152,15 @@ define_class!(
 
     unsafe impl NSObjectProtocol for UrlObserver {}
 );
+```
 
-/// Observes a view's address and history while it lives; dropping it stops
-/// the observation (KVO doesn't retain its observers).
+KVO doesn't retain its observers, so the watch must keep the observer
+alive for as long as it is registered. `UrlWatch` holds it, and `main.rs`
+keeps the `UrlWatch` beside the view it watches. Dropping the watch
+unregisters the observer from every key before the observer itself is
+released.
+
+```rust
 pub struct UrlWatch {
     observer: Retained<UrlObserver>,
 }
@@ -115,10 +175,6 @@ impl Drop for UrlWatch {
     }
 }
 
-/// Calls `on_change` when the view's address changes, including changes a
-/// page makes without loading (history.pushState, a hash change), and when
-/// it can newly go back or forward. Uses key-value observation of
-/// WKWebView's `URL`, `canGoBack` and `canGoForward`. Unchecked on a Mac.
 pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let observer = UrlObserver::alloc().set_ivars(UrlObserverIvars { webview, on_change: Box::new(on_change) });
@@ -135,32 +191,60 @@ pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlW
     }
     UrlWatch { observer }
 }
+```
 
-/// Nothing to do on macOS: tao's loop wakes itself for
-/// `ControlFlow::WaitUntil`.
+## Waking the event loop
+
+Nothing to do on macOS: tao's loop wakes itself for
+`ControlFlow::WaitUntil`. The function exists so that `main.rs` can call it
+on every platform.
+
+```rust
 pub fn wake_at(_deadline: std::time::Instant) {}
+```
 
-/// Stops the current load.
+## Stopping a load
+
+```rust
 pub fn stop(view: &WebView) {
     unsafe { view.webview().stopLoading() };
 }
+```
 
-/// The compiled content rules, applied to every content view before it
-/// loads anything.
+## Content rules
+
+As on Linux, the request policy's content-blocking rules (D20,
+`content_rules.rs`) are compiled once at launch and added to every content
+view before it loads anything, and the browser exits if they don't compile.
+Here the compiled form is a `WKContentRuleList`, added to the view's user
+content controller. `view.manager()` is wry's handle on the view's live
+controller.
+
+```rust
 pub struct ContentRules {
     list: Retained<WKContentRuleList>,
 }
 
 impl ContentRules {
     pub fn apply(&self, view: &WebView) -> Result<(), String> {
-        // wry's handle on the view's live user content controller.
         unsafe { view.manager().addContentRuleList(&self.list) };
         Ok(())
     }
 }
+```
 
-/// Compiles the content rules once. Blocks until WebKit has compiled them.
-/// `store_dir` is unused on macOS: WebKit keeps compiled lists itself.
+### Compiling
+
+WebKit's default rule-list store compiles the JSON asynchronously and calls
+a completion block with either the compiled list or an error. As on Linux,
+`compile_content_rules` blocks until then, running the main thread's run
+loop in slices of 20 milliseconds so the completion can be delivered, and
+gives up after `RULES_TIMEOUT` (`mod.md`). The store is a main-thread
+object, so the function refuses to run anywhere else.
+
+`store_dir` is unused on macOS: WebKit keeps compiled lists itself.
+
+```rust
 pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<ContentRules, String> {
     let mtm = MainThreadMarker::new().ok_or("content rules must be installed on the main thread")?;
     let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or("no content rule list store")?;
@@ -200,3 +284,9 @@ pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<Cont
         run_loop.runUntilDate(&until);
     }
 }
+```
+
+Unlike the Linux version, nothing is leaked when the wait runs out. The
+completion block holds its own reference to `result`, and WebKit keeps the
+block until it calls it, so a late completion writes to memory that is
+still alive.

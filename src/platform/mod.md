@@ -1,0 +1,65 @@
+# Platform: the boundary around engine- and OS-specific code
+
+The browser embeds the operating system's own WebKit through tao (windows)
+and wry (web views). wry hides most of the differences between platforms,
+but not all of them. Everything the browser needs that wry doesn't give it
+the same way everywhere lives behind this boundary, in one module per
+platform (D49):
+
+- the **container** the views are placed in, and how a view is moved and
+  sized inside it;
+- the **content rules**: compiling the request policy's content-blocking
+  rules (see `content_rules.rs`) and attaching them to a content view;
+- **engine settings** wry doesn't expose, which harden a content view;
+- following a view's **address and history**, and asking where back or
+  forward would go;
+- **stopping a load**, and waking the event loop at a deadline.
+
+On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
+WKWebView. Windows is designed for but not built (D49): a Windows module
+using WebView2 would be a third file here offering the same items, so that
+no shared code has to change. There is no Windows branch yet, so the browser
+itself doesn't compile for Windows. This module is declared in `main.rs`,
+not in the library (`lib.rs`), which is what lets the shared library be
+compiled for Windows as a check.
+
+The two modules don't offer exactly the same items. Both offer `Container`,
+`ContentRules`, `UrlWatch`, `compile_content_rules`, `harden_content_view`,
+`history_url`, `install_url_watch`, `place`, `stop` and `wake_at`. Linux
+also offers `install_navigation_hook`, `install_main_load_hook` and
+`MainLoad`, because WebKitGTK says more about a navigation than wry passes
+on; `views.rs` uses them only on Linux and falls back to wry's own
+navigation hook elsewhere.
+
+## The shared timeout
+
+Both platforms compile the content rules by handing them to WebKit and
+waiting for its answer. The browser refuses to show web content without the
+rules (`main.rs` exits if they don't compile), so the wait has a limit
+rather than hanging the launch forever. Fifteen seconds is far longer than a
+compile normally takes; it is the same on both platforms, so it lives here.
+
+```rust
+pub const RULES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+```
+
+## Choosing the platform
+
+Exactly one platform module is compiled, chosen by the target operating
+system, and its items are re-exported, so the rest of the browser writes
+`platform::place` and never names a platform. The files these declarations
+load are `linux.rs` and `macos.rs` beside this module's own generated file,
+in `tangled/platform/`, which `build.rs` tangles from `linux.md` and
+`macos.md`.
+
+```rust
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+```

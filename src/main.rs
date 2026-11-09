@@ -6,8 +6,10 @@
 //! shell. The shown entry is placed beside the menu pane; the rest are hidden
 //! and keep running (D30).
 
+#[path = "../tangled/platform/mod.rs"]
 mod platform;
 mod testlog;
+#[path = "../tangled/views.rs"]
 mod views;
 
 use std::cell::RefCell;
