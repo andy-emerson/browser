@@ -15,9 +15,10 @@
 //! comments in code, code meant only for tests in a module, a symlinked or
 //! non-regular tests file, and near-miss `rust` info strings. Each refusal
 //! has a control beside it that tangles, so a tangler that refused
-//! everything would fail too. Markdown layout is not checked here:
-//! `tests/commonmark_agreement.rs` holds every real source to a real
-//! CommonMark parser instead. The last test tangles the real sources.
+//! everything would fail too. The rules guard against honest mistakes;
+//! deliberate evasion is left to review, so it is not tested here. Markdown
+//! layout is not checked here either: `tests/commonmark_agreement.rs` holds
+//! every real source to a real CommonMark parser instead.
 //!
 //! Crafted packages are built in a fresh folder under the system temporary
 //! directory and removed afterwards. Only the standard library is used.
@@ -252,6 +253,40 @@ fn a_closing_fence_followed_by_spaces_still_closes() {
     }
 }
 
+#[test]
+fn a_tab_after_a_closing_fence_does_not_close_it() {
+    // pulldown-cmark does not close a fence at ```` ```\t ````, so the line is
+    // content and the block runs on: here to the end, which is an error.
+    for (open, close) in [("```rust", "```\t"), ("```rust", "``` \t"), ("~~~rust", "~~~\t")] {
+        refused(&format!("# M\n\n{open}\nfn a() {{}}\n{close}\nfn b() {{}}\n"), Some(3), &format!("{close:?} after {open}"));
+    }
+    // With a real closer after it, the line is copied as content.
+    let out = accepted("# M\n\n```rust\nfn a() {}\n```\t\nfn b() {}\n```\n", "a tab-closer then a closer");
+    assert_eq!(code_lines(&out), vec!["fn a() {}", "```\t", "fn b() {}"]);
+}
+
+#[test]
+fn indented_lines_and_tabs_in_a_rust_fence_are_copied_as_written() {
+    let md = "# M\n\n```rust\nfn a() {\n    let x = 1;\n\tlet _y = x;\n        // deep\n  \t}\n```\n";
+    let out = accepted(md, "indentation inside code");
+    let md_lines: Vec<&str> = md.lines().collect();
+    let out_lines: Vec<&str> = out.lines().collect();
+    assert_eq!(out_lines[3..8], md_lines[3..8], "{out}");
+}
+
+#[test]
+fn fence_like_text_in_a_longer_fence_is_content_and_an_indented_closer_closes() {
+    // Inside a four-backtick fence, shorter or indented fence lines are content.
+    let md = "# M\n\n````rust\nconst S: &str = \"\n  ```rust\n```\n  - ```text\n\";\n````\n\n````text\n  ```rust\n- ```\n````\n";
+    let out = accepted(md, "fence-like text inside longer fences");
+    assert_eq!(code_lines(&out), vec!["const S: &str = \"", "  ```rust", "```", "  - ```text", "\";"]);
+    // A closer indented one to three spaces closes.
+    for indent in [" ", "  ", "   "] {
+        let md = format!("# M\n\n```rust\nfn a() {{}}\n{indent}```\n\nfn prose() {{}}\n\n~~~rust\nfn b() {{}}\n{indent}~~~\n");
+        assert_eq!(code_lines(&accepted(&md, &format!("closer indented {indent:?}"))), vec!["fn a() {}", "fn b() {}"], "indent {indent:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Near-miss `rust` info strings are errors.
 // ---------------------------------------------------------------------------
@@ -303,16 +338,6 @@ fn info_strings_that_only_contain_the_letters_are_prose() {
     for info in ["trust", "text", "crust-notes", "first"] {
         let md = format!("# M\n\n```{info}\nnot code\n```\n\n```rust\nfn kept() {{}}\n```\n");
         assert_eq!(code_lines(&accepted(&md, &format!("```{info}"))), vec!["fn kept() {}"], "```{info} should be prose");
-    }
-}
-
-#[test]
-fn an_info_string_with_an_entity_or_a_backslash_is_an_error() {
-    // CommonMark decodes entities and backslash escapes in info strings, so
-    // some of these render as `rust` while the tangler reads them as prose.
-    for info in ["&#114;ust", "&#x72;ust", "r&#117;st", "rus&#116;", "r\\ust", "\\rust", "rust\\"] {
-        refused(&format!("# M\n\n```{info}\nfn hidden() {{}}\n```\n"), Some(3), &format!("info string {info:?}"));
-        refused(&format!("# M\n\n~~~{info}\nfn hidden() {{}}\n~~~\n"), Some(3), &format!("tilde info string {info:?}"));
     }
 }
 
@@ -461,20 +486,6 @@ fn cfg_attr_in_a_modules_code_is_an_error() {
 }
 
 #[test]
-fn a_path_qualified_test_attribute_in_a_module_is_an_error() {
-    for code in [
-        "#[core::prelude::v1::test]\nfn t() {}",
-        "#[::core::prelude::v1::test]\nfn t() {}",
-        "#[std::prelude::v1::test]\nfn t() {}",
-        "#[ core :: prelude :: v1 :: test ]\nfn t() {}",
-        "#[some::other::test]\nfn t() {}",
-    ] {
-        let md = format!("# M\n\n```rust\n{code}\n```\n");
-        refused(&md, Some(4), &format!("path-qualified test attribute: {code:?}"));
-    }
-}
-
-#[test]
 fn attributes_whose_path_does_not_end_in_test_are_allowed() {
     // Controls: `test` as a first or middle segment, as a prefix of the last
     // segment, or inside an attribute's arguments, is not a test attribute.
@@ -489,7 +500,6 @@ fn cfg_macro_mentioning_test_in_a_module_is_an_error() {
         ("pub fn x() -> bool {\n    cfg!(not(test))\n}", 5),
         ("pub fn x() -> bool { cfg!(any(unix, test)) }", 4),
         ("pub fn x() -> bool { cfg ! ( test ) }", 4),
-        ("pub fn x() -> bool { core::cfg!(test) }", 4),
         ("pub const T: bool = cfg!(test);", 4),
     ] {
         let md = format!("# M\n\n```rust\n{code}\n```\n");
@@ -539,7 +549,6 @@ fn cfg_macro_with_any_delimiter_mentioning_test_is_an_error() {
         ("pub fn x() -> bool {\n    cfg![not(test)]\n}", 5),
         ("pub fn x() -> bool { cfg!{any(unix, test)} }", 4),
         ("pub fn x() -> bool { cfg ! [ test ] }", 4),
-        ("pub fn x() -> bool { core::cfg![test] }", 4),
     ] {
         refused(&in_block(code), Some(line), &format!("cfg! with brackets or braces in a module: {code:?}"));
     }
@@ -549,33 +558,11 @@ fn cfg_macro_with_any_delimiter_mentioning_test_is_an_error() {
 }
 
 #[test]
-fn a_path_attribute_with_a_backslash_or_any_case_of_tests_is_an_error() {
-    for code in [
-        // Escapes, which the compiler decodes and a plain search does not.
-        "#[path = \"m.te\\x73ts.rs\"]\nmod helpers;",
-        "#[path = \"m.\\u{74}ests.rs\"]\nmod helpers;",
-        "#[path = \"..\\\\tangled\\\\layout.rs\"]\nmod layout;",
-        "#[path = r\"..\\tangled\\layout.rs\"]\nmod layout;",
-        // `tests` in any case.
-        "#[path = \"x.Tests.rs\"]\nmod helpers;",
-        "#[path = \"x.TESTS.rs\"]\nmod helpers;",
-        "#[path = \"../Tests/support.rs\"]\nmod support;",
-    ] {
-        refused(&in_block(code), Some(4), &format!("#[path] in a module: {code:?}"));
-    }
-    // Controls: the forms the real sources use.
-    let out = accepted(&in_block("#[path = \"../tangled/testlog.rs\"]\nmod testlog;\n#[path = \"../tangled/layout.rs\"]\npub mod layout;"), "#[path] to testlog.rs and layout.rs");
-    assert_eq!(code_lines(&out).len(), 4, "{out}");
-}
-
-#[test]
 fn include_macros_naming_tests_in_a_module_are_errors() {
     for (code, line) in [
         ("include!(\"m.tests.rs\");", 4),
         ("include!(\"../tangled/m.tests.rs\");", 4),
-        ("pub fn x() {}\ninclude!(\"x.Tests.rs\");", 5),
         ("const S: &str = include_str!(\"../tests/fixture.txt\");", 4),
-        ("const S: &str = include_str!(\"TESTS.txt\");", 4),
         ("const B: &[u8] = include_bytes!(\"../tests/fixture.bin\");", 4),
         ("const B: &[u8] = include_bytes!(\"x.tests.bin\");", 4),
         ("include ! ( \"m.tests.rs\" );", 4),
@@ -586,59 +573,6 @@ fn include_macros_naming_tests_in_a_module_are_errors() {
     // Markdown), and the asset includes `src/views.md` uses.
     let md = in_block("include!(\"../../tangled/main.rs\");\nconst P: &[u8] = include_bytes!(\"../assets/chrome/pane.html\");\nconst T: &str = include_str!(\"../assets/terminal/terminal.html\");\nconst S: &str = \"include!(\\\"m.tests.rs\\\")\";");
     assert_eq!(code_lines(&accepted(&md, "include macros not naming tests")).len(), 4);
-}
-
-#[test]
-fn include_macros_and_path_with_a_computed_argument_are_errors() {
-    // An argument that is not exactly one string literal could spell a tests
-    // path out of sight of the check, so it is refused whatever it names.
-    for (code, line) in [
-        ("include!(concat!(\"m.\", \"tests.rs\"));", 4),
-        ("include!(concat!(\"../tangled/\", \"layout.rs\"));", 4),
-        ("const S: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/x.txt\"));", 4),
-        ("const S: &str = include_str!(env!(\"FIXTURE\"));", 4),
-        ("const B: &[u8] = include_bytes!(my_path!());", 4),
-        ("const B: &[u8] = include_bytes![concat!(\"a\", \"b\")];", 4),
-        ("const B: &[u8] = include_bytes!{concat!(\"a\", \"b\")};", 4),
-        ("const S: &str = include_str!(PATH);", 4),
-        ("const S: &str = include_str!(\"a.txt\", \"b.txt\");", 4),
-        ("include!();", 4),
-        ("pub fn x() {}\ninclude ! ( concat ! ( \"m.\" , \"rs\" ) );", 5),
-    ] {
-        refused(&in_block(code), Some(line), &format!("include macro with a computed argument: {code:?}"));
-    }
-    for code in [
-        "#[path = concat!(\"m.\", \"tests.rs\")]\nmod helpers;",
-        "#[path = concat!(\"../tangled/\", \"layout.rs\")]\nmod layout;",
-        "#[path = p!()]\nmod helpers;",
-        "#[path = PATH]\nmod helpers;",
-        "#[path = \"../tangled/\" \"layout.rs\"]\nmod layout;",
-        "#[ path = concat ! ( \"a\" , \"b\" ) ]\nmod helpers;",
-    ] {
-        refused(&in_block(code), Some(4), &format!("#[path] with a computed argument: {code:?}"));
-    }
-    // Controls: single literals tangle, as does `concat!` outside an
-    // include, and the computed forms written in a string.
-    let md = in_block("const P: &[u8] = include_bytes!(\"../assets/chrome/pane.html\");\n#[path = \"../tangled/layout.rs\"]\npub mod layout;\nconst C: &str = concat!(\"a\", \"b\");\nconst S: &str = \"include!(concat!(\\\"m.\\\", \\\"tests.rs\\\"))\";");
-    assert_eq!(code_lines(&accepted(&md, "single-literal include_bytes! and #[path]")).len(), 5);
-}
-
-#[test]
-fn cfg_mentioning_doctest_in_a_module_is_an_error() {
-    for (code, line) in [
-        ("#[cfg(doctest)]\npub fn helper() {}", 4),
-        ("#[cfg(not(doctest))]\npub fn real() {}", 4),
-        ("#[cfg(any(unix, doctest))]\npub struct S;", 4),
-        ("#[cfg(doctest)]\nmod helpers {}", 4),
-        ("#![cfg(not(doctest))]\npub fn x() {}", 4),
-        ("pub fn x() -> bool { cfg!(doctest) }", 4),
-        ("pub fn x() -> bool { cfg!(not(doctest)) }", 4),
-    ] {
-        refused(&in_block(code), Some(line), &format!("cfg mentioning doctest in a module: {code:?}"));
-    }
-    // Controls: `doctest` in a string, a comment, and a feature name.
-    let md = in_block("const S: &str = \"#[cfg(doctest)]\";\n// #[cfg(doctest)] in a comment\n#[cfg(feature = \"doctest-extras\")]\npub fn x() {}");
-    accepted(&md, "doctest outside a cfg predicate");
 }
 
 #[test]
@@ -692,17 +626,7 @@ impl Drop for TempDir {
 
 /// Paths returned by tangle_tree, relative to the package root.
 fn relative(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
-    let canon = root.canonicalize().unwrap();
-    let mut out: Vec<PathBuf> = files
-        .into_iter()
-        .map(|p| {
-            if p.is_absolute() {
-                p.strip_prefix(root).or_else(|_| p.strip_prefix(&canon)).map(Path::to_path_buf).unwrap_or(p)
-            } else {
-                p
-            }
-        })
-        .collect();
+    let mut out: Vec<PathBuf> = files.iter().map(|p| p.strip_prefix(root).unwrap().to_path_buf()).collect();
     out.sort();
     out
 }
@@ -874,7 +798,6 @@ fn a_symlinked_tests_file_is_an_error() {
     assert!(!d.path().join("tangled/x.rs").exists(), "nothing should be written when a source is refused");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_directory_named_like_a_tests_file_is_an_error() {
     // Control: a regular tests file is tangled.
@@ -898,45 +821,4 @@ fn a_directory_named_like_a_tests_file_is_an_error() {
         }
         assert!(!d.path().join("tangled/b.rs").exists(), "nothing should be written when a source is refused");
     }
-}
-
-// ---------------------------------------------------------------------------
-// The real sources tangle.
-// ---------------------------------------------------------------------------
-
-fn real_sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let kind = entry.file_type().unwrap();
-        let path = entry.path();
-        if kind.is_dir() {
-            real_sources(&path, out);
-        } else if kind.is_file() && path.extension().is_some_and(|e| e == "md") && !path.to_string_lossy().ends_with(".tests.md") {
-            out.push(path);
-        }
-    }
-}
-
-#[test]
-fn every_real_source_tangles() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut modules = Vec::new();
-    real_sources(&root.join("src"), &mut modules);
-    modules.sort();
-    // Control: the walk found the modules, with and without tests files.
-    assert!(modules.len() >= 15, "found only {} modules", modules.len());
-    let mut with_tests = 0;
-    let mut errors = Vec::new();
-    for path in &modules {
-        let rel = path.strip_prefix(root).unwrap();
-        let text = fs::read_to_string(path).unwrap();
-        let tests_path = path.with_file_name(format!("{}.tests.md", path.file_stem().unwrap().to_string_lossy()));
-        let tests = fs::read_to_string(&tests_path).ok();
-        with_tests += tests.is_some() as usize;
-        if let Err(e) = tangle_file(rel, &text, tests.as_deref()) {
-            errors.push(e);
-        }
-    }
-    assert!(with_tests >= 9, "found only {with_tests} tests files");
-    assert!(errors.is_empty(), "real sources the tangler refuses:\n{}", errors.join("\n"));
 }

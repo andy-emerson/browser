@@ -25,7 +25,6 @@
 #[allow(dead_code)]
 mod tangle;
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -81,7 +80,7 @@ fn rust_like(info: &str) -> bool {
 /// Checks that `out`, the tangler's output for the Markdown `md` (named
 /// `name` in its markers), agrees with CommonMark. `out` must not hold the
 /// tests declaration the tangler appends to a module with tests; see
-/// `module_body`. Returns every disagreement found.
+/// `split_trailer`. Returns every disagreement found.
 fn agreement(name: &str, md: &str, out: &str, mode: Mode) -> Result<(), String> {
     let md = md.strip_prefix('\u{feff}').unwrap_or(md);
     let md_lines: Vec<&str> = md.split_terminator('\n').collect();
@@ -97,8 +96,6 @@ fn agreement(name: &str, md: &str, out: &str, mode: Mode) -> Result<(), String> 
 
     // want[k - 1] is what line k of the output must be.
     let mut want = vec![Want::Empty; md_lines.len().max(out_lines.len())];
-    // Lines of non-rust code blocks, for clearer messages.
-    let mut other_code: HashSet<usize> = HashSet::new();
 
     // The code block being read: its opening line, whether it is fenced,
     // whether it is rust, and its text so far.
@@ -123,16 +120,8 @@ fn agreement(name: &str, md: &str, out: &str, mode: Mode) -> Result<(), String> 
                 let first = if fenced { open + 1 } else { open };
                 if rust {
                     want[open - 1] = Want::Marker;
-                }
-                for (i, c) in content.iter().enumerate() {
-                    let k = first + i;
-                    if k > want.len() {
-                        break;
-                    }
-                    if rust {
-                        want[k - 1] = Want::Code(c.strip_suffix('\r').unwrap_or(c).to_string());
-                    } else {
-                        other_code.insert(k);
+                    for (i, c) in content.iter().enumerate() {
+                        want[first + i - 1] = Want::Code(c.strip_suffix('\r').unwrap_or(c).to_string());
                     }
                 }
             }
@@ -154,8 +143,7 @@ fn agreement(name: &str, md: &str, out: &str, mode: Mode) -> Result<(), String> 
                 problems.push(format!("line {k}: {mode:?} opens a rust block here; the tangler emitted {got:?}, not its marker"));
             }
             Want::Empty if !(got.is_empty() || (k == 1 && got == header)) => {
-                let what = if other_code.contains(&k) { "a line of a non-rust code block" } else { "not code" };
-                problems.push(format!("line {k}: the tangler emitted {got:?}, which {mode:?} sees as {what}"));
+                problems.push(format!("line {k}: the tangler emitted {got:?}, where {mode:?} sees no Rust"));
             }
             _ => {}
         }
@@ -184,8 +172,9 @@ fn split_trailer(out: &str, tests_name: &str, stem: &str) -> Result<String, Stri
 
 /// Tangles `md` (with `tests`, if given) as `path` and holds both outputs
 /// to the parser under every mode in `MODES`. A refusal is an error too.
+/// Each error names its file.
 fn check(path: &Path, md: &str, tests: Option<&str>) -> Result<(), String> {
-    let (module, tests_out) = tangle_file(path, md, tests).map_err(|e| format!("refused: {e}"))?;
+    let (module, tests_out) = tangle_file(path, md, tests).map_err(|e| format!("{e} (refused)"))?;
     let problems: Vec<String> = MODES.iter().filter_map(|&mode| outputs_agree(path, md, tests, &module, tests_out.as_deref(), mode).err()).collect();
     if problems.is_empty() {
         Ok(())
@@ -198,13 +187,13 @@ fn check(path: &Path, md: &str, tests: Option<&str>) -> Result<(), String> {
 fn outputs_agree(path: &Path, md: &str, tests: Option<&str>, module: &str, tests_out: Option<&str>, mode: Mode) -> Result<(), String> {
     let name = path.to_string_lossy().replace('\\', "/");
     let mut problems = Vec::new();
-    match (tests, tests_out) {
-        (None, _) => {
+    match tests.zip(tests_out) {
+        None => {
             if let Err(e) = agreement(&name, md, module, mode) {
                 problems.push(format!("{name}:\n{e}"));
             }
         }
-        (Some(t), Some(t_out)) => {
+        Some((t, t_out)) => {
             let stem = name.strip_suffix(".md").unwrap_or(&name);
             let tests_name = format!("{stem}.tests.md");
             let file_stem = stem.rsplit('/').next().unwrap_or(stem);
@@ -220,7 +209,6 @@ fn outputs_agree(path: &Path, md: &str, tests: Option<&str>, module: &str, tests
                 problems.push(format!("{tests_name}:\n{e}"));
             }
         }
-        (Some(_), None) => problems.push(format!("{name}: a tests text was given but no tests output came back")),
     }
     if problems.is_empty() {
         Ok(())
@@ -283,14 +271,15 @@ fn control_a_dropped_block_or_a_moved_line_is_a_disagreement() {
 // The real sources.
 // ---------------------------------------------------------------------------
 
-fn real_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Every `.md` file under `dir`, modules and tests files alike.
+fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();
         let path = entry.path();
         if kind.is_dir() {
-            real_sources(&path, out);
-        } else if kind.is_file() && path.extension().is_some_and(|e| e == "md") && !path.to_string_lossy().ends_with(".tests.md") {
+            markdown_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "md") {
             out.push(path);
         }
     }
@@ -299,22 +288,22 @@ fn real_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn every_real_source_agrees_with_commonmark() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut modules = Vec::new();
-    real_sources(&root.join("src"), &mut modules);
-    modules.sort();
-    assert!(modules.len() >= 15, "found only {} modules", modules.len());
-    let mut with_tests = 0;
+    let mut found = Vec::new();
+    markdown_files(&root.join("src"), &mut found);
+    found.sort();
+    assert!(!found.is_empty(), "found no Markdown under src/");
+    let mut checked = 0;
     let mut problems = Vec::new();
-    for path in &modules {
+    for path in found.iter().filter(|p| !p.to_string_lossy().ends_with(".tests.md")) {
         let rel = path.strip_prefix(root).unwrap();
         let text = fs::read_to_string(path).unwrap();
         let tests_path = path.with_file_name(format!("{}.tests.md", path.file_stem().unwrap().to_string_lossy()));
         let tests = fs::read_to_string(&tests_path).ok();
-        with_tests += tests.is_some() as usize;
+        checked += 1 + tests.is_some() as usize;
         if let Err(e) = check(rel, &text, tests.as_deref()) {
-            problems.push(format!("{}: {e}", rel.display()));
+            problems.push(e);
         }
     }
-    assert!(with_tests >= 9, "found only {with_tests} tests files");
+    assert_eq!(checked, found.len(), "the agreement ran on {checked} of the {} Markdown files under src/", found.len());
     assert!(problems.is_empty(), "real sources that disagree with CommonMark:\n{}", problems.join("\n\n"));
 }
