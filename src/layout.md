@@ -156,16 +156,54 @@ pub struct Arrangement {
     pub right: Option<Rect>,
 }
 
+```
+
+`arrange` takes the bar, pane and area from `compute`, then places the views
+in the area. A split rounds the left page's share to whole pixels and gives
+the right page the rest, so the views tile the area with no pixel lost, and
+neither page narrows as the window widens. The left page is clamped so both
+pages keep `MIN_PAGE_WIDTH`; the float-to-integer cast saturates (NaN becomes
+0, infinities the ends), so every ratio lands somewhere in range. An area too
+narrow for two minimum pages is split equally instead.
+
+```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
-    todo!()
+    let l = compute(window_width, window_height, pane_open);
+    let area = l.content;
+    let page = |x, width| Rect { x, width, ..area };
+    let (left, divider, right) = match content {
+        Content::None => (None, None, None),
+        Content::Single => (Some(area), None, None),
+        Content::Split { ratio } => {
+            let available = area.width - DIVIDER_WIDTH;
+            let left = if available < 2 * MIN_PAGE_WIDTH {
+                available / 2
+            } else {
+                ((ratio * available as f64).round() as u32).clamp(MIN_PAGE_WIDTH, available - MIN_PAGE_WIDTH)
+            };
+            let divider_x = area.x + left;
+            (
+                Some(page(area.x, left)),
+                Some(page(divider_x, DIVIDER_WIDTH)),
+                Some(page(divider_x + DIVIDER_WIDTH, available - left)),
+            )
+        }
+    };
+    Arrangement { bar: l.bar, pane: l.pane, area, left, divider, right }
 }
 ```
 
 `ratio_at` turns a drag into a ratio: given the pointer's x in window
 coordinates, the ratio whose split centres the divider on it, once clamped.
+The left page would end half a divider left of x; its share of the available
+width is the ratio, kept between 0 and 1 (`arrange` applies the minimums).
+The height plays no part, so any is passed to `compute`.
 
 ```rust
 pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
-    todo!()
+    let area = compute(window_width, 0, pane_open).content;
+    let available = (area.width - DIVIDER_WIDTH) as f64;
+    let left = x - area.x as f64 - DIVIDER_WIDTH as f64 / 2.0;
+    (left / available).clamp(0.0, 1.0)
 }
 ```
