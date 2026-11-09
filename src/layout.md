@@ -112,3 +112,60 @@ pub fn compute(window_width: u32, window_height: u32, pane_open: bool) -> Layout
     }
 }
 ```
+
+## Rows: one page, two pages, or none
+
+A selected row shows one page full width, or two pages side by side with left
+on the left (D37). With no row selected there are no content views, and the
+empty view shows (D54). Between the two pages of a split is the divider, a
+thin native strip that the user drags (D39; spike T3).
+
+```rust
+pub const DIVIDER_WIDTH: u32 = 6;
+pub const MIN_PAGE_WIDTH: u32 = 200;
+```
+
+What the content area holds. A split's `ratio` is the left page's share of
+the width the two pages have between them (the area less the divider). It
+starts at 0.5 (D39), and any value, even NaN, is accepted and clamped when
+laid out.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Content {
+    None,
+    Single,
+    Split { ratio: f64 },
+}
+```
+
+An arrangement is a layout with the content area divided for what it holds.
+`bar` and `pane` are as in `Layout`, and `area` is `Layout`'s `content`: the
+whole content area, where the empty view shows when nothing is selected.
+`left`, `divider` and `right` are the views placed in it: `left` alone for a
+single page, all three for a split, and none for no row.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrangement {
+    pub bar: Rect,
+    pub pane: Option<Rect>,
+    pub area: Rect,
+    pub left: Option<Rect>,
+    pub divider: Option<Rect>,
+    pub right: Option<Rect>,
+}
+
+pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
+    todo!()
+}
+```
+
+`ratio_at` turns a drag into a ratio: given the pointer's x in window
+coordinates, the ratio whose split centres the divider on it, once clamped.
+
+```rust
+pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
+    todo!()
+}
+```
