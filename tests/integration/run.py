@@ -1735,62 +1735,96 @@ def scenario_signals():
         check(f"{name}: the file holds the page's new title after it", LATE in final, final)
 
 
+def sigterm_caught(pid):
+    """Whether /proc says `pid` catches SIGTERM (its SigCgt mask), or None
+    if the process is gone."""
+    import signal as sigmod
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("SigCgt:"):
+                return bool(int(line.split()[1], 16) & (1 << (sigmod.SIGTERM - 1)))
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return None
+
+
+def signal_during_startup(delay):
+    """Launches the browser with a fresh data folder and sends its process
+    SIGTERM. With `delay` a number, the signal is sent that many seconds
+    after /proc first shows the process catching SIGTERM (the first line of
+    main has run); with `delay` None, as soon as the browser's process is
+    seen, before it catches it. Returns what was observed."""
+    import signal as sigmod
+    data = WORK / f"sig-start-{time.time_ns()}"
+    log = WORK / f"events-{time.time_ns()}.log"
+    env = clean_env({"UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
+                     "UB_EXIT_AFTER_MS": "60000"})
+    proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    seen = {"pid": None, "caught_at_send": None, "sent_after": None, "code": None, "secs": None}
+    try:
+        want, end = os.path.realpath(BIN), time.time() + 10
+        while time.time() < end and not seen["pid"]:
+            for p in Path("/proc").iterdir():
+                if p.name.isdigit():
+                    try:
+                        if os.path.realpath(p / "exe") == want and os.getsid(int(p.name)) == proc.pid:
+                            seen["pid"] = int(p.name)
+                            break
+                    except OSError:
+                        pass
+            if not seen["pid"]:
+                time.sleep(0.001)
+        pid = seen["pid"]
+        if pid and delay is not None:
+            while time.time() < end and sigterm_caught(pid) is False:
+                time.sleep(0.001)
+            t_caught = time.time()
+            time.sleep(max(0, t_caught + delay - time.time()))
+            seen["sent_after"] = round(time.time() - t_caught, 3)
+        if pid:
+            seen["caught_at_send"] = sigterm_caught(pid)
+            os.kill(pid, sigmod.SIGTERM)
+            t0 = time.time()
+            try:
+                seen["code"] = proc.wait(timeout=10)
+                seen["secs"] = round(time.time() - t0, 2)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, 9)
+            proc.wait(timeout=10)
+        for _ in range(50):
+            if not xdo("search", "--name", "Untitled Browser"):
+                break
+            time.sleep(0.1)
+    ev = [e["event"] for e in events(log)]
+    seen["stage"] = "rules installed" if "content-rules-installed" in ev else "before the rules were installed"
+    seen["saved"] = (data / "navigator.toml").exists()
+    return seen
+
+
 def scenario_signal_at_startup():
     """A termination signal during startup still exits cleanly: with a
-    fresh data folder, SIGTERM is sent to the browser's process 0.05, 0.1,
-    0.2 and 0.4 s after it starts (when its process is first seen), and its
-    exit status must be 0 each time. Timed from outside; whether the file
-    was written is reported, not checked (at the earliest points there may
-    be nothing to save yet)."""
-    import signal as sigmod
-    for delay in [0.05, 0.1, 0.2, 0.4]:
-        data = WORK / f"sig-start-{time.time_ns()}"
-        log = WORK / f"events-{time.time_ns()}.log"
-        env = clean_env({"UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
-                         "UB_EXIT_AFTER_MS": "60000"})
-        proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        seen = {"pid": None, "sent_after": None, "code": None, "secs": None}
-        try:
-            want, end = os.path.realpath(BIN), time.time() + 10
-            while time.time() < end and not seen["pid"]:
-                for p in Path("/proc").iterdir():
-                    if p.name.isdigit():
-                        try:
-                            if os.path.realpath(p / "exe") == want and os.getsid(int(p.name)) == proc.pid:
-                                seen["pid"] = int(p.name)
-                                break
-                        except OSError:
-                            pass
-                time.sleep(0.005)
-            t_seen = time.time()
-            if seen["pid"]:
-                time.sleep(max(0, t_seen + delay - time.time()))
-                seen["sent_after"] = round(time.time() - t_seen, 3)
-                os.kill(seen["pid"], sigmod.SIGTERM)
-                t0 = time.time()
-                try:
-                    seen["code"] = proc.wait(timeout=10)
-                    seen["secs"] = round(time.time() - t0, 2)
-                except subprocess.TimeoutExpired:
-                    pass
-        finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, 9)
-                proc.wait(timeout=10)
-            for _ in range(50):
-                if not xdo("search", "--name", "Untitled Browser"):
-                    break
-                time.sleep(0.1)
-        ev = [e["event"] for e in events(log)]
-        stage = "rules installed" if "content-rules-installed" in ev else "before the rules were installed"
-        saved = (data / "navigator.toml").exists()
-        check(f"SIGTERM {delay} s into startup: control: the browser's process was found and signalled",
-              seen["pid"] is not None and seen["sent_after"] is not None, seen)
-        check(f"SIGTERM {delay} s into startup: the browser exits",
-              seen["secs"] is not None, seen)
-        check(f"SIGTERM {delay} s into startup: it exits cleanly (status 0)", seen["code"] == 0,
-              f"status {seen['code']}, sent {seen['sent_after']} s after start, {stage}, navigator.toml written: {saved}")
+    fresh data folder, SIGTERM is sent to the browser's process 0, 0.05, 0.1
+    and 0.2 s after /proc first shows it catching SIGTERM (so the first line
+    of main has run; before that, while its libraries load, no code of the
+    browser's can catch it), and its exit status must be 0 each time.
+    Whether the file was written is reported, not checked (early on there
+    may be nothing to save yet). A signal sent before the handler exists is
+    run once as a reported control: it may end with 143."""
+    for delay in [0, 0.05, 0.1, 0.2]:
+        r = signal_during_startup(delay)
+        label = f"SIGTERM {delay} s after the handler appears"
+        check(f"{label}: control: the browser's process was found, caught SIGTERM, and was signalled",
+              r["pid"] is not None and r["caught_at_send"] is True and r["sent_after"] is not None, r)
+        check(f"{label}: the browser exits", r["secs"] is not None, r)
+        check(f"{label}: it exits cleanly (status 0)", r["code"] == 0,
+              f"status {r['code']}, sent {r['sent_after']} s after, {r['stage']}, navigator.toml written: {r['saved']}")
+    r = signal_during_startup(None)
+    print(f"     (reported, not checked) SIGTERM before the handler: caught at send {r['caught_at_send']}, "
+          f"status {r['code']}, {r['stage']}")
 
 
 def scenario_test_hooks():
