@@ -321,8 +321,9 @@ fn extreme_ratios_leave_both_pages_the_minimum() {
 }
 ```
 
-NaN is laid out like any other ratio: it tiles the area and keeps both pages
-at the minimum, without panicking. Which place it gets is not pinned.
+NaN is laid out like any other ratio, without panicking: it tiles the area,
+and the pages are at least the minimum where there's room, equal otherwise.
+Which place it gets is not pinned.
 
 ```rust
 #[test]
@@ -413,10 +414,76 @@ fn dragging_to_the_middle_is_fifty_fifty() {
 }
 ```
 
+`ratio_at` returns a ratio that is on screen: never NaN, and within the range
+the minimum widths allow at the current geometry, so the ratio kept for the
+split is the one the user sees. `ratio_range` is that range where the area has
+room for two minimum pages: from a minimum left page to a minimum right page,
+as shares of the available width. Where it hasn't, there is no range, and
+`ratio_at` returns 0.5. `assert_on_screen` checks a ratio against it, allowing
+for floating-point rounding.
+
+```rust
+fn ratio_range(w: u32, pane_open: bool) -> Option<(f64, f64)> {
+    let avail = available(compute(w, MIN_HEIGHT, pane_open).content);
+    (avail >= 2 * MIN_PAGE_WIDTH).then(|| {
+        let (min, avail) = (MIN_PAGE_WIDTH as f64, avail as f64);
+        (min / avail, (avail - min) / avail)
+    })
+}
+
+fn assert_on_screen(w: u32, pane_open: bool, x: f64, ratio: f64) {
+    const EPSILON: f64 = 1e-9;
+    match ratio_range(w, pane_open) {
+        Some((lo, hi)) => assert!(
+            ratio >= lo - EPSILON && ratio <= hi + EPSILON,
+            "w {w}, pane {pane_open}, x {x}: ratio {ratio} outside {lo}..={hi}"
+        ),
+        None => assert_eq!(ratio, 0.5, "w {w}, pane {pane_open}, x {x}"),
+    }
+}
+```
+
+Dragging to the far left of a 1200-pixel window gives the ratio of a minimum
+left page, not 0; the far right gives that of a minimum right page, not 1.
+Infinite and huge x are the same ends.
+
+```rust
+#[test]
+fn dragging_past_the_ends_gives_the_ends_of_the_range() {
+    for pane_open in [false, true] {
+        let (lo, hi) = ratio_range(1200, pane_open).unwrap();
+        let avail = available(compute(1200, 800, pane_open).content);
+        for x in [-1e9, -1e300, f64::NEG_INFINITY, -1.0, 0.0] {
+            let ratio = ratio_at(1200, pane_open, x);
+            assert!((ratio - lo).abs() < 1e-9, "x {x}: ratio {ratio}, want {lo}");
+            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, MIN_PAGE_WIDTH, "x {x}");
+        }
+        for x in [1e9, 1e300, f64::INFINITY, 1200.0, 5000.0] {
+            let ratio = ratio_at(1200, pane_open, x);
+            assert!((ratio - hi).abs() < 1e-9, "x {x}: ratio {ratio}, want {hi}");
+            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, avail - MIN_PAGE_WIDTH, "x {x}");
+        }
+    }
+}
+```
+
+A NaN x gives 0.5, at any geometry: wide, narrow, and below the minimum.
+
+```rust
+#[test]
+fn a_nan_drag_gives_fifty_fifty() {
+    for pane_open in [false, true] {
+        for w in [0, MIN_WIDTH, 700, 1200, 2560] {
+            assert_eq!(ratio_at(w, pane_open, f64::NAN), 0.5, "w {w}, pane {pane_open}");
+        }
+    }
+}
+```
+
 Across every x from well left of the window to well right of it, at several
-widths and with the pane open and closed, `ratio_at` gives a ratio between 0
-and 1, and its split centres the divider on x clamped to where the divider can
-go: no closer to either edge of the area than a minimum page and half the
+widths and with the pane open and closed, `ratio_at` gives a ratio on screen,
+and its split centres the divider on x clamped to where the divider can go:
+no closer to either edge of the area than a minimum page and half the
 divider. Over the pane, or left of the window, that is the leftmost place.
 
 ```rust
@@ -432,7 +499,7 @@ fn every_drag_centres_the_divider_once_clamped() {
             for step in -400..=(w as i32 + 400) {
                 let x = step as f64 + 0.25;
                 let ratio = ratio_at(w, pane_open, x);
-                assert!((0.0..=1.0).contains(&ratio), "x {x}: ratio {ratio}");
+                assert_on_screen(w, pane_open, x, ratio);
                 let a = split(w, 800, pane_open, ratio);
                 assert_tiles(&a);
                 assert_minimums(&a);
@@ -444,15 +511,15 @@ fn every_drag_centres_the_divider_once_clamped() {
 }
 ```
 
-Where the area is too narrow for two minimum pages, any drag gives a ratio
-between 0 and 1 without panicking, and the split stays equal.
+Where the area is too narrow for two minimum pages, any drag gives 0.5
+without panicking, and the split stays equal.
 
 ```rust
 #[test]
 fn dragging_in_a_narrow_area_stays_equal() {
-    for x in [-100.0, 0.0, 300.0, 370.0, 479.0, 2000.0] {
+    for x in [f64::NEG_INFINITY, -100.0, 0.0, 300.0, 370.0, 479.0, 2000.0, f64::INFINITY] {
         let ratio = ratio_at(MIN_WIDTH, true, x);
-        assert!((0.0..=1.0).contains(&ratio), "x {x}: ratio {ratio}");
+        assert_eq!(ratio, 0.5, "x {x}");
         let a = split(MIN_WIDTH, MIN_HEIGHT, true, ratio);
         assert_tiles(&a);
         assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
@@ -496,8 +563,10 @@ doesn't:
 
 - the views tile the area exactly, and stay within the window as laid out
   (windows below the minimum are laid out at the minimum and clipped);
-- the minimums hold, and the left page has its share of the width to within
-  a pixel;
+- the minimums hold;
+- where the area is wide enough for two minimum pages, the left page has its
+  share of the width to within a pixel (where it isn't, the split is equal,
+  and the share is not checked);
 - as the window widens by a pixel, neither page narrows, and together they
   widen by exactly that pixel.
 
@@ -543,6 +612,39 @@ fn single_and_none_hold_at_every_width() {
             assert_eq!((a.left, a.divider, a.right), (Some(area), None, None));
             let a = arrange(w, 800, pane_open, Content::None);
             assert_eq!((a.area, a.left, a.divider, a.right), (area, None, None, None));
+        }
+    }
+}
+```
+
+### Very wide windows
+
+No window is this wide, but nothing in the arithmetic should overflow or
+panic on the way to `u32::MAX`. At widths doubling from 3000 up to the
+largest, and at the largest itself, every row tiles its area, the minimums
+hold, and every drag gives a ratio on screen.
+
+```rust
+#[test]
+fn very_wide_windows_still_tile() {
+    let widths = std::iter::successors(Some(3000u32), |w| w.checked_mul(2))
+        .chain([u32::MAX - 1, u32::MAX]);
+    for w in widths {
+        for pane_open in [false, true] {
+            let area = compute(w, 800, pane_open).content;
+            assert_eq!(arrange(w, 800, pane_open, Content::Single).left, Some(area));
+            for ratio in RATIOS.into_iter().chain([f64::NAN]) {
+                let a = split(w, 800, pane_open, ratio);
+                assert_tiles(&a);
+                assert_minimums(&a);
+            }
+            for x in [f64::NEG_INFINITY, 0.0, w as f64 / 2.0, w as f64, f64::INFINITY, f64::NAN] {
+                let ratio = ratio_at(w, pane_open, x);
+                assert_on_screen(w, pane_open, x, ratio);
+                let a = split(w, 800, pane_open, ratio);
+                assert_tiles(&a);
+                assert_minimums(&a);
+            }
         }
     }
 }
