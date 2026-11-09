@@ -162,6 +162,20 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
         m(&around(body));
     }
 
+    // Claim 14: controls.
+    for body in [
+        "A `Vec<u8>` here.",
+        "A `Vec<u8>` here,\nand `Option<T>` there,\nand plain text.",
+        "- item `Vec<u8>`\n  wrap `Box<T>`",
+        "# Heading `Vec<u8>`",
+        "| `Vec<u8>` | b |\n|---|---|",
+        "A note[^1] mid-line.",
+        "Text with [^1]: mid-line.",
+        "Use `<!-- -->` sparingly",
+    ] {
+        m(&around(body));
+    }
+
     // Modules with tests texts.
     let mut t = |md: &str, tests: &str| c.push((md.to_string(), Some(tests.to_string())));
     t("# M\n\n```rust\npub fn x() -> u32 { 1 }\n```\n", "# M: tests\n\n```rust\nuse super::*;\n\n#[test]\nfn one() { assert_eq!(x(), 1); }\n```\n");

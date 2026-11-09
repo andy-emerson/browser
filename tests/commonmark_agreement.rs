@@ -475,6 +475,74 @@ fn the_latest_reviews_cases_are_refused_or_agree() {
     assert!(problems.is_empty(), "{} of {} review cases fail:\n\n{}", problems.len(), bodies.len(), problems.join("\n\n"));
 }
 
+/// The eighth review's cases (claim 14 in `tests/tangle.rs`): a backtick
+/// left open on one line, spans split by a GFM table, footnote definitions,
+/// and the reviewer's ordinary-prose controls. Each is refused, or agrees
+/// under both modes. They are whole documents, without `around`.
+#[test]
+fn the_eighth_reviews_cases_are_refused_or_agree() {
+    let cases = [
+        "a `\n#b `<x>` c\n",
+        "a `\n__\nb `<x>` c\n",
+        "a `\n**\nb `<x>` c\n",
+        "a `\n= =\nb `<x>` c\n",
+        "a `\n*\nb `<x>` c\n",
+        "a `\n+\nb `<x>` c\n",
+        "a `\n1.\nb `<x>` c\n",
+        "a `\n2. b `<x>` c\n",
+        "a `\n2) b `<x>` c\n",
+        "> a `\nb `<x>` c\n",
+        "> - a `\nb `<x>` c\n",
+        "- > a `\n  > b `<x>` c\n",
+        "- a `\n==\nb `<x>` c\n",
+        "> a `\nb\n===\nc `<x>` d\n",
+        "[a]: /u '`'\nb `\n`<x>` c\n",
+        "[a]: /u\n'`'\nb `\n`<x>` c\n",
+        "| h | i |\n|---|---|\n| `a | <x> b` |\n",
+        "h | i\n--|--\n`a | <x> b`\n",
+        "[^a]: x `\ny `<x>` z\n",
+        "- a\n\n  b `\n  `<x>` c\n",
+        "#[^1]: a\n[^1]: ~~~rust\n",
+        "[^1]: ```rust\nfn hidden(){}\n",
+        "\\<b> x\n",
+        "&lt;b&gt; x\n",
+        "`` `<b>` ``\n",
+        "``a`<b>`\n",
+        "`a``<b>``\n",
+        "- `a\n  <b>` x\n",
+        "> `a\n> <b>` x\n",
+        "[`<b>`](u)\n",
+        "[a`](u) `<b>`\n",
+        "Title `<b>`\n===\n",
+        "Title `\n<b>`\n---\n",
+        "> a\n`<b>`\n",
+        "`Vec<u8>` in a span\n",
+        "a < b and c > d\n",
+        "<= and >= here: x <= y\n",
+        "an arrow -> and <- too\n",
+        "a span `Vec<\nu8>` wraps\n",
+        "a span `Option<T>` and\n`Vec<u8>` again\n",
+        "x <3 y\n",
+        "see https://example.com/a\n",
+        "Use `<!-- -->` sparingly\n",
+        "a\\` then `Vec<u8>`\n",
+        "- item `Vec<u8>`\n  wrap `Box<T>`\n",
+        "# Heading `Vec<u8>`\n",
+        "| `Vec<u8>` | b |\n|---|---|\n",
+        "a <_x> b\n",
+        "a <-x and <-> \n",
+    ];
+    let mut problems = Vec::new();
+    for md in cases {
+        match check(Path::new(MD), md, None) {
+            Outcome::Agrees | Outcome::Refused(_) => {}
+            Outcome::Disagrees(e) => problems.push(format!("{md:?}: accepted, but disagrees:\n{e}")),
+            Outcome::Panicked(e) => problems.push(format!("{md:?}: the tangler panicked: {e}")),
+        }
+    }
+    assert!(problems.is_empty(), "{} of {} cases fail:\n\n{}", problems.len(), cases.len(), problems.join("\n\n"));
+}
+
 /// A tab after a fence's characters: pulldown-cmark does not close a fence
 /// there, so the tangler must refuse every such line rather than close it.
 #[test]
@@ -589,7 +657,64 @@ fn gen_line(r: &mut Rng, prev: Option<&str>) -> (String, String) {
     (line, cont)
 }
 
+/// Prefixes a line of a multi-line pattern may carry.
+const PATTERN_PREFIX: &[&str] = &["", "", "", "> ", ">", "- ", "  ", "- > ", "  > ", "> - ", "1. ", "   "];
+
+/// Lines that the tangler might take for paragraph boundaries where
+/// CommonMark does not, or the reverse.
+const BOUNDARY: &[&str] = &[
+    "#x", "#b", "# h", "__", "**", "= =", "===", "==", "---", "-", "*", "+", "1.", "2. b", "2) b", "> b", ">b", "b", "   b", "[a]: /u '`'", "[a]: /u", "'`'",
+    "[a]: /u\n'`'", "- b", "  > b", "", "~~~", "a ` b ` c",
+];
+
+/// The multi-line patterns of claim 14: an odd backtick, boundary-like
+/// lines, then a span holding `<x>`; table rows with spans and pipes; and
+/// footnote definitions.
+fn gen_pattern(r: &mut Rng) -> Vec<String> {
+    let mut lines = Vec::new();
+    match r.below(3) {
+        0 => {
+            let opener = ["a `", "a ``", "`a", "a\\`", "[a`](u)"][r.below(5)];
+            lines.push(format!("{}{opener}", r.pick(PATTERN_PREFIX)));
+            for _ in 0..r.below(3) {
+                lines.push(format!("{}{}", r.pick(PATTERN_PREFIX), r.pick(BOUNDARY)));
+            }
+            let closer = ["b `<x>` c", "`<x>` c", "b ` <x> c", "b `` <x>` c", "<x>` c", "b `Vec<u8>` c"][r.below(6)];
+            lines.push(format!("{}{closer}", r.pick(PATTERN_PREFIX)));
+        }
+        1 => {
+            let lead = ["| ", "", "|"][r.below(3)];
+            let tail = [" |", "", "|"][r.below(3)];
+            lines.push(format!("{lead}h | i{tail}"));
+            lines.push(format!("{lead}---|---{tail}"));
+            for _ in 0..1 + r.below(2) {
+                let cell = ["`a | <x> b`", "`<x>`", "`a|b`", "a `b | c` <x>", "`Vec<u8>`", "x", "`a \\| <x>`"][r.below(7)];
+                lines.push(format!("{lead}{cell} | c{tail}"));
+            }
+        }
+        _ => {
+            if r.below(2) == 0 {
+                lines.push("#[^1]: a".to_string());
+            }
+            let def = ["[^1]: a", "[^1]: ~~~rust", "[^1]: ```rust", "[^a]: x `", "[^1]:", "[^1]:     fn hidden(){}"][r.below(6)];
+            lines.push(format!("{}{def}", r.pick(PATTERN_PREFIX)));
+            for _ in 0..r.below(3) {
+                lines.push([ "fn hidden(){}", "    fn hidden(){}", "~~~", "```", "  more", "y `<x>` z", ""][r.below(7)].to_string());
+            }
+        }
+    }
+    lines
+}
+
 fn gen_doc(r: &mut Rng) -> String {
+    if r.below(3) == 0 {
+        let mut lines = gen_pattern(r);
+        if r.below(2) == 0 {
+            let at = r.below(lines.len() + 1);
+            lines.insert(at, "```rust\nfn shown(){}\n```".to_string());
+        }
+        return lines.join("\n") + "\n";
+    }
     let n = 1 + r.below(5);
     let mut lines = Vec::new();
     let mut prev: Option<String> = None;

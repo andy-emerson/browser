@@ -1526,3 +1526,95 @@ fn angle_brackets_that_are_not_html_are_fine() {
         assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Claim 14: a `<` counts as inside a code span only when CommonMark agrees.
+// The tangler's idea of where a paragraph starts and ends differs from
+// CommonMark's, so a backtick left open on one line can pair with a later
+// one. The rule these cases pin: in a stretch between blank lines or
+// fences, a `<` counts as inside a span only when every line of the stretch
+// pairs all its backticks on its own line and no backslash comes before a
+// backtick; and a span holding both `<` and `|` is refused (a GFM table
+// splits it at the pipe). A footnote definition (text after the containers
+// starting with `[^`) is refused, since the project never writes one.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_backtick_left_open_on_one_line_does_not_make_a_later_lt_safe() {
+    let bodies: Vec<String> = [
+        // CommonMark ends the paragraph (or not) where the tangler does not.
+        "a `\n#b `<x>` c",
+        "a `\n__\nb `<x>` c",
+        "a `\n**\nb `<x>` c",
+        "a `\n= =\nb `<x>` c",
+        "a `\n*\nb `<x>` c",
+        "a `\n+\nb `<x>` c",
+        "a `\n1.\nb `<x>` c",
+        "a `\n2. b `<x>` c",
+        "a `\n2) b `<x>` c",
+        "> a `\nb `<x>` c",
+        "> - a `\nb `<x>` c",
+        "- > a `\n  > b `<x>` c",
+        "- a `\n==\nb `<x>` c",
+        "> a `\nb\n===\nc `<x>` d",
+        "[a]: /u '`'\nb `\n`<x>` c",
+        "[a]: /u\n'`'\nb `\n`<x>` c",
+        "- a\n\n  b `\n  `<x>` c",
+        // GFM tables split a span at a pipe.
+        "| h | i |\n|---|---|\n| `a | <x> b` |",
+        "h | i\n--|--\n`a | <x> b`",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    all_refused(&bodies, "a `<` after an unpaired backtick, or in a span with a pipe");
+}
+
+#[test]
+fn a_footnote_definition_is_an_error() {
+    let bodies: Vec<String> = [
+        "[^1]: a note",
+        "[^a]: x `\ny `<x>` z",
+        "#[^1]: a\n[^1]: ~~~rust",
+        "[^1]:\n    fn hidden(){}",
+        "> [^1]: a quoted note",
+        "- [^1]: a note in an item",
+        "  [^note]: indented two spaces",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    all_refused(&bodies, "a footnote definition");
+    // `#[^1]: a\n[^1]: ~~~rust` must not tangle a block GFM opens in the footnote.
+    assert!(
+        refusal_problem("#[^1]: a\n[^1]: ~~~rust\nfn hidden(){}\n~~~").is_none(),
+        "a rust fence inside a footnote definition must be refused"
+    );
+}
+
+#[test]
+fn spans_the_planned_rule_refuses_though_commonmark_reads_them_as_code() {
+    // Intended false refusals: a span wrapped across lines that holds `<`,
+    // and a backslash before a backtick in the stretch. Rewrap or reword.
+    let bodies: Vec<String> = ["The type `Result<T,\nString>` is used.", "a span `Vec<\nu8>` wraps", "a\\` then `Vec<u8>`"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    all_refused(&bodies, "an intended false refusal");
+}
+
+#[test]
+fn spans_paired_on_their_own_lines_and_mid_line_footnote_marks_are_fine() {
+    for body in [
+        "A `Vec<u8>` here.",
+        "A `Vec<u8>` here,\nand `Option<T>` there,\nand plain text.",
+        "- item `Vec<u8>`\n  wrap `Box<T>`",
+        "# Heading `Vec<u8>`",
+        "| `Vec<u8>` | b |\n|---|---|",
+        "A note[^1] mid-line.",
+        "Text with [^1]: mid-line.",
+        "Use `<!-- -->` sparingly",
+    ] {
+        assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
+    }
+}
