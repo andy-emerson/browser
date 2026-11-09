@@ -90,22 +90,15 @@
 //! - a line whose text, once containers are set aside, starts with `<`: an
 //!   HTML block, in a list item or blockquote too (`- <!--`). HTML comments
 //!   are included;
-//! - inline HTML: anywhere in prose outside a code span, a `<` followed by
-//!   an ASCII letter, `!`, `?` or `/` (a `<` ending a line is followed by
-//!   the next line's text). Autolinks (`<https://...>`) are included; write
-//!   a bare URL or `[text](url)`. A `<` before a space, a digit or `=` is
-//!   fine. The tangler does not trust its own idea of paragraphs, only
-//!   blank lines and fences: in each stretch of prose between them, a `<`
-//!   counts as inside a code span (pairing as CommonMark pairs them, a run
-//!   of N backticks closed by the next run of exactly N) only when every
-//!   line of the stretch pairs all of its own backticks on that line and no
-//!   backslash comes before a backtick anywhere in the stretch. Otherwise
-//!   every such `<` in the stretch is an error, so a span wrapped across
-//!   lines must not hold one;
-//! - a code span holding both `<` and `|`, which a GFM table would split at
-//!   the pipe;
-//! - a footnote definition: a line whose text, after its containers, starts
-//!   with `[^`;
+//! - a `<` followed by an ASCII letter, `!`, `?` or `/` anywhere outside a
+//!   fence, inside backtick code spans too: it may be inline HTML or an
+//!   autolink (`<https://...>`), and telling a code span from HTML needs a
+//!   parser. Write placeholders in capitals, a bare URL or `[text](url)`,
+//!   or put the text in a fence. Past the start of a line's text, a `<`
+//!   before a space, a digit or `=`, or ending the line, is fine;
+//! - a footnote definition: a line whose text, after its containers, is
+//!   `[^label]:` and more, the label being one or more characters other
+//!   than `]`. A footnote mark mid-line (`a note[^1]`) is fine;
 //! - an info string with `rs`, or a word starting with `rust`, in any case
 //!   and any form other than exactly `rust` (words are runs of letters and
 //!   digits): `Rust`, `rs`, `rust,ignore`, `rust ignore`, `rust-ignore`,
@@ -270,9 +263,6 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
     // depth and text column, for the wrapped-item exception to the
     // indentation rule.
     let mut item: Option<(usize, usize)> = None;
-    // The prose lines since the last blank line or fence, as (line number,
-    // line) pairs, for the inline-HTML rule.
-    let mut stretch: Vec<(usize, &str)> = Vec::new();
 
     for (i, raw) in text.split_terminator('\n').enumerate() {
         let n = i + 1;
@@ -290,8 +280,6 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
                 Close::No => {}
             }
         } else if let Some((ch, len, info)) = fence(line) {
-            no_inline_html(name, &stretch)?;
-            stretch.clear();
             if info.contains(|c: char| c.is_whitespace() && c != ' ') {
                 return err("a fence line with whitespace other than spaces (a tab, U+00A0, ...); use plain spaces");
             }
@@ -329,16 +317,13 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
             if inner.starts_with('<') {
                 return err("a line whose text starts with `<` (after any indentation, `>` or list markers) begins an HTML block, comments included, which this project does not use; reword it, or put it in a ```text fence");
             }
-            if inner.starts_with("[^") {
+            if is_footnote_definition(inner) {
                 return err("a footnote definition is not used in this project; write the note as prose");
             }
-            indentation(&parts, &mut item).map_err(|message| format!("{name}:{n}: {message}"))?;
-            if line.trim_matches([' ', '\t']).is_empty() {
-                no_inline_html(name, &stretch)?;
-                stretch.clear();
-            } else {
-                stretch.push((n, line));
+            if has_html_lt(line) {
+                return err("a `<` followed by a letter, `!`, `?` or `/` outside a fence (in a code span too) may be inline HTML or an autolink, which this project does not use; write placeholders in capitals, a bare URL or [text](url), or put the text in a fence");
             }
+            indentation(&parts, &mut item).map_err(|message| format!("{name}:{n}: {message}"))?;
             if n == 1 {
                 out.push_str(&header(name));
             }
@@ -349,80 +334,23 @@ fn tangle_text(name: &str, text: &str) -> Result<String, String> {
         let what = if f.kind == Kind::Code { "```rust fence" } else { "fence" };
         return Err(format!("{name}:{}: {what} is never closed", f.line));
     }
-    no_inline_html(name, &stretch)?;
     Ok(out)
 }
 
-/// The byte ranges of the code spans in `s`, delimiters included, paired
-/// as CommonMark pairs them (a run of N backticks opens a span closed by
-/// the next run of exactly N; a run with no such closer is literal), and
-/// whether every run was paired.
-fn code_spans(s: &str) -> (Vec<(usize, usize)>, bool) {
-    let b = s.as_bytes();
-    let mut runs = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'`' {
-            let start = i;
-            while i < b.len() && b[i] == b'`' {
-                i += 1;
-            }
-            runs.push((start, i));
-        } else {
-            i += 1;
-        }
-    }
-    let mut spans = Vec::new();
-    let mut k = 0;
-    while k < runs.len() {
-        let len = runs[k].1 - runs[k].0;
-        match (k + 1..runs.len()).find(|&j| runs[j].1 - runs[j].0 == len) {
-            Some(j) => {
-                spans.push((runs[k].0, runs[j].1));
-                k = j + 1;
-            }
-            None => k += 1,
-        }
-    }
-    let all = spans.len() * 2 == runs.len();
-    (spans, all)
+/// Whether `line` holds a `<` followed by an ASCII letter, `!`, `?` or `/`.
+fn has_html_lt(line: &str) -> bool {
+    line.match_indices('<').any(|(i, _)| line[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '!' | '?' | '/')))
 }
 
-/// Refuses inline HTML in a stretch of prose lines (those between blank
-/// lines and fences): a `<` followed by an ASCII letter, `!`, `?` or `/`,
-/// outside code spans, autolinks included (a `<` ending a line is followed
-/// by the start of the next line's text). Paragraph boundaries are not
-/// trusted, so a `<` counts as inside a span only when every line of the
-/// stretch pairs all its own backticks and no backslash comes before a
-/// backtick anywhere in it. A span holding both `<` and `|` is refused, as a
-/// GFM table would split it at the pipe.
-fn no_inline_html(name: &str, stretch: &[(usize, &str)]) -> Result<(), String> {
-    let lines: Vec<(usize, &str, Vec<(usize, usize)>, bool)> = stretch
-        .iter()
-        .map(|&(n, text)| {
-            let (spans, all) = code_spans(text);
-            (n, text, spans, all)
-        })
-        .collect();
-    let trusted = lines.iter().all(|(_, text, _, all)| *all && !text.contains("\\`"));
-    for (k, (n, text, spans, _)) in lines.iter().enumerate() {
-        if spans.iter().any(|&(a, z)| text[a..z].contains('<') && text[a..z].contains('|')) {
-            return Err(format!("{name}:{n}: a code span holding both `<` and `|` is not used in this project (a GFM table would split it at the pipe); reword it"));
-        }
-        for (i, _) in text.match_indices('<') {
-            // A `<` ending a line is followed by the next line's text.
-            let next = text[i + 1..].chars().next().or_else(|| lines.get(k + 1).and_then(|l| l.1.trim_start().chars().next()));
-            if !next.is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '!' | '?' | '/')) {
-                continue;
-            }
-            if !trusted || !spans.iter().any(|&(a, z)| a < i && i < z) {
-                return Err(format!(
-                    "{name}:{n}: a `<` followed by a letter, `!`, `?` or `/` outside a code span this check can trust is inline HTML or an autolink, which this project does not use; put it in a code span that opens and closes on its line, or write a bare URL or [text](url)"
-                ));
-            }
-        }
+/// Whether `s` (a line's text after its containers) starts a footnote
+/// definition: `[^`, a label of one or more characters other than `]`,
+/// then `]:`.
+fn is_footnote_definition(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("[^") else { return false };
+    match rest.find(']') {
+        Some(end) => end > 0 && rest[end..].starts_with("]:"),
+        None => false,
     }
-    Ok(())
 }
 
 fn header(name: &str) -> String {
