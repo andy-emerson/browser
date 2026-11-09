@@ -387,7 +387,8 @@ On Linux the main frame's load is also followed
 (`platform::install_main_load_hook`): its start and redirects update the
 navigator, so that a redirect is judged against the server that sent it,
 and the start is reported to the event loop as `LoadBegan`, before the
-commit.
+commit. Its start and its failure also end the user's pending action in the
+navigator (`navigation.rs`, "The user's action").
 
 ```rust
 pub fn build_content_view(
@@ -453,6 +454,10 @@ pub fn build_content_view(
                     let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
                 }
                 MainLoad::Redirected(url) => nav.borrow_mut().main_redirected(&url),
+                MainLoad::Failed => {
+                    testlog::event!("main-load-failed", { "entry": entry_of(&id) });
+                    nav.borrow_mut().load_failed();
+                }
             }
         });
     }

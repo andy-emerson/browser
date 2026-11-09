@@ -162,20 +162,29 @@ pub fn install_navigation_hook(view: &WebView, check: impl Fn(String, NavInfo) -
 To judge a redirect against the server that sent it, the navigator follows
 the main frame's load in flight: the URL it started loading, and each URL it
 was redirected to. WebKitGTK's `load-changed` signal reports these for the
-main frame only, so there is no frame load to filter out. `MainLoad` carries
-the two events the navigator uses, each with the view's URL at the time.
-When a page starts a navigation, that URL is still the old page's at the
-start, so the navigator uses it only as a fallback (`navigation.rs`). The
-other load events (committed, finished) reach the browser through wry's
-page-load handler instead.
+main frame only, so there is no frame load to filter out. The navigator
+also needs to hear when that load fails (which includes a load the user
+stopped), since a failure ends the user's pending action: WebKitGTK's
+`load-failed` signal reports it, again for the main frame only.
+
+`MainLoad` carries the three events the navigator uses, the first two with
+the view's URL at the time. When a page starts a navigation, that URL is
+still the old page's at the start, so the navigator uses it only as a
+fallback (`navigation.rs`). The other load events (committed, finished)
+reach the browser through wry's page-load handler instead. The failure
+handler returns `false`, which leaves the failure to WebKit's own handling
+(its error page) as before.
 
 ```rust
 pub enum MainLoad {
     Started(String),
     Redirected(String),
+    Failed,
 }
 
 pub fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
+    let on = Rc::new(on);
+    let on_failed = on.clone();
     view.webview().connect_load_changed(move |webview, event| {
         let uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
         match event {
@@ -183,6 +192,10 @@ pub fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
             LoadEvent::Redirected => on(MainLoad::Redirected(uri)),
             _ => {}
         }
+    });
+    view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
+        on_failed(MainLoad::Failed);
+        false
     });
 }
 ```
@@ -267,9 +280,10 @@ pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlW
 
 ## Waking the event loop
 
-The event loop sleeps until something happens, except for work on a clock
-(saving the navigator, the test hooks), for which `main.rs` asks tao to wake
-at a deadline with `ControlFlow::WaitUntil`. tao's GTK loop doesn't honour
+The event loop sleeps until something happens. Only the test hooks work on
+a clock (the script's steps and the timed exit, in a build with the
+`test-hooks` feature), and for them `main.rs` asks tao to wake at a deadline
+with `ControlFlow::WaitUntil`. tao's GTK loop doesn't honour
 that deadline: it blocks in GTK until the next GTK event, which on an idle
 window can be seconds away. So `main.rs` also calls `wake_at`, which makes
 that event: a one-shot GLib timeout at the deadline.
@@ -287,7 +301,11 @@ whatever time remains. When a new deadline replaces the armed one, the old
 timeout still fires, sees that `ARMED` holds another deadline, and does
 nothing; the replacement has its own timeout.
 
+`wake_at` exists only in a `test-hooks` build: the browser itself has
+nothing to wake for.
+
 ```rust
+#[cfg(feature = "test-hooks")]
 pub fn wake_at(deadline: std::time::Instant) {
     use std::time::{Duration, Instant};
     thread_local! {
@@ -412,16 +430,15 @@ impl Drop for ContentRules {
 
 ### Waiting for the compile
 
-The wait polls: each turn it takes the outcome if the callback has left
-one, and otherwise runs one non-blocking iteration of the GLib main context
-and sleeps a millisecond. The state is kept in an `Rc`, and WebKit is given
-its address.
-
-The wait is limited by `RULES_TIMEOUT` (`mod.md`). If it runs out, WebKit
-may still call back later with the pointer it was given, so `state` is
-deliberately leaked rather than freed: a late callback then writes to live
-memory. The leak is harmless because the browser exits when the rules
-don't compile.
+The wait is driven by WebKit's answer, not by a clock: each turn it takes
+the outcome if the callback has left one, and otherwise runs one blocking
+iteration of the GLib main context, which sleeps until some event source
+is ready and dispatches it. The callback is delivered by such an iteration,
+so the loop ends on the turn after it. There is no time limit: WebKit
+always calls back, with the filter or an error, and the browser can't show
+web content before then anyway (D10, D26). The state is kept in an `Rc`,
+and WebKit is given its address; since the wait ends only once the callback
+has run, nothing can write to it after it is freed.
 
 A compile that reports no error but returns no filter is also treated as a
 failure.
@@ -444,19 +461,11 @@ pub fn compile_content_rules(rules_json: &str, store_dir: &Path) -> Result<Conte
             Rc::as_ptr(&state) as *mut c_void,
         );
         let context = glib::MainContext::default();
-        let deadline = std::time::Instant::now() + super::RULES_TIMEOUT;
         let outcome = loop {
             if let Some(outcome) = state.take() {
                 break outcome;
             }
-            if std::time::Instant::now() > deadline {
-                // A late callback still writes to `state`: leak it.
-                std::mem::forget(state);
-                glib::gobject_ffi::g_object_unref(store as *mut _);
-                return Err("content rules took too long to compile".into());
-            }
-            context.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            context.iteration(true);
         };
         glib::gobject_ffi::g_object_unref(store as *mut _);
         let filter = outcome?;

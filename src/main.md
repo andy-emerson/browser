@@ -21,7 +21,8 @@ The program is in these parts, in this order:
   **opening** entries;
 - telling the bar and the pane what to show;
 - **handling** messages from the bar, the pane and the entries' views;
-- the **test hooks** the integration tests drive the browser with;
+- the **test hooks** the integration tests drive the browser with, built
+  only with the `test-hooks` feature;
 - **`main`**: startup, then the event loop.
 
 ## Modules and imports
@@ -51,7 +52,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use base64::Engine as _;
 use tao::dpi::{LogicalSize, PhysicalSize};
@@ -61,7 +62,7 @@ use tao::window::WindowBuilder;
 use wry::{WebContext, WebView};
 
 use untitled::entries::{Effects, Entries, Kind};
-use untitled::ipc::{self, ChromeMessage, ChromeState, PaneEntry, PaneMessage, PaneState, TerminalMessage};
+use untitled::ipc::{ChromeMessage, ChromeState, PaneEntry, PaneMessage, PaneState, TerminalMessage};
 use untitled::navigation::Navigator;
 use untitled::pty::{Ended, Pty};
 use untitled::{address, content_rules, layout, paste, policy};
@@ -121,13 +122,6 @@ pub enum ViewEvent {
 ```
 
 ## Small pieces
-
-Changes a page makes by itself (its address, its title) are saved at most
-this often; see "Saving the navigator" below.
-
-```rust
-const SAVE_EVERY: Duration = Duration::from_secs(1);
-```
 
 The browser keeps its files (the navigator, the site data, the compiled
 content rules) in the platform's data folder, under `untitled-browser`, or in
@@ -304,7 +298,7 @@ impl Running {
   sent again;
 - `next_gen`, the generation the next view gets;
 - the saving state, described under "Saving the navigator": `dirty` (the
-  navigator may have changes not yet written), `last_save`, `saved` (the
+  navigator may have changes not yet written), `saved` (the
   navigator as the file last held it, read at launch or written since, so
   an unchanged navigator is never rewritten), `no_save` (the navigator file
   couldn't be moved aside, so it isn't written over) and
@@ -327,7 +321,6 @@ struct Browser {
     last_bar: String,
     next_gen: u64,
     dirty: bool,
-    last_save: Instant,
     saved: Option<String>,
     no_save: bool,
     save_failure_reported: bool,
@@ -425,17 +418,18 @@ is logged and dropped.
 
 ## Saving the navigator
 
-The navigator is saved to `navigator.toml` in the data folder. There are two
-ways to ask for a save:
+The navigator is saved to `navigator.toml` in the data folder. The browser
+uses no timer to save it, so there are two ways a change reaches the file:
 
-- `save_soon` only notes that there may be a change. It is used for changes
-  pages make by themselves (their address, their title), which can come many
-  times a second. They are written together by the next `flush` that is due,
-  at most once every `SAVE_EVERY` (`save_due`, below, says when that is).
-- `save` writes now. It is used for the user's own changes, through `apply`.
+- `note_change` only notes that there may be a change, and writes nothing.
+  It is used for changes pages make by themselves (their address, their
+  title), which can come many times a second. They are held in memory and
+  written with the next save, or at quit (`flush`, from the event loop).
+- `save` writes now. It is used for the user's own changes, through `apply`,
+  and so also writes any change a page made before them.
 
 ```rust
-    fn save_soon(&mut self) {
+    fn note_change(&mut self) {
         self.dirty = true;
     }
 
@@ -466,7 +460,6 @@ again).
         if self.saved.as_ref() == Some(&text) {
             return;
         }
-        self.last_save = Instant::now();
         let path = self.data.join("navigator.toml");
         let tmp = self.data.join(format!("navigator.toml.tmp-{}", std::process::id()));
         let write = || -> std::io::Result<()> {
@@ -595,7 +588,7 @@ user asking for it.
 ```
 
 A terminal gets a terminal view and a shell. The shell is the user's own,
-unless `UB_TEST_SHELL` names a program (split on spaces into its arguments),
+unless a test hook names another program (`test_shell`, under "Test hooks"),
 which the integration tests use to run a known shell or a test program. It
 starts at 80 by 24; the page reports its real size as soon as it has
 loaded, and again whenever it changes. The shell's output and its end are sent as events with the view's key.
@@ -617,7 +610,7 @@ running, like any other.
                 let _ = view.set_visible(false);
                 let (out_proxy, exit_proxy) = (self.proxy.clone(), self.proxy.clone());
                 let (out_key, exit_key) = (key.clone(), key.clone());
-                let program = std::env::var("UB_TEST_SHELL").ok();
+                let program = test_shell();
                 let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
                 let pty = Pty::spawn(
                     argv.as_deref(),
@@ -916,14 +909,15 @@ When a shell ends, its terminal closes as its close button would close it,
 except that nothing replaces it (D53); if it ended in an error, the bar says
 so.
 
-When a page's load commits, its address is the entry's new address, saved
-soon. An address the page changed while it loaded is shown only once the
-load finishes (see `shown_url`), so it is recorded then. The cookie probe, a
-test hook below, runs when a load finishes.
+When a page's load commits, its address is the entry's new address, noted
+as a change to write with the next save (`note_change`). An address the page
+changed while it loaded is shown only once the load finishes (see
+`shown_url`), so it is recorded then. The cookie probe, a test hook below,
+runs when a load finishes.
 
 A change of address or history updates the bar, and records the shown page's
-address. A title change is saved soon. A refusal is shown in the bar only if
-the entry it came from is shown.
+address. A title change is noted the same way. A refusal is shown in the bar
+only if the entry it came from is shown.
 
 ```rust
     fn handle_view(&mut self, id: &str, event: ViewEvent) {
@@ -944,7 +938,7 @@ the entry it came from is shown.
                 }
                 testlog::event!("page-load", { "entry": id, "started": started, "url": url });
                 if started && self.entries.set_url(id, &url) {
-                    self.save_soon();
+                    self.note_change();
                     self.push_pane();
                 }
                 if !started && self.record_shown_url() {
@@ -969,7 +963,7 @@ the entry it came from is shown.
             }
             ViewEvent::Title(title) => {
                 if self.entries.set_title(id, &title) {
-                    self.save_soon();
+                    self.note_change();
                     self.push_pane();
                 }
             }
@@ -1063,20 +1057,9 @@ arranging).
         let Some((id, url)) = self.shown_page().map(|(id, p)| (id.to_string(), p.shown_url())) else { return false };
         let changed = !url.is_empty() && self.entries.set_url(&id, &url);
         if changed {
-            self.save_soon();
+            self.note_change();
         }
         changed
-    }
-```
-
-`save_due` is when a change not yet written is due to be written: one
-`SAVE_EVERY` after the last write. If the last write was longer ago than
-that, it is already due, so a single change made after a quiet spell is
-written on the next pass of the event loop.
-
-```rust
-    fn save_due(&self) -> Option<Instant> {
-        (self.dirty && !self.no_save).then(|| self.last_save + SAVE_EVERY)
     }
 }
 ```
@@ -1085,9 +1068,36 @@ written on the next pass of the event loop.
 
 The integration tests (`tests/integration/run.py`) drive the real browser.
 They can't click inside a web view or read a page's cookies from outside, so
-the browser offers them a few hooks, each read from an environment variable
-that is never set in normal use. What the browser did is reported through
-`testlog`.
+the browser offers them a few hooks, each read from an environment variable.
+What the browser did is reported through `testlog`.
+
+The hooks are built only with the Cargo feature `test-hooks`, which the
+integration tests build with. A plain build has none of them: it doesn't
+read their variables (their names aren't in the binary at all), runs no
+script, never exits by itself, and never wakes on a clock. So each hook the
+rest of this file calls is a pair of items: the hook itself, under
+`#[cfg(feature = "test-hooks")]`, and a stand-in for the plain build, under
+`#[cfg(not(feature = "test-hooks"))]`, that does nothing. The callers are the
+same in both builds. (The data folder's variable, `UB_DATA_DIR`, is not a
+hook: it is read in normal use too.)
+
+### The test shell
+
+When `UB_TEST_SHELL` names a program, every terminal runs it instead of the
+user's shell, split on spaces into its arguments. Without the hook, every
+terminal runs the user's shell.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn test_shell() -> Option<String> {
+    std::env::var("UB_TEST_SHELL").ok()
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn test_shell() -> Option<String> {
+    None
+}
+```
 
 ### The cookie probe
 
@@ -1097,6 +1107,7 @@ The bar must never see a page's cookies (D28), and this lets the tests check
 that it doesn't.
 
 ```rust
+#[cfg(feature = "test-hooks")]
 fn probe_cookies(browser: &Browser, id: &str) {
     let Ok(url) = std::env::var("UB_TEST_COOKIE_PROBE") else { return };
     let names = |v: &WebView| -> Vec<String> {
@@ -1108,6 +1119,9 @@ fn probe_cookies(browser: &Browser, id: &str) {
         { "content": names(running.view()), "chrome": names(&browser.bar), "pane": names(&browser.pane) },
     );
 }
+
+#[cfg(not(feature = "test-hooks"))]
+fn probe_cookies(_browser: &Browser, _id: &str) {}
 ```
 
 ### The script
@@ -1115,14 +1129,17 @@ fn probe_cookies(browser: &Browser, id: &str) {
 `UB_TEST_SCRIPT` is a JSON list of `[ms, target, message]` steps. Each step
 is run `ms` milliseconds after start. A script that isn't valid JSON of that
 shape is ignored, as if there were none. `due` takes the steps whose time has
-come, and `next` says when the next one is.
+come, and `next` says when the next one is. The script is used only by
+`Hooks` below, so it has no plain stand-in.
 
 ```rust
+#[cfg(feature = "test-hooks")]
 struct Script {
     start: Instant,
     steps: Vec<(u64, String, serde_json::Value)>,
 }
 
+#[cfg(feature = "test-hooks")]
 impl Script {
     fn from_env() -> Script {
         let steps = std::env::var("UB_TEST_SCRIPT")
@@ -1140,7 +1157,7 @@ impl Script {
     }
 
     fn next(&self) -> Option<Instant> {
-        self.steps.iter().map(|(ms, _, _)| self.start + Duration::from_millis(*ms)).min()
+        self.steps.iter().map(|(ms, _, _)| self.start + std::time::Duration::from_millis(*ms)).min()
     }
 }
 ```
@@ -1156,16 +1173,17 @@ message goes through. The targets are:
 - `screen`: logs the shown terminal's text, as the page reports it.
 
 ```rust
+#[cfg(feature = "test-hooks")]
 fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Value) {
     let raw = message.to_string();
     match target {
         "bar" => {
-            if let Some(m) = ipc::parse(&raw) {
+            if let Some(m) = untitled::ipc::parse(&raw) {
                 browser.handle_chrome(m);
             }
         }
         "pane" => {
-            if let Some(m) = ipc::parse_pane(&raw) {
+            if let Some(m) = untitled::ipc::parse_pane(&raw) {
                 browser.handle_pane(m);
             }
         }
@@ -1196,6 +1214,91 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         _ => {}
+    }
+}
+```
+
+### The hooks at start and on the clock
+
+`Hooks` holds the hooks that run on a clock: the script, and the time the
+browser is to exit. `Hooks::start` is called once the browser has launched,
+and runs the hooks that act at start:
+
+- `UB_START_URL`: an address loaded at start, as if typed into the bar.
+- `UB_TEST_CHROME_NAV`: a URL the bar's own view is told to load, so the
+  tests can check that the bar refuses to leave its page.
+- `UB_EXIT_AFTER_MS`: the browser exits this many milliseconds after start,
+  saving first, so a test run ends by itself.
+
+```rust
+#[cfg(feature = "test-hooks")]
+struct Hooks {
+    script: Script,
+    exit_at: Option<Instant>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Hooks {
+    fn start(browser: &mut Browser) -> Hooks {
+        if let Ok(start) = std::env::var("UB_START_URL") {
+            browser.handle_chrome(ChromeMessage::Navigate { input: start });
+        }
+        if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
+            let _ = browser.bar.load_url(&url);
+        }
+        let exit_at = std::env::var("UB_EXIT_AFTER_MS")
+            .ok()
+            .and_then(|ms| ms.parse::<u64>().ok())
+            .map(|ms| Instant::now() + std::time::Duration::from_millis(ms));
+        Hooks { script: Script::from_env(), exit_at }
+    }
+```
+
+`pass` is called at the start of every pass of the event loop, and says how
+the loop is to wait next. It runs the script's steps that are due. Once the
+exit time has passed, it writes the navigator, logs the exit and returns
+`ControlFlow::Exit`. Otherwise the loop sleeps until the earliest deadline
+left (the next step, or the exit), or until the next event if there is
+none. `platform::wake_at` is asked to wake the loop at that deadline too,
+because tao's GTK loop doesn't honour the deadline by itself (see
+`platform/linux.md`).
+
+```rust
+    fn pass(&mut self, browser: &mut Browser) -> ControlFlow {
+        for (target, message) in self.script.due() {
+            run_script_step(browser, &target, message);
+        }
+        if self.exit_at.map_or(false, |t| Instant::now() >= t) {
+            browser.flush();
+            testlog::event!("exit", {});
+            return ControlFlow::Exit;
+        }
+        match [self.script.next(), self.exit_at].into_iter().flatten().min() {
+            Some(t) => {
+                platform::wake_at(t);
+                ControlFlow::WaitUntil(t)
+            }
+            None => ControlFlow::Wait,
+        }
+    }
+}
+```
+
+In a plain build, `Hooks` holds nothing, starts nothing, and every pass
+waits for the next event.
+
+```rust
+#[cfg(not(feature = "test-hooks"))]
+struct Hooks;
+
+#[cfg(not(feature = "test-hooks"))]
+impl Hooks {
+    fn start(_browser: &mut Browser) -> Hooks {
+        Hooks
+    }
+
+    fn pass(&mut self, _browser: &mut Browser) -> ControlFlow {
+        ControlFlow::Wait
     }
 }
 ```
@@ -1321,7 +1424,6 @@ through the one `WebContext`. Generations start at 1.
         last_bar: String::new(),
         next_gen: 1,
         dirty: false,
-        last_save: Instant::now(),
         saved,
         no_save,
         save_failure_reported: false,
@@ -1329,7 +1431,8 @@ through the one `WebContext`. Generations start at 1.
 ```
 
 At launch a terminal is shown (D23). If reading the navigator left a notice,
-the pane opens so that the user sees it.
+the pane opens so that the user sees it. Then the test hooks start (in a
+plain build, nothing happens).
 
 ```rust
     let fx = browser.entries.launch();
@@ -1340,68 +1443,30 @@ the pane opens so that the user sees it.
         browser.push_pane();
         browser.push_bar("");
     }
-```
-
-The remaining test hooks:
-
-- `UB_START_URL`: an address loaded at start, as if typed into the bar.
-- `UB_TEST_CHROME_NAV`: a URL the bar's own view is told to load, so the
-  tests can check that the bar refuses to leave its page.
-- `UB_EXIT_AFTER_MS`: the browser exits this many milliseconds after start,
-  saving first, so a test run ends by itself.
-
-```rust
-    if let Ok(start) = std::env::var("UB_START_URL") {
-        browser.handle_chrome(ChromeMessage::Navigate { input: start });
-    }
-    if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
-        let _ = browser.bar.load_url(&url);
-    }
-    let mut script = Script::from_env();
-    let exit_at = std::env::var("UB_EXIT_AFTER_MS")
-        .ok()
-        .and_then(|ms| ms.parse::<u64>().ok())
-        .map(|ms| Instant::now() + Duration::from_millis(ms));
+    let mut hooks = Hooks::start(&mut browser);
 ```
 
 ## The event loop
 
-The browser does nothing on its own except on a clock: writing a change
-whose save is due, and the test hooks (the script's steps and the timed
-exit). Everything else is driven by events. So each pass of the loop first
-does the clock work that is due, then sleeps until the earliest deadline
-left, or until the next event if there is none. `platform::wake_at` is asked
-to wake the loop at that deadline too, because tao's GTK loop doesn't honour
-the deadline by itself (see `platform/linux.md`). Once the exit time has
-passed, the navigator is written and the loop ends, without handling the
-event.
+The browser uses no timer: everything it does is driven by an event, so the
+loop sleeps until the next one (`ControlFlow::Wait`). Only the test hooks
+work on a clock, and each pass of the loop first gives them their turn
+(`Hooks::pass`), which says how the loop is to wait. In a plain build that
+is always `Wait`. Once a test run's exit time has passed, the hooks have
+written the navigator and the loop ends, without handling the event.
 
 ```rust
     event_loop.run(move |event, _target, control_flow| {
-        if browser.save_due().map_or(false, |t| Instant::now() >= t) {
-            browser.flush();
-        }
-        for (target, message) in script.due() {
-            run_script_step(&mut browser, &target, message);
-        }
-        *control_flow = match [browser.save_due(), script.next(), exit_at].into_iter().flatten().min() {
-            Some(t) => {
-                platform::wake_at(t);
-                ControlFlow::WaitUntil(t)
-            }
-            None => ControlFlow::Wait,
-        };
-        if exit_at.map_or(false, |t| Instant::now() >= t) {
-            browser.flush();
-            testlog::event!("exit", {});
-            *control_flow = ControlFlow::Exit;
+        *control_flow = hooks.pass(&mut browser);
+        if *control_flow == ControlFlow::Exit {
             return;
         }
 ```
 
 The events themselves:
 
-- Closing the window writes the navigator and ends the loop.
+- Closing the window writes the navigator, including any change a page made
+  that no save has written yet, and ends the loop.
 - A resize rearranges the views, and logs the window's size with the
   bounds the bar and the shown view actually got, for the tests.
 - Messages from the bar and the pane go to their handlers.

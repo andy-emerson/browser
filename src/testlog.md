@@ -5,7 +5,10 @@ need to know what it did: which navigations it allowed, which pastes it
 refused, when a shell exited. This module lets the browser report those
 events to a file the tests read.
 
-Logging is off unless the environment variable `UB_TEST_LOG` names a file.
+Logging exists only in a build with the `test-hooks` feature, which the
+integration tests build; in a plain build it is always off, and the browser
+doesn't read the variable that would turn it on. In a test-hooks build,
+logging is off unless the environment variable `UB_TEST_LOG` names a file.
 When it does, each event is appended to that file as one JSON object per
 line. When it doesn't, nothing is written, and the `event!` macro below
 doesn't even build the event's detail, so the logging calls left throughout
@@ -17,6 +20,7 @@ This module belongs to the binary, not the library: it is declared in
 ```rust
 use std::fs::File;
 use std::io::Write;
+#[cfg(feature = "test-hooks")]
 use std::sync::OnceLock;
 ```
 
@@ -26,9 +30,16 @@ The file is opened once, on first use, and kept for the life of the process.
 It is opened for appending and created if missing, so an existing file is
 added to, not replaced. The result is `None` both when logging is off and when
 the file can't be opened: a log that can't be written is silently treated as
-logging being off, rather than stopping the browser.
+logging being off, rather than stopping the browser. In a plain build there
+is no file: `file` is always `None`.
 
 ```rust
+#[cfg(not(feature = "test-hooks"))]
+fn file() -> Option<&'static File> {
+    None
+}
+
+#[cfg(feature = "test-hooks")]
 fn file() -> Option<&'static File> {
     static FILE: OnceLock<Option<File>> = OnceLock::new();
     FILE.get_or_init(|| {

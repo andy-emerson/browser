@@ -36,7 +36,14 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   term.loadAddon(fit);
   term.open(document.getElementById("term"));
   const notice = document.getElementById("notice");
-  let noticeTimer = null;
+
+  // A notice stays until the user's next action in this view: a click, a key
+  // (typing, or Escape to dismiss it) or a paste. No timer hides it. These
+  // are listened for in the capture phase, before the action itself runs, so
+  // a paste that is refused again shows its notice afresh. They
+  // are added before the paste handler below, which stops the event there.
+  const hideNotice = () => { notice.hidden = true; };
+  for (const ev of ["pointerdown", "keydown", "paste"]) document.addEventListener(ev, hideNotice, true);
 
   function sendSize() {
     try { fit.fit(); } catch (e) { return; }
@@ -79,8 +86,6 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     notice(text) {
       notice.textContent = text;
       notice.hidden = false;
-      clearTimeout(noticeTimer);
-      noticeTimer = setTimeout(() => { notice.hidden = true; }, 6000);
     },
     focus() { term.focus(); sendSize(); },
     // Test hook: the visible text of the screen, for checks.

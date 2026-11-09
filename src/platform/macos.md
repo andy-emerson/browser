@@ -8,7 +8,7 @@ rules use `WKContentRuleListStore`, which compiles the same JSON as
 WebKitGTK's filters (`content_rules.rs`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
-isn't compiled where the rest is checked. Two parts below are marked as not
+isn't compiled where the rest is checked. Three parts below are marked as not
 yet checked on a Mac.
 
 This module offers no navigation hook or main-load hook. On macOS
@@ -27,8 +27,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{
-    ns_string, NSDate, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueCoding, NSKeyValueObservingOptions,
-    NSNumber, NSObjectNSKeyValueObserverRegistration, NSRunLoop, NSString,
+    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueCoding,
+    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSRunLoop, NSString,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
@@ -197,9 +197,11 @@ pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlW
 
 Nothing to do on macOS: tao's loop wakes itself for
 `ControlFlow::WaitUntil`. The function exists so that `main.rs` can call it
-on every platform.
+on every platform. As on Linux, it exists only in a `test-hooks` build,
+since only the test hooks wake the loop at a deadline.
 
 ```rust
+#[cfg(feature = "test-hooks")]
 pub fn wake_at(_deadline: std::time::Instant) {}
 ```
 
@@ -237,10 +239,18 @@ impl ContentRules {
 
 WebKit's default rule-list store compiles the JSON asynchronously and calls
 a completion block with either the compiled list or an error. As on Linux,
-`compile_content_rules` blocks until then, running the main thread's run
-loop in slices of 20 milliseconds so the completion can be delivered, and
-gives up after `RULES_TIMEOUT` (`mod.md`). The store is a main-thread
-object, so the function refuses to run anywhere else.
+`compile_content_rules` blocks until then, with no clock and no time limit:
+each turn it takes the outcome if the completion has left one, and
+otherwise runs the main thread's run loop once in its default mode, which
+sleeps until an input source (the completion's delivery among them) is
+handled. Its limit date is `distantFuture`, so the run loop gives up on no
+clock. The store is a main-thread object, so the function refuses to run
+anywhere else.
+
+Unchecked on a Mac: that `runMode:beforeDate:` returns
+once the completion has been delivered, rather than going on to wait for
+another source, is expected from how the main run loop serves the main
+dispatch queue, not observed.
 
 `store_dir` is unused on macOS: WebKit keeps compiled lists itself.
 
@@ -272,21 +282,13 @@ pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<Cont
         );
     }
     let run_loop = NSRunLoop::currentRunLoop();
-    let deadline = std::time::Instant::now() + super::RULES_TIMEOUT;
+    let forever = NSDate::distantFuture();
+    let mode = unsafe { NSDefaultRunLoopMode };
     loop {
         if let Some(outcome) = result.take() {
             return Ok(ContentRules { list: outcome? });
         }
-        if std::time::Instant::now() > deadline {
-            return Err("content rules took too long to compile".into());
-        }
-        let until = NSDate::dateWithTimeIntervalSinceNow(0.02);
-        run_loop.runUntilDate(&until);
+        run_loop.runMode_beforeDate(mode, &forever);
     }
 }
 ```
-
-Unlike the Linux version, nothing is leaked when the wait runs out. The
-completion block holds its own reference to `result`, and WebKit keeps the
-block until it calls it, so a late completion writes to memory that is
-still alive.

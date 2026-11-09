@@ -13,6 +13,11 @@ path = "src/roots/lib.rs"
 name = "untitled-browser"
 path = "src/roots/main.rs"
 
+[features]
+# The integration tests' hooks (main.md, "Test hooks"; testlog.md). A plain
+# build has none of them.
+test-hooks = []
+
 [dependencies]
 wry = "0.57"
 tao = "0.37"

@@ -13,7 +13,8 @@ platform (D49):
 - **engine settings** wry doesn't expose, which harden a content view;
 - following a view's **address and history**, and asking where back or
   forward would go;
-- **stopping a load**, and waking the event loop at a deadline.
+- **stopping a load**, and, in a test-hooks build, waking the event loop at
+  a deadline.
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -25,23 +26,20 @@ compiled for Windows as a check.
 
 The two modules don't offer exactly the same items. Both offer `Container`,
 `ContentRules`, `UrlWatch`, `compile_content_rules`, `harden_content_view`,
-`history_url`, `install_url_watch`, `place`, `stop` and `wake_at`. Linux
+`history_url`, `install_url_watch`, `place` and `stop`, and, only when the
+`test-hooks` feature is on, `wake_at`. Linux
 also offers `install_navigation_hook`, `install_main_load_hook` and
 `MainLoad`, because WebKitGTK says more about a navigation than wry passes
 on; `views.rs` uses them only on Linux and falls back to wry's own
 navigation hook elsewhere.
 
-## The shared timeout
+## Waiting for the content rules
 
 Both platforms compile the content rules by handing them to WebKit and
-waiting for its answer. The browser refuses to show web content without the
-rules (`main.rs` exits if they don't compile), so the wait has a limit
-rather than hanging the launch forever. Fifteen seconds is far longer than a
-compile normally takes; it is the same on both platforms, so it lives here.
-
-```rust
-pub const RULES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-```
+waiting for its answer. The browser shows no web content before the rules
+are in place (`main.rs` exits if they don't compile), so the launch waits
+for that answer, however long it takes: the wait is woken by WebKit's
+callback, with no clock and no time limit.
 
 ## Choosing the platform
 
