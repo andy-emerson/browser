@@ -2149,6 +2149,9 @@ def scenario_test_hooks():
 #              "unpair ROW"     a pair's unpair button (only on pairs)
 #              "dot PAGE"       the running dot (absent, or not visible,
 #                               for a page that isn't running)
+#              "drop-marker"    the mark of where a drag would drop: visible
+#                               while a drop place is marked, absent or not
+#                               visible otherwise (pane-ui-refresh reads it)
 #            Where the elements sit is the pane's choice: the scenario reads
 #            their positions from this event.
 #
@@ -3219,6 +3222,177 @@ def scenario_pane_ui():
                   [r.get("id") for r in rows if r.get("selected")] == ["e2"], [(r.get("id"), r.get("selected")) for r in rows])
 
 
+def scenario_pane_ui_refresh():
+    """T10 review: the pane refreshed during a drag. Row e2's page changes
+    its title every 300 ms (/title-timer), so while it runs the pane is sent
+    a new state, and redraws its rows, several times a second, the dragged
+    row's element with them. Rows e2, e4, e6, e8; e2 selected; pane open.
+
+    A. A real drag of e8's grip is held while a scripted move (e2 to the
+       end) reorders the rows, so e8 goes from index 3 to 2; then it is
+       dropped on the lower half of e2, now the last row. With the current
+       index that is Move { row: "e8", to: 3 } (e8 below e2); with the
+       index the drag started with it is no move at all. The pane must then
+       show e8 last, and no drop marker.
+    B. A real drag of e4's grip is held over row e6 while the pane redraws
+       (control: the drop marker shows), then moved off the pane, onto the
+       page, and released there: no message is sent, and no drop marker is
+       left.
+    C. Then a fresh drag (e4's grip above e8) still sends the right move:
+       the state a lost dragend leaves behind doesn't spoil the next drag.
+
+    The drop marker is read from the pane-rects hook as the element with
+    data-ub "drop-marker"."""
+    reset_server_log()
+    data = WORK / f"t10-refresh-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/title-timer", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/t10r-b", "page"), None),
+                      ("e6", ("e5", "http://localhost:8080/t10r-c", "page"), None),
+                      ("e8", ("e7", "http://localhost:8080/t10r-d", "page"), None)])
+    seen = {"rects": {}, "t": {}}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        if not wid:
+            return
+        xdo("mousemove", "--window", wid, "700", "600")
+        bo = window_origin(wid)
+
+        def rects(label):
+            hit = wait_for(before, lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, 12)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            return seen["rects"][label]
+
+        def at(label, ub, fx=0.5, fy=0.5):
+            item = (seen["rects"].get(label) or {}).get(ub)
+            r = item[0] if item else None
+            if not (isinstance(r, list) and len(r) == 4 and bo):
+                return None
+            return (bo[0] + PANE_AT[0] + int(r[0] + r[2] * fx), bo[1] + PANE_AT[1] + int(r[1] + r[3] * fy))
+
+        def press(p):
+            xdo("mousemove", *map(str, p))
+            time.sleep(0.3)
+            xdo("mousedown", "1")
+            time.sleep(0.2)
+            for i in range(1, 6):  # start the drag: a few small moves down
+                xdo("mousemove", str(p[0]), str(p[1] + 4 * i))
+                time.sleep(0.05)
+
+        def glide(p, q, steps=10):
+            for i in range(1, steps + 1):
+                xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
+                time.sleep(0.05)
+
+        # A.
+        if not rects("a"):
+            return
+        g = at("a", "grip e8")
+        if not g:
+            return
+        seen["t"]["a"] = time.time()
+        press(g)
+        mid = at("a", "row e4", 0.5, 0.5)
+        if mid:
+            glide((g[0], g[1] + 20), mid)
+        # Hold (over row e4) through the scripted move, then find e2 where it now is.
+        wait_for(before, is_pane_msg('Move { row: "e2"'), 6)
+        rects("a-held")
+        dst = at("a-held", "row e2", 0.5, 0.8)
+        if dst and mid:
+            glide(mid, dst)
+            time.sleep(0.6)  # over e2's lower half, through two redraws
+        seen["t"]["a-drop"] = time.time()
+        xdo("mouseup", "1")
+        time.sleep(0.8)
+        rects("a-after")
+        screenshot("t10-refresh-a")
+        # B.
+        rects("b")
+        g = at("b", "grip e4")
+        over = at("b", "row e6", 0.5, 0.75)
+        if not (g and over):
+            return
+        seen["t"]["b"] = time.time()
+        press(g)
+        glide((g[0], g[1] + 20), over)
+        rects("b-held")
+        screenshot("t10-refresh-b-held")
+        off = (bo[0] + 700, bo[1] + 500)
+        glide(over, off)
+        time.sleep(0.4)
+        seen["t"]["b-release"] = time.time()
+        xdo("mouseup", "1")
+        time.sleep(0.8)
+        rects("b-after")
+        screenshot("t10-refresh-b-after")
+        # C.
+        rects("c")
+        g, dst = at("c", "grip e4"), at("c", "row e8", 0.5, 0.2)
+        if g and dst:
+            seen["t"]["c"] = time.time()
+            drag(*g, *dst)
+        rects("c-after")
+        seen["t"]["end"] = time.time()
+
+    log = run_browser(None, ms=24000, data_dir=data, during=drive, extra=script(
+        (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
+        (3000, "pane-rects", "a"), (5000, "pane", {"type": "move", "row": "e2", "to": 3}),
+        (5400, "pane-rects", "a-held"), (8000, "pane-rects", "a-after"),
+        (9000, "pane-rects", "b"), (11000, "pane-rects", "b-held"), (13500, "pane-rects", "b-after"),
+        (14500, "pane-rects", "c"), (19500, "pane-rects", "c-after")))
+    ev = events(log)
+    R, T = seen["rects"], seen["t"]
+
+    def user_msgs(a, b):
+        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"
+                and not e["detail"]["message"].startswith('Move { row: "e2"')]
+
+    def marker(label):
+        return shown_in_pane(R.get(label), "drop-marker")
+
+    t_moved = first_time(ev, is_pane_msg('Move { row: "e2"'))
+    redraws = [e["t"] for e in ev if e["event"] == "pane" and T.get("a") and T["a"] <= e["t"] < (T.get("a-drop") or 0)]
+    # Controls: the pane answered; the drag was held across the scripted
+    # reorder and across redraws; e8 was at index 2 when it was dropped.
+    check("pane refresh: control: the pane answered where its elements are", bool(R.get("a")), sorted(R))
+    check("pane refresh: control: drag A was held through the scripted reorder",
+          T.get("a") and T.get("a-drop") and t_moved and T["a"] < t_moved < T["a-drop"], (T, t_moved))
+    check("pane refresh: control: the pane was redrawn at least 3 times during drag A", len(redraws) >= 3, len(redraws))
+    mid = last_pane(ev, t_moved or 0, T.get("a-drop"))
+    check("pane refresh: control: when A was dropped, the rows were e4, e6, e8, e2 (e8 at index 2)",
+          mid and [r[0] for r in pane_shape(mid)] == ["e4", "e6", "e8", "e2"], mid and pane_shape(mid))
+    got = user_msgs(T.get("a"), T.get("b"))
+    check('pane refresh: A, dropped below e2 after a redraw, sends Move { row: "e8", to: 3 } (the current index)',
+          got == ['Move { row: "e8", to: 3 }'], got)
+    after = last_pane(ev, T.get("a-drop") or 0, T.get("b"))
+    check("pane refresh: after A, e8 is last", after and [r[0] for r in pane_shape(after)] == ["e4", "e6", "e2", "e8"],
+          after and pane_shape(after))
+    check("pane refresh: after A, no drop marker is left", R.get("a-after") is not None and not marker("a-after"),
+          (R.get("a-after") or {}).get("drop-marker"))
+    # B.
+    check("pane refresh: control: during drag B, over a row, the drop marker shows", marker("b-held"),
+          (R.get("b-held") or {}).get("drop-marker"))
+    got = user_msgs(T.get("b"), T.get("c"))
+    check("pane refresh: B, released off the pane after redraws, sends no message", T.get("b") and got == [], got)
+    check("pane refresh: after B, no drop marker is left", R.get("b-after") is not None and not marker("b-after"),
+          (R.get("b-after") or {}).get("drop-marker"))
+    # C.
+    order_c = [r[0] for r in pane_shape(last_pane(ev, T.get("b") or 0, T.get("c")) or {})]
+    got = user_msgs(T.get("c"), None)
+    want_to = order_c.index("e8") - 1 if "e8" in order_c and "e4" in order_c and order_c.index("e4") < order_c.index("e8") \
+        else (order_c.index("e8") if "e8" in order_c else None)
+    check(f"pane refresh: C, a fresh drag of e4 above e8, sends Move {{ row: \"e4\", to: {want_to} }}",
+          T.get("c") and got == [f'Move {{ row: "e4", to: {want_to} }}'], (order_c, got))
+    end = last_pane(ev, T.get("c") or 0)
+    s = [r[0] for r in pane_shape(end)] if end else []
+    check("pane refresh: after C, e4 is just above e8, and no drop marker is left",
+          "e4" in s and "e8" in s and s.index("e4") + 1 == s.index("e8") and R.get("c-after") is not None
+          and not marker("c-after"), (s, (R.get("c-after") or {}).get("drop-marker")))
+
+
 def rgb_at(wid, points):
     """The (r, g, b) at each of `points` (window coordinates), from one
     screenshot of the window, or None for a point that couldn't be read."""
@@ -3610,6 +3784,7 @@ SCENARIOS = {
     "focused-page": scenario_focused_page,
     "focused-history": scenario_focused_history,
     "pane-ui": scenario_pane_ui,
+    "pane-ui-refresh": scenario_pane_ui_refresh,
     "divider": scenario_divider,
     "relaunch-rows": scenario_relaunch_rows,
     "close-last": scenario_close_last,
