@@ -621,6 +621,133 @@ fn the_ninth_reviews_cases_are_refused_or_agree() {
     assert!(problems.is_empty(), "{} of {} cases fail:\n\n{}", problems.len(), cases.len(), problems.join("\n\n"));
 }
 
+/// The tenth review's cases: link reference definitions with multi-line
+/// titles, footnote labels with an escaped `]`, tables, NUL, Unicode
+/// whitespace, email autolinks, lists against fences, odd info strings and
+/// `<` forms. Each is refused, or agrees under both modes.
+#[test]
+fn the_tenth_reviews_cases_are_refused_or_agree() {
+    let cases: &[&str] = &[
+        // link reference definition with a multi-line title
+        "[a]: /u '\n```rust\nfn x() {}\n```\n'\n",
+        "[a]: /u \"\n```rust\nfn x() {}\n```\n\"\n",
+        "[a]: /u (\n```rust\nfn x() {}\n```\n)\n",
+        "[a]:\n```rust\nfn x() {}\n```\n",
+        "[a]: /u\n'\n```rust\nfn x() {}\n```\n'\n",
+        // footnote label with escaped bracket
+        "[^a\\]b]: x\n```rust\nfn x() {}\n```\n",
+        "[^a\\]b]: x\n    y\n",
+        "[^a\\]b]:\n```rust\nfn x() {}\n```\n",
+        "[^\\]]: x\n```rust\nfn x() {}\n```\n",
+        "[^]]: x\n",
+        // tables
+        "| a |\n| - |\n```rust\nfn x() {}\n```\n",
+        "a | b\n--|--\n```rust\nfn x() {}\n```\n",
+        "| a |\n| - |\n| ```rust |\nfn x() {}\n```\n",
+        // NUL
+        "```rust\nlet s = \"a\0b\";\n```\n",
+        "\0```rust\nfn x() {}\n```\n",
+        // unicode whitespace
+        "\u{a0}```rust\nfn x() {}\n```\n",
+        "```rust\nfn x() {}\n\u{a0}```\n```\n",
+        "```rust\nfn x() {}\n```\u{85}\n```\n",
+        "```rust\nfn x() {}\n```\u{b}\n```\n",
+        "```rust\nfn x() {}\n```\u{c}\n```\n",
+        // email autolink starting with a digit
+        "<1`a@b.co> `x`\n",
+        "<1@b.co>\n",
+        "x <1@b.co>\n",
+        // setext / heading
+        "```rust\nfn x() {}\n```\n===\n",
+        "# ```rust\nfn x() {}\n",
+        // fence with backticks in tilde info
+        "~~~ `rust`\nfn x() {}\n~~~\n",
+        "~~~rust `\nfn x() {}\n~~~\n",
+        "~~~ru`st\nfn x() {}\n~~~\n",
+        // lists and fences
+        "- a\n```rust\nfn x() {}\n```\n",
+        "- a\n\n```rust\nfn x() {}\n```\n",
+        "> a\n```rust\nfn x() {}\n```\n",
+        "-\n```rust\nfn x() {}\n```\n",
+        "- ```text\n```rust\nfn x() {}\n```\n",
+        "1.\n  a\n",
+        "-\n  a\n",
+        "-\n    a\n",
+        "- a\n  -\n    b\n",
+        "- a\n  - b\n    - c\n      d\n",
+        "10. a\n    b\n",
+        "1)  a\n    b\n",
+        "- a\n -\n   b\n",
+        "* a\n  b\n      c\n",
+        "+\ta\n",
+        "-a\n    b\n",
+        "- a\n\u{3000}b\n",
+        // Info strings
+        "```rust\u{200b}\nfn x() {}\n```\n",
+        "```\u{200b}rust\nfn x() {}\n```\n",
+        "```ｒｕｓｔ\nfn x() {}\n```\n",
+        "```rust\n```\n",
+        "````rust\n```\n````\n",
+        "```rust\n````\n",
+        "```rust\n   ```\n",
+        "```rust\n    ```\nx\n```\n",
+        "~~~rust\n~~~~~ \n",
+        // html via entity in code span? 
+        "`&lt;b>`\n",
+        "a < b and c<d\n",
+        "a <3 x\n",
+        "<\n",
+        "x <\n",
+        "x <_a>\n",
+        "x <=\n",
+        "x <-a>\n",
+        "x <a\n",
+        // Line 1 header/BOM
+        "\u{feff}```rust\nfn x() {}\n```\n",
+        "\u{feff}\u{feff}```rust\nfn x() {}\n```\n",
+        "```rust\r\nfn x() {}\r\n```\r\n",
+        "```rust\nfn x() {}\n```",
+        "```rust\nfn x() {}",
+        "```rust\nfn x() {}\n```\r",
+    
+        "[^a\\]]: ```rust\nfn h(){}\n```\n",
+        "[^a\\]b]: ```rust\nfn h(){}\n```\n",
+        "[^\\]]: ```rust\nfn h(){}\n```\n",
+        "[^a\\]]:\n    ```rust\n    fn h(){}\n    ```\n",
+        "[^a\\]]: x\n```rust\nfn h(){}\n```\n",
+        "[^a\\]]:    fn h(){}\n",
+        "[^a\\]]: - ```rust\nfn h(){}\n```\n",
+        "> [^a\\]]: ```rust\n> fn h(){}\n> ```\n",
+        "- [^a\\]]: ```rust\n  fn h(){}\n  ```\n",
+        "[^a]b]: ```rust\nfn h(){}\n```\n",
+        "[^a] : ```rust\nfn h(){}\n```\n",
+        "[^ a]: ```rust\nfn h(){}\n```\n",
+        "[^a\\\\]: ```rust\nfn h(){}\n```\n",
+        "[^a\\]]: <b>\n",
+        "[^a\\]]: ~~~rust\nfn h(){}\n~~~\n",
+        "[^a\\]]: ```text\nfn h(){}\n```\n",
+    
+        "# M\n\n[^a\\]]: ```rust\nfn hidden(){}\n",
+        "# M\n\n[^a\\]]: ```rust\n  fn hidden(){}\n",
+        "# M\n\n[^a\\]]: ```rust fn hidden(){}\n\nText.\n",
+        "# M\n\n[^a\\]]: -     fn hidden(){}\n",
+        "# M\n\n[^a\\]]: >     fn hidden(){}\n",
+        "# M\n\nNote[^a\\]].\n\n[^a\\]]: A note.\n",
+        "# M\n\n[^a\\]]: ```rust\n",
+        "# M\n\n[^x\\]: y]: ```rust\n",
+        "# M\n\n[^\\\\\\]]: -     fn hidden(){}\n",
+    ];
+    let mut problems = Vec::new();
+    for md in cases {
+        match check(Path::new(MD), md, None) {
+            Outcome::Agrees | Outcome::Refused(_) => {}
+            Outcome::Disagrees(e) => problems.push(format!("{md:?}: accepted, but disagrees:\n{e}")),
+            Outcome::Panicked(e) => problems.push(format!("{md:?}: the tangler panicked: {e}")),
+        }
+    }
+    assert!(problems.is_empty(), "{} of {} cases fail:\n\n{}", problems.len(), cases.len(), problems.join("\n\n"));
+}
+
 /// A tab after a fence's characters: pulldown-cmark does not close a fence
 /// there, so the tangler must refuse every such line rather than close it.
 #[test]
@@ -675,7 +802,7 @@ const CONTENT: &[&str] = &[
     "a < b", "x <3", "`<b>` y", "``a<b``", "a <= b", "a <", "div> b", "/b> c", "!-- c -->", "a <- b", "<_x", "&lt;b&gt;", "`a < b || c`",
     "[a](`) <b>`", "[a](x \"`\") <b>`", "![a](`) <b>`", "[r][`] <b>`", "[`]: /u",
     // GFM: footnotes, tables, strikethrough.
-    "[^1]: note", "[^1]:     fn hidden(){}", "x[^1] y", "[^1]", "[^a-z] x", "[^a-z]: x", "| a | b |", "|---|---|", "a | b", "~~x~~", "~~rust~~",
+    "[^1]: note", "[^1]:     fn hidden(){}", "x[^1] y", "[^1]", "[^a-z] x", "[^a-z]: x", "[^a\\]]: x", "[^a\\]]: -     fn hidden(){}", "[^\\\\\\]]: ```rust", "<= b", "< x", "<3 y", "| a | b |", "|---|---|", "a | b", "~~x~~", "~~rust~~",
 ];
 
 /// One generated line, and the prefix a line continuing its innermost
@@ -855,4 +982,50 @@ fn generated_documents_the_tangler_accepts_agree_with_commonmark() {
         shown.len(),
         shown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n\n")
     );
+}
+
+/// The tenth review's token generator: documents of 2 to 19 tokens drawn
+/// from Markdown punctuation, containers, fences, odd whitespace and `<`
+/// forms, joined with no structure. A fixed seed.
+const TOKS: &[&str] = &[" ", " ", " ", "  ", "    ", "\t", ">", "> ", "- ", "-", "* ", "+ ", "1. ", "10. ", "1) ", "`", "``", "```", "````", "~~~", "~~", "~", "rust", "rust", "text", "<", "b", "b>", "\n", "\n", "\n", "\n", "\n\n", "[^1]:", "[a]: /u", "|", "--|--", "| - |", "#", "# ", "===", "---", "\\", "&", "'", "\"", "(", ")", "[", "]", ":", "x", "fn h(){}", "\u{a0}", "!", "/", "?", "<!--", "-->", "\r\n", "*", "_", "1", "[^", "]:", "^", "\\]", "&#96;", "&#60;", "\u{3000}", "\u{b}", "\u{c}", "\u{85}", "\u{0}", "a]", "[^1]", "    - ", "  - ", "   ", "~~~ rust"];
+
+#[test]
+fn token_documents_the_tangler_accepts_agree_with_commonmark() {
+    let docs: usize = std::env::var("AGREEMENT_DOCS").ok().and_then(|s| s.parse().ok()).unwrap_or(40_000);
+    let mut r = Rng(0x7e57_0000_0000_0007);
+    let mut seen = HashSet::new();
+    let mut accepted = 0;
+    let mut failures = Vec::new();
+    for _ in 0..docs {
+        let k = 2 + r.below(18);
+        let mut md = String::new();
+        for _ in 0..k {
+            md.push_str(r.pick(TOKS));
+        }
+        if r.below(2) == 0 {
+            md.push_str("\n```rust\nfn s(){}\n```\n");
+        }
+        if r.below(3) == 0 {
+            md = format!("```rust\nfn s(){{}}\n```\n{md}");
+        }
+        if !md.ends_with('\n') {
+            md.push('\n');
+        }
+        if !seen.insert(md.clone()) {
+            continue;
+        }
+        match check(Path::new(MD), &md, None) {
+            Outcome::Refused(_) => {}
+            Outcome::Agrees => accepted += 1,
+            Outcome::Disagrees(e) => {
+                accepted += 1;
+                failures.push(format!("{e}\n--- document ---\n{md:?}"));
+            }
+            Outcome::Panicked(e) => failures.push(format!("the tangler panicked: {e}\n--- document ---\n{md:?}")),
+        }
+    }
+    let stats = format!("token corpus: {docs} documents, {} distinct; the tangler accepted {accepted}; {} disagree or panic", seen.len(), failures.len());
+    eprintln!("{stats}");
+    assert!(accepted >= 1_000, "the check is near vacuous: {stats}");
+    assert!(failures.is_empty(), "{stats}. The first {}:\n\n{}", failures.len().min(10), failures.iter().take(10).cloned().collect::<Vec<_>>().join("\n\n"));
 }

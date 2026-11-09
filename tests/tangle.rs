@@ -599,6 +599,19 @@ fn a_line_beginning_an_html_block_is_an_error() {
 }
 
 #[test]
+fn a_line_starting_with_lt_is_fine_unless_it_could_begin_html() {
+    // There is no separate line-start rule: the anywhere-`<` rule (claim 13)
+    // catches every HTML start, so a line whose text begins with `<` then a
+    // space, `=`, `-` or a digit is prose like any other.
+    all_accepted(&["<= b at the start", "< x at the start", "<3 at the start", "<- an arrow", "   <= after three spaces", "- <= b in an item", "> < x in a quote", "para\n<= b on a wrap"], "a line starting with `<` that cannot begin HTML");
+    let bodies: Vec<String> = ["<b> at the start", "<!-- at the start -->", "</p> at the start", "<?x at the start", "- <b> in an item", "> <!-- in a quote -->", "para\n<b> on a wrap"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    all_refused(&bodies, "a line starting with `<` that can begin HTML");
+}
+
+#[test]
 fn angle_brackets_elsewhere_are_not_html_blocks() {
     // Controls: `<` before a space mid-line, inside code, inside a prose
     // fence, and after four spaces of indentation inside a fence. (A `<`
@@ -1606,8 +1619,10 @@ fn angle_brackets_that_cannot_begin_html_are_fine() {
 
 // ---------------------------------------------------------------------------
 // Claim 14: footnote definitions. A line whose text after its containers
-// matches `[^label]:` is an error, since the project never writes one (a
-// GFM renderer can open a rust fence inside it). `[^` anywhere else is fine.
+// starts with `[^` and holds `]:` anywhere is an error, since the project
+// never writes one (a GFM renderer can open a rust fence inside it), and an
+// escaped `]` in the label (`[^a\]]:`) still makes a definition. `[^`
+// elsewhere, or with no `]:` on the line, is fine.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1621,6 +1636,18 @@ fn a_footnote_definition_is_an_error() {
         "- [^1]: a note in an item",
         "  [^note]: indented two spaces",
         "[^a-z]: looks like a class, but defines a footnote",
+        // An escaped `]` in the label: GFM still reads a definition. Any
+        // line whose text after its containers starts with `[^` and holds
+        // `]:` is an error.
+        "[^a\\]]: -     fn hidden(){}",
+        "[^a\\]]: >     fn hidden(){}",
+        "[^a\\]]: ```rust",
+        "[^a\\]]: ```rust\nfn hidden(){}",
+        "[^a\\]b]: x",
+        "[^\\\\\\]]: -     fn hidden(){}",
+        "> [^a\\]]: ```rust",
+        "- [^a\\]]: x",
+        "[^x\\]: y]: ```rust",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -1642,6 +1669,7 @@ fn footnote_marks_and_brackets_that_are_not_definitions_are_fine() {
         "[^1] at the start, with no colon.",
         "regex [^a-z] here",
         "a wrapped line\n[^a-z] starts this one",
+        "a wrapped line\n[^a-z] and [b] but no colon after a bracket",
         "- an item\n  [^a-z] wraps it",
     ], "footnote marks and brackets that are not definitions are fine");
 }

@@ -167,6 +167,11 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
         m(&around(body));
     }
 
+    // Lines starting with `<` that cannot begin HTML.
+    for body in ["<= b at the start", "< x at the start", "<3 at the start", "<- an arrow", "   <= after three spaces", "- <= b in an item", "> < x in a quote", "para\n<= b on a wrap"] {
+        m(&around(body));
+    }
+
     // Claim 14: controls.
     for body in [
         "A note[^1] mid-line.",
@@ -175,6 +180,7 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
         "[^1] at the start, with no colon.",
         "regex [^a-z] here",
         "a wrapped line\n[^a-z] starts this one",
+        "a wrapped line\n[^a-z] and [b] but no colon after a bracket",
         "- an item\n  [^a-z] wraps it",
     ] {
         m(&around(body));
