@@ -46,7 +46,7 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
     m("# M\n\n````rust\nconst S: &str = \"\n  ```rust\n  - ```text\n\";\n````\n\n````text\n  ```rust\n- ```\n````\n");
     m("# M\n\n- write ```rust at column 0\n- `~~~` works too\n\n```rust\nfn shown() {}\n```\n");
     m("# M\n\n> A quoted note,\n> over two lines.\n\n```rust\nfn shown() {}\n```\n");
-    m("# M\n\nA `Vec<T>` and a <b>bold</b> word, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n");
+    m("# M\n\nA `Vec<T>` and a `<b>` tag, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n");
 
     // Claim 6.
     for info in ["trust", "text", "crust-notes", "first"] {
@@ -139,6 +139,25 @@ pub fn accepted_corpus() -> Vec<(String, Option<String>)> {
         "- a `<b>` in code, mid-line",
         "para\n\n- - -\n\nMore prose.",
         "Title\n---\n\nprose",
+    ] {
+        m(&around(body));
+    }
+
+    // Claim 10 and claim 1: a tab inside code, and a module without its tests.
+    m("# M\n\n```rust\nfn a() {\n\tlet _x = 1;\n}\n```\n");
+    m("# M\n\n```rust\npub fn x() -> u32 { 1 }\n```\n");
+
+    // Claim 13: controls.
+    for body in [
+        "A `Vec<T>` in a code span.",
+        "A ``a<b>c`` span with two backticks.",
+        "A `<!-- not a comment -->` in a span.",
+        "So a < b in prose.",
+        "Then x <= y and y < 3.",
+        "Less than <3 or <10.",
+        "A lone < at the end <",
+        "- an item where a < b",
+        "> a quote where 1 < 2",
     ] {
         m(&around(body));
     }

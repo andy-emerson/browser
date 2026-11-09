@@ -9,13 +9,19 @@
 //!
 //! For a text the tangler accepts, the agreement check asserts:
 //!
-//! - (a) pulldown-cmark (plain CommonMark, no extensions) finds no indented
-//!   code block, no HTML block and no inline HTML that could hide text, and
-//!   every fenced code block whose info string's first word is `rust` holds
-//!   exactly the lines the tangler emitted, at the same line numbers;
+//! - (a) pulldown-cmark finds no indented code block, no HTML block and no
+//!   inline HTML (the tangler refuses all of it, claim 13 in
+//!   `tests/tangle.rs`), and every fenced code block whose info string the
+//!   tangler counts as Rust-like (`rust`, `rs`, `Rust`, `rust,ignore`, ...)
+//!   holds exactly the lines the tangler emitted, at the same line numbers;
 //! - (b) no other code block's content, and nothing else, appears in the
 //!   tangler's output: every other line is empty, a `// md:` marker on the
-//!   opening line of a `rust` block, or the generated-file header on line 1.
+//!   opening line of a `rust` block, or the generated-file header on line 1;
+//!   and a module with tests ends in exactly the tangler's tests
+//!   declaration.
+//!
+//! Each check runs twice: under plain CommonMark, and with pulldown-cmark's
+//! GitHub extensions (footnotes, tables, strikethrough).
 //!
 //! The check runs over the real sources, over every input `tests/tangle.rs`
 //! expects to tangle (copied into `tests/support/accepted_corpus.rs`), and
@@ -54,25 +60,40 @@ enum Want {
     Code(String),
 }
 
-/// Whether inline HTML could hide text from a reader of the rendered page:
-/// a comment, a processing instruction, a declaration or CDATA, an element
-/// whose content is not shown as text, or an element with a `hidden` or
-/// `style` attribute. Plain inline tags such as `<b>` hide nothing.
-fn inline_html_hides(html: &str) -> bool {
-    let h = html.to_ascii_lowercase();
-    if h.starts_with("<!") || h.starts_with("<?") {
-        return true;
+/// Which parser options a check runs under: plain CommonMark, or with the
+/// GitHub extensions pulldown-cmark offers (footnotes, tables,
+/// strikethrough).
+#[derive(Clone, Copy, Debug)]
+enum Mode {
+    CommonMark,
+    Gfm,
+}
+
+const MODES: [Mode; 2] = [Mode::CommonMark, Mode::Gfm];
+
+impl Mode {
+    fn options(self) -> Options {
+        match self {
+            Mode::CommonMark => Options::empty(),
+            Mode::Gfm => Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+        }
     }
-    let name: String = h.trim_start_matches(['<', '/']).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    let hiding_elements = ["script", "style", "template", "textarea", "noscript", "iframe", "object", "details", "title", "xmp", "plaintext", "noembed", "noframes"];
-    hiding_elements.contains(&name.as_str()) || h.contains("hidden") || h.contains("style")
+}
+
+/// Whether the tangler counts `info` as Rust-like: a word (a run of ASCII
+/// letters and digits) that is `rs` or starts with `rust`, in any case. It
+/// accepts only exactly `rust` and refuses the rest, so the agreement holds
+/// every such block to the output: a tangler that accepted one and dropped
+/// it would disagree.
+fn rust_like(info: &str) -> bool {
+    info.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "rs" || w.starts_with("rust"))
 }
 
 /// Checks that `out`, the tangler's output for the Markdown `md` (named
 /// `name` in its markers), agrees with CommonMark. `out` must not hold the
 /// tests declaration the tangler appends to a module with tests; see
 /// `module_body`. Returns every disagreement found.
-fn agreement(name: &str, md: &str, out: &str) -> Result<(), String> {
+fn agreement(name: &str, md: &str, out: &str, mode: Mode) -> Result<(), String> {
     let md = md.strip_prefix('\u{feff}').unwrap_or(md);
     let md_lines: Vec<&str> = md.split_terminator('\n').collect();
     let out_lines: Vec<&str> = out.split_terminator('\n').collect();
@@ -93,15 +114,15 @@ fn agreement(name: &str, md: &str, out: &str) -> Result<(), String> {
     // The code block being read: its opening line, whether it is fenced,
     // whether it is rust, and its text so far.
     let mut block: Option<(usize, bool, bool, String)> = None;
-    for (event, range) in Parser::new_ext(md, Options::empty()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(md, mode.options()).into_offset_iter() {
         let line = line_of(range.start);
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => {
-                problems.push(format!("line {line}: CommonMark sees an indented code block here"));
+                problems.push(format!("line {line}: {mode:?} sees an indented code block here"));
                 block = Some((line, false, false, String::new()));
             }
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                let rust = info.split_whitespace().next() == Some("rust");
+                let rust = rust_like(&info);
                 block = Some((line, true, rust, String::new()));
             }
             Event::Text(t) if block.is_some() => block.as_mut().unwrap().3.push_str(&t),
@@ -126,10 +147,8 @@ fn agreement(name: &str, md: &str, out: &str) -> Result<(), String> {
                     }
                 }
             }
-            Event::Start(Tag::HtmlBlock) => problems.push(format!("line {line}: CommonMark sees an HTML block here")),
-            Event::InlineHtml(h) if inline_html_hides(&h) => {
-                problems.push(format!("line {line}: CommonMark sees inline HTML that can hide text: {h:?}"))
-            }
+            Event::Start(Tag::HtmlBlock) => problems.push(format!("line {line}: {mode:?} sees an HTML block here")),
+            Event::InlineHtml(h) => problems.push(format!("line {line}: {mode:?} sees inline HTML here: {h:?}")),
             _ => {}
         }
     }
@@ -140,14 +159,14 @@ fn agreement(name: &str, md: &str, out: &str) -> Result<(), String> {
         let got = out_lines.get(i).copied().unwrap_or("<missing>");
         match w {
             Want::Code(c) if got != c => {
-                problems.push(format!("line {k}: CommonMark sees the rust line {c:?}; the tangler emitted {got:?}"));
+                problems.push(format!("line {k}: {mode:?} sees the rust line {c:?}; the tangler emitted {got:?}"));
             }
             Want::Marker if got != format!("// md: {name}:{k}") => {
-                problems.push(format!("line {k}: CommonMark opens a rust block here; the tangler emitted {got:?}, not its marker"));
+                problems.push(format!("line {k}: {mode:?} opens a rust block here; the tangler emitted {got:?}, not its marker"));
             }
             Want::Empty if !(got.is_empty() || (k == 1 && got == header)) => {
                 let what = if other_code.contains(&k) { "a line of a non-rust code block" } else { "not code" };
-                problems.push(format!("line {k}: the tangler emitted {got:?}, which CommonMark sees as {what}"));
+                problems.push(format!("line {k}: the tangler emitted {got:?}, which {mode:?} sees as {what}"));
             }
             _ => {}
         }
@@ -159,12 +178,19 @@ fn agreement(name: &str, md: &str, out: &str) -> Result<(), String> {
     }
 }
 
-/// A module's output without the tests declaration the tangler appends when
-/// there is a tests text: its last two lines.
-fn module_body(out: &str) -> String {
+/// Splits a module's output into its body and the tests declaration the
+/// tangler appends when there is a tests text, checking that declaration
+/// exactly: the marker naming the tests file, then the `#[cfg(test)]`
+/// module pointing at `<stem>.tests.rs`.
+fn split_trailer(out: &str, tests_name: &str, stem: &str) -> Result<String, String> {
     let lines: Vec<&str> = out.split_terminator('\n').collect();
+    let want = [format!("// md: {tests_name}"), format!("#[cfg(test)] #[path = \"{stem}.tests.rs\"] mod tests;")];
     let keep = lines.len().saturating_sub(2);
-    lines[..keep].iter().map(|l| format!("{l}\n")).collect()
+    let got = &lines[keep..];
+    if got != want {
+        return Err(format!("the tests declaration is {got:?}, not {want:?}"));
+    }
+    Ok(lines[..keep].iter().map(|l| format!("{l}\n")).collect())
 }
 
 enum Outcome {
@@ -176,6 +202,8 @@ enum Outcome {
 
 /// Tangles `md` (with `tests`, if given) as `path` and, if the tangler
 /// accepts it, holds both outputs to CommonMark.
+/// It does so under every mode in `MODES`, and a disagreement names its
+/// mode (`CommonMark sees ...`, `Gfm sees ...`).
 fn check(path: &Path, md: &str, tests: Option<&str>) -> Outcome {
     let result = catch_unwind(AssertUnwindSafe(|| tangle_file(path, md, tests)));
     let (module, tests_out) = match result {
@@ -186,30 +214,46 @@ fn check(path: &Path, md: &str, tests: Option<&str>) -> Outcome {
         Ok(Err(e)) => return Outcome::Refused(e),
         Ok(Ok(o)) => o,
     };
+    let problems: Vec<String> = MODES.iter().filter_map(|&mode| outputs_agree(path, md, tests, &module, tests_out.as_deref(), mode).err()).collect();
+    if problems.is_empty() {
+        Outcome::Agrees
+    } else {
+        Outcome::Disagrees(problems.join("\n"))
+    }
+}
+
+/// Holds the tangler's outputs for `md` (and `tests`) to the parser.
+fn outputs_agree(path: &Path, md: &str, tests: Option<&str>, module: &str, tests_out: Option<&str>, mode: Mode) -> Result<(), String> {
     let name = path.to_string_lossy().replace('\\', "/");
     let mut problems = Vec::new();
     match (tests, tests_out) {
         (None, _) => {
-            if let Err(e) = agreement(&name, md, &module) {
+            if let Err(e) = agreement(&name, md, module, mode) {
                 problems.push(format!("{name}:\n{e}"));
             }
         }
         (Some(t), Some(t_out)) => {
-            if let Err(e) = agreement(&name, md, &module_body(&module)) {
-                problems.push(format!("{name}:\n{e}"));
-            }
             let stem = name.strip_suffix(".md").unwrap_or(&name);
             let tests_name = format!("{stem}.tests.md");
-            if let Err(e) = agreement(&tests_name, t, &t_out) {
+            let file_stem = stem.rsplit('/').next().unwrap_or(stem);
+            match split_trailer(module, &tests_name, file_stem) {
+                Ok(body) => {
+                    if let Err(e) = agreement(&name, md, &body, mode) {
+                        problems.push(format!("{name}:\n{e}"));
+                    }
+                }
+                Err(e) => problems.push(format!("{name}: {e}")),
+            }
+            if let Err(e) = agreement(&tests_name, t, t_out, mode) {
                 problems.push(format!("{tests_name}:\n{e}"));
             }
         }
         (Some(_), None) => problems.push(format!("{name}: a tests text was given but no tests output came back")),
     }
     if problems.is_empty() {
-        Outcome::Agrees
+        Ok(())
     } else {
-        Outcome::Disagrees(problems.join("\n"))
+        Err(problems.join("\n"))
     }
 }
 
@@ -232,7 +276,7 @@ fn control_an_indented_code_block_is_a_disagreement() {
     // missed the indented block would give.
     let md = "# M\n\nProse.\n\n    fn hidden() {}\n";
     let out = "// Generated from src/m.md by tangle/tangle.rs. Edit the Markdown, not this file.\n\n\n\n\n";
-    let e = agreement(MD, md, out).expect_err("an indented code block must be a disagreement");
+    let e = agreement(MD, md, out, Mode::CommonMark).expect_err("an indented code block must be a disagreement");
     assert!(e.contains("indented code block"), "{e}");
 }
 
@@ -240,43 +284,91 @@ fn control_an_indented_code_block_is_a_disagreement() {
 fn control_an_html_block_is_a_disagreement() {
     let md = "# M\n\n<!--\n```rust\nfn hidden() {}\n```\n-->\n";
     let out = "// Generated from src/m.md by tangle/tangle.rs. Edit the Markdown, not this file.\n\n\n\n\n\n\n";
-    let e = agreement(MD, md, out).expect_err("an HTML block must be a disagreement");
+    let e = agreement(MD, md, out, Mode::CommonMark).expect_err("an HTML block must be a disagreement");
     assert!(e.contains("HTML block"), "{e}");
     let md = "# M\n\nA <!-- hidden --> note.\n";
     let out = "// Generated from src/m.md by tangle/tangle.rs. Edit the Markdown, not this file.\n\n\n";
-    let e = agreement(MD, md, out).expect_err("an inline comment must be a disagreement");
+    let e = agreement(MD, md, out, Mode::CommonMark).expect_err("an inline comment must be a disagreement");
     assert!(e.contains("inline HTML"), "{e}");
-    // Control of the control: a plain inline tag hides nothing.
-    agreement(MD, "# M\n\nA <b>bold</b> word.\n", out).expect("<b> hides nothing");
+    // Any inline HTML, since the tangler refuses it all (claim 13).
+    agreement(MD, "# M\n\nA <b>bold</b> word.\n", out, Mode::CommonMark).expect_err("<b> is inline HTML");
+    // Control of the control: `<` in a code span, or before a space, is not HTML.
+    agreement(MD, "# M\n\nA `<b>` span, and a < b.\n", out, Mode::CommonMark).expect("not HTML");
+}
+
+#[test]
+fn control_a_dropped_rust_like_block_is_a_disagreement() {
+    // A tangler that accepted a near-miss label and dropped the block would
+    // emit only blank lines; the agreement counts the block as Rust.
+    let blank = "// Generated from src/m.md by tangle/tangle.rs. Edit the Markdown, not this file.\n\n\n\n\n";
+    for info in ["rs", "Rust", "RUST", "rust,ignore", "rust ignore", "rust{1}", "{.rust}", "text rust", "rust-ignore", "&#114;ust"] {
+        let md = format!("# M\n\n```{info}\nfn hidden() {{}}\n```\n");
+        for mode in MODES {
+            let e = agreement(MD, &md, blank, mode).expect_err(&format!("```{info} dropped must be a disagreement ({mode:?})"));
+            assert!(e.contains("fn hidden() {}"), "{info}: {e}");
+        }
+    }
+    // Controls: labels that only contain the letters are not Rust.
+    for info in ["trust", "text", "crust-notes", "first", ""] {
+        let md = format!("# M\n\n```{info}\nnot code\n```\n");
+        for mode in MODES {
+            agreement(MD, &md, blank, mode).unwrap_or_else(|e| panic!("```{info} is not Rust ({mode:?}): {e}"));
+        }
+    }
+}
+
+#[test]
+fn control_a_changed_tests_declaration_is_a_disagreement() {
+    let md = "# M\n\n```rust\npub fn x() {}\n```\n";
+    let tests = "# tests\n\n```rust\nuse super::*;\n#[test] fn t() { x(); }\n```\n";
+    let path = Path::new("src/a/m.md");
+    let (module, t_out) = tangle_file(path, md, Some(tests)).expect("control: tangles");
+    for mode in MODES {
+        outputs_agree(path, md, Some(tests), &module, t_out.as_deref(), mode).expect("control: the real outputs agree");
+    }
+    let declaration = "#[cfg(test)] #[path = \"m.tests.rs\"] mod tests;";
+    assert!(module.ends_with(&format!("// md: src/a/m.tests.md\n{declaration}\n")), "control: the declaration's form:\n{module}");
+    for changed in [
+        module.replace(declaration, "#[path = \"m.tests.rs\"] mod tests;"),
+        module.replace(declaration, "#[cfg(test)] #[path = \"x.tests.rs\"] mod tests;"),
+        module.replace(declaration, "#[cfg(test)] #[path = \"m.tests.rs\"] pub mod tests;"),
+        module.replace("// md: src/a/m.tests.md", "// md: src/a/x.tests.md"),
+        module.replace("// md: src/a/m.tests.md\n", ""),
+        format!("{module}\n"),
+    ] {
+        assert_ne!(changed, module);
+        let e = outputs_agree(path, md, Some(tests), &changed, t_out.as_deref(), Mode::CommonMark).expect_err(&format!("a changed declaration must fail:\n{changed}"));
+        assert!(e.contains("tests declaration") || e.contains("lines"), "{e}");
+    }
 }
 
 #[test]
 fn control_a_dropped_block_is_a_disagreement() {
     let md = "# M\n\n```rust\nfn a() {}\n```\n\n```rust\nfn b() {}\n```\n";
     let (real, _) = tangle_file(Path::new(MD), md, None).expect("control: tangles");
-    agreement(MD, md, &real).expect("control: the real output agrees");
+    agreement(MD, md, &real, Mode::CommonMark).expect("control: the real output agrees");
     // The same output with the second block dropped: its marker and its line
     // left blank.
     let dropped = real.replace("// md: src/m.md:7\n", "\n").replace("fn b() {}\n", "\n");
     assert_ne!(dropped, real, "the hand-made output must differ");
-    let e = agreement(MD, md, &dropped).expect_err("a dropped block must be a disagreement");
+    let e = agreement(MD, md, &dropped, Mode::CommonMark).expect_err("a dropped block must be a disagreement");
     assert!(e.contains("fn b() {}"), "the disagreement names the dropped line: {e}");
     // A blank line in a block, dropped.
     let md = "# M\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n";
     let (real, _) = tangle_file(Path::new(MD), md, None).expect("control: tangles");
     let lines: Vec<&str> = real.lines().collect();
     let shifted: String = lines.iter().enumerate().filter(|(i, _)| *i != 4).map(|(_, l)| format!("{l}\n")).collect::<String>() + "\n";
-    agreement(MD, md, &shifted).expect_err("a line moved up must be a disagreement");
+    agreement(MD, md, &shifted, Mode::CommonMark).expect_err("a line moved up must be a disagreement");
 }
 
 #[test]
 fn control_a_non_rust_block_in_the_output_is_a_disagreement() {
     let md = "# M\n\n```text\nnot code\n```\n";
     let (real, _) = tangle_file(Path::new(MD), md, None).expect("control: tangles");
-    agreement(MD, md, &real).expect("control: the real output agrees");
+    agreement(MD, md, &real, Mode::CommonMark).expect("control: the real output agrees");
     let added = real.replacen("\n\n\n", "\n\n\nnot code\n", 1);
     let added: String = added.lines().take(md.lines().count()).map(|l| format!("{l}\n")).collect();
-    let e = agreement(MD, md, &added).expect_err("a text block's content in the output must be a disagreement");
+    let e = agreement(MD, md, &added, Mode::CommonMark).expect_err("a text block's content in the output must be a disagreement");
     assert!(e.contains("non-rust code block"), "{e}");
 }
 
@@ -432,6 +524,11 @@ impl Rng {
 
 const CONTENT: &[&str] = &[
     "text", "a b c", "fn hidden(){}", "fn hidden(){}", "fn hidden(){}", "# H", "## H", "===", "---", "***", "* * *", "- - -", "___", "",
+    // `<` forms: inline HTML, autolinks, and controls that are not HTML.
+    "a <b>x</b> c", "<title> x", "see <details> here", "x <!-- c", "-->", "</p>", "a <?x?> b", "<!x> y", "<https://e.x/>", "<me@e.x>",
+    "a < b", "x <3", "`<b>` y", "``a<b``", "a <= b",
+    // GFM: footnotes, tables, strikethrough.
+    "[^1]: note", "[^1]:     fn hidden(){}", "x[^1] y", "| a | b |", "|---|---|", "a | b", "~~x~~", "~~rust~~",
 ];
 
 /// One generated line, and the prefix a line continuing its innermost
@@ -534,9 +631,12 @@ fn generated_documents_the_tangler_accepts_agree_with_commonmark() {
         }
     }
     let distinct = seen.len();
+    let under = |m: &str| failures.iter().filter(|f| f.contains(&format!("{m} sees")) || f.contains(&format!("{m} opens"))).count();
     let stats = format!(
-        "seed {seed:#x}: generated {docs} documents, {distinct} distinct; the tangler accepted {accepted} and refused {refused}; {} disagree or panic",
-        failures.len()
+        "seed {seed:#x}: generated {docs} documents, {distinct} distinct; the tangler accepted {accepted} and refused {refused}; {} disagree or panic ({} under CommonMark, {} under Gfm)",
+        failures.len(),
+        under("CommonMark"),
+        under("Gfm")
     );
     eprintln!("{stats}");
     // AGREEMENT_DUMP=1 prints every failure, not only the first ten.

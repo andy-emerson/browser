@@ -35,6 +35,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tangle::{tangle_file, tangle_tree};
 
+// Every input this file expects to tangle is also in the shared corpus,
+// which `tests/commonmark_agreement.rs` holds to a real CommonMark parser.
+// `accepted` and `accepted_with_tests` fail on an input missing from it, so
+// the two cannot drift apart.
+#[path = "support/accepted_corpus.rs"]
+mod accepted_corpus;
+
+fn in_corpus(md: &str, tests: Option<&str>) -> bool {
+    static CORPUS: std::sync::OnceLock<Vec<(String, Option<String>)>> = std::sync::OnceLock::new();
+    CORPUS.get_or_init(accepted_corpus::accepted_corpus).iter().any(|(m, t)| m == md && t.as_deref() == tests)
+}
+
 const MD: &str = "src/m.md";
 
 fn module(md: &str) -> Result<String, String> {
@@ -66,7 +78,14 @@ fn refused(md: &str, line: Option<usize>, why: &str) {
 }
 
 fn accepted(md: &str, why: &str) -> String {
+    assert!(in_corpus(md, None), "{why}: an accepted input missing from tests/support/accepted_corpus.rs; add it there:\n{md:?}");
     module(md).unwrap_or_else(|e| panic!("{why}: expected it to tangle, got error {e:?}"))
+}
+
+/// Like `accepted`, for a module with a tests text: returns both outputs.
+fn accepted_with_tests(md: &str, tests: &str, why: &str) -> (String, Option<String>) {
+    assert!(in_corpus(md, Some(tests)), "{why}: an accepted input missing from tests/support/accepted_corpus.rs; add it there:\n{md:?}\n{tests:?}");
+    tangle_file(Path::new(MD), md, Some(tests)).unwrap_or_else(|e| panic!("{why}: expected it to tangle, got error {e:?}"))
 }
 
 /// The lines of the output that are not blank and not `//` comments.
@@ -247,7 +266,7 @@ pub const TWO: u32 = 2;
 fn tests_text_is_tangled_separately() {
     let md = "# M\n\n```rust\npub fn x() -> u32 { 1 }\n```\n";
     let tests = "# M: tests\n\n```rust\nuse super::*;\n\n#[test]\nfn one() { assert_eq!(x(), 1); }\n```\n";
-    let (m, t) = tangle_file(Path::new(MD), md, Some(tests)).expect("tangles");
+    let (m, t) = accepted_with_tests(md, tests, "a module with tests");
     let t = t.expect("tests text given, so tests output expected");
     assert!(m.contains("mod tests"), "module should declare its tests module:\n{m}");
     assert!(m.contains("#[cfg(test)]"), "tests module must be cfg(test):\n{m}");
@@ -258,6 +277,7 @@ fn tests_text_is_tangled_separately() {
     assert_eq!(tl[3], "use super::*;");
     assert_eq!(tl[6], "fn one() { assert_eq!(x(), 1); }");
     // A tests file without tests text gives no tests output.
+    accepted(md, "the module alone");
     assert!(tangle_file(Path::new(MD), md, None).unwrap().1.is_none());
 }
 
@@ -580,9 +600,10 @@ fn a_line_beginning_an_html_block_is_an_error() {
 
 #[test]
 fn angle_brackets_elsewhere_are_not_html_blocks() {
-    // Controls: `<` inside a line of prose, inside code, inside a prose
-    // fence, and after four spaces of indentation inside a fence.
-    let md = "# M\n\nA `Vec<T>` and a <b>bold</b> word, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n";
+    // Controls: `<` in a code span mid-line, inside code, inside a prose
+    // fence, and after four spaces of indentation inside a fence. (Inline
+    // HTML in prose is refused: see claim 13.)
+    let md = "# M\n\nA `Vec<T>` and a `<b>` tag, mid-line.\n\n```rust\nfn f() -> Vec<u8> {\n<Vec<u8>>::new()\n}\n```\n\n```html\n<div>shown, not tangled</div>\n<!-- a comment in an example -->\n```\n";
     let out = accepted(md, "angle brackets in prose and code");
     assert_eq!(code_lines(&out), vec!["fn f() -> Vec<u8> {", "<Vec<u8>>::new()", "}"]);
 }
@@ -593,7 +614,7 @@ fn layout_rules_hold_in_tests_files_too() {
     refused_in_tests("# tests\n\n> ```text\n> x\n> ```\n", 3, "blockquote fence in tests text");
     refused_in_tests("# tests\n\n<div>\n", 3, "HTML in tests text");
     // Control: a plain tests file tangles.
-    tangle_file(Path::new(MD), SIMPLE, Some(SIMPLE_TESTS)).expect("control: a plain tests file tangles");
+    accepted_with_tests(SIMPLE, SIMPLE_TESTS, "control: a plain tests file tangles");
 }
 
 // ---------------------------------------------------------------------------
@@ -683,7 +704,7 @@ fn plain_comments_and_doc_text_outside_code_are_fine() {
     let out = accepted(md, "plain comments and markers in strings");
     assert_eq!(code_lines(&out).len(), 5, "{out}");
     let tests = "# tests\n\n```rust\nuse super::*;\n// A plain comment.\n#[test]\nfn t() { x(); }\n```\n";
-    tangle_file(Path::new(MD), "# M\n\n```rust\npub fn x() {}\n```\n", Some(tests)).expect("control: plain comments in a tests file");
+    accepted_with_tests("# M\n\n```rust\npub fn x() {}\n```\n", tests, "control: plain comments in a tests file");
 }
 
 // ---------------------------------------------------------------------------
@@ -725,7 +746,7 @@ fn cfg_on_a_use_and_other_cfgs_are_allowed() {
     accepted(md, "cfg on a use, platform and feature cfgs, markers in strings and comments");
     // In a tests file, #[test] and #[cfg(test)] items are what it is for.
     let tests = "# tests\n\n```rust\nuse super::*;\n#[cfg(unix)]\nfn helper() {}\n#[test]\nfn t() { x(); }\n```\n";
-    tangle_file(Path::new(MD), SIMPLE, Some(tests)).expect("control: #[test] and #[cfg] in a tests file");
+    accepted_with_tests(SIMPLE, tests, "control: #[test] and #[cfg] in a tests file");
 }
 
 // ---------------------------------------------------------------------------
@@ -897,7 +918,7 @@ fn cfg_macro_not_mentioning_test_is_allowed() {
     let md = "# M\n\n```rust\npub fn a() -> bool { cfg!(unix) }\npub fn b() -> bool { cfg!(feature = \"test-hooks\") }\npub fn c() -> bool { cfg!(not(target_os = \"linux\")) }\nconst S: &str = \"cfg!(test)\";\n// if cfg!(test) {}\n```\n";
     accepted(md, "cfg! without `test`");
     let tests = "# tests\n\n```rust\nuse super::*;\n#[test]\nfn t() { assert!(cfg!(test)); }\n```\n";
-    tangle_file(Path::new(MD), SIMPLE, Some(tests)).expect("control: cfg!(test) in a tests file");
+    accepted_with_tests(SIMPLE, tests, "control: cfg!(test) in a tests file");
 }
 
 #[test]
@@ -1092,7 +1113,7 @@ fn cfg_attr_in_a_tests_files_code_is_an_error() {
     }
     // Control: plain attributes in a tests file, and cfg_attr in its prose.
     let tests = "# tests\n\nNo `#[cfg_attr(...)]` here.\n\n```rust\nuse super::*;\n#[cfg(unix)]\n#[allow(dead_code)]\nfn helper() {}\n#[test]\n#[ignore]\nfn t() { x(); }\n```\n";
-    tangle_file(Path::new(MD), SIMPLE, Some(tests)).expect("control: plain attributes in a tests file");
+    accepted_with_tests(SIMPLE, tests, "control: plain attributes in a tests file");
 }
 
 // The indentation rule. The project never indents Markdown four or more
@@ -1447,6 +1468,60 @@ fn ordinary_lists_wraps_and_nested_containers_stay_fine() {
         "- a `<b>` in code, mid-line",
         "para\n\n- - -\n\nMore prose.",
         "Title\n---\n\nprose",
+    ] {
+        assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Claim 13: no inline HTML in prose. Outside code spans and fences, a `<`
+// followed by a letter, `!`, `?` or `/` is an error, since CommonMark may
+// read it as inline HTML, which can hide text (`<title>`, `<details>`, a
+// comment). Autolinks (`<https://…>`, `<me@example.com>`) start with a
+// letter, so they are refused too; the project writes bare URLs or
+// `[text](url)` instead.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn inline_html_in_prose_is_an_error() {
+    let bodies: Vec<String> = [
+        "The page sets its <title> from the URL.",
+        "See <details> below.",
+        "A note <!-- spanning\ntwo lines --> here.",
+        "A word in <b>bold</b>, mid-line.",
+        "An end tag </p> mid-line.",
+        "An instruction <?php echo 1; ?> mid-line.",
+        "A declaration <!DOCTYPE html> mid-line.",
+        "Code then a tag: `a` <span hidden>x</span> `c`.",
+        "- an item with <span>x</span>",
+        "> a quote with <b>b</b>",
+        "- > nested <i>x</i>",
+        "A wrapped paragraph whose second line\nholds <details> mid-line.",
+        "An autolink <https://example.com/> mid-line.",
+        "<https://example.com/> at the start.",
+        "Mail <me@example.com> mid-line.",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    all_refused(&bodies, "inline HTML in prose");
+    refused_in_tests("# tests\n\nSee <details> below.\n", 3, "inline HTML in a tests file");
+}
+
+#[test]
+fn angle_brackets_that_are_not_html_are_fine() {
+    // Controls: `<` in a code span (single and double backticks), `<`
+    // followed by a space, `=` or a digit, and HTML-like text in a fence.
+    for body in [
+        "A `Vec<T>` in a code span.",
+        "A ``a<b>c`` span with two backticks.",
+        "A `<!-- not a comment -->` in a span.",
+        "So a < b in prose.",
+        "Then x <= y and y < 3.",
+        "Less than <3 or <10.",
+        "A lone < at the end <",
+        "- an item where a < b",
+        "> a quote where 1 < 2",
     ] {
         assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
     }
