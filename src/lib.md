@@ -32,7 +32,6 @@ so each declaration names its generated file.
   address for display in the bar.
 - `content_rules`: the content-blocking rules that enforce the request policy
   for everything a page loads.
-- `entries`: reading the navigator's old file, version 1.
 - `ipc`: the messages the bar, the pane and terminals send, and their
   validation.
 - `layout`: where each view sits in the window.
@@ -48,8 +47,6 @@ so each declaration names its generated file.
 pub mod address;
 #[path = "../tangled/content_rules.rs"]
 pub mod content_rules;
-#[path = "../tangled/entries.rs"]
-pub mod entries;
 #[path = "../tangled/ipc.rs"]
 pub mod ipc;
 #[path = "../tangled/layout.rs"]

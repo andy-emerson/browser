@@ -414,9 +414,9 @@ one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
 `url` and a `kind` (`page` or `terminal`). The selection, the focus and the
 divider are not saved, so the file changes only when the rows do.
 
-A version-1 file (D31) is read as one row per entry, the entry becoming the
-row's left page, with the entry's folder as the row's. `entries.md` reads
-it. Each converted row gets a fresh id.
+A version-1 file (D31), from before M3, is read as one row per entry, the
+entry becoming the row's left page, with the entry's folder as the row's.
+Each converted row gets a fresh id. Nothing writes version 1 any more.
 
 A file that can't be used is `Damaged`, with what is wrong. This module only
 reports it; `main.rs` keeps the file aside (D31).
@@ -451,23 +451,71 @@ fn damaged(e: toml::de::Error) -> Damaged {
 }
 ```
 
-`from_toml` gives converted rows their ids only after `from_rows` has
-counted the page ids, so a row's new id is no page's. For version 2, besides
-what serde checks, every id, row or page, must be one `valid_id` accepts and
-used once, since every operation finds rows and pages by id. `from_rows`
-leaves nothing selected.
+A version-1 file is the version and its entries, each an `[[entry]]`
+table. An entry has an id, a title, a URL, its kind and its folder; the URL
+and the folder may be left out, and are then empty. Unknown keys are refused
+here too. The version is already known when this is read, so its field is
+not kept.
+
+```rust
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Version1 {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default, rename = "entry")]
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    title: String,
+    #[serde(default)]
+    url: String,
+    kind: Kind,
+    #[serde(default)]
+    folder: String,
+}
+```
+
+Besides what serde checks, every id read must be one `valid_id` accepts and
+used once, since every operation finds rows and pages by id.
+
+```rust
+fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if !valid_id(id) || !seen.insert(id) {
+            return Err(Damaged(format!("bad or repeated id {id:?}")));
+        }
+    }
+    Ok(())
+}
+```
+
+`from_toml` checks a version-1 file's page ids, and gives the converted
+rows their ids only after `from_rows` has counted the page ids, so a row's
+new id is no page's. A version-2 file has every id checked, row or page.
+`from_rows` leaves nothing selected.
 
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => {
-                let entries = crate::entries::Entries::from_toml(text)?;
-                let rows = entries.list().iter().map(|e| {
-                    let left = Page { id: e.id.clone(), title: e.title.clone(), url: e.url.clone(), kind: e.kind };
-                    Row { id: String::new(), folder: e.folder.clone(), left, right: None }
-                });
-                let mut n = Navigator::from_rows(rows.collect());
+                let file: Version1 = toml::from_str(text).map_err(damaged)?;
+                let rows: Vec<Row> = file
+                    .entries
+                    .into_iter()
+                    .map(|e| {
+                        let left = Page { id: e.id, title: e.title, url: e.url, kind: e.kind };
+                        Row { id: String::new(), folder: e.folder, left, right: None }
+                    })
+                    .collect();
+                check_ids(rows.iter().map(|r| &r.left.id))?;
+                let mut n = Navigator::from_rows(rows);
                 for i in 0..n.rows.len() {
                     n.rows[i].id = n.new_id();
                 }
@@ -475,14 +523,7 @@ impl Navigator {
             }
             FORMAT_VERSION => {
                 let file: File = toml::from_str(text).map_err(damaged)?;
-                let mut ids = std::collections::HashSet::new();
-                for r in &file.rows {
-                    for id in r.ids() {
-                        if !valid_id(id) || !ids.insert(id) {
-                            return Err(Damaged(format!("bad or repeated id {id:?}")));
-                        }
-                    }
-                }
+                check_ids(file.rows.iter().flat_map(Row::ids))?;
                 Ok(Navigator::from_rows(file.rows))
             }
             v => Err(Damaged(format!("unknown format version {v}"))),

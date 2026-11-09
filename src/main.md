@@ -261,13 +261,18 @@ struct TerminalView {
 
 Output reaches the page as base64 text passed to the page's `window.ub.write`;
 base64 has no character that could end the script's string, whatever bytes
-the shell writes.
+the shell writes. `focus_terminal` tells the page to give the keyboard to
+the terminal inside it.
 
 ```rust
 impl TerminalView {
     fn write(&self, bytes: &[u8]) {
         let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         let _ = self.view.evaluate_script(&format!("window.ub.write('{b64}');"));
+    }
+
+    fn focus_terminal(&self) {
+        let _ = self.view.evaluate_script("window.ub && window.ub.focus();");
     }
 }
 ```
@@ -301,7 +306,7 @@ impl Running {
     fn focus(&self) {
         let _ = self.view().focus();
         if let Running::Terminal(t) = self {
-            let _ = t.view.evaluate_script("window.ub && window.ub.focus();");
+            t.focus_terminal();
         }
     }
 }
@@ -390,8 +395,10 @@ hidden page until it all but stops, and hidden pages must keep running
 larger window.
 
 Then the focus (D38). Every view but the focused page's is made unable to
-take the keyboard, so Tab can't move it there, and the focused one is given
-it. In a pair, the other page is dimmed (D56); otherwise nothing is.
+take the keyboard, and the focused one is given it; Tab can't take it out
+of that page, to another page or to the bar or the pane
+(`Container::set_focusable`). In a pair, the other page is dimmed (D56);
+otherwise nothing is.
 
 ```rust
     fn arrange(&mut self) {
@@ -420,7 +427,7 @@ it. In a pair, the other page is dimmed (D56); otherwise nothing is.
                 Some(r) => views::set_bounds(running.view(), r),
                 None => views::set_bounds_offscreen(running.view(), a.area),
             }
-            platform::set_focusable(running.view(), Some(id) == focus.as_ref());
+            self.container.set_focusable(running.view(), Some(id) == focus.as_ref());
         }
         let dimmed = shown.iter().position(|s| shown.len() == 2 && Some(s) != focus.as_ref());
         self.container.dim(dimmed.and_then(|i| places[i]));
@@ -669,10 +676,9 @@ running, like any other.
 page is a web page with one.
 
 ```rust
-    fn focused_view(&self) -> Option<(String, &PageView)> {
-        let id = self.focused()?;
-        match self.running.get(&id)? {
-            Running::Page(p) => Some((id, p)),
+    fn focused_view(&self) -> Option<&PageView> {
+        match self.running.get(&self.focused()?)? {
+            Running::Page(p) => Some(p),
             _ => None,
         }
     }
@@ -698,7 +704,7 @@ again. A notice is always sent, so the same notice twice still shows.
         let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = self.rows.selected().is_none();
         let (url, loading, requested, back, forward) = match self.focused_view() {
-            Some((_, p)) => (
+            Some(p) => (
                 p.shown_url(),
                 p.loading,
                 p.requested,
@@ -833,7 +839,11 @@ is dropped first, which ends its shell (D42).
 
 Back, forward and reload act on the focused page, and are the user's own
 actions, so each is recorded with the page's navigator before the view
-acts. Stop stops the load in the navigator and in the engine.
+acts. Stop stops the load in the navigator and in the engine. The page
+stays `loading` until the engine reports the stopped load finished, as
+for any load: until then the engine may still give the stopped address as
+its URL, which `shown_url` would otherwise take for the page's own change
+(D8).
 
 ```rust
     fn handle_chrome(&mut self, message: ChromeMessage) {
@@ -869,17 +879,15 @@ acts. Stop stops the load in the navigator and in the engine.
             ChromeMessage::Back => self.go(true),
             ChromeMessage::Forward => self.go(false),
             ChromeMessage::Reload => {
-                let Some((_, page)) = self.focused_view() else { return };
-                page.nav.borrow_mut().user_action(&page.shown_url());
+                let Some(page) = self.focused_view() else { return };
+                let url = page.shown_url();
+                page.nav.borrow_mut().user_action(&url);
                 let _ = page.view.reload();
             }
             ChromeMessage::Stop => {
-                let Some(id) = self.focused() else { return };
-                let Some(Running::Page(page)) = self.running.get_mut(&id) else { return };
+                let Some(page) = self.focused_view() else { return };
                 page.nav.borrow_mut().stop();
                 platform::stop(&page.view);
-                page.loading = false;
-                self.push_bar("");
             }
         }
     }
@@ -891,7 +899,7 @@ the user's action.
 
 ```rust
     fn go(&self, back: bool) {
-        let Some((_, page)) = self.focused_view() else { return };
+        let Some(page) = self.focused_view() else { return };
         if let Some(url) = platform::history_url(&page.view, back) {
             page.nav.borrow_mut().user_action(&url);
         }
@@ -923,7 +931,10 @@ was validated by `ipc` like every other.
                 return;
             }
             PaneMessage::Select { row } => self.rows.select(&row),
-            PaneMessage::New => !self.rows.new_terminal().is_empty(),
+            PaneMessage::New => {
+                self.rows.new_terminal();
+                true
+            }
             PaneMessage::Move { row, to } => self.rows.move_row(&row, to),
             PaneMessage::Pair { page, row, side } => self.rows.pair(&page, &row, side),
             PaneMessage::Unpair { row } => self.rows.unpair(&row),
@@ -1054,7 +1065,7 @@ shows why.
                     t.write(&pending);
                 }
                 if focused {
-                    let _ = t.view.evaluate_script("window.ub && window.ub.focus();");
+                    t.focus_terminal();
                 }
             }
             TerminalMessage::Input { data } => {

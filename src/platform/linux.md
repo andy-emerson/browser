@@ -65,6 +65,7 @@ window's own `show_all` from showing it.
 pub struct Container {
     fixed: gtk::Fixed,
     dim: gtk::Box,
+    focused: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk::Widget>>>>,
 }
 
 impl Container {
@@ -79,7 +80,17 @@ impl Container {
         dim.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         dim.set_no_show_all(true);
         fixed.put(&dim, 0, 0);
-        Container { fixed, dim }
+        let focused: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk::Widget>>>> = Rc::default();
+        let locked = focused.clone();
+        window.gtk_window().connect_focus(move |w, _| {
+            let held = locked.borrow().as_ref().and_then(|f| f.upgrade());
+            if held.is_some() && w.focused_widget() == held {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        Container { fixed, dim, focused }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -303,13 +314,32 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 
 ## Keeping the focus
 
-Keys go only to the focused view (D38). GTK would move its focus to any
-other view on Tab, so `main.rs` turns `can-focus` off on every view but the
-focused one, and then gives that one the focus (spike T2).
+Keys go only to the focused view (D38). `main.rs` calls `set_focusable` on
+every page's view, `on` for the focused one only, and then gives that one
+the keyboard. A view with `can-focus` off can't take the keyboard, so GTK
+never moves it to another page (spike T2). The container also remembers the
+focused view, weakly, so a dropped view is forgotten.
+
+Tab mustn't take the keyboard out of the focused page either, to the bar or
+the pane, which keep `can-focus` so that a click can still put the keyboard
+in them. When a page has no more to move to, GTK moves the focus by asking
+the window to (its `focus` signal); while the focused page holds the
+keyboard, the handler `new` connects to that signal stops it, so the
+keyboard stays in the page. A click in the bar or the pane gives them the
+keyboard directly, without that signal.
 
 ```rust
-pub fn set_focusable(view: &WebView, on: bool) {
-    view.webview().set_can_focus(on);
+impl Container {
+    pub fn set_focusable(&self, view: &WebView, on: bool) {
+        let webview: gtk::Widget = view.webview().upcast();
+        webview.set_can_focus(on);
+        let mut focused = self.focused.borrow_mut();
+        if on {
+            *focused = Some(webview.downgrade());
+        } else if focused.as_ref().and_then(|f| f.upgrade()) == Some(webview) {
+            *focused = None;
+        }
+    }
 }
 ```
 
@@ -320,8 +350,9 @@ emits `drag-motion` and `drag-drop` to the handlers connected here before
 WebKit's own, and one that returns `true` ends the signal, so WebKit, and
 the page, never see such a drag. The source is told nothing was dropped.
 A drag that started in the view itself goes on as usual (spike T1). wry's
-own handlers were connected when the view was built and still run first;
-`on_refused` is called for each refusal.
+own handlers were connected when the view was built and still run first.
+`on_refused` is called for every refused motion, which GTK reports each
+time the pointer moves over the view, and for a refused drop.
 
 ```rust
 pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static) {
@@ -351,7 +382,7 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static) {
 
 ## Watching the address and history
 
-The navigation bar shows the shown page's address and whether back and
+The navigation bar shows the focused page's address and whether back and
 forward are possible, so `main.rs` needs to hear whenever either changes.
 That includes changes a page makes without loading (`history.pushState`, a
 hash change), and history changes that leave the address as it was (a
@@ -585,7 +616,7 @@ unsafe extern "C" fn on_saved(
 when dropped; `main.rs` keeps it for the life of the browser. `apply` adds
 the filter to a view's user content manager. `main.rs` calls it on every
 content view before the view loads anything, so no request of the page
-escapes the rules, and refuses to open the entry if it fails.
+escapes the rules, and gives the page no view if it fails.
 
 ```rust
 pub struct ContentRules {

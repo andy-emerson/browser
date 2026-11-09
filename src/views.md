@@ -199,8 +199,8 @@ the trusted view's contract (D7):
 - **Navigation.** The only navigation allowed is to the page's own URL.
   Anything else is refused and logged.
 - **Drags.** A drag that starts outside the view is refused before the
-  page sees it (`platform::guard_drags`), and each refusal is logged with
-  `name`. wry's drag-and-drop handler returns `true` on the bar and the
+  page sees it (`platform::guard_drags`), and logged with `name`, once for
+  each refused pointer motion over the view and once for a refused drop. wry's drag-and-drop handler returns `true` on the bar and the
   terminals, which blocks the system's handling of anything dropped from
   inside, too. On the pane it returns `false`, so drags that start in the
   pane reach its page (D45; spike T1).

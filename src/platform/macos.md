@@ -42,9 +42,11 @@ use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
 The container is the window itself: every view is built as a child of it.
 
-Nothing is dimmed yet (D56). An overlay that lets clicks through to the view
-below needs an `NSView` subclass whose `hitTest:` returns nil, and AppKit's
-bindings (`objc2-app-kit`) aren't a dependency yet. Unchecked on a Mac.
+Dimming (D56) is not done on macOS: `dim` does nothing, so the unfocused
+view of a pair looks like the focused one. An overlay that lets clicks
+through to the view below needs an `NSView` subclass whose `hitTest:`
+returns nil, and AppKit's bindings (`objc2-app-kit`) aren't a dependency
+yet.
 
 ```rust
 pub struct Container {
@@ -94,54 +96,66 @@ pub fn build_content(
 A local event monitor sees every mouse press in the browser's windows
 before AppKit handles it, and reports the ones inside this view's bounds;
 the event goes on unchanged. The monitor holds the view weakly, so a view
-that is gone is never reported, but the monitor itself is never removed,
-which leaks it for each view closed. Unchecked on a Mac.
+that is gone is never reported. The first press after the view is gone
+removes the monitor, which then releases its handler; until then the
+monitor costs one check per press. `monitor` holds the monitor for its own
+handler to remove. Unchecked on a Mac.
 
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let weak = objc2::rc::Weak::from_retained(&webview);
+    let monitor: Rc<std::cell::Cell<*mut AnyObject>> = Rc::new(std::cell::Cell::new(std::ptr::null_mut()));
+    let mine = monitor.clone();
     let block = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
-        if let Some(webview) = weak.load() {
-            unsafe {
-                let event_window: *mut AnyObject = msg_send![event.as_ref(), window];
-                let view_window: *mut AnyObject = msg_send![&*webview, window];
-                let at: NSPoint = msg_send![event.as_ref(), locationInWindow];
-                let at: NSPoint = msg_send![&*webview, convertPoint: at, fromView: std::ptr::null::<AnyObject>()];
-                let b: NSRect = msg_send![&*webview, bounds];
-                let inside = at.x >= b.origin.x
-                    && at.x < b.origin.x + b.size.width
-                    && at.y >= b.origin.y
-                    && at.y < b.origin.y + b.size.height;
-                if !event_window.is_null() && event_window == view_window && inside {
-                    on();
-                }
+        let Some(webview) = weak.load() else {
+            let m = mine.replace(std::ptr::null_mut());
+            if !m.is_null() {
+                let _: () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: m] };
+            }
+            return event.as_ptr();
+        };
+        unsafe {
+            let event_window: *mut AnyObject = msg_send![event.as_ref(), window];
+            let view_window: *mut AnyObject = msg_send![&*webview, window];
+            let at: NSPoint = msg_send![event.as_ref(), locationInWindow];
+            let at: NSPoint = msg_send![&*webview, convertPoint: at, fromView: std::ptr::null::<AnyObject>()];
+            let b: NSRect = msg_send![&*webview, bounds];
+            let inside = at.x >= b.origin.x
+                && at.x < b.origin.x + b.size.width
+                && at.y >= b.origin.y
+                && at.y < b.origin.y + b.size.height;
+            if !event_window.is_null() && event_window == view_window && inside {
+                on();
             }
         }
         event.as_ptr()
     });
     let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
-    let _monitor: *mut AnyObject =
-        unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: presses, handler: &*block] };
+    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: presses, handler: &*block] });
 }
 ```
 
 ## Keeping the focus
 
-Not done on macOS: whether a `WKWebView` may take the keyboard is its
-`acceptsFirstResponder`, which wry's view class decides, so Tab may still
-move the keyboard to the other view of a pair. Unchecked on a Mac.
+Not done on macOS: `set_focusable` does nothing. Whether a `WKWebView` may
+take the keyboard is its `acceptsFirstResponder`, which wry's view class
+decides, so Tab may still move the keyboard out of the focused page, to the
+other page of a pair or to the bar.
 
 ```rust
-pub fn set_focusable(_view: &WebView, _on: bool) {}
+impl Container {
+    pub fn set_focusable(&self, _view: &WebView, _on: bool) {}
+}
 ```
 
 ## Refusing drags from outside
 
-Not done on macOS: refusing a drag by where it started needs the view's own
-dragging methods, which wry's view class decides. wry's drag handler
-(`views.rs`) is expected to block dropped files on the bar and the
-terminals, but not text, and not on the pane. Unchecked on a Mac.
+Not done on macOS: `guard_drags` does nothing. Refusing a drag by where it
+started needs the view's own dragging methods, which wry's view class
+decides. wry's drag handler (`views.rs`) is expected to block dropped files
+on the bar and the terminals, but not text, and not on the pane; that is
+unchecked on a Mac.
 
 ```rust
 pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static) {}
