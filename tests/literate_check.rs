@@ -131,9 +131,8 @@ fn as_markdown(code: &str) -> String {
     format!("# M\n\nA scratch module for the checker's tests.\n\n```rust\n{code}```\n\nThe end.\n")
 }
 
-/// A package whose commit holds `src/m.rs` = `original`, and whose working
-/// tree holds `src/m.md` = `md` and `tangled/m.rs` = `tangled` instead.
-fn package(original: &str, md: &str, tangled: &str) -> Scratch {
+/// A fresh, empty directory with a `src` folder, removed when dropped.
+fn scratch() -> Scratch {
     static N: AtomicUsize = AtomicUsize::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!(
@@ -142,7 +141,13 @@ fn package(original: &str, md: &str, tangled: &str) -> Scratch {
         N.fetch_add(1, Ordering::SeqCst)
     ));
     fs::create_dir_all(dir.join("src")).unwrap();
-    let s = Scratch(dir);
+    Scratch(dir)
+}
+
+/// A package whose commit holds `src/m.rs` = `original`, and whose working
+/// tree holds `src/m.md` = `md` and `tangled/m.rs` = `tangled` instead.
+fn package(original: &str, md: &str, tangled: &str) -> Scratch {
+    let s = scratch();
     let d = &s.0;
     fs::write(d.join("Cargo.toml"), "[package]\nname = \"scratch\"\nversion = \"0.0.0\"\nedition = \"2021\"\n").unwrap();
     fs::write(d.join(".gitignore"), "/tangled\n").unwrap();
@@ -185,11 +190,43 @@ const DOC_ATTRIBUTE: &str = "a `doc` attribute in code";
 // Controls: what must still pass.
 // ---------------------------------------------------------------------------
 
+/// The output of `git` run in the repository, which must succeed.
+fn git_out(args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(ROOT).output().expect("run git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The pilot conversion as it was when converted. The layout has grown
+/// since (M3's T5), so the live `src/layout.md` no longer matches the old
+/// `.rs`; this test checks the checker, with the pilot as its example.
+const PILOT_REV: &str = "0d3f914";
+
 #[test]
 fn real_layout_is_equivalent_to_its_last_rs() {
-    // The pilot module against the commit before it was converted. Reads
-    // only; nothing in the working tree is changed.
-    run_checker(Path::new(ROOT), "src/layout.md", "85222a5^").assert_equivalent("src/layout.md against 85222a5^");
+    // The pilot module, as of PILOT_REV, against the commit before it was
+    // converted. The checker reads its Markdown (and the tests' Markdown)
+    // from its working directory, so both are written, as of PILOT_REV, to
+    // a scratch directory; GIT_DIR points its `git show` at this repository
+    // for the original. Reads only; nothing in the working tree is changed.
+    let s = scratch();
+    for file in ["src/layout.md", "src/layout.tests.md"] {
+        fs::write(s.0.join(file), git_out(&["show", &format!("{PILOT_REV}:{file}")])).unwrap();
+    }
+    let git_dir = git_out(&["rev-parse", "--absolute-git-dir"]);
+    let out = Command::new(checker())
+        .args(["src/layout.md", "--rev", "85222a5^"])
+        .current_dir(&s.0)
+        .env("GIT_DIR", git_dir.trim())
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run checker");
+    Outcome {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+    .assert_equivalent(&format!("src/layout.md as of {PILOT_REV} against 85222a5^"));
 }
 
 #[test]
