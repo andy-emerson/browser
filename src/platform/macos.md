@@ -8,7 +8,7 @@ rules use `WKContentRuleListStore`, which compiles the same JSON as
 WebKitGTK's filters (`content_rules.rs`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
-isn't compiled where the rest is checked. Two parts below are marked as not
+isn't compiled where the rest is checked. Four parts below are marked as not
 yet checked on a Mac.
 
 This module offers no navigation hook or main-load hook. On macOS
@@ -27,8 +27,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{
-    ns_string, NSDate, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueCoding, NSKeyValueObservingOptions,
-    NSNumber, NSObjectNSKeyValueObserverRegistration, NSRunLoop, NSString,
+    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueCoding,
+    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSRunLoop, NSString,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
@@ -197,10 +197,124 @@ pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlW
 
 Nothing to do on macOS: tao's loop wakes itself for
 `ControlFlow::WaitUntil`. The function exists so that `main.rs` can call it
-on every platform.
+on every platform. As on Linux, it exists only in a `test-hooks` build,
+since only the test hooks wake the loop at a deadline.
 
 ```rust
+#[cfg(feature = "test-hooks")]
 pub fn wake_at(_deadline: std::time::Instant) {}
+```
+
+## Termination signals
+
+As on Linux, SIGTERM, SIGINT and SIGHUP make the browser save and exit
+cleanly, from the very start: `catch_termination` installs the handlers
+first thing in `main.rs`, and `Termination::on` later gives the function to
+call, which sends the event loop a quit event. A signal that came before
+`on` is remembered, and `on` calls the function at once for it.
+
+There is no GLib here, so this uses a self-pipe. A signal handler may do
+almost nothing safely, so the handler only writes one byte to a pipe. A
+thread of its own blocks reading the other end and, for each byte, calls
+the function (or remembers the request, if there is none yet); the function
+only sends an event through the event loop's proxy, which may be done from
+any thread. Nothing polls or waits on a clock: the thread sleeps in `read`
+until a byte arrives. A read interrupted by a signal is retried; any other
+failure ends the thread.
+
+The handler keeps `errno` as it found it, since it interrupts whatever the
+thread was doing, and the write end of the pipe is non-blocking, so a
+handler can never block on a full pipe (a byte that doesn't fit is not
+needed: one already waiting will wake the thread). Both ends are closed on
+`exec`, so a shell the browser starts doesn't inherit them. The handler
+finds the pipe through `WRITE_END`, set before the handlers are installed.
+Installed with `libc::signal`, the handlers restart interrupted system
+calls (BSD semantics, as macOS gives).
+
+The `fcntl` calls' results are not checked. They act on descriptors `pipe`
+has just returned, so the only failure they document for these commands,
+`EBADF`, can't happen; and if one failed anyway, the cost would be a
+descriptor inherited by a shell or a handler that could block, not a lost
+signal.
+
+Unchecked on a Mac, since this file isn't built here: that it compiles
+(the `libc` names used, `__error` among them); that a signal sent to the
+running browser makes it save and exit with status 0; and that a signal
+arriving before the event loop runs works too, which relies on tao queuing
+the proxy's event before `NSApp` has finished launching and delivering it
+once the loop starts.
+
+```rust
+#[derive(Default)]
+struct TerminationState {
+    requested: bool,
+    quit: Option<Box<dyn Fn() + Send>>,
+}
+
+pub struct Termination {
+    state: std::sync::Arc<std::sync::Mutex<TerminationState>>,
+}
+
+pub fn catch_termination() -> Termination {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    static WRITE_END: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn on_signal(_signal: libc::c_int) {
+        let saved = unsafe { *libc::__error() };
+        let fd = WRITE_END.load(Ordering::Relaxed);
+        if fd >= 0 {
+            let byte = 1u8;
+            unsafe { libc::write(fd, &byte as *const u8 as *const c_void, 1) };
+        }
+        unsafe { *libc::__error() = saved };
+    }
+    let state: std::sync::Arc<std::sync::Mutex<TerminationState>> = Default::default();
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        eprintln!("termination signals can't be handled: {}", std::io::Error::last_os_error());
+        return Termination { state };
+    }
+    let [read_end, write_end] = fds;
+    unsafe {
+        libc::fcntl(read_end, libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(write_end, libc::F_SETFD, libc::FD_CLOEXEC);
+        let flags = libc::fcntl(write_end, libc::F_GETFL);
+        libc::fcntl(write_end, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    WRITE_END.store(write_end, Ordering::Relaxed);
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe { libc::signal(signal, handler) };
+    }
+    let thread_state = state.clone();
+    std::thread::spawn(move || {
+        let mut byte = 0u8;
+        loop {
+            let n = unsafe { libc::read(read_end, &mut byte as *mut u8 as *mut c_void, 1) };
+            if n == 1 {
+                let Ok(mut st) = thread_state.lock() else { return };
+                match &st.quit {
+                    Some(quit) => quit(),
+                    None => st.requested = true,
+                }
+            } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                return;
+            }
+        }
+    });
+    Termination { state }
+}
+
+impl Termination {
+    pub fn on(self, quit: impl Fn() + Send + 'static) {
+        let Ok(mut st) = self.state.lock() else { return };
+        if st.requested {
+            quit();
+        }
+        st.quit = Some(Box::new(quit));
+    }
+}
 ```
 
 ## Stopping a load
@@ -237,10 +351,18 @@ impl ContentRules {
 
 WebKit's default rule-list store compiles the JSON asynchronously and calls
 a completion block with either the compiled list or an error. As on Linux,
-`compile_content_rules` blocks until then, running the main thread's run
-loop in slices of 20 milliseconds so the completion can be delivered, and
-gives up after `RULES_TIMEOUT` (`mod.md`). The store is a main-thread
-object, so the function refuses to run anywhere else.
+`compile_content_rules` blocks until then, with no clock and no time limit:
+each turn it takes the outcome if the completion has left one, and
+otherwise runs the main thread's run loop once in its default mode, which
+sleeps until an input source (the completion's delivery among them) is
+handled. Its limit date is `distantFuture`, so the run loop gives up on no
+clock. The store is a main-thread object, so the function refuses to run
+anywhere else.
+
+Unchecked on a Mac: that `runMode:beforeDate:` returns
+once the completion has been delivered, rather than going on to wait for
+another source, is expected from how the main run loop serves the main
+dispatch queue, not observed.
 
 `store_dir` is unused on macOS: WebKit keeps compiled lists itself.
 
@@ -272,21 +394,13 @@ pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<Cont
         );
     }
     let run_loop = NSRunLoop::currentRunLoop();
-    let deadline = std::time::Instant::now() + super::RULES_TIMEOUT;
+    let forever = NSDate::distantFuture();
+    let mode = unsafe { NSDefaultRunLoopMode };
     loop {
         if let Some(outcome) = result.take() {
             return Ok(ContentRules { list: outcome? });
         }
-        if std::time::Instant::now() > deadline {
-            return Err("content rules took too long to compile".into());
-        }
-        let until = NSDate::dateWithTimeIntervalSinceNow(0.02);
-        run_loop.runUntilDate(&until);
+        run_loop.runMode_beforeDate(mode, &forever);
     }
 }
 ```
-
-Unlike the Linux version, nothing is leaked when the wait runs out. The
-completion block holds its own reference to `result`, and WebKit keeps the
-block until it calls it, so a late completion writes to memory that is
-still alive.

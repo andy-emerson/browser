@@ -418,12 +418,19 @@ fn dropping_leaves_a_program_that_started_its_own_process_group_running() {
     let (pty, rx, shell) = interactive_shell();
     // A foreground program whose child moves to a new process group
     // (setpgid, not setsid) and waits. Neither the shell's jobs nor the
-    // foreground group include it, so no hangup reaches it.
-    pty.write(
-        b"perl -e 'if (!fork) { setpgrp(0, 0); printf(\"OG%s=%d;PP%s=%d;END%s\\n\", \"-PID\", $$, \"-PID\", getppid(), \"X\"); sleep 30; exit } wait'\n",
+    // foreground group include it, so no hangup reaches it. The program is
+    // a perl script in a file, so the line typed to the shell is short (it
+    // doesn't wrap at the terminal's width) and has nothing the shell could
+    // expand or need quoted.
+    let script = std::env::temp_dir().join(format!("pty-test-own-group-{}-{}.pl", std::process::id(), shell));
+    std::fs::write(
+        &script,
+        "if (!fork) { setpgrp(0, 0); printf(\"OG-PID=%d;PP-PID=%d;ENDX\\n\", $$, getppid()); sleep 30; exit } wait;\n",
     )
     .unwrap();
+    pty.write(format!("perl {}\n", script.display()).as_bytes()).unwrap();
     let out = collect(&rx, "ENDX");
+    let _ = std::fs::remove_file(&script);
     let own = marker(&out, "OG-PID");
     let parent = marker(&out, "PP-PID");
     std::thread::sleep(Duration::from_millis(300));

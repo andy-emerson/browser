@@ -75,7 +75,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false };
   // Shown when no entry is (D53). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New in the menu";
-  let noticeTimer = null;
 
   const overflows = () => display.scrollWidth > display.clientWidth;
 
@@ -142,21 +141,31 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     fit();
   }
 
-  // Called by Rust with the engine's state. Only displayed, never trusted back.
+  // Called by Rust. Only displayed, never trusted back.
   window.ub = {
+    // The user acted elsewhere (in the side pane): the notice goes.
+    clearNotice() { notice.hidden = true; },
+    // The engine's state.
     update(next) {
       state = next;
       render();
       if (state.notice) {
         notice.textContent = state.notice;
         notice.hidden = false;
-        clearTimeout(noticeTimer);
-        noticeTimer = setTimeout(() => { notice.hidden = true; }, 4000);
       }
       // An empty new page asks for an address.
       if (state.emptyPage && input.hidden) activate();
     },
   };
+
+  // A notice stays until the user's next action in this view: a click or a
+  // key, which covers typing, dismissing with Escape and every navigation
+  // started here (Enter, back, forward, reload). No timer hides it. Listened
+  // for in the capture phase, before the action itself runs, so a notice the
+  // action brings back (a refused address typed again) shows afresh.
+  const hideNotice = () => { notice.hidden = true; };
+  document.addEventListener("pointerdown", hideNotice, true);
+  document.addEventListener("keydown", hideNotice, true);
 
   $("menu").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
