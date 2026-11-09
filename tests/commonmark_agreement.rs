@@ -1,0 +1,526 @@
+//! Holds the tangler (D52) to a real CommonMark parser.
+//!
+//! The tangler in `tangle/tangle.rs` reads Markdown lexically and refuses
+//! the layouts the project never uses. Its promise is that, for any text it
+//! accepts, the code it emits is exactly the code a reader of the rendered
+//! Markdown sees as Rust. This file checks that promise against
+//! pulldown-cmark, a CommonMark parser that is a dev-dependency only: the
+//! browser and `build.rs` never use it.
+//!
+//! For a text the tangler accepts, the agreement check asserts:
+//!
+//! - (a) pulldown-cmark (plain CommonMark, no extensions) finds no indented
+//!   code block, no HTML block and no inline HTML that could hide text, and
+//!   every fenced code block whose info string's first word is `rust` holds
+//!   exactly the lines the tangler emitted, at the same line numbers;
+//! - (b) no other code block's content, and nothing else, appears in the
+//!   tangler's output: every other line is empty, a `// md:` marker on the
+//!   opening line of a `rust` block, or the generated-file header on line 1.
+//!
+//! The check runs over the real sources, over every input `tests/tangle.rs`
+//! expects to tangle (copied into `tests/support/accepted_corpus.rs`), and
+//! over a generated corpus of short documents. A text the tangler refuses is
+//! fine: refusing is always safe. Controls show the check is not vacuous.
+
+#[path = "../tangle/tangle.rs"]
+#[allow(dead_code)]
+mod tangle;
+
+#[path = "support/accepted_corpus.rs"]
+mod accepted_corpus;
+
+use std::collections::HashSet;
+use std::fs;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use tangle::tangle_file;
+
+const MD: &str = "src/m.md";
+
+// ---------------------------------------------------------------------------
+// The agreement function.
+// ---------------------------------------------------------------------------
+
+/// What one line of the tangler's output must be, according to CommonMark.
+#[derive(Clone, Debug, PartialEq)]
+enum Want {
+    /// Not Rust: the line must be empty (or the header on line 1).
+    Empty,
+    /// The opening fence of a `rust` block: the line must be its marker.
+    Marker,
+    /// A line of a `rust` block: the line must be exactly this.
+    Code(String),
+}
+
+/// Whether inline HTML could hide text from a reader of the rendered page:
+/// a comment, a processing instruction, a declaration or CDATA, an element
+/// whose content is not shown as text, or an element with a `hidden` or
+/// `style` attribute. Plain inline tags such as `<b>` hide nothing.
+fn inline_html_hides(html: &str) -> bool {
+    let h = html.to_ascii_lowercase();
+    if h.starts_with("<!") || h.starts_with("<?") {
+        return true;
+    }
+    let name: String = h.trim_start_matches(['<', '/']).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let hiding_elements = ["script", "style", "template", "textarea", "noscript", "iframe", "object", "details", "title", "xmp", "plaintext", "noembed", "noframes"];
+    hiding_elements.contains(&name.as_str()) || h.contains("hidden") || h.contains("style")
+}
+
+/// Checks that `out`, the tangler's output for the Markdown `md` (named
+/// `name` in its markers), agrees with CommonMark. `out` must not hold the
+/// tests declaration the tangler appends to a module with tests; see
+/// `module_body`. Returns every disagreement found.
+fn agreement(name: &str, md: &str, out: &str) -> Result<(), String> {
+    let md = md.strip_prefix('\u{feff}').unwrap_or(md);
+    let md_lines: Vec<&str> = md.split_terminator('\n').collect();
+    let out_lines: Vec<&str> = out.split_terminator('\n').collect();
+    let mut problems = Vec::new();
+    if md_lines.len() != out_lines.len() {
+        problems.push(format!("the output has {} lines and the Markdown {}", out_lines.len(), md_lines.len()));
+    }
+
+    let mut starts = vec![0];
+    starts.extend(md.match_indices('\n').map(|(i, _)| i + 1));
+    let line_of = |offset: usize| starts.partition_point(|&s| s <= offset);
+
+    // want[k - 1] is what line k of the output must be.
+    let mut want = vec![Want::Empty; md_lines.len().max(out_lines.len())];
+    // Lines of non-rust code blocks, for clearer messages.
+    let mut other_code: HashSet<usize> = HashSet::new();
+
+    // The code block being read: its opening line, whether it is fenced,
+    // whether it is rust, and its text so far.
+    let mut block: Option<(usize, bool, bool, String)> = None;
+    for (event, range) in Parser::new_ext(md, Options::empty()).into_offset_iter() {
+        let line = line_of(range.start);
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => {
+                problems.push(format!("line {line}: CommonMark sees an indented code block here"));
+                block = Some((line, false, false, String::new()));
+            }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+                let rust = info.split_whitespace().next() == Some("rust");
+                block = Some((line, true, rust, String::new()));
+            }
+            Event::Text(t) if block.is_some() => block.as_mut().unwrap().3.push_str(&t),
+            Event::End(TagEnd::CodeBlock) => {
+                let (open, fenced, rust, text) = block.take().expect("a code block ends after it starts");
+                let content: Vec<&str> = if text.is_empty() { Vec::new() } else { text.strip_suffix('\n').unwrap_or(&text).split('\n').collect() };
+                // A fenced block's content lines are the source lines right
+                // after its opener; an indented block's start on its first.
+                let first = if fenced { open + 1 } else { open };
+                if rust {
+                    want[open - 1] = Want::Marker;
+                }
+                for (i, c) in content.iter().enumerate() {
+                    let k = first + i;
+                    if k > want.len() {
+                        break;
+                    }
+                    if rust {
+                        want[k - 1] = Want::Code(c.strip_suffix('\r').unwrap_or(c).to_string());
+                    } else {
+                        other_code.insert(k);
+                    }
+                }
+            }
+            Event::Start(Tag::HtmlBlock) => problems.push(format!("line {line}: CommonMark sees an HTML block here")),
+            Event::InlineHtml(h) if inline_html_hides(&h) => {
+                problems.push(format!("line {line}: CommonMark sees inline HTML that can hide text: {h:?}"))
+            }
+            _ => {}
+        }
+    }
+
+    let header = format!("// Generated from {name} by tangle/tangle.rs. Edit the Markdown, not this file.");
+    for (i, w) in want.iter().enumerate() {
+        let k = i + 1;
+        let got = out_lines.get(i).copied().unwrap_or("<missing>");
+        match w {
+            Want::Code(c) if got != c => {
+                problems.push(format!("line {k}: CommonMark sees the rust line {c:?}; the tangler emitted {got:?}"));
+            }
+            Want::Marker if got != format!("// md: {name}:{k}") => {
+                problems.push(format!("line {k}: CommonMark opens a rust block here; the tangler emitted {got:?}, not its marker"));
+            }
+            Want::Empty if !(got.is_empty() || (k == 1 && got == header)) => {
+                let what = if other_code.contains(&k) { "a line of a non-rust code block" } else { "not code" };
+                problems.push(format!("line {k}: the tangler emitted {got:?}, which CommonMark sees as {what}"));
+            }
+            _ => {}
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// A module's output without the tests declaration the tangler appends when
+/// there is a tests text: its last two lines.
+fn module_body(out: &str) -> String {
+    let lines: Vec<&str> = out.split_terminator('\n').collect();
+    let keep = lines.len().saturating_sub(2);
+    lines[..keep].iter().map(|l| format!("{l}\n")).collect()
+}
+
+enum Outcome {
+    Refused(String),
+    Agrees,
+    Disagrees(String),
+    Panicked(String),
+}
+
+/// Tangles `md` (with `tests`, if given) as `path` and, if the tangler
+/// accepts it, holds both outputs to CommonMark.
+fn check(path: &Path, md: &str, tests: Option<&str>) -> Outcome {
+    let result = catch_unwind(AssertUnwindSafe(|| tangle_file(path, md, tests)));
+    let (module, tests_out) = match result {
+        Err(p) => {
+            let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            return Outcome::Panicked(msg);
+        }
+        Ok(Err(e)) => return Outcome::Refused(e),
+        Ok(Ok(o)) => o,
+    };
+    let name = path.to_string_lossy().replace('\\', "/");
+    let mut problems = Vec::new();
+    match (tests, tests_out) {
+        (None, _) => {
+            if let Err(e) = agreement(&name, md, &module) {
+                problems.push(format!("{name}:\n{e}"));
+            }
+        }
+        (Some(t), Some(t_out)) => {
+            if let Err(e) = agreement(&name, md, &module_body(&module)) {
+                problems.push(format!("{name}:\n{e}"));
+            }
+            let stem = name.strip_suffix(".md").unwrap_or(&name);
+            let tests_name = format!("{stem}.tests.md");
+            if let Err(e) = agreement(&tests_name, t, &t_out) {
+                problems.push(format!("{tests_name}:\n{e}"));
+            }
+        }
+        (Some(_), None) => problems.push(format!("{name}: a tests text was given but no tests output came back")),
+    }
+    if problems.is_empty() {
+        Outcome::Agrees
+    } else {
+        Outcome::Disagrees(problems.join("\n"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Controls: the agreement function rejects what it must.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn control_real_tangler_output_agrees() {
+    let md = "# M\n\nProse.\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n```text\nnot code\n```\n\n~~~rust\nfn c() {}\n~~~\n";
+    match check(Path::new(MD), md, None) {
+        Outcome::Agrees => {}
+        Outcome::Refused(e) | Outcome::Disagrees(e) | Outcome::Panicked(e) => panic!("control: expected agreement, got {e}"),
+    }
+}
+
+#[test]
+fn control_an_indented_code_block_is_a_disagreement() {
+    // The tangler refuses this; hand it the all-blank output a tangler that
+    // missed the indented block would give.
+    let md = "# M\n\nProse.\n\n    fn hidden() {}\n";
+    let out = "// Generated from src/m.md by tangle/tangle.rs. Edit the Markdown, not this file.\n\n\n\n\n";
+    let e = agreement(MD, md, out).expect_err("an indented code block must be a disagreement");
+    assert!(e.contains("indented code block"), "{e}");
+}
+
+#[test]
+fn control_an_html_block_is_a_disagreement() {
+    let md = "# M\n\n<!--\n```rust\nfn hidden() {}\n```\n-->\n";
+    let out = "// Generated from src/m.md by tangle/tangle.rs. Edit the Markdown, not this file.\n\n\n\n\n\n\n";
+    let e = agreement(MD, md, out).expect_err("an HTML block must be a disagreement");
+    assert!(e.contains("HTML block"), "{e}");
+    let md = "# M\n\nA <!-- hidden --> note.\n";
+    let out = "// Generated from src/m.md by tangle/tangle.rs. Edit the Markdown, not this file.\n\n\n";
+    let e = agreement(MD, md, out).expect_err("an inline comment must be a disagreement");
+    assert!(e.contains("inline HTML"), "{e}");
+    // Control of the control: a plain inline tag hides nothing.
+    agreement(MD, "# M\n\nA <b>bold</b> word.\n", out).expect("<b> hides nothing");
+}
+
+#[test]
+fn control_a_dropped_block_is_a_disagreement() {
+    let md = "# M\n\n```rust\nfn a() {}\n```\n\n```rust\nfn b() {}\n```\n";
+    let (real, _) = tangle_file(Path::new(MD), md, None).expect("control: tangles");
+    agreement(MD, md, &real).expect("control: the real output agrees");
+    // The same output with the second block dropped: its marker and its line
+    // left blank.
+    let dropped = real.replace("// md: src/m.md:7\n", "\n").replace("fn b() {}\n", "\n");
+    assert_ne!(dropped, real, "the hand-made output must differ");
+    let e = agreement(MD, md, &dropped).expect_err("a dropped block must be a disagreement");
+    assert!(e.contains("fn b() {}"), "the disagreement names the dropped line: {e}");
+    // A blank line in a block, dropped.
+    let md = "# M\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n";
+    let (real, _) = tangle_file(Path::new(MD), md, None).expect("control: tangles");
+    let lines: Vec<&str> = real.lines().collect();
+    let shifted: String = lines.iter().enumerate().filter(|(i, _)| *i != 4).map(|(_, l)| format!("{l}\n")).collect::<String>() + "\n";
+    agreement(MD, md, &shifted).expect_err("a line moved up must be a disagreement");
+}
+
+#[test]
+fn control_a_non_rust_block_in_the_output_is_a_disagreement() {
+    let md = "# M\n\n```text\nnot code\n```\n";
+    let (real, _) = tangle_file(Path::new(MD), md, None).expect("control: tangles");
+    agreement(MD, md, &real).expect("control: the real output agrees");
+    let added = real.replacen("\n\n\n", "\n\n\nnot code\n", 1);
+    let added: String = added.lines().take(md.lines().count()).map(|l| format!("{l}\n")).collect();
+    let e = agreement(MD, md, &added).expect_err("a text block's content in the output must be a disagreement");
+    assert!(e.contains("non-rust code block"), "{e}");
+}
+
+// ---------------------------------------------------------------------------
+// The real sources and the inputs tests/tangle.rs accepts.
+// ---------------------------------------------------------------------------
+
+fn real_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let path = entry.path();
+        if kind.is_dir() {
+            real_sources(&path, out);
+        } else if kind.is_file() && path.extension().is_some_and(|e| e == "md") && !path.to_string_lossy().ends_with(".tests.md") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_real_source_agrees_with_commonmark() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut modules = Vec::new();
+    real_sources(&root.join("src"), &mut modules);
+    modules.sort();
+    assert!(modules.len() >= 15, "found only {} modules", modules.len());
+    let mut with_tests = 0;
+    let mut problems = Vec::new();
+    for path in &modules {
+        let rel = path.strip_prefix(root).unwrap();
+        let text = fs::read_to_string(path).unwrap();
+        let tests_path = path.with_file_name(format!("{}.tests.md", path.file_stem().unwrap().to_string_lossy()));
+        let tests = fs::read_to_string(&tests_path).ok();
+        with_tests += tests.is_some() as usize;
+        match check(rel, &text, tests.as_deref()) {
+            Outcome::Agrees => {}
+            Outcome::Refused(e) => problems.push(format!("refused (tests/tangle.rs covers this): {e}")),
+            Outcome::Disagrees(e) => problems.push(e),
+            Outcome::Panicked(e) => problems.push(format!("{}: the tangler panicked: {e}", rel.display())),
+        }
+    }
+    assert!(with_tests >= 9, "found only {with_tests} tests files");
+    assert!(problems.is_empty(), "real sources that disagree with CommonMark:\n{}", problems.join("\n\n"));
+}
+
+#[test]
+fn every_input_tests_tangle_accepts_agrees_with_commonmark() {
+    let corpus = accepted_corpus::accepted_corpus();
+    assert!(corpus.len() >= 80, "the corpus holds only {} inputs", corpus.len());
+    let mut problems = Vec::new();
+    for (md, tests) in &corpus {
+        match check(Path::new(MD), md, tests.as_deref()) {
+            Outcome::Agrees => {}
+            Outcome::Refused(e) => problems.push(format!("refused, though tests/tangle.rs expects it to tangle: {e}\n--- document ---\n{md}")),
+            Outcome::Disagrees(e) => problems.push(format!("{e}\n--- document ---\n{md}")),
+            Outcome::Panicked(e) => problems.push(format!("the tangler panicked: {e}\n--- document ---\n{md}")),
+        }
+    }
+    assert!(problems.is_empty(), "{} of {} inputs fail:\n\n{}", problems.len(), corpus.len(), problems.join("\n\n"));
+}
+
+// ---------------------------------------------------------------------------
+// The cases the latest review found: refused, or accepted only in agreement.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_latest_reviews_cases_are_refused_or_agree() {
+    let mut bodies: Vec<String> = [
+        "- >     fn hidden(){}",
+        "- -     fn hidden(){}",
+        "1. >     fn hidden(){}",
+        "> - >     fn hidden(){}",
+        "- a\n  - b\n    >     fn hidden(){}",
+        "10. a\n    >     fn hidden(){}",
+        "-    a\n     >     fn hidden(){}",
+        "para\n\n-   - -\n    fn hidden(){}",
+        "para\n\n*    * * *\n     fn hidden(){}",
+        "Title\n-   \n    fn hidden(){}",
+        "-\u{a0}a",
+        "-\u{0b}a",
+        "1.\u{2003}a",
+        "- <!--\n  fn hidden(){}\n  -->",
+        "> <!--\n> fn hidden(){}\n> -->",
+        "- > <!-- note -->",
+        "*\u{3000}a",
+        "-\u{a0}    fn hidden(){}",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for b in ["- a\n  - b\n    >     fn hidden(){}", "10. a\n    >     fn hidden(){}", "-    a\n     >     fn hidden(){}"] {
+        bodies.push(b.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n"));
+    }
+    let mut problems = Vec::new();
+    for body in &bodies {
+        let md = format!("# M\n\n{body}\n\n```rust\nfn shown() {{}}\n```\n");
+        match check(Path::new(MD), &md, None) {
+            Outcome::Agrees | Outcome::Refused(_) => {}
+            Outcome::Disagrees(e) => problems.push(format!("{body:?}: accepted, but disagrees:\n{e}")),
+            Outcome::Panicked(e) => problems.push(format!("{body:?}: the tangler panicked: {e}")),
+        }
+    }
+    assert!(problems.is_empty(), "{} of {} review cases fail:\n\n{}", problems.len(), bodies.len(), problems.join("\n\n"));
+}
+
+// ---------------------------------------------------------------------------
+// A generated corpus.
+// ---------------------------------------------------------------------------
+
+/// xorshift64*, with a fixed seed: the corpus is the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pick<'a>(&mut self, xs: &[&'a str]) -> &'a str {
+        xs[self.below(xs.len())]
+    }
+}
+
+const CONTENT: &[&str] = &[
+    "text", "a b c", "fn hidden(){}", "fn hidden(){}", "fn hidden(){}", "# H", "## H", "===", "---", "***", "* * *", "- - -", "___", "",
+];
+
+/// One generated line, and the prefix a line continuing its innermost
+/// container would carry: its `>` markers as written and its list markers
+/// (with their spaces) as spaces.
+fn gen_line(r: &mut Rng, prev: Option<&str>) -> (String, String) {
+    let roll = r.below(10);
+    if roll < 2 {
+        return (String::new(), String::new());
+    }
+    if roll < 4 {
+        if let Some(cont) = prev {
+            // A wrap at the previous line's text column, or one column off.
+            let mut prefix = cont.to_string();
+            match r.below(5) {
+                0 => {
+                    if prefix.ends_with(' ') {
+                        prefix.pop();
+                    }
+                }
+                1 => prefix.push(' '),
+                _ => {}
+            }
+            let content = r.pick(CONTENT);
+            return (format!("{prefix}{content}"), prefix);
+        }
+    }
+    let lead = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6][r.below(10)];
+    let mut line = " ".repeat(lead);
+    let mut cont = " ".repeat(lead);
+    for _ in 0..[0, 1, 1, 2][r.below(4)] {
+        match r.below(7) {
+            0 => {
+                line.push('>');
+                cont.push('>');
+            }
+            1 => {
+                line.push_str("> ");
+                cont.push_str("> ");
+            }
+            k => {
+                let marker = ["-", "*", "+", "1.", "10."][k - 2];
+                let spaces = 1 + r.below(5);
+                line.push_str(marker);
+                line.push_str(&" ".repeat(spaces));
+                cont.push_str(&" ".repeat(marker.len() + spaces));
+            }
+        }
+        // Sometimes a little space after a container too.
+        if r.below(4) == 0 {
+            let s = " ".repeat(1 + r.below(3));
+            line.push_str(&s);
+            cont.push_str(&s);
+        }
+    }
+    let content = if r.below(40) == 0 { "```rust" } else { r.pick(CONTENT) };
+    line.push_str(content);
+    (line, cont)
+}
+
+fn gen_doc(r: &mut Rng) -> String {
+    let n = 1 + r.below(5);
+    let mut lines = Vec::new();
+    let mut prev: Option<String> = None;
+    for _ in 0..n {
+        let (line, cont) = gen_line(r, prev.as_deref());
+        prev = if line.trim().is_empty() { None } else { Some(cont) };
+        lines.push(line);
+    }
+    if r.below(2) == 0 {
+        let at = r.below(lines.len() + 1);
+        lines.insert(at, "```rust\nfn shown(){}\n```".to_string());
+    }
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn generated_documents_the_tangler_accepts_agree_with_commonmark() {
+    const DOCS: usize = 40_000;
+    let mut r = Rng(0x5eed_d52c_0de5_0001);
+    let mut seen = HashSet::new();
+    let (mut accepted, mut refused) = (0, 0);
+    let mut failures = Vec::new();
+    for _ in 0..DOCS {
+        let md = gen_doc(&mut r);
+        if !seen.insert(md.clone()) {
+            continue;
+        }
+        match check(Path::new(MD), &md, None) {
+            Outcome::Refused(_) => refused += 1,
+            Outcome::Agrees => accepted += 1,
+            Outcome::Disagrees(e) => {
+                accepted += 1;
+                failures.push(format!("{e}\n--- document ---\n{md}--- end ---"));
+            }
+            Outcome::Panicked(e) => failures.push(format!("the tangler panicked: {e}\n--- document ---\n{md}--- end ---")),
+        }
+    }
+    let distinct = seen.len();
+    let stats = format!(
+        "generated {DOCS} documents, {distinct} distinct; the tangler accepted {accepted} and refused {refused}; {} disagree or panic",
+        failures.len()
+    );
+    eprintln!("{stats}");
+    // AGREEMENT_DUMP=1 prints every failure, not only the first ten.
+    if std::env::var_os("AGREEMENT_DUMP").is_some() {
+        eprintln!("{}", failures.join("\n\n"));
+    }
+    assert!(accepted >= 2_000, "the check is near vacuous: {stats}");
+    let shown: Vec<&String> = failures.iter().take(10).collect();
+    assert!(
+        failures.is_empty(),
+        "{stats}. The first {}:\n\n{}",
+        shown.len(),
+        shown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n\n")
+    );
+}

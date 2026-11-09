@@ -15,7 +15,7 @@
 //! the tangler refuses rather than guess at: fences anywhere but column 0,
 //! fences in blockquotes, HTML blocks, Rust-like info strings in any form,
 //! doc comments in code, test attributes in a module's own code, a
-//! symlinked tests file, and (claims 10 and 11) the gaps two reviews found
+//! symlinked tests file, and (claims 10 to 12) the gaps later reviews found
 //! in those rules. Each refusal has a control beside it that tangles,
 //! so a tangler that refused everything would fail too. The last test holds
 //! the real sources to the same rules.
@@ -1302,4 +1302,132 @@ fn every_real_source_tangles() {
     }
     assert!(with_tests >= 9, "found only {with_tests} tests files");
     assert!(errors.is_empty(), "real sources the tangler refuses:\n{}", errors.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// Claim 12: the gaps a fourth review found are closed. Each refusal must be
+// an error naming the path and a line of the layout, never a panic.
+// `tests/commonmark_agreement.rs` holds the same cases, and any document the
+// tangler accepts, to a real CommonMark parser.
+// ---------------------------------------------------------------------------
+
+/// Tangles `around(body)` and returns what is wrong, if anything: a panic,
+/// an acceptance, or an error that is not `src/m.md:<line>: <message>` with
+/// a line of `body` (line `k` of `body` is line `k + 2` of the module). A
+/// panic is caught, so one case's panic does not hide the others.
+fn refusal_problem(body: &str) -> Option<String> {
+    let md = around(body);
+    let lines = 3..=body.lines().count() + 2;
+    let result = std::panic::catch_unwind(|| tangle_file(Path::new(MD), &md, None));
+    match result {
+        Err(p) => {
+            let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            Some(format!("{body:?}: the tangler panicked: {msg}"))
+        }
+        Ok(Ok((out, _))) => Some(format!("{body:?}: expected an error, but it tangled to:\n{out}")),
+        Ok(Err(e)) => {
+            let parsed = e.strip_prefix("src/m.md:").and_then(|rest| rest.split_once(": ")).and_then(|(n, msg)| Some((n.parse::<usize>().ok()?, msg)));
+            match parsed {
+                Some((n, msg)) if lines.contains(&n) && !msg.trim().is_empty() => None,
+                Some((n, _)) => Some(format!("{body:?}: the error names line {n}, outside lines {lines:?} of the layout: {e:?}")),
+                None => Some(format!("{body:?}: the error is not src/m.md:<line>: <message>: {e:?}")),
+            }
+        }
+    }
+}
+
+fn all_refused(bodies: &[String], why: &str) {
+    let problems: Vec<String> = bodies.iter().filter_map(|b| refusal_problem(b)).collect();
+    assert!(problems.is_empty(), "{why}: {} of {} cases fail:\n\n{}", problems.len(), bodies.len(), problems.join("\n\n"));
+}
+
+/// `body` with every line inside a blockquote (`> `).
+fn quoted(body: &str) -> String {
+    body.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_second_container_marker_on_a_line_is_held_to_the_indentation_rule() {
+    // A list item or blockquote opened after another marker on the same line,
+    // whose text is then indented four more columns: an indented code block
+    // in CommonMark.
+    let bodies: Vec<String> = ["- >     fn hidden(){}", "- -     fn hidden(){}", "1. >     fn hidden(){}", "> - >     fn hidden(){}"].iter().map(|s| s.to_string()).collect();
+    all_refused(&bodies, "a second marker on one line");
+}
+
+#[test]
+fn a_marker_on_a_wrapped_or_nested_line_is_held_to_the_indentation_rule() {
+    let mut bodies: Vec<String> = ["- a\n  - b\n    >     fn hidden(){}", "10. a\n    >     fn hidden(){}", "-    a\n     >     fn hidden(){}"].iter().map(|s| s.to_string()).collect();
+    let in_quotes: Vec<String> = bodies.iter().map(|b| quoted(b)).collect();
+    bodies.extend(in_quotes);
+    all_refused(&bodies, "a marker at an item's text column, then four more columns");
+}
+
+#[test]
+fn a_thematic_break_or_setext_underline_is_not_a_list_item() {
+    // `-   - -` and `*    * * *` are thematic breaks, and `-   ` under a
+    // paragraph line is a setext underline, not list items: the indented
+    // line after them is an indented code block, not a wrap.
+    let bodies: Vec<String> = ["para\n\n-   - -\n    fn hidden(){}", "para\n\n*    * * *\n     fn hidden(){}", "Title\n-   \n    fn hidden(){}"].iter().map(|s| s.to_string()).collect();
+    all_refused(&bodies, "a thematic break or setext underline taken for a list item");
+}
+
+#[test]
+fn whitespace_other_than_a_space_or_tab_after_a_list_marker_does_not_panic() {
+    // CommonMark needs a space or a tab after a list marker, so each of these
+    // is a paragraph. Refusing it is fine; accepting it is fine only if no
+    // code comes out (and `tests/commonmark_agreement.rs` holds the output to
+    // CommonMark). A panic is a failure.
+    let mut problems = Vec::new();
+    for body in ["-\u{a0}a", "-\u{0b}a", "1.\u{2003}a", "*\u{3000}a", "-\u{a0}    fn hidden(){}"] {
+        let md = around(body);
+        match std::panic::catch_unwind(|| tangle_file(Path::new(MD), &md, None)) {
+            Err(p) => {
+                let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                problems.push(format!("{body:?}: the tangler panicked: {msg}"));
+            }
+            Ok(Ok((out, _))) => {
+                if code_lines(&out) != vec!["fn shown() {}"] {
+                    problems.push(format!("{body:?}: accepted, with code other than fn shown:\n{out}"));
+                }
+            }
+            Ok(Err(e)) => {
+                if refusal_problem(body).is_some() {
+                    problems.push(format!("{body:?}: refused, but not as src/m.md:<line>: <message> on a line of the layout: {e:?}"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+}
+
+#[test]
+fn html_inside_a_container_is_an_error() {
+    let bodies: Vec<String> = ["- <!--\n  fn hidden(){}\n  -->", "> <!--\n> fn hidden(){}\n> -->", "1. <div>\n   fn hidden(){}\n   </div>", "- > <!-- note -->"].iter().map(|s| s.to_string()).collect();
+    all_refused(&bodies, "HTML in a list item or blockquote");
+}
+
+#[test]
+fn ordinary_lists_wraps_and_nested_containers_stay_fine() {
+    // Controls for claim 12: wraps at the text column, two-space nesting,
+    // and a second marker on a line followed by one space.
+    for body in [
+        "- a\n  wrapped",
+        "- a\n  wrapped\n  again",
+        "- a\n  - b\n    - c",
+        "- a\n  - b\n    wrapped",
+        "1. a\n   - b\n     wrapped",
+        "10. a\n    wrapped",
+        "> - a\n>   - b\n>     wrapped",
+        "- > a quote in an item",
+        "- - a nested item on one line",
+        "1. - a nested item on one line",
+        "> - a\n>   wrapped",
+        "- a\n  > a quote in an item",
+        "- a `<b>` in code, mid-line",
+        "para\n\n- - -\n\nMore prose.",
+        "Title\n---\n\nprose",
+    ] {
+        assert_eq!(code_lines(&accepted(&around(body), body)), vec!["fn shown() {}"], "{body:?}");
+    }
 }
