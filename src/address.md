@@ -127,9 +127,10 @@ colon and an `@` may start with a scheme (`mailto:a@b.c`) or with a username
 and password (`user:pass@host`). It is read as starting with credentials,
 and so as having no scheme, when both of these hold:
 
-- it has an `@` before the first `/`, `?` or `#` (an `@` after one of those
-  is in the path, query or fragment, and is part of the address, as in
-  `youtube.com/@channel`); and
+- it has an `@` before the first `/`, `\`, `?` or `#` (an `@` after one of
+  those is in the path, query or fragment, and is part of the address, as in
+  `youtube.com/@channel`; a `\` counts as a `/`, because the URL parser and
+  the engine read it as one in a web address); and
 - it has a colon, and the text before the first colon is not one of the
   schemes known to take an `@` after it (`AT_SCHEMES`), and the text after
   that colon doesn't start with `//`.
@@ -151,7 +152,7 @@ pub fn normalize_input(input: &str) -> Option<String> {
         return None;
     }
     const AT_SCHEMES: &[&str] = &["mailto", "sms", "tel", "xmpp", "data", "javascript", "about", "blob", "file"];
-    let authority = input.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = input.split(['/', '\\', '?', '#']).next().unwrap_or("");
     let credentials_first = authority.contains('@')
         && input.split_once(':').map_or(false, |(s, rest)| {
             !rest.starts_with("//") && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str())
@@ -176,12 +177,14 @@ local app.
 The parsed host isn't enough to judge whether the text looks like an
 address, because the URL parser is generous: it reads `42`, `1.2.3` and
 `2130706433` as IPv4 addresses. So the host is also cut out of the text as
-typed: up to the first `/`, `?` or `#`, then after the last `@` in that
-part, and then without its port. (A bracketed IPv6 host is cut at its `]`
-instead, since its colons are not a port.) The `@` is searched for only
+typed: up to the first `/`, `\`, `?` or `#`, then after the last `@` in
+that part, and then without its port. (A bracketed IPv6 host is cut at its
+`]` instead, since its colons are not a port.) The `@` is searched for only
 before the path, query and fragment, so in `a.example/@evil.example` the
-host is `a.example`, as the URL parser reads it too, and the text after the
-`@` is only a path.
+typed host is `a.example`, and the text after the `@` is only a path. The
+URL parser, given `http://` and the same text, ends the host at the same
+characters, a `\` included, so the host checked here is the host the parsed
+URL has: in `a.example\@evil.example` both are `a.example`.
 
 The typed host, without a trailing dot, is split into labels. It looks like
 an address when:

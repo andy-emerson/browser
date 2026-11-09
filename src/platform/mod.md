@@ -14,7 +14,9 @@ platform (D49):
 - following a view's **address and history**, and asking where back or
   forward would go;
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
-  a deadline.
+  a deadline;
+- **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
+  event loop hears about, so the browser can save and exit cleanly.
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -26,7 +28,8 @@ compiled for Windows as a check.
 
 The two modules don't offer exactly the same items. Both offer `Container`,
 `ContentRules`, `UrlWatch`, `compile_content_rules`, `harden_content_view`,
-`history_url`, `install_url_watch`, `place` and `stop`, and, only when the
+`history_url`, `install_url_watch`, `on_termination`, `place` and `stop`,
+and, only when the
 `test-hooks` feature is on, `wake_at`. Linux
 also offers `install_navigation_hook`, `install_main_load_hook` and
 `MainLoad`, because WebKitGTK says more about a navigation than wry passes

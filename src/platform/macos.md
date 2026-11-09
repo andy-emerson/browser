@@ -8,7 +8,7 @@ rules use `WKContentRuleListStore`, which compiles the same JSON as
 WebKitGTK's filters (`content_rules.rs`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
-isn't compiled where the rest is checked. Three parts below are marked as not
+isn't compiled where the rest is checked. Four parts below are marked as not
 yet checked on a Mac.
 
 This module offers no navigation hook or main-load hook. On macOS
@@ -203,6 +203,62 @@ since only the test hooks wake the loop at a deadline.
 ```rust
 #[cfg(feature = "test-hooks")]
 pub fn wake_at(_deadline: std::time::Instant) {}
+```
+
+## Termination signals
+
+As on Linux, SIGTERM, SIGINT and SIGHUP make the browser save and exit
+cleanly: `on_termination` arranges for `quit` to be called when one
+arrives. There is no GLib here, so it uses a self-pipe. A signal handler
+may do almost nothing safely, so the handler only writes one byte to a
+pipe. A thread of its own blocks reading the other end, and calls `quit`
+for each byte; `quit` (from `main.rs`) only sends an event through the
+event loop's proxy, which may be done from any thread. Nothing polls or
+waits on a clock: the thread sleeps in `read` until a byte arrives. A read
+interrupted by a signal is retried; any other failure ends the thread.
+
+The handler finds the pipe through `WRITE_END`, set before the handlers are
+installed. Installed with `libc::signal`, the handlers restart interrupted
+system calls (BSD semantics, as macOS gives).
+
+Unchecked on a Mac: this file isn't built here.
+
+```rust
+pub fn on_termination(quit: impl Fn() + Send + 'static) {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    static WRITE_END: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn on_signal(_signal: libc::c_int) {
+        let fd = WRITE_END.load(Ordering::Relaxed);
+        if fd >= 0 {
+            let byte = 1u8;
+            unsafe { libc::write(fd, &byte as *const u8 as *const c_void, 1) };
+        }
+    }
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        eprintln!("termination signals can't be handled: {}", std::io::Error::last_os_error());
+        return;
+    }
+    let [read_end, write_end] = fds;
+    WRITE_END.store(write_end, Ordering::Relaxed);
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe { libc::signal(signal, handler) };
+    }
+    std::thread::spawn(move || {
+        let mut byte = 0u8;
+        loop {
+            let n = unsafe { libc::read(read_end, &mut byte as *mut u8 as *mut c_void, 1) };
+            if n == 1 {
+                quit();
+            } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                return;
+            }
+        }
+    });
+}
 ```
 
 ## Stopping a load

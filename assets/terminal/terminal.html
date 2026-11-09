@@ -24,7 +24,9 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   const colours = getComputedStyle(document.documentElement);
   const term = new Terminal({
-    cursorBlink: true,
+    // A steady cursor: a blinking one would need a timer (xterm.js blinks
+    // with one), and the browser uses none of its own.
+    cursorBlink: false,
     fontFamily: 'ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace',
     fontSize: 13,
     scrollback: 5000,
@@ -88,13 +90,6 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       notice.hidden = false;
     },
     focus() { term.focus(); sendSize(); },
-    // Test hook: the visible text of the screen, for checks.
-    screen() {
-      const lines = [];
-      const buf = term.buffer.active;
-      for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i).translateToString(true));
-      return lines.join("\n");
-    },
   };
 
   new ResizeObserver(sendSize).observe(document.getElementById("term"));

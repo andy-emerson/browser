@@ -277,7 +277,24 @@ defines a frozen `window.ubLimits` before the page runs. The page then
 refuses an oversized paste itself, with the same limit `ipc.rs` holds the
 messages to (`ipc::MAX_PASTE_BYTES`), so the two can't disagree.
 
+In a test-hooks build the setup script also carries the terminal's test
+hook, `assets/terminal/test-hooks.js`, which gives the page a
+`window.ub.screen()` for the integration tests to read the terminal's text
+with. The shipped page has no such function, and a plain build doesn't
+include the file. That file's own comments say how it reaches the
+terminal from outside the page.
+
 ```rust
+#[cfg(feature = "test-hooks")]
+fn terminal_test_hooks() -> &'static str {
+    include_str!("../assets/terminal/test-hooks.js")
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn terminal_test_hooks() -> &'static str {
+    ""
+}
+
 pub fn build_terminal(
     container: &Container,
     id: String,
@@ -285,7 +302,8 @@ pub fn build_terminal(
     proxy: EventLoopProxy<AppEvent>,
 ) -> wry::Result<WebView> {
     let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ipc::MAX_PASTE_BYTES);
-    build_trusted_view(container, TERMINAL_PAGE, bounds, proxy, Some(limits), move |raw| {
+    let setup = format!("{limits}\n{}", terminal_test_hooks());
+    build_trusted_view(container, TERMINAL_PAGE, bounds, proxy, Some(setup), move |raw| {
         ipc::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
     })
 }
@@ -328,7 +346,7 @@ didn't go where it tried to.
 
 ```rust
 fn judge(id: &str, nav: &RefCell<Navigator>, proxy: &EventLoopProxy<AppEvent>, url: String, info: NavInfo) -> bool {
-    let judgement = nav.borrow_mut().decide(&url, info, std::time::Instant::now());
+    let judgement = nav.borrow_mut().decide(&url, info);
     testlog::event!(
         "navigation",
         {
@@ -372,7 +390,8 @@ What the builder adds:
   recorded in the navigator right here, inside the engine's callback, not
   later in the event loop, so there is never a moment in which a navigation
   is judged against the page before the one now showing. The event then
-  goes to the event loop as well.
+  goes to the event loop as well, saying whether the navigator took the
+  commit for that of a navigation the user started.
 
 Then every navigation, of the page and of its frames (the engine doesn't
 tell them apart), goes through `judge`. Which hook carries it depends on
@@ -429,10 +448,9 @@ pub fn build_content_view(
             let (id, proxy, nav) = (id.clone(), proxy.clone(), nav.clone());
             move |event, url| {
                 let started = matches!(event, PageLoadEvent::Started);
-                if started {
-                    nav.borrow_mut().commit(&url);
-                }
-                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::PageLoad { started, url } });
+                let user = started && nav.borrow_mut().commit(&url);
+                let event = ViewEvent::PageLoad { started, user, url };
+                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
             }
         });
     #[cfg(not(target_os = "linux"))]

@@ -331,6 +331,35 @@ pub fn wake_at(deadline: std::time::Instant) {
 }
 ```
 
+## Termination signals
+
+When the operating system asks the browser to end, with SIGTERM, SIGINT or
+SIGHUP, the browser saves the navigator and exits cleanly, as when its
+window is closed. `on_termination` arranges for `quit` to be called on the
+main thread when one of these arrives; `main.rs` passes a function that
+sends the event loop a quit event.
+
+GLib does the signal handling: `unix_signal_add_local` installs a handler
+for the signal that only wakes the main context, and the source then calls
+`quit` from the main loop, which tao's event loop runs. Nothing polls or
+waits on a clock. Each source is kept (`Continue`), so a second signal
+while the first is being handled calls `quit` again, which is harmless.
+`quit` is `Send` because the macOS version calls it from another thread;
+here it is called on the main thread, and shared by the three sources.
+
+```rust
+pub fn on_termination(quit: impl Fn() + Send + 'static) {
+    let quit = Rc::new(quit);
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let quit = quit.clone();
+        glib::source::unix_signal_add_local(signal, move || {
+            quit();
+            glib::ControlFlow::Continue
+        });
+    }
+}
+```
+
 ## Stopping a load
 
 ```rust

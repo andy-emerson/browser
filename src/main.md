@@ -52,6 +52,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+#[cfg(feature = "test-hooks")]
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -84,19 +85,26 @@ old view may still be queued. `Browser::resolve`, below, drops any event
 whose key isn't the entry's current view, so an event from a view already
 stopped never reaches the view that replaced it.
 
+One more event comes from outside the views: `Quit`, sent when the
+operating system asks the browser to end (a termination signal; see "The
+event loop").
+
 ```rust
 #[derive(Debug)]
 pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage),
     View { key: String, event: ViewEvent },
+    Quit,
 }
 ```
 
 What an entry's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
-- `PageLoad`: a page's load committed (`started`) or finished.
+- `PageLoad`: a page's load committed (`started`) or finished. For a
+  commit, `user` says whether the navigator took it for the commit of a
+  navigation the user started (`Navigator::commit`).
 - `Refused`: a navigation, pop-up or download was refused; the notice says
   which.
 - `LoadBegan`: a page's main frame started loading. Only Linux sends it,
@@ -111,7 +119,7 @@ What an entry's view or shell reports:
 #[derive(Debug)]
 pub enum ViewEvent {
     Terminal(TerminalMessage),
-    PageLoad { started: bool, url: String },
+    PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
     LoadBegan,
     UrlChanged,
@@ -425,8 +433,10 @@ uses no timer to save it, so there are two ways a change reaches the file:
   It is used for changes pages make by themselves (their address, their
   title), which can come many times a second. They are held in memory and
   written with the next save, or at quit (`flush`, from the event loop).
-- `save` writes now. It is used for the user's own changes, through `apply`,
-  and so also writes any change a page made before them.
+- `save` writes now. It is used for the user's own changes: those made
+  through `apply`, and the commit of a navigation the user started (see
+  "Events from an entry's view"). So it also writes any change a page made
+  before them.
 
 ```rust
     fn note_change(&mut self) {
@@ -789,7 +799,7 @@ address.
 
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.nav.borrow_mut().user_action(url, Instant::now());
+        page.nav.borrow_mut().user_action(url);
         page.requested = true;
         let _ = page.view.load_url(url);
     }
@@ -844,7 +854,7 @@ navigator and in the engine.
             ChromeMessage::Forward => self.go(false),
             ChromeMessage::Reload => {
                 let Some((_, page)) = self.shown_page() else { return };
-                page.nav.borrow_mut().user_action(&page.shown_url(), Instant::now());
+                page.nav.borrow_mut().user_action(&page.shown_url());
                 let _ = page.view.reload();
             }
             ChromeMessage::Stop => {
@@ -867,7 +877,7 @@ user's action.
     fn go(&self, back: bool) {
         let Some((_, page)) = self.shown_page() else { return };
         if let Some(url) = platform::history_url(&page.view, back) {
-            page.nav.borrow_mut().user_action(&url, Instant::now());
+            page.nav.borrow_mut().user_action(&url);
         }
         let _ = if back { page.view.go_back() } else { page.view.go_forward() };
     }
@@ -876,14 +886,19 @@ user's action.
 ## Messages from the pane
 
 Each of the pane's actions is an operation on the navigator, and its effects
-are applied. Any action other than the pane saying it is ready clears the
-pane's notice: the user has acted.
+are applied. Any action other than the pane saying it is ready is the user
+acting, so it clears the pane's notice and the bar's: the bar is told to
+hide its notice (`window.ub.clearNotice`) before the action is applied, so
+a notice the action itself brings (an entry that couldn't be opened) still
+shows. This adds no message from the bar: the pane's message was validated
+by `ipc` like every other.
 
 ```rust
     fn handle_pane(&mut self, message: PaneMessage) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if !matches!(message, PaneMessage::Ready) {
             self.pane_notice.clear();
+            let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         }
         let fx = match message {
             PaneMessage::Ready => {
@@ -909,8 +924,16 @@ When a shell ends, its terminal closes as its close button would close it,
 except that nothing replaces it (D53); if it ended in an error, the bar says
 so.
 
-When a page's load commits, its address is the entry's new address, noted
-as a change to write with the next save (`note_change`). An address the page
+When a page's load commits, its address is the entry's new address. If the
+commit is of a navigation the user started (an address typed on the shown
+page, back, forward or reload, or a saved page clicked), the navigator is
+saved then; otherwise the change is noted, to write with the next save
+(`note_change`). The save is made even when the commit leaves the entry's
+address as it was, because the address may already have been recorded,
+unsaved, before the commit: a load to the same origin as the page showing
+can change the engine's address first, and `record_shown_url` takes that
+for the page's own change (see `shown_url`). A save with nothing changed
+writes nothing. An address the page
 changed while it loaded is shown only once the load finishes (see
 `shown_url`), so it is recorded then. The cookie probe, a test hook below,
 runs when a load finishes.
@@ -932,14 +955,21 @@ only if the entry it came from is shown.
                     self.push_bar(&notice);
                 }
             }
-            ViewEvent::PageLoad { started, url } => {
+            ViewEvent::PageLoad { started, user, url } => {
                 if let Some(Running::Page(p)) = self.running.get_mut(id) {
                     p.loading = started;
                 }
-                testlog::event!("page-load", { "entry": id, "started": started, "url": url });
-                if started && self.entries.set_url(id, &url) {
-                    self.note_change();
-                    self.push_pane();
+                testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
+                if started {
+                    let changed = self.entries.set_url(id, &url);
+                    if user {
+                        self.save();
+                    } else if changed {
+                        self.note_change();
+                    }
+                    if changed {
+                        self.push_pane();
+                    }
                 }
                 if !started && self.record_shown_url() {
                     self.push_pane();
@@ -1449,13 +1479,21 @@ plain build, nothing happens).
 ## The event loop
 
 The browser uses no timer: everything it does is driven by an event, so the
-loop sleeps until the next one (`ControlFlow::Wait`). Only the test hooks
+loop sleeps until the next one (`ControlFlow::Wait`). A termination signal
+(SIGTERM, SIGINT or SIGHUP) becomes one of those events too:
+`platform::on_termination` arranges for the given function to be called
+when one arrives, with no timer or polling (see `platform/linux.md`), and
+the function sends `AppEvent::Quit` through the proxy. Only the test hooks
 work on a clock, and each pass of the loop first gives them their turn
 (`Hooks::pass`), which says how the loop is to wait. In a plain build that
 is always `Wait`. Once a test run's exit time has passed, the hooks have
 written the navigator and the loop ends, without handling the event.
 
 ```rust
+    let quit = proxy.clone();
+    platform::on_termination(move || {
+        let _ = quit.send_event(AppEvent::Quit);
+    });
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = hooks.pass(&mut browser);
         if *control_flow == ControlFlow::Exit {
@@ -1467,6 +1505,8 @@ The events themselves:
 
 - Closing the window writes the navigator, including any change a page made
   that no save has written yet, and ends the loop.
+- `Quit` does the same: so a termination signal saves the navigator and
+  ends the browser with status 0, as closing the window does.
 - A resize rearranges the views, and logs the window's size with the
   bounds the bar and the shown view actually got, for the tests.
 - Messages from the bar and the pane go to their handlers.
@@ -1498,6 +1538,11 @@ The events themselves:
                         "bar": applied(&browser.bar), "content": shown,
                     },
                 );
+            }
+            Event::UserEvent(AppEvent::Quit) => {
+                browser.flush();
+                testlog::event!("quit", {});
+                *control_flow = ControlFlow::Exit
             }
             Event::UserEvent(AppEvent::Chrome(message)) => browser.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => browser.handle_pane(message),
