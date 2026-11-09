@@ -89,9 +89,10 @@ events from the old view may still be queued. `Browser::resolve`, below,
 drops any event whose key isn't the page's current view, so an event from a
 view already dropped never reaches the view that replaced it.
 
-One more event comes from outside the views: `Quit`, sent when the
-operating system asks the browser to end (a termination signal; see "Starting
-the browser").
+Two more events come from outside the views: `Divider`, sent on every
+motion of a drag of the divider, with the pointer's x in the window; and
+`Quit`, sent when the operating system asks the browser to end (a
+termination signal; see "Starting the browser").
 
 ```rust
 #[derive(Debug)]
@@ -99,6 +100,7 @@ pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage),
     View { key: String, event: ViewEvent },
+    Divider(f64),
     Quit,
 }
 ```
@@ -321,6 +323,10 @@ impl Running {
 - the event loop proxy, which every view and shell is given to send events;
 - `data`, the data folder;
 - the bar and pane views, and whether the pane is open;
+- the divider between a pair's pages, `ratio`, the split it was dragged to,
+  and `split_of`, the pair that split belongs to: the selected row's id
+  followed by its shown pages' ids, left first. The split is not part of
+  the navigator, and is never saved (D39);
 - `rows`, the navigator, and `running`, the running view of each page that
   has one, by page id;
 - `pane_notice`, a notice for the pane (a damaged navigator file, or a save
@@ -344,6 +350,9 @@ struct Browser {
     bar: WebView,
     pane: WebView,
     pane_open: bool,
+    divider: platform::Divider,
+    ratio: f64,
+    split_of: Vec<String>,
     rows: rows::Navigator,
     running: HashMap<String, Running>,
     pane_notice: String,
@@ -388,7 +397,11 @@ impl Browser {
 `arrange` places every view, for the window's current size, whether the
 pane is open, and the selected row (`layout::arrange`): the bar; the pane
 if open (hidden if not); the selected row's page, full width, or its two
-pages side by side, split 50/50 (D37, D39). Every other running view is
+pages side by side at `ratio`, with the divider between them (D37, D39).
+The split starts at 50/50, and goes back to it whenever what is shown
+changes: the selected row, or its pages or their order. So selecting
+another row and this one again resets it, as does a pair formed again in
+the same row, or a restart. Every other running view is
 moved off the window to the left rather than hidden: WebKit throttles a
 hidden page until it all but stops, and hidden pages must keep running
 (D30). A position left of the window doesn't make GTK's container ask for a
@@ -403,14 +416,20 @@ otherwise nothing is.
 ```rust
     fn arrange(&mut self) {
         let shown = self.shown();
+        let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.clone()).collect();
+        if split_of != self.split_of {
+            self.ratio = 0.5;
+            self.split_of = split_of;
+        }
         let content = match shown.len() {
             0 => Content::None,
             1 => Content::Single,
-            _ => Content::Split { ratio: 0.5 },
+            _ => Content::Split { ratio: self.ratio },
         };
         let (w, h) = size(&self.window);
         let a = layout::arrange(w, h, self.pane_open, content);
         views::set_bounds(&self.bar, a.bar);
+        self.divider.place(a.divider);
         match a.pane {
             Some(r) => {
                 views::set_bounds(&self.pane, r);
@@ -443,6 +462,28 @@ otherwise nothing is.
         if let Some((page, running)) = focus.and_then(|f| self.running.get(&f).map(|r| (f, r))) {
             running.focus();
             testlog::event!("focus", { "page": page, "dimmed": dimmed });
+        }
+    }
+```
+
+## Dragging the divider
+
+Each motion of a drag moves the split so the divider is centred on the
+pointer, as far as both pages keep their minimum width (`layout::ratio_at`),
+and the views are arranged again, which logs `arrange`. A motion that
+leaves the ratio as it was arranges nothing. The split is not saved, so
+nothing is written (D39).
+
+```rust
+    fn drag_divider(&mut self, x: f64) {
+        if self.shown().len() != 2 {
+            return;
+        }
+        let (w, _) = size(&self.window);
+        let ratio = layout::ratio_at(w, self.pane_open, x);
+        if ratio != self.ratio {
+            self.ratio = ratio;
+            self.arrange();
         }
     }
 ```
@@ -1500,12 +1541,17 @@ navigator is never saved this run, so the file is never written over.
 
 ### The views and the state
 
-The bar and the pane are built; they are placed, and the pane hidden unless
-it is open, at launch below. Generations start at 1.
+The bar and the pane are built, and the divider, which sends each motion of
+a drag to the event loop; they are placed, and the pane hidden unless it is
+open, at launch below. Generations start at 1.
 
 ```rust
     let bar = views::build_bar(&container, proxy.clone()).expect("navigation bar");
     let pane = views::build_pane(&container, proxy.clone()).expect("menu pane");
+    let drag = proxy.clone();
+    let divider = container.add_divider(move |x| {
+        let _ = drag.send_event(AppEvent::Divider(x));
+    });
     let mut browser = Browser {
         window: window.clone(),
         container,
@@ -1515,6 +1561,9 @@ it is open, at launch below. Generations start at 1.
         bar,
         pane,
         pane_open: false,
+        divider,
+        ratio: 0.5,
+        split_of: Vec::new(),
         rows,
         running: HashMap::new(),
         pane_notice,
@@ -1566,7 +1615,8 @@ The events themselves:
 - A resize rearranges the views, and logs the window's size with the
   bounds the bar and the selected row's left (or only) view actually got,
   for the tests.
-- Messages from the bar and the pane go to their handlers.
+- Messages from the bar and the pane go to their handlers, and a motion
+  of the divider to `drag_divider`.
 - An event from a page's view or shell is resolved by its key, and
   dropped if stale.
 
@@ -1603,6 +1653,7 @@ The events themselves:
             }
             Event::UserEvent(AppEvent::Chrome(message)) => browser.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => browser.handle_pane(message),
+            Event::UserEvent(AppEvent::Divider(x)) => browser.drag_divider(x),
             Event::UserEvent(AppEvent::View { key, event }) => {
                 if let Some(id) = browser.resolve(&key) {
                     browser.handle_view(&id, event);

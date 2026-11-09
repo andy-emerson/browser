@@ -7,7 +7,8 @@ the same way everywhere lives behind this boundary, in one module per
 platform (D49):
 
 - the **container** the views are placed in, how a view is moved and
-  sized inside it, and the dimming of an unfocused view;
+  sized inside it, the dimming of an unfocused view, and the divider
+  between the two pages of a pair;
 - **building a content view** with the engine's own navigation and load
   hooks;
 - which view was **clicked**, keeping the **focus** on one view, and
@@ -30,8 +31,9 @@ itself doesn't compile for Windows. This module is declared in `main.rs`,
 not in the library (`lib.rs`), which is what lets the shared library be
 compiled for Windows as a check.
 
-Both modules offer the same items: `Container` (with its `dim` and
-`set_focusable`), `ContentRules`, `MainLoad`, `UrlWatch`, `build_content`,
+Both modules offer the same items: `Container` (with its `dim`,
+`set_focusable` and `add_divider`), `Divider` (with its `place`),
+`ContentRules`, `MainLoad`, `UrlWatch`, `build_content`,
 `compile_content_rules`, `guard_drags`, `harden_content_view`,
 `history_url`, `install_url_watch`, `on_click`, `catch_termination` (with
 its `Termination`), `place` and `stop`, and, only when the `test-hooks`

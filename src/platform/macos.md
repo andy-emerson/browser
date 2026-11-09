@@ -66,6 +66,28 @@ impl Container {
 }
 ```
 
+## The divider
+
+Not done on macOS: the divider of a pair (D39) isn't shown and can't be
+dragged, so a pair stays split 50/50. `add_divider` never calls `on_drag`,
+and `place` does nothing. Doing it needs an `NSView` subclass with
+`mouseDown:`, `mouseDragged:` and `mouseUp:`, and AppKit's bindings aren't
+a dependency yet (as for dimming, above). Unchecked on a Mac.
+
+```rust
+pub struct Divider;
+
+impl Container {
+    pub fn add_divider(&self, _on_drag: impl Fn(f64) + 'static) -> Divider {
+        Divider
+    }
+}
+
+impl Divider {
+    pub fn place(&self, _at: Option<Rect>) {}
+}
+```
+
 ## Building a content view
 
 Every navigation goes through wry's navigation handler, which gives the
