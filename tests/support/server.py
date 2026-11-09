@@ -160,6 +160,23 @@ fetch('/report/load-push-ran?at=' + encodeURIComponent(location.pathname));
     "/idle-hash": """<!doctype html><title>idle hash</title><script>
 addEventListener('load', () => setTimeout(() => { location.hash = 'h2'; }, 3000));
 </script>""",
+    # Changes its title to "T n" every 300 ms, and reports the same n, so a
+    # hidden page's timer can be seen from the server and in its saved title.
+    "/title-timer": """<!doctype html><title>T 0</title><script>
+let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' + n); }, 300);
+</script>""",
+    # A plain white page with nothing on it, for reading brightness.
+    "/bright": """<!doctype html><title>bright</title>
+<style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
+    # Reports any text dropped on it.
+    "/drop-target": """<!doctype html><title>drop target</title>
+<style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  fetch('/report/drop?text=' + encodeURIComponent(e.dataTransfer.getData('text/plain')));
+});
+</script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
 <script>
 // After load, so only the browser's polling can notice it.
@@ -213,6 +230,19 @@ def make_handler(port):
                     "<!doctype html><title>nav</title><script>"
                     "fetch('/report/nav-ran');"
                     f"setTimeout(() => {{ location.href = {json.dumps(unquote(target))}; }}, 300);"
+                    "</script>"
+                )
+                self._send(200, "text/html", body.encode())
+            elif path == "/keys":
+                # /keys?name=N: reports every key pressed in the page as
+                # /key?name=N&k=<key>. Two fields and a link, so Tab has
+                # somewhere to go inside the page.
+                from urllib.parse import parse_qs, urlsplit
+                name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
+                body = (
+                    f"<!doctype html><title>keys {name}</title><input id=a><input id=b><a href=#x>link</a><script>"
+                    f"document.addEventListener('keydown', (e) => fetch('/key?name={name}&k=' + "
+                    "encodeURIComponent(e.key), { keepalive: true }));"
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
