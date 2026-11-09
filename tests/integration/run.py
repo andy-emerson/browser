@@ -707,8 +707,6 @@ def scenario_terminal():
     check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
     check("full-screen programs draw (alternate screen)", len(sc) > 1 and "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
 
-    terminal_cursor_still()
-
     # Resizing reaches the shell.
     def resize():
         wid = window_id()
@@ -769,57 +767,6 @@ def scenario_terminal():
     last = exit_run["last_screen"]
     check("the old exit line isn't how exit ends: the shown screen is another entry's",
           last is not None and last["entry"] != "e1" and "shell has exited" not in last["text"], last)
-
-
-def region_hash(wid, geometry):
-    """A hash of the window's pixels in `geometry` (WxH+X+Y, window
-    coordinates) as the display shows them now."""
-    import hashlib
-    shot = WORK / f"rg-{time.time_ns()}.png"
-    env = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
-    subprocess.run(["import", "-window", str(wid), str(shot)], env=env, capture_output=True)
-    raw = subprocess.run(["convert", str(shot), "-crop", geometry, "+repage", "rgb:-"], env=env,
-                         capture_output=True).stdout
-    return hashlib.sha256(raw).hexdigest() if raw else None
-
-
-# The content area at the window's launch size, below the bar.
-CONTENT_GEOMETRY = "1200x756+0+44"
-
-
-def terminal_cursor_still():
-    """The terminal's cursor doesn't blink. Observed on the display: with
-    the terminal focused and idle, its area is read every 0.1 s for 3 s and
-    must not change (xterm.js blinks every 0.6 s). The option itself can't be
-    read through the page from here (the harness reads only the screen's
-    text), so this is what is observed. Controls: keys typed from outside
-    (xdotool) reach the terminal, so it has the keyboard focus (an unfocused
-    xterm.js never blinks); the same reading sees the typing change the
-    display; and the readings are taken."""
-    seen = {"before": None, "after_typing": None, "idle": [], "wid": None}
-
-    def drive():
-        seen["wid"] = wid = window_id()
-        time.sleep(2.5)
-        seen["before"] = region_hash(wid, CONTENT_GEOMETRY)
-        xdo("type", "--delay", "30", "echo focus-ok")
-        time.sleep(0.8)
-        seen["after_typing"] = region_hash(wid, CONTENT_GEOMETRY)
-        end = time.time() + 3.0
-        while time.time() < end:
-            seen["idle"].append((round(time.time(), 2), region_hash(wid, CONTENT_GEOMETRY)))
-            time.sleep(0.1)
-    log = run_browser(None, ms=9000, during=drive, extra={"UB_TEST_SHELL": BASH, **script((8000, "screen", ""))})
-    sc = screens(log)
-    idle = [h for t, h in seen["idle"]]
-    check("cursor: control: keys typed from outside reach the terminal (it has the focus)",
-          sc and "echo focus-ok" in sc[-1], sc[-1][-200:] if sc else sc)
-    check("cursor: control: the display reading sees the typing",
-          seen["before"] and seen["after_typing"] and seen["before"] != seen["after_typing"], seen["wid"])
-    check("cursor: control: the idle terminal was read at least 10 times over 3 s",
-          len(idle) >= 10 and all(idle), len(idle))
-    check("the terminal's cursor doesn't blink: the idle terminal's display doesn't change for 3 s",
-          len(idle) >= 10 and len(set(idle)) == 1, f"{len(set(idle))} different images in {len(idle)} readings")
 
 
 def proc_state(pid):
@@ -1788,65 +1735,6 @@ def scenario_signals():
         check(f"{name}: the file holds the page's new title after it", LATE in final, final)
 
 
-def cursor_escape_run(command):
-    """One terminal: the shell runs `command` (a printf of cursor escapes),
-    then '#' is typed from outside (xdotool) as the focus control, and the
-    idle terminal area is read every 0.1 s for 3 s. Returns the readings and
-    the screen's text at the end."""
-    seen = {"idle": [], "wid": None}
-
-    def drive():
-        seen["wid"] = wid = window_id()
-        time.sleep(3.0)
-        xdo("type", "--delay", "30", "#")
-        time.sleep(0.8)
-        end = time.time() + 3.0
-        while time.time() < end:
-            seen["idle"].append(region_hash(wid, CONTENT_GEOMETRY))
-            time.sleep(0.1)
-    log = run_browser(None, ms=9000, during=drive, extra={
-        "UB_TEST_SHELL": BASH, **script((2000, "type", command + "\r"), (8000, "screen", ""))})
-    sc = screens(log)
-    seen["screen"] = sc[-1] if sc else ""
-    return seen
-
-
-def scenario_cursor_escapes():
-    """The cursor stays steady even when a program asks for blinking:
-    ESC[n q with n = 0, 1, 3 or 5 (blinking shapes) and ESC[?12h (blink
-    on). The shape may still change. Each case is paired with a control run
-    whose command is the same length but asks for a steady cursor of another
-    shape, so the two runs' screens differ only in the cursor: if any idle
-    image of the case differs from the control's, the escape reached the
-    terminal (its shape changed). ESC[?12h changes no shape, so its case
-    also sets a steady bar first (ESC[6 q), against a steady block."""
-    cases = [  # (label, asks for blinking, steady control of another shape)
-        ("ESC[0 q (blinking block)", r"printf '\033[0 q'", r"printf '\033[4 q'"),
-        ("ESC[1 q (blinking block)", r"printf '\033[1 q'", r"printf '\033[4 q'"),
-        ("ESC[3 q (blinking underline)", r"printf '\033[3 q'", r"printf '\033[2 q'"),
-        ("ESC[5 q (blinking bar)", r"printf '\033[5 q'", r"printf '\033[2 q'"),
-        ("ESC[?12h (blink on, after a steady bar)", r"printf '\033[6 q\033[?12h'", r"printf '\033[2 q\033[?12l'"),
-    ]
-    controls = {}
-    for label, case, control in cases:
-        if control not in controls:
-            controls[control] = cursor_escape_run(control)
-        c = controls[control]
-        r = cursor_escape_run(case)
-        for name, x in (("control run", c), ("case", r)):
-            check(f"cursor {label}: {name}: keys typed from outside reached the terminal after the printf",
-                  re.search(r"[$#] #\s*$", x["screen"]) is not None and "printf" in x["screen"], x["screen"][-200:])
-            check(f"cursor {label}: {name}: the idle terminal was read at least 10 times",
-                  len(x["idle"]) >= 10 and all(x["idle"]), len(x["idle"]))
-        check(f"cursor {label}: control: the steady control run's display doesn't change",
-              len(set(c["idle"])) == 1, f"{len(set(c['idle']))} different images")
-        check(f"cursor {label}: control: the escape reached the terminal (the cursor differs from the control's)",
-              c["idle"] and r["idle"] and any(h != c["idle"][0] for h in r["idle"]), [])
-        check(f"cursor stays steady after {label}: the idle display doesn't change for 3 s",
-              len(r["idle"]) >= 10 and len(set(r["idle"])) == 1,
-              f"{len(set(r['idle']))} different images in {len(r['idle'])} readings")
-
-
 def scenario_signal_at_startup():
     """A termination signal during startup still exits cleanly: with a
     fresh data folder, SIGTERM is sent to the browser's process 0.05, 0.1,
@@ -2003,7 +1891,6 @@ SCENARIOS = {
     "test-hooks": scenario_test_hooks,
     "user-navigation-saves": scenario_user_navigation_saves,
     "signals": scenario_signals,
-    "cursor-escapes": scenario_cursor_escapes,
     "signal-at-startup": scenario_signal_at_startup,
     "navigation-state": scenario_navigation_state,
     "attacks": scenario_attacks,

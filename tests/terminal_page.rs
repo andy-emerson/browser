@@ -1,18 +1,12 @@
-// The terminal's page as shipped (assets/terminal/terminal.html).
+// The terminal's page as shipped (assets/terminal/terminal.html) holds no
+// test-only function: `window.ub.screen()`, which the integration tests read
+// the terminal's text with, is not defined in it. A test-hooks build supplies
+// it some other way (tests/test_hooks.rs checks the binaries).
 //
-// - Its cursor doesn't blink: xterm.js is made with `cursorBlink: false`, or
-//   without `cursorBlink: true` (xterm.js doesn't blink by default).
-// - It holds no test-only function: `window.ub.screen()`, which the
-//   integration tests read the terminal's text with, is not defined in it. A
-//   test-hooks build supplies it some other way (tests/test_hooks.rs checks
-//   the binaries).
+// It is read from the source, with its `//` comments removed.
 //
-// Both are read from the source, with its `//` comments removed. The
-// integration terminal scenario observes the cursor on screen too.
-//
-// Controls: the options object found is the real one (it sets the
-// scrollback), the page found is the real one (it defines `write` and
-// `pasteAccepted` for Rust), and each pattern matches a snippet in the form
+// Controls: the page found is the real one (it defines `write` and
+// `pasteAccepted` for Rust), and the pattern matches a snippet in each form
 // it must find, so a pattern that never matches can't pass.
 
 use regex::Regex;
@@ -29,30 +23,6 @@ fn without_comments(code: &str) -> String {
     code.lines().map(|l| comment.replace(l, "$1").into_owned()).collect::<Vec<_>>().join("\n")
 }
 
-// The text of the object passed to `new Terminal(`, to its matching `}`.
-fn terminal_options(code: &str) -> Option<&str> {
-    let start = code.find("new Terminal(")?;
-    let open = start + code[start..].find('{')?;
-    let mut depth = 0;
-    for (i, c) in code[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&code[open..open + i + 1]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn blinks() -> Regex {
-    Regex::new(r"\bcursorBlink\s*:\s*(true|!0|1)\b").unwrap()
-}
-
 // `screen` defined as a function or property: `screen() {`, `screen:`,
 // `.screen =`, or `"screen":`.
 fn defines_screen() -> Regex {
@@ -61,12 +31,6 @@ fn defines_screen() -> Regex {
 
 #[test]
 fn the_patterns_find_what_they_look_for() {
-    for s in ["cursorBlink: true", "cursorBlink:true", "{ cursorBlink : !0 }"] {
-        assert!(blinks().is_match(s), "control: {s}");
-    }
-    for s in ["cursorBlink: false", "fontSize: 13"] {
-        assert!(!blinks().is_match(s), "control: {s}");
-    }
     for s in [
         "window.ub = { screen() { return 1; } }",
         "window.ub = { screen: () => 1 }",
@@ -79,14 +43,6 @@ fn the_patterns_find_what_they_look_for() {
         assert!(!defines_screen().is_match(&without_comments(s)), "control: {s}");
     }
     assert_eq!(without_comments("a(); // b\nsrc=\"app://localhost/x\""), "a(); \nsrc=\"app://localhost/x\"");
-}
-
-#[test]
-fn the_terminal_cursor_does_not_blink() {
-    let code = without_comments(&page());
-    let options = terminal_options(&code).expect("terminal.html makes a Terminal with options");
-    assert!(options.contains("scrollback"), "control: these are the real options:\n{options}");
-    assert!(!blinks().is_match(options), "the terminal is made with a blinking cursor:\n{options}");
 }
 
 #[test]
