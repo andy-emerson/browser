@@ -2228,9 +2228,11 @@ def scenario_focus_keys():
     lx = keys("L", l, end)
     # Whether the page sees the Tab keys themselves is the fix's choice (a
     # guard may keep Tab from leaving without passing it on), so only the
-    # text typed after them is checked.
+    # text typed after them is checked. Modifier keys are left out too:
+    # typing the marker's ":" presses Shift, which the page also reports.
+    ignored = {"Tab", "Shift", "Control", "Alt", "Meta"}
     check("after clicking the left page and pressing Tab 6 times, the typed text still reaches it, whole",
-          [k for k in lx if k != "Tab"] == ["p"] + list(TAB_MARKER) + ["Enter"], lx)
+          [k for k in lx if k not in ignored] == ["p"] + list(TAB_MARKER) + ["Enter"], lx)
     print(f"     (reported, not checked) Tab keys the left page saw: {lx.count('Tab')} of 6")
     bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
     check("focus keys: control: text typed into the address field reaches the bar and loads",
