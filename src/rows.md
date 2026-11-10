@@ -417,9 +417,7 @@ divider are not saved, so the file changes only when the rows do.
 
 A version-1 file (D31), from before M3, is read as one row per entry, the
 entry becoming the row's left page, with the entry's folder as the row's.
-Each converted row gets a fresh id: the lowest numbers no entry uses, so
-the conversion itself never brings the ids nearer their last valid one.
-Nothing writes version 1 any more.
+Each converted row gets a fresh id. Nothing writes version 1 any more.
 
 A file that can't be used is `Damaged`, with what is wrong. This module only
 reports it; `main.rs` keeps the file aside (D31).
@@ -501,9 +499,9 @@ fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
 A navigator must be able to go on from what it read: a new row takes two
 ids, its page's and its own, and both must be ones `valid_id` accepts, or
 the saved file would not read again (B12). `continues` refuses a navigator
-whose next two ids would not both be valid, which is a file holding
-`e999999998` or `e999999999`. Such a file is damaged, like any other the
-browser can't use (D31).
+whose next two ids would not both be valid: one holding `e999999998` or
+`e999999999`, or a version-1 file whose converted rows take them. Such a
+file is damaged, like any other the browser can't use (D31).
 
 ```rust
 const LAST_ID: u64 = 999_999_999;
@@ -516,10 +514,11 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
 }
 ```
 
-`from_toml` checks a version-1 file's page ids, then gives each converted
-row the lowest number no page and no earlier row uses, so a row's new id is
-no page's. A version-2 file has every id checked, row or page. `from_rows`
-leaves nothing selected.
+`from_toml` checks a version-1 file's page ids, and gives the converted
+rows their ids only after `from_rows` has counted the page ids, so a row's
+new id is no page's. A version-2 file has every id checked, row or page.
+`from_rows` leaves nothing selected. Either way, `continues` checks the
+navigator last, so a version-1 file's converted rows count too.
 
 ```rust
 impl Navigator {
@@ -527,7 +526,7 @@ impl Navigator {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => {
                 let file: Version1 = toml::from_str(text).map_err(damaged)?;
-                let mut rows: Vec<Row> = file
+                let rows: Vec<Row> = file
                     .entries
                     .into_iter()
                     .map(|e| {
@@ -536,13 +535,11 @@ impl Navigator {
                     })
                     .collect();
                 check_ids(rows.iter().map(|r| &r.left.id))?;
-                let used: std::collections::HashSet<u64> =
-                    rows.iter().filter_map(|r| r.left.id[1..].parse().ok()).collect();
-                let mut free = (1..).filter(|n| !used.contains(n));
-                for row in &mut rows {
-                    row.id = format!("e{}", free.next().expect("unbounded"));
+                let mut n = Navigator::from_rows(rows);
+                for i in 0..n.rows.len() {
+                    n.rows[i].id = n.new_id();
                 }
-                continues(Navigator::from_rows(rows))
+                continues(n)
             }
             FORMAT_VERSION => {
                 let file: File = toml::from_str(text).map_err(damaged)?;
