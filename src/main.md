@@ -753,7 +753,7 @@ impl Browser {
             self.push_bar("Not an address. Type a web address, such as example.com");
             return;
         };
-        if self.refused_for_user(None, &url) {
+        if self.refused_for_user(&url) {
             return;
         }
         let (Typed::Navigated { page } | Typed::NewRow { page }) = self.rows.typed(&url);
@@ -1140,7 +1140,10 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 A web page gets its own `ViewNavigator`, a content view, a URL watch and a
 full-screen watch. A page that already has an address (a saved page being
 selected, or a typed one) loads it at once, as an address the user asked
-for: selecting a saved page is the user asking for it. The content view is
+for: selecting a saved page is the user asking for it. A typed address
+was checked before it got here (`navigate_typed`); a saved one isn't
+checked again here, only by the engine's navigation hook, like any other
+navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules; a
 view the rules can't be applied to is not used.
@@ -1164,7 +1167,7 @@ impl Browser {
         self.running.insert(id.to_string(), Running::Page(running));
         testlog::event!("entry-opened", { "entry": id, "kind": "page" });
         if !url.is_empty() {
-            self.navigate_user(id, url);
+            self.load_user(id, url);
         }
         true
     }
@@ -1276,23 +1279,19 @@ impl Browser {
 
 ## Loading what the user asked for
 
-`refused_for_user` checks an address the user asked for against the request
+`refused_for_user` checks an address the user typed against the request
 policy, as typed, and if the policy refuses it, the bar says why. It is
 checked before loading, because some addresses (`javascript:`) never reach
-the engine's navigation check.
+the engine's navigation check. That is the only check of its own a typed
+address gets; every navigation is also judged by the engine's hook
+(`wrapper/mod.md`).
 
 ```rust
 impl Browser {
-    fn refused_for_user(&mut self, page: Option<&str>, url: &str) -> bool {
+    fn refused_for_user(&mut self, url: &str) -> bool {
         let decision = viewer::check(url, true);
         let viewer::Decision::Refuse(reason) = decision else { return false };
-        if testlog::enabled() {
-            let mut detail = serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") });
-            if let Some(id) = page {
-                detail["entry"] = id.into();
-            }
-            testlog::write("navigation", detail);
-        }
+        testlog::event!("navigation", { "url": url, "user": true, "decision": format!("{decision:?}") });
         self.push_bar(reason_text(reason));
         true
     }
@@ -1314,23 +1313,19 @@ fn reason_text(reason: viewer::Reason) -> &'static str {
 }
 ```
 
-`navigate_user` is for an address a page already holds when its view
-opens, such as a saved page being selected. That address may not have been
-checked in this run (it was read from the navigator's file), so it is
-checked against the policy as the user's own before it loads, and only a
-web page's view loads it. `load_user` loads an address already checked.
+`load_user` loads an address the user asked for in a web page's view: one
+typed, or one a page already holds when its view opens, such as a saved
+page being selected. A saved address is read from the navigator's file and
+is not checked as typed: only the engine's hook judges it, so a
+`javascript:` address written into the file by hand would run in the new,
+empty page, which the hook never sees. The browser itself only ever saves
+addresses the engine committed or the user typed and the policy allowed.
 Loading marks the navigation as the user's in the page's navigator, so its
 commit saves the navigator (D58), and marks the page as having been asked
 for an address.
 
 ```rust
 impl Browser {
-    fn navigate_user(&mut self, id: &str, url: &str) {
-        if matches!(self.running.get(id), Some(Running::Page(_))) && !self.refused_for_user(Some(id), url) {
-            self.load_user(id, url);
-        }
-    }
-
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
         page.nav.borrow_mut().user_started();
