@@ -5229,7 +5229,7 @@ def start_display():
     os.close(w)
     DISPLAY = ":" + os.read(r, 16).decode().strip()
     xvfb.displayfd = r  # left open: Xvfb exits if the pipe's reader goes
-    XENV["DISPLAY"] = DISPLAY
+    XENV["DISPLAY"] = X_ENV["DISPLAY"] = DISPLAY
     return xvfb
 
 
