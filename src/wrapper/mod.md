@@ -30,7 +30,7 @@ platform (D49). Each platform's document takes these in this order:
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
-  a deadline;
+  a deadline and giving a content view fake capture devices;
 - **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
   event loop hears about, so the browser can save and exit cleanly.
 
@@ -48,7 +48,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
 `allow_full_screen`, `FullScreenWatch`, `install_url_watch` and
-`UrlWatch`, `stop`, only when the `test-hooks` feature is on `wake_at`, and
+`UrlWatch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`mock_capture`, and
 `catch_termination` (with its `Termination`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back, `MainLoad` and `FullScreen`, is the same on both,

@@ -790,6 +790,22 @@ pub fn wake_at(deadline: std::time::Instant) {
 }
 ```
 
+## Fake capture devices
+
+In a test-hooks build, `mock_capture` turns on WebKitGTK's
+`enable-mock-capture-devices` for a content view, which gives its pages a
+fake camera and microphone. The setting is stable (`WEBKIT_API`, not
+deprecated, in the 2.52 headers).
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn mock_capture(view: &WebView) {
+    if let Some(settings) = WebViewExt::settings(&view.webview()) {
+        settings.set_enable_mock_capture_devices(true);
+    }
+}
+```
+
 ## Termination signals
 
 When the operating system asks the browser to end, with SIGTERM, SIGINT or

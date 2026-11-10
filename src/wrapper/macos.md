@@ -561,6 +561,17 @@ since only the test hooks wake the loop at a deadline.
 pub fn wake_at(_deadline: std::time::Instant) {}
 ```
 
+## Fake capture devices
+
+Not done on macOS: WKWebView has no public setting for fake capture
+devices, so `mock_capture` does nothing. It exists, as `wake_at` does, only
+in a test-hooks build.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn mock_capture(_view: &WebView) {}
+```
+
 ## Termination signals
 
 As on Linux, SIGTERM, SIGINT and SIGHUP make the browser save and exit

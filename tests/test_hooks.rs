@@ -20,6 +20,7 @@ const HOOKS: &[&str] = &[
     "UB_TEST_SHELL",
     "UB_TEST_COOKIE_PROBE",
     "UB_TEST_CHROME_NAV",
+    "UB_TEST_MOCK_CAPTURE",
     "UB_START_URL",
     "UB_EXIT_AFTER_MS",
 ];

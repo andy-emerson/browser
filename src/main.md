@@ -1132,6 +1132,7 @@ impl Browser {
             }
         };
         wrapper::harden_content_view(&view);
+        mock_capture(&view);
         if let Err(e) = self.rules.apply(&view) {
             open_failed(id, "content rules failed to apply", e);
             return None;
@@ -1192,6 +1193,7 @@ impl Browser {
                 return false;
             }
         };
+        chrome_nav(&view);
         let pty = spawn_shell(id, to);
         self.running
             .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, pty, pending: Some(Vec::new()) }));
@@ -1762,8 +1764,10 @@ struct Hooks {
 that act at start:
 
 - `UB_START_URL`: an address loaded at start, as if typed into the bar.
-- `UB_TEST_CHROME_NAV`: a URL the bar's own view is told to load, so the
-  tests can check that the bar refuses to leave its page.
+- `UB_TEST_CHROME_NAV`: a URL the bar's and the pane's own views are told
+  to load, so the tests can check that each refuses to leave its page
+  (`chrome_nav`, under "Our views' navigation"). Each terminal view is told
+  to load it too, when it is built.
 - `UB_EXIT_AFTER_MS`: the browser exits this many milliseconds after start,
   saving first, so a test run ends by itself.
 
@@ -1783,9 +1787,8 @@ impl Hooks {
         if let Ok(start) = std::env::var("UB_START_URL") {
             browser.handle_chrome(ChromeMessage::Navigate { input: start });
         }
-        if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
-            let _ = browser.bar.load_url(&url);
-        }
+        chrome_nav(&browser.bar);
+        chrome_nav(&browser.pane);
         let exit_at = std::env::var("UB_EXIT_AFTER_MS")
             .ok()
             .and_then(|ms| ms.parse::<u64>().ok())
@@ -1989,6 +1992,52 @@ Without the hook, every terminal runs the user's shell.
 fn test_shell() -> Option<String> {
     None
 }
+```
+
+### Our views' navigation
+
+When `UB_TEST_CHROME_NAV` names a URL, `chrome_nav` tells one of our own
+views (the bar, the pane, or a terminal as it is built) to load it, which
+the view must refuse (D7).
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn chrome_nav(view: &WebView) {
+    if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
+        let _ = view.load_url(&url);
+    }
+}
+```
+
+Without the hook, nothing is loaded.
+
+```rust
+#[cfg(not(feature = "test-hooks"))]
+fn chrome_nav(_view: &WebView) {}
+```
+
+### Fake capture devices
+
+When `UB_TEST_MOCK_CAPTURE` is `1`, each content view is given the
+engine's fake camera and microphone as it is built
+(`wrapper::mock_capture`; only on Linux), so the tests can check that a
+page asking for a device that exists is refused, rather than failing for
+want of one.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn mock_capture(view: &WebView) {
+    if std::env::var("UB_TEST_MOCK_CAPTURE").as_deref() == Ok("1") {
+        wrapper::mock_capture(view);
+    }
+}
+```
+
+Without the hook, content views get no fake devices.
+
+```rust
+#[cfg(not(feature = "test-hooks"))]
+fn mock_capture(_view: &WebView) {}
 ```
 
 ### The cookie probe
