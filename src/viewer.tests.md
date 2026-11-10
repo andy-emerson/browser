@@ -1968,3 +1968,222 @@ fn output_pauses_until_acknowledged() {
     assert!(read_for(500) > 0, "more after acknowledging");
 }
 ```
+
+#### The master's handles
+
+These tests call `open_pty_handles` and the handles' `read` and `write_all`
+directly, to reach the errors that the shell tests above never meet. Some
+need a descriptor that behaves as no terminal's master does on demand; for
+those, `handles_on` opens a real terminal and points its master's descriptor
+at another open file before opening the handles on it. Several of these
+use Linux's own descriptors and errors, so they are Linux's alone.
+
+```rust
+#[cfg(target_os = "linux")]
+use std::os::fd::{FromRawFd, OwnedFd};
+```
+
+`handles_on` opens the handles on a terminal's master whose descriptor now
+refers to `fd`'s open file. The terminal itself is closed once the handles
+are open; they keep their own duplicates.
+
+```rust
+#[cfg(target_os = "linux")]
+fn handles_on(fd: &OwnedFd) -> std::io::Result<(PtyHandle, PtyHandle, PtyClosing)> {
+    let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+    let master = pair.master.as_raw_fd().unwrap();
+    assert_eq!(unsafe { libc::dup3(fd.as_raw_fd(), master, libc::O_CLOEXEC) }, master);
+    open_pty_handles(&*pair.master)
+}
+```
+
+`pipe` makes a pipe, its read end first.
+
+```rust
+#[cfg(target_os = "linux")]
+fn pipe() -> (OwnedFd, OwnedFd) {
+    let mut p = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) }
+}
+```
+
+`read_within` reads once from `handle` on another thread, and gives up after
+five seconds, so a read that never returns fails the test instead of hanging
+it. The caller holds the `PtyClosing`, whose drop then ends the read.
+
+```rust
+#[cfg(target_os = "linux")]
+fn read_within(mut handle: PtyHandle) -> Option<std::io::Result<usize>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(handle.read(&mut [0; 64])); });
+    rx.recv_timeout(Duration::from_secs(5)).ok()
+}
+```
+
+Opening the handles leaves the master non-blocking, and still does when it
+already was. This fails if the flag isn't set, or is set by clearing others
+or by toggling it.
+
+```rust
+#[test]
+fn opening_leaves_the_master_non_blocking_even_if_it_already_was() {
+    let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+    let fd = pair.master.as_raw_fd().unwrap();
+    for _ in 0..2 {
+        let _handles = open_pty_handles(&*pair.master).unwrap();
+        assert!(unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0);
+    }
+}
+```
+
+Only a failing `fcntl` fails the opening. A write-only descriptor, whose flags
+are 1, opens. A descriptor whose flags can be read but not set, as with one
+opened `O_PATH`, fails to open. These fail if the check mistakes a flag
+value for the failure value, or misses a failure to set them.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_only_descriptor_opens() {
+    let (_read, write) = pipe();
+    assert_eq!(unsafe { libc::fcntl(write.as_raw_fd(), libc::F_GETFL) }, libc::O_WRONLY);
+    assert!(handles_on(&write).is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_descriptor_whose_flags_cant_be_set_fails_to_open() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path: OwnedFd = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open("/").unwrap().into();
+    assert!(handles_on(&path).is_err());
+}
+```
+
+A wait interrupted by a signal waits again. The test interrupts a read
+waiting for output, again and again, with a signal whose handler does
+nothing and is installed without `SA_RESTART`, then sends a byte, which the
+terminal echoes. This fails if the interrupted wait returns its error.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_interrupted_by_a_signal_waits_again() {
+    use std::os::unix::thread::JoinHandleExt;
+    extern "C" fn nothing(_: libc::c_int) {}
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    assert_eq!(unsafe { libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()) }, 0);
+    let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+    let (mut reader, mut writer, _closing) = open_pty_handles(&*pair.master).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let mut buf = [0; 16];
+        let _ = tx.send(reader.read(&mut buf).map(|n| buf[..n].to_vec()));
+    });
+    for _ in 0..20 {
+        unsafe { libc::pthread_kill(thread.as_pthread_t(), libc::SIGUSR1) };
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    writer.write_all(b"x").unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), b"x");
+}
+```
+
+On a terminal nobody has open any more, the master reads as ended, with
+`EIO`, and writing fails, though the write itself would go through. These
+fail if `EIO` is returned as an error, or if a hangup goes unnoticed.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminal_nobody_has_open_reads_as_ended() {
+    let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+    drop(pair.slave);
+    let (mut reader, _writer, _closing) = open_pty_handles(&*pair.master).unwrap();
+    assert_eq!(reader.read(&mut [0; 16]).unwrap(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writing_to_a_terminal_nobody_has_open_fails() {
+    let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+    drop(pair.slave);
+    let (_reader, mut writer, _closing) = open_pty_handles(&*pair.master).unwrap();
+    assert!(writer.write_all(b"x").is_err());
+}
+```
+
+A read that would block on a descriptor that has hung up reads as ended. A
+datagram socket shut down both ways is one: it reports a hangup, and its
+read would block. This fails if that read is returned as an error, or waits
+again for ever.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_read_that_would_block_after_a_hangup_reads_as_ended() {
+    let (socket, _peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    socket.shutdown(std::net::Shutdown::Both).unwrap();
+    let (reader, _writer, _closing) = handles_on(&socket.into()).unwrap();
+    assert_eq!(read_within(reader).expect("the read returns").unwrap(), 0);
+}
+```
+
+Any other read error is returned. Reading a pipe's write end, once its read
+end is closed, reports an error when waited on and fails with `EBADF`. This
+fails if that error is taken for end-of-file, or waited out for ever.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn another_read_error_is_returned() {
+    let (read, write) = pipe();
+    drop(read);
+    let (reader, _writer, _closing) = handles_on(&write).unwrap();
+    let error = read_within(reader).expect("the read returns").unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EBADF));
+}
+```
+
+A write that would block is retried until it goes through. An `eventfd`
+reports room to write while its count is below the largest, but refuses an
+addition that would overflow it, so writing the largest addition to a count
+of 1 would block until the count is read. This fails if the write that would
+block is returned as an error.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_that_would_block_is_retried() {
+    let counter = unsafe { OwnedFd::from_raw_fd(libc::eventfd(1, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC)) };
+    let (_reader, mut writer, _closing) = handles_on(&counter).unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(writer.write_all(&(u64::MAX - 1).to_ne_bytes())); });
+    std::thread::sleep(Duration::from_millis(200));
+    let mut count = [0; 8];
+    let read_count = |count: &mut [u8; 8]| unsafe { libc::read(counter.as_raw_fd(), count.as_mut_ptr().cast(), 8) };
+    assert_eq!(read_count(&mut count), 8);
+    assert_eq!(u64::from_ne_bytes(count), 1);
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    assert_eq!(read_count(&mut count), 8);
+    assert_eq!(u64::from_ne_bytes(count), u64::MAX - 1);
+}
+```
+
+Any other write error is returned. Writing to `/dev/null` opened only for
+reading fails with `EBADF`, though waiting on it reports room. This fails if
+every write error is retried.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn another_write_error_is_returned() {
+    let null: OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
+    let (_reader, mut writer, _closing) = handles_on(&null).unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(writer.write_all(b"x")); });
+    let error = rx.recv_timeout(Duration::from_secs(5)).expect("the write returns").unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::EBADF));
+}
+```
