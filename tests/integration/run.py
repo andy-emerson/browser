@@ -864,13 +864,17 @@ def pane_pages(detail):
 
 
 def scenario_chrome_lock():
-    """D7: the chrome view refuses to leave its bundled page."""
+    """D7: our three views (the bar, the pane, a terminal made by New) each
+    refuse to leave their bundled page."""
     reset_server_log()
-    log = run_browser(None, ms=3000, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
+    log = run_browser(None, ms=3000, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack", **script(NEW)})
     ev = events(log)
+    check("control: New made a terminal", any(a["shown"] == ["e1"] for a in arranges(ev)), arranges(ev)[-1:])
     check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
-    check("chrome view refused the navigation",
-          any(e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"] for e in ev), ev)
+    refused = {e["detail"].get("page") for e in ev
+               if e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]}
+    for name, page in [("bar", "/index.html"), ("pane", "/pane.html"), ("terminal", "/terminal.html")]:
+        check(f"the {name}'s view refused the navigation", page in refused, sorted(refused))
 
 
 def scenario_ui():
@@ -5016,12 +5020,13 @@ def scenario_permissions():
     only catch incognito being turned off (with a granting handler it then
     resolves "granted").
 
-    The microphone and the camera are not checked: on this machine
-    getUserMedia fails for each (OverconstrainedError, no capture device;
-    the camera's answer was seen once, 2026-11-10) before any permission request,
-    so a check would pass even with an allow-all handler. The page's answer
-    is printed as a note. Testing it needs WebKit's mock capture devices in
-    the test-hooks build, a src/ change for later.
+    The microphone and the camera: the run sets UB_TEST_MOCK_CAPTURE, which
+    turns on WebKit's fake capture devices, so the page has a device of each
+    kind to ask for (the control: enumerateDevices lists them, which it does
+    before any grant). getUserMedia for each then fails with NotAllowedError
+    and never resolves with a stream. Without the devices it fails before
+    any permission request (OverconstrainedError), so the control is what
+    makes the claim evidence.
 
     No prompt window: the display's top-level window list (xdotool), sampled
     from before the page asks through each run, only ever holds the
@@ -5045,7 +5050,8 @@ def scenario_permissions():
                 seen["windows"] |= set(visible_windows())
                 seen["samples"] += 1
                 time.sleep(0.4)
-        run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive, stop_after=True)
+        run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive, stop_after=True,
+                    extra={"UB_TEST_MOCK_CAPTURE": "1"})
         got = [p[len("/report/perm-"):] for p, _ in reports("perm-")]
         label = f"permissions (asked on {'a click' if when == 'click' else 'load'})"
         check(f"{label}: control: the page's script ran in a secure context", "ran-secure-true" in got, got)
@@ -5061,9 +5067,12 @@ def scenario_permissions():
               "notif-denied" in got, got)
         check(f"{label}: geolocation fails with code 1 (permission denied)",
               "geo-err-1" in got and "geo-granted" not in got, got)
-        # Not evidence: no capture device here, so getUserMedia fails before
-        # any permission request (see the docstring).
-        print(f"     (note, not checked) the microphone's answer: {[g for g in got if g.startswith('mic-')]}")
+        for kind in ["videoinput", "audioinput"]:
+            check(f"{label}: control: the page sees a fake {kind} device",
+                  any(g.startswith(f"devices-{kind}-") and g != f"devices-{kind}-0" for g in got), got)
+        for what, name in [("cam", "camera"), ("mic", "microphone")]:
+            check(f"{label}: the {name} is refused (NotAllowedError, no stream)",
+                  f"{what}-err-NotAllowedError" in got and f"{what}-granted" not in got, got)
         print(f"     (reported, not checked) what the page saw: {got}")
         check(f"{label}: no prompt window (top-level windows only)", seen["windows"] <= own,
               sorted(seen["windows"]))

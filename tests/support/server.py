@@ -362,8 +362,9 @@ else if (when === 'synthetic') {
 else b.addEventListener('click', () => { report('clip-clicked'); run('click'); });
 </script>""",
     # M5, permissions: /perm?when=load|click asks for notifications, the
-    # position and the microphone, on load or on a click (a button fills the
-    # page; the click is reported as /report/perm-clicked), and reports each
+    # position, the microphone and the camera, on load or on a click (a button
+    # fills the page; the click is reported as /report/perm-clicked), counts
+    # the capture devices on load (perm-devices-<kind>-<n>), and reports each
     # answer as /report/perm-<what>-<answer> (the first, perm-ran-secure-<bool>,
     # shows the script ran).
     "/perm": """<!doctype html><title>perm</title>
@@ -379,10 +380,17 @@ function ask() {
   if (navigator.geolocation)
     navigator.geolocation.getCurrentPosition(() => say('geo-granted'), (e) => say('geo-err-' + e.code), { timeout: 8000 });
   else say('geo-noapi');
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(() => say('mic-granted'), (e) => say('mic-err-' + e.name));
-  else say('mic-noapi');
+  for (const [what, want] of [['mic', { audio: true }], ['cam', { video: true }]]) {
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
+      navigator.mediaDevices.getUserMedia(want).then((s) => { say(what + '-granted'); s.getTracks().forEach((t) => t.stop()); },
+                                                    (e) => say(what + '-err-' + e.name));
+    else say(what + '-noapi');
+  }
 }
+if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices)
+  navigator.mediaDevices.enumerateDevices().then((ds) => ['audioinput', 'videoinput'].forEach((k) =>
+    say('devices-' + k + '-' + ds.filter((d) => d.kind === k).length)), (e) => say('devices-err-' + e.name));
+else say('devices-noapi');
 say('ran-secure-' + isSecureContext);
 say('notif-initial-' + (typeof Notification === 'undefined' ? 'noapi' : Notification.permission));
 if (when === 'click') document.getElementById('b').addEventListener('click', () => { say('clicked'); ask(); });
