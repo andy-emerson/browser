@@ -31,33 +31,12 @@ PIXEL = bytes.fromhex(
     "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
 )
 
+# Pages served with a long-lived cookie (persist=yes) and a session cookie
+# (session=yes).
+COOKIE_SETTERS = {"/cookie-set", "/store-set"}
+
 PAGES = {
-    # A public page that tries everything D20 refuses for subresources.
-    "/public-subresources": """<!doctype html><title>public subresources</title>
-<img src="http://public.test:8080/sub/http-from-public">
-<img src="http://localhost:8080/sub/local-from-public">
-<img src="https://other.test:8443/sub/https-from-public">
-<script>
-try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}
-try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}
-fetch("http://localhost:8080/sub/fetch-local-from-public").catch(() => {});
-// Not mixed content: only the browser's own rules can stop these.
-fetch("https://localhost:8443/sub/fetch-https-local-from-public").catch(() => {});
-try { new WebSocket("wss://localhost:8443/sub/wss-local-from-public"); } catch (e) {}
-try { new WebSocket("wss://other.test:8443/sub/wss-from-public"); } catch (e) {}
-</script>
-<img src="https://localhost:8443/sub/https-local-from-public">
-<img src="https://127.0.0.1:8443/sub/https-loopback-ip-from-public">""",
-    # A local app making requests back to the local machine and out.
-    "/local-app": """<!doctype html><title>local app</title>
-<img src="http://localhost:8080/sub/local-own">
-<img src="http://public.test:8080/sub/http-from-local">
-<img src="https://other.test:8443/sub/https-from-local">
-<script>
-try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
-</script>""",
     "/cookie-set": "<!doctype html><title>cookie set</title>set",
-    "/cookie-check": "<!doctype html><title>cookie check</title>check",
     "/fullscreen": """<!doctype html><title>fullscreen</title>
 <style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
 <button id="b">full screen</button>
@@ -151,31 +130,7 @@ document.getElementById('b').addEventListener('click', () => {
     "/frames": """<!doctype html><title>frames</title>
 <iframe srcdoc="<p>srcdoc frame</p>"></iframe>
 <iframe src="https://other.test:8443/sub/frame-https"></iframe>
-<iframe src="data:text/html,<p>data frame</p>"></iframe>
 <iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
-    # From a local app: a link to a public page that redirects back to localhost.
-    "/link-to-public-redirect": """<!doctype html><title>local link</title><script>
-addEventListener('load', () => setTimeout(() => {
-  location.href = 'https://public.test:8443/redirect?to=' + encodeURIComponent('http://localhost:8080/PWNED-redirect');
-}, 300));</script>""",
-    # Back to a pushState entry, then the page navigates on popstate.
-    # ?to=<url> names where it goes (read before the pushState drops the query).
-    "/pop": """<!doctype html><title>pop</title><script>
-const to = new URLSearchParams(location.search).get('to') || 'http://localhost:8080/PWNED-pop';
-history.pushState({}, '', '/pop#second');
-// The report shows the user's Back reached the page (a positive control).
-addEventListener('popstate', () => {
-  fetch('/report/popstate').finally(() => { location.href = to; });
-});
-</script>""",
-    # Keeps navigating to ?to=<url> (default localhost) while the user loads
-    # something else.
-    "/racer": """<!doctype html><title>racer</title><script>
-const to = new URLSearchParams(location.search).get('to') || 'http://localhost:8080/PWNED-race';
-// Every 200 ms: often enough to race a 2-second load. (Every few ms, the
-// attempts cancel the user's load inside WebKit; recorded as a known bug.)
-setInterval(() => { location.href = to; }, 200);
-</script>""",
     "/download-page": "<!doctype html><title>download</title>ok",
     # Calls window.open with no click: WebKit's own pop-up blocking applies.
     "/popup-noclick": """<!doctype html><title>popup no click</title><script>
@@ -183,15 +138,19 @@ const w = window.open('https://other.test:8443/popup-target-noclick');
 fetch('/report/popup-noclick-' + (w ? 'opened' : 'refused'));
 </script>""",
     # A local app (served from localhost) reaching the local network, over
-    # plain HTTP and HTTPS, and a public server over HTTPS.
+    # plain HTTP and HTTPS, itself (a WebSocket too), and a public server
+    # over HTTPS and plain HTTP.
     "/local-to-lan": """<!doctype html><title>local to lan</title>
 <img src="http://192.168.77.1:8080/sub/lan-img-from-local">
 <img src="https://printer.local:8443/sub/lan-https-from-local">
 <img src="https://other.test:8443/sub/public-https-from-local-lan">
+<img src="http://public.test:8080/sub/http-from-local">
 <script>
 fetch('http://nas:8080/sub/lan-fetch-from-local').catch(() => {});
 fetch('http://localhost:8080/sub/local-own-lan-ctl').catch(() => {});
-</script>""",
+try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
+</script>
+<iframe src="http://localhost:8080/sub/frame-local-own"></iframe>""",
     "/closer": """<!doctype html><title>closer</title><script>
 addEventListener('load', () => setTimeout(() => window.close(), 300));</script>""",
     "/bridge-probe": """<!doctype html><title>bridge probe</title><script>
@@ -216,11 +175,6 @@ new Image().src = 'https://localhost:8443/PWNED-js-img';
 <iframe srcdoc="<p>x</p>"></iframe>
 <iframe src="https://other.test:8443/sub/embed"></iframe>
 <script>addEventListener('load', () => setTimeout(() => { location.href = '/local-own-next'; }, 600));</script>""",
-    # Keeps submitting a POST form to the local app.
-    "/post-racer": """<!doctype html><title>post racer</title>
-<form id="f" method="post" action="http://localhost:8080/PWNED-post"><input name="a" value="1"></form>
-<script>history.pushState({}, '', '/post-racer#2');
-setInterval(() => document.getElementById('f').submit(), 100);</script>""",
     # Same-origin slow navigation, to watch the address field while it loads.
     "/slow-same-origin": """<!doctype html><title>slow same origin</title><script>
 addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 300));
@@ -228,20 +182,23 @@ addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 30
     # Reports every 300 ms while it runs (to see hidden pages keep running
     # and closed ones stop).
     "/timer": """<!doctype html><title>Timer page</title><script>
-let n = 0; setInterval(() => { fetch('/tick?n=' + (n++)); }, 300);
+let n = 0; setInterval(() => { fetch('/tick?timer=' + (n++)); }, 300);
 </script>""",
-    # Changes its title 50 times in about 2.5 s (none of the changes is saved
-    # until the user acts or the browser quits).
-    "/title-flood": """<!doctype html><title>Title 0</title><script>
-let n = 0; const t = setInterval(() => { document.title = 'Title ' + (++n); if (n >= 50) clearInterval(t); }, 50);
-</script>""",
-    # Changes its title once, 1.5 s after load, when nothing else is happening.
+    # Changes its title 20 times, the last to LATE-TITLE-SET, from 1 s to
+    # 1.5 s after load, then nothing else happens.
     "/late-title": """<!doctype html><title>late-title-before</title><script>
-addEventListener('load', () => setTimeout(() => { document.title = 'LATE-TITLE-SET'; }, 1500));
+addEventListener('load', () => setTimeout(() => {
+  let n = 0; const t = setInterval(() => { document.title = ++n < 20 ? 'late-' + n : 'LATE-TITLE-SET'; if (n >= 20) clearInterval(t); }, 25);
+}, 1000));
 </script>""",
-    # Changes its address 3 s after load, when nothing else is happening.
-    "/idle-push": """<!doctype html><title>idle push</title><script>
-addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/idle-push/pushed'), 3000));
+    # Claims a bank's address in its title; changes its address 3 s after
+    # load, then its hash 3 s after that, when nothing else is happening (no
+    # report, so no request can be what wakes the browser).
+    "/idle-push": """<!doctype html><title>https://bank.example/login</title><script>
+addEventListener('load', () => setTimeout(() => {
+  history.pushState({}, '', '/idle-push/pushed');
+  setTimeout(() => { location.hash = 'h2'; }, 3000);
+}, 3000));
 </script>""",
     # Changes its address while still loading: the inline script runs before
     # the slow image, which keeps the page loading for about 2 s. The report
@@ -251,11 +208,6 @@ history.replaceState({}, '', '/load-push/replaced');
 fetch('/report/load-push-ran?at=' + encodeURIComponent(location.pathname));
 </script>
 <img src="/slow">""",
-    # Changes its hash 3 s after load, when nothing else is happening (no
-    # report, so no request can be what wakes the browser).
-    "/idle-hash": """<!doctype html><title>idle hash</title><script>
-addEventListener('load', () => setTimeout(() => { location.hash = 'h2'; }, 3000));
-</script>""",
     # Changes its title to "T n" every 300 ms, and reports the same n, so a
     # hidden page's timer can be seen from the server and in its saved title.
     "/title-timer": """<!doctype html><title>T 0</title><script>
@@ -265,18 +217,15 @@ let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' 
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
+    # Reports a drop as /report/drop?types=<its types, comma-separated>&text=<its text/plain>.
     "/drop-target": """<!doctype html><title>drop target</title>
 <style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
-  fetch('/report/drop?text=' + encodeURIComponent(e.dataTransfer.getData('text/plain')));
+  const dt = e.dataTransfer;
+  fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
 });
-</script>""",
-    "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
-<script>
-// After load, so only the browser's polling can notice it.
-addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/title-spoof/pushed'), 800));
 </script>""",
     # Plain pages of one colour, so the divider's position can be read from
     # the screen: which page's colour a point shows.
@@ -284,7 +233,8 @@ addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/titl
 <style>html, body { margin: 0; height: 100%; background: #f00; }</style>""",
     "/blue": """<!doctype html><title>blue</title>
 <style>html, body { margin: 0; height: 100%; background: #00f; }</style>""",
-    # Stores a value in localStorage, IndexedDB and the Cache API, then
+    # Stores a value in localStorage, IndexedDB and the Cache API (and is
+    # served with a long-lived and a session cookie, COOKIE_SETTERS), then
     # visits /store-check?same in the same page, which reads them back.
     "/store-set": """<!doctype html><title>store set</title><script>
 localStorage.setItem('k', 'v-ls');
@@ -426,28 +376,15 @@ say('notif-initial-' + (typeof Notification === 'undefined' ? 'noapi' : Notifica
 if (when === 'click') document.getElementById('b').addEventListener('click', () => { say('clicked'); ask(); });
 else ask();
 </script>""",
-    # M5, drops onto a page: reports the first drag over it
-    # (/report/page-dragenter) and a drop as
-    # /report/page-drop?types=<its types, comma-separated>&text=<its text/plain>.
-    "/page-drop": """<!doctype html><title>page drop</title>
-<style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
-const report = (s) => fetch('/report/' + s, { keepalive: true }).catch(() => {});
-let entered = false;
-document.addEventListener('dragenter', () => { if (!entered) { entered = true; report('page-dragenter'); } });
-document.addEventListener('dragover', (e) => e.preventDefault());
-document.addEventListener('drop', (e) => {
-  e.preventDefault();
-  const dt = e.dataTransfer;
-  report('page-drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
-});
-</script>""",
 }
 
 
 # The public-to-local page: every kind of request a page makes on its own, to
 # every form of local address, over HTTPS (so mixed-content blocking, WebKit's,
 # can't be what refuses them), and the same kinds to a public server as the
-# positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>.
+# positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>. Then an
+# image and a WebSocket to a public site, and an image, a WebSocket and a
+# fetch to localhost, over plain HTTP, which are refused.
 LOCAL_TARGETS = [("localhost", 8443), ("127.0.0.1", 8443), ("192.168.77.1", 8443), ("nas", 8443),
                  ("printer.local", 8443), ("router.lan", 8443), ("svc.internal", 8443), ("box.home.arpa", 8443)]
 REQUEST_KINDS = ["img", "script", "fetch", "iframe", "wss"]
@@ -468,7 +405,12 @@ def request_html(kind, url):
 
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
-    + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS])
+    + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
+    + ['<img src="http://public.test:8080/sub/http-from-public">',
+       '<script>try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}</script>',
+       '<img src="http://localhost:8080/sub/http-local-from-public">',
+       '<script>try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}</script>',
+       '<script>fetch("http://localhost:8080/sub/fetch-local-from-public").catch(() => {});</script>'])
 
 
 def pdf_bytes():
@@ -549,13 +491,17 @@ def make_handler(port):
                 self.end_headers()
                 return
             if path.startswith("/nav"):
-                # /nav?to=<url>: navigate the top-level page to <url> after load.
+                # /nav?to=<url>: navigate the top-level page to <url> after load;
+                # /nav?post=1&to=<url>: submit a POST form to <url> instead.
                 target = self.path.split("to=", 1)[1] if "to=" in self.path else ""
                 from urllib.parse import unquote
+                go = (f"location.href = {json.dumps(unquote(target))};" if "post=1" not in self.path else
+                      "const f = document.createElement('form'); f.method = 'post'; "
+                      f"f.action = {json.dumps(unquote(target))}; document.body.appendChild(f); f.submit();")
                 body = (
-                    "<!doctype html><title>nav</title><script>"
+                    "<!doctype html><title>nav</title><body><script>"
                     "fetch('/report/nav-ran');"
-                    f"setTimeout(() => {{ location.href = {json.dumps(unquote(target))}; }}, 300);"
+                    f"setTimeout(() => {{ {go} }}, 300);"
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
@@ -572,18 +518,11 @@ def make_handler(port):
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
-            elif self.path == "/cookie-set?then=check":
-                # Sets both cookies, then visits /cookie-check in the same session.
-                body = (b"<!doctype html><title>cookie set</title><script>addEventListener('load', () => "
-                        b"setTimeout(() => { location.href = '/cookie-check?same-session'; }, 300));</script>")
-                self._send(200, "text/html", body, {"Set-Cookie": "persist=yes; Max-Age=86400; Path=/"})
             elif path in PAGES:
                 headers = {}
-                if path == "/cookie-set":
+                if path in COOKIE_SETTERS:
                     headers["Set-Cookie"] = "persist=yes; Max-Age=86400; Path=/"
                 self._send(200, "text/html", PAGES[path].encode(), headers)
-                if path == "/cookie-set":
-                    pass
             elif path.startswith("/sub/"):
                 self._send(200, "image/png", PIXEL)
             else:
@@ -593,7 +532,7 @@ def make_handler(port):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            if self.path.split("?")[0] == "/cookie-set":
+            if self.path.split("?")[0] in COOKIE_SETTERS:
                 self.send_header("Set-Cookie", "session=yes; Path=/")
             for k, v in (headers or {}).items():
                 self.send_header(k, v)

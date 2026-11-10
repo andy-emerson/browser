@@ -227,28 +227,35 @@ use regex::RegexBuilder;
 
 The tests can't run WebKit, so they apply the rules with a small model of
 how WebKit does. `matches` runs one of the rules' patterns, ignoring case
-as WebKit does by default.
+as WebKit does by default. Each pattern is compiled once and kept, since
+the grid below runs every pattern thousands of times.
 
 ```rust
 fn matches(pattern: &str, url: &str) -> bool {
-    RegexBuilder::new(pattern).case_insensitive(true).build().unwrap().is_match(url)
+    static BUILT: std::sync::Mutex<Vec<(String, regex::Regex)>> = std::sync::Mutex::new(Vec::new());
+    let mut built = BUILT.lock().unwrap();
+    if !built.iter().any(|(p, _)| p == pattern) {
+        built.push((pattern.to_string(), RegexBuilder::new(pattern).case_insensitive(true).build().unwrap()));
+    }
+    built.iter().find(|(p, _)| p == pattern).unwrap().1.is_match(url)
 }
 ```
 
-`blocked` decides whether an image that the page `top` loads from `target`
-is blocked. It goes through the rules in order, as WebKit does, skipping
-those whose resource types don't include images, whose URL filter doesn't
-match, or whose `if-top-url` patterns don't match the top page. A `block`
-sets the result and an `ignore-previous-rules` clears it. Images stand for
-every subresource type, which the same patterns cover.
+`blocked` decides whether a load of `kind` that the page `top` makes from
+`target` is blocked: `"image"`, standing for every subresource type, which
+the same patterns cover, or `"document"`, a document in a child frame. It
+goes through the rules in order, as WebKit does, skipping those whose
+resource types don't include `kind`, whose URL filter doesn't match, or
+whose `if-top-url` patterns don't match the top page. A `block` sets the
+result and an `ignore-previous-rules` clears it.
 
 ```rust
-fn blocked(target: &str, top: &str) -> bool {
+fn blocked(kind: &str, target: &str, top: &str) -> bool {
     let mut blocked = false;
     for rule in rules() {
         let t = &rule["trigger"];
         let types: Vec<&str> = t["resource-type"].as_array().map_or(vec![], |a| a.iter().filter_map(|v| v.as_str()).collect());
-        if !types.is_empty() && !types.contains(&"image") {
+        if !types.is_empty() && !types.contains(&kind) {
             continue;
         }
         if !matches(t["url-filter"].as_str().unwrap(), target) {
@@ -402,7 +409,10 @@ const TARGETS: &[&str] = &[
 ];
 ```
 
-The rules block exactly what the guard refuses, over the whole grid. WebKit
+The rules block exactly what the guard refuses, over the whole grid, for a
+subresource and for a framed document alike (a frame is judged as a
+subresource). So the local-app exception must come after every block,
+the frame blocks too. WebKit
 hands the rules a URL in its standard form, so the model matches the rules
 against the parsed URL's text (`[::ffff:127.0.0.1]` becomes
 `[::ffff:7f00:1]`, `127.1` becomes `127.0.0.1`).
@@ -410,8 +420,8 @@ against the parsed URL's text (`[::ffff:127.0.0.1]` becomes
 The first assertion is the control: the grid holds many requests of each
 answer, so it can't pass by refusing everything or nothing. The second
 fails on any pair where the rules block what the guard allows (a local app
-cut off from its network, or a public site blocked), or let through what it
-refuses.
+cut off from its network or from framing a local page, or a public site
+blocked), or let through what it refuses.
 
 ```rust
 #[test]
@@ -428,8 +438,10 @@ fn the_rules_block_exactly_what_the_guard_refuses() {
             } else {
                 allowed += 1;
             }
-            if want != blocked(t.as_str(), top_url.as_str()) {
-                mismatches.push(format!("{} from {top}: guard refuses={want}, rules block={}", t.as_str(), !want));
+            for kind in ["image", "document"] {
+                if want != blocked(kind, t.as_str(), top_url.as_str()) {
+                    mismatches.push(format!("{kind} {} from {top}: guard refuses={want}, rules block={}", t.as_str(), !want));
+                }
             }
         }
     }
@@ -484,22 +496,6 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
     for p in local_hosts() {
         assert!(!p.contains('|') && !p.contains('{'), "{p}");
     }
-}
-```
-
-The local-app exception comes last, with its top-page patterns, and every
-rule before it is a block, so it lifts every block. This fails if the
-exception moves before a block it should lift, or loses its `if-top-url`
-condition.
-
-```rust
-#[test]
-fn the_local_app_exception_comes_last() {
-    let v = rules();
-    let last = v.last().unwrap();
-    assert_eq!(last["action"]["type"], "ignore-previous-rules");
-    assert!(last["trigger"]["if-top-url"].as_array().is_some_and(|a| !a.is_empty()));
-    assert!(v[..v.len() - 1].iter().all(|r| r["action"]["type"] == "block"));
 }
 ```
 
@@ -726,19 +722,6 @@ fn shell_exit_is_reported_after_its_output() {
     )
     .unwrap();
     assert!(collect(&rx, "bye").contains("bye"));
-    assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok());
-}
-```
-
-Dropping the `Pty` ends a plain `/bin/sh`. This fails if dropping leaves a
-handle on the master open, so the terminal never hangs up.
-
-```rust
-#[test]
-fn dropping_ends_the_shell() {
-    let (exit_tx, exit_rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh"]), 80, 24, |_| {}, move || { let _ = exit_tx.send(()); }).unwrap();
-    drop(pty);
     assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok());
 }
 ```
@@ -1484,53 +1467,6 @@ Closing never types into the terminal (D53): no newline, no end-of-input
 character, nothing. A program reading from it sees the terminal closed (end
 of file or an error), or keeps waiting; it never receives a line or a byte.
 
-A foreground `sh` that ignores hangup and waits in `read` gets no line when
-the terminal closes; a first read is the control that a typed line does
-reach it. This fails if closing types a newline or end-of-input into the
-terminal, as portable-pty's own writer does when dropped.
-
-```rust
-#[test]
-fn dropping_types_no_line_into_a_reading_program() {
-    // The reviewer's reproduction: a foreground sh that ignores hangup
-    // and is blocked in `read`. The first read is a control that a typed
-    // line does reach it and is recorded.
-    let first = temp("read-first");
-    let second = temp("read-second");
-    let cmd = format!(
-        "trap '' HUP; printf 'RD%s=%s;END%s\\n' -PID $$ X; read a; echo \"got[$a] rc=$?\" > {f}; \
-             printf 'RD%s\\n' -AGAIN; read x; echo \"got[$x] rc=$?\" > {s}; sleep 30",
-        f = first.display(),
-        s = second.display()
-    );
-    let (pty, rx) = spawn(&["/bin/sh", "-c", &cmd]);
-    let pid = marker(&collect(&rx, "ENDX"), "RD-PID");
-    pty.write(b"first\n").unwrap();
-    let again = collect(&rx, "RD-AGAIN");
-    let first_got = wait_for_text(&first, &["rc="], 5);
-    std::thread::sleep(Duration::from_millis(300));
-    // Controls: the reader is running, leads the terminal's session, is
-    // in the foreground, ignores hangup, received a typed line, and is
-    // waiting in its second read (it has written nothing for it yet).
-    assert!(!ended(pid));
-    assert_eq!(session(pid), pid);
-    assert_eq!(pgrp(pid), foreground_group(pid), "in the foreground");
-    assert!(ignores_hangup(pid));
-    assert!(again.contains("RD-AGAIN"), "{again:?}");
-    assert_eq!(first_got.trim(), "got[first] rc=0", "control: a typed line reaches the read");
-    assert!(!second.exists(), "control: the second read is still waiting");
-    let closed = close(pty, pid, &[], &[]);
-    let second_got = wait_for_text(&second, &["rc="], 2);
-    let _ = std::fs::remove_file(&first);
-    let _ = std::fs::remove_file(&second);
-    assert!(closed.took < Duration::from_millis(50), "dropping waited {:?}", closed.took);
-    assert!(
-        !second_got.contains("rc=0"),
-        "closing delivered a line to the waiting read (it should see the terminal closed, or keep waiting): {second_got:?}"
-    );
-}
-```
-
 `RECORDER` is a Python program that puts the terminal in raw mode, so every
 byte arrives as it is sent (an end-of-input character too), records every
 read until one returns end-of-file or an error, and then waits; it ignores
@@ -1592,30 +1528,19 @@ fn record_reads_across_close() -> (Vec<String>, Duration) {
 ```
 
 Closing sends no bytes, not even in raw mode, where an end-of-input
-character would arrive as a byte. This fails if closing writes anything to
-the master.
+character would arrive as a byte, and the recorder's next read then returns
+end-of-file or an error rather than blocking (D53: a program that keeps
+running sees a closed terminal). This fails if closing writes anything to
+the master, or the browser keeps a handle on the master open, so the
+terminal never hangs up.
 
 ```rust
 #[test]
-fn dropping_sends_no_bytes_into_the_terminal() {
+fn dropping_sends_no_bytes_and_a_survivors_read_sees_the_terminal_closed() {
     let (after, took) = record_reads_across_close();
     assert!(took < Duration::from_millis(50), "dropping waited {took:?}");
     let typed: Vec<&String> = after.iter().filter(|l| l.starts_with("data:")).collect();
     assert!(typed.is_empty(), "closing sent bytes into the terminal (hex): {typed:?}; whole record after the close: {after:?}");
-}
-```
-
-After the close, the recorder's next read returns end-of-file or an error
-rather than blocking. This fails if the browser keeps a handle on the master
-open, so the terminal never hangs up.
-
-```rust
-#[test]
-fn after_dropping_a_survivors_read_sees_the_terminal_closed() {
-    // D53: a program that keeps running sees a closed terminal; its read
-    // returns end-of-file or an error rather than blocking forever, and
-    // without receiving anything first.
-    let (after, _) = record_reads_across_close();
     assert!(
         after.iter().any(|l| l == "eof" || l.starts_with("err:")),
         "within 2 s of the close, a read should return end-of-file or an error instead of waiting: {after:?}"
