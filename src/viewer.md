@@ -8,7 +8,7 @@ were modules of their own before the code was put in four parts (D62).
 
 ## Policy: what the browser itself refuses
 
-This module is the request policy for content views (D20). A content view is
+This section is the request policy for content views (D20). A content view is
 a web view showing a page from the web or from a local app; it is untrusted.
 
 Most of what a page must not do, WebKit already refuses by itself: a page
@@ -118,7 +118,7 @@ probing a router's admin page or a development server. It covers:
 
 Names are judged by their form only. A public name whose DNS points at a
 private address is not caught here (B4); the check happens before any
-lookup, and nothing in this module resolves names.
+lookup, and nothing in this section resolves names.
 
 The short comments in the IPv4 and IPv6 arms label the range each bit test
 stands for.
@@ -223,7 +223,7 @@ pub fn check(target: &str, typed: bool) -> Decision {
 A public page may not reach the local machine or the local network with its
 own requests: images, style sheets, scripts, fonts, fetches, WebSockets and
 frames (D20). No Rust code sees those requests, so WebKit refuses them,
-against content-blocking rules that this module writes (D60). The rules do
+against content-blocking rules that this section writes (D60). The rules do
 that one job, and nothing else: what else a page may load is WebKit's to
 decide.
 
@@ -426,7 +426,7 @@ fn rules() -> Vec<Value> {
 
 A terminal entry runs a real shell (D11). Pasting into it is a common way to
 be tricked: text copied from a web page can hold more than it shows, and a
-shell runs whatever reaches it. This module decides whether a paste may reach
+shell runs whatever reaches it. This section decides whether a paste may reach
 the shell at all (D36). The terminal view sends a paste to Rust as its own
 message (`TerminalMessage::Paste` in `ui.md`), separately from keystrokes, and
 `main.rs` asks `check_paste` about it before writing anything to the shell.
@@ -446,7 +446,7 @@ paste (the terminal convention of wrapping a paste in escape sequences so the
 shell knows it was pasted) is not used: the shell gets plain text. Since an
 accepted paste has no line break, the user still has to press Enter to run it.
 
-The module refuses rather than cleans: it never strips the offending
+The paste check refuses rather than cleans: it never strips the offending
 characters and sends the rest, so what reaches the shell is always exactly
 the text that was pasted.
 
@@ -608,7 +608,7 @@ bytes.
 
 ## Pty: a shell in a pseudo-terminal
 
-A terminal entry runs a shell in a pseudo-terminal (D11). This module starts
+A terminal entry runs a shell in a pseudo-terminal (D11). This section starts
 the shell, carries its output to the browser and the user's input to it, and
 closes the terminal when the entry stops. It uses portable-pty to open the
 pseudo-terminal and start the shell, and handles the terminal's master side

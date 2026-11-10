@@ -1,7 +1,7 @@
 //! Spike for M3 T1 (D45): can a trusted view take HTML5 drags that start
 //! inside it, while drops from outside it are still refused?
 //!
-//! The pane view is built the way `views.rs` builds a trusted view: incognito,
+//! The pane view is built the way `src/wrapper/mod.md` builds a trusted view: incognito,
 //! no developer tools, one page on the `app` scheme, navigation locked to that
 //! page, new windows denied, and `with_drag_drop_handler(|_| true)`. Its page
 //! is a list of draggable items whose drag events are reported through the IPC
@@ -110,7 +110,7 @@ fn bounds() -> Rect {
     Rect { position: wry::dpi::LogicalPosition::new(0, 0).into(), size: wry::dpi::LogicalSize::new(400, 400).into() }
 }
 
-/// A trusted-style view, configured as `views::build_trusted_view` is.
+/// A trusted-style view, configured as `wrapper::build_trusted_view` is.
 fn pane_builder<'a>(block: bool) -> WebViewBuilder<'a> {
     WebViewBuilder::new()
         .with_incognito(true)

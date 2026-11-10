@@ -3,7 +3,7 @@
 //! since content views have no bridge, D7).
 //!
 //! Linux only: the views sit in a `gtk::Fixed`, placed the way
-//! `platform::place` places them. Everything is driven by events; nothing
+//! `wrapper::place` places them. Everything is driven by events; nothing
 //! here runs on a clock (D57).
 //!
 //! Environment:

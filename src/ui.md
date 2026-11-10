@@ -409,8 +409,8 @@ pub struct Navigator {
 
 A new id is `e` and the next number, for rows and pages alike. Loaded,
 `next` starts above the highest number among the ids of that form, so no new
-id repeats a present one; ids of other forms can't collide with it. `ipc`
-accepts an id (`valid_id`) only while its number has at most nine digits,
+id repeats a present one; ids of other forms can't collide with it. The IPC
+section accepts an id (`valid_id`) only while its number has at most nine digits,
 so it is the highest loaded id that decides how far new ids stay valid. A
 file whose highest id leaves no room for a new row's two ids is refused
 when it is read (`from_toml`, B12).
@@ -676,7 +676,7 @@ A version-1 file (D31), from before M3, is read as one row per entry, the
 entry becoming the row's left page, with the entry's folder as the row's.
 Each converted row gets a fresh id. Nothing writes version 1 any more.
 
-A file that can't be used is `Damaged`, with what is wrong. This module only
+A file that can't be used is `Damaged`, with what is wrong. This section only
 reports it; `main.rs` keeps the file aside (D31).
 
 ```rust
@@ -822,7 +822,7 @@ only strings and an enum, so the `expect` treats a failure as a bug.
 
 The window holds several web views: the navigation bar across the top, and
 below it the menu pane and the shown entry (a page or a terminal), side by
-side. This module decides the rectangle each of them gets. `main.rs` asks for
+side. This section decides the rectangle each of them gets. `main.rs` asks for
 a layout whenever the window is resized or the pane opens or closes, and
 moves the views to match.
 
@@ -1039,7 +1039,7 @@ pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
 
 The browser's own interface is made of web views: the navigation bar, the
 menu pane, and each terminal. These trusted views talk to Rust by posting
-JSON strings, and Rust talks back by pushing state to them. This module
+JSON strings, and Rust talks back by pushing state to them. This section
 defines both directions: the messages each view may send, how they are
 parsed, and the state Rust sends.
 

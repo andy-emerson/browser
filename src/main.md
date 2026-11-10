@@ -1,5 +1,9 @@
 # Main: the window, the views and the event loop
 
+This is the main part of the browser (`WHAT.md`, "The four parts"): the
+event loop that connects the user's actions, the UI and the viewers, the
+same on every platform.
+
 This is the browser program itself. It opens the window, builds the web
 views, and runs tao's event loop, which every click, message and shell
 output passes through.

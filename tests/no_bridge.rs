@@ -17,9 +17,32 @@ use std::path::{Path, PathBuf};
 const MESSAGE_BRIDGE: &str = ".with_ipc_handler(";
 
 /// What a content view's builder must never be given: a message bridge,
-/// the bridge's parsers or page API, or a custom scheme.
-const FORBIDDEN: &[&str] =
-    &["with_ipc_handler", "ui::parse", "postMessage", "with_custom_protocol", "with_asynchronous_custom_protocol"];
+/// the bridge's parsers, messages, limits or page API, or a custom scheme.
+/// The bridge's items are those of the IPC section of `src/ui.md`, each
+/// named here, since the module path (`ui::`) is shared with the rest of
+/// the UI.
+const FORBIDDEN: &[&str] = &[
+    "with_ipc_handler",
+    "postMessage",
+    "with_custom_protocol",
+    "with_asynchronous_custom_protocol",
+    "ui::parse",
+    "parse_pane",
+    "parse_terminal",
+    "parse_within",
+    "no_fields",
+    "ChromeMessage",
+    "PaneMessage",
+    "TerminalMessage",
+    "ChromeState",
+    "PaneState",
+    "PaneRow",
+    "PanePage",
+    "MAX_MESSAGE_BYTES",
+    "MAX_URL_BYTES",
+    "MAX_TERMINAL_INPUT_BYTES",
+    "MAX_PASTE_BYTES",
+];
 
 /// A content view is begun in `wrapper::build_content_view` and finished in
 /// `wrapper::build_content`, which each platform module defines and which

@@ -1624,7 +1624,7 @@ fn a_hand_written_version_2_file_reads() {
 Each of these is reported as damaged, with a reason: text that isn't TOML; an
 unknown, missing or mistyped version; an unknown key at the top, in a row or
 in a page, the selection, focus and divider among them; a bad kind; a repeated
-page or row id; an id the messages (`ipc`) would refuse, for a row or a page;
+page or row id; an id the IPC section would refuse, for a row or a page;
 a row with a right page and no left, or with none; a third page, as another
 key or as a list of pages; a page that isn't a table; and version-1 text that
 is itself damaged or holds rows.
@@ -1741,7 +1741,7 @@ fn ids_made_after_loading_are_new() {
 
 A loaded navigator makes its new ids from the highest id it read, and an id
 past nine digits is one `valid_id` refuses, so the file would not read again
-and the messages (`ipc`) would refuse the id. A file holding such an id, or
+and the IPC section would refuse the id. A file holding such an id, or
 one whose next id would be invalid, is damaged, as D31 treats a file that
 can't be read (B12).
 
