@@ -2003,12 +2003,13 @@ doesn't:
 - as the window widens by a pixel, neither page narrows, and together they
   widen by exactly that pixel.
 
-This fails if the right page is rounded on its own, rather than given what
-the left leaves.
+The control is that the sweep reaches narrow areas at all. This fails if the
+right page is rounded on its own, rather than given what the left leaves.
 
 ```rust
 #[test]
 fn whole_pixels_never_drift_over_window_widths() {
+    let mut narrow = 0;
     for pane_open in [false, true] {
         for ratio in RATIOS {
             for h in [MIN_HEIGHT, 900] {
@@ -2019,6 +2020,8 @@ fn whole_pixels_never_drift_over_window_widths() {
                     assert_minimums(&a);
                     if available(a.area) >= 2 * MIN_PAGE_WIDTH {
                         assert_share(&a, ratio);
+                    } else {
+                        narrow += 1;
                     }
                     let laid_out = w.max(MIN_WIDTH);
                     let (l, r) = (a.left.unwrap(), a.right.unwrap());
@@ -2032,6 +2035,7 @@ fn whole_pixels_never_drift_over_window_widths() {
             }
         }
     }
+    assert!(narrow > 0, "control: the sweep never reached an area too narrow for two minimum pages");
 }
 ```
 
