@@ -23,13 +23,16 @@ use std::path::{Path, PathBuf};
 
 use tangle::tangle_file;
 
-/// The sources held to the rule. Today's source was not written to it, so
-/// this lists only the files that already pass; the four-part rewrite (D62,
-/// D63) adds every file it rewrites, until the list is every source.
+/// The sources held to the rule: every source, since the four-part rewrite
+/// (D62, D63). The test also fails if a source exists that isn't listed, so a
+/// new file can't escape the rule.
 const ENFORCED: &[&str] = &[
     "src/lib.md",
+    "src/main.md",
     "src/testlog.md",
+    "src/ui.md",
     "src/ui.tests.md",
+    "src/viewer.md",
     "src/viewer.tests.md",
     "src/wrapper/linux.md",
     "src/wrapper/macos.md",
@@ -128,6 +131,9 @@ fn enforced_sources_hold_only_complete_items() {
     for name in ENFORCED {
         assert!(all.iter().any(|n| n == name), "{name} is listed as enforced but is not a source");
         bad.extend(check_source(name));
+    }
+    for name in &all {
+        assert!(ENFORCED.contains(&name.as_str()), "{name} is a source but isn't held to the rule");
     }
     assert!(bad.is_empty(), "blocks that are not complete items:\n{}", bad.join("\n"));
 }
