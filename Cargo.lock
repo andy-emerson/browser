@@ -2362,6 +2362,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "dirs 6.0.0",
+ "dispatch2",
  "filedescriptor",
  "gtk",
  "libc",

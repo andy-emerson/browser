@@ -592,7 +592,7 @@ call, which sends the event loop a quit event. A signal that came before
 `on` is remembered, and `on` calls the function at once for it.
 
 `Termination` holds what the two steps share, as on Linux, behind a mutex,
-since here a thread of its own reads the signals (below).
+since here the signals are handled on another thread (below).
 
 ```rust
 #[derive(Default)]
@@ -608,89 +608,62 @@ pub struct Termination {
 }
 ```
 
-There is no GLib here, so this uses a self-pipe. A signal handler may do
-almost nothing safely, so the handler only writes one byte to a pipe. A
-thread of its own blocks reading the other end and, for each byte, calls
-the function (or remembers the request, if there is none yet); the function
-only sends an event through the event loop's proxy, which may be done from
-any thread. Nothing polls or waits on a clock: the thread sleeps in `read`
-until a byte arrives. A read interrupted by a signal is retried; any other
-failure ends the thread.
+There is no GLib here, so each signal gets a dispatch signal source
+(`dispatch2`), which libdispatch serves from the kernel's own signal
+events, outside any signal handler. Following Apple's rule for such
+sources, each signal's own action is first set to ignored, so the signal
+no longer ends the process, and the source still sees it. That is done
+first thing in `main`, so from then on these signals no longer end the
+browser outright (D58). An ignored signal stays ignored in a program the
+browser starts, but the shells don't inherit it: portable-pty resets
+these signals to their default action before it starts a shell.
 
-The handler keeps `errno` as it found it, since it interrupts whatever the
-thread was doing, and the write end of the pipe is non-blocking, so a
-handler can never block on a full pipe (a byte that doesn't fit is not
-needed: one already waiting will wake the thread). Both ends are closed on
-`exec`, so a shell the browser starts doesn't inherit them. The handler
-finds the pipe through `WRITE_END`, set before the handlers are installed.
-Installed with `libc::signal`, the handlers restart interrupted system
-calls (BSD semantics, as macOS gives).
+Each source's handler runs on a global dispatch queue, another thread. It
+calls the function, or remembers the request if there is none yet; the
+function only sends an event through the event loop's proxy, which may be
+done from any thread. Nothing polls or waits on a clock. A source is
+created suspended, so it is resumed once its handler is set. The sources
+are kept for the life of the process, so each is deliberately never
+released (`forget`).
 
-The `fcntl` calls' results are not checked. They act on descriptors `pipe`
-has just returned, so they are expected not to fail.
+One gap remains. libdispatch registers a resumed source with the kernel
+asynchronously, on a thread of its own, so for a moment after a signal is
+set to ignored its source may not yet see it: a signal in that moment, at
+the very start of `main`, is ignored, neither ending the browser nor
+quitting it. Nothing has changed by then that a save would write, but the
+browser then goes on running rather than exiting with status 0. Closing
+the gap would take a wait for the registration, which dispatch sources
+don't report.
 
-Unchecked on a Mac, since this file isn't built here: that `fcntl` with
-these commands can fail on such descriptors only with `EBADF`, so it
-doesn't fail here; that the file compiles
-(the `libc` names used, `__error` among them); that a signal sent to the
-running browser makes it save and exit with status 0; and that a signal
-arriving before the event loop runs works too, which relies on tao queuing
-the proxy's event before `NSApp` has finished launching and delivering it
-once the loop starts.
-
-At 50 lines `catch_termination` is over the guide of about 40 for a
-function's length, and is left unsplit until this file can be compiled on
-a Mac.
+Unchecked on a Mac, since this file isn't built here: that it compiles
+(the `dispatch2` 0.3 names used); that a signal sent to the running
+browser makes it save and exit with status 0; and that a signal arriving
+before the event loop runs works too, which relies on tao queuing the
+proxy's event before `NSApp` has finished launching and delivering it once
+the loop starts.
 
 ```rust
 pub fn catch_termination() -> Termination {
-    use std::sync::atomic::{AtomicI32, Ordering};
-    static WRITE_END: AtomicI32 = AtomicI32::new(-1);
-    extern "C" fn on_signal(_signal: libc::c_int) {
-        let saved = unsafe { *libc::__error() };
-        let fd = WRITE_END.load(Ordering::Relaxed);
-        if fd >= 0 {
-            let byte = 1u8;
-            unsafe { libc::write(fd, &byte as *const u8 as *const c_void, 1) };
-        }
-        unsafe { *libc::__error() = saved };
-    }
+    use dispatch2::{DispatchObject, DispatchSource};
     let state: std::sync::Arc<std::sync::Mutex<TerminationState>> = Default::default();
-    let mut fds = [0 as libc::c_int; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        eprintln!("termination signals can't be handled: {}", std::io::Error::last_os_error());
-        return Termination { state };
-    }
-    let [read_end, write_end] = fds;
-    unsafe {
-        libc::fcntl(read_end, libc::F_SETFD, libc::FD_CLOEXEC);
-        libc::fcntl(write_end, libc::F_SETFD, libc::FD_CLOEXEC);
-        let flags = libc::fcntl(write_end, libc::F_GETFL);
-        libc::fcntl(write_end, libc::F_SETFL, flags | libc::O_NONBLOCK);
-    }
-    WRITE_END.store(write_end, Ordering::Relaxed);
-    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        unsafe { libc::signal(signal, handler) };
-    }
-    let thread_state = state.clone();
-    std::thread::spawn(move || {
-        let mut byte = 0u8;
-        loop {
-            let n = unsafe { libc::read(read_end, &mut byte as *mut u8 as *mut c_void, 1) };
-            if n == 1 {
-                let Ok(mut st) = thread_state.lock() else { return };
-                match &st.quit {
-                    Some(quit) => quit(),
-                    None => st.requested = true,
-                }
-            } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            } else {
-                return;
+        let shared = state.clone();
+        let handler: RcBlock<dyn Fn()> = RcBlock::new(move || {
+            let Ok(mut st) = shared.lock() else { return };
+            match &st.quit {
+                Some(quit) => quit(),
+                None => st.requested = true,
             }
+        });
+        unsafe {
+            libc::signal(signal, libc::SIG_IGN);
+            let kind = (&raw const dispatch2::_dispatch_source_type_signal).cast_mut();
+            let source = DispatchSource::new(kind, signal as usize, 0, None);
+            source.set_event_handler_with_block(RcBlock::as_ptr(&handler));
+            source.resume();
+            std::mem::forget(source);
         }
-    });
+    }
     Termination { state }
 }
 ```
