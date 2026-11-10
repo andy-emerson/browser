@@ -520,7 +520,7 @@ def make_handler(port):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            if self.path.split("?")[0] == "/cookie-set":
+            if self.path.split("?")[0] in COOKIE_SETTERS:
                 self.send_header("Set-Cookie", "session=yes; Path=/")
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
