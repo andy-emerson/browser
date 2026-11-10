@@ -178,8 +178,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   pane and the terminals. They load only pages bundled into the browser,
   served from the browser's own `app` scheme with a strict
   Content-Security-Policy. Each gets a message bridge to Rust, and every
-  message it sends is validated (by `ui.md`) and dropped unless it came
-  from the view's own page. They never navigate away from that page, refuse
+  message it sends is validated (by `ui.md`) and dropped if it isn't
+  valid. They never navigate away from that page, refuse
   drags from outside (D45), open no windows, have no developer tools, and
   keep no data on disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
@@ -240,7 +240,7 @@ the trusted view's contract (D7):
   and loads `page` from it. `setup`, if given, is a script run before the
   page's own; terminals use it to pass the paste limit.
 - **The bridge.** Each message is handed to `deliver` (below), which sends
-  it on only if it is valid and came from the view's own page.
+  it on only if it is valid.
 - **Navigation.** The only navigation allowed is to the page's own URL.
   Anything else is refused and logged.
 - **Drags.** A drag that starts outside the view is refused before the
@@ -262,7 +262,6 @@ pub fn build_trusted_view(
     on_message: impl Fn(&str) -> Option<AppEvent> + 'static,
 ) -> wry::Result<WebView> {
     let page_url = format!("{ORIGIN}{page}");
-    let lock_url = page_url.clone();
     let mut builder = WebViewBuilder::new();
     if let Some(script) = setup {
         builder = builder.with_initialization_script(script);
@@ -272,9 +271,9 @@ pub fn build_trusted_view(
         .with_devtools(false)
         .with_custom_protocol("app".into(), |_id, request| serve(request))
         .with_url(&page_url)
-        .with_ipc_handler(move |request: Request<String>| deliver(page, &page_url, &proxy, &on_message, request))
+        .with_ipc_handler(move |request: Request<String>| deliver(page, &proxy, &on_message, request))
         .with_navigation_handler(move |url| {
-            let allowed = url == lock_url;
+            let allowed = url == page_url;
             if !allowed {
                 testlog::event!("trusted-navigation-refused", { "page": page, "url": url });
             }
@@ -290,26 +289,31 @@ pub fn build_trusted_view(
 
 `deliver` is the bridge's gate. The message is turned into an event by
 `on_message`, which returns `None` to drop it; the callers pass the
-matching parser from `ui.md`, which validates the message. The event is
-sent to the event loop only if the message also came from the view's own
-page: the URL wry reports for the sender must be exactly `page_url`. Every
-dropped message is logged for the tests with the page and the message's
-length, not its content.
+matching parser from `ui.md`, which validates the message. A valid
+message's event is sent to the event loop. Every dropped message is logged
+for the tests with the page and the message's length, not its content.
+
+There is deliberately no check of who sent the message (D67): each of
+these views is locked to its own bundled page and holds no frame from
+anywhere else, and on Linux wry reports the page's address, not the
+frame's, so such a check could never fail. D67's reopen trigger says when
+it comes back: one of these views comes to hold a frame, load content that
+isn't ours, or take messages from a page that isn't ours; a content view
+gets a message handler; or wry starts reporting the sending frame's
+address.
 
 ```rust
 fn deliver(
     page: &str,
-    page_url: &str,
     proxy: &EventLoopProxy<AppEvent>,
     on_message: &impl Fn(&str) -> Option<AppEvent>,
     request: Request<String>,
 ) {
-    let from_page = request.uri().to_string() == page_url;
     match on_message(request.body()) {
-        Some(event) if from_page => {
+        Some(event) => {
             let _ = proxy.send_event(event);
         }
-        _ => testlog::event!("ipc-dropped", { "page": page, "len": request.body().len() }),
+        None => testlog::event!("ipc-dropped", { "page": page, "len": request.body().len() }),
     }
 }
 ```
