@@ -948,7 +948,7 @@ def scenario_ui():
         time.sleep(1.5)
         screenshot("ui-5-resized")
 
-    log = run_browser(None, ms=20000, during=drive)
+    log = run_browser(None, ms=20000, during=drive, stop_after=True)
     ev = events(log)
     p = paths()
     check("window found", out.get("wid"), out)
@@ -2073,7 +2073,7 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=())
         seen["after"] = window_pixels(wid, [point])
         screenshot(f"notice-{label}-after-action")
 
-    log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, extra={"UB_TEST_SHELL": BASH, **script(*setup, trigger)})
+    log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, stop_after=True, extra={"UB_TEST_SHELL": BASH, **script(*setup, trigger)})
     seen["events"] = events(log)
     return seen
 
@@ -2651,7 +2651,7 @@ def scenario_focus_keys():
         # Control: the same text typed into the address field reaches the bar.
         type_address(wid, BAR_MARKER)
         time.sleep(1.5)
-    log = run_browser(None, ms=16000, data_dir=data, during=drive, extra={
+    log = run_browser(None, ms=16000, data_dir=data, during=drive, stop_after=True, extra={
         **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
                  (600, "pane", {"type": "select", "row": "e2"}))})
     ev = events(log)
@@ -2888,7 +2888,7 @@ def scenario_dimming():
             wait_for(before, loaded("e5"), 8)
             time.sleep(1.0)
             shoot("single")
-    log = run_browser(None, ms=12000, data_dir=data, during=drive, extra={
+    log = run_browser(None, ms=12000, data_dir=data, during=drive, stop_after=True, extra={
         **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
                  (600, "pane", {"type": "select", "row": "e2"}),
                  (8000, "pane", {"type": "select", "row": "e6"}))})
@@ -3008,7 +3008,7 @@ def scenario_outside_drops():
                     src.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     os.killpg(src.pid, 9)
-    log = run_browser(None, ms=26000, data_dir=data, during=drive, extra={
+    log = run_browser(None, ms=26000, data_dir=data, during=drive, stop_after=True, extra={
         "UB_TEST_SHELL": BASH,
         **script(NEW, (17000, "pane", {"type": "select", "row": "e2"}))})
     ev = events(log)
@@ -3389,7 +3389,7 @@ def focused_history_run(how):
         time.sleep(0.3)
         xdo("mousemove", "--window", wid, "600", "500")
         time.sleep(1.5)
-    log = run_browser(None, ms=18000, data_dir=data, during=drive, extra=script(*steps))
+    log = run_browser(None, ms=18000, data_dir=data, during=drive, stop_after=True, extra=script(*steps))
     return events(log), seen
 
 
@@ -5030,7 +5030,7 @@ def scenario_upload():
         wait_server(lambda p: p.startswith("/report/upload?") or p == "/report/upload-none", 5)
         time.sleep(0.5)
         seen["after"] = visible_windows()
-    run_browser("https://public.test:8443/upload", ms=16000, during=drive)
+    run_browser("https://public.test:8443/upload", ms=16000, during=drive, stop_after=True)
     got = reports("upload")
     check("upload: control: the click on the file input reached the page",
           any(p == "/report/upload-clicked" for p, _ in got), got)
@@ -5068,7 +5068,7 @@ def clip_run(label, ops, when, clip):
         else:
             time.sleep(2.5)  # past the page's 1.5 s timer
         seen["after"] = clip.read()
-    run_browser(f"https://public.test:8443/clip?do={ops}&when={when}", ms=9000, during=drive)
+    run_browser(f"https://public.test:8443/clip?do={ops}&when={when}", ms=9000, during=drive, stop_after=True)
     clip.stop()
     results_ = [q for p, q in reports("clip-result")]
     ran = [q for p, q in reports("clip-ran")]
@@ -5204,7 +5204,7 @@ def scenario_permissions():
                 seen["windows"] |= set(visible_windows())
                 seen["samples"] += 1
                 time.sleep(0.4)
-        run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive)
+        run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive, stop_after=True)
         got = [p[len("/report/perm-"):] for p, _ in reports("perm-")]
         label = f"permissions (asked on {'a click' if when == 'click' else 'load'})"
         check(f"{label}: control: the page's script ran in a secure context", "ran-secure-true" in got, got)
