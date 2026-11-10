@@ -1483,7 +1483,8 @@ fn lookalike_hosts_show_who_controls_them() {
 
 A name before an `@`, and a username and password, stay de-emphasized. This
 fails if `host_in_text` searches from the start of the authority, where it
-would find `bank.example` first.
+would find `bank.example` first, or from the character before the last `@`,
+where a one-letter name before it would be found for a one-letter host.
 
 ```rust
 #[test]
@@ -1496,6 +1497,7 @@ fn a_name_before_an_at_sign_is_not_the_domain() {
         split_address("https://u:p@www.example.com:8443/"),
         ("https://u:p@www.".into(), "example.com".into(), ":8443/".into())
     );
+    assert_eq!(split_address("http://a@a/"), ("http://a@".into(), "a".into(), "/".into()));
 }
 ```
 
@@ -1538,9 +1540,10 @@ fn urls_without_hosts_are_not_emphasized() {
 }
 ```
 
-A trailing dot falls outside the emphasized domain. This fails if
-`emphasized` keeps the dot, or loses the domain because `psl` doesn't
-expect it.
+A trailing dot falls outside the emphasized domain, but a host that is only
+a dot keeps it. This fails if `emphasized` keeps the dot, or loses the
+domain because `psl` doesn't expect it, or drops a lone dot and emphasizes
+nothing.
 
 ```rust
 #[test]
@@ -1548,6 +1551,21 @@ fn trailing_dot_hosts_emphasize_the_domain() {
     assert_eq!(
         split_address("https://www.example.com./x"),
         ("https://www.".into(), "example.com".into(), "./x".into())
+    );
+    assert_eq!(split_address("http://./"), ("http://".into(), ".".into(), "/".into()));
+}
+```
+
+The parser drops a tab or a line break anywhere in a URL, so the host's text
+can start after one; the emphasis still lands on the host's own text. This
+fails if `host_in_text` loses the host's offset within the authority.
+
+```rust
+#[test]
+fn a_tab_before_the_host_stays_before_the_domain() {
+    assert_eq!(
+        split_address("https://\twww.example.com/"),
+        ("https://\twww.".into(), "example.com".into(), "/".into())
     );
 }
 ```
@@ -2176,14 +2194,21 @@ fn drops_wrong_types() {
 ```
 
 A navigate whose input is longer than a URL may be is dropped, and so is a
-message that is valid apart from its size. This fails if either size check
-is dropped from `parse` or `parse_within`.
+message that is valid apart from its size; each at exactly its limit is
+kept. This fails if either size check is dropped from `parse` or
+`parse_within`, or is off by one.
 
 ```rust
 #[test]
 fn drops_oversized_input() {
     let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL + 1));
     assert_eq!(parse(&long_url), None);
+    let at_limit = "a".repeat(MAX_URL);
+    let raw = format!(r#"{{"type":"navigate","input":"{at_limit}"}}"#);
+    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit }));
+    let full = format!("{:<1$}", r#"{"type":"back"}"#, MAX_MESSAGE_BYTES);
+    assert_eq!(full.len(), MAX_MESSAGE_BYTES);
+    assert_eq!(parse(&full), Some(ChromeMessage::Back));
     // Valid apart from its size: only the size check can drop it.
     let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));
     assert_eq!(serde_json::from_str::<serde_json::Value>(&huge).is_ok(), true);
@@ -2369,9 +2394,10 @@ fn old_and_other_messages_are_refused() {
 
 A terminal's messages parse, and sizes, extra fields, negative numbers and
 other views' messages are dropped. Pastes may be larger than keystrokes,
-and escapes in a paste don't count against its size. This fails if the
-terminal's limits are mixed up, or measured on the JSON rather than the
-text.
+and escapes in a paste don't count against its size. Typed text of exactly
+64 KiB is kept. This fails if the terminal's limits are mixed up, or
+measured on the JSON rather than the text, or the typed limit is anything
+but 64 KiB.
 
 ```rust
 #[test]
@@ -2384,6 +2410,9 @@ fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
     let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
     assert_eq!(parse_terminal(&big), None);
+    let typed = "a".repeat(64 * 1024);
+    let raw = format!(r#"{{"type":"input","data":"{typed}"}}"#);
+    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }));
     let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
     assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
     let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));

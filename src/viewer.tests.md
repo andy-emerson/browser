@@ -1944,9 +1944,10 @@ fn a_large_write_to_a_program_not_reading_returns_at_once() {
 }
 ```
 
-Output stops once `MAX_IN_FLIGHT` bytes (plus at most one 16 KiB read) are
-in flight, nothing more arrives until acknowledged, and more arrives after.
-This fails if the reader doesn't pause, or doesn't wake on `ack`.
+Output stops once `MAX_IN_FLIGHT` bytes (512 KiB, plus at most one 16 KiB
+read) are in flight, and not before, nothing more arrives until
+acknowledged, and more arrives after. This fails if the reader doesn't
+pause, pauses early, or doesn't wake on `ack`.
 
 ```rust
 #[test]
@@ -1963,8 +1964,26 @@ fn output_pauses_until_acknowledged() {
     };
     let first = read_for(1000);
     assert!(first <= MAX_IN_FLIGHT + 16 * 1024, "{first}");
+    assert!(first >= 512 * 1024, "{first}");
     assert!(read_for(300) == 0, "nothing more until acknowledged");
     pty.ack(first);
     assert!(read_for(500) > 0, "more after acknowledging");
+}
+```
+
+Exactly `MAX_IN_FLIGHT` bytes in flight is not over the limit, so output
+that follows a pause still arrives unacknowledged. The program writes the
+limit's worth, sleeps so that the reader takes it all before the rest
+comes, and then writes `end`. This fails if the reader pauses at the limit
+rather than over it.
+
+```rust
+#[test]
+fn output_at_the_limit_does_not_pause() {
+    let script = format!("head -c {MAX_IN_FLIGHT} /dev/zero | tr '\\0' a; sleep 0.5; printf end");
+    let (_pty, rx) = spawn(&["/bin/sh", "-c", &script]);
+    let out = collect(&rx, "end");
+    assert_eq!(out.len(), MAX_IN_FLIGHT + 3, "the limit's worth and then end");
+    assert!(out.ends_with("end"));
 }
 ```
