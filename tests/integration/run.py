@@ -849,17 +849,11 @@ def scenario_ui():
         out["wid"] = wid
         time.sleep(2.5)
         screenshot("ui-1-start")
-        # Type an address (click the field first: the launch shows the empty
-        # view, D54, and the field may not have the keyboard).
-        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
-        time.sleep(0.4)
-        xdo("type", "--delay", "20", "localhost:8080/typed-one")
-        xdo("key", "Return")
+        # Type an address (type_address clicks the field first: the launch
+        # shows the empty view, D54, and the field may not have the keyboard).
+        type_address(wid, "localhost:8080/typed-one")
         time.sleep(1.5)
-        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
-        time.sleep(0.4)
-        xdo("type", "--delay", "20", "localhost:8080/typed-two")
-        xdo("key", "Return")
+        type_address(wid, "localhost:8080/typed-two")
         time.sleep(1.5)
         screenshot("ui-2-typed")
         # Back (the second button; the first is the menu).
@@ -870,18 +864,12 @@ def scenario_ui():
         xdo("mousemove", "--window", wid, "100", "22", "click", "1")
         time.sleep(1.5)
         # A public page, then back to the local app (the user's own action).
-        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
-        time.sleep(0.4)
-        xdo("type", "--delay", "20", "public.test:8443/public-page")
-        xdo("key", "Return")
+        type_address(wid, "public.test:8443/public-page")
         time.sleep(1.5)
         xdo("mousemove", "--window", wid, "62", "22", "click", "1")
         time.sleep(1.5)
         # Not an address.
-        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
-        time.sleep(0.4)
-        xdo("type", "--delay", "20", "hello")
-        xdo("key", "Return")
+        type_address(wid, "hello")
         time.sleep(0.8)
         screenshot("ui-4-notice")
         # Resize.
@@ -3024,6 +3012,24 @@ def pane_items(ev, label):
     return None
 
 
+def pane_rects(before, store, label):
+    """Waits for the run started after `before` to answer the pane-rects step
+    `label`; keeps the answer (pane_items) in `store` and returns it."""
+    hit = wait_for(before, lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, 12)
+    store[label] = pane_items([hit], label) if hit else None
+    return store[label]
+
+
+def pane_point(store, origin, label, ub, fx=0.5, fy=0.5):
+    """The screen point at (fx, fy) of element `ub` in the answer `label`
+    kept in `store`, with the window at `origin`; None if unknown."""
+    item = (store.get(label) or {}).get(ub)
+    r = item[0] if item else None
+    if not (isinstance(r, list) and len(r) == 4 and origin):
+        return None
+    return (origin[0] + PANE_AT[0] + int(r[0] + r[2] * fx), origin[1] + PANE_AT[1] + int(r[1] + r[3] * fy))
+
+
 def shown_in_pane(items, ub):
     return bool(items) and ub in items and items[ub][1] is True
 
@@ -3078,16 +3084,10 @@ def scenario_pane_ui():
         bo = window_origin(wid)
 
         def rects(label):
-            hit = wait_for(before, lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, 12)
-            seen["rects"][label] = pane_items([hit], label) if hit else None
-            return seen["rects"][label]
+            return pane_rects(before, seen["rects"], label)
 
         def at(label, ub, fx=0.5, fy=0.5):
-            item = (seen["rects"].get(label) or {}).get(ub)
-            r = item[0] if item else None
-            if not (isinstance(r, list) and len(r) == 4 and bo):
-                return None
-            return (bo[0] + PANE_AT[0] + int(r[0] + r[2] * fx), bo[1] + PANE_AT[1] + int(r[1] + r[3] * fy))
+            return pane_point(seen["rects"], bo, label, ub, fx, fy)
 
         def click(p, name):
             if p:
@@ -3256,16 +3256,10 @@ def scenario_pane_ui_refresh():
         bo = window_origin(wid)
 
         def rects(label):
-            hit = wait_for(before, lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, 12)
-            seen["rects"][label] = pane_items([hit], label) if hit else None
-            return seen["rects"][label]
+            return pane_rects(before, seen["rects"], label)
 
         def at(label, ub, fx=0.5, fy=0.5):
-            item = (seen["rects"].get(label) or {}).get(ub)
-            r = item[0] if item else None
-            if not (isinstance(r, list) and len(r) == 4 and bo):
-                return None
-            return (bo[0] + PANE_AT[0] + int(r[0] + r[2] * fx), bo[1] + PANE_AT[1] + int(r[1] + r[3] * fy))
+            return pane_point(seen["rects"], bo, label, ub, fx, fy)
 
         def press(p):
             xdo("mousemove", *map(str, p))
