@@ -16,9 +16,9 @@ built only with the Cargo feature `test-hooks`. So the suite first builds the
 plain binary and keeps a copy of it (for the `test-hooks` scenario, which
 checks that it ignores the hooks), then builds the binary with the feature,
 which every scenario runs. It also builds the T1 spike's drag source
-(examples/spike_pane_drag.rs), a second program the outside-drops and
-page-drops scenarios drag text from. The M5 scenarios (upload, clipboard,
-permissions, page-drops) also need xclip.
+(examples/spike_pane_drag.rs), a second program the outside-drops
+scenario drags text from. The M5 scenarios (upload, clipboard,
+permissions) also need xclip.
 
 At launch the browser shows the empty view (D54): nothing is selected and
 nothing runs. So a scenario that needs a terminal makes one first, with the
@@ -2625,7 +2625,10 @@ def scenario_outside_drops():
     trusted view's page: the address field (then Return, which would send
     what was dropped), a terminal, and the pane. The drag source is the T1
     spike's source window (a second process), and the source is told no
-    drop happened. Control: the same drag onto a web page reaches it."""
+    drop happened. The same drag onto a web page reaches it (M5, behaviour
+    5), as text/plain with its text: the claim, and the control that the
+    drags can land. (Files dragged in don't arrive under the test display,
+    so they are not tested.)"""
     if not DRAG_SOURCE.exists():
         check("outside drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
@@ -2708,14 +2711,14 @@ def scenario_outside_drops():
     names = [n for n, _ in seen["drags"]]
     effects = dict(zip(names, ends)) if len(ends) == len(names) else {}
     refused = {e["detail"].get("view") for e in ev if e["event"] == "drag-refused"}
-    drops = [e["path"] for e in server_log() if e["path"].startswith("/report/drop")]
-    # Controls: every drag was made, the source saw each one end, and the
-    # drag onto a web page reached the page with its text.
+    drops = [q for p, q in reports("drop")]
+    # Controls: every drag was made, and the source saw each one end.
     check("outside drops: control: all four drags were made", names == ["bar", "terminal", "pane", "page"], seen)
     check("outside drops: control: the source saw each drag end", len(ends) == len(names), ends)
-    check("outside drops: control: the text dragged onto a web page reached it",
-          drops == ["/report/drop?text=outside-text"], drops)
-    # The claim.
+    # The claim, and for the trusted views the control that a drop can land.
+    check("text dragged in from another program onto a web page arrives there, typed text/plain, with its text",
+          len(drops) == 1 and "text/plain" in drops[0]["types"].split(",") and drops[0]["text"] == "outside-text",
+          drops)
     bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
     check("text dropped on the address field never reaches the bar (Return sends nothing of it)",
           not any("outside-text" in m for m in bar_msgs), bar_msgs)
@@ -4847,75 +4850,10 @@ def scenario_permissions():
               sorted(seen["windows"]))
 
 
-def scenario_page_drops():
-    """M5, behaviour 5: text dragged from another program onto a web page
-    arrives there, as text/plain with its text (the page's report to the
-    server). The source is examples/spike_pane_drag's source window, a
-    second process. Controls: the drag was made and the source saw it end.
-    (Files dragged in don't arrive under the test display, so they are not
-    tested.)"""
-    if not DRAG_SOURCE.exists():
-        check("page drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
-        return
-    reset_server_log()
-    src_out = WORK / f"drag-source-{time.time_ns()}.log"
-    seen = {}
-
-    def drive():
-        wid = window_id()
-        env = clean_env({"SPIKE_ROLE": "source", "SPIKE_SECONDS": "30"})
-        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
-                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
-        try:
-            sid = None
-            for _ in range(100):
-                found = xdo("search", "--name", "spike-source")
-                if found:
-                    sid = found.split()[0]
-                    break
-                time.sleep(0.1)
-            if not wid or not sid or not wait_server(lambda p: p == "/page-drop", 10):
-                return
-            time.sleep(3.0)  # the source's page loads
-            bo, so = window_origin(wid), window_origin(sid)
-            if not bo or not so:
-                return
-            seen["dragged"] = True
-            drag(so[0] + 100, so[1] + 20, bo[0] + 600, bo[1] + 500)  # "outside text", onto the page
-            wait_server(lambda p: p.startswith("/report/page-drop"), 3)
-        finally:
-            if src.poll() is None:
-                os.killpg(src.pid, 15)
-                try:
-                    src.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(src.pid, 9)
-    run_browser("http://localhost:8080/page-drop", ms=16000, during=drive)
-    ends = []
-    for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
-        if line.startswith("IPC source "):
-            try:
-                m = json.loads(line[len("IPC source "):])
-            except json.JSONDecodeError:
-                continue
-            if m.get("ev") == "source-dragend":
-                ends.append(m.get("dropEffect"))
-    check("page drops: control: the drag was made", seen.get("dragged"), seen)
-    check("page drops: control: the source saw the drag end", len(ends) == 1, ends)
-    got = reports("page-")
-    check("page drops: the drag reaches the page (dragenter)", any(p == "/report/page-dragenter" for p, _ in got), got)
-    drops = [q for p, q in got if p == "/report/page-drop"]
-    check("page drops: the dropped text arrives, typed text/plain, with its text",
-          len(drops) == 1 and "text/plain" in drops[0]["types"].split(",") and drops[0]["text"] == "outside-text",
-          drops)
-    print(f"     (reported, not checked) the drop's types: {[d['types'] for d in drops]}; source dropEffect: {ends}")
-
-
 SCENARIOS = {
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,
-    "page-drops": scenario_page_drops,
     "harness-events": scenario_harness_events,
     "fullscreen-focus": scenario_fullscreen_focus,
     "fullscreen-restore": scenario_fullscreen_restore,
@@ -4983,7 +4921,7 @@ def build():
     if hooks.returncode != 0:
         # The failed build leaves the plain binary at BIN.
         print("     (running the scenarios with the plain binary)")
-    # The outside-drops and page-drops scenarios' drag source: the T1 spike, as a second
+    # The outside-drops scenario's drag source: the T1 spike, as a second
     # program. Building it doesn't touch BIN.
     source = subprocess.run(["cargo", "build", "--example", DRAG_SOURCE.name], cwd=ROOT,
                             capture_output=True, text=True)

@@ -211,12 +211,14 @@ let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' 
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
+    # Reports a drop as /report/drop?types=<its types, comma-separated>&text=<its text/plain>.
     "/drop-target": """<!doctype html><title>drop target</title>
 <style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
-  fetch('/report/drop?text=' + encodeURIComponent(e.dataTransfer.getData('text/plain')));
+  const dt = e.dataTransfer;
+  fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
 });
 </script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
@@ -371,21 +373,6 @@ say('ran-secure-' + isSecureContext);
 say('notif-initial-' + (typeof Notification === 'undefined' ? 'noapi' : Notification.permission));
 if (when === 'click') document.getElementById('b').addEventListener('click', () => { say('clicked'); ask(); });
 else ask();
-</script>""",
-    # M5, drops onto a page: reports the first drag over it
-    # (/report/page-dragenter) and a drop as
-    # /report/page-drop?types=<its types, comma-separated>&text=<its text/plain>.
-    "/page-drop": """<!doctype html><title>page drop</title>
-<style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
-const report = (s) => fetch('/report/' + s, { keepalive: true }).catch(() => {});
-let entered = false;
-document.addEventListener('dragenter', () => { if (!entered) { entered = true; report('page-dragenter'); } });
-document.addEventListener('dragover', (e) => e.preventDefault());
-document.addEventListener('drop', (e) => {
-  e.preventDefault();
-  const dt = e.dataTransfer;
-  report('page-drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
-});
 </script>""",
 }
 
