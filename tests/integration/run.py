@@ -559,7 +559,8 @@ def scenario_local_network_guard():
         # The WebSocket and fetch checks observe that WebKit refuses (D20 leaves this to WebKit); no break of our code makes them fail.
         for refused in ["/sub/http-from-public", "/sub/ws-from-public", "/sub/http-local-from-public",
                         "/sub/ws-local-from-public", "/sub/fetch-local-from-public"]:
-            check(f"a public page's plain-HTTP request (to a public site, or localhost) never reaches it: {refused}",
+            by = "WebKit (D20)" if refused in ("/sub/ws-local-from-public", "/sub/fetch-local-from-public") else "the guard"
+            check(f"a public page's plain-HTTP request (to a public site, or localhost) never reaches it, refused by {by}: {refused}",
                   refused not in p, p)
 
         reset_server_log()
@@ -1197,10 +1198,10 @@ def close_terminal_run():
     ev = events(log)
     arr = arranges(ev)
     f = data / "navigator.toml"
-    t_e5 = next((e["t"] for e in ev if e["event"] == "entry-stopped" and e["detail"]["entry"] == "e5"), None)
+    i_e5 = next((i for i, e in enumerate(ev) if e["event"] == "entry-stopped" and e["detail"]["entry"] == "e5"), None)
     seen.update({
-        "running_after_e5": [sorted(a["running"]) for t, a in [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"]
-                             if t_e5 is not None and t >= t_e5][:1],
+        "running_after_e5": [sorted(e["detail"]["running"]) for e in ev[i_e5 + 1:] if e["event"] == "arrange"][:1]
+                            if i_e5 is not None else [],
         "stopped": [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped"],
         "final": (arr[-1]["selected"], arr[-1]["shown"], sorted(arr[-1]["running"])) if arr else None,
         "nav": f.read_text() if f.exists() else "",
@@ -1688,7 +1689,7 @@ def scenario_page_changes_wait_for_the_user():
     log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}),  # e1 in e2; the
-                 # page sets its title 1.5 s after it loads, about 3.2 s
+                 # page changes its title 20 times, 1.0 s to 1.5 s after it loads
                  (7500, "pane", {"type": "new"}))})                                     # e3 in e4: a user action
     ev = events(log)
     t_typed = t_of(ev, lambda e: e["event"] == "chrome-message" and "late-title" in e["detail"]["message"])
