@@ -350,7 +350,9 @@ f.addEventListener('change', async () => {
     # empty, focused textarea). when=click: a button fills the page and the
     # ops run on its click (tag "click"; the click is reported first as
     # /report/clip-clicked). when=load: they run on load (tag "load") and again
-    # 1.5 s later on a timer (tag "timer"), with no click. The page reports
+    # 1.5 s later on a timer (tag "timer"), with no click. when=synthetic: 2 s
+    # after load the page's own script calls button.click() (tag "synthetic"),
+    # a click event that is not a user gesture. The page reports
     # that its script ran (/report/clip-ran?..) and each op's outcome as
     # /report/clip-result?tag=..&op=..&r=<ok|false|true|err:<name>|noapi>&text=..
     "/clip": """<!doctype html><title>clip</title>
@@ -387,8 +389,15 @@ async function run(tag) {
   }
 }
 report('clip-ran?' + new URLSearchParams({ do: ops.join(','), when, secure: isSecureContext, api: typeof navigator.clipboard }));
+const b = document.getElementById('b');
 if (when === 'load') { run('load'); setTimeout(() => run('timer'), 1500); }
-else document.getElementById('b').addEventListener('click', () => { report('clip-clicked'); run('click'); });
+else if (when === 'synthetic') {
+  // The page clicks its own button from a timer: a click event, but not a
+  // user gesture. The handler's run is reported as /report/clip-synthetic-click.
+  b.addEventListener('click', (e) => { report('clip-synthetic-click?trusted=' + e.isTrusted); run('synthetic'); });
+  setTimeout(() => b.click(), 2000);
+}
+else b.addEventListener('click', () => { report('clip-clicked'); run('click'); });
 </script>""",
     # M5, permissions: /perm?when=load|click asks for notifications, the
     # position and the microphone, on load or on a click (a button fills the

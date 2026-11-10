@@ -5035,7 +5035,9 @@ def scenario_upload():
 def clip_run(label, ops, when, clip):
     """One run of /clip?do=<ops>&when=<when>, with the clipboard seeded
     first. With when=click the page is clicked once it has loaded. Returns
-    (the clipboard before the click or wait, after it, the page's reports)."""
+    (the clipboard before the click or wait, after it, the page's reports).
+    With when=synthetic the page clicks its own button 2 s after load, after
+    the "before" read and before the "after" one."""
     reset_server_log()
     seed = f"seed-{label}-{time.time_ns()}"
     seen = {"seed": seed, "seeded": clip.seed(seed)}
@@ -5060,10 +5062,15 @@ def clip_run(label, ops, when, clip):
     check(f"clipboard {label}: control: the page's script ran", len(ran) == 1, ran)
     check(f"clipboard {label}: control: the seeded text was on the system clipboard before the browser started",
           seen["seeded"], seen)
-    if when == "click":
+    if when in ("click", "synthetic"):
         check(f"clipboard {label}: control: ... and still there just before the click",
               seen.get("before") == seed, seen)
+    if when == "click":
         check(f"clipboard {label}: control: the click reached the page", clicked, reports(""))
+    if when == "synthetic":
+        synth = [q for p, q in reports("clip-synthetic-click")]
+        check(f"clipboard {label}: control: the page's own button.click() ran its click handler, untrusted",
+              synth == [{"trusted": "false"}], synth)
     return seen, results_
 
 
@@ -5073,9 +5080,14 @@ def scenario_clipboard():
 
     The clipboard is seeded by xclip before each run and read by xclip
     during it, from outside the browser; the page reports each outcome to
-    the server. Five runs: writeText on a click, execCommand('copy') on a
-    click, both on load and on a timer (no click), and readText and
-    execCommand('paste') with and without a click."""
+    the server. Six runs: writeText on a click, execCommand('copy') on a
+    click, both on load and on a timer (no click), both from the page's own
+    button.click() (a click event that is not a user gesture), and readText
+    and execCommand('paste') with and without a click.
+
+    readText without a click documents WebKit: it stays refused even with
+    wry's clipboard option on (javascript-can-access-clipboard), so no
+    browser setting seen so far makes it fail."""
     clip = Clipboard()
     try:
         # 2. Writes during a click change the clipboard.
@@ -5101,6 +5113,17 @@ def scenario_clipboard():
                   by.get((tag, "exec")) == "false", by)
         check("clipboard: ... and the system clipboard still holds the seeded text",
               seen.get("after") is not None and seen.get("after") == seen["seed"], seen)
+        # 2. A click the page makes itself (button.click()) is not a user gesture.
+        seen, res = clip_run("writes on a synthetic click", "write,exec", "synthetic", clip)
+        by = {(r["tag"], r["op"]): r["r"] for r in res}
+        check("clipboard: control: the page tried both writes from its synthetic click",
+              set(by) == {("synthetic", "write"), ("synthetic", "exec")}, res)
+        check("clipboard: writeText from the page's own button.click() is refused with NotAllowedError",
+              by.get(("synthetic", "write")) == "err:NotAllowedError", by)
+        check("clipboard: execCommand('copy') from the page's own button.click() returns false",
+              by.get(("synthetic", "exec")) == "false", by)
+        check("clipboard: ... and the system clipboard still holds the seeded text",
+              seen.get("after") is not None and seen.get("after") == seen["seed"], seen)
         # 3. Reads are refused, with or without a click.
         for label, when in [("reads on a click", "click"), ("reads without a click", "load")]:
             seen, res = clip_run(label, "read,paste", when, clip)
@@ -5110,7 +5133,9 @@ def scenario_clipboard():
                   set(by) == {(t, o) for t in tags for o in ["read", "paste"]}, res)
             for tag in tags:
                 r = by.get((tag, "read"), {})
-                check(f"clipboard: navigator.clipboard.readText on {tag} is refused (the seeded text never reaches the page)",
+                what = ("clipboard: navigator.clipboard.readText on a click is refused" if tag == "click" else
+                        f"clipboard: documents WebKit: navigator.clipboard.readText on {tag} (no click) is refused")
+                check(f"{what} (the seeded text never reaches the page)",
                       r.get("r", "").startswith("err:") and seen["seed"] not in r.get("text", ""), r)
                 r = by.get((tag, "paste"), {})
                 check(f"clipboard: execCommand('paste') on {tag} returns false and pastes nothing",
@@ -5126,13 +5151,28 @@ def scenario_permissions():
     """M5, behaviour 4: a public HTTPS page's permission requests are
     refused without a prompt, asked on load and asked on a real click (so
     WebKit's rule that some requests need a click can't be what refuses
-    them). Notification.requestPermission resolves "denied",
-    getCurrentPosition fails with code 1 (PERMISSION_DENIED), and the
-    microphone gives no access (this machine has no capture device, so the
-    page's answer is reported, and only "granted" fails). The display's
-    window list, sampled through each run, never shows a window but the
-    browser's (the upload scenario shows the same list does see WebKit's
-    own windows)."""
+    them). getCurrentPosition fails with code 1 (PERMISSION_DENIED); an
+    allow-all permission handler makes it fail with code 2 here (no
+    position source), so the check catches a grant.
+
+    Notifications document WebKit's behaviour in a private (incognito)
+    session: there WebKit never sends a notification request to the
+    browser, on load or on a click, and answers "denied" itself. So these
+    checks can't fail through a permission decision; the on-click one would
+    only catch incognito being turned off (with a granting handler it then
+    resolves "granted").
+
+    The microphone is not checked: on this machine getUserMedia fails
+    (OverconstrainedError, no capture device) before any permission request,
+    so a check would pass even with an allow-all handler. The page's answer
+    is printed as a note. Testing it needs WebKit's mock capture devices in
+    the test-hooks build, a src/ change for later.
+
+    No prompt window: the display's top-level window list (xdotool), sampled
+    from before the page asks through each run, only ever holds the
+    browser's own windows ('' and "Untitled Browser"). The upload scenario
+    shows the same list does see WebKit's own windows."""
+    own = {"", "Untitled Browser"}
     for when in ["load", "click"]:
         reset_server_log()
         seen = {"windows": set(), "samples": 0}
@@ -5140,14 +5180,14 @@ def scenario_permissions():
         def drive():
             if not window_id():
                 return
-            base = set(visible_windows())
-            seen["base"] = sorted(base)
+            seen["base"] = visible_windows()
+            seen["windows"] |= set(seen["base"])
             if when == "click" and wait_server(lambda p: p == "/report/perm-ran-secure-true", 10):
                 time.sleep(1.0)
                 click_page()
             end = time.time() + 10
             while time.time() < end:
-                seen["windows"] |= set(visible_windows()) - base
+                seen["windows"] |= set(visible_windows())
                 seen["samples"] += 1
                 time.sleep(0.4)
         run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive)
@@ -5156,18 +5196,21 @@ def scenario_permissions():
         check(f"{label}: control: the page's script ran in a secure context", "ran-secure-true" in got, got)
         if when == "click":
             check(f"{label}: control: the click reached the page", "clicked" in got, got)
-        check(f"{label}: control: the window list was sampled through the run, the browser's window in it",
-              seen["samples"] >= 10 and "Untitled Browser" in seen.get("base", []), seen)
-        check(f'{label}: Notification.permission is not "granted" before the page asks',
+        check(f"{label}: control: the window list was sampled through the run, and its first sample "
+              "holds only the browser's own windows",
+              seen["samples"] >= 10 and "Untitled Browser" in seen.get("base", [])
+              and set(seen.get("base", [])) <= own, seen)
+        check(f'{label}: documents WebKit (private session): Notification.permission is not "granted" before the page asks',
               any(g.startswith("notif-initial-") for g in got) and "notif-initial-granted" not in got, got)
-        check(f'{label}: Notification.requestPermission() resolves "denied"', "notif-denied" in got, got)
+        check(f'{label}: documents WebKit (private session): Notification.requestPermission() resolves "denied"',
+              "notif-denied" in got, got)
         check(f"{label}: geolocation fails with code 1 (permission denied)",
               "geo-err-1" in got and "geo-granted" not in got, got)
-        mic = [g for g in got if g.startswith("mic-")]
-        check(f"{label}: the microphone gives no access (the page got an answer, not access)",
-              len(mic) == 1 and mic != ["mic-granted"], got)
+        # Not evidence: no capture device here, so getUserMedia fails before
+        # any permission request (see the docstring).
+        print(f"     (note, not checked) the microphone's answer: {[g for g in got if g.startswith('mic-')]}")
         print(f"     (reported, not checked) what the page saw: {got}")
-        check(f"{label}: no prompt or other window appears", not (seen["windows"] - {"Untitled Browser"}),
+        check(f"{label}: no prompt window (top-level windows only)", seen["windows"] <= own,
               sorted(seen["windows"]))
 
 
