@@ -739,12 +739,14 @@ fn full_screen_window(webview: &webkit2gtk::WebView) -> gtk::Window {
 
 A page leaves full screen when its document is asked to, by a script in a
 world of the browser's own, `untitled-full-screen`, whose
-`document.exitFullscreen` a page's script can't replace.
+`document.exitFullscreen` a page's script can't replace. It is run with
+`evaluate_javascript` (WebKitGTK 2.40), which replaced the deprecated
+`run_javascript_in_world`.
 
 ```rust
 fn exit_full_screen(view: &webkit2gtk::WebView) {
     let exit = "void (document.fullscreenElement && document.exitFullscreen().catch(() => {}))";
-    view.run_javascript_in_world(exit, "untitled-full-screen", None::<&gio::Cancellable>, |_| {});
+    view.evaluate_javascript(exit, Some("untitled-full-screen"), None, None::<&gio::Cancellable>, |_| {});
 }
 ```
 
