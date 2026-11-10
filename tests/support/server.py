@@ -37,7 +37,6 @@ PAGES = {
 <img src="http://public.test:8080/sub/http-from-public">
 <img src="http://localhost:8080/sub/local-from-public">
 <img src="https://other.test:8443/sub/https-from-public">
-<img src="https://user:pw@other.test:8443/sub/creds-from-public">
 <script>
 try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}
 try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}

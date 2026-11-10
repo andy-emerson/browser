@@ -198,7 +198,9 @@ def scenario_public_subresources():
     check("public page may load HTTPS subresources", "/sub/https-from-public" in p, p)
     check("public page may open a secure WebSocket", "/sub/wss-from-public" in p, p)
     # The last five are not mixed content, so only the browser's rules stop them.
-    for refused in ["/sub/http-from-public", "/sub/local-from-public", "/sub/creds-from-public",
+    # (An image URL carrying credentials is not checked: D20's credentials
+    # refusal is about navigations, and whether WebKit loads one is its own.)
+    for refused in ["/sub/http-from-public", "/sub/local-from-public",
                     "/sub/ws-from-public", "/sub/ws-local-from-public", "/sub/fetch-local-from-public",
                     "/sub/https-local-from-public", "/sub/https-loopback-ip-from-public",
                     "/sub/fetch-https-local-from-public", "/sub/wss-local-from-public"]:
@@ -214,7 +216,9 @@ def scenario_local_app():
     check("local app may load its own HTTP subresources", "/sub/local-own" in p, p)
     check("local app may open a WebSocket to itself", "/sub/ws-local-own" in p, p)
     check("local app may load public HTTPS", "/sub/https-from-local" in p, p)
-    check("local app may not load plain HTTP elsewhere", "/sub/http-from-local" not in p, p)
+    # No trusted part is involved, so it is left alone; D9's HTTPS rule is for
+    # pages navigated to, not a page's own subresources.
+    check("a local app's plain-HTTP subresource to a public site loads", "/sub/http-from-local" in p, p)
 
 
 def file_page():
@@ -882,10 +886,12 @@ def scenario_ui():
     check("back returns to the first page", any(u.endswith("/typed-one") for u in after), after)
     j = max((i for i, u in enumerate(after) if u.endswith("/typed-one")), default=-1)
     check("forward returns to the second page", j >= 0 and any(u.endswith("/typed-two") for u in after[j:]), after)
-    navs = [e["detail"] for e in ev if e["event"] == "navigation"]
-    k = max((i for i, n in enumerate(navs) if n["url"].endswith("/public-page")), default=-1)
-    check("back from a website to a local app is allowed (the user's action)",
-          k >= 0 and any(n["url"].endswith("/typed-two") and n["decision"] == "Allow" for n in navs[k + 1:]), navs[k:])
+    # Observed from outside the browser's decisions: what the engine committed.
+    done = commits(log, lambda u: True)
+    k = max((i for i, u in enumerate(done) if u.endswith("/public-page")), default=-1)
+    check("control: the public page was typed and loaded", k >= 0 and "/public-page" in p, (done, p))
+    check("back from a website to a local app is allowed (the user's action; the engine commits it)",
+          k >= 0 and any(u == "http://localhost:8080/typed-two" for u in done[k + 1:]), done[k:])
     check("a non-address shows a notice", any(e["event"] == "address" and e["detail"]["notice"].startswith("Not an address") for e in ev), [])
     sizes = [e["detail"] for e in ev if e["event"] == "layout"]
     check("views re-laid out on resize (as the engine reports them)",
@@ -1048,7 +1054,8 @@ def scenario_navigation_state():
         type_address(wid, "localhost:8080/redirect?to=" + quote("/after-login", safe=""))
     run_browser("https://public.test:8443/download-page", ms=6000, during=type_redirecting)
     check("a typed local app may redirect within itself", "/after-login" in paths(), paths())
-    # A public page submitting POST forms to the local app while the user presses Back.
+    # A public page submitting a POST form to the local app (while the user
+    # presses Back): a navigation to a local page, which D20 allows.
     reset_server_log()
 
     def press_back():
@@ -1056,10 +1063,12 @@ def scenario_navigation_state():
         time.sleep(2.0)
         xdo("mousemove", "--window", wid, "62", "22", "click", "1")
         time.sleep(1.0)
-    run_browser("https://public.test:8443/post-racer", ms=5000, during=press_back)
-    posts = [e for e in server_log() if e.get("method") == "POST"]
+    log = run_browser("https://public.test:8443/post-racer", ms=5000, during=press_back)
+    posts = [e["path"] for e in server_log() if e.get("method") == "POST"]
     check("the form-posting page was loaded", "/post-racer" in paths(), paths())
-    check("no form POST reaches the local app", posts == [], posts)
+    check("a form POST from a public page to the local app reaches it (D20)", "/PWNED-post" in posts, posts)
+    check("the local page the form posted to opens (the engine commits it)",
+          commits(log, lambda u: u == "http://localhost:8080/PWNED-post") != [], commits(log, lambda u: True))
     # The address stays on the committed page while a same-origin load is slow.
     reset_server_log()
     seen = {}
