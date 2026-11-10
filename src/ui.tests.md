@@ -1,311 +1,33 @@
 # UI: tests
 
-The tests of the UI part (`ui.md`), in the order of its sections. They are
-the body of the `tests` module inside `ui`, so `super::*` is the UI module.
+The tests of the UI part (`ui.md`), in the order of its sections: the
+navigator, the address field, the layout, the messages, the user's
+navigation, and the file. They are the body of the `tests` module inside
+`ui`, so `super::*` is the UI module, private items included.
 
 ```rust
 use super::*;
 ```
 
-## Address: tests
-
-These tests check both directions of the address section of `ui.md`: how an
-engine URL is split for display, and which typed text becomes which URL.
-
-### Display
-
-`split_address` runs `display` and first checks its invariant, that the three
-parts rejoin to exactly the URL, so every display test below checks it too.
-
-```rust
-fn split_address(url: &str) -> (String, String, String) {
-    let d = display(url);
-    assert_eq!(format!("{}{}{}", d.before, d.domain, d.after), url, "parts rejoin");
-    (d.before, d.domain, d.after)
-}
-```
-
-The registrable domain is emphasized, including under a multi-part public
-suffix (`co.uk`) and with no path; a lookalike host shows the domain that
-actually controls it.
-
-```rust
-#[test]
-fn registrable_domain_is_emphasized() {
-    assert_eq!(
-        split_address("https://mail.example.com/inbox?x=1"),
-        ("https://mail.".into(), "example.com".into(), "/inbox?x=1".into())
-    );
-    assert_eq!(
-        split_address("https://www.bbc.co.uk/news"),
-        ("https://www.".into(), "bbc.co.uk".into(), "/news".into())
-    );
-    assert_eq!(split_address("https://example.com"), ("https://".into(), "example.com".into(), "".into()));
-}
-
-#[test]
-fn lookalike_hosts_show_who_controls_them() {
-    let (_, domain, _) = split_address("https://paypal.com.login.evil.example/secure");
-    assert_eq!(domain, "evil.example");
-}
-```
-
-A name before an `@`, and a username and password, stay de-emphasized;
-ports stay outside the emphasis.
-
-```rust
-#[test]
-fn a_name_before_an_at_sign_is_not_the_domain() {
-    assert_eq!(
-        split_address("https://bank.example@evil.example/login"),
-        ("https://bank.example@".into(), "evil.example".into(), "/login".into())
-    );
-    assert_eq!(
-        split_address("https://u:p@www.example.com:8443/"),
-        ("https://u:p@www.".into(), "example.com".into(), ":8443/".into())
-    );
-}
-
-#[test]
-fn ports_stay_outside_the_emphasis() {
-    assert_eq!(
-        split_address("https://app.example.com:8443/x"),
-        ("https://app.".into(), "example.com".into(), ":8443/x".into())
-    );
-}
-```
-
-`localhost` and IP addresses are emphasized whole; URLs with no host, and
-text that isn't a URL, are not emphasized at all.
-
-```rust
-#[test]
-fn local_and_ip_hosts_are_emphasized_whole() {
-    assert_eq!(
-        split_address("http://localhost:5173/"),
-        ("http://".into(), "localhost".into(), ":5173/".into())
-    );
-    assert_eq!(split_address("http://127.0.0.1:8000/a"), ("http://".into(), "127.0.0.1".into(), ":8000/a".into()));
-    assert_eq!(split_address("http://[::1]:3000/"), ("http://".into(), "[::1]".into(), ":3000/".into()));
-}
-
-#[test]
-fn urls_without_hosts_are_not_emphasized() {
-    assert_eq!(split_address("about:blank"), ("about:blank".into(), "".into(), "".into()));
-    assert_eq!(split_address("not a url"), ("not a url".into(), "".into(), "".into()));
-}
-```
-
-### Typed input
-
-Ordinary input: a name gets `https://`, local apps get `http://`, a typed
-scheme is kept (including `http://` for a public host, which the policy will
-refuse), and single words, text with spaces and empty text are not
-addresses.
-
-```rust
-#[test]
-fn typed_input_becomes_a_url() {
-    assert_eq!(normalize_input("example.com").as_deref(), Some("https://example.com/"));
-    assert_eq!(normalize_input("  example.com/a b ").as_deref(), None);
-    assert_eq!(normalize_input("localhost:5173").as_deref(), Some("http://localhost:5173/"));
-    assert_eq!(normalize_input("127.0.0.1:8000/x").as_deref(), Some("http://127.0.0.1:8000/x"));
-    assert_eq!(normalize_input("https://example.com/x").as_deref(), Some("https://example.com/x"));
-    assert_eq!(normalize_input("http://example.com").as_deref(), Some("http://example.com/"));
-    assert_eq!(normalize_input("mailto:a@b.c").as_deref(), Some("mailto:a@b.c"));
-    assert_eq!(normalize_input("hello").as_deref(), None);
-    assert_eq!(normalize_input("hello world").as_deref(), None);
-    assert_eq!(normalize_input("").as_deref(), None);
-}
-```
-
-Numbers the URL parser would read as IPv4 addresses, and names with empty
-labels or misplaced hyphens, are not addresses. A full IPv4 address, a
-bracketed IPv6 loopback with a port, and a name with a trailing dot are.
-
-```rust
-#[test]
-fn numbers_and_malformed_names_are_not_addresses() {
-    for input in ["42", "1234", "2130706433", "1.2.3", "a.", "..", "-.-", ".example.com", "-x.example", "x-.example", "a.-b.example"] {
-        assert_eq!(normalize_input(input), None, "{input}");
-    }
-    assert_eq!(normalize_input("192.168.1.1").as_deref(), Some("http://192.168.1.1/"));
-    assert_eq!(normalize_input("[::1]:3000").as_deref(), Some("http://[::1]:3000/"));
-    assert_eq!(normalize_input("example.com.").as_deref(), Some("https://example.com./"));
-}
-```
-
-A local-network address typed without a scheme gets `http://`, as other
-browsers do: the devices there (routers, printers, NAS boxes) usually serve
-plain HTTP, and D9 allows plain HTTP to them. That covers a private IPv4
-address, a single-label name given with a port, and a name with a local
-suffix. (A single word typed alone, such as `hello`, is still not an
-address.)
-
-```rust
-#[test]
-fn local_network_input_gets_http() {
-    let mut wrong = Vec::new();
-    for (input, want) in [
-        ("192.168.77.1:8080/typed", "http://192.168.77.1:8080/typed"),
-        ("10.0.0.5", "http://10.0.0.5/"),
-        ("nas:8080/typed", "http://nas:8080/typed"),
-        ("printer.local:8080/typed", "http://printer.local:8080/typed"),
-        ("router.lan", "http://router.lan/"),
-        ("box.home.arpa/admin", "http://box.home.arpa/admin"),
-    ] {
-        let got = normalize_input(input);
-        if got.as_deref() != Some(want) {
-            wrong.push(format!("{input} -> {got:?}, want {want}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-```
-
-A public name or address typed without a scheme still gets `https://`.
-
-```rust
-#[test]
-fn public_input_without_a_scheme_gets_https() {
-    for (input, want) in [
-        ("example.com", "https://example.com/"),
-        ("public.test:8443/typed", "https://public.test:8443/typed"),
-        ("8.8.8.8", "https://8.8.8.8/"),
-    ] {
-        assert_eq!(normalize_input(input).as_deref(), Some(want), "{input}");
-    }
-}
-```
-
-Typed credentials are kept, so the policy can refuse them with its own
-reason.
-
-```rust
-#[test]
-fn credentials_in_input_are_kept_for_the_policy_to_refuse() {
-    assert_eq!(normalize_input("user:pass@example.com").as_deref(), Some("https://user:pass@example.com/"));
-}
-```
-
-An `@` after the host, in the path, query or fragment, is part of the
-address, not credentials: such text is an address of the site before the
-`@`, with that path, and its host is never the text after the `@`. Each
-case is checked twice: the URL as a whole, and the host the URL parser
-reads from it, so a URL that kept the text but moved the host can't pass.
-`a.example/@evil.example` is the hostile form: what follows the `@` looks
-like a host and must not become one. A typed scheme and typed credentials
-still work as before alongside such a path, and the controls show that a
-single word before the `/` is still not an address, so these cases pass
-only because the host before the `@` is read.
-
-```rust
-fn host_of(url: &str) -> String {
-    url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
-}
-
-#[test]
-fn an_at_sign_after_the_host_is_part_of_the_address() {
-    for (input, want, host) in [
-        ("youtube.com/@channel", "https://youtube.com/@channel", "youtube.com"),
-        ("medium.com/@writer/post", "https://medium.com/@writer/post", "medium.com"),
-        ("https://example.com/a@b", "https://example.com/a@b", "example.com"),
-        ("example.com/?q=a@b", "https://example.com/?q=a@b", "example.com"),
-        ("example.com/a@b", "https://example.com/a@b", "example.com"),
-        ("example.com#x@y", "https://example.com/#x@y", "example.com"),
-        ("a.example/@evil.example", "https://a.example/@evil.example", "a.example"),
-        ("a.example/x@evil.example/y", "https://a.example/x@evil.example/y", "a.example"),
-        ("localhost:3000/@me", "http://localhost:3000/@me", "localhost"),
-    ] {
-        let got = normalize_input(input);
-        assert_eq!(got.as_deref(), Some(want), "{input}");
-        assert_eq!(host_of(got.as_deref().unwrap_or("")), host, "host of {input}");
-    }
-}
-
-#[test]
-fn credentials_before_the_host_are_still_credentials_beside_an_at_in_the_path() {
-    let got = normalize_input("user:pass@example.com/@channel");
-    assert_eq!(got.as_deref(), Some("https://user:pass@example.com/@channel"));
-    let parsed = url::Url::parse(got.as_deref().unwrap()).unwrap();
-    assert_eq!((parsed.username(), parsed.password(), parsed.host_str()), ("user", Some("pass"), Some("example.com")));
-    // And the policy still refuses it for its credentials.
-    assert_eq!(
-        crate::viewer::check(got.as_deref().unwrap(), true),
-        crate::viewer::Decision::Refuse(crate::viewer::Reason::Credentials)
-    );
-}
-
-#[test]
-fn a_single_word_before_an_at_path_is_still_not_an_address() {
-    for input in ["hello/@channel", "hello/?q=a@b.example", "hello#a@b.example"] {
-        assert_eq!(normalize_input(input), None, "{input}");
-    }
-}
-```
-
-A trailing dot falls outside the emphasized domain.
-
-```rust
-#[test]
-fn trailing_dot_hosts_emphasize_the_domain() {
-    assert_eq!(
-        split_address("https://www.example.com./x"),
-        ("https://www.".into(), "example.com".into(), "./x".into())
-    );
-}
-```
-
-A backslash before an `@` is read as the URL parser and the engine read it,
-as a `/`: `hello\@evil.example` is `hello/@evil.example`, and
-`a.example\@evil.example` is `a.example/@evil.example`. So the host is the
-text before the `\`, and the text after the `@` is only a path. Each is
-checked against its `/` form, which the tests above pin. The `/` forms are
-also checked to differ from each other (one is an address, one isn't), so
-the comparison isn't between two results that are always the same.
-`a.example\@1.2.3` is the case where taking the host from after the `@`
-would refuse an address the `/` form accepts.
-
-```rust
-#[test]
-fn a_backslash_before_an_at_is_read_as_a_slash() {
-    // Control: the forms compared give different results, and the
-    // hostile one is pinned above.
-    assert_eq!(normalize_input("hello/@evil.example"), None, "control");
-    assert_eq!(
-        normalize_input("a.example/@evil.example").as_deref(),
-        Some("https://a.example/@evil.example"),
-        "control"
-    );
-    let differ: Vec<_> = [
-        ("hello\\@evil.example", "hello/@evil.example"),
-        ("a.example\\@evil.example", "a.example/@evil.example"),
-        ("a.example\\@1.2.3", "a.example/@1.2.3"),
-    ]
-    .into_iter()
-    .map(|(backslash, slash)| (backslash, normalize_input(backslash), normalize_input(slash)))
-    .filter(|(_, b, s)| b != s)
-    .collect();
-    assert!(differ.is_empty(), "read differently from the / form (input, got, / form gives): {differ:?}");
-}
-```
-
-## Rows: tests
-
-These tests check the rules set out in the rows section of `ui.md`, one test
-per rule: rows of one or two pages, the selection, the focus, New, a typed
-URL, moving, pairing, unpairing and closing, ids, and unknown ids. A test then
-applies a few thousand random operations and checks the model's invariants
-after each. The last group checks the file, `navigator.toml` version 2.
+Several tests compare sets of ids.
 
 ```rust
 use std::collections::HashSet;
 ```
 
+## The navigator
+
+These tests check the rules set out in the navigator section of `ui.md`,
+one or a few tests per rule: rows of one or two pages, the selection, the
+focus, New, a typed URL, moving, pairing, unpairing and closing, ids, and
+unknown ids. A test then applies a few thousand random operations and
+checks the model's invariants after each. The last group checks the titles
+and URLs pages report.
+
 ### Fixtures
 
 `page` makes a page whose title is its id; a web page gets a URL, a terminal
-none. `row` makes a row.
+none.
 
 ```rust
 fn page(id: &str, kind: Kind) -> Page {
@@ -315,7 +37,11 @@ fn page(id: &str, kind: Kind) -> Page {
     };
     Page { id: id.to_string(), title: id.to_string(), url, kind }
 }
+```
 
+`row` makes a row.
+
+```rust
 fn row(id: &str, folder: &str, left: Page, right: Option<Page>) -> Row {
     Row { id: id.to_string(), folder: folder.to_string(), left, right }
 }
@@ -343,7 +69,11 @@ fn sample_rows() -> Vec<Row> {
         row("r4", "", page("p2", Kind::Page), None),
     ]
 }
+```
 
+`sample` is a navigator holding those rows, made as the file makes one.
+
+```rust
 fn sample() -> Navigator {
     Navigator::from_rows(sample_rows())
 }
@@ -356,7 +86,9 @@ focused page's id.
 fn row_ids(n: &Navigator) -> Vec<String> {
     n.rows().iter().map(|r| r.id.clone()).collect()
 }
+```
 
+```rust
 fn page_ids(r: &Row) -> Vec<String> {
     let mut v = vec![r.left.id.clone()];
     if let Some(p) = &r.right {
@@ -364,11 +96,15 @@ fn page_ids(r: &Row) -> Vec<String> {
     }
     v
 }
+```
 
+```rust
 fn get<'a>(n: &'a Navigator, id: &str) -> &'a Row {
     n.rows().iter().find(|r| r.id == id).unwrap_or_else(|| panic!("no row {id}"))
 }
+```
 
+```rust
 fn focused(n: &Navigator) -> Option<String> {
     n.focused_page().map(|p| p.id.clone())
 }
@@ -386,7 +122,11 @@ struct Snapshot {
     focus: Option<Side>,
     focused: Option<String>,
 }
+```
 
+`snap` takes it.
+
+```rust
 fn snap(n: &Navigator) -> Snapshot {
     let selected = n.selected().map(str::to_string);
     let focus = selected.as_ref().map(|_| n.focus());
@@ -394,14 +134,15 @@ fn snap(n: &Navigator) -> Snapshot {
 }
 ```
 
-### 1. A row holds one or two pages, never more
+### A row holds one or two pages, never more
 
 A row's type holds a left page and an optional right one, so it can't hold
 three or none. What is left to test is that no operation tries: pairing into
 a two-page row, on either side, is refused and changes nothing, with page and
 row in the same folder so that the full row is the only reason. As a
 positive control, pairing into a single row succeeds, and pairing into it
-again once it is a pair is refused.
+again once it is a pair is refused. This fails if `pair` stops checking that
+the target row has a free side, which would overwrite a page.
 
 ```rust
 #[test]
@@ -422,12 +163,14 @@ fn a_row_never_holds_three_pages() {
 }
 ```
 
-### 2. At most one row is selected
+### At most one row is selected
 
 A new navigator and a loaded one have nothing selected (D54), and a loaded
-one keeps its rows as given. With nothing selected, `focus()` is Left. `select` of a known row selects it, and
-selecting another replaces it; an unknown row returns false and leaves the
-selection alone.
+one keeps its rows as given. With nothing selected, `focus()` is Left.
+`select` of a known row selects it, and selecting another replaces it; an
+unknown row returns false and leaves the selection alone. This fails if a
+navigator starts with a row selected, or if `select` accepts an unknown row
+or doesn't replace the selection.
 
 ```rust
 #[test]
@@ -453,11 +196,12 @@ fn selection_is_one_row_or_none() {
 }
 ```
 
-### 3. The focus
+### The focus
 
 A single-page row counts as both sides: whichever half is clicked, its only
 page is focused, and `focus()` stays Left. No hidden side is kept for a
-single row, so nothing remembered there can decide the focus later.
+single row, so nothing remembered there can decide the focus later. This
+fails if `click` keeps Right on a single row.
 
 ```rust
 #[test]
@@ -476,6 +220,8 @@ fn a_single_row_counts_as_both_sides() {
 
 When one half of the selected pair closes, the row left is a single row, so
 the focus is Left, whichever half was clicked and whichever half closed.
+This fails if closing leaves the focus on Right in a row that is no longer a
+pair.
 
 ```rust
 #[test]
@@ -497,7 +243,8 @@ Pairing a page into the selected row, a single row, focuses the dropped
 page, on whichever side it lands. A click on the single row beforehand makes
 no difference: the click on Right before a drop on Left, and the click on
 Left before a drop on Right, are the cases a remembered side would get
-wrong.
+wrong. This fails if pairing keeps the old focus instead of moving it to the
+dropped page.
 
 ```rust
 #[test]
@@ -516,7 +263,8 @@ fn pairing_into_the_selected_row_focuses_the_dropped_page() {
 }
 ```
 
-In a pair, a click moves the focus to the half clicked.
+In a pair, a click moves the focus to the half clicked, and back. This
+fails if `click` stops moving the focus in a pair.
 
 ```rust
 #[test]
@@ -536,7 +284,8 @@ fn a_click_moves_the_focus() {
 
 Selecting another row puts the focus on its left, including when coming back
 to a pair whose right half had the focus. The control is that the focus was
-on the right before.
+on the right before. This fails if a row remembers its focus across a change
+of selection.
 
 ```rust
 #[test]
@@ -557,7 +306,7 @@ fn selecting_another_row_focuses_its_left() {
 The focus is never saved. The rows are what is saved (D44), so a click that
 moves the focus must leave the rows exactly as they were, and rows loaded
 back have nothing selected. The control is that the click did move the
-focus.
+focus. This fails if the focus is stored in the rows.
 
 ```rust
 #[test]
@@ -573,11 +322,12 @@ fn the_focus_is_not_part_of_the_rows() {
 }
 ```
 
-### 4. New
+### New
 
 New makes a terminal in a new single row at the end, at the top level
 (folder `""`), selects that row and focuses its page, and leaves the other
-rows alone. It works on an empty navigator too.
+rows alone. It works on an empty navigator too. This fails if New puts the
+row elsewhere, in a folder, or leaves the old selection or focus.
 
 ```rust
 #[test]
@@ -604,12 +354,15 @@ fn new_makes_a_selected_terminal_row_at_the_end() {
 }
 ```
 
-### 5. A typed URL
+### A typed URL
 
 With a row selected, a typed URL navigates the focused page, even a
 terminal (D42): it keeps its id, becomes a web page with that URL, and its
 title becomes empty until the engine reports one. Nothing else changes,
-neither the other rows nor the selection nor the focus.
+neither the other rows nor the selection nor the focus. In a pair, the
+focused half is the one navigated. This fails if `typed` navigates the wrong
+half, makes a new row, keeps a terminal's kind or its old title, or touches
+another row.
 
 ```rust
 #[test]
@@ -648,7 +401,8 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
 
 With nothing selected, a typed URL makes a new page row at the end, at the
 top level (folder `""`), selected and focused, and leaves the other rows
-alone.
+alone. This fails if `typed` with nothing selected changes an existing row
+or doesn't select the new one.
 
 ```rust
 #[test]
@@ -674,12 +428,14 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
 }
 ```
 
-### 6. Moving a row
+### Moving a row
 
 `to` is the row's place in the list after the move, clamped to the last
 place. So moving the first of four rows to 1 swaps it with the second, where
 "insert before the row now at 1" would leave the list as it was. The
-selection and focus follow the row, and an unknown row is refused.
+selection and focus follow the row, and an unknown row is refused. This
+fails if `to` is read as "insert before", if a large `to` panics instead of
+clamping, or if the move changes a row or loses the selection.
 
 ```rust
 #[test]
@@ -714,10 +470,11 @@ fn moving_a_row_reorders_and_clamps() {
 }
 ```
 
-### 7. Pairing
+### Pairing
 
 A single page paired into a single row lands on the side given, and its old
-row, now empty, disappears.
+row, now empty, disappears. This fails if the side is ignored or swapped, or
+if the emptied row is left behind.
 
 ```rust
 #[test]
@@ -736,7 +493,8 @@ fn pairing_moves_a_page_onto_the_side_given() {
 
 A page taken out of a pair leaves a single row in the same place, with the
 remaining page on the left, whichever half was taken. The pages are moved
-whole.
+whole. This fails if taking the left page leaves the row with only a right
+page, or if the row is removed.
 
 ```rust
 #[test]
@@ -756,11 +514,10 @@ fn pairing_out_of_a_pair_leaves_a_single_row() {
 }
 ```
 
-Pairing and the selection. When the page was the selected row's only page,
-that row disappears, the row it was paired into becomes selected, and the
-focus is on the side where it was dropped. When the page left a selected
-pair, the pair, now a single row, stays selected with the focus on Left,
-whichever half was focused and whichever half left.
+When the page was the selected row's only page, that row disappears, the
+row it was paired into becomes selected, and the focus is on the side where
+it was dropped. This fails if the selection is left on the row that went,
+which would leave nothing shown.
 
 ```rust
 #[test]
@@ -774,7 +531,14 @@ fn pairing_the_selected_rows_only_page_selects_its_new_row() {
         assert_eq!(focused(&n).as_deref(), Some("p2"));
     }
 }
+```
 
+When the page left a selected pair, the pair, now a single row, stays
+selected with the focus on Left, whichever half was focused and whichever
+half left. This fails if the selection follows the page out, or the focus
+stays on Right.
+
+```rust
 #[test]
 fn pairing_out_of_the_selected_pair_keeps_it_selected() {
     for (leaving, staying) in [("e1", "e2"), ("e2", "e1")] {
@@ -794,7 +558,8 @@ fn pairing_out_of_the_selected_pair_keeps_it_selected() {
 Pairing is refused, with nothing changed, into a two-page row, into the
 page's own row, into a row in another folder (G15), and with an unknown page
 or row. The positive control is that after all of them a valid pairing still
-succeeds.
+succeeds. This fails if any of these checks is dropped from `pair`, or if a
+refused pairing changes something before refusing.
 
 ```rust
 #[test]
@@ -820,12 +585,14 @@ fn pairing_is_refused_where_it_cannot_apply() {
 }
 ```
 
-### 8. Unpairing
+### Unpairing
 
 A pair becomes two single rows in its place, left page first, both in the
 pair's folder. The left page stays in the original row, which keeps its id;
 the right page goes into a new row, with a new id, right after it. On a
-single row, or an unknown one, it is refused.
+single row, or an unknown one, it is refused. This fails if the order or the
+folder is wrong, if the new row reuses an id, or if a single row is
+"unpaired".
 
 ```rust
 #[test]
@@ -854,7 +621,8 @@ fn unpairing_makes_two_rows_left_first() {
 
 If the pair was selected, the original row stays selected, holding the left
 page, with the focus on Left, whichever half was focused. If another row was
-selected, it stays selected.
+selected, it stays selected. This fails if unpairing moves the selection, or
+leaves the focus on Right in what is now a single row.
 
 ```rust
 #[test]
@@ -877,10 +645,12 @@ fn unpairing_the_selected_pair_keeps_its_left_selected() {
 }
 ```
 
-### 9. Closing
+### Closing
 
 Closing a single row's page removes the row; closing one page of a pair
 leaves the other as a single row in the same place. A closed page is gone.
+This fails if an empty row is left, the other page of a pair is lost, or a
+closed page can be closed again.
 
 ```rust
 #[test]
@@ -897,9 +667,10 @@ fn closing_removes_the_page_and_an_empty_row() {
 ```
 
 When the selected row disappears, nothing is selected (D54), and `focus()`
-is Left, even if the right half was clicked before. The control:
-closing one page of the selected pair keeps it selected, and closing a page
-in another row leaves the selection alone.
+is Left, even if the right half was clicked before. The control: closing one
+page of the selected pair keeps it selected, and closing a page in another
+row leaves the selection alone. This fails if the selection outlives its
+row, which `focus_at` would then fail to find.
 
 ```rust
 #[test]
@@ -920,7 +691,8 @@ fn closing_the_selected_row_selects_nothing() {
 
 Closing the focused page of a pair moves the focus to the remaining page,
 from either side. Closing the unfocused page keeps the focused one focused,
-even though it moves to the left.
+even though it moves to the left. This fails if the focus is left naming a
+side with no page.
 
 ```rust
 #[test]
@@ -944,17 +716,19 @@ fn closing_the_focused_half_focuses_the_other() {
 }
 ```
 
-### 10. Ids
+### Ids
 
 Every page id is unique among the pages, every row id among the rows, and a
-new id is never one already present. The rows here take ids a counter might
-reach next, so New, a typed URL and unpairing are each checked against them.
+new id is never one already present. `all_page_ids` and `assert_ids_unique`
+are used here and by the random tests below.
 
 ```rust
 fn all_page_ids(n: &Navigator) -> Vec<String> {
     n.rows().iter().flat_map(page_ids).collect()
 }
+```
 
+```rust
 fn assert_ids_unique(n: &Navigator) {
     let pages = all_page_ids(n);
     let unique: HashSet<&String> = pages.iter().collect();
@@ -963,7 +737,14 @@ fn assert_ids_unique(n: &Navigator) {
     let unique: HashSet<&String> = rows.iter().collect();
     assert_eq!(unique.len(), rows.len(), "row ids repeat: {rows:?}");
 }
+```
 
+The rows here take ids a counter might reach next, so New, a typed URL and
+unpairing are each checked against them, twenty times over. This fails if
+`from_rows` stops counting some ids when it sets `next`, so a new id repeats
+a present one.
+
+```rust
 #[test]
 fn new_ids_never_repeat_present_ones() {
     let mut rows = sample_rows();
@@ -1004,13 +785,14 @@ fn new_ids_never_repeat_present_ones() {
 }
 ```
 
-### 11. Unknown ids
+### Unknown ids
 
 Every operation that takes an id, given one no row or page has, returns
-false or changes nothing, and doesn't panic. A click with nothing selected
+false and changes nothing, and doesn't panic. A click with nothing selected
 changes nothing either. Both an empty and a loaded navigator are checked,
-the loaded one with and without a selection. The empty string is an unknown
-id too.
+the loaded one with and without a selection. The empty string, a different
+case, and a near-miss with a space or a slash are unknown ids too. This
+fails if any operation acts on an id it didn't find, or panics on one.
 
 ```rust
 #[test]
@@ -1055,20 +837,17 @@ operation the model's invariants are checked:
 That no row is empty or holds more than two pages is not checked here: a
 `Row` has one left page and an optional right one, so neither can be built.
 
-Each operation's result is also checked against what the rules say it
-should be, and an operation that returns false must have changed nothing.
-New, a typed URL, pairing and unpairing are checked further, as their tests
-above pin them: new rows are at the top level, a navigated page's title is
-empty, pairing and unpairing move the selection and focus as stated, and an
-unpaired row keeps its id with the right page in a new row after it.
-
 The generator is a 64-bit linear congruential generator with Knuth's MMIX
-constants; its high bits are used, since the low ones of an LCG cycle
-quickly.
+constants. Its state is the one field.
 
 ```rust
 struct Lcg(u64);
+```
 
+Its high bits are used, since the low ones of an LCG cycle quickly. `below`
+gives a number below `n`, and `side` a side.
+
+```rust
 impl Lcg {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -1083,7 +862,12 @@ impl Lcg {
         if self.next() % 2 == 0 { Side::Left } else { Side::Right }
     }
 }
+```
 
+`pick` picks one of the given ids, or, one time in ten or when there are
+none, an id no row or page has.
+
+```rust
 fn pick(rng: &mut Lcg, ids: &[String]) -> String {
     if ids.is_empty() || rng.below(10) == 0 {
         "unknown".to_string()
@@ -1091,7 +875,11 @@ fn pick(rng: &mut Lcg, ids: &[String]) -> String {
         ids[rng.below(ids.len())].clone()
     }
 }
+```
 
+`check_invariants` checks the invariants above, naming the step.
+
+```rust
 fn check_invariants(n: &Navigator, step: usize) {
     assert_ids_unique(n);
     match n.selected() {
@@ -1107,11 +895,26 @@ fn check_invariants(n: &Navigator, step: usize) {
         }
     }
 }
+```
 
+`row_of` finds the row holding a page.
+
+```rust
 fn row_of<'a>(n: &'a Navigator, page: &str) -> Option<&'a Row> {
     n.rows().iter().find(|r| page_ids(r).iter().any(|p| p == page))
 }
+```
 
+Each operation's result is also checked against what the rules say it
+should be, and an operation that returns false must have changed nothing.
+New, a typed URL, pairing and unpairing are checked further, as their tests
+above pin them: new rows are at the top level, a navigated page's title is
+empty, pairing and unpairing move the selection and focus as stated, and an
+unpaired row keeps its id with the right page in a new row after it. This
+fails on any sequence of operations that breaks an invariant or a rule,
+including orders of operations the tests above don't try.
+
+```rust
 #[test]
 fn random_operations_keep_the_invariants() {
     let mut rng = Lcg(0x5eed_0f_a11_7e575);
@@ -1242,17 +1045,1673 @@ fn random_operations_keep_the_invariants() {
 }
 ```
 
-### The file
+### Titles and URLs
+
+`set_url` and `set_title` record what a page reports. Each returns whether
+the page changed, and `saves` checks every call against the saved text: a
+call reports a change exactly when `to_toml` then writes different text. So
+every test below also fails if a setter's result disagrees with what main
+would have to save.
+
+```rust
+fn saves(n: &mut Navigator, set: impl FnOnce(&mut Navigator) -> bool) -> bool {
+    let before = n.to_toml();
+    let changed = set(n);
+    assert_eq!(changed, n.to_toml() != before, "the result must say whether the saved text changed");
+    changed
+}
+```
+
+`url_of` and `title_of` read a page's URL and title by id.
+
+```rust
+fn url_of(n: &Navigator, id: &str) -> String {
+    n.page(id).unwrap().url.clone()
+}
+```
+
+```rust
+fn title_of(n: &Navigator, id: &str) -> String {
+    n.page(id).unwrap().title.clone()
+}
+```
+
+A URL is set on the page with that id, on either side of a row or on a
+terminal, and setting the same URL again is no change. This fails if
+`set_url` misses the right half or a terminal, reports a change for the same
+URL, or changes another page.
+
+```rust
+#[test]
+fn set_url_sets_the_page_and_only_a_new_value_changes_it() {
+    let mut n = sample();
+    for id in ["e1", "e2", "p1"] {
+        let url = format!("https://new-{id}.example/");
+        assert!(saves(&mut n, |n| n.set_url(id, &url)), "{id}");
+        assert_eq!(url_of(&n, id), url);
+        assert!(!saves(&mut n, |n| n.set_url(id, &url)), "{id}: the same URL again");
+    }
+    // Only that page changed.
+    assert_eq!(url_of(&n, "e3"), "https://e3.example/");
+    assert_eq!(url_of(&n, "p2"), "https://p2.example/");
+}
+```
+
+A URL of `MAX_URL` bytes is kept; one byte more is refused whole, and the
+page keeps its old URL. The limit is in bytes: a URL of two-byte characters
+is refused at half as many characters. This fails if the limit is off by
+one, counted in characters, or applied by cutting the URL.
+
+```rust
+#[test]
+fn set_url_refuses_a_url_over_the_limit_whole() {
+    let mut n = sample();
+    let at_limit = format!("https://x.example/{}", "a".repeat(MAX_URL - "https://x.example/".len()));
+    assert_eq!(at_limit.len(), MAX_URL);
+    assert!(saves(&mut n, |n| n.set_url("e1", &at_limit)));
+    assert_eq!(url_of(&n, "e1"), at_limit);
+    let over = format!("{at_limit}a");
+    assert!(!saves(&mut n, |n| n.set_url("e1", &over)));
+    assert_eq!(url_of(&n, "e1"), at_limit, "the old URL is kept");
+    let wide = |chars: usize| format!("https://x.example/{}", "é".repeat(chars));
+    let fits = (MAX_URL - "https://x.example/".len()) / 2;
+    assert_eq!(wide(fits).len(), MAX_URL);
+    assert!(saves(&mut n, |n| n.set_url("e2", &wide(fits))));
+    assert!(!saves(&mut n, |n| n.set_url("e2", &wide(fits + 1))), "counted in bytes, not characters");
+    assert_eq!(url_of(&n, "e2"), wide(fits));
+    // Refused whole, not cut: a page with a short URL keeps it, though the
+    // long URL's first `MAX_URL` bytes would be a different, valid URL.
+    let long = format!("https://y.example/{}", "b".repeat(MAX_URL));
+    assert!(!saves(&mut n, |n| n.set_url("e3", &long)));
+    assert_eq!(url_of(&n, "e3"), "https://e3.example/");
+}
+```
+
+A title is trimmed, then set; the same title again, with or without the
+spaces, is no change. A title that is empty after trimming is ignored, and
+the page keeps its old one. This fails if the title is compared before
+trimming, or if a blank title replaces a real one.
+
+```rust
+#[test]
+fn set_title_trims_and_only_a_new_value_changes_it() {
+    let mut n = sample();
+    assert!(saves(&mut n, |n| n.set_title("e2", "  Docs  ")));
+    assert_eq!(title_of(&n, "e2"), "Docs");
+    assert!(!saves(&mut n, |n| n.set_title("e2", "Docs")));
+    assert!(!saves(&mut n, |n| n.set_title("e2", "\tDocs\n")));
+    for blank in ["", "   ", "\n\t "] {
+        assert!(!saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?}");
+        assert_eq!(title_of(&n, "e2"), "Docs");
+    }
+    assert!(saves(&mut n, |n| n.set_title("p1", "Terminal")));
+    assert_eq!(title_of(&n, "p1"), "Terminal");
+    assert_eq!(title_of(&n, "e1"), "e1", "only that page changed");
+}
+```
+
+A title of `MAX_TITLE_CHARS` characters is kept whole; a longer one is cut
+to that many characters, counted as characters (two-byte ones here, so a cut
+in bytes would differ). The same long title arriving again is no change.
+This fails if the title is cut in bytes, or compared before it is cut, so a
+long title would count as changed every time it arrives.
+
+```rust
+#[test]
+fn set_title_cuts_a_long_title_once() {
+    let mut n = sample();
+    let exact = "t".repeat(MAX_TITLE_CHARS);
+    assert!(saves(&mut n, |n| n.set_title("e1", &exact)));
+    assert_eq!(title_of(&n, "e1"), exact);
+    let long = "é".repeat(MAX_TITLE_CHARS + 50);
+    assert!(saves(&mut n, |n| n.set_title("e1", &long)));
+    assert_eq!(title_of(&n, "e1"), "é".repeat(MAX_TITLE_CHARS));
+    assert!(!saves(&mut n, |n| n.set_title("e1", &long)), "the same long title again");
+    assert!(!saves(&mut n, |n| n.set_title("e1", &format!("{long}more"))), "it cuts to the same title");
+}
+```
+
+An unknown page id is no change, and changes nothing, whatever the value; so
+is a row's id, which names no page. This fails if a setter matches a row's
+id or an empty id.
+
+```rust
+#[test]
+fn unknown_pages_are_no_change() {
+    let mut n = sample();
+    let rows = n.rows().to_vec();
+    for id in ["e99", "r2", "", "E1"] {
+        assert!(!saves(&mut n, |n| n.set_url(id, "https://other.example/")), "{id}");
+        assert!(!saves(&mut n, |n| n.set_title(id, "Other")), "{id}");
+    }
+    assert_eq!(n.rows(), rows.as_slice());
+}
+```
+
+## The address field
+
+These tests check both directions of the address field: which typed text
+becomes which URL, and how an engine URL is split for display.
+
+### Typed input
+
+Ordinary input: a name gets `https://`, local apps get `http://`, a typed
+scheme is kept (including `http://` for a public host, which the policy will
+refuse), and single words, text with spaces and empty text are not
+addresses. This fails if the scheme chosen, or the line between an address
+and other text, moves for the commonest inputs.
+
+```rust
+#[test]
+fn typed_input_becomes_a_url() {
+    assert_eq!(normalize_input("example.com").as_deref(), Some("https://example.com/"));
+    assert_eq!(normalize_input("  example.com/a b ").as_deref(), None);
+    assert_eq!(normalize_input("localhost:5173").as_deref(), Some("http://localhost:5173/"));
+    assert_eq!(normalize_input("127.0.0.1:8000/x").as_deref(), Some("http://127.0.0.1:8000/x"));
+    assert_eq!(normalize_input("https://example.com/x").as_deref(), Some("https://example.com/x"));
+    assert_eq!(normalize_input("http://example.com").as_deref(), Some("http://example.com/"));
+    assert_eq!(normalize_input("mailto:a@b.c").as_deref(), Some("mailto:a@b.c"));
+    assert_eq!(normalize_input("hello").as_deref(), None);
+    assert_eq!(normalize_input("hello world").as_deref(), None);
+    assert_eq!(normalize_input("").as_deref(), None);
+}
+```
+
+Numbers the URL parser would read as IPv4 addresses, and names with empty
+labels or misplaced hyphens, are not addresses. A full IPv4 address, a
+bracketed IPv6 loopback with a port, and a name with a trailing dot are.
+This fails if `looks_like_host` trusts the parsed host alone, or stops
+checking the labels.
+
+```rust
+#[test]
+fn numbers_and_malformed_names_are_not_addresses() {
+    for input in ["42", "1234", "2130706433", "1.2.3", "a.", "..", "-.-", ".example.com", "-x.example", "x-.example", "a.-b.example"] {
+        assert_eq!(normalize_input(input), None, "{input}");
+    }
+    assert_eq!(normalize_input("192.168.1.1").as_deref(), Some("http://192.168.1.1/"));
+    assert_eq!(normalize_input("[::1]:3000").as_deref(), Some("http://[::1]:3000/"));
+    assert_eq!(normalize_input("example.com.").as_deref(), Some("https://example.com./"));
+}
+```
+
+A local-network address typed without a scheme gets `http://`, as other
+browsers do: the devices there (routers, printers, NAS boxes) usually serve
+plain HTTP, and D9 allows plain HTTP to them. That covers a private IPv4
+address, a single-label name given with a port, and a name with a local
+suffix. (A single word typed alone, such as `hello`, is still not an
+address.) This fails if local addresses get `https://`, which those devices
+mostly don't serve.
+
+```rust
+#[test]
+fn local_network_input_gets_http() {
+    let mut wrong = Vec::new();
+    for (input, want) in [
+        ("192.168.77.1:8080/typed", "http://192.168.77.1:8080/typed"),
+        ("10.0.0.5", "http://10.0.0.5/"),
+        ("nas:8080/typed", "http://nas:8080/typed"),
+        ("printer.local:8080/typed", "http://printer.local:8080/typed"),
+        ("router.lan", "http://router.lan/"),
+        ("box.home.arpa/admin", "http://box.home.arpa/admin"),
+    ] {
+        let got = normalize_input(input);
+        if got.as_deref() != Some(want) {
+            wrong.push(format!("{input} -> {got:?}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+```
+
+A public name or address typed without a scheme still gets `https://`. This
+fails if public addresses get `http://`, which the policy would refuse.
+
+```rust
+#[test]
+fn public_input_without_a_scheme_gets_https() {
+    for (input, want) in [
+        ("example.com", "https://example.com/"),
+        ("public.test:8443/typed", "https://public.test:8443/typed"),
+        ("8.8.8.8", "https://8.8.8.8/"),
+    ] {
+        assert_eq!(normalize_input(input).as_deref(), Some(want), "{input}");
+    }
+}
+```
+
+Typed credentials are kept, so the policy can refuse them with its own
+reason. This fails if `has_scheme` reads `user:` as a scheme, or the
+credentials are dropped.
+
+```rust
+#[test]
+fn credentials_in_input_are_kept_for_the_policy_to_refuse() {
+    assert_eq!(normalize_input("user:pass@example.com").as_deref(), Some("https://user:pass@example.com/"));
+}
+```
+
+An `@` after the host, in the path, query or fragment, is part of the
+address, not credentials: such text is an address of the site before the
+`@`, with that path, and its host is never the text after the `@`. Each
+case is checked twice: the URL as a whole, and the host the URL parser
+reads from it (`host_of`), so a URL that kept the text but moved the host
+can't pass.
+
+```rust
+fn host_of(url: &str) -> String {
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
+}
+```
+
+`a.example/@evil.example` is the hostile form: what follows the `@` looks
+like a host and must not become one. This fails if the `@` is searched for
+past the typed authority.
+
+```rust
+#[test]
+fn an_at_sign_after_the_host_is_part_of_the_address() {
+    for (input, want, host) in [
+        ("youtube.com/@channel", "https://youtube.com/@channel", "youtube.com"),
+        ("medium.com/@writer/post", "https://medium.com/@writer/post", "medium.com"),
+        ("https://example.com/a@b", "https://example.com/a@b", "example.com"),
+        ("example.com/?q=a@b", "https://example.com/?q=a@b", "example.com"),
+        ("example.com/a@b", "https://example.com/a@b", "example.com"),
+        ("example.com#x@y", "https://example.com/#x@y", "example.com"),
+        ("a.example/@evil.example", "https://a.example/@evil.example", "a.example"),
+        ("a.example/x@evil.example/y", "https://a.example/x@evil.example/y", "a.example"),
+        ("localhost:3000/@me", "http://localhost:3000/@me", "localhost"),
+    ] {
+        let got = normalize_input(input);
+        assert_eq!(got.as_deref(), Some(want), "{input}");
+        assert_eq!(host_of(got.as_deref().unwrap_or("")), host, "host of {input}");
+    }
+}
+```
+
+A typed scheme and typed credentials still work as before alongside such a
+path, and the policy still refuses the result for its credentials. This
+fails if the fix for an `@` in the path stops credentials being read as
+credentials.
+
+```rust
+#[test]
+fn credentials_before_the_host_are_still_credentials_beside_an_at_in_the_path() {
+    let got = normalize_input("user:pass@example.com/@channel");
+    assert_eq!(got.as_deref(), Some("https://user:pass@example.com/@channel"));
+    let parsed = url::Url::parse(got.as_deref().unwrap()).unwrap();
+    assert_eq!((parsed.username(), parsed.password(), parsed.host_str()), ("user", Some("pass"), Some("example.com")));
+    // And the policy still refuses it for its credentials.
+    assert_eq!(
+        crate::viewer::check(got.as_deref().unwrap(), true),
+        crate::viewer::Decision::Refuse(crate::viewer::Reason::Credentials)
+    );
+}
+```
+
+The control: a single word before the `/` is still not an address, so the
+cases above pass only because the host before the `@` is read. This fails if
+an `@` in the path makes any text an address.
+
+```rust
+#[test]
+fn a_single_word_before_an_at_path_is_still_not_an_address() {
+    for input in ["hello/@channel", "hello/?q=a@b.example", "hello#a@b.example"] {
+        assert_eq!(normalize_input(input), None, "{input}");
+    }
+}
+```
+
+A backslash before an `@` is read as the URL parser and the engine read it,
+as a `/`: `hello\@evil.example` is `hello/@evil.example`, and
+`a.example\@evil.example` is `a.example/@evil.example`. So the host is the
+text before the `\`, and the text after the `@` is only a path. Each is
+checked against its `/` form, which the tests above pin. The `/` forms are
+also checked to differ from each other (one is an address, one isn't), so
+the comparison isn't between two results that are always the same.
+`a.example\@1.2.3` is the case where taking the host from after the `@`
+would refuse an address the `/` form accepts. This fails if
+`typed_authority` stops ending at a `\`.
+
+```rust
+#[test]
+fn a_backslash_before_an_at_is_read_as_a_slash() {
+    // Control: the forms compared give different results, and the
+    // hostile one is pinned above.
+    assert_eq!(normalize_input("hello/@evil.example"), None, "control");
+    assert_eq!(
+        normalize_input("a.example/@evil.example").as_deref(),
+        Some("https://a.example/@evil.example"),
+        "control"
+    );
+    let differ: Vec<_> = [
+        ("hello\\@evil.example", "hello/@evil.example"),
+        ("a.example\\@evil.example", "a.example/@evil.example"),
+        ("a.example\\@1.2.3", "a.example/@1.2.3"),
+    ]
+    .into_iter()
+    .map(|(backslash, slash)| (backslash, normalize_input(backslash), normalize_input(slash)))
+    .filter(|(_, b, s)| b != s)
+    .collect();
+    assert!(differ.is_empty(), "read differently from the / form (input, got, / form gives): {differ:?}");
+}
+```
+
+### Display
+
+`split_address` runs `display` and first checks its invariant, that the three
+parts rejoin to exactly the URL, so every display test below also fails if a
+split changes, drops or reorders any text.
+
+```rust
+fn split_address(url: &str) -> (String, String, String) {
+    let d = display(url);
+    assert_eq!(format!("{}{}{}", d.before, d.domain, d.after), url, "parts rejoin");
+    (d.before, d.domain, d.after)
+}
+```
+
+The registrable domain is emphasized, including under a multi-part public
+suffix (`co.uk`) and with no path. This fails if the emphasis is the whole
+host, or the last two labels whatever the suffix.
+
+```rust
+#[test]
+fn registrable_domain_is_emphasized() {
+    assert_eq!(
+        split_address("https://mail.example.com/inbox?x=1"),
+        ("https://mail.".into(), "example.com".into(), "/inbox?x=1".into())
+    );
+    assert_eq!(
+        split_address("https://www.bbc.co.uk/news"),
+        ("https://www.".into(), "bbc.co.uk".into(), "/news".into())
+    );
+    assert_eq!(split_address("https://example.com"), ("https://".into(), "example.com".into(), "".into()));
+}
+```
+
+A lookalike host shows the domain that actually controls it. This fails if
+the emphasis is taken from the front of the host.
+
+```rust
+#[test]
+fn lookalike_hosts_show_who_controls_them() {
+    let (_, domain, _) = split_address("https://paypal.com.login.evil.example/secure");
+    assert_eq!(domain, "evil.example");
+}
+```
+
+A name before an `@`, and a username and password, stay de-emphasized. This
+fails if `host_in_text` searches from the start of the authority, where it
+would find `bank.example` first.
+
+```rust
+#[test]
+fn a_name_before_an_at_sign_is_not_the_domain() {
+    assert_eq!(
+        split_address("https://bank.example@evil.example/login"),
+        ("https://bank.example@".into(), "evil.example".into(), "/login".into())
+    );
+    assert_eq!(
+        split_address("https://u:p@www.example.com:8443/"),
+        ("https://u:p@www.".into(), "example.com".into(), ":8443/".into())
+    );
+}
+```
+
+A port stays outside the emphasis. This fails if the emphasis runs to the
+end of the authority.
+
+```rust
+#[test]
+fn ports_stay_outside_the_emphasis() {
+    assert_eq!(
+        split_address("https://app.example.com:8443/x"),
+        ("https://app.".into(), "example.com".into(), ":8443/x".into())
+    );
+}
+```
+
+`localhost` and IP addresses are emphasized whole, an IPv6 address with its
+brackets. This fails if they are given a registrable domain, or nothing.
+
+```rust
+#[test]
+fn local_and_ip_hosts_are_emphasized_whole() {
+    assert_eq!(
+        split_address("http://localhost:5173/"),
+        ("http://".into(), "localhost".into(), ":5173/".into())
+    );
+    assert_eq!(split_address("http://127.0.0.1:8000/a"), ("http://".into(), "127.0.0.1".into(), ":8000/a".into()));
+    assert_eq!(split_address("http://[::1]:3000/"), ("http://".into(), "[::1]".into(), ":3000/".into()));
+}
+```
+
+URLs with no host, and text that isn't a URL, are not emphasized at all.
+This fails if `display` emphasizes something it couldn't find as a host.
+
+```rust
+#[test]
+fn urls_without_hosts_are_not_emphasized() {
+    assert_eq!(split_address("about:blank"), ("about:blank".into(), "".into(), "".into()));
+    assert_eq!(split_address("not a url"), ("not a url".into(), "".into(), "".into()));
+}
+```
+
+A trailing dot falls outside the emphasized domain. This fails if
+`emphasized` keeps the dot, or loses the domain because `psl` doesn't
+expect it.
+
+```rust
+#[test]
+fn trailing_dot_hosts_emphasize_the_domain() {
+    assert_eq!(
+        split_address("https://www.example.com./x"),
+        ("https://www.".into(), "example.com".into(), "./x".into())
+    );
+}
+```
+
+## The layout
+
+These tests pin down the promises made in the layout section of `ui.md`: the
+bar spans the top, the views never overlap and cover the window exactly, the
+pane takes its fixed column only when open, sizes below the minimum are
+clamped rather than producing an empty or underflowing view, and a row of
+none, one or two pages is arranged in the area left.
+
+### The bar and the content
+
+With the pane closed, the window is just the bar and the content. At a few
+common sizes, the bar is the full width at the top, and the content is the
+full width and the rest of the height. This fails if either rectangle is
+off by a size or a position.
+
+```rust
+#[test]
+fn bar_spans_the_top_and_content_fills_the_rest() {
+    for (w, h) in [(1200, 800), (1920, 1080), (800, 600)] {
+        let l = compute(w, h, false);
+        assert_eq!(l.bar, Rect { x: 0, y: 0, width: w, height: BAR_HEIGHT });
+        assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: w, height: h - BAR_HEIGHT });
+    }
+}
+```
+
+The content starts exactly where the bar ends, and the two heights add up to
+the window's: no gap and no overlap. This fails if the content is placed
+apart from the bar's height.
+
+```rust
+#[test]
+fn views_never_overlap_and_cover_the_window() {
+    let l = compute(1024, 768, false);
+    assert_eq!(l.bar.y + l.bar.height, l.content.y);
+    assert_eq!(l.bar.height + l.content.height, 768);
+}
+```
+
+### The pane
+
+When open, the pane is a column of its fixed width on the left below the
+bar, the content moves right by that width, and the bar still spans the
+whole window above both. This fails if the content doesn't make room for
+the pane, or the bar narrows.
+
+```rust
+#[test]
+fn the_open_pane_sits_left_of_the_content() {
+    let l = compute(1200, 800, true);
+    assert_eq!(l.pane, Some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: 800 - BAR_HEIGHT }));
+    assert_eq!(l.content, Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT });
+    assert_eq!(l.bar.width, 1200);
+}
+```
+
+When closed, it has no rectangle at all (D14), and the content keeps the
+full width from the left edge. This fails if a closed pane keeps any space.
+
+```rust
+#[test]
+fn the_closed_pane_takes_no_space() {
+    let l = compute(1200, 800, false);
+    assert_eq!(l.pane, None);
+    assert_eq!(l.content.x, 0);
+    assert_eq!(l.content.width, 1200);
+}
+```
+
+### The minimum size
+
+At the minimum width with the pane open, the page still gets a usable width
+(at least 200 pixels), and the pane and content together fill the width.
+This is the test that fails if `PANE_WIDTH` grows too close to `MIN_WIDTH`.
+
+```rust
+#[test]
+fn the_pane_leaves_room_at_the_minimum_width() {
+    let l = compute(MIN_WIDTH, MIN_HEIGHT, true);
+    assert!(l.content.width >= 200);
+    assert_eq!(l.pane.unwrap().width + l.content.width, MIN_WIDTH);
+}
+```
+
+A window of exactly the minimum size is laid out like any other: no clamping
+shows. This fails if the clamp is off by one.
+
+```rust
+#[test]
+fn the_minimum_size_lays_out_exactly() {
+    let l = compute(MIN_WIDTH, MIN_HEIGHT, false);
+    assert_eq!(l.bar, Rect { x: 0, y: 0, width: MIN_WIDTH, height: BAR_HEIGHT });
+    assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: MIN_WIDTH, height: MIN_HEIGHT - BAR_HEIGHT });
+}
+```
+
+Smaller windows, down to zero by zero, are laid out at the minimum, so the
+content never gets a zero size and the subtractions never underflow. This
+fails if the clamp is removed: the subtraction would then panic in a test
+build.
+
+```rust
+#[test]
+fn tiny_windows_are_clamped_to_the_minimum() {
+    let l = compute(10, 10, false);
+    assert_eq!(l.bar.width, MIN_WIDTH);
+    assert_eq!(l.content.height, MIN_HEIGHT - BAR_HEIGHT);
+    let l = compute(0, 0, false);
+    assert!(l.content.height > 0 && l.content.width > 0);
+}
+```
+
+### Arranging a row
+
+The tests below pin down `arrange` and `ratio_at`: a row of none, one or two
+pages (D37, D54), the split's divider and its drag (D39, spike T3), and the
+minimum page width. A few helpers first.
+
+`split` arranges a split at `ratio`.
+
+```rust
+fn split(w: u32, h: u32, pane_open: bool, ratio: f64) -> Arrangement {
+    arrange(w, h, pane_open, Content::Split { ratio })
+}
+```
+
+`available` is the width the two pages share: the area less the divider.
+
+```rust
+fn available(area: Rect) -> u32 {
+    area.width - DIVIDER_WIDTH
+}
+```
+
+`assert_tiles` checks that a split's left page, divider and right page
+exactly tile its area, in that order from the left: each starts where the
+one before ends, the last ends at the area's right edge, and all three have
+the area's top and height. Their widths then sum to the area's, with no gap
+and no overlap.
+
+```rust
+fn assert_tiles(a: &Arrangement) {
+    let (l, d, r) = (a.left.expect("left"), a.divider.expect("divider"), a.right.expect("right"));
+    let area = a.area;
+    for v in [l, d, r] {
+        assert_eq!((v.y, v.height), (area.y, area.height), "{a:?}");
+    }
+    assert_eq!(l.x, area.x, "{a:?}");
+    assert_eq!(d.x, l.x + l.width, "{a:?}");
+    assert_eq!(d.width, DIVIDER_WIDTH, "{a:?}");
+    assert_eq!(r.x, d.x + d.width, "{a:?}");
+    assert_eq!(r.x + r.width, area.x + area.width, "{a:?}");
+}
+```
+
+`assert_minimums` checks the minimum page width. Where the area has room for
+two minimum pages, each page gets at least the minimum. Where it hasn't, the
+two pages split what there is equally, to within the odd pixel.
+
+```rust
+fn assert_minimums(a: &Arrangement) {
+    let (l, r) = (a.left.unwrap().width, a.right.unwrap().width);
+    if available(a.area) >= 2 * MIN_PAGE_WIDTH {
+        assert!(l >= MIN_PAGE_WIDTH && r >= MIN_PAGE_WIDTH, "{a:?}");
+    } else {
+        assert!(l.abs_diff(r) <= 1, "{a:?}");
+    }
+}
+```
+
+`assert_share` checks that the left page has `ratio` of the available width,
+clamped to the minimums, to within a pixel of rounding. It applies where the
+area has room for two minimum pages.
+
+```rust
+fn assert_share(a: &Arrangement, ratio: f64) {
+    let avail = available(a.area) as f64;
+    let min = MIN_PAGE_WIDTH as f64;
+    let want = (ratio * avail).clamp(min, avail - min);
+    let got = a.left.unwrap().width as f64;
+    assert!((got - want).abs() <= 1.0, "ratio {ratio}: left {got}, want {want}: {a:?}");
+}
+```
+
+The ratios the sweeps try: the start, the ends, values past both ends, and a
+few in between.
+
+```rust
+const RATIOS: [f64; 10] = [0.5, 0.0, 1.0, -0.25, 1.75, 0.1, 0.37, 0.63, 0.9, 1.0 / 3.0];
+```
+
+#### Around the content
+
+Whatever the row holds, the bar, the pane and the area are those of
+`compute`: arranging a row changes nothing outside the content area. This
+fails if `arrange` lays out the bar or the pane differently from `compute`.
+
+```rust
+#[test]
+fn arranging_keeps_the_bar_pane_and_area_of_compute() {
+    for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (2560, 1440), (0, 0)] {
+        for pane_open in [false, true] {
+            let l = compute(w, h, pane_open);
+            for content in [Content::None, Content::Single, Content::Split { ratio: 0.5 }, Content::Split { ratio: 0.8 }] {
+                let a = arrange(w, h, pane_open, content);
+                assert_eq!((a.bar, a.pane, a.area), (l.bar, l.pane, l.content), "{content:?}");
+            }
+        }
+    }
+}
+```
+
+#### No row
+
+With no row selected there are no content views and no divider (D54); the
+area is still there, for the empty view. This fails if `Content::None` is
+given any view.
+
+```rust
+#[test]
+fn no_row_has_no_content_views() {
+    for pane_open in [false, true] {
+        let a = arrange(1200, 800, pane_open, Content::None);
+        assert_eq!((a.left, a.divider, a.right), (None, None, None));
+        assert_eq!(a.area, compute(1200, 800, pane_open).content);
+    }
+}
+```
+
+#### One page
+
+A single page fills the area: right of the pane when it is open, the whole
+width when it is closed, and under the bar. There is no divider. This fails
+if a single page is laid out as anything but the area.
+
+```rust
+#[test]
+fn a_single_page_fills_the_area() {
+    let a = arrange(1200, 800, false, Content::Single);
+    assert_eq!(a.left, Some(Rect { x: 0, y: BAR_HEIGHT, width: 1200, height: 800 - BAR_HEIGHT }));
+    assert_eq!((a.divider, a.right), (None, None));
+
+    let a = arrange(1200, 800, true, Content::Single);
+    assert_eq!(a.left, Some(Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT }));
+    assert_eq!((a.divider, a.right), (None, None));
+}
+```
+
+#### Two pages
+
+At 50/50 with the pane closed, the two pages and the divider tile the window
+below the bar, left on the left, and the pages differ by at most a pixel.
+This fails if the sides are swapped or a pixel is lost.
+
+```rust
+#[test]
+fn a_split_tiles_the_area_left_on_the_left() {
+    let a = split(1200, 800, false, 0.5);
+    assert_tiles(&a);
+    let (l, r) = (a.left.unwrap(), a.right.unwrap());
+    assert!(l.x < r.x);
+    assert_eq!(l.width + DIVIDER_WIDTH + r.width, 1200);
+    assert!(l.width.abs_diff(r.width) <= 1);
+}
+```
+
+With the pane open, the split starts at the pane's right edge. This fails if
+`split_area` measures from the window's edge instead of the area's.
+
+```rust
+#[test]
+fn a_split_starts_right_of_the_open_pane() {
+    let a = split(1200, 800, true, 0.5);
+    assert_tiles(&a);
+    assert_eq!(a.left.unwrap().x, PANE_WIDTH);
+    assert_eq!(a.left.unwrap().width + DIVIDER_WIDTH + a.right.unwrap().width, 1200 - PANE_WIDTH);
+    assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1);
+}
+```
+
+At 50/50 the two pages differ by at most a pixel at every window width and
+with the pane open or closed. This fails if rounding favours one side by
+more than the odd pixel at some width.
+
+```rust
+#[test]
+fn fifty_fifty_is_even_at_every_width() {
+    for pane_open in [false, true] {
+        for w in 300..=3000 {
+            let a = split(w, 800, pane_open, 0.5);
+            assert_tiles(&a);
+            assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
+        }
+    }
+}
+```
+
+Any other ratio gives the left page that share of the width the pages have
+between them. This fails if the ratio is taken of the whole area, divider
+included.
+
+```rust
+#[test]
+fn a_ratio_is_the_left_pages_share() {
+    let a = split(1206, 800, false, 0.25);
+    assert_tiles(&a);
+    // 1200 pixels between the two pages: 300 on the left, 900 on the right.
+    assert!(a.left.unwrap().width.abs_diff(300) <= 1, "{a:?}");
+    assert!(a.right.unwrap().width.abs_diff(900) <= 1, "{a:?}");
+}
+```
+
+#### Clamping
+
+A ratio of 0 or 1, or past either end, still leaves both pages at least the
+minimum width, at its nearest allowed place: the left page at the minimum
+for 0 and below, the right page at the minimum for 1 and above. This fails
+if the clamp is dropped or applied to only one end.
+
+```rust
+#[test]
+fn extreme_ratios_leave_both_pages_the_minimum() {
+    for ratio in [0.0, -0.25, -1e9, f64::NEG_INFINITY] {
+        let a = split(1200, 800, false, ratio);
+        assert_tiles(&a);
+        assert_eq!(a.left.unwrap().width, MIN_PAGE_WIDTH, "ratio {ratio}");
+    }
+    for ratio in [1.0, 1.75, 1e9, f64::INFINITY] {
+        let a = split(1200, 800, false, ratio);
+        assert_tiles(&a);
+        assert_eq!(a.right.unwrap().width, MIN_PAGE_WIDTH, "ratio {ratio}");
+    }
+}
+```
+
+NaN is laid out like any other ratio, without panicking: it tiles the area,
+and the pages are at least the minimum where there's room, equal otherwise.
+Which place it gets is not pinned. This fails if a NaN ratio panics or
+breaks the tiling.
+
+```rust
+#[test]
+fn a_nan_ratio_still_lays_out() {
+    for pane_open in [false, true] {
+        for w in [MIN_WIDTH, 700, 1200] {
+            let a = split(w, 800, pane_open, f64::NAN);
+            assert_tiles(&a);
+            assert_minimums(&a);
+        }
+    }
+}
+```
+
+An area too narrow for two minimum pages happens in normal use: at the
+minimum window width with the pane open, the area is 220 pixels. There the
+two pages split the available width equally whatever the ratio, and nothing
+panics. This fails if the narrow case is clamped like the wide one, where
+`clamp` would panic with its lower bound above its upper.
+
+```rust
+#[test]
+fn a_narrow_area_splits_equally() {
+    for ratio in RATIOS.into_iter().chain([f64::NAN]) {
+        let a = split(MIN_WIDTH, MIN_HEIGHT, true, ratio);
+        assert!(available(a.area) < 2 * MIN_PAGE_WIDTH);
+        assert_tiles(&a);
+        let (l, r) = (a.left.unwrap().width, a.right.unwrap().width);
+        assert_eq!(l + r, MIN_WIDTH - PANE_WIDTH - DIVIDER_WIDTH);
+        assert!(l.abs_diff(r) <= 1, "ratio {ratio}: {a:?}");
+    }
+}
+```
+
+Windows below the minimum, down to zero by zero, are split at the minimum
+size like any other layout, without panicking. This fails if `arrange`
+stops going through `compute`'s clamp.
+
+```rust
+#[test]
+fn tiny_windows_split_at_the_minimum() {
+    for pane_open in [false, true] {
+        for ratio in [0.5, 0.0, 1.0] {
+            let a = split(0, 0, pane_open, ratio);
+            assert_eq!(a, split(MIN_WIDTH, MIN_HEIGHT, pane_open, ratio));
+            assert_tiles(&a);
+            assert_minimums(&a);
+        }
+    }
+}
+```
+
+#### Dragging the divider
+
+The divider's drag reports the pointer's x in window coordinates (spike T3).
+`ratio_at` turns it into the ratio whose split centres the divider on x.
+`divider_centre` is where the divider's middle is.
+
+```rust
+fn divider_centre(a: &Arrangement) -> f64 {
+    let d = a.divider.unwrap();
+    d.x as f64 + d.width as f64 / 2.0
+}
+```
+
+The same x is a different ratio with the pane open, since the area then
+starts at the pane's edge: at x = 700 in a 1200-pixel window, the left page
+is 697 pixels with the pane closed and 437 with it open. This fails if
+`ratio_at` ignores the pane, or centres the divider's edge rather than its
+middle.
+
+```rust
+#[test]
+fn dragging_centres_the_divider_on_the_pointer() {
+    let closed = split(1200, 800, false, ratio_at(1200, false, 700.0));
+    let open = split(1200, 800, true, ratio_at(1200, true, 700.0));
+    assert!((divider_centre(&closed) - 700.0).abs() <= 1.0, "{closed:?}");
+    assert!((divider_centre(&open) - 700.0).abs() <= 1.0, "{open:?}");
+    assert!(closed.left.unwrap().width.abs_diff(697) <= 1, "{closed:?}");
+    assert!(open.left.unwrap().width.abs_diff(437) <= 1, "{open:?}");
+    assert_ne!(ratio_at(1200, false, 700.0), ratio_at(1200, true, 700.0));
+}
+```
+
+Dragging to the area's middle gives 50/50, at even and odd widths. This
+fails if `ratio_at` and `arrange` disagree on where the middle is.
+
+```rust
+#[test]
+fn dragging_to_the_middle_is_fifty_fifty() {
+    for (w, pane_open) in [(1200, false), (1200, true), (1921, false), (1921, true)] {
+        let area = compute(w, 800, pane_open).content;
+        let middle = area.x as f64 + area.width as f64 / 2.0;
+        let a = split(w, 800, pane_open, ratio_at(w, pane_open, middle));
+        assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
+    }
+}
+```
+
+`ratio_at` returns a ratio that is on screen: never NaN, and within the
+range the minimum widths allow at the current geometry, so the ratio kept
+for the split is the one the user sees. `ratio_range` is that range where
+the area has room for two minimum pages: from a minimum left page to a
+minimum right page, as shares of the available width. Where it hasn't,
+there is no range, and `ratio_at` returns 0.5.
+
+```rust
+fn ratio_range(w: u32, pane_open: bool) -> Option<(f64, f64)> {
+    let avail = available(compute(w, MIN_HEIGHT, pane_open).content);
+    (avail >= 2 * MIN_PAGE_WIDTH).then(|| {
+        let (min, avail) = (MIN_PAGE_WIDTH as f64, avail as f64);
+        (min / avail, (avail - min) / avail)
+    })
+}
+```
+
+`assert_on_screen` checks a ratio against it, allowing for floating-point
+rounding.
+
+```rust
+fn assert_on_screen(w: u32, pane_open: bool, x: f64, ratio: f64) {
+    const EPSILON: f64 = 1e-9;
+    match ratio_range(w, pane_open) {
+        Some((lo, hi)) => assert!(
+            ratio >= lo - EPSILON && ratio <= hi + EPSILON,
+            "w {w}, pane {pane_open}, x {x}: ratio {ratio} outside {lo}..={hi}"
+        ),
+        None => assert_eq!(ratio, 0.5, "w {w}, pane {pane_open}, x {x}"),
+    }
+}
+```
+
+Dragging to the far left of a 1200-pixel window gives the ratio of a minimum
+left page, not 0; the far right gives that of a minimum right page, not 1.
+Infinite and huge x are the same ends. This fails if `ratio_at` stops
+clamping, so a ratio off screen would be kept and the divider would jump on
+the next drag.
+
+```rust
+#[test]
+fn dragging_past_the_ends_gives_the_ends_of_the_range() {
+    for pane_open in [false, true] {
+        let (lo, hi) = ratio_range(1200, pane_open).unwrap();
+        let avail = available(compute(1200, 800, pane_open).content);
+        for x in [-1e9, -1e300, f64::NEG_INFINITY, -1.0, 0.0] {
+            let ratio = ratio_at(1200, pane_open, x);
+            assert!((ratio - lo).abs() < 1e-9, "x {x}: ratio {ratio}, want {lo}");
+            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, MIN_PAGE_WIDTH, "x {x}");
+        }
+        for x in [1e9, 1e300, f64::INFINITY, 1200.0, 5000.0] {
+            let ratio = ratio_at(1200, pane_open, x);
+            assert!((ratio - hi).abs() < 1e-9, "x {x}: ratio {ratio}, want {hi}");
+            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, avail - MIN_PAGE_WIDTH, "x {x}");
+        }
+    }
+}
+```
+
+A NaN x gives 0.5, at any geometry: wide, narrow, and below the minimum.
+This fails if a NaN x reaches the clamp, which passes NaN through.
+
+```rust
+#[test]
+fn a_nan_drag_gives_fifty_fifty() {
+    for pane_open in [false, true] {
+        for w in [0, MIN_WIDTH, 700, 1200, 2560] {
+            assert_eq!(ratio_at(w, pane_open, f64::NAN), 0.5, "w {w}, pane {pane_open}");
+        }
+    }
+}
+```
+
+Across every x from well left of the window to well right of it, at several
+widths and with the pane open and closed, `ratio_at` gives a ratio on
+screen, and its split centres the divider on x clamped to where the divider
+can go: no closer to either edge of the area than a minimum page and half
+the divider. Over the pane, or left of the window, that is the leftmost
+place. This fails on any x where the divider wouldn't follow the pointer.
+
+```rust
+#[test]
+fn every_drag_centres_the_divider_once_clamped() {
+    let half = DIVIDER_WIDTH as f64 / 2.0;
+    for pane_open in [false, true] {
+        for w in [700, 1000, 1200, 1679, 2560] {
+            let area = compute(w, 800, pane_open).content;
+            assert!(available(area) >= 2 * MIN_PAGE_WIDTH);
+            let lo = area.x as f64 + MIN_PAGE_WIDTH as f64 + half;
+            let hi = (area.x + area.width) as f64 - MIN_PAGE_WIDTH as f64 - half;
+            for step in -400..=(w as i32 + 400) {
+                let x = step as f64 + 0.25;
+                let ratio = ratio_at(w, pane_open, x);
+                assert_on_screen(w, pane_open, x, ratio);
+                let a = split(w, 800, pane_open, ratio);
+                assert_tiles(&a);
+                assert_minimums(&a);
+                let want = x.clamp(lo, hi);
+                assert!((divider_centre(&a) - want).abs() <= 1.0, "x {x}: want {want}: {a:?}");
+            }
+        }
+    }
+}
+```
+
+Where the area is too narrow for two minimum pages, any drag gives 0.5
+without panicking, and the split stays equal. This fails if the narrow case
+reaches the clamp, which would panic.
+
+```rust
+#[test]
+fn dragging_in_a_narrow_area_stays_equal() {
+    for x in [f64::NEG_INFINITY, -100.0, 0.0, 300.0, 370.0, 479.0, 2000.0, f64::INFINITY] {
+        let ratio = ratio_at(MIN_WIDTH, true, x);
+        assert_eq!(ratio, 0.5, "x {x}");
+        let a = split(MIN_WIDTH, MIN_HEIGHT, true, ratio);
+        assert_tiles(&a);
+        assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
+    }
+}
+```
+
+#### The pane and the window
+
+Opening or closing the pane, or resizing the window, keeps the ratio: the
+left page keeps its share of the width the pages have, and the views stay
+within the window. This fails if the ratio is turned into pixels anywhere
+but at layout.
+
+```rust
+#[test]
+fn the_pane_and_window_size_keep_the_ratio() {
+    for ratio in [0.3, 0.5, 0.7] {
+        for w in [1000, 1200, 1600, 2400] {
+            for h in [MIN_HEIGHT, 800, 1440] {
+                for pane_open in [false, true] {
+                    let a = split(w, h, pane_open, ratio);
+                    assert_tiles(&a);
+                    assert_share(&a, ratio);
+                    for v in [a.left.unwrap(), a.divider.unwrap(), a.right.unwrap()] {
+                        assert!(v.x + v.width <= w && v.y + v.height <= h, "{a:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+#### Whole pixels
+
+Every rectangle is in whole pixels, so rounding could drift: a page could
+shrink by a pixel as the window grows, or a pixel could go missing between
+the views. A sweep of every window width from 300 to 3000, with the pane open
+and closed, at each ratio in `RATIOS` and a few heights, checks that it
+doesn't:
+
+- the views tile the area exactly, and stay within the window as laid out
+  (windows below the minimum are laid out at the minimum and clipped);
+- the minimums hold;
+- where the area is wide enough for two minimum pages, the left page has its
+  share of the width to within a pixel (where it isn't, the split is equal,
+  and the share is not checked);
+- as the window widens by a pixel, neither page narrows, and together they
+  widen by exactly that pixel.
+
+This fails if the right page is rounded on its own, rather than given what
+the left leaves.
+
+```rust
+#[test]
+fn whole_pixels_never_drift_over_window_widths() {
+    for pane_open in [false, true] {
+        for ratio in RATIOS {
+            for h in [MIN_HEIGHT, 900] {
+                let mut before: Option<(u32, u32, u32)> = None;
+                for w in 300..=3000 {
+                    let a = split(w, h, pane_open, ratio);
+                    assert_tiles(&a);
+                    assert_minimums(&a);
+                    if available(a.area) >= 2 * MIN_PAGE_WIDTH {
+                        assert_share(&a, ratio);
+                    }
+                    let laid_out = w.max(MIN_WIDTH);
+                    let (l, r) = (a.left.unwrap(), a.right.unwrap());
+                    assert!(r.x + r.width <= laid_out && r.y + r.height <= h.max(MIN_HEIGHT), "{a:?}");
+                    if let Some((lw, rw, area_w)) = before {
+                        assert!(l.width >= lw && r.width >= rw, "w {w}, ratio {ratio}: {a:?}");
+                        assert_eq!(l.width + r.width - (lw + rw), a.area.width - area_w, "w {w}, ratio {ratio}");
+                    }
+                    before = Some((l.width, r.width, a.area.width));
+                }
+            }
+        }
+    }
+}
+```
+
+A single page and no row are swept the same way: at every width, a single
+page is exactly the area, and no row has no views. This fails at any width
+where they aren't.
+
+```rust
+#[test]
+fn single_and_none_hold_at_every_width() {
+    for pane_open in [false, true] {
+        for w in 300..=3000 {
+            let area = compute(w, 800, pane_open).content;
+            let a = arrange(w, 800, pane_open, Content::Single);
+            assert_eq!((a.left, a.divider, a.right), (Some(area), None, None));
+            let a = arrange(w, 800, pane_open, Content::None);
+            assert_eq!((a.area, a.left, a.divider, a.right), (area, None, None, None));
+        }
+    }
+}
+```
+
+#### Very wide windows
+
+No window is this wide, but nothing in the arithmetic should overflow or
+panic on the way to `u32::MAX`. At widths doubling from 3000 up to the
+largest, and at the largest itself, every row tiles its area, the minimums
+hold, and every drag gives a ratio on screen. This fails if any sum in the
+layout overflows a `u32`.
+
+```rust
+#[test]
+fn very_wide_windows_still_tile() {
+    let widths = std::iter::successors(Some(3000u32), |w| w.checked_mul(2))
+        .chain([u32::MAX - 1, u32::MAX]);
+    for w in widths {
+        for pane_open in [false, true] {
+            let area = compute(w, 800, pane_open).content;
+            assert_eq!(arrange(w, 800, pane_open, Content::Single).left, Some(area));
+            for ratio in RATIOS.into_iter().chain([f64::NAN]) {
+                let a = split(w, 800, pane_open, ratio);
+                assert_tiles(&a);
+                assert_minimums(&a);
+            }
+            for x in [f64::NEG_INFINITY, 0.0, w as f64 / 2.0, w as f64, f64::INFINITY, f64::NAN] {
+                let ratio = ratio_at(w, pane_open, x);
+                assert_on_screen(w, pane_open, x, ratio);
+                let a = split(w, 800, pane_open, ratio);
+                assert_tiles(&a);
+                assert_minimums(&a);
+            }
+        }
+    }
+}
+```
+
+## The messages
+
+These tests check that each view's messages are a closed set: the known
+messages parse, and anything else (unknown types or fields, wrong types,
+other JSON shapes, oversized text) is dropped.
+
+### The navigation bar
+
+Each of the bar's messages parses into its variant. This fails if a
+variant's name or shape changes from what the bar's page sends.
+
+```rust
+#[test]
+fn accepts_each_known_message() {
+    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
+    assert_eq!(parse(r#"{"type":"back"}"#), Some(ChromeMessage::Back));
+    assert_eq!(parse(r#"{"type":"forward"}"#), Some(ChromeMessage::Forward));
+    assert_eq!(parse(r#"{"type":"reload"}"#), Some(ChromeMessage::Reload));
+    assert_eq!(parse(r#"{"type":"stop"}"#), Some(ChromeMessage::Stop));
+    assert_eq!(
+        parse(r#"{"type":"navigate","input":"example.com"}"#),
+        Some(ChromeMessage::Navigate { input: "example.com".into() })
+    );
+}
+```
+
+Malformed JSON, and JSON that isn't an object, are dropped. This fails if
+`parse` panics on, or accepts, text that isn't a message.
+
+```rust
+#[test]
+fn drops_malformed_json() {
+    for raw in ["", "{", "null", "[]", "\"back\"", "{\"type\":", "{type:'back'}"] {
+        assert_eq!(parse(raw), None, "{raw}");
+    }
+}
+```
+
+Unknown types, extra fields (on a variant with fields and on one without),
+and a missing `type` are dropped. This fails if `deny_unknown_fields` or
+`no_fields` is removed.
+
+```rust
+#[test]
+fn drops_unknown_types_and_fields() {
+    assert_eq!(parse(r#"{"type":"run-shell","cmd":"rm -rf /"}"#), None);
+    assert_eq!(parse(r#"{"type":"back","extra":1}"#), None);
+    assert_eq!(parse(r#"{"type":"navigate","input":"a","target":"x"}"#), None);
+    assert_eq!(parse(r#"{"kind":"back"}"#), None);
+}
+```
+
+A non-string or missing `input`, and a blank one, are dropped. This fails if
+`parse` stops refusing a blank `input`.
+
+```rust
+#[test]
+fn drops_wrong_types() {
+    assert_eq!(parse(r#"{"type":"navigate","input":42}"#), None);
+    assert_eq!(parse(r#"{"type":"navigate"}"#), None);
+    assert_eq!(parse(r#"{"type":"navigate","input":"   "}"#), None);
+}
+```
+
+A navigate whose input is longer than a URL may be is dropped, and so is a
+message that is valid apart from its size. This fails if either size check
+is dropped from `parse` or `parse_within`.
+
+```rust
+#[test]
+fn drops_oversized_input() {
+    let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL_BYTES + 1));
+    assert_eq!(parse(&long_url), None);
+    // Valid apart from its size: only the size check can drop it.
+    let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&huge).is_ok(), true);
+    assert_eq!(parse(&huge), None);
+}
+```
+
+### The menu pane
+
+The pane's messages are the navigator's operations (D37, D40, D41, D43):
+`ready`, `select` a row, `new`, `move` a row to a place, `pair` a page into
+a row on a side, `unpair` a row, and `close` a page. Each shape parses into
+its variant, with its fields as given, in any order. A side is `left` or
+`right`, read into the navigator's own `Side`. The longest id `valid_id`
+takes, nine digits, is accepted. This fails if a message the pane sends no
+longer parses.
+
+```rust
+#[test]
+fn each_pane_message_parses() {
+    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready));
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
+    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New));
+    assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":0}"#), Some(PaneMessage::Move { row: "e4".into(), to: 0 }));
+    assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":7}"#), Some(PaneMessage::Move { row: "e4".into(), to: 7 }));
+    assert_eq!(
+        parse_pane(r#"{"type":"pair","page":"e3","row":"e2","side":"left"}"#),
+        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Left })
+    );
+    assert_eq!(
+        parse_pane(r#"{"type":"pair","page":"e3","row":"e2","side":"right"}"#),
+        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Right })
+    );
+    assert_eq!(parse_pane(r#"{"type":"unpair","row":"e2"}"#), Some(PaneMessage::Unpair { row: "e2".into() }));
+    assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
+    // Fields in another order are the same message.
+    assert_eq!(
+        parse_pane(r#"{"side":"right","row":"e2","page":"e3","type":"pair"}"#),
+        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Right })
+    );
+    // The longest id `valid_id` takes: nine digits.
+    assert_eq!(parse_pane(r#"{"type":"close","page":"e999999999"}"#), Some(PaneMessage::Close { page: "e999999999".into() }));
+}
+```
+
+Every id a pane message carries, a row's or a page's, is checked by
+`valid_id`: `e` and one to nine digits, not starting with 0. `BAD_IDS` are
+ids it refuses.
+
+```rust
+// Ids `valid_id` refuses: empty, no digits, no `e`, a leading zero, ten
+// digits, a capital, a sign, a path, spaces, other characters after the
+// digits, and a non-ASCII digit.
+const BAD_IDS: &[&str] =
+    &["", "e", "1", "x1", "e0", "e01", "e1234567890", "E1", "e-1", "e+1", "../etc", " e1", "e1 ", "e1x", "e1/2", "e١"];
+```
+
+Each field that holds an id is tried with each bad id, while the message's
+other fields are good, and an id that isn't a string is tried too. This
+fails if the check is left off any one field in `parse_pane`.
+
+```rust
+#[test]
+fn every_id_field_is_checked() {
+    for bad in BAD_IDS {
+        let id = serde_json::to_string(bad).unwrap();
+        let messages = [
+            format!(r#"{{"type":"select","row":{id}}}"#),
+            format!(r#"{{"type":"move","row":{id},"to":0}}"#),
+            format!(r#"{{"type":"pair","page":{id},"row":"e2","side":"left"}}"#),
+            format!(r#"{{"type":"pair","page":"e3","row":{id},"side":"left"}}"#),
+            format!(r#"{{"type":"unpair","row":{id}}}"#),
+            format!(r#"{{"type":"close","page":{id}}}"#),
+        ];
+        for raw in &messages {
+            assert_eq!(parse_pane(raw), None, "{raw}");
+        }
+    }
+    // An id must be a string.
+    assert_eq!(parse_pane(r#"{"type":"select","row":2}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"close","page":null}"#), None);
+    assert_eq!(parse_pane(r#"{"type":"close","page":["e1"]}"#), None);
+}
+```
+
+A side is exactly `left` or `right`; anything else, in another case or of
+another type, is refused, and so is a missing side. This fails if `Side`'s
+names stop being exact.
+
+```rust
+#[test]
+fn a_bad_side_is_refused() {
+    for side in [r#""Left""#, r#""RIGHT""#, r#""middle""#, r#""""#, r#""l""#, "0", "1", "true", "null", r#"["left"]"#] {
+        let raw = format!(r#"{{"type":"pair","page":"e3","row":"e2","side":{side}}}"#);
+        assert_eq!(parse_pane(&raw), None, "{raw}");
+    }
+    assert_eq!(parse_pane(r#"{"type":"pair","page":"e3","row":"e2"}"#), None, "a missing side");
+}
+```
+
+A place to move a row to is a non-negative integer; a negative number, a
+fraction, a number written as a float, a string or a missing place is
+refused. This fails if `to` is read loosely, for instance as a float.
+
+```rust
+#[test]
+fn a_bad_place_is_refused() {
+    for to in ["-1", "-0.5", "1.5", "1.0", "1e2", r#""1""#, "null", "true", "[1]"] {
+        let raw = format!(r#"{{"type":"move","row":"e2","to":{to}}}"#);
+        assert_eq!(parse_pane(&raw), None, "{raw}");
+    }
+    assert_eq!(parse_pane(r#"{"type":"move","row":"e2"}"#), None, "a missing place");
+}
+```
+
+A message with a field its variant doesn't have is refused, the field-less
+`ready` and `new` included, and so is one missing a field it needs. This
+fails if `deny_unknown_fields` or `no_fields` is removed from the pane's
+messages.
+
+```rust
+#[test]
+fn extra_or_missing_fields_are_refused() {
+    for raw in [
+        r#"{"type":"ready","row":"e2"}"#,
+        r#"{"type":"new","kind":"page"}"#,
+        r#"{"type":"new","url":"https://example.com"}"#,
+        r#"{"type":"select","row":"e2","side":"left"}"#,
+        r#"{"type":"select","row":"e2","page":"e1"}"#,
+        r#"{"type":"move","row":"e2","to":0,"folder":"x"}"#,
+        r#"{"type":"pair","page":"e3","row":"e2","side":"left","to":0}"#,
+        r#"{"type":"unpair","row":"e2","side":"left"}"#,
+        r#"{"type":"close","page":"e1","row":"e2"}"#,
+        r#"{"type":"close","page":"e1","id":"e1"}"#,
+        r#"{"type":"select"}"#,
+        r#"{"type":"select","page":"e1"}"#,
+        r#"{"type":"move","to":0}"#,
+        r#"{"type":"pair","row":"e2","side":"left"}"#,
+        r#"{"type":"pair","page":"e3","side":"left"}"#,
+        r#"{"type":"unpair"}"#,
+        r#"{"type":"close"}"#,
+        r#"{"type":"close","row":"e2"}"#,
+    ] {
+        assert_eq!(parse_pane(raw), None, "{raw}");
+    }
+}
+```
+
+The pane's old messages are gone: `show`, `new-page`, `new-terminal`,
+`delete`, and `close` by `id`. Their names in other cases, and the variant
+names as Rust spells them, are refused too, as are other views' messages:
+the bar's are not accepted from the pane, nor the pane's from the bar or a
+terminal. This fails if an old message comes back, or the views' message
+sets are merged.
+
+```rust
+#[test]
+fn old_and_other_messages_are_refused() {
+    for raw in [
+        r#"{"type":"show","id":"e3"}"#,
+        r#"{"type":"new-page"}"#,
+        r#"{"type":"new-terminal"}"#,
+        r#"{"type":"delete","id":"e3"}"#,
+        r#"{"type":"close","id":"e3"}"#,
+        r#"{"type":"New"}"#,
+        r#"{"type":"Select","row":"e2"}"#,
+        r#"{"type":"SELECT","row":"e2"}"#,
+        r#"{"type":"new_terminal"}"#,
+        r#"{"type":"navigate","input":"x"}"#,
+        r#"{"type":"toggle-pane"}"#,
+        r#"{"type":"input","data":"x"}"#,
+    ] {
+        assert_eq!(parse_pane(raw), None, "{raw}");
+    }
+    for raw in [r#"{"type":"select","row":"e2"}"#, r#"{"type":"new"}"#, r#"{"type":"close","page":"e1"}"#] {
+        assert_eq!(parse(raw), None, "the bar can't send pane messages: {raw}");
+        assert_eq!(parse_terminal(raw), None, "a terminal can't send pane messages: {raw}");
+    }
+}
+```
+
+### A terminal
+
+A terminal's messages parse, and sizes, extra fields, negative numbers and
+other views' messages are dropped. Pastes may be larger than keystrokes,
+and escapes in a paste don't count against its size. This fails if the
+terminal's limits are mixed up, or measured on the JSON rather than the
+text.
+
+```rust
+#[test]
+fn terminal_messages_are_a_closed_set_with_limits() {
+    assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\r"}"#), Some(TerminalMessage::Input { data: "ls\r".into() }));
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":0,"rows":24}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
+    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+    assert_eq!(parse_terminal(&big), None);
+    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+    assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
+    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
+    assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
+    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
+    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
+}
+```
+
+Realistic sizes are accepted: a long address, a large paste. This fails if
+a limit is set too low for ordinary use.
+
+```rust
+#[test]
+fn realistic_sizes_are_accepted() {
+    // A long but ordinary address, and a large paste.
+    let url = format!("https://example.com/?q={}", "a".repeat(4000));
+    let raw = format!(r#"{{"type":"navigate","input":"{url}"}}"#);
+    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url }));
+    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(200 * 1024));
+    assert!(parse_terminal(&paste).is_some());
+}
+```
+
+A paste of exactly the limit parses, even with every character escaped, and
+one byte over is dropped. This fails if the message limit in
+`parse_terminal` is smaller than six times the paste limit, or the paste
+limit is off by one.
+
+```rust
+#[test]
+fn the_largest_paste_parses_even_with_every_character_escaped() {
+    let at_limit = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES));
+    assert!(parse_terminal(&at_limit).is_some(), "a paste of exactly the limit");
+    let over = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(parse_terminal(&over), None, "a paste over the limit");
+    // Six bytes of JSON for each byte of text.
+    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+    assert!(escaped.len() > 6 * MAX_PASTE_BYTES);
+    assert!(parse_terminal(&escaped).is_some());
+}
+```
+
+A terminal message far larger than any paste could be is dropped by its
+size alone, though it is valid JSON. This fails if `parse_within` stops
+checking the size before parsing.
+
+```rust
+#[test]
+fn oversized_terminal_messages_are_dropped_before_parsing() {
+    // Valid JSON with a tiny payload, but far larger than any message may be.
+    let huge = format!(r#"{{"type":"ack","bytes":1}}{}"#, " ".repeat(7 * MAX_PASTE_BYTES));
+    assert!(serde_json::from_str::<serde_json::Value>(&huge).is_ok());
+    assert_eq!(parse_terminal(&huge), None);
+}
+```
+
+Acknowledgements and terminal sizes are accepted up to their limits and
+dropped past them. This fails if a bound in `parse_terminal` is off by one
+or dropped.
+
+```rust
+#[test]
+fn acknowledgements_and_sizes_are_bounded() {
+    let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
+    assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
+    assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
+    let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
+    assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
+    assert_eq!(resize(1001, 24), None);
+    assert_eq!(resize(80, 501), None);
+    assert_eq!(resize(80, 0), None);
+    assert_eq!(resize(1001, 501), None);
+}
+```
+
+### Shapes other than an object with a string `type`
+
+For each view, the array forms serde's tagged enums would otherwise accept
+are dropped, as are scalars, `null`, and objects whose `type` is not a
+string. Each test first checks that the object form of the same messages
+parses, so a test can't pass by dropping everything. The list of shapes is
+shared; its comment says what it holds.
+
+```rust
+// Shapes other than a JSON object with a string `type`: arrays (which
+// serde's internally tagged enums would read as `[type, fields...]`),
+// scalars, null, and objects whose `type` is not a string.
+const NOT_AN_OBJECT_WITH_A_STRING_TYPE: &[&str] = &[
+    "\"ready\"",
+    "42",
+    "null",
+    "true",
+    "false",
+    "[]",
+    r#"{"type":1}"#,
+    r#"{"type":null}"#,
+    r#"{"type":true}"#,
+    r#"{"type":["ready"]}"#,
+    r#"{"type":{"ready":null}}"#,
+];
+```
+
+For the bar, this fails if `parse_within`'s shape check is removed.
+
+```rust
+#[test]
+fn bar_drops_messages_that_are_not_objects_with_a_string_type() {
+    // Positive control: the object forms of the same messages parse.
+    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
+    assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into() }));
+    for raw in [r#"["ready"]"#, r#"["back"]"#, r#"["toggle-pane"]"#, r#"["navigate","example.com"]"#] {
+        assert_eq!(parse(raw), None, "array form must be dropped: {raw}");
+    }
+    for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
+        assert_eq!(parse(raw), None, "{raw}");
+    }
+}
+```
+
+The same for the pane.
+
+```rust
+#[test]
+fn pane_drops_messages_that_are_not_objects_with_a_string_type() {
+    // Positive control: the object forms of the same messages parse.
+    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready));
+    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New));
+    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
+    assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
+    assert_eq!(parse_pane(r#"{"type":"move","row":"e2","to":0}"#), Some(PaneMessage::Move { row: "e2".into(), to: 0 }));
+    assert_eq!(
+        parse_pane(r#"{"type":"pair","page":"e1","row":"e2","side":"left"}"#),
+        Some(PaneMessage::Pair { page: "e1".into(), row: "e2".into(), side: Side::Left })
+    );
+    for raw in [
+        r#"["ready"]"#,
+        r#"["new"]"#,
+        r#"["select","e2"]"#,
+        r#"["close","e1"]"#,
+        r#"["move","e2",0]"#,
+        r#"["pair","e1","e2","left"]"#,
+        r#"["unpair","e2"]"#,
+    ] {
+        assert_eq!(parse_pane(raw), None, "array form must be dropped: {raw}");
+    }
+    for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
+        assert_eq!(parse_pane(raw), None, "{raw}");
+    }
+}
+```
+
+The same for a terminal.
+
+```rust
+#[test]
+fn terminal_drops_messages_that_are_not_objects_with_a_string_type() {
+    // Positive control: the object forms of the same messages parse.
+    assert_eq!(parse_terminal(r#"{"type":"ready"}"#), Some(TerminalMessage::Ready));
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
+    assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\n"}"#), Some(TerminalMessage::Input { data: "ls\n".into() }));
+    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x"}"#), Some(TerminalMessage::Paste { data: "x".into() }));
+    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":5}"#), Some(TerminalMessage::Ack { bytes: 5 }));
+    for raw in [r#"["ready"]"#, r#"["resize",80,24]"#, r#"["input","ls\n"]"#, r#"["paste","x"]"#, r#"["ack",5]"#] {
+        assert_eq!(parse_terminal(raw), None, "array form must be dropped: {raw}");
+    }
+    for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
+        assert_eq!(parse_terminal(raw), None, "{raw}");
+    }
+}
+```
+
+## The user's navigation
+
+These tests play the engine's part: they mark the user's navigations,
+commit pages and cancel loads, and check what the view's navigator reports.
+
+A new view's navigator has no page; a commit makes its URL the page showing,
+and the next commit replaces it. This fails if a commit stops recording its
+URL.
+
+```rust
+#[test]
+fn the_committed_page_is_the_last_commit() {
+    let mut n = ViewNavigator::default();
+    assert_eq!(n.committed(), None);
+    n.commit("https://a.example/");
+    n.commit("https://b.example/");
+    assert_eq!(n.committed(), Some("https://b.example/"));
+}
+```
+
+The first commit is the user's, since nothing had loaded; after it, a commit
+is the user's only when the mark was set, and the mark is used up by it.
+This fails if the mark outlives the commit (every later page commit would
+save) or isn't reported (the user's commit wouldn't save, D58).
+
+```rust
+#[test]
+fn a_commit_is_the_users_when_marked_or_first() {
+    let mut n = ViewNavigator::default();
+    assert!(n.commit("https://a.example/"), "the first commit");
+    assert!(!n.commit("https://b.example/"), "a page's own commit");
+    n.user_started();
+    assert!(n.commit("https://c.example/"), "the user's commit");
+    assert!(!n.commit("https://d.example/"), "the mark was used up");
+}
+```
+
+A stopped or failed load clears the mark, so the page's next commit isn't
+taken as the user's. This fails if `cancel` leaves the mark.
+
+```rust
+#[test]
+fn cancel_clears_the_mark() {
+    let mut n = ViewNavigator::default();
+    n.commit("https://a.example/");
+    n.user_started();
+    n.cancel();
+    assert!(!n.commit("https://b.example/"));
+}
+```
+
+## The file
 
 These tests check `navigator.toml` version 2 (D44): the rows survive the
 file, nothing else is written, a version-1 file is converted, a damaged file
 is reported, ids made after loading are new, and the file's text changes
 exactly when the rows do. Keeping a damaged file aside, and writing only
-when the text changed, are `main.rs`'s part, checked by the integration
-tests of T8 and T12.
+when the text changed, are main's part, checked by the integration
+scenarios `navigator-writes`, `relaunch-rows` and `out-of-range-ids`.
 
-The sample above has ids the file refuses (`r1`, `p1`), so the file tests
-use their own rows, every id of the form `valid_id` accepts: a
+### Fixtures
+
+The navigator's sample above has ids the file refuses (`r1`, `p1`), so the
+file tests use their own rows, every id of the form `valid_id` accepts: a
 terminal row, a pair in a folder, a single row in the same folder, and a
 pair with a terminal on the right. The ids are out of order and skip, and
 the highest belongs to a row.
@@ -1266,11 +2725,20 @@ fn file_rows() -> Vec<Row> {
         row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
     ]
 }
+```
 
+`file_sample` is a navigator holding them.
+
+```rust
 fn file_sample() -> Navigator {
     Navigator::from_rows(file_rows())
 }
+```
 
+`reload` writes a navigator to the file's text and reads it back, failing
+with the text if it doesn't read.
+
+```rust
 fn reload(n: &Navigator) -> Navigator {
     Navigator::from_toml(&n.to_toml()).unwrap_or_else(|e| panic!("{e:?} reading\n{}", n.to_toml()))
 }
@@ -1284,10 +2752,10 @@ fn all_ids(n: &Navigator) -> HashSet<String> {
 }
 ```
 
-One random operation, drawn from every operation the model has, with ids
-picked from the current rows or unknown. Typed URLs include text that TOML
-has to escape. As in the invariants test, the list is kept from growing
-past 12 rows by closing.
+`random_op` applies one random operation, drawn from every operation the
+model has, with ids picked from the current rows or unknown. Typed URLs
+(`URLS`) include text that TOML has to escape. As in the invariants test,
+the list is kept from growing past 12 rows by closing.
 
 ```rust
 const URLS: [&str; 6] = [
@@ -1298,7 +2766,9 @@ const URLS: [&str; 6] = [
     "https://x/\u{202e}rtl'''",
     "",
 ];
+```
 
+```rust
 fn random_op(n: &mut Navigator, rng: &mut Lcg) {
     let rows = row_ids(n);
     let pages = all_page_ids(n);
@@ -1335,13 +2805,14 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
 }
 ```
 
-#### 12. The rows survive the file
+### The rows survive the file
 
 The file sample, an empty navigator and a single new terminal each come back
 from the file with identical rows: ids, folders, sides and pages, in order.
 Writing what was read gives the same text again, so a navigator read from
 the file and not changed is never found to differ from it. Nothing is
-selected after reading (D54).
+selected after reading (D54). This fails if any field is lost or changed on
+the way through the file.
 
 ```rust
 #[test]
@@ -1358,7 +2829,9 @@ fn hand_made_rows_survive_the_file() {
 ```
 
 Titles, URLs and folders holding quotes, backslashes, line breaks, TOML
-syntax, control characters and bidirectional marks survive too.
+syntax, control characters and bidirectional marks survive too. This fails
+if any of that text is written unescaped, so the file reads back otherwise
+or not at all.
 
 ```rust
 #[test]
@@ -1379,7 +2852,8 @@ fn hostile_text_survives_the_file() {
 Every navigator a fixed-seed sequence of random operations passes through,
 starting empty and starting from the file sample, survives the file with
 identical rows and nothing selected, and writes the same text after
-reading.
+reading. This fails on any reachable navigator that the file doesn't carry
+whole, such as one whose ids `from_toml` would refuse.
 
 ```rust
 #[test]
@@ -1398,14 +2872,13 @@ fn rows_made_by_random_operations_survive_the_file() {
 }
 ```
 
-#### 13. Nothing else is written
+### Nothing else is written
 
-The text written is the same whichever row is selected and whichever half
-has the focus, or with none selected. It is version 2, first, and holds
+`assert_only_rows` checks that a file's text is version 2, first, and holds
 only the keys D44 names: `version` and `row` at the top, `id`, `folder`,
 `left` and `right` in a row, and `id`, `title`, `url` and `kind` in a page.
-The check reads the text as TOML, so it doesn't depend on how the writer
-lays it out.
+It reads the text as TOML, so it doesn't depend on how the writer lays it
+out.
 
 ```rust
 fn assert_only_rows(text: &str) {
@@ -1432,7 +2905,13 @@ fn assert_only_rows(text: &str) {
         }
     }
 }
+```
 
+The text written is the same whichever row is selected and whichever half
+has the focus, or with none selected, and holds only those keys. This fails
+if the selection or the focus is written.
+
+```rust
 #[test]
 fn neither_the_selection_nor_the_focus_is_written() {
     let mut n = file_sample();
@@ -1452,7 +2931,8 @@ fn neither_the_selection_nor_the_focus_is_written() {
 
 A navigator selected and focused by random operations writes exactly the
 text a copy of its rows with nothing selected writes, and only the keys
-above.
+above. This fails if anything but the rows reaches the text, in any state
+the operations reach.
 
 ```rust
 #[test]
@@ -1468,10 +2948,11 @@ fn random_navigators_write_only_their_rows() {
 }
 ```
 
-#### 14. A version-1 file is converted
+### A version-1 file is converted
 
-`VERSION_1` is a version-1 file in the format of D31: a terminal with no URL and no folder, a page in a
-folder, and a page at the top level, with ids that skip.
+`VERSION_1` is a version-1 file in the format of D31: a terminal with no URL
+and no folder, a page in a folder, and a page at the top level, with ids
+that skip.
 
 ```rust
 const VERSION_1: &str = r#"
@@ -1500,7 +2981,8 @@ kind = "page"
 It reads as one row per entry, in order, each entry the row's left page with
 nothing on the right, keeping the entry's id, title, URL and kind, and the
 entry's folder as the row's. The expected values are written out by hand.
-Nothing is selected.
+Nothing is selected. This fails if the conversion drops or moves a field, or
+the defaults for a missing URL or folder change.
 
 ```rust
 #[test]
@@ -1523,7 +3005,8 @@ fn a_version_1_file_reads_as_one_row_per_entry() {
 
 Each converted row gets a fresh id: one the file accepts, unique among the
 rows, and not any page's id. A version-1 file with no entries is an empty
-navigator.
+navigator. This fails if the rows get their ids before `from_rows` has
+counted the page ids.
 
 ```rust
 #[test]
@@ -1540,7 +3023,8 @@ fn converted_rows_get_fresh_ids() {
 ```
 
 Saving a converted file writes version 2, which reads back to the same rows,
-row ids included, and writes the same text again.
+row ids included, and writes the same text again. This fails if a converted
+navigator is written in any other form.
 
 ```rust
 #[test]
@@ -1554,21 +3038,26 @@ fn a_converted_file_is_saved_as_version_2() {
 }
 ```
 
-#### 15. A damaged file is reported
+### A damaged file is reported
 
-`VERSION_2` is a version-2 file written by hand in the shape D44 gives, and
-reads to the rows it describes, as a positive control for the damaged
-variants below, each built from pieces of it.
+`page_toml` and `row_toml` write a page's table and a row's header, the
+pieces the files below are built from.
 
 ```rust
 fn page_toml(table: &str, id: &str, kind: &str) -> String {
     format!("[{table}]\nid = \"{id}\"\ntitle = \"t {id}\"\nurl = \"https://{id}.example/\"\nkind = \"{kind}\"\n")
 }
+```
 
+```rust
 fn row_toml(id: &str) -> String {
     format!("[[row]]\nid = \"{id}\"\nfolder = \"\"\n")
 }
+```
 
+`VERSION_2` is a version-2 file written by hand in the shape D44 gives.
+
+```rust
 const VERSION_2: &str = r#"version = 2
 
 [[row]]
@@ -1597,7 +3086,14 @@ title = "Docs"
 url = "https://docs.example/"
 kind = "page"
 "#;
+```
 
+It reads to the rows it describes, and so does a file built from the pieces
+above, so each damaged variant below differs from a good file only by its
+damage. This fails if the format drifts from D44's shape, and it is the
+positive control for the next test.
+
+```rust
 #[test]
 fn a_hand_written_version_2_file_reads() {
     let n = Navigator::from_toml(VERSION_2).unwrap();
@@ -1621,13 +3117,16 @@ fn a_hand_written_version_2_file_reads() {
 }
 ```
 
-Each of these is reported as damaged, with a reason: text that isn't TOML; an
-unknown, missing or mistyped version; an unknown key at the top, in a row or
-in a page, the selection, focus and divider among them; a bad kind; a repeated
-page or row id; an id the IPC section would refuse, for a row or a page;
-a row with a right page and no left, or with none; a third page, as another
-key or as a list of pages; a page that isn't a table; and version-1 text that
-is itself damaged or holds rows.
+Each of these is reported as damaged, with a reason: text that isn't TOML;
+an unknown, missing or mistyped version; an unknown key at the top, in a row
+or in a page, the selection, focus and divider among them; a bad kind; a
+repeated page or row id; an id `valid_id` refuses, for a row or a page; a
+row with a right page and no left, or with none; a third page, as another
+key or as a list of pages; a page that isn't a table; and version-1 text
+that is itself damaged or holds rows. The "left as a list" case writes
+`[[row.left]]` twice, an array of two pages where one table is expected; it
+is valid TOML, so only the format refuses it. This fails if any of these is
+read as rows, or refused with no reason.
 
 ```rust
 #[test]
@@ -1683,15 +3182,13 @@ fn damaged_files_are_reported() {
 }
 ```
 
-The "left as a list" case writes `[[row.left]]` twice, an array of two pages
-where one table is expected; it is valid TOML, so only the format refuses it.
-
-#### 16. Ids made after loading are new
+### Ids made after loading are new
 
 New, a typed URL with nothing selected, and unpairing, repeated, never give
 an id the file held, for a page or a row, nor one given before. This holds
-for the file sample, whose highest id is a row's, for a converted
-version-1 file, and for a file whose ids are sparse and large.
+for the file sample, whose highest id is a row's, for a converted version-1
+file, and for a file whose ids are sparse and large. This fails if `next` is
+set from some of the ids only, such as the pages'.
 
 ```rust
 #[test]
@@ -1737,18 +3234,17 @@ fn ids_made_after_loading_are_new() {
 }
 ```
 
-#### 16a. A file the navigator can't continue from is damaged (B12)
+### A file the navigator can't continue from is damaged (B12)
 
 A loaded navigator makes its new ids from the highest id it read, and an id
 past nine digits is one `valid_id` refuses, so the file would not read again
-and the IPC section would refuse the id. A file holding such an id, or
+and the pane's messages would refuse the id. A file holding such an id, or
 one whose next id would be invalid, is damaged, as D31 treats a file that
 can't be read (B12).
 
 `edge_file` is a version-2 file with one row: the row, its left page and an
-optional right page, with the given ids. `edge_v1` is a version-1 file with
-one entry. The highest id is put in each place it can be: the row, the left
-page, the right page.
+optional right page, with the given ids. The highest id is put in each place
+it can be: the row, the left page, the right page.
 
 ```rust
 fn edge_file(row: &str, left: &str, right: Option<&str>) -> String {
@@ -1758,7 +3254,11 @@ fn edge_file(row: &str, left: &str, right: Option<&str>) -> String {
     }
     text
 }
+```
 
+`edge_v1` is a version-1 file with one entry.
+
+```rust
 fn edge_v1(id: &str) -> String {
     format!("version = 1\n[[entry]]\nid = \"{id}\"\ntitle = \"Terminal\"\nkind = \"terminal\"\n")
 }
@@ -1769,7 +3269,8 @@ place, and a new row made from them has a page and a row id `valid_id`
 accepts, and is saved to a file that reads again. So the tests below can't
 pass by every edge file being refused. The control sits two rows below the
 edge: its new row takes `e999999996` and `e999999997`, so the saved file
-still has room for one more row, and must read again.
+still has room for one more row, and must read again. This fails if
+`continues` refuses too early.
 
 ```rust
 #[test]
@@ -1791,7 +3292,9 @@ fn a_file_just_below_the_last_ids_loads_and_continues() {
 The claim itself: a file whose next row's two ids would not both be valid
 is damaged, wherever its highest id is, in version 2 and version 1. That is
 a file holding `e999999999` (the next id is `e1000000000`) or `e999999998`
-(the next row's own id would be `e1000000000`). Today such a file loads.
+(the next row's own id would be `e1000000000`). This fails if `continues`
+checks only the next id rather than the next two, or isn't applied to one
+of the versions.
 
 ```rust
 #[test]
@@ -1815,8 +3318,8 @@ fn a_file_whose_next_id_would_be_invalid_is_damaged() {
 }
 ```
 
-An id with too many digits is damaged too. This holds already (`valid_id`
-refuses it); it is here so a fix that widens ids can't lose it.
+An id with too many digits is damaged too. `valid_id` refuses it; this test
+is here so a change that widens ids can't lose it.
 
 ```rust
 #[test]
@@ -1833,14 +3336,8 @@ fn a_file_with_an_id_of_too_many_digits_is_damaged() {
 ```
 
 Whatever the boundary, the id a loaded navigator makes next is one
-`valid_id` accepts: from every edge file that loads, the page id of the
-first new row is checked. The edge files run from small ids to past nine
-digits, in each place, and in version 1. The control is that some files
-load and are checked, so the loop can't pass on no files. The count asked
-for is the eight version-2 files below `e999999997` (`e1`, `e9`,
-`e99999999` and `e999999997`, each as a row's and a right page's id), which
-load under any rule; which version-1 files load depends on the ids a
-conversion gives its rows, which this claim doesn't fix.
+`valid_id` accepts. `edge_files` are the edge files to try: small ids to
+past nine digits, in each place, and in version 1.
 
 ```rust
 fn edge_files() -> Vec<String> {
@@ -1853,7 +3350,17 @@ fn edge_files() -> Vec<String> {
     }
     files
 }
+```
 
+From every edge file that loads, the page id of the first new row is
+checked. The control is that some files load and are checked, so the loop
+can't pass on no files. The count asked for is the eight version-2 files
+below `e999999997` (`e1`, `e9`, `e99999999` and `e999999997`, each as a
+row's and a right page's id), which load under any rule; which version-1
+files load depends on the ids a conversion gives its rows, which this claim
+doesn't fix. This fails if any file that loads makes an invalid next id.
+
+```rust
 #[test]
 fn every_file_that_loads_makes_a_valid_next_id() {
     let mut checked = 0;
@@ -1875,6 +3382,8 @@ accepted, named limit, not a guarantee: a file the browser saves itself
 reaches it only after about a billion new rows, so "every file the browser
 saves reads again" holds in practice but not at the very last ids. The
 edge is skipped by name here, so every other saved file is still checked.
+This fails if a navigator loaded from a good file saves one that doesn't
+read again.
 
 ```rust
 #[test]
@@ -1899,11 +3408,12 @@ fn every_file_that_loads_can_save_its_first_new_row() {
 }
 ```
 
-#### 17. The file changes exactly when the rows do
+### The file changes exactly when the rows do
 
-`main.rs` writes the file only when `to_toml` gives text other than what
-the file holds, so the text must change exactly when the rows do. Selecting,
-clicking, and every refused operation leave the text as it was.
+Main writes the file only when `to_toml` gives text other than what the
+file holds, so the text must change exactly when the rows do. Selecting,
+clicking, and every refused operation leave the text as it was. This fails
+if any of them changes the rows, or the text depends on more than the rows.
 
 ```rust
 #[test]
@@ -1924,10 +3434,11 @@ fn selecting_and_clicking_change_nothing_written() {
 
 Every structural operation that succeeds changes the text: New, a typed
 URL over a page, over a terminal and with nothing selected, a move to
-another place, pairing on either side, unpairing, and closing either a single
-row's page or one half of a pair. Each starts from the file sample, read
-from its file. Pairing is within the `Local` folder, from the pair `e3` into
-the single row `e6`.
+another place, pairing on either side, unpairing, and closing either a
+single row's page or one half of a pair. Each starts from the file sample,
+read from its file. Pairing is within the `Local` folder, from the pair
+`e3` into the single row `e6`. This fails if a change to the rows isn't
+written, so main would never save it.
 
 ```rust
 #[test]
@@ -1959,7 +3470,9 @@ fn every_change_to_the_rows_changes_what_is_written() {
 Over a fixed-seed sequence of random operations, the text changes after an
 operation exactly when the rows do. A move to the place a row already has,
 or a URL typed over a page that already has it and no title, succeeds and
-changes no row, so it changes no text either.
+changes no row, so it changes no text either. The sequence is checked to
+reach both outcomes often. This fails on any operation whose effect on the
+rows and on the text disagree.
 
 ```rust
 #[test]
@@ -1976,1226 +3489,5 @@ fn the_text_changes_exactly_when_the_rows_do() {
     }
     // The sequence exercises both outcomes.
     assert!(changed > 300 && changed < 2700, "{changed}");
-}
-```
-
-### 18. Titles and URLs
-
-`set_url` and `set_title` record what a page reports. Each returns whether
-the page changed, and `saves` checks every call against the saved text: a
-call reports a change exactly when `to_toml` then writes different text.
-
-```rust
-fn saves(n: &mut Navigator, set: impl FnOnce(&mut Navigator) -> bool) -> bool {
-    let before = n.to_toml();
-    let changed = set(n);
-    assert_eq!(changed, n.to_toml() != before, "the result must say whether the saved text changed");
-    changed
-}
-
-fn url_of(n: &Navigator, id: &str) -> String {
-    n.page(id).unwrap().url.clone()
-}
-
-fn title_of(n: &Navigator, id: &str) -> String {
-    n.page(id).unwrap().title.clone()
-}
-```
-
-A URL is set on the page with that id, on either side of a row or on a
-terminal, and setting the same URL again is no change.
-
-```rust
-#[test]
-fn set_url_sets_the_page_and_only_a_new_value_changes_it() {
-    let mut n = sample();
-    for id in ["e1", "e2", "p1"] {
-        let url = format!("https://new-{id}.example/");
-        assert!(saves(&mut n, |n| n.set_url(id, &url)), "{id}");
-        assert_eq!(url_of(&n, id), url);
-        assert!(!saves(&mut n, |n| n.set_url(id, &url)), "{id}: the same URL again");
-    }
-    // Only that page changed.
-    assert_eq!(url_of(&n, "e3"), "https://e3.example/");
-    assert_eq!(url_of(&n, "p2"), "https://p2.example/");
-}
-```
-
-A URL of `MAX_URL` bytes is kept; one byte more is refused whole, and the page
-keeps its old URL. The limit is in bytes: a URL of two-byte characters is
-refused at half as many characters.
-
-```rust
-#[test]
-fn set_url_refuses_a_url_over_the_limit_whole() {
-    let mut n = sample();
-    let at_limit = format!("https://x.example/{}", "a".repeat(MAX_URL - "https://x.example/".len()));
-    assert_eq!(at_limit.len(), MAX_URL);
-    assert!(saves(&mut n, |n| n.set_url("e1", &at_limit)));
-    assert_eq!(url_of(&n, "e1"), at_limit);
-    let over = format!("{at_limit}a");
-    assert!(!saves(&mut n, |n| n.set_url("e1", &over)));
-    assert_eq!(url_of(&n, "e1"), at_limit, "the old URL is kept");
-    let wide = |chars: usize| format!("https://x.example/{}", "é".repeat(chars));
-    let fits = (MAX_URL - "https://x.example/".len()) / 2;
-    assert_eq!(wide(fits).len(), MAX_URL);
-    assert!(saves(&mut n, |n| n.set_url("e2", &wide(fits))));
-    assert!(!saves(&mut n, |n| n.set_url("e2", &wide(fits + 1))), "counted in bytes, not characters");
-    assert_eq!(url_of(&n, "e2"), wide(fits));
-    // Refused whole, not cut: a page with a short URL keeps it, though the
-    // long URL's first `MAX_URL` bytes would be a different, valid URL.
-    let long = format!("https://y.example/{}", "b".repeat(MAX_URL));
-    assert!(!saves(&mut n, |n| n.set_url("e3", &long)));
-    assert_eq!(url_of(&n, "e3"), "https://e3.example/");
-}
-```
-
-A title is trimmed, then set; the same title again, with or without the
-spaces, is no change. A title that is empty after trimming is ignored, and
-the page keeps its old one.
-
-```rust
-#[test]
-fn set_title_trims_and_only_a_new_value_changes_it() {
-    let mut n = sample();
-    assert!(saves(&mut n, |n| n.set_title("e2", "  Docs  ")));
-    assert_eq!(title_of(&n, "e2"), "Docs");
-    assert!(!saves(&mut n, |n| n.set_title("e2", "Docs")));
-    assert!(!saves(&mut n, |n| n.set_title("e2", "\tDocs\n")));
-    for blank in ["", "   ", "\n\t "] {
-        assert!(!saves(&mut n, |n| n.set_title("e2", blank)), "{blank:?}");
-        assert_eq!(title_of(&n, "e2"), "Docs");
-    }
-    assert!(saves(&mut n, |n| n.set_title("p1", "Terminal")));
-    assert_eq!(title_of(&n, "p1"), "Terminal");
-    assert_eq!(title_of(&n, "e1"), "e1", "only that page changed");
-}
-```
-
-A title of `MAX_TITLE_CHARS` characters is kept whole; a longer one is cut to
-that many characters, counted as characters (two-byte ones here, so a cut
-in bytes would differ). The same long title arriving again is no change.
-
-```rust
-#[test]
-fn set_title_cuts_a_long_title_once() {
-    let mut n = sample();
-    let exact = "t".repeat(MAX_TITLE_CHARS);
-    assert!(saves(&mut n, |n| n.set_title("e1", &exact)));
-    assert_eq!(title_of(&n, "e1"), exact);
-    let long = "é".repeat(MAX_TITLE_CHARS + 50);
-    assert!(saves(&mut n, |n| n.set_title("e1", &long)));
-    assert_eq!(title_of(&n, "e1"), "é".repeat(MAX_TITLE_CHARS));
-    assert!(!saves(&mut n, |n| n.set_title("e1", &long)), "the same long title again");
-    assert!(!saves(&mut n, |n| n.set_title("e1", &format!("{long}more"))), "it cuts to the same title");
-}
-```
-
-An unknown page id is no change, and changes nothing, whatever the value; so
-is a row's id, which names no page.
-
-```rust
-#[test]
-fn unknown_pages_are_no_change() {
-    let mut n = sample();
-    let rows = n.rows().to_vec();
-    for id in ["e99", "r2", "", "E1"] {
-        assert!(!saves(&mut n, |n| n.set_url(id, "https://other.example/")), "{id}");
-        assert!(!saves(&mut n, |n| n.set_title(id, "Other")), "{id}");
-    }
-    assert_eq!(n.rows(), rows.as_slice());
-}
-```
-
-## Layout: tests
-
-These tests pin down the promises made in the layout section of `ui.md`: the
-bar spans the top, the views never overlap and cover the window exactly, the
-pane takes its fixed column only when open, and sizes below the minimum are
-clamped rather than producing an empty or underflowing view.
-
-### The bar and the content
-
-With the pane closed, the window is just the bar and the content. At a few
-common sizes, the bar is the full width at the top, and the content is the
-full width and the rest of the height.
-
-```rust
-#[test]
-fn bar_spans_the_top_and_content_fills_the_rest() {
-    for (w, h) in [(1200, 800), (1920, 1080), (800, 600)] {
-        let l = compute(w, h, false);
-        assert_eq!(l.bar, Rect { x: 0, y: 0, width: w, height: BAR_HEIGHT });
-        assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: w, height: h - BAR_HEIGHT });
-    }
-}
-```
-
-The content starts exactly where the bar ends, and the two heights add up to
-the window's: no gap and no overlap.
-
-```rust
-#[test]
-fn views_never_overlap_and_cover_the_window() {
-    let l = compute(1024, 768, false);
-    assert_eq!(l.bar.y + l.bar.height, l.content.y);
-    assert_eq!(l.bar.height + l.content.height, 768);
-}
-```
-
-### The pane
-
-When open, the pane is a column of its fixed width on the left below the bar,
-the content moves right by that width, and the bar still spans the whole
-window above both.
-
-```rust
-#[test]
-fn the_open_pane_sits_left_of_the_content() {
-    let l = compute(1200, 800, true);
-    assert_eq!(l.pane, Some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: 800 - BAR_HEIGHT }));
-    assert_eq!(l.content, Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT });
-    assert_eq!(l.bar.width, 1200);
-}
-```
-
-When closed, it has no rectangle at all (D14), and the content keeps the full
-width from the left edge.
-
-```rust
-#[test]
-fn the_closed_pane_takes_no_space() {
-    let l = compute(1200, 800, false);
-    assert_eq!(l.pane, None);
-    assert_eq!(l.content.x, 0);
-    assert_eq!(l.content.width, 1200);
-}
-```
-
-### The minimum size
-
-At the minimum width with the pane open, the page still gets a usable width
-(at least 200 pixels), and the pane and content together fill the width.
-This is the test that fails if `PANE_WIDTH` grows too close to `MIN_WIDTH`.
-
-```rust
-#[test]
-fn the_pane_leaves_room_at_the_minimum_width() {
-    let l = compute(MIN_WIDTH, MIN_HEIGHT, true);
-    assert!(l.content.width >= 200);
-    assert_eq!(l.pane.unwrap().width + l.content.width, MIN_WIDTH);
-}
-```
-
-A window of exactly the minimum size is laid out like any other: no clamping
-shows.
-
-```rust
-#[test]
-fn the_minimum_size_lays_out_exactly() {
-    let l = compute(MIN_WIDTH, MIN_HEIGHT, false);
-    assert_eq!(l.bar, Rect { x: 0, y: 0, width: MIN_WIDTH, height: BAR_HEIGHT });
-    assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: MIN_WIDTH, height: MIN_HEIGHT - BAR_HEIGHT });
-}
-```
-
-Smaller windows, down to zero by zero, are laid out at the minimum, so the
-content never gets a zero size and the subtractions never underflow.
-
-```rust
-#[test]
-fn tiny_windows_are_clamped_to_the_minimum() {
-    let l = compute(10, 10, false);
-    assert_eq!(l.bar.width, MIN_WIDTH);
-    assert_eq!(l.content.height, MIN_HEIGHT - BAR_HEIGHT);
-    let l = compute(0, 0, false);
-    assert!(l.content.height > 0 && l.content.width > 0);
-}
-```
-
-### Arranging a row
-
-The tests below pin down `arrange` and `ratio_at`: a row of none, one or two
-pages (D37, D54), the split's divider and its drag (D39, spike T3), and the
-minimum page width. A few helpers first.
-
-`split` arranges a split at `ratio`. `available` is the width the two pages
-share: the area less the divider.
-
-```rust
-fn split(w: u32, h: u32, pane_open: bool, ratio: f64) -> Arrangement {
-    arrange(w, h, pane_open, Content::Split { ratio })
-}
-
-fn available(area: Rect) -> u32 {
-    area.width - DIVIDER_WIDTH
-}
-```
-
-`assert_tiles` checks that a split's left page, divider and right page exactly
-tile its area, in that order from the left: each starts where the one before
-ends, the last ends at the area's right edge, and all three have the area's
-top and height. Their widths then sum to the area's, with no gap and no
-overlap.
-
-```rust
-fn assert_tiles(a: &Arrangement) {
-    let (l, d, r) = (a.left.expect("left"), a.divider.expect("divider"), a.right.expect("right"));
-    let area = a.area;
-    for v in [l, d, r] {
-        assert_eq!((v.y, v.height), (area.y, area.height), "{a:?}");
-    }
-    assert_eq!(l.x, area.x, "{a:?}");
-    assert_eq!(d.x, l.x + l.width, "{a:?}");
-    assert_eq!(d.width, DIVIDER_WIDTH, "{a:?}");
-    assert_eq!(r.x, d.x + d.width, "{a:?}");
-    assert_eq!(r.x + r.width, area.x + area.width, "{a:?}");
-}
-```
-
-`assert_minimums` checks the minimum page width. Where the area has room for
-two minimum pages, each page gets at least the minimum. Where it hasn't, the
-two pages split what there is equally, to within the odd pixel.
-
-```rust
-fn assert_minimums(a: &Arrangement) {
-    let (l, r) = (a.left.unwrap().width, a.right.unwrap().width);
-    if available(a.area) >= 2 * MIN_PAGE_WIDTH {
-        assert!(l >= MIN_PAGE_WIDTH && r >= MIN_PAGE_WIDTH, "{a:?}");
-    } else {
-        assert!(l.abs_diff(r) <= 1, "{a:?}");
-    }
-}
-```
-
-`assert_share` checks that the left page has `ratio` of the available width,
-clamped to the minimums, to within a pixel of rounding. It applies where the
-area has room for two minimum pages.
-
-```rust
-fn assert_share(a: &Arrangement, ratio: f64) {
-    let avail = available(a.area) as f64;
-    let min = MIN_PAGE_WIDTH as f64;
-    let want = (ratio * avail).clamp(min, avail - min);
-    let got = a.left.unwrap().width as f64;
-    assert!((got - want).abs() <= 1.0, "ratio {ratio}: left {got}, want {want}: {a:?}");
-}
-```
-
-The ratios the sweeps try: the start, the ends, values past both ends, and a
-few in between.
-
-```rust
-const RATIOS: [f64; 10] = [0.5, 0.0, 1.0, -0.25, 1.75, 0.1, 0.37, 0.63, 0.9, 1.0 / 3.0];
-```
-
-#### Around the content
-
-Whatever the row holds, the bar, the pane and the area are those of `compute`:
-arranging a row changes nothing outside the content area.
-
-```rust
-#[test]
-fn arranging_keeps_the_bar_pane_and_area_of_compute() {
-    for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (2560, 1440), (0, 0)] {
-        for pane_open in [false, true] {
-            let l = compute(w, h, pane_open);
-            for content in [Content::None, Content::Single, Content::Split { ratio: 0.5 }, Content::Split { ratio: 0.8 }] {
-                let a = arrange(w, h, pane_open, content);
-                assert_eq!((a.bar, a.pane, a.area), (l.bar, l.pane, l.content), "{content:?}");
-            }
-        }
-    }
-}
-```
-
-#### No row
-
-With no row selected there are no content views and no divider (D54); the
-area is still there, for the empty view.
-
-```rust
-#[test]
-fn no_row_has_no_content_views() {
-    for pane_open in [false, true] {
-        let a = arrange(1200, 800, pane_open, Content::None);
-        assert_eq!((a.left, a.divider, a.right), (None, None, None));
-        assert_eq!(a.area, compute(1200, 800, pane_open).content);
-    }
-}
-```
-
-#### One page
-
-A single page fills the area: right of the pane when it is open, the whole
-width when it is closed, and under the bar. There is no divider.
-
-```rust
-#[test]
-fn a_single_page_fills_the_area() {
-    let a = arrange(1200, 800, false, Content::Single);
-    assert_eq!(a.left, Some(Rect { x: 0, y: BAR_HEIGHT, width: 1200, height: 800 - BAR_HEIGHT }));
-    assert_eq!((a.divider, a.right), (None, None));
-
-    let a = arrange(1200, 800, true, Content::Single);
-    assert_eq!(a.left, Some(Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT }));
-    assert_eq!((a.divider, a.right), (None, None));
-}
-```
-
-#### Two pages
-
-At 50/50 with the pane closed, the two pages and the divider tile the window
-below the bar, left on the left, and the pages differ by at most a pixel.
-
-```rust
-#[test]
-fn a_split_tiles_the_area_left_on_the_left() {
-    let a = split(1200, 800, false, 0.5);
-    assert_tiles(&a);
-    let (l, r) = (a.left.unwrap(), a.right.unwrap());
-    assert!(l.x < r.x);
-    assert_eq!(l.width + DIVIDER_WIDTH + r.width, 1200);
-    assert!(l.width.abs_diff(r.width) <= 1);
-}
-```
-
-With the pane open, the split starts at the pane's right edge.
-
-```rust
-#[test]
-fn a_split_starts_right_of_the_open_pane() {
-    let a = split(1200, 800, true, 0.5);
-    assert_tiles(&a);
-    assert_eq!(a.left.unwrap().x, PANE_WIDTH);
-    assert_eq!(a.left.unwrap().width + DIVIDER_WIDTH + a.right.unwrap().width, 1200 - PANE_WIDTH);
-    assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1);
-}
-```
-
-At 50/50 the two pages differ by at most a pixel at every window width and
-with the pane open or closed.
-
-```rust
-#[test]
-fn fifty_fifty_is_even_at_every_width() {
-    for pane_open in [false, true] {
-        for w in 300..=3000 {
-            let a = split(w, 800, pane_open, 0.5);
-            assert_tiles(&a);
-            assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
-        }
-    }
-}
-```
-
-Any other ratio gives the left page that share of the width the pages have
-between them.
-
-```rust
-#[test]
-fn a_ratio_is_the_left_pages_share() {
-    let a = split(1206, 800, false, 0.25);
-    assert_tiles(&a);
-    // 1200 pixels between the two pages: 300 on the left, 900 on the right.
-    assert!(a.left.unwrap().width.abs_diff(300) <= 1, "{a:?}");
-    assert!(a.right.unwrap().width.abs_diff(900) <= 1, "{a:?}");
-}
-```
-
-#### Clamping
-
-A ratio of 0 or 1, or past either end, still leaves both pages at least the
-minimum width, at its nearest allowed place: the left page at the minimum for
-0 and below, the right page at the minimum for 1 and above.
-
-```rust
-#[test]
-fn extreme_ratios_leave_both_pages_the_minimum() {
-    for ratio in [0.0, -0.25, -1e9, f64::NEG_INFINITY] {
-        let a = split(1200, 800, false, ratio);
-        assert_tiles(&a);
-        assert_eq!(a.left.unwrap().width, MIN_PAGE_WIDTH, "ratio {ratio}");
-    }
-    for ratio in [1.0, 1.75, 1e9, f64::INFINITY] {
-        let a = split(1200, 800, false, ratio);
-        assert_tiles(&a);
-        assert_eq!(a.right.unwrap().width, MIN_PAGE_WIDTH, "ratio {ratio}");
-    }
-}
-```
-
-NaN is laid out like any other ratio, without panicking: it tiles the area,
-and the pages are at least the minimum where there's room, equal otherwise.
-Which place it gets is not pinned.
-
-```rust
-#[test]
-fn a_nan_ratio_still_lays_out() {
-    for pane_open in [false, true] {
-        for w in [MIN_WIDTH, 700, 1200] {
-            let a = split(w, 800, pane_open, f64::NAN);
-            assert_tiles(&a);
-            assert_minimums(&a);
-        }
-    }
-}
-```
-
-An area too narrow for two minimum pages happens in normal use: at the
-minimum window width with the pane open, the area is 220 pixels. There the
-two pages split the available width equally whatever the ratio, and nothing
-panics.
-
-```rust
-#[test]
-fn a_narrow_area_splits_equally() {
-    for ratio in RATIOS.into_iter().chain([f64::NAN]) {
-        let a = split(MIN_WIDTH, MIN_HEIGHT, true, ratio);
-        assert!(available(a.area) < 2 * MIN_PAGE_WIDTH);
-        assert_tiles(&a);
-        let (l, r) = (a.left.unwrap().width, a.right.unwrap().width);
-        assert_eq!(l + r, MIN_WIDTH - PANE_WIDTH - DIVIDER_WIDTH);
-        assert!(l.abs_diff(r) <= 1, "ratio {ratio}: {a:?}");
-    }
-}
-```
-
-Windows below the minimum, down to zero by zero, are split at the minimum
-size like any other layout, without panicking.
-
-```rust
-#[test]
-fn tiny_windows_split_at_the_minimum() {
-    for pane_open in [false, true] {
-        for ratio in [0.5, 0.0, 1.0] {
-            let a = split(0, 0, pane_open, ratio);
-            assert_eq!(a, split(MIN_WIDTH, MIN_HEIGHT, pane_open, ratio));
-            assert_tiles(&a);
-            assert_minimums(&a);
-        }
-    }
-}
-```
-
-#### Dragging the divider
-
-The divider's drag reports the pointer's x in window coordinates (spike T3).
-`ratio_at` turns it into the ratio whose split centres the divider on x. The
-same x is a different ratio with the pane open, since the area then starts
-at the pane's edge: at x = 700 in a 1200-pixel window, the left page is 697
-pixels with the pane closed and 437 with it open.
-
-```rust
-fn divider_centre(a: &Arrangement) -> f64 {
-    let d = a.divider.unwrap();
-    d.x as f64 + d.width as f64 / 2.0
-}
-
-#[test]
-fn dragging_centres_the_divider_on_the_pointer() {
-    let closed = split(1200, 800, false, ratio_at(1200, false, 700.0));
-    let open = split(1200, 800, true, ratio_at(1200, true, 700.0));
-    assert!((divider_centre(&closed) - 700.0).abs() <= 1.0, "{closed:?}");
-    assert!((divider_centre(&open) - 700.0).abs() <= 1.0, "{open:?}");
-    assert!(closed.left.unwrap().width.abs_diff(697) <= 1, "{closed:?}");
-    assert!(open.left.unwrap().width.abs_diff(437) <= 1, "{open:?}");
-    assert_ne!(ratio_at(1200, false, 700.0), ratio_at(1200, true, 700.0));
-}
-```
-
-Dragging to the area's middle gives 50/50.
-
-```rust
-#[test]
-fn dragging_to_the_middle_is_fifty_fifty() {
-    for (w, pane_open) in [(1200, false), (1200, true), (1921, false), (1921, true)] {
-        let area = compute(w, 800, pane_open).content;
-        let middle = area.x as f64 + area.width as f64 / 2.0;
-        let a = split(w, 800, pane_open, ratio_at(w, pane_open, middle));
-        assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
-    }
-}
-```
-
-`ratio_at` returns a ratio that is on screen: never NaN, and within the range
-the minimum widths allow at the current geometry, so the ratio kept for the
-split is the one the user sees. `ratio_range` is that range where the area has
-room for two minimum pages: from a minimum left page to a minimum right page,
-as shares of the available width. Where it hasn't, there is no range, and
-`ratio_at` returns 0.5. `assert_on_screen` checks a ratio against it, allowing
-for floating-point rounding.
-
-```rust
-fn ratio_range(w: u32, pane_open: bool) -> Option<(f64, f64)> {
-    let avail = available(compute(w, MIN_HEIGHT, pane_open).content);
-    (avail >= 2 * MIN_PAGE_WIDTH).then(|| {
-        let (min, avail) = (MIN_PAGE_WIDTH as f64, avail as f64);
-        (min / avail, (avail - min) / avail)
-    })
-}
-
-fn assert_on_screen(w: u32, pane_open: bool, x: f64, ratio: f64) {
-    const EPSILON: f64 = 1e-9;
-    match ratio_range(w, pane_open) {
-        Some((lo, hi)) => assert!(
-            ratio >= lo - EPSILON && ratio <= hi + EPSILON,
-            "w {w}, pane {pane_open}, x {x}: ratio {ratio} outside {lo}..={hi}"
-        ),
-        None => assert_eq!(ratio, 0.5, "w {w}, pane {pane_open}, x {x}"),
-    }
-}
-```
-
-Dragging to the far left of a 1200-pixel window gives the ratio of a minimum
-left page, not 0; the far right gives that of a minimum right page, not 1.
-Infinite and huge x are the same ends.
-
-```rust
-#[test]
-fn dragging_past_the_ends_gives_the_ends_of_the_range() {
-    for pane_open in [false, true] {
-        let (lo, hi) = ratio_range(1200, pane_open).unwrap();
-        let avail = available(compute(1200, 800, pane_open).content);
-        for x in [-1e9, -1e300, f64::NEG_INFINITY, -1.0, 0.0] {
-            let ratio = ratio_at(1200, pane_open, x);
-            assert!((ratio - lo).abs() < 1e-9, "x {x}: ratio {ratio}, want {lo}");
-            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, MIN_PAGE_WIDTH, "x {x}");
-        }
-        for x in [1e9, 1e300, f64::INFINITY, 1200.0, 5000.0] {
-            let ratio = ratio_at(1200, pane_open, x);
-            assert!((ratio - hi).abs() < 1e-9, "x {x}: ratio {ratio}, want {hi}");
-            assert_eq!(split(1200, 800, pane_open, ratio).left.unwrap().width, avail - MIN_PAGE_WIDTH, "x {x}");
-        }
-    }
-}
-```
-
-A NaN x gives 0.5, at any geometry: wide, narrow, and below the minimum.
-
-```rust
-#[test]
-fn a_nan_drag_gives_fifty_fifty() {
-    for pane_open in [false, true] {
-        for w in [0, MIN_WIDTH, 700, 1200, 2560] {
-            assert_eq!(ratio_at(w, pane_open, f64::NAN), 0.5, "w {w}, pane {pane_open}");
-        }
-    }
-}
-```
-
-Across every x from well left of the window to well right of it, at several
-widths and with the pane open and closed, `ratio_at` gives a ratio on screen,
-and its split centres the divider on x clamped to where the divider can go:
-no closer to either edge of the area than a minimum page and half the
-divider. Over the pane, or left of the window, that is the leftmost place.
-
-```rust
-#[test]
-fn every_drag_centres_the_divider_once_clamped() {
-    let half = DIVIDER_WIDTH as f64 / 2.0;
-    for pane_open in [false, true] {
-        for w in [700, 1000, 1200, 1679, 2560] {
-            let area = compute(w, 800, pane_open).content;
-            assert!(available(area) >= 2 * MIN_PAGE_WIDTH);
-            let lo = area.x as f64 + MIN_PAGE_WIDTH as f64 + half;
-            let hi = (area.x + area.width) as f64 - MIN_PAGE_WIDTH as f64 - half;
-            for step in -400..=(w as i32 + 400) {
-                let x = step as f64 + 0.25;
-                let ratio = ratio_at(w, pane_open, x);
-                assert_on_screen(w, pane_open, x, ratio);
-                let a = split(w, 800, pane_open, ratio);
-                assert_tiles(&a);
-                assert_minimums(&a);
-                let want = x.clamp(lo, hi);
-                assert!((divider_centre(&a) - want).abs() <= 1.0, "x {x}: want {want}: {a:?}");
-            }
-        }
-    }
-}
-```
-
-Where the area is too narrow for two minimum pages, any drag gives 0.5
-without panicking, and the split stays equal.
-
-```rust
-#[test]
-fn dragging_in_a_narrow_area_stays_equal() {
-    for x in [f64::NEG_INFINITY, -100.0, 0.0, 300.0, 370.0, 479.0, 2000.0, f64::INFINITY] {
-        let ratio = ratio_at(MIN_WIDTH, true, x);
-        assert_eq!(ratio, 0.5, "x {x}");
-        let a = split(MIN_WIDTH, MIN_HEIGHT, true, ratio);
-        assert_tiles(&a);
-        assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
-    }
-}
-```
-
-#### The pane and the window
-
-Opening or closing the pane, or resizing the window, keeps the ratio: the left
-page keeps its share of the width the pages have, and the views stay within
-the window.
-
-```rust
-#[test]
-fn the_pane_and_window_size_keep_the_ratio() {
-    for ratio in [0.3, 0.5, 0.7] {
-        for w in [1000, 1200, 1600, 2400] {
-            for h in [MIN_HEIGHT, 800, 1440] {
-                for pane_open in [false, true] {
-                    let a = split(w, h, pane_open, ratio);
-                    assert_tiles(&a);
-                    assert_share(&a, ratio);
-                    for v in [a.left.unwrap(), a.divider.unwrap(), a.right.unwrap()] {
-                        assert!(v.x + v.width <= w && v.y + v.height <= h, "{a:?}");
-                    }
-                }
-            }
-        }
-    }
-}
-```
-
-#### Whole pixels
-
-Every rectangle is in whole pixels, so rounding could drift: a page could
-shrink by a pixel as the window grows, or a pixel could go missing between
-the views. A sweep of every window width from 300 to 3000, with the pane open
-and closed, at each ratio in `RATIOS` and a few heights, checks that it
-doesn't:
-
-- the views tile the area exactly, and stay within the window as laid out
-  (windows below the minimum are laid out at the minimum and clipped);
-- the minimums hold;
-- where the area is wide enough for two minimum pages, the left page has its
-  share of the width to within a pixel (where it isn't, the split is equal,
-  and the share is not checked);
-- as the window widens by a pixel, neither page narrows, and together they
-  widen by exactly that pixel.
-
-```rust
-#[test]
-fn whole_pixels_never_drift_over_window_widths() {
-    for pane_open in [false, true] {
-        for ratio in RATIOS {
-            for h in [MIN_HEIGHT, 900] {
-                let mut before: Option<(u32, u32, u32)> = None;
-                for w in 300..=3000 {
-                    let a = split(w, h, pane_open, ratio);
-                    assert_tiles(&a);
-                    assert_minimums(&a);
-                    if available(a.area) >= 2 * MIN_PAGE_WIDTH {
-                        assert_share(&a, ratio);
-                    }
-                    let laid_out = w.max(MIN_WIDTH);
-                    let (l, r) = (a.left.unwrap(), a.right.unwrap());
-                    assert!(r.x + r.width <= laid_out && r.y + r.height <= h.max(MIN_HEIGHT), "{a:?}");
-                    if let Some((lw, rw, area_w)) = before {
-                        assert!(l.width >= lw && r.width >= rw, "w {w}, ratio {ratio}: {a:?}");
-                        assert_eq!(l.width + r.width - (lw + rw), a.area.width - area_w, "w {w}, ratio {ratio}");
-                    }
-                    before = Some((l.width, r.width, a.area.width));
-                }
-            }
-        }
-    }
-}
-```
-
-A single page and no row are swept the same way: at every width, a single
-page is exactly the area, and no row has no views.
-
-```rust
-#[test]
-fn single_and_none_hold_at_every_width() {
-    for pane_open in [false, true] {
-        for w in 300..=3000 {
-            let area = compute(w, 800, pane_open).content;
-            let a = arrange(w, 800, pane_open, Content::Single);
-            assert_eq!((a.left, a.divider, a.right), (Some(area), None, None));
-            let a = arrange(w, 800, pane_open, Content::None);
-            assert_eq!((a.area, a.left, a.divider, a.right), (area, None, None, None));
-        }
-    }
-}
-```
-
-#### Very wide windows
-
-No window is this wide, but nothing in the arithmetic should overflow or
-panic on the way to `u32::MAX`. At widths doubling from 3000 up to the
-largest, and at the largest itself, every row tiles its area, the minimums
-hold, and every drag gives a ratio on screen.
-
-```rust
-#[test]
-fn very_wide_windows_still_tile() {
-    let widths = std::iter::successors(Some(3000u32), |w| w.checked_mul(2))
-        .chain([u32::MAX - 1, u32::MAX]);
-    for w in widths {
-        for pane_open in [false, true] {
-            let area = compute(w, 800, pane_open).content;
-            assert_eq!(arrange(w, 800, pane_open, Content::Single).left, Some(area));
-            for ratio in RATIOS.into_iter().chain([f64::NAN]) {
-                let a = split(w, 800, pane_open, ratio);
-                assert_tiles(&a);
-                assert_minimums(&a);
-            }
-            for x in [f64::NEG_INFINITY, 0.0, w as f64 / 2.0, w as f64, f64::INFINITY, f64::NAN] {
-                let ratio = ratio_at(w, pane_open, x);
-                assert_on_screen(w, pane_open, x, ratio);
-                let a = split(w, 800, pane_open, ratio);
-                assert_tiles(&a);
-                assert_minimums(&a);
-            }
-        }
-    }
-}
-```
-
-## IPC: tests
-
-These tests check that each view's messages are a closed set: the known
-messages parse, and anything else (unknown types or fields, wrong types,
-other JSON shapes, oversized text) is dropped.
-
-### The pane
-
-The pane's messages are the navigator's rows operations (D37, D40, D41,
-D43): `ready`, `select` a row, `new`, `move` a row to a place, `pair` a page
-into a row on a side, `unpair` a row, and `close` a page. Each shape parses
-into its variant, with its fields as given. A side is `left` or `right`,
-read into the navigator's own `ui::Side`.
-
-```rust
-use crate::ui::Side;
-
-#[test]
-fn each_pane_message_parses() {
-    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready));
-    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
-    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New));
-    assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":0}"#), Some(PaneMessage::Move { row: "e4".into(), to: 0 }));
-    assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":7}"#), Some(PaneMessage::Move { row: "e4".into(), to: 7 }));
-    assert_eq!(
-        parse_pane(r#"{"type":"pair","page":"e3","row":"e2","side":"left"}"#),
-        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Left })
-    );
-    assert_eq!(
-        parse_pane(r#"{"type":"pair","page":"e3","row":"e2","side":"right"}"#),
-        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Right })
-    );
-    assert_eq!(parse_pane(r#"{"type":"unpair","row":"e2"}"#), Some(PaneMessage::Unpair { row: "e2".into() }));
-    assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
-    // Fields in another order are the same message.
-    assert_eq!(
-        parse_pane(r#"{"side":"right","row":"e2","page":"e3","type":"pair"}"#),
-        Some(PaneMessage::Pair { page: "e3".into(), row: "e2".into(), side: Side::Right })
-    );
-    // The longest id `valid_id` takes: nine digits.
-    assert_eq!(parse_pane(r#"{"type":"close","page":"e999999999"}"#), Some(PaneMessage::Close { page: "e999999999".into() }));
-}
-```
-
-Every id a pane message carries, a row's or a page's, is checked by
-`valid_id`: `e` and one to nine digits, not starting with 0. Each field that
-holds an id is tried with each bad id, while the message's other fields are
-good, so a check left off any one field fails here.
-
-```rust
-// Ids `valid_id` refuses: empty, no digits, no `e`, a leading zero, ten
-// digits, a capital, a sign, a path, spaces, other characters after the
-// digits, and a non-ASCII digit.
-const BAD_IDS: &[&str] =
-    &["", "e", "1", "x1", "e0", "e01", "e1234567890", "E1", "e-1", "e+1", "../etc", " e1", "e1 ", "e1x", "e1/2", "e١"];
-
-#[test]
-fn every_id_field_is_checked() {
-    for bad in BAD_IDS {
-        let id = serde_json::to_string(bad).unwrap();
-        let messages = [
-            format!(r#"{{"type":"select","row":{id}}}"#),
-            format!(r#"{{"type":"move","row":{id},"to":0}}"#),
-            format!(r#"{{"type":"pair","page":{id},"row":"e2","side":"left"}}"#),
-            format!(r#"{{"type":"pair","page":"e3","row":{id},"side":"left"}}"#),
-            format!(r#"{{"type":"unpair","row":{id}}}"#),
-            format!(r#"{{"type":"close","page":{id}}}"#),
-        ];
-        for raw in &messages {
-            assert_eq!(parse_pane(raw), None, "{raw}");
-        }
-    }
-    // An id must be a string.
-    assert_eq!(parse_pane(r#"{"type":"select","row":2}"#), None);
-    assert_eq!(parse_pane(r#"{"type":"close","page":null}"#), None);
-    assert_eq!(parse_pane(r#"{"type":"close","page":["e1"]}"#), None);
-}
-```
-
-A side is exactly `left` or `right`; anything else, in another case or of
-another type, is refused. A place to move a row to is a non-negative
-integer; a negative number, a fraction, a number written as a float, a
-string or a missing place is refused.
-
-```rust
-#[test]
-fn a_bad_side_is_refused() {
-    for side in [r#""Left""#, r#""RIGHT""#, r#""middle""#, r#""""#, r#""l""#, "0", "1", "true", "null", r#"["left"]"#] {
-        let raw = format!(r#"{{"type":"pair","page":"e3","row":"e2","side":{side}}}"#);
-        assert_eq!(parse_pane(&raw), None, "{raw}");
-    }
-    assert_eq!(parse_pane(r#"{"type":"pair","page":"e3","row":"e2"}"#), None, "a missing side");
-}
-
-#[test]
-fn a_bad_place_is_refused() {
-    for to in ["-1", "-0.5", "1.5", "1.0", "1e2", r#""1""#, "null", "true", "[1]"] {
-        let raw = format!(r#"{{"type":"move","row":"e2","to":{to}}}"#);
-        assert_eq!(parse_pane(&raw), None, "{raw}");
-    }
-    assert_eq!(parse_pane(r#"{"type":"move","row":"e2"}"#), None, "a missing place");
-}
-```
-
-A message with a field its variant doesn't have is refused, the field-less
-`ready` and `new` included, and so is one missing a field it needs.
-
-```rust
-#[test]
-fn extra_or_missing_fields_are_refused() {
-    for raw in [
-        r#"{"type":"ready","row":"e2"}"#,
-        r#"{"type":"new","kind":"page"}"#,
-        r#"{"type":"new","url":"https://example.com"}"#,
-        r#"{"type":"select","row":"e2","side":"left"}"#,
-        r#"{"type":"select","row":"e2","page":"e1"}"#,
-        r#"{"type":"move","row":"e2","to":0,"folder":"x"}"#,
-        r#"{"type":"pair","page":"e3","row":"e2","side":"left","to":0}"#,
-        r#"{"type":"unpair","row":"e2","side":"left"}"#,
-        r#"{"type":"close","page":"e1","row":"e2"}"#,
-        r#"{"type":"close","page":"e1","id":"e1"}"#,
-        r#"{"type":"select"}"#,
-        r#"{"type":"select","page":"e1"}"#,
-        r#"{"type":"move","to":0}"#,
-        r#"{"type":"pair","row":"e2","side":"left"}"#,
-        r#"{"type":"pair","page":"e3","side":"left"}"#,
-        r#"{"type":"unpair"}"#,
-        r#"{"type":"close"}"#,
-        r#"{"type":"close","row":"e2"}"#,
-    ] {
-        assert_eq!(parse_pane(raw), None, "{raw}");
-    }
-}
-```
-
-The pane's old messages are gone: `show`, `new-page`, `new-terminal`,
-`delete`, and `close` by `id`. Their names in other cases, and the variant
-names as Rust spells them, are refused too, as are other views' messages:
-the bar's are not accepted from the pane, nor the pane's from the bar.
-
-```rust
-#[test]
-fn old_and_other_messages_are_refused() {
-    for raw in [
-        r#"{"type":"show","id":"e3"}"#,
-        r#"{"type":"new-page"}"#,
-        r#"{"type":"new-terminal"}"#,
-        r#"{"type":"delete","id":"e3"}"#,
-        r#"{"type":"close","id":"e3"}"#,
-        r#"{"type":"New"}"#,
-        r#"{"type":"Select","row":"e2"}"#,
-        r#"{"type":"SELECT","row":"e2"}"#,
-        r#"{"type":"new_terminal"}"#,
-        r#"{"type":"navigate","input":"x"}"#,
-        r#"{"type":"toggle-pane"}"#,
-        r#"{"type":"input","data":"x"}"#,
-    ] {
-        assert_eq!(parse_pane(raw), None, "{raw}");
-    }
-    for raw in [r#"{"type":"select","row":"e2"}"#, r#"{"type":"new"}"#, r#"{"type":"close","page":"e1"}"#] {
-        assert_eq!(parse(raw), None, "the bar can't send pane messages: {raw}");
-        assert_eq!(parse_terminal(raw), None, "a terminal can't send pane messages: {raw}");
-    }
-}
-```
-
-### The terminal
-
-A terminal's messages parse, and sizes, extra fields, negative numbers and
-other views' messages are dropped. Pastes may be larger than keystrokes,
-and escapes in a paste don't count against its size.
-
-```rust
-
-#[test]
-fn terminal_messages_are_a_closed_set_with_limits() {
-    assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\r"}"#), Some(TerminalMessage::Input { data: "ls\r".into() }));
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":0,"rows":24}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
-    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert_eq!(parse_terminal(&big), None);
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
-    assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
-    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
-    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
-}
-```
-
-### Sizes
-
-Realistic sizes are accepted: a long address, a large paste. A paste of
-exactly the limit parses, even with every character escaped, and one byte
-over is dropped. A terminal message far larger than any paste could be is
-dropped by its size alone, though it is valid JSON. Acknowledgements and
-terminal sizes are accepted up to their limits and dropped past them.
-
-```rust
-#[test]
-fn realistic_sizes_are_accepted() {
-    // A long but ordinary address, and a large paste.
-    let url = format!("https://example.com/?q={}", "a".repeat(4000));
-    let raw = format!(r#"{{"type":"navigate","input":"{url}"}}"#);
-    assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url }));
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(200 * 1024));
-    assert!(parse_terminal(&paste).is_some());
-}
-
-#[test]
-fn the_largest_paste_parses_even_with_every_character_escaped() {
-    let at_limit = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES));
-    assert!(parse_terminal(&at_limit).is_some(), "a paste of exactly the limit");
-    let over = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
-    assert_eq!(parse_terminal(&over), None, "a paste over the limit");
-    // Six bytes of JSON for each byte of text.
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
-    assert!(escaped.len() > 6 * MAX_PASTE_BYTES);
-    assert!(parse_terminal(&escaped).is_some());
-}
-
-#[test]
-fn oversized_terminal_messages_are_dropped_before_parsing() {
-    // Valid JSON with a tiny payload, but far larger than any message may be.
-    let huge = format!(r#"{{"type":"ack","bytes":1}}{}"#, " ".repeat(7 * MAX_PASTE_BYTES));
-    assert!(serde_json::from_str::<serde_json::Value>(&huge).is_ok());
-    assert_eq!(parse_terminal(&huge), None);
-}
-
-#[test]
-fn acknowledgements_and_sizes_are_bounded() {
-    let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
-    assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
-    assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
-    let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
-    assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
-    assert_eq!(resize(1001, 24), None);
-    assert_eq!(resize(80, 501), None);
-    assert_eq!(resize(80, 0), None);
-    assert_eq!(resize(1001, 501), None);
-}
-```
-
-### The navigation bar
-
-Each of the bar's messages parses. Malformed JSON, unknown types, extra
-fields, a missing `type`, a non-string or missing `input`, and a blank
-`input` are dropped.
-
-```rust
-#[test]
-fn accepts_each_known_message() {
-    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
-    assert_eq!(parse(r#"{"type":"back"}"#), Some(ChromeMessage::Back));
-    assert_eq!(parse(r#"{"type":"forward"}"#), Some(ChromeMessage::Forward));
-    assert_eq!(parse(r#"{"type":"reload"}"#), Some(ChromeMessage::Reload));
-    assert_eq!(parse(r#"{"type":"stop"}"#), Some(ChromeMessage::Stop));
-    assert_eq!(
-        parse(r#"{"type":"navigate","input":"example.com"}"#),
-        Some(ChromeMessage::Navigate { input: "example.com".into() })
-    );
-}
-
-#[test]
-fn drops_malformed_json() {
-    for raw in ["", "{", "null", "[]", "\"back\"", "{\"type\":", "{type:'back'}"] {
-        assert_eq!(parse(raw), None, "{raw}");
-    }
-}
-
-#[test]
-fn drops_unknown_types_and_fields() {
-    assert_eq!(parse(r#"{"type":"run-shell","cmd":"rm -rf /"}"#), None);
-    assert_eq!(parse(r#"{"type":"back","extra":1}"#), None);
-    assert_eq!(parse(r#"{"type":"navigate","input":"a","target":"x"}"#), None);
-    assert_eq!(parse(r#"{"kind":"back"}"#), None);
-}
-
-#[test]
-fn drops_wrong_types() {
-    assert_eq!(parse(r#"{"type":"navigate","input":42}"#), None);
-    assert_eq!(parse(r#"{"type":"navigate"}"#), None);
-    assert_eq!(parse(r#"{"type":"navigate","input":"   "}"#), None);
-}
-```
-
-### Shapes other than an object with a string `type`
-
-For each view, the array forms serde's tagged enums would otherwise accept
-are dropped, as are scalars, `null`, and objects whose `type` is not a
-string. Each test first checks that the object form of the same messages
-parses, so a test can't pass by dropping everything. The list of shapes is
-shared; its comment says what it holds.
-
-```rust
-// Shapes other than a JSON object with a string `type`: arrays (which
-// serde's internally tagged enums would read as `[type, fields...]`),
-// scalars, null, and objects whose `type` is not a string.
-const NOT_AN_OBJECT_WITH_A_STRING_TYPE: &[&str] = &[
-    "\"ready\"",
-    "42",
-    "null",
-    "true",
-    "false",
-    "[]",
-    r#"{"type":1}"#,
-    r#"{"type":null}"#,
-    r#"{"type":true}"#,
-    r#"{"type":["ready"]}"#,
-    r#"{"type":{"ready":null}}"#,
-];
-
-#[test]
-fn bar_drops_messages_that_are_not_objects_with_a_string_type() {
-    // Positive control: the object forms of the same messages parse.
-    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
-    assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into() }));
-    for raw in [r#"["ready"]"#, r#"["back"]"#, r#"["toggle-pane"]"#, r#"["navigate","example.com"]"#] {
-        assert_eq!(parse(raw), None, "array form must be dropped: {raw}");
-    }
-    for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
-        assert_eq!(parse(raw), None, "{raw}");
-    }
-}
-
-#[test]
-fn pane_drops_messages_that_are_not_objects_with_a_string_type() {
-    // Positive control: the object forms of the same messages parse.
-    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready));
-    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New));
-    assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
-    assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
-    assert_eq!(parse_pane(r#"{"type":"move","row":"e2","to":0}"#), Some(PaneMessage::Move { row: "e2".into(), to: 0 }));
-    assert_eq!(
-        parse_pane(r#"{"type":"pair","page":"e1","row":"e2","side":"left"}"#),
-        Some(PaneMessage::Pair { page: "e1".into(), row: "e2".into(), side: Side::Left })
-    );
-    for raw in [
-        r#"["ready"]"#,
-        r#"["new"]"#,
-        r#"["select","e2"]"#,
-        r#"["close","e1"]"#,
-        r#"["move","e2",0]"#,
-        r#"["pair","e1","e2","left"]"#,
-        r#"["unpair","e2"]"#,
-    ] {
-        assert_eq!(parse_pane(raw), None, "array form must be dropped: {raw}");
-    }
-    for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
-        assert_eq!(parse_pane(raw), None, "{raw}");
-    }
-}
-
-#[test]
-fn terminal_drops_messages_that_are_not_objects_with_a_string_type() {
-    // Positive control: the object forms of the same messages parse.
-    assert_eq!(parse_terminal(r#"{"type":"ready"}"#), Some(TerminalMessage::Ready));
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
-    assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\n"}"#), Some(TerminalMessage::Input { data: "ls\n".into() }));
-    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x"}"#), Some(TerminalMessage::Paste { data: "x".into() }));
-    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":5}"#), Some(TerminalMessage::Ack { bytes: 5 }));
-    for raw in [r#"["ready"]"#, r#"["resize",80,24]"#, r#"["input","ls\n"]"#, r#"["paste","x"]"#, r#"["ack",5]"#] {
-        assert_eq!(parse_terminal(raw), None, "array form must be dropped: {raw}");
-    }
-    for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
-        assert_eq!(parse_terminal(raw), None, "{raw}");
-    }
-}
-```
-
-### Oversized bar messages
-
-A navigate whose input is longer than a URL may be is dropped, and so is a
-message that is valid apart from its size.
-
-```rust
-#[test]
-fn drops_oversized_input() {
-    let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL_BYTES + 1));
-    assert_eq!(parse(&long_url), None);
-    // Valid apart from its size: only the size check can drop it.
-    let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&huge).is_ok(), true);
-    assert_eq!(parse(&huge), None);
-}
-```
-
-## Navigation: tests
-
-These tests play the engine's part: they mark the user's navigations,
-commit pages and cancel loads, and check what the navigator reports.
-
-### The committed page
-
-A new navigator has no page; a commit makes its URL the page showing, and
-the next commit replaces it. This fails if a commit stops recording its URL.
-
-```rust
-#[test]
-fn the_committed_page_is_the_last_commit() {
-    let mut n = ViewNavigator::default();
-    assert_eq!(n.committed(), None);
-    n.commit("https://a.example/");
-    n.commit("https://b.example/");
-    assert_eq!(n.committed(), Some("https://b.example/"));
-}
-```
-
-### The user's mark
-
-The first commit is the user's, since nothing had loaded; after it, a commit
-is the user's only when the mark was set, and the mark is used up by it.
-This fails if the mark outlives the commit (every later page commit would
-save) or isn't reported (the user's commit wouldn't save, D58).
-
-```rust
-#[test]
-fn a_commit_is_the_users_when_marked_or_first() {
-    let mut n = ViewNavigator::default();
-    assert!(n.commit("https://a.example/"), "the first commit");
-    assert!(!n.commit("https://b.example/"), "a page's own commit");
-    n.user_started();
-    assert!(n.commit("https://c.example/"), "the user's commit");
-    assert!(!n.commit("https://d.example/"), "the mark was used up");
-}
-```
-
-A stopped or failed load clears the mark, so the page's next commit isn't
-taken as the user's. This fails if `cancel` leaves the mark.
-
-```rust
-#[test]
-fn cancel_clears_the_mark() {
-    let mut n = ViewNavigator::default();
-    n.commit("https://a.example/");
-    n.user_started();
-    n.cancel();
-    assert!(!n.commit("https://b.example/"));
 }
 ```
