@@ -1072,7 +1072,7 @@ Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
 page's view destroys it; dropping a terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
-so does the window.
+on Linux, where the main window is the full-screen one, so does the window.
 
 ```rust
 impl Browser {
@@ -1378,14 +1378,17 @@ focused page is the only one that may go full screen (`may_full_screen`,
 D20); in a pair, the other page is dimmed (D56), and otherwise nothing is;
 and the focused page is given the keyboard.
 
-While a page of the selected row is full screen, the views are arranged
-for that instead (`arrange_full_screen`, under "Full screen").
+While a page of the selected row is full screen in the main window (on
+Linux), the views are arranged for that instead (`arrange_full_screen`,
+under "Full screen"). Where the engine moves it to a window of its own (on
+macOS, `wrapper::FULL_SCREEN_OWN_WINDOW`), the layout stays as it is and
+that page's view is left alone (`place_pages`).
 
 ```rust
 impl Browser {
     fn arrange(&mut self) {
         let shown = self.shown();
-        if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p)) {
+        if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p) && !wrapper::FULL_SCREEN_OWN_WINDOW) {
             self.arrange_full_screen(&page);
             return;
         }
@@ -1470,6 +1473,9 @@ impl Browser {
 
     fn place_pages(&self, shown: &[String], places: [Option<Rect>; 2], area: Rect, focus: Option<&String>) {
         for (id, running) in &self.running {
+            if wrapper::FULL_SCREEN_OWN_WINDOW && self.full_screen.as_ref() == Some(id) {
+                continue;
+            }
             match shown.iter().position(|s| s == id).and_then(|i| places[i]) {
                 Some(r) => wrapper::set_bounds(running.view(), r),
                 None => wrapper::set_bounds_offscreen(running.view(), area),
@@ -1524,11 +1530,13 @@ impl Browser {
 
 ### Full screen
 
-A page may go full screen (D20, D66), and while it is, it has the whole
-window and nothing else of the browser's is on screen: the bar, the pane,
-the divider and the dimming are hidden, and every other view, the other
-page of a pair included, is moved off the window as hidden pages are. The
-page keeps the keyboard and stays the one page that may be full screen.
+A page may go full screen (D20, D66). On macOS the engine moves it to a
+window of its own and the main window is left as it is (under "Arranging
+the views"). On Linux it stays in the main window, and while it is full
+screen it has the whole window and nothing else of the browser's is on
+screen: the bar, the pane, the divider and the dimming are hidden, and
+every other view, the other page of a pair included, is moved off the
+window as hidden pages are. The page keeps the keyboard and stays the one page that may be full screen.
 Leaving full screen arranges the views as before (`arrange`), since nothing
 about the layout was changed but where the views were put: the pane's
 state, the selected row and the split are as they were.

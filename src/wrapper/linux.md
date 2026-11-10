@@ -614,9 +614,13 @@ pub fn allow_full_screen(view: &WebView, on: bool) {
 What `main.rs` hears of full screen is a `FullScreen` (`wrapper/mod.md`).
 The handlers live as long as the view, so, as with `UrlWatch`, the
 `FullScreenWatch` returned holds nothing; on macOS it holds an observer.
+`FULL_SCREEN_OWN_WINDOW` tells `main.rs` that the page stays in the main
+window, which goes full screen with it, so `main.rs` lays the window out
+for it (`arrange_full_screen`).
 
 ```rust
 pub struct FullScreenWatch;
+pub const FULL_SCREEN_OWN_WINDOW: bool = false;
 ```
 
 WebKit does the rest (D66). When a page goes full screen, WebKit emits the

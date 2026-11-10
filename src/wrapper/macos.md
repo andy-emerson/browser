@@ -345,11 +345,17 @@ observer, and removes it when dropped, as `UrlWatch` does, but only if it
 was added: removing an observer that was never added raises an exception.
 Before macOS 13 the property doesn't exist, the observer isn't added,
 nothing is reported, and the page goes full screen without the backstop;
-that gap is accepted until it is checked. Unchecked on a Mac: that
-`main.rs` giving the page the whole window while it is full screen
-(`arrange_full_screen`), which sets the view's frame while WebKit has it in
-its own window, and arranging the views again when full screen ends,
-don't disturb WebKit's layout or where it puts the view back.
+that gap is accepted until it is checked.
+
+`FULL_SCREEN_OWN_WINDOW` tells `main.rs` that WebKit moves the page to a
+window of its own, so `main.rs` leaves the main window's layout as it is
+and doesn't touch that page's view while it is full screen. Unchecked on a
+Mac: that arranging the other views meanwhile, and again when full screen
+ends, doesn't disturb where WebKit puts the view back.
+
+```rust
+pub const FULL_SCREEN_OWN_WINDOW: bool = true;
+```
 
 ```rust
 pub struct FullScreenWatch {
