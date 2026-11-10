@@ -137,8 +137,9 @@ pub struct Row {
 ```
 
 `pages` gives a row's pages, left first, and `ids` every id a row holds, its
-own first. Every search below for a page goes through `pages`, so no search
-can forget the right half.
+own first. The searches that read a page by id (`page`, `row_of`) and the
+id count in `from_rows` go through them, so those can't forget the right
+half.
 
 ```rust
 impl Row {
@@ -490,12 +491,19 @@ impl Navigator {
 
 ### Titles and URLs
 
-A page's title and URL come from the page, through its view. A title is
-kept to 200 characters, counted as characters so cutting never splits one,
-and a URL to 8 KiB, counted in bytes.
+A page's title and URL come from the page, through its view, so both are
+bounded before they are kept. A title is kept to 200 characters, counted as
+characters so cutting never splits one.
 
 ```rust
 pub const MAX_TITLE_CHARS: usize = 200;
+```
+
+A URL is kept to 8 KiB, counted in bytes. The same number bounds the text
+the bar sends for a typed address (`MAX_URL_BYTES`, under the messages
+below).
+
+```rust
 pub const MAX_URL: usize = 8 * 1024;
 ```
 
@@ -1137,22 +1145,33 @@ pub enum TerminalMessage {
 
 Every message has a size limit, checked before it is parsed, so a view can't
 make Rust parse an arbitrarily large string. Messages from the navigation
-bar and the menu pane are at most 16 KiB, and a URL in a navigate message
-is at most the longest URL a page keeps (`MAX_URL`).
+bar and the menu pane are at most 16 KiB.
 
 ```rust
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+```
+
+A URL in a navigate message is at most the longest URL a page keeps
+(`MAX_URL`), so typed text is bounded by the same number as a page's
+URL.
+
+```rust
 pub const MAX_URL_BYTES: usize = MAX_URL;
 ```
 
-A terminal sends two kinds of text, with separate limits: typed text
-(keystrokes) up to 64 KiB, and pasted text up to 1 MiB. The paste limit is
-also given to the terminal page itself (`wrapper::build_terminal` puts it in
+A terminal sends two kinds of text, with separate limits. Typed text
+(keystrokes) is at most 64 KiB.
+
+```rust
+pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
+```
+
+Pasted text is at most 1 MiB. The paste limit is also given to the terminal
+page itself (`wrapper::build_terminal` puts it in
 `window.ubLimits.maxPaste`), so the page knows the largest paste Rust will
 take.
 
 ```rust
-pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 ```
 
