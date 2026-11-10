@@ -227,11 +227,17 @@ use regex::RegexBuilder;
 
 The tests can't run WebKit, so they apply the rules with a small model of
 how WebKit does. `matches` runs one of the rules' patterns, ignoring case
-as WebKit does by default.
+as WebKit does by default. Each pattern is compiled once and kept, since
+the grid below runs every pattern thousands of times.
 
 ```rust
 fn matches(pattern: &str, url: &str) -> bool {
-    RegexBuilder::new(pattern).case_insensitive(true).build().unwrap().is_match(url)
+    static BUILT: std::sync::Mutex<Vec<(String, regex::Regex)>> = std::sync::Mutex::new(Vec::new());
+    let mut built = BUILT.lock().unwrap();
+    if !built.iter().any(|(p, _)| p == pattern) {
+        built.push((pattern.to_string(), RegexBuilder::new(pattern).case_insensitive(true).build().unwrap()));
+    }
+    built.iter().find(|(p, _)| p == pattern).unwrap().1.is_match(url)
 }
 ```
 
