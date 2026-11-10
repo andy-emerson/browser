@@ -1066,7 +1066,8 @@ ZSH = "/usr/bin/zsh -f"
 
 def scenario_terminal():
     """M2: New makes a terminal (D43); input, output, resize, full-screen
-    programs work; typing exit closes the terminal (D53), removing it (D41)."""
+    programs work; closing the terminal ends its shell (D53), removing it
+    (D41)."""
     data = WORK / f"term-{time.time_ns()}"
     log = run_browser(None, ms=6000, data_dir=data, extra={
         "UB_TEST_SHELL": BASH,
@@ -1105,13 +1106,6 @@ def scenario_terminal():
     sc = screens(log)
     check("the default shell starts", sc and "default-4" in sc[-1], sc[-1:])
 
-    # Full-screen programs: a screenshot of top, for the record.
-    def top():
-        window_id()
-        time.sleep(3.5)
-        screenshot("m2-top")
-    run_browser(None, ms=5000, extra={"UB_TEST_SHELL": BASH, **script(NEW, (1800, "type", "top\r"))}, during=top)
-
     # A shell that can't start, or ends at once, closes its terminal and
     # says so in the bar if it was an error (D53): see scenario_shell_end.
 
@@ -1123,36 +1117,23 @@ def scenario_terminal():
     sc = screens(log)
     check("Ctrl-C stops endless output promptly, and the shell responds", sc and "after-42" in sc[-1], sc[-1][-300:] if sc else sc)
 
-    # Typing exit closes that terminal (D53), exactly as its close button
-    # does: the page is removed, and its row with it (D41), and as it was
-    # the selected row, nothing is selected afterwards (D54). The same steps
-    # are run twice, ending e1 once by typing exit and once by the pane's
-    # close, and the two outcomes are compared. The shell's PID, printed by
-    # the shell itself, is watched from outside the browser while it still
-    # runs.
-    close_run = exit_or_close("close")
-    exit_run = exit_or_close("exit")
-    for r in (close_run, exit_run):
-        check(f"control ({r['how']}): the shell ran a command and reported its PID, which was running",
-              r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
-        check(f"control ({r['how']}): the browser was still running when the shell was observed",
-              r["browser_running"], r["browser_running"])
-        check(f"control ({r['how']}): before the end, the file held both terminals",
-              [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
-    empty = (None, [], ["e3"])  # nothing selected or shown; e3 still runs
-    check("control: closing e1 stops it and shows the empty view (its row goes, D41, D54)",
-          close_run["stopped"] == ["e1"] and close_run["final"] == empty, (close_run["stopped"], close_run["final"]))
-    check("control: closing the terminal ends its shell", close_run["gone_after"], close_run["proc"])
-    check("control: closing removes the page and its row from the file",
-          nav_shape(parse_nav(close_run["nav"])) == [("e4", ["e3"])], close_run["nav"])
-    check("typing exit logs the page stopped", exit_run["stopped"] == ["e1"], exit_run["stopped"])
-    check("typing exit changes what is shown as close does",
-          exit_run["final"] is not None and exit_run["final"] == close_run["final"], (exit_run["final"], close_run["final"]))
-    check("after exit the page and its row are removed from the file, as close removes them",
-          nav_shape(parse_nav(exit_run["nav"])) == [("e4", ["e3"])], exit_run["nav"])
-    check("typing exit ends the shell process", exit_run["gone_after"], exit_run["proc"])
-    check("the ended terminal's screen is never read again (no screen of e1 after it stopped)",
-          exit_run["dead_screens"] == [], exit_run["dead_screens"])
+    # Closing a terminal ends its shell (D53): the page is removed, and its
+    # row with it (D41), and as it was the selected row, nothing is selected
+    # afterwards (D54). The shell's PID, printed by the shell itself, is
+    # watched from outside the browser while it still runs. (That typing
+    # exit does the same is shell-end's.)
+    r = close_terminal_run()
+    check("close: control: the shell ran a command and reported its PID, which was running",
+          r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
+    check("close: control: the browser was still running when the shell was observed",
+          r["browser_running"], r["browser_running"])
+    check("close: control: before the close, the file held both terminals",
+          [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
+    check("closing e1 stops it and shows the empty view (its row goes, D41, D54)",
+          r["stopped"] == ["e1"] and r["final"] == (None, [], ["e3"]), (r["stopped"], r["final"]))
+    check("closing the terminal ends its shell", r["gone_after"], r["proc"])
+    check("closing removes the page and its row from the file",
+          nav_shape(parse_nav(r["nav"])) == [("e4", ["e3"])], r["nav"])
 
 
 def proc_state(pid):
@@ -1163,13 +1144,11 @@ def proc_state(pid):
         return None
 
 
-def exit_or_close(how):
+def close_terminal_run():
     """Two terminals in two rows (e1 in e2, e3 in e4); row e2 selected again
-    after New made e4; e1's shell prints its PID; then e1 is ended by typing
-    exit (`how` = "exit") or by the pane's close. Returns what was
-    observed."""
-    data = WORK / f"exit-{how}-{time.time_ns()}"
-    end = (4600, "type", "exit\r") if how == "exit" else (4600, "pane", {"type": "close", "page": "e1"})
+    after New made e4; e1's shell prints its PID; then e1 is closed by the
+    pane's close. Returns what was observed."""
+    data = WORK / f"close-{time.time_ns()}"
     seen = {"pid": None, "alive_before": False, "proc": [], "gone_after": False, "browser_running": False,
             "nav_before": ""}
     before = set(WORK.glob("events-*.log"))
@@ -1200,7 +1179,7 @@ def exit_or_close(how):
         state = proc_state(pid)
         seen["proc"].append(("before", state))
         seen["alive_before"] = state is not None and state != "Z"
-        # The exit or close is at 4.6 s; look 1.9 s after it, before the
+        # The close is at 4.6 s; look 1.9 s after it, before the
         # browser quits at 8 s.
         time.sleep(max(0, start + 6.5 - time.time()))
         state = proc_state(pid)
@@ -1214,18 +1193,13 @@ def exit_or_close(how):
                  (2600, "screen", ""),
                  (3000, "pane", {"type": "new"}),
                  (3800, "pane", {"type": "select", "row": "e2"}),
-                 end,
-                 (7000, "screen", ""))})
+                 (4600, "pane", {"type": "close", "page": "e1"}))})
     ev = events(log)
     arr = arranges(ev)
-    i_stop = next((i for i, e in enumerate(ev) if e["event"] == "entry-stopped"), len(ev))
     f = data / "navigator.toml"
     seen.update({
-        "how": how,
         "stopped": [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped"],
         "final": (arr[-1]["selected"], arr[-1]["shown"], sorted(arr[-1]["running"])) if arr else None,
-        "dead_screens": [e["detail"]["text"][-120:] for e in ev[i_stop:]
-                         if e["event"] == "screen" and e["detail"]["entry"] == "e1"],
         "nav": f.read_text() if f.exists() else "",
     })
     return seen
