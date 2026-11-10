@@ -25,7 +25,7 @@ const HOOKS: &[&str] = &[
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+    memchr::memmem::find(hay, needle.as_bytes()).is_some()
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn the_binary_holds_the_test_hooks_only_in_a_test_hooks_build() {
 // the definition the page used to carry.
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    hay[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+    memchr::memmem::find(&hay[from..], needle).map(|i| i + from)
 }
 
 fn terminal_page(bin: &[u8]) -> Option<&[u8]> {

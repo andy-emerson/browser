@@ -45,6 +45,9 @@ block2 = "0.6"
 
 [dev-dependencies]
 regex = "1"
+# Test-only: fast substring search of the built binary (tests/test_hooks.rs).
+# Already in the tree through regex.
+memchr = "2"
 # Test-only: prints parsed Rust back as tokens (tests/no_timers.rs).
 quote = "1"
 # Test-only cross-check of the tangler against a real CommonMark parser
@@ -53,3 +56,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Test-only check that every code block is complete items (D63,
 # tests/complete_items.rs). Never used by the browser or build.rs.
 syn = { version = "2", features = ["full"] }
+
+# The binary search in tests/test_hooks.rs is slow unoptimised.
+[profile.dev.package.memchr]
+opt-level = 3

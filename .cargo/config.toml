@@ -1,0 +1,3 @@
+# Unit tests mostly wait (pty settle windows), so run them on more threads.
+[env]
+RUST_TEST_THREADS = "16"

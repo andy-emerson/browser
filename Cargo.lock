@@ -2365,6 +2365,7 @@ dependencies = [
  "filedescriptor",
  "gtk",
  "libc",
+ "memchr",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",
