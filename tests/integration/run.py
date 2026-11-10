@@ -109,9 +109,21 @@ MISSING = "<missing>"
 
 
 def events(log):
+    """The events in `log`, a file the browser may still be writing. A last
+    line without its newline is one being written: the read is retried a
+    few times for it to be finished, and if it still isn't, that line alone
+    is left out. Every complete line must be JSON: a bad one still raises."""
     if not log.exists():
         return []
-    ev = [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+    for attempt in range(5):
+        text = log.read_text()
+        if not text or text.endswith("\n"):
+            break
+        time.sleep(0.02)
+    lines = text.split("\n")
+    if not text.endswith("\n"):
+        lines = lines[:-1]  # the unfinished last line
+    ev = [json.loads(l) for l in lines if l.strip()]
     for e in ev:
         if isinstance(e.get("detail"), dict):
             e["detail"] = Fields(e["detail"])
@@ -4219,7 +4231,274 @@ def scenario_fullscreen():
                   [p for t, p in reps if t >= t_esc])
 
 
+def root_ocr(name):
+    """OCR of the whole display now, saved as an artifact named `name`."""
+    ART.mkdir(parents=True, exist_ok=True)
+    shot = ART / f"{name}.png"
+    subprocess.run(["import", "-window", "root", str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
+                   capture_output=True)
+    return ocr(shot)
+
+
+def run_start(before, timeout=10):
+    """The time of the first event the run started after `before` logged:
+    when the browser started, which is what its script's times count from."""
+    end = time.time() + timeout
+    while time.time() < end:
+        log = latest_log(before)
+        ev = events(log) if log else []
+        if ev:
+            return ev[0]["t"]
+        time.sleep(0.05)
+    return None
+
+
+def until(t):
+    time.sleep(max(0.0, t - time.time()))
+
+
+def late_reports(name, a=None):
+    """The /fs-delayed page `name`'s reports at or after time a, as paths."""
+    return [e["path"] for e in server_log() if e["path"].startswith("/report/fsd-") and f"n={name}" in e["path"]
+            and (a is None or e["t"] >= a)]
+
+
+def late_run(case):
+    """A page asks for full screen 1.5 s after the user's click on it. The
+    cases: `shown` (control: nothing else happens), `hidden` (the user
+    selects another row before the request), `pair-focused` (control: the
+    page is a pair's left, focused), `pair-unfocused` (the user clicks the
+    pair's other page before the request). Returns what was observed."""
+    pair = case.startswith("pair")
+    data = WORK / f"late-{case}-{time.time_ns()}"
+    if pair:
+        write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=A", "page"),
+                           ("e3", "http://localhost:8080/bright?n=R", "page"))])
+    else:
+        write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=A", "page"), None),
+                          ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None)])
+    steps = [(300, "pane", {"type": "select", "row": "e2"})]
+    if case == "hidden":
+        # 0.6 s after the click at 4.0 s, 0.9 s before the page's request.
+        steps.append((4600, "pane", {"type": "select", "row": "e4"}))
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        t0 = run_start(before)
+        if not (wid and t0 and wait_for(before, loaded("e1"), 12) and (not pair or wait_for(before, loaded("e3"), 12))):
+            return
+        arr = arranges(events(latest_log(before)))
+        left = arr[-1]["left"] if arr else None
+        right = arr[-1]["right"] if arr else None
+        if not isinstance(left, list):
+            return
+        until(t0 + 4.0)
+        seen["t_click"] = time.time()
+        xdo("mousemove", "--window", wid, str(left[0] + 100), str(left[1] + 200), "click", "1")
+        if case == "pair-unfocused" and isinstance(right, list):
+            until(t0 + 4.5)
+            seen["t_click_other"] = time.time()
+            xdo("mousemove", "--window", wid, str(right[0] + 100), str(right[1] + 200), "click", "1")
+        until(t0 + 7.0)
+        seen["ocr_during"] = root_ocr(f"late-{case}-during")
+        seen["t_esc"] = time.time()
+        xdo("key", "Escape")
+        time.sleep(2.0)
+        seen["ocr_after"] = root_ocr(f"late-{case}-after")
+
+    reset_server_log()
+    log = run_browser(None, ms=13000, data_dir=data, during=drive, extra=script(*steps))
+    seen["events"] = events(log)
+    seen["reports"] = late_reports("A")
+    return seen
+
+
+def scenario_fullscreen_focus():
+    """Simplify T6 review: only the page that is shown and focused may go
+    full screen. A page asks 1.5 s after a click (WebKit still grants
+    that); if by then its row is no longer shown, or the user has clicked
+    the pair's other page, the request is refused: the page sees no full
+    screen (an error), nothing of ours leaves the display (the bar is still
+    read there), and there is no notice. Controls: the same request with
+    nothing in between is granted. And whenever a page is full screen, Esc
+    exits it, even when the keyboard is elsewhere: here a script selects
+    another row while the page is full screen."""
+    for case in ["shown", "hidden", "pair-focused", "pair-unfocused"]:
+        r = late_run(case)
+        reps = r["reports"]
+        t_click = r.get("t_click")
+        print(f"     late full screen ({case}): reports {reps}")
+        check(f"late full screen ({case}): control: the run reached the click, and the page saw it",
+              t_click is not None and "/report/fsd-clicked?n=A" in reps, reps)
+        if t_click is None:
+            continue
+        ev = r["events"]
+        granted = "/report/fsd-granted?n=A" in reps
+        entered = "/report/fsd-state?in=1&n=A" in reps
+        if case in ("shown", "pair-focused"):
+            check(f"late full screen ({case}): control: the shown, focused page's late request is granted",
+                  granted and entered, reps)
+            check(f"late full screen ({case}): control: the notice shows", "esc" in r["ocr_during"], r["ocr_during"][:200])
+            check(f"late full screen ({case}): control: Esc exits", "/report/fsd-state?in=0&n=A" in reps
+                  and "esc" not in r["ocr_after"], (reps, r["ocr_after"][:200]))
+            continue
+        if case == "hidden":
+            arr = [a for e in ev if e["event"] == "arrange" and e["t"] >= t_click for a in [e["detail"]]]
+            check("late full screen (hidden): control: the other row was selected after the click",
+                  any(a["selected"] == "e4" and a["shown"] == ["e3"] for a in arr), [(a["selected"], a["shown"]) for a in arr])
+        else:
+            foc = [e["detail"] for e in ev if e["event"] == "focus" and e["t"] >= r.get("t_click_other", 1e18)]
+            check("late full screen (pair-unfocused): control: the click on the other page moved the focus to it",
+                  any(f["page"] == "e3" for f in foc), foc)
+        what = "a hidden page's" if case == "hidden" else "the unfocused page of a pair's"
+        check(f"{what} late request for full screen is refused (the page sees an error, not full screen)",
+              not granted and not entered and "/report/fsd-refused?n=A" in reps, reps)
+        check(f"after {what} request, nothing of ours leaves the display (the bar's address is read)",
+              "localhost" in r["ocr_during"], r["ocr_during"][:200])
+        check(f"after {what} request, no full-screen notice is shown", "esc" not in r["ocr_during"],
+              r["ocr_during"][:200])
+
+    # Esc while the keyboard is elsewhere: page e1 goes full screen on a
+    # click, then the script selects row e4 (whose page takes the keyboard
+    # in the normal layout), then Esc.
+    data = WORK / f"esc-elsewhere-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/fullscreen-keys", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None)])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        t0 = run_start(before)
+        if not (wid and t0 and wait_for(before, loaded("e1"), 12)):
+            return
+        until(t0 + 4.0)
+        seen["t_click"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        until(t0 + 6.8)
+        seen["t_esc"] = time.time()
+        xdo("key", "Escape")
+        time.sleep(2.0)
+        seen["ocr_after"] = root_ocr("esc-elsewhere-after")
+
+    reset_server_log()
+    log = run_browser(None, ms=11000, data_dir=data, during=drive, extra=script(
+        (300, "pane", {"type": "select", "row": "e2"}), (6000, "pane", {"type": "select", "row": "e4"})))
+    ev = events(log)
+    reps = fs_reports()
+    t_click, t_esc = seen.get("t_click"), seen.get("t_esc")
+    states = fs_states(reps)
+    print(f"     esc elsewhere: reports {[p for _, p in reps]}")
+    check("esc elsewhere: control: the page went full screen on the click",
+          t_click is not None and any(s[1] for s in states if t_click <= s[0] < t_click + 2.0), states)
+    check("esc elsewhere: control: the other row was selected while the page was full screen",
+          any(e["event"] == "arrange" and e["detail"]["selected"] == "e4" for e in ev if t_click and e["t"] >= t_click),
+          [(e["detail"]["selected"], e["detail"]["shown"]) for e in ev if e["event"] == "arrange"][-3:])
+    check("whenever a page is full screen, Esc leaves it, even with the keyboard elsewhere",
+          t_esc is not None and states and not states[-1][1] and any(not s[1] for s in states if s[0] >= t_click + 1.0),
+          states)
+    check("after Esc with the keyboard elsewhere, no full-screen notice is left on the display",
+          t_esc is not None and "esc" not in seen.get("ocr_after", "esc"), seen.get("ocr_after", "")[:200])
+
+
+def scenario_fullscreen_restore():
+    """Simplify T6 review: leaving full screen puts back exactly the layout
+    before it: a pair, the pane open, the focus on the left, the right
+    dimmed, the divider dragged off the middle. And the notice goes away on
+    a click in the page (a key is checked by `fullscreen`)."""
+    data = WORK / f"fs-restore-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/fullscreen-keys", "page"),
+                       ("e3", "http://localhost:8080/bright?n=R", "page"))])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        start = divider_start(before)
+        if not start or start[2] is None:
+            return
+        wid, origin, x = start
+        rec = {"origin": origin, "moves": []}
+        pointer_drag([x, x - 60, x - 120, x - 160], 400, rec)
+        time.sleep(1.0)
+        arr = [a for a in arranges(events(latest_log(before)))]
+        seen["before"] = arr[-1] if arr else None
+        left = seen["before"]["left"] if seen["before"] else None
+        if not isinstance(left, list):
+            return
+        seen["ocr_before"] = root_ocr("fs-restore-before")
+        seen["t_click"] = time.time()
+        xdo("mousemove", "--window", wid, str(left[0] + 100), str(left[1] + 200), "click", "1")
+        time.sleep(2.0)
+        seen["ocr_during"] = root_ocr("fs-restore-during")
+        seen["t_click2"] = time.time()
+        xdo("mousemove", "--window", wid, "700", "500", "click", "1")
+        time.sleep(1.5)
+        seen["ocr_after_click"] = root_ocr("fs-restore-after-click")
+        seen["t_esc"] = time.time()
+        xdo("key", "Escape")
+        time.sleep(2.0)
+        ev = events(latest_log(before))
+        seen["arranged_after_esc"] = any(e["event"] == "arrange" and e["t"] >= seen["t_esc"] for e in ev)
+        seen["after"] = arranges(ev)[-1]
+        seen["ocr_after"] = root_ocr("fs-restore-after")
+
+    reset_server_log()
+    run_browser(None, ms=16000, data_dir=data, during=drive, extra=script(
+        (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"})))
+    b, a = seen.get("before"), seen.get("after")
+    reps = fs_reports()
+    states = fs_states(reps)
+    t_click, t_click2, t_esc = seen.get("t_click"), seen.get("t_click2"), seen.get("t_esc")
+    print(f"     restore: before {b}\n     restore: after  {a}\n     restore: reports {[p for _, p in reps]}")
+    ok_before = b and b["pane"] and b["shown"] == ["e1", "e3"] and b["focus"] == "e1" and b["dimmed"] == "e3" \
+        and isinstance(b["left"], list) and isinstance(b["right"], list) and abs(b["left"][2] - b["right"][2]) > 40
+    check("restore: control: before full screen, a pair with the pane open, left focused, right dimmed, "
+          "the divider off the middle", ok_before, b)
+    entered = t_click is not None and any(s[1] for s in states if s[0] >= t_click)
+    check("restore: control: the left page went full screen and the notice showed",
+          entered and "esc" in seen.get("ocr_during", ""), (states, seen.get("ocr_during", "")[:200]))
+    check("restore: control: the page was still full screen after the click",
+          entered and t_click2 is not None and not any(not s[1] for s in states if t_click2 <= s[0] < t_esc), states)
+    check("the full-screen notice goes away on a click in the page",
+          entered and "esc" not in seen.get("ocr_after_click", "esc"), seen.get("ocr_after_click", "")[:200])
+    check("restore: control: Esc left full screen", entered and states and not states[-1][1], states)
+    keys = ["pane", "selected", "shown", "focus", "dimmed", "area", "left", "right"]
+    check("after full screen, the layout is exactly as before (pair, pane, focus, dimming, divider)",
+          entered and seen.get("arranged_after_esc") and b and a and all(a.get(k) == b.get(k) for k in keys),
+          {k: (b.get(k), a.get(k)) for k in keys if b and a and a.get(k) != b.get(k)})
+
+
+def scenario_harness_events():
+    """The harness's own reading of the event log (no browser): a last line
+    still being written (no newline) is left out, a complete bad line still
+    raises, and a complete log reads whole."""
+    f = WORK / "events-harness-check.txt"
+    good = json.dumps({"event": "a", "t": 1, "detail": {}})
+    f.write_text(good + "\n" + good + "\n" + '{"event": "b", "t": 2, "det')
+    check("harness: an unfinished last line is left out", len(events(f)) == 2, events(f))
+    f.write_text(good + "\n" + "not json\n" + good + "\n")
+    try:
+        events(f)
+        raised = False
+    except json.JSONDecodeError:
+        raised = True
+    check("harness: a complete bad line still raises", raised)
+    f.write_text(good + "\n" + '{"event": "b"')
+    try:
+        events(f)
+        raised = False
+    except json.JSONDecodeError:
+        raised = True
+    check("harness: control: only the unfinished last line is forgiven, once finished it is read",
+          not raised and (f.write_text(good + "\n" + '{"event": "b", "t": 2}\n') or len(events(f)) == 2))
+
+
 SCENARIOS = {
+    "harness-events": scenario_harness_events,
+    "fullscreen-focus": scenario_fullscreen_focus,
+    "fullscreen-restore": scenario_fullscreen_restore,
     "fullscreen": scenario_fullscreen,
     "old-site-data": scenario_old_site_data,
     "out-of-range-ids": scenario_out_of_range_ids,

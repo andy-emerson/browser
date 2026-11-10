@@ -108,6 +108,30 @@ for (const type of ['keydown', 'keyup', 'keypress']) {
 addEventListener('resize', () => report('fs-resize?w=' + innerWidth + '&h=' + innerHeight));
 state();
 </script>""",
+    # Full screen asked for late (Simplify T6 review): a click is reported
+    # as /report/fsd-clicked?n=<page>, and 1.5 s later (still inside
+    # WebKit's allowance for a click) the page asks for full screen,
+    # reporting /report/fsd-granted or /report/fsd-refused, and each change
+    # of state as /report/fsd-state?in=0|1. ?n names the page in reports.
+    "/fs-delayed": """<!doctype html><title>late full screen</title>
+<style>html, body { margin: 0; height: 100%; background: #fff; }
+button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
+  font: bold 120px sans-serif; color: #000; }</style>
+<button id="b">LATE</button>
+<script>
+const n = new URLSearchParams(location.search).get('n') || '?';
+const report = (r) => fetch('/report/' + r + (r.includes('?') ? '&' : '?') + 'n=' + n, { keepalive: true }).catch(() => {});
+document.getElementById('b').addEventListener('click', () => {
+  report('fsd-clicked');
+  setTimeout(() => {
+    const el = document.documentElement;
+    if (!el.requestFullscreen || !document.fullscreenEnabled) { report('fsd-unavailable'); return; }
+    el.requestFullscreen().then(() => report('fsd-granted'), () => report('fsd-refused'));
+  }, 1500);
+});
+document.addEventListener('fullscreenchange', () => report('fsd-state?in=' + (document.fullscreenElement ? 1 : 0)));
+document.addEventListener('fullscreenerror', () => report('fsd-error'));
+</script>""",
     "/popup": """<!doctype html><title>popup</title>
 <style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
 <button id="b">open</button>
