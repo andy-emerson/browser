@@ -1072,7 +1072,7 @@ Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
 page's view destroys it; dropping a terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
-its full-screen window closes (`Container::watch_full_screen`).
+so does the window.
 
 ```rust
 impl Browser {
@@ -1099,6 +1099,7 @@ impl Browser {
         }
         if self.full_screen.as_deref() == Some(id) {
             self.full_screen = None;
+            self.window.set_fullscreen(None);
         }
     }
 }
@@ -1377,10 +1378,17 @@ focused page is the only one that may go full screen (`may_full_screen`,
 D20); in a pair, the other page is dimmed (D56), and otherwise nothing is;
 and the focused page is given the keyboard.
 
+While a page of the selected row is full screen, the views are arranged
+for that instead (`arrange_full_screen`, under "Full screen").
+
 ```rust
 impl Browser {
     fn arrange(&mut self) {
         let shown = self.shown();
+        if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p)) {
+            self.arrange_full_screen(&page);
+            return;
+        }
         let a = self.layout(&shown);
         self.place_bar_and_pane(&a);
         let places = [a.left, a.right];
@@ -1516,10 +1524,14 @@ impl Browser {
 
 ### Full screen
 
-A page may go full screen (D20), in a window of its own that holds only it
-(D66). The platform moves the page's view there and back
-(`Container::watch_full_screen`); the main window, and every view in it,
-is left as it is, so nothing here changes the layout.
+A page may go full screen (D20, D66), and while it is, it has the whole
+window and nothing else of the browser's is on screen: the bar, the pane,
+the divider and the dimming are hidden, and every other view, the other
+page of a pair included, is moved off the window as hidden pages are. The
+page keeps the keyboard and stays the one page that may be full screen.
+Leaving full screen arranges the views as before (`arrange`), since nothing
+about the layout was changed but where the views were put: the pane's
+state, the selected row and the split are as they were.
 
 `allow_full_screen` records the one page that may go full screen, and
 turns full screen on in the engine for that page's view alone
@@ -1532,6 +1544,28 @@ request arrives, in case one comes before the engine has the new setting.
 
 ```rust
 impl Browser {
+    fn arrange_full_screen(&mut self, page: &str) {
+        let (w, h) = size(&self.window);
+        let whole = Rect { x: 0, y: 0, width: w, height: h };
+        let _ = self.bar.set_visible(false);
+        let _ = self.pane.set_visible(false);
+        self.divider.place(None);
+        self.container.dim(None);
+        for (id, running) in &self.running {
+            if id == page {
+                wrapper::set_bounds(running.view(), whole);
+            } else {
+                wrapper::set_bounds_offscreen(running.view(), whole);
+            }
+            self.container.set_focusable(running.view(), id == page);
+        }
+        self.allow_full_screen(Some(page.to_string()));
+        testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
+        if let Some(running) = self.running.get(page) {
+            running.focus();
+        }
+    }
+
     fn allow_full_screen(&mut self, page: Option<String>) {
         for (id, running) in &self.running {
             if let Running::Page(p) = running {
@@ -1546,19 +1580,23 @@ impl Browser {
 
 `full_screen_changed` acts on what the page's view reported. Only the page
 `may_full_screen` names gets as far as `Entered`: the platform refuses any
-other's request. Going full screen records the page. Leaving it forgets
-the page and arranges the views again, which puts the page's view where
-the layout now has it and gives it back the keyboard.
+other's request. Going full screen records the page and arranges the
+views for it; leaving it arranges the views as before. Leaving is the
+engine's (`Container::watch_full_screen`).
 
 ```rust
 impl Browser {
     fn full_screen_changed(&mut self, id: &str, change: wrapper::FullScreen) {
         match change {
-            wrapper::FullScreen::Entered => self.full_screen = Some(id.to_string()),
+            wrapper::FullScreen::Entered => {
+                self.full_screen = Some(id.to_string());
+                self.arrange();
+            }
             wrapper::FullScreen::Left => {
                 if self.full_screen.as_deref() == Some(id) {
                     self.full_screen = None;
                     self.arrange();
+                    self.push_bar("");
                 }
             }
         }

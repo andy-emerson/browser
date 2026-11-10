@@ -26,8 +26,8 @@ platform (D49). Each platform's document takes these in this order:
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view;
 - **engine settings** wry doesn't expose, which harden a content view;
-- a page going **full screen** (only the shown, focused page, D20), in a
-  window of its own, and leaving it (D66);
+- a page going **full screen** (only the shown, focused page, D20) and
+  leaving it, the engine's own way (D66);
 - following a view's **address and history**;
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
   a deadline;

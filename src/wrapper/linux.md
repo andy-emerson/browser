@@ -68,8 +68,7 @@ pub struct Container {
 
 Making the container puts the `Fixed` in the window, then adds the dimming
 to it, and connects the window's handler that keeps the keyboard in the
-focused page. Every view is then built into the `Fixed` (`build`), and a
-page that goes full screen leaves it for a while (under "Full screen").
+focused page. Every view is then built into the `Fixed` (`build`).
 
 ```rust
 impl Container {
@@ -589,18 +588,18 @@ pub fn harden_content_view(view: &WebView) {
 
 A page may go full screen (D20), but only the page that is shown and has
 the focus: a page out of sight, or the other page of a pair, can't take the
-screen from the one the user is looking at. WebKit grants a request made
-within about a second and a half of a click or key in the page, so without
-this a page could ask just after the user moved on.
+whole window from the one the user is looking at. WebKit grants a request
+made within about a second and a half of a click or key in the page, so
+without this a page could ask just after the user moved on.
 
 The refusal is WebKit's `enable-fullscreen` setting, which `main.rs`
 turns on only for the view of the page that may go full screen
 (`allow_full_screen`). With it off, WebKit refuses the page's request
 before anything happens, and the page sees an error (the
-`fullscreen-focus` integration scenario checks this, and that no window
-appears). The page's `requestFullscreen` stays defined, as it was when the
-page loaded, so a page can't tell a refusal from any other. The setting is
-only changed when it differs.
+`fullscreen-focus` integration scenario checks this, and that nothing of
+the browser's changes). The page's `requestFullscreen` stays defined, as
+it was when the page loaded, so a page can't tell a refusal from any
+other. The setting is only changed when it differs.
 
 ```rust
 pub fn allow_full_screen(view: &WebView, on: bool) {
@@ -620,50 +619,23 @@ The handlers live as long as the view, so, as with `UrlWatch`, the
 pub struct FullScreenWatch;
 ```
 
-**A window of its own** (D66). When a page goes full screen, WebKit emits
-the view's `enter-fullscreen` signal. The handler connected here moves the
-view out of the container into a new top-level window, which holds only
-it, and shows that window full screen; the main window is left as it is.
-The window is made full screen before it is shown: GTK then writes
-`_NET_WM_STATE_FULLSCREEN` on it as it is mapped, which holds even with no
-window manager, as in the integration scenarios (a window already shown
-that asks changes nothing there). Under a real window manager this is
-unchecked here. The view keeps the keyboard there. The handler returns `false`, so WebKit goes on; finding the
-view's window already full screen, it changes nothing more.
-
-Leaving is WebKit's: Esc in the page, or the page's own
-`document.exitFullscreen()`. WebKit then emits `leave-fullscreen`, and the
-handler here puts the view back in the container where it was, and
-closes its window; `main.rs` then arranges the views again, which
-gives the page back the keyboard. It is the same view, so the page is
-not loaded again.
-
-Moving the view takes it out of one window and adds it to the other, as
-wry's own `reparent` does. That unrealizes it, and WebKit drops its last
-frame then and draws nothing until the page renders a new one. On the way
-in the page renders one at once, for its full-screen layout. On the way
-back it does only if its size changes, so the full-screen window is sized
-to its monitor (below): the page's place in the main window is always
-smaller, by the bar at least, so the page comes back at a new size and is
-drawn again. Back at the same size, it was seen to stay blank.
-
-WebKitGTK's own key handling leaves full screen on `f` and `F` as well as
-Esc, before the page sees the key (`webkitWebViewBaseKeyPressEvent` in
-WebKit's `WebKitWebViewBase.cpp`); the browser follows the engine there.
+WebKit does the rest (D66). When a page goes full screen, WebKit emits the
+view's `enter-fullscreen` signal; its own handling, which goes on after the
+handler connected here, makes tao's window full screen, and
+`leave-fullscreen` undoes it. Leaving is WebKit's too: its key handling
+leaves full screen on Esc, `f` and `F`, before the page sees the key
+(`webkitWebViewBaseKeyPressEvent` in WebKit's `WebKitWebViewBase.cpp`), and
+the page may leave by its own `document.exitFullscreen()`.
 
 The setting reaches the page's process a moment after it is changed, so
-the enter handler first asks `allow`, which `main.rs` answers from what is
+the handler here asks `allow` again, which `main.rs` answers from what is
 on screen. Returning `true` doesn't refuse the page (WebKit has already let
-it in; it only keeps the view where it is), so a request `allow` turns down
+it in; it only keeps the window as it is), so a request `allow` turns down
 here is taken out again at once (`exit_full_screen`, below) and not
 reported: nothing of the browser's changes. An allowed one is reported as
-`Entered`, and leaving as `Left`.
-
-While the page is full screen, its window and where the view was in the
-container are held for the way back. If the view is destroyed while full
-screen (`main.rs` dropping a closed page's view), its window is closed
-with it. On the way back the window is closed after the view has left it,
-so the view isn't destroyed with it.
+`Entered`; leaving is reported as `Left`. Both return `false`, so WebKit's
+own handling goes on. `main.rs` then gives the page the whole window and
+hides everything of the browser's.
 
 ```rust
 impl Container {
@@ -675,65 +647,21 @@ impl Container {
     ) -> FullScreenWatch {
         let webview = view.webview();
         let on = Rc::new(on);
-        let held: Rc<RefCell<Option<(gtk::Window, i32, i32)>>> = Rc::default();
-        let (fixed, on_enter, holding) = (self.fixed.clone(), on.clone(), held.clone());
+        let on_enter = on.clone();
         webview.connect_enter_fullscreen(move |webview| {
             if !allow() {
                 exit_full_screen(webview);
                 return true;
             }
-            let (x, y) = (fixed.child_property(webview, "x"), fixed.child_property(webview, "y"));
-            let window = full_screen_window(webview);
-            fixed.remove(webview);
-            window.add(webview);
-            window.show();
-            webview.grab_focus();
-            *holding.borrow_mut() = Some((window, x, y));
             on_enter(FullScreen::Entered);
             false
         });
-        let (fixed, holding) = (self.fixed.clone(), held.clone());
-        webview.connect_leave_fullscreen(move |webview| {
-            if let Some((window, x, y)) = holding.borrow_mut().take() {
-                window.remove(webview);
-                fixed.put(webview, x, y);
-                unsafe { window.destroy() };
-            }
+        webview.connect_leave_fullscreen(move |_| {
             on(FullScreen::Left);
             false
         });
-        webview.connect_destroy(move |_| {
-            if let Some((window, ..)) = held.borrow_mut().take() {
-                unsafe { window.destroy() };
-            }
-        });
         FullScreenWatch
     }
-}
-```
-
-The full-screen window has no decorations, and holds the view alone. It
-is sized to the monitor the view is on, as a window manager sizes a
-full-screen window, so that it is that size with none too. A request to
-close it, from the window manager, asks the page to leave full screen
-instead, so the view is never destroyed with it.
-
-```rust
-fn full_screen_window(webview: &webkit2gtk::WebView) -> gtk::Window {
-    let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    window.set_decorated(false);
-    let monitor = webview.window().and_then(|w| webview.display().monitor_at_window(&w));
-    if let Some(screen) = monitor.map(|m| m.geometry()) {
-        window.set_default_size(screen.width(), screen.height());
-    }
-    window.fullscreen();
-    window.connect_delete_event(|window, _| {
-        if let Some(view) = window.child().and_then(|c| c.downcast::<webkit2gtk::WebView>().ok()) {
-            exit_full_screen(&view);
-        }
-        glib::Propagation::Stop
-    });
-    window
 }
 ```
 

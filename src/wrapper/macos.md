@@ -346,8 +346,10 @@ was added: removing an observer that was never added raises an exception.
 Before macOS 13 the property doesn't exist, the observer isn't added,
 nothing is reported, and the page goes full screen without the backstop;
 that gap is accepted until it is checked. Unchecked on a Mac: that
-`main.rs` arranging the views when full screen ends, which sets the view's
-frame in the main window, doesn't disturb WebKit putting the view back.
+`main.rs` giving the page the whole window while it is full screen
+(`arrange_full_screen`), which sets the view's frame while WebKit has it in
+its own window, and arranging the views again when full screen ends,
+don't disturb WebKit's layout or where it puts the view back.
 
 ```rust
 pub struct FullScreenWatch {
