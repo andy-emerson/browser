@@ -306,17 +306,22 @@ def scenario_top_level_navigation():
         ("https://user:pw@other.test:8443/nav-target-creds", "a page's link carrying credentials is refused (D20)", "refused"),
         ("http://localhost:8080/nav-target-local", "a page's script may go to a local page, which opens (D20)", "opens"),
         ("https://other.test:8443/nav-target-ok", "a page may go to another public HTTPS page (control)", "opens"),
+        ("http://localhost:8080/nav-target-post", "a page's form POST to a local page reaches it and opens (D20)", "post"),
         ("javascript:fetch('https://other.test:8443/report/page-js-ran')",
          "a page-started javascript: URL runs inside the page (D20)", "js"),
     ]
     for target, proves, outcome in cases:
         reset_server_log()
-        log = run_browser("https://public.test:8443/nav?to=" + quote(target, safe=""), ms=4000,
+        log = run_browser(f"https://public.test:8443/nav?{'post=1&' if outcome == 'post' else ''}to=" + quote(target, safe=""), ms=4000,
                           extra=env if outcome == "app" else None)
         p = paths()
         ran = "/report/nav-ran" in p
         same = lambda u: u.rstrip("/") == target.rstrip("/")
-        if outcome == "opens":
+        if outcome == "post":
+            posts = [e["path"] for e in server_log() if e.get("method") == "POST"]
+            ok = ran and "/nav-target-post" in posts and commits(log, same)
+            seen = (posts, commits(log, same))
+        elif outcome == "opens":
             from urllib.parse import urlsplit
             path = urlsplit(target).path
             ok = ran and path in p and commits(log, same)

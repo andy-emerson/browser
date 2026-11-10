@@ -484,13 +484,17 @@ def make_handler(port):
                 self.end_headers()
                 return
             if path.startswith("/nav"):
-                # /nav?to=<url>: navigate the top-level page to <url> after load.
+                # /nav?to=<url>: navigate the top-level page to <url> after load;
+                # /nav?post=1&to=<url>: submit a POST form to <url> instead.
                 target = self.path.split("to=", 1)[1] if "to=" in self.path else ""
                 from urllib.parse import unquote
+                go = (f"location.href = {json.dumps(unquote(target))};" if "post=1" not in self.path else
+                      "const f = document.createElement('form'); f.method = 'post'; "
+                      f"f.action = {json.dumps(unquote(target))}; document.body.appendChild(f); f.submit();")
                 body = (
-                    "<!doctype html><title>nav</title><script>"
+                    "<!doctype html><title>nav</title><body><script>"
                     "fetch('/report/nav-ran');"
-                    f"setTimeout(() => {{ location.href = {json.dumps(unquote(target))}; }}, 300);"
+                    f"setTimeout(() => {{ {go} }}, 300);"
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
