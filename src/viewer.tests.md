@@ -1985,6 +1985,8 @@ fn output_at_the_limit_does_not_pause() {
     let out = collect(&rx, "end");
     assert_eq!(out.len(), MAX_IN_FLIGHT + 3, "the limit's worth and then end");
     assert!(out.ends_with("end"));
+}
+```
 
 #### The master's handles
 
