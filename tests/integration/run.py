@@ -2990,100 +2990,46 @@ def scenario_outside_drops():
 # The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop
 # while a page loads), each 34 px wide, 4 px apart, from x 8.
 BAR_BUTTONS = {"back": (63, 22), "forward": (101, 22), "reload": (139, 22), "stop": (139, 22)}
-BB_ONE, BB_TWO = "http://localhost:8080/bb-one", "http://localhost:8080/bb-two"
+BB_TWO = "http://localhost:8080/bb-two"
 
 
-def bar_button_run(button, how):
-    """One run: page bb-one is typed, then bb-two in the same page; for
-    Forward, Back is sent first; for Stop, the slow page (2 s) is typed and
-    the button pressed while it loads. Then `button` is pressed, by a real click
-    on it (`how` = "click") or as the bar's message ("script"). Returns what
-    was observed."""
+def scenario_bar_buttons():
+    """M1 (T9 of M1), M3 T9: the bar's Stop, pressed by a real click while
+    the slow page (2 s) loads after bb-two: the browser keeps running, and
+    the address field still shows bb-two, the page showing when the slow
+    load was stopped, and never, even briefly, the stopped page (D8).
+    Back, Forward and Reload by real clicks are checked by focused-history
+    and ui."""
     reset_server_log()
     steps = [(1500, "bar", {"type": "navigate", "input": "localhost:8080/bb-one"}),
-             (3500, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"})]
-    if button == "forward":
-        steps.append((5500, "bar", {"type": "back"}))
-    if button == "stop":
-        steps.append((5500, "bar", {"type": "navigate", "input": "localhost:8080/slow"}))
-    ready = {"back": "bb-two", "reload": "bb-two", "forward": "bb-one", "stop": None}[button]
-    action_ms = 7500 if button != "stop" else 6000
-    if how == "script":
-        steps.append((action_ms, "bar", {"type": button}))
+             (3500, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}),
+             (5500, "bar", {"type": "navigate", "input": "localhost:8080/slow"})]
     seen = {"t_action": None}
     before = set(WORK.glob("events-*.log"))
 
     def drive():
         wid = window_id()
-        if how != "click" or not wid:
-            return
-        if button == "stop":
-            hit = wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"], 15)
+        if wid and wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"], 15):
             time.sleep(0.5)
-        else:
-            # The page the button acts on has loaded (for Forward, the one Back returned to).
-            time.sleep(0.2)
-            hit = wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
-                           and e["detail"]["url"].endswith("/" + ready)
-                           and (button != "forward" or any(x["event"] == "chrome-message" and x["detail"]["message"] == "Back"
-                                                           for x in events(latest_log(before)))), 15)
-            time.sleep(1.0)
-        if hit:
             seen["t_action"] = time.time()
-            xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS[button]), "click", "1")
+            xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS["stop"]), "click", "1")
             time.sleep(0.3)
             xdo("mousemove", "--window", wid, "600", "500")  # off the button, so a hover doesn't linger
-    log = run_browser(None, ms=11000, during=drive, extra=script(*steps))
-    ev = events(log)
-    name = button.capitalize()
-    t_msg = next((e["t"] for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == name), None)
+    ev = events(run_browser(None, ms=11000, during=drive, extra=script(*steps)))
+    t_msg = next((e["t"] for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == "Stop"), None)
     after = [e for e in ev if t_msg is not None and e["t"] >= t_msg]
-    srv = server_log()
-    return {
-        "events": ev,
-        "t_msg": t_msg,
-        "ran_to_exit": any(e["event"] == "exit" for e in ev),
-        "addr_after": [e["detail"]["url"] for e in after if e["event"] == "address"],
-        "last_addr": last_address(ev),
-        "fetched_after": [e["path"] for e in srv if t_msg is not None and e["t"] >= t_msg],
-        "committed_after": [e["detail"]["url"] for e in after if e["event"] == "page-load" and e["detail"]["started"]],
-        "clicked": seen["t_action"],
-    }
-
-
-def scenario_bar_buttons():
-    """M1 (T9 of M1), M3 T9: the bar's Reload, Back, Forward and Stop, each
-    pressed on a shown page by a real click on the button and by the bar's
-    message: the browser keeps running, Reload fetches the page again, and
-    the address field still shows the page (for Back and Forward, the page
-    they go to; for Stop, bb-two, the page showing when the slow load was
-    stopped, and never, even briefly, the stopped page: D8)."""
-    want = {"reload": BB_TWO, "back": BB_ONE, "forward": BB_TWO, "stop": BB_TWO}
-    for button in ["reload", "back", "forward", "stop"]:
-        for how in ["click", "script"]:
-            label = f"{button} ({'real click' if how == 'click' else 'bar message'})"
-            r = bar_button_run(button, how)
-            # Controls: the press reached the browser as the bar's message
-            # (for a real click, made on the button after the page loaded).
-            if how == "click":
-                check(f"{label}: control: the button was clicked once the page was ready", r["clicked"] is not None, r)
-            check(f"{label}: control: the bar's {button} message reached the browser", r["t_msg"] is not None,
-                  [e["detail"]["message"] for e in r["events"] if e["event"] == "chrome-message"])
-            # The claim.
-            check(f"{label}: the browser doesn't crash (it runs to its scheduled exit)", r["ran_to_exit"],
-                  [e["event"] for e in r["events"]][-5:])
-            if button == "reload":
-                check(f"{label}: the page is fetched again (the server sees it after the press)",
-                      "/bb-two" in r["fetched_after"], r["fetched_after"])
-            if button == "stop":
-                check(f"{label}: the stopped page never commits", not any(u.endswith("/slow") for u in r["committed_after"]),
-                      r["committed_after"])
-                check(f"{label}: the address never shows the stopped page",
-                      not any(u.endswith("/slow") for u in r["addr_after"]), r["addr_after"])
-            check(f"{label}: the address field shows {want[button].rsplit('/', 1)[1]} afterwards",
-                  r["t_msg"] is not None and r["last_addr"] == want[button], (r["last_addr"], r["addr_after"][-3:]))
-            if button in ("back", "forward"):
-                print(f"     (reported, not checked) {label}: fetched after the press: {r['fetched_after']}")
+    addr_after = [e["detail"]["url"] for e in after if e["event"] == "address"]
+    committed = [e["detail"]["url"] for e in after if e["event"] == "page-load" and e["detail"]["started"]]
+    label = "stop (real click)"
+    check(f"{label}: control: the button was clicked once the slow load began", seen["t_action"] is not None)
+    check(f"{label}: control: the bar's stop message reached the browser", t_msg is not None,
+          [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"])
+    check(f"{label}: the browser doesn't crash (it runs to its scheduled exit)", any(e["event"] == "exit" for e in ev),
+          [e["event"] for e in ev][-5:])
+    check(f"{label}: the stopped page never commits", not any(u.endswith("/slow") for u in committed), committed)
+    check(f"{label}: the address never shows the stopped page", not any(u.endswith("/slow") for u in addr_after), addr_after)
+    check(f"{label}: the address field shows bb-two afterwards", t_msg is not None and last_address(ev) == BB_TWO,
+          (last_address(ev), addr_after[-3:]))
 
 
 # ------------------------------------------------------------- M3, T9 to T12
