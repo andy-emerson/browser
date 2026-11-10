@@ -116,8 +116,8 @@ sent anywhere; it is simply not loaded.
 
 This function only shapes the text. It doesn't decide whether the URL may be
 loaded: a scheme is kept as typed, and a URL with credentials is kept with
-them, because the request policy (D20) decides on those itself, and when it
-refuses, the navigation bar tells the user why.
+them, because the request policy (D9, D20) decides on those itself, and when
+it refuses, the navigation bar tells the user why.
 
 Surrounding whitespace is trimmed. Text that is empty, or has whitespace
 inside it, is not an address.
@@ -225,9 +225,10 @@ them, is never true.
 ```
 
 Finally the scheme is chosen. A local app gets `http://`, since local apps
-mostly serve plain HTTP and are the one place the policy allows it (D20).
-Everything else gets `https://`, including LAN addresses such as
-`192.168.1.1`, since plain HTTP to them would be refused anyway.
+mostly serve plain HTTP. Everything else gets `https://`, including LAN
+addresses such as `192.168.1.1`: plain HTTP is allowed to them (D9), but
+only when the user types the scheme, so a typed address without one never
+goes out unencrypted except to the local machine itself.
 
 ```rust
     if is_local {

@@ -153,8 +153,8 @@ fn data_dir() -> PathBuf {
 }
 ```
 
-Each reason the request policy gives for refusing an address the user asked
-for has a sentence for the bar.
+Each reason the request policy gives for refusing a navigation has a
+sentence for the bar.
 
 ```rust
 fn reason_text(reason: policy::Reason) -> &'static str {
@@ -162,11 +162,8 @@ fn reason_text(reason: policy::Reason) -> &'static str {
     match reason {
         Unparseable => "Not a valid address",
         Credentials => "Refused: address contains a username or password",
-        File => "Refused: local files can't be opened",
-        DataOrJavascript => "Refused: data and script addresses can't be opened",
-        OtherScheme => "Refused: this kind of link opens another app",
-        PlainHttp => "Refused: plain HTTP is only allowed for local apps",
-        LocalFromPublic => "Refused: a website tried to reach your local network",
+        Script => "Refused: a typed address can't run a script",
+        PlainHttp => "Refused: plain HTTP is only allowed on your local network",
     }
 }
 ```
@@ -187,8 +184,8 @@ A web page's running view holds:
 
 - `gen`, the view's generation (see "Events");
 - the web view;
-- its `Navigator` (`untitled::navigation`), which the view's navigation
-  callbacks consult and which records what the user asked for;
+- its `Navigator` (`untitled::navigation`), which holds the committed page
+  and the mark of a navigation the user started;
 - `loading`, whether a load is under way;
 - `requested`, set once an address was asked for, so the page isn't an
   empty new page even before anything commits;
@@ -824,14 +821,13 @@ detail line (the page's host, "Empty" for a page with no host, or
 ## Loading what the user asked for
 
 `refused_for_user` checks an address the user asked for against the request
-policy, and if the policy refuses it, the bar says why. It is checked before
-loading, because some addresses (`javascript:`) never reach the engine's
-navigation check. What the user asked for doesn't depend on the page it
-replaces, so there is no initiator.
+policy, as typed, and if the policy refuses it, the bar says why. It is
+checked before loading, because some addresses (`javascript:`) never reach
+the engine's navigation check.
 
 ```rust
     fn refused_for_user(&mut self, page: Option<&str>, url: &str) -> bool {
-        let decision = policy::classify(url, policy::Kind::TopLevel { user_initiated: true }, None);
+        let decision = policy::check(url, true);
         let policy::Decision::Refuse(reason) = decision else { return false };
         if testlog::enabled() {
             let mut detail = serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") });
@@ -846,10 +842,9 @@ replaces, so there is no initiator.
 ```
 
 `navigate_user` checks and loads an address in a web page's view;
-`load_user` loads one already checked. Loading records the address with the
-page's navigator as a user action, so the navigator treats the navigation
-that follows as the user's, and marks the page as having been asked for an
-address.
+`load_user` loads one already checked. Loading marks the navigation as the
+user's in the page's navigator, so its commit saves the navigator (D58), and
+marks the page as having been asked for an address.
 
 ```rust
     fn navigate_user(&mut self, id: &str, url: &str) {
@@ -860,7 +855,7 @@ address.
 
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.nav.borrow_mut().user_action(url);
+        page.nav.borrow_mut().user_started();
         page.requested = true;
         let _ = page.view.load_url(url);
     }
@@ -880,8 +875,8 @@ that has a view loads it there. Any other page is given a new view by
 is dropped first, which ends its shell (D42).
 
 Back, forward and reload act on the focused page, and are the user's own
-actions, so each is recorded with the page's navigator before the view
-acts. Stop stops the load in the navigator and in the engine. The page
+actions, so each is marked in the page's navigator before the view acts.
+Stop clears that mark and stops the load in the engine. The page
 stays `loading` until the engine reports the stopped load finished, as
 for any load: until then the engine may still give the stopped address as
 its URL, which `shown_url` would otherwise take for the page's own change
@@ -922,29 +917,24 @@ its URL, which `shown_url` would otherwise take for the page's own change
             ChromeMessage::Forward => self.go(false),
             ChromeMessage::Reload => {
                 let Some(page) = self.focused_view() else { return };
-                let url = page.shown_url();
-                page.nav.borrow_mut().user_action(&url);
+                page.nav.borrow_mut().user_started();
                 let _ = page.view.reload();
             }
             ChromeMessage::Stop => {
                 let Some(page) = self.focused_view() else { return };
-                page.nav.borrow_mut().stop();
+                page.nav.borrow_mut().cancel();
                 platform::stop(&page.view);
             }
         }
     }
 ```
 
-`go` goes back (or forward) in the focused page. It asks the engine where
-that will go (`platform::history_url`) so the navigator can record it as
-the user's action.
+`go` goes back (or forward) in the focused page, as the user's navigation.
 
 ```rust
     fn go(&self, back: bool) {
         let Some(page) = self.focused_view() else { return };
-        if let Some(url) = platform::history_url(&page.view, back) {
-            page.nav.borrow_mut().user_action(&url);
-        }
+        page.nav.borrow_mut().user_started();
         let _ = if back { page.view.go_back() } else { page.view.go_forward() };
     }
 ```
@@ -1473,8 +1463,8 @@ fn main() {
 ```
 
 The content rules are compiled once, into the data folder. Without them the
-request policy can't hold for what pages load (their subresources), so the
-browser refuses to show web content rather than run without them: it exits.
+local-network guard can't hold for what pages load (D60), so the browser
+refuses to show web content rather than run without them: it exits.
 
 ```rust
     let rules = match platform::compile_content_rules(&content_rules::rules_json(), &data.join("content-rules")) {

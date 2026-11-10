@@ -11,10 +11,9 @@ macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. The parts not yet checked on a
 Mac say so.
 
-Content views use wry's navigation handler, which reports the URL alone, so
-the request policy works without redirect or form information
-(`navigation.rs` describes how it stays conservative without them), and
-nothing follows the main frame's load.
+Nothing follows a content view's main-frame load here: WKWebView's
+navigation delegate belongs to wry, which reports only commits and finished
+loads (`build_content`).
 
 ```rust
 use std::cell::RefCell;
@@ -34,7 +33,6 @@ use objc2_foundation::{
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
 use untitled::layout::Rect;
-use untitled::navigation::NavInfo;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 ```
 
@@ -90,26 +88,27 @@ impl Divider {
 
 ## Building a content view
 
-Every navigation goes through wry's navigation handler, which gives the
-check the URL and a `NavInfo` that says nothing. Nothing reports the main
-frame's load, so `on_load` is never called, and `MainLoad` is never made
-here; it exists so that `views.rs` is the same on every platform.
+The builder `views.rs` hands over already carries wry's navigation handler,
+through which every navigation is checked, so the view is only built.
+Nothing reports the main frame's load, so `on_load` is never called, and
+`MainLoad` is never made here; it exists so that `views.rs` is the same on
+every platform. So on macOS the bar shows a page as loading only from its
+commit, and a failed load leaves the user's mark until the next commit
+(`navigation.rs`).
 
 ```rust
 #[allow(dead_code)]
 pub enum MainLoad {
     Started(String),
-    Redirected(String),
     Failed,
 }
 
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
-    check: impl Fn(String, NavInfo) -> bool + 'static,
     _on_load: impl Fn(MainLoad) + 'static,
 ) -> wry::Result<WebView> {
-    container.build(builder.with_navigation_handler(move |url| check(url, NavInfo::default())))
+    container.build(builder)
 }
 ```
 
@@ -209,21 +208,6 @@ pub fn harden_content_view(view: &WebView) {
             let no: &objc2::runtime::AnyObject = &no;
             preferences.setValue_forKey(Some(no), ns_string!("fullScreenEnabled"));
         }
-    }
-}
-```
-
-## Where back and forward would go
-
-As on Linux: the URL back or forward would load, from WebKit's own
-per-view history (D50), or `None` if there is nowhere to go.
-
-```rust
-pub fn history_url(view: &WebView, back: bool) -> Option<String> {
-    unsafe {
-        let list = view.webview().backForwardList();
-        let item = if back { list.backItem() } else { list.forwardItem() }?;
-        Some(item.URL().absoluteString()?.to_string())
     }
 }
 ```
@@ -454,7 +438,7 @@ pub fn stop(view: &WebView) {
 
 ## Content rules
 
-As on Linux, the request policy's content-blocking rules (D20,
+As on Linux, the local-network guard's content-blocking rules (D20, D60,
 `content_rules.rs`) are compiled once at launch and added to every content
 view before it loads anything, and the browser exits if they don't compile.
 Here the compiled form is a `WKContentRuleList`, added to the view's user

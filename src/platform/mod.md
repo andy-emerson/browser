@@ -9,15 +9,15 @@ platform (D49):
 - the **container** the views are placed in, how a view is moved and
   sized inside it, the dimming of an unfocused view, and the divider
   between the two pages of a pair;
-- **building a content view** with the engine's own navigation and load
-  hooks;
+- **building a content view**, with the engine's report of the main
+  frame's load where it gives one;
 - which view was **clicked**, keeping the **focus** on one view, and
   refusing **drags** from outside a trusted view;
-- the **content rules**: compiling the request policy's content-blocking
-  rules (see `content_rules.rs`) and attaching them to a content view;
+- the **content rules**: compiling the local-network guard's
+  content-blocking rules (see `content_rules.rs`) and attaching them to a
+  content view;
 - **engine settings** wry doesn't expose, which harden a content view;
-- following a view's **address and history**, and asking where back or
-  forward would go;
+- following a view's **address and history**;
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
   a deadline;
 - **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
@@ -35,7 +35,7 @@ Both modules offer the same items: `Container` (with its `dim`,
 `set_focusable` and `add_divider`), `Divider` (with its `place`),
 `ContentRules`, `MainLoad`, `UrlWatch`, `build_content`,
 `compile_content_rules`, `guard_drags`, `harden_content_view`,
-`history_url`, `install_url_watch`, `on_click`, `catch_termination` (with
+`install_url_watch`, `on_click`, `catch_termination` (with
 its `Termination`), `place` and `stop`, and, only when the `test-hooks`
 feature is on, `wake_at`. Where a platform can't do what an item asks, the
 item does less, and its file says so.

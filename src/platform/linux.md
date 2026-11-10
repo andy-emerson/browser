@@ -12,10 +12,8 @@ larger of the platform modules:
   used here (in `compile_content_rules`, `on_saved` and `ContentRules`).
   The one other `unsafe` block is in `harden_content_view`.
 
-WebKitGTK also says more about each navigation than wry passes on: whether
-it is a redirect, and whether it is a form submission. The request policy
-(D20) uses both, so content views are built here, with WebKit's own hooks in
-place of wry's navigation handler.
+WebKitGTK also reports what wry doesn't about a content view's load: when
+the main frame starts loading, and when that load fails (`build_content`).
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
 drags with the widget they started in (spike T1). Focus is GTK's, and the
@@ -39,10 +37,8 @@ use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use untitled::layout::Rect;
-use untitled::navigation::NavInfo;
 use webkit2gtk::{
-    LoadEvent, NavigationType, BackForwardListExt, BackForwardListItemExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, WebViewExt,
+    LoadEvent, SettingsExt, WebViewExt,
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 ```
@@ -241,94 +237,43 @@ pub fn harden_content_view(view: &WebView) {
 
 ## Building a content view
 
-`views.rs` hands over a content view's builder, the check every navigation
-goes through, and what to do as the main frame loads. The view is built,
-then given the two hooks below. Both are installed before the view loads
-anything, since `main.rs` navigates it only later.
+`views.rs` hands over a content view's builder, which already carries wry's
+navigation handler (every navigation is checked there, the same on every
+platform), and what to do as the main frame loads. The view is built, then
+given the load hook below, before it loads anything, since `main.rs`
+navigates it only later.
 
 ```rust
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
-    check: impl Fn(String, NavInfo) -> bool + 'static,
     on_load: impl Fn(MainLoad) + 'static,
 ) -> wry::Result<WebView> {
     let view = container.build(builder)?;
-    install_navigation_hook(&view, check);
     install_main_load_hook(&view, on_load);
     Ok(view)
 }
 ```
 
-## The navigation hook
-
-The request policy judges every navigation of a content view (D20,
-`navigation.rs`). wry's navigation handler reports only the URL, but the
-policy needs to know whether a navigation is a redirect (a redirect is
-judged against the server that answered with it) and whether it is a form
-submission (a form is never taken as the user's own action). WebKit's
-`decide-policy` signal says both, so the browser's check goes there instead
-of in wry's handler.
-
-The hook handles only navigation actions, which covers the navigations of
-every frame, not only the main frame. Other kinds of decision return
-`false`, which leaves them to WebKit's default handling: a new-window
-request then reaches wry's new-window handler (which `views.rs` uses to
-refuse it). Returning `true` after deciding a navigation stops the signal
-there, so nothing else decides it again.
-
-The check is given the URL and a `NavInfo` with both fields filled in. A
-navigation WebKit doesn't fully describe (no navigation action, no request
-or no URI) is refused without asking the check: the policy can't judge what
-it can't see.
-
-```rust
-fn install_navigation_hook(view: &WebView, check: impl Fn(String, NavInfo) -> bool + 'static) {
-    view.webview().connect_decide_policy(move |_webview, decision, kind| {
-        if kind != PolicyDecisionType::NavigationAction {
-            return false;
-        }
-        let navigation = || {
-            let mut action = decision.dynamic_cast_ref::<NavigationPolicyDecision>()?.navigation_action()?;
-            let uri = action.request().and_then(|r| r.uri())?;
-            let is_form = matches!(
-                action.navigation_type(),
-                NavigationType::FormSubmitted | NavigationType::FormResubmitted
-            );
-            Some((uri.to_string(), NavInfo { is_redirect: Some(action.is_redirect()), is_form: Some(is_form) }))
-        };
-        if navigation().map_or(false, |(uri, info)| check(uri, info)) {
-            decision.use_();
-        } else {
-            decision.ignore();
-        }
-        true
-    });
-}
-```
-
 ## Following the main frame's load
 
-To judge a redirect against the server that sent it, the navigator follows
-the main frame's load in flight: the URL it started loading, and each URL it
-was redirected to. WebKitGTK's `load-changed` signal reports these for the
-main frame only, so there is no frame load to filter out. The navigator
-also needs to hear when that load fails (which includes a load the user
-stopped), since a failure ends the user's pending action: WebKitGTK's
-`load-failed` signal reports it, again for the main frame only.
+wry reports a load only when it commits and when it finishes. Two more
+moments matter to the browser. When the main frame starts loading, the bar
+shows the page as loading (`LoadBegan` in `main.rs`), so the address field
+keeps the committed page until the new one commits. When that load fails
+(which includes a load the user stopped), the mark of the user's navigation
+ends (`navigation.rs`). WebKitGTK's `load-changed` and `load-failed` signals
+report both, for the main frame only, so there is no frame load to filter
+out.
 
-`MainLoad` carries the three events the navigator uses, the first two with
-the view's URL at the time. When a page starts a navigation, that URL is
-still the old page's at the start, so the navigator uses it only as a
-fallback (`navigation.rs`). The other load events (committed, finished)
-reach the browser through wry's page-load handler instead. The failure
-handler returns `false`, which leaves the failure to WebKit's own handling
-(its error page) as before.
+`MainLoad` carries the two, the start with the view's URL at the time,
+which is only logged (when a page starts the navigation, it is still the old
+page's). The failure handler returns `false`, which leaves the failure to
+WebKit's own handling (its error page) as before.
 
 ```rust
 pub enum MainLoad {
     Started(String),
-    Redirected(String),
     Failed,
 }
 
@@ -336,32 +281,14 @@ fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
     let on = Rc::new(on);
     let on_failed = on.clone();
     view.webview().connect_load_changed(move |webview, event| {
-        let uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
-        match event {
-            LoadEvent::Started => on(MainLoad::Started(uri)),
-            LoadEvent::Redirected => on(MainLoad::Redirected(uri)),
-            _ => {}
+        if event == LoadEvent::Started {
+            on(MainLoad::Started(webview.uri().map(|u| u.to_string()).unwrap_or_default()));
         }
     });
     view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
         on_failed(MainLoad::Failed);
         false
     });
-}
-```
-
-## Where back and forward would go
-
-Back and forward use WebKit's own per-view history (D50). `main.rs` asks
-for the URL back or forward would load before going there, so it can be
-recorded as the user's own action and judged as one. `None` means there is
-nowhere to go.
-
-```rust
-pub fn history_url(view: &WebView, back: bool) -> Option<String> {
-    let list = view.webview().back_forward_list()?;
-    let item = if back { list.back_item() } else { list.forward_item() }?;
-    item.uri().map(|u| u.to_string())
 }
 ```
 
@@ -644,9 +571,8 @@ pub fn stop(view: &WebView) {
 
 ## Content rules
 
-The request policy (D20) is enforced in two places. Top-level navigations
-go through the navigation hook above. Everything a page loads (images,
-scripts, fetches, WebSockets and frames) is checked by WebKit itself,
+The local-network guard (D20, D60) is enforced by WebKit itself: what a
+page loads (images, scripts, fetches, WebSockets and frames) is checked
 against content-blocking rules that `content_rules.rs` writes as JSON. On
 Linux WebKit compiles that JSON into a user content filter, and the filter
 is added to each content view's user content manager. Trusted views never
@@ -655,8 +581,8 @@ restricts (`views.rs`).
 
 The rules are compiled once at launch and the one compiled filter is
 shared by every content view. If they can't be compiled, `main.rs` refuses
-to show any web content and exits, since without them the policy doesn't
-hold for anything a page loads.
+to show any web content and exits, since without them the guard doesn't
+hold.
 
 ### Compiling
 

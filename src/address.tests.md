@@ -184,7 +184,7 @@ fn credentials_before_the_host_are_still_credentials_beside_an_at_in_the_path() 
     assert_eq!((parsed.username(), parsed.password(), parsed.host_str()), ("user", Some("pass"), Some("example.com")));
     // And the policy still refuses it for its credentials.
     assert_eq!(
-        crate::policy::classify(got.as_deref().unwrap(), crate::policy::Kind::TopLevel { user_initiated: true }, None),
+        crate::policy::check(got.as_deref().unwrap(), true),
         crate::policy::Decision::Refuse(crate::policy::Reason::Credentials)
     );
 }
