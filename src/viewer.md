@@ -816,35 +816,24 @@ fn start_writer(mut writer: PtyHandle) -> mpsc::Sender<Vec<u8>> {
 
 `write` queues input for the shell and never blocks. It fails only once the
 writer thread has stopped, which happens after a write to the terminal has
-failed.
+failed. `resize` sets the terminal's size when the view's size changes. A
+failed resize changes nothing else: the terminal keeps its old size, the
+shell keeps running, and the next size change tries again. So there is
+nothing for the caller to do about it, and nothing is reported. `ack`
+records that the view has drawn `bytes` of output and wakes the reader if
+it is paused. The subtraction saturates, so acknowledging more than is in
+flight brings the count to zero rather than wrapping it round.
 
 ```rust
 impl Pty {
     pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
         self.input.send(data.to_vec()).map_err(|_| std::io::Error::other("the shell has ended"))
     }
-}
-```
 
-`resize` sets the terminal's size when the view's size changes. A failed
-resize changes nothing else: the terminal keeps its old size, the shell
-keeps running, and the next size change tries again. So there is nothing
-for the caller to do about it, and nothing is reported.
-
-```rust
-impl Pty {
     pub fn resize(&self, cols: u16, rows: u16) {
         let _ = self.master.resize(size(cols, rows));
     }
-}
-```
 
-`ack` records that the view has drawn `bytes` of output and wakes the reader
-if it is paused. The subtraction saturates, so acknowledging more than is in
-flight brings the count to zero rather than wrapping it round.
-
-```rust
-impl Pty {
     pub fn ack(&self, bytes: usize) {
         let (lock, wake) = &*self.flow;
         let mut state = lock.lock().expect("flow lock");
@@ -1134,7 +1123,10 @@ end-of-file here. The master's read fails with `EIO` once the terminal's
 programs have all closed it. And a read that would block on a master that
 has hung up means there is nothing left to read; on a master that hasn't,
 the wait reported it ready with nothing to read yet, and the read waits
-again.
+again. `write_all` writes all of `data`, waiting for room as often as it
+needs to, and fails once the terminal is closed or has hung up, which is
+what stops the writer thread. A write that is interrupted or would block
+is retried after the next wait.
 
 ```rust
 #[cfg(unix)]
@@ -1158,17 +1150,7 @@ impl PtyHandle {
             }
         }
     }
-}
-```
 
-`write_all` writes all of `data`, waiting for room as often as it needs to,
-and fails once the terminal is closed or has hung up, which is what stops
-the writer thread. A write that is interrupted or would block is retried
-after the next wait.
-
-```rust
-#[cfg(unix)]
-impl PtyHandle {
     fn write_all(&mut self, mut data: &[u8]) -> std::io::Result<()> {
         while !data.is_empty() {
             match self.wait(POLLOUT)? {
