@@ -1475,18 +1475,20 @@ fn edge_v1(id: &str) -> String {
 }
 ```
 
-The positive control: files whose highest id is `e999999997` load, in every
+The positive control: files whose highest id is `e999999995` load, in every
 place, and a new row made from them has a page and a row id `valid_id`
 accepts, and is saved to a file that reads again. So the tests below can't
-pass by every edge file being refused.
+pass by every edge file being refused. The control sits two rows below the
+edge: its new row takes `e999999996` and `e999999997`, so the saved file
+still has room for one more row, and must read again.
 
 ```rust
 #[test]
 fn a_file_just_below_the_last_ids_loads_and_continues() {
     for text in [
-        edge_file("e999999997", "e1", None),
-        edge_file("e1", "e999999997", None),
-        edge_file("e1", "e2", Some("e999999997")),
+        edge_file("e999999995", "e1", None),
+        edge_file("e1", "e999999995", None),
+        edge_file("e1", "e2", Some("e999999995")),
     ] {
         let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("control: {d:?}\n{text}"));
         let page = n.new_terminal();
@@ -1497,9 +1499,10 @@ fn a_file_just_below_the_last_ids_loads_and_continues() {
 }
 ```
 
-The claim itself: a file holding `e999999999`, whose next id would be
-`e1000000000`, is damaged, wherever the id is, in version 2 and version 1.
-Today such a file loads, and the next new row's id can't be read back.
+The claim itself: a file whose next row's two ids would not both be valid
+is damaged, wherever its highest id is, in version 2 and version 1. That is
+a file holding `e999999999` (the next id is `e1000000000`) or `e999999998`
+(the next row's own id would be `e1000000000`). Today such a file loads.
 
 ```rust
 #[test]
@@ -1509,6 +1512,10 @@ fn a_file_whose_next_id_would_be_invalid_is_damaged() {
         ("left page id", edge_file("e1", "e999999999", None)),
         ("right page id", edge_file("e1", "e2", Some("e999999999"))),
         ("version-1 entry id", edge_v1("e999999999")),
+        ("row id e999999998", edge_file("e999999998", "e1", None)),
+        ("left page id e999999998", edge_file("e1", "e999999998", None)),
+        ("right page id e999999998", edge_file("e1", "e2", Some("e999999998"))),
+        ("version-1 entry id e999999998", edge_v1("e999999998")),
     ];
     for (what, text) in cases {
         match Navigator::from_toml(&text) {
@@ -1537,11 +1544,14 @@ fn a_file_with_an_id_of_too_many_digits_is_damaged() {
 ```
 
 Whatever the boundary, the id a loaded navigator makes next is one
-`valid_id` accepts, and the file saved with it reads again: from every edge
-file that loads, the page id of the first new row is checked. The edge files
-run from small ids to past nine digits, in each place, and in version 1. The
-control is that some files load and are checked, so the loop can't pass on
-no files.
+`valid_id` accepts: from every edge file that loads, the page id of the
+first new row is checked. The edge files run from small ids to past nine
+digits, in each place, and in version 1. The control is that some files
+load and are checked, so the loop can't pass on no files. The count asked
+for is the eight version-2 files below `e999999997` (`e1`, `e9`,
+`e99999999` and `e999999997`, each as a row's and a right page's id), which
+load under any rule; which version-1 files load depends on the ids a
+conversion gives its rows, which this claim doesn't fix.
 
 ```rust
 fn edge_files() -> Vec<String> {
@@ -1564,29 +1574,39 @@ fn every_file_that_loads_makes_a_valid_next_id() {
         assert!(valid_id(&page), "next id {page:?} from\n{text}");
         checked += 1;
     }
-    assert!(checked >= 12, "control: only {checked} files loaded");
+    assert!(checked >= 8, "control: only {checked} files loaded");
 }
 ```
 
-A new row takes two ids, its page's and its own. So a file whose highest
-id is `e999999998` (or a version-1 file whose converted row takes
-`e999999999`) loads, and its first new row's own id is `e1000000000`.
-This test reads the claim "anything whose next id would be invalid" as
-covering that: every id of the first new row is valid and the saved file
-reads again, or the file is damaged. It is a reading of the claim, kept
-apart so its result can be judged on its own.
+From any file that loads, the first new row's two ids are valid and the
+navigator saves. The saved file must also read again, except at the edge:
+a row made from a file whose highest id is `e999999997` takes the last two
+ids, and the file then holding `e999999999` is damaged. That is an
+accepted, named limit, not a guarantee: a file the browser saves itself
+reaches it only after about a billion new rows, so "every file the browser
+saves reads again" holds in practice but not at the very last ids. The
+edge is skipped by name here, so every other saved file is still checked.
 
 ```rust
 #[test]
 fn every_file_that_loads_can_save_its_first_new_row() {
+    let mut reread = 0;
     for text in edge_files() {
         let Ok(mut n) = Navigator::from_toml(&text) else { continue };
         let page = n.new_terminal();
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
+        assert!(saved.starts_with("version = 2"), "the navigator saves:\n{saved}");
+        // The accepted limit: a row that takes the last valid id leaves a
+        // file with no room for another row.
+        if row == "e999999999" || page == "e999999999" {
+            continue;
+        }
         assert!(Navigator::from_toml(&saved).is_ok(), "the saved file is damaged:\n{saved}");
+        reread += 1;
     }
+    assert!(reread >= 6, "control: only {reread} saved files were read again");
 }
 ```
 
