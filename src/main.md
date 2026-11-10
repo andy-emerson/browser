@@ -1174,8 +1174,9 @@ A terminal gets a terminal view and a shell. Its output is held until the
 page is ready (see "Running views"). The shell (`spawn_shell`) is the
 user's own, unless a test hook names another program (`test_shell`, under
 "Test hooks"), which the integration tests use to run a known shell or a
-test program. It starts at 80 by 24; the page reports its real size as
-soon as it has loaded, and again whenever it changes. The shell's output
+test program. It starts at 80 by 24, which is also xterm.js's own size
+before the page fits it; the page reports its size whenever that changes,
+once it has loaded too (`assets/terminal/terminal.html`). The shell's output
 and its end are sent as events with the view's key. A shell that couldn't
 start ends its terminal as one that ended by itself does: a `PtyExited`
 event is sent at once, and handled once the terminal is running, like any

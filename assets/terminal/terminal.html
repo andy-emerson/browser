@@ -47,10 +47,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   const hideNotice = () => { notice.hidden = true; };
   for (const ev of ["pointerdown", "keydown", "paste"]) document.addEventListener(ev, hideNotice, true);
 
-  function sendSize() {
-    try { fit.fit(); } catch (e) { return; }
-    send({ type: "resize", cols: term.cols, rows: term.rows });
-  }
+  // The shell is told the terminal's size only when it changes: xterm.js
+  // reports a resize only when the columns or rows differ, and the fit
+  // add-on sets them from the page's size, which the observer below follows.
+  term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
+  const fitSize = () => { try { fit.fit(); } catch (e) {} };
 
   // Keystrokes go straight to the shell.
   term.onData((data) => send({ type: "input", data }));
@@ -89,12 +90,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       notice.textContent = text;
       notice.hidden = false;
     },
-    focus() { term.focus(); sendSize(); },
+    focus() { term.focus(); },
   };
 
-  new ResizeObserver(sendSize).observe(document.getElementById("term"));
+  new ResizeObserver(fitSize).observe(document.getElementById("term"));
   send({ type: "ready" });
-  sendSize();
   term.focus();
 })();
 </script>
