@@ -1,7 +1,7 @@
 //! The tangler (D52): turns the literate Markdown sources under `src/` into
-//! the Rust files the compiler reads. `build.rs` runs it on every build, the
-//! equivalence checker (`examples/literate_check.rs`) runs it on the module
-//! it checks, and `tests/tangle.rs` tests it; all three load this file with
+//! the Rust files the compiler reads. `build.rs` runs it on every build, and
+//! the tests (`tests/tangle.rs`, `tests/commonmark_agreement.rs`,
+//! `tests/complete_items.rs`) run it; all of them load this file with
 //! `#[path]`. It uses only the standard library.
 //!
 //! Every error is a `String` of the form `<path>:<line>: <message>`, or
