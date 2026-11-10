@@ -38,6 +38,8 @@ use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
 use untitled::ui::Rect;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
+
+use super::{FullScreen, MainLoad};
 ```
 
 ## The container
@@ -135,17 +137,6 @@ pub fn build_content(
     _on_load: impl Fn(MainLoad) + 'static,
 ) -> wry::Result<WebView> {
     container.build(builder)
-}
-```
-
-`MainLoad` is never made here; it exists so that `wrapper/mod.md` is the
-same on every platform.
-
-```rust
-#[allow(dead_code)]
-pub enum MainLoad {
-    Started(String),
-    Failed,
 }
 ```
 
@@ -358,18 +349,6 @@ pub fn allow_full_screen(view: &WebView, on: bool) {
 into its own full-screen window by then, and whether setting its frame
 there disturbs WebKit's layout, or where the view lands when WebKit puts
 it back, is unchecked on a Mac.
-
-What `main.rs` hears of full screen, as on Linux: a page entering it,
-leaving it, and, while it is in it, every key other than Esc.
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FullScreen {
-    Entered,
-    Left,
-    KeyPressed,
-}
-```
 
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is

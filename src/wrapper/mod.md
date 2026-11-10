@@ -46,13 +46,14 @@ compiled for Windows as a check.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable`, `watch_full_screen`,
 `full_screen_notice` and `place_full_screen_notice`), `place`, `Divider`
-(with its `place`), `build_content` and `MainLoad`, `on_click`,
-`guard_drags`, `ContentRules` and `compile_content_rules`,
-`harden_content_view`, `allow_full_screen`, `FullScreen` and
-`FullScreenWatch`, `install_url_watch` and `UrlWatch`, `stop`, only when
-the `test-hooks` feature is on `wake_at`, and `catch_termination` (with its
-`Termination`). Where a platform can't do what an item asks, the item does
-less, and its file says so.
+(with its `place`), `build_content`, `on_click`, `guard_drags`,
+`ContentRules` and `compile_content_rules`, `harden_content_view`,
+`allow_full_screen`, `FullScreenWatch`, `install_url_watch` and
+`UrlWatch`, `stop`, only when the `test-hooks` feature is on `wake_at`, and
+`catch_termination` (with its `Termination`). Where a platform can't do
+what an item asks, the item does less, and its file says so. What the
+platforms report back, `MainLoad` and `FullScreen`, is the same on both,
+so it is defined once, below.
 
 Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
@@ -79,6 +80,39 @@ pub use linux::*;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+```
+
+### What the platforms report
+
+Two things a platform module reports back are the same on every platform,
+so they are defined once, here, and each module uses them.
+
+`MainLoad` is the engine's report of a content view's main-frame load
+(`build_content`): its start, with the view's URL at the time, which is
+only logged (when a page starts the navigation, it is still the old
+page's), and its failure. Linux makes both; macOS never makes either,
+since nothing there reports the main frame's load, so the type is allowed
+to go unused, which it does only on macOS.
+
+```rust
+#[allow(dead_code)]
+pub enum MainLoad {
+    Started(String),
+    Failed,
+}
+```
+
+`FullScreen` is what `main.rs` hears of full screen: a page entering it,
+leaving it, and, while it is in it, every key other than Esc, which is the
+user's action that ends the notice (D57).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullScreen {
+    Entered,
+    Left,
+    KeyPressed,
+}
 ```
 
 ## Views: building the web views, by trust

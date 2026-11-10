@@ -43,6 +43,8 @@ use tao::window::Window;
 use untitled::ui::Rect;
 use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
+
+use super::{FullScreen, MainLoad};
 ```
 
 ## The container
@@ -287,16 +289,7 @@ keeps the committed page until the new one commits. When that load fails
 (which includes a load the user stopped), the mark of the user's navigation
 ends (`ui.md`).
 
-`MainLoad` carries the two, the start with the view's URL at the time,
-which is only logged (when a page starts the navigation, it is still the old
-page's).
-
-```rust
-pub enum MainLoad {
-    Started(String),
-    Failed,
-}
-```
+`MainLoad` (`wrapper/mod.md`) carries the two.
 
 WebKitGTK's `load-changed` and `load-failed` signals report both, for the
 main frame only, so there is no frame load to filter out. The failure
@@ -630,19 +623,7 @@ pub fn allow_full_screen(view: &WebView, on: bool) {
 }
 ```
 
-What `main.rs` hears of full screen: a page entering it, leaving it, and,
-while it is in it, every key other than Esc, which is the user's action
-that ends the notice (D57).
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FullScreen {
-    Entered,
-    Left,
-    KeyPressed,
-}
-```
-
+What `main.rs` hears of full screen is a `FullScreen` (`wrapper/mod.md`).
 The handlers live as long as the view, so, as with `UrlWatch`, the
 `FullScreenWatch` returned holds nothing; on macOS it holds an observer.
 
