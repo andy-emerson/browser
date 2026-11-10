@@ -326,6 +326,112 @@ r.onsuccess = () => {
   fetch('/report/store?' + q);
 })();
 </script>""",
+    # M5, upload: a file input that fills the page, so a click anywhere opens
+    # the file chooser. The click is reported (/report/upload-clicked), and
+    # the chosen file as /report/upload?name=..&size=..&text=<its first 40
+    # characters>, or /report/upload-none for none.
+    "/upload": """<!doctype html><title>upload</title>
+<style>html, body { margin: 0; height: 100%; } input { position: fixed; inset: 0; width: 100%; height: 100%; font-size: 40px; }</style>
+<input type="file" id="f"><script>
+const report = (s) => fetch('/report/' + s, { keepalive: true }).catch(() => {});
+const f = document.getElementById('f');
+f.addEventListener('click', () => report('upload-clicked'));
+f.addEventListener('change', async () => {
+  const file = f.files[0];
+  if (!file) { report('upload-none'); return; }
+  const text = (await file.text()).slice(0, 40);
+  report('upload?' + new URLSearchParams({ name: file.name, size: file.size, text }));
+});
+</script>""",
+    # M5, clipboard: /clip?do=<ops>&when=click|load. <ops> is a comma list
+    # of write (navigator.clipboard.writeText('clip-write-<tag>')), exec (select
+    # the text "selected-by-exec-<tag>" and execCommand('copy')), read
+    # (navigator.clipboard.readText()) and paste (execCommand('paste') into an
+    # empty, focused textarea). when=click: a button fills the page and the
+    # ops run on its click (tag "click"; the click is reported first as
+    # /report/clip-clicked). when=load: they run on load (tag "load") and again
+    # 1.5 s later on a timer (tag "timer"), with no click. The page reports
+    # that its script ran (/report/clip-ran?..) and each op's outcome as
+    # /report/clip-result?tag=..&op=..&r=<ok|false|true|err:<name>|noapi>&text=..
+    "/clip": """<!doctype html><title>clip</title>
+<style>html, body { margin: 0; height: 100%; } button { position: fixed; inset: 0; width: 100%; height: 100%; font-size: 40px; }
+#t { position: fixed; left: 0; top: 0; width: 10px; height: 10px; }</style>
+<p id="sel">selected-by-exec</p><button id="b">clip</button><textarea id="t"></textarea><script>
+const report = (s) => fetch('/report/' + s, { keepalive: true }).catch(() => {});
+const q = new URLSearchParams(location.search);
+const ops = (q.get('do') || 'write').split(',');
+const when = q.get('when') || 'click';
+const result = (tag, op, r, text) => report('clip-result?' + new URLSearchParams({ tag, op, r, text: text || '' }));
+async function run(tag) {
+  for (const op of ops) {
+    if (op === 'write') {
+      if (!navigator.clipboard) { result(tag, op, 'noapi'); continue; }
+      try { await navigator.clipboard.writeText('clip-write-' + tag); result(tag, op, 'ok'); }
+      catch (e) { result(tag, op, 'err:' + e.name); }
+    } else if (op === 'exec') {
+      const p = document.getElementById('sel');
+      p.textContent = 'selected-by-exec-' + tag;
+      const r = document.createRange(); r.selectNodeContents(p);
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+      let ok; try { ok = String(document.execCommand('copy')); } catch (e) { ok = 'err:' + e.name; }
+      result(tag, op, ok);
+    } else if (op === 'read') {
+      if (!navigator.clipboard) { result(tag, op, 'noapi'); continue; }
+      try { const t = await navigator.clipboard.readText(); result(tag, op, 'ok', t); }
+      catch (e) { result(tag, op, 'err:' + e.name); }
+    } else if (op === 'paste') {
+      const t = document.getElementById('t'); t.value = ''; t.focus();
+      let ok; try { ok = String(document.execCommand('paste')); } catch (e) { ok = 'err:' + e.name; }
+      result(tag, op, ok, t.value);
+    }
+  }
+}
+report('clip-ran?' + new URLSearchParams({ do: ops.join(','), when, secure: isSecureContext, api: typeof navigator.clipboard }));
+if (when === 'load') { run('load'); setTimeout(() => run('timer'), 1500); }
+else document.getElementById('b').addEventListener('click', () => { report('clip-clicked'); run('click'); });
+</script>""",
+    # M5, permissions: /perm?when=load|click asks for notifications, the
+    # position and the microphone, on load or on a click (a button fills the
+    # page; the click is reported as /report/perm-clicked), and reports each
+    # answer as /report/perm-<what>-<answer> (the first, perm-ran-secure-<bool>,
+    # shows the script ran).
+    "/perm": """<!doctype html><title>perm</title>
+<style>html, body { margin: 0; height: 100%; } button { position: fixed; inset: 0; width: 100%; height: 100%; font-size: 40px; }</style>
+<button id="b">ask</button><script>
+const report = (s) => fetch('/report/' + s, { keepalive: true }).catch(() => {});
+const say = (s) => report('perm-' + s);
+const when = new URLSearchParams(location.search).get('when') || 'load';
+function ask() {
+  if (typeof Notification !== 'undefined')
+    Promise.resolve(Notification.requestPermission()).then((r) => say('notif-' + r), (e) => say('notif-err-' + e.name));
+  else say('notif-noapi');
+  if (navigator.geolocation)
+    navigator.geolocation.getCurrentPosition(() => say('geo-granted'), (e) => say('geo-err-' + e.code), { timeout: 8000 });
+  else say('geo-noapi');
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(() => say('mic-granted'), (e) => say('mic-err-' + e.name));
+  else say('mic-noapi');
+}
+say('ran-secure-' + isSecureContext);
+say('notif-initial-' + (typeof Notification === 'undefined' ? 'noapi' : Notification.permission));
+if (when === 'click') document.getElementById('b').addEventListener('click', () => { say('clicked'); ask(); });
+else ask();
+</script>""",
+    # M5, drops onto a page: reports the first drag over it
+    # (/report/page-dragenter) and a drop as
+    # /report/page-drop?types=<its types, comma-separated>&text=<its text/plain>.
+    "/page-drop": """<!doctype html><title>page drop</title>
+<style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
+const report = (s) => fetch('/report/' + s, { keepalive: true }).catch(() => {});
+let entered = false;
+document.addEventListener('dragenter', () => { if (!entered) { entered = true; report('page-dragenter'); } });
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const dt = e.dataTransfer;
+  report('page-drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
+});
+</script>""",
 }
 
 

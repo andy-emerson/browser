@@ -16,8 +16,9 @@ built only with the Cargo feature `test-hooks`. So the suite first builds the
 plain binary and keeps a copy of it (for the `test-hooks` scenario, which
 checks that it ignores the hooks), then builds the binary with the feature,
 which every scenario runs. It also builds the T1 spike's drag source
-(examples/spike_pane_drag.rs), a second program the outside-drops scenario
-drags text from.
+(examples/spike_pane_drag.rs), a second program the outside-drops and
+page-drops scenarios drag text from. The M5 scenarios (upload, clipboard,
+permissions, page-drops) also need xclip.
 
 At launch the browser shows the empty view (D54): nothing is selected and
 nothing runs. So a scenario that needs a terminal makes one first, with the
@@ -4891,7 +4892,354 @@ def scenario_harness_events():
           not raised and (f.write_text(good + "\n" + '{"event": "b", "t": 2}\n') or len(events(f)) == 2))
 
 
+# ------------------------------------------- M5: app essentials (WebKit's own)
+#
+# What the browser already does through WebKit, pinned before M5's own
+# decisions are made. Each check observes from outside the browser: the
+# server's log of what the page reported, the system clipboard (xclip), and
+# the display's window list (xdotool).
+
+def reports(prefix):
+    """The page's reports to the server whose path starts with
+    /report/<prefix>, each as (path, its query as a dict of single values)."""
+    from urllib.parse import parse_qs, urlsplit
+    out = []
+    for p in paths():
+        if p.startswith("/report/" + prefix):
+            u = urlsplit(p)
+            out.append((u.path, {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}))
+    return out
+
+
+def wait_server(pred, timeout):
+    """Waits for a request in the server's log whose path matches `pred`."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if any(pred(p) for p in paths()):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def visible_windows():
+    """The names of the windows the display shows now, read with xdotool:
+    what a person at the screen would see, whoever made them."""
+    ids = xdo("search", "--onlyvisible", "--name", "").split()
+    return sorted({xdo("getwindowname", i) for i in ids})
+
+
+XENV = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
+
+
+class Clipboard:
+    """The display's system clipboard (CLIPBOARD selection), seen with
+    xclip from outside the browser. `seed` makes xclip own it with a text,
+    so that "unchanged" means something; `read` returns what its owner
+    gives now, or None when nothing owns it."""
+    def __init__(self):
+        self.owner = None
+
+    def seed(self, text):
+        """Seeds the clipboard, retrying (up to 5 times) until a read gives
+        the text back; returns whether it did."""
+        for _ in range(5):
+            self.stop()
+            self.owner = subprocess.Popen(["xclip", "-selection", "clipboard", "-quiet", "-i"], env=XENV,
+                                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
+            self.owner.stdin.write(text.encode())
+            self.owner.stdin.close()
+            time.sleep(0.3)
+            if self.read() == text:
+                return True
+            time.sleep(0.5)
+        return False
+
+    def read(self):
+        try:
+            r = subprocess.run(["xclip", "-selection", "clipboard", "-o"], env=XENV,
+                               capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def stop(self):
+        if self.owner and self.owner.poll() is None:
+            self.owner.terminate()
+            self.owner.wait(timeout=5)
+        self.owner = None
+
+
+def click_page():
+    """A real click in the middle of the content view (window coordinates)."""
+    wid = window_id()
+    xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+
+
+UPLOAD_TEXT = "uploaded-by-the-m5-test\nsecond line\n"
+
+
+def scenario_upload():
+    """M5, behaviour 1: clicking a page's file input opens the system file
+    chooser (a GTK window titled "Select File", seen in the display's window
+    list), and the file chosen in it (Ctrl+L, its path, Return) reaches the
+    page with its name, size and contents (the page's report to the
+    server). Control: the click reached the page."""
+    reset_server_log()
+    f = WORK / "m5-upload-me.txt"
+    f.write_text(UPLOAD_TEXT)
+    seen = {"chooser": None, "before": None}
+
+    def drive():
+        if not window_id() or not wait_server(lambda p: p == "/upload", 10):
+            return
+        time.sleep(1.5)
+        seen["before"] = visible_windows()
+        click_page()
+        for _ in range(60):
+            found = xdo("search", "--onlyvisible", "--name", "^Select File$").split()
+            if found:
+                seen["chooser"] = found[0]
+                break
+            time.sleep(0.1)
+        if not seen["chooser"]:
+            return
+        seen["windows"] = visible_windows()
+        time.sleep(1.0)
+        xdo("windowfocus", "--sync", seen["chooser"])
+        time.sleep(0.3)
+        xdo("key", "ctrl+l")
+        time.sleep(0.5)
+        xdo("type", "--delay", "20", str(f))
+        time.sleep(0.5)
+        xdo("key", "Return")
+        wait_server(lambda p: p.startswith("/report/upload?") or p == "/report/upload-none", 5)
+        time.sleep(0.5)
+        seen["after"] = visible_windows()
+    run_browser("https://public.test:8443/upload", ms=16000, during=drive)
+    got = reports("upload")
+    check("upload: control: the click on the file input reached the page",
+          any(p == "/report/upload-clicked" for p, _ in got), got)
+    check("upload: control: no file chooser was showing before the click",
+          seen["before"] is not None and "Select File" not in seen["before"], seen["before"])
+    check('upload: the click opens the system file chooser (a "Select File" window in the display\'s window list)',
+          seen["chooser"] is not None and "Select File" in seen.get("windows", []), seen)
+    files = [q for p, q in got if p == "/report/upload"]
+    want = {"name": f.name, "size": str(len(UPLOAD_TEXT.encode())), "text": UPLOAD_TEXT[:40]}
+    check("upload: the chosen file reaches the page with its name, size and contents",
+          files == [want], (got, want))
+    check("upload: the file chooser closes once a file is chosen",
+          seen.get("after") is not None and "Select File" not in seen["after"], seen.get("after"))
+
+
+def clip_run(label, ops, when, clip):
+    """One run of /clip?do=<ops>&when=<when>, with the clipboard seeded
+    first. With when=click the page is clicked once it has loaded. Returns
+    (the clipboard before the click or wait, after it, the page's reports)."""
+    reset_server_log()
+    seed = f"seed-{label}-{time.time_ns()}"
+    seen = {"seed": seed, "seeded": clip.seed(seed)}
+
+    def drive():
+        if not window_id() or not wait_server(lambda p: p.startswith("/report/clip-ran"), 10):
+            return
+        time.sleep(1.0)
+        seen["before"] = clip.read()
+        if when == "click":
+            click_page()
+            wait_server(lambda p: p.startswith("/report/clip-result"), 5)
+            time.sleep(1.5)
+        else:
+            time.sleep(2.5)  # past the page's 1.5 s timer
+        seen["after"] = clip.read()
+    run_browser(f"https://public.test:8443/clip?do={ops}&when={when}", ms=9000, during=drive)
+    clip.stop()
+    results_ = [q for p, q in reports("clip-result")]
+    ran = [q for p, q in reports("clip-ran")]
+    clicked = any(p == "/report/clip-clicked" for p, _ in reports("clip-clicked"))
+    check(f"clipboard {label}: control: the page's script ran", len(ran) == 1, ran)
+    check(f"clipboard {label}: control: the seeded text was on the system clipboard before the browser started",
+          seen["seeded"], seen)
+    if when == "click":
+        check(f"clipboard {label}: control: ... and still there just before the click",
+              seen.get("before") == seed, seen)
+        check(f"clipboard {label}: control: the click reached the page", clicked, reports(""))
+    return seen, results_
+
+
+def scenario_clipboard():
+    """M5, behaviours 2 and 3: a page changes the system clipboard only
+    during a real click, and never reads it without a paste.
+
+    The clipboard is seeded by xclip before each run and read by xclip
+    during it, from outside the browser; the page reports each outcome to
+    the server. Five runs: writeText on a click, execCommand('copy') on a
+    click, both on load and on a timer (no click), and readText and
+    execCommand('paste') with and without a click."""
+    clip = Clipboard()
+    try:
+        # 2. Writes during a click change the clipboard.
+        seen, res = clip_run("write on a click", "write", "click", clip)
+        check("clipboard: navigator.clipboard.writeText during a click resolves",
+              [r["r"] for r in res] == ["ok"], res)
+        check("clipboard: ... and the system clipboard then holds the page's text",
+              seen.get("after") == "clip-write-click", seen)
+        seen, res = clip_run("copy on a click", "exec", "click", clip)
+        check("clipboard: execCommand('copy') of a selection during a click returns true",
+              [r["r"] for r in res] == ["true"], res)
+        check("clipboard: ... and the system clipboard then holds the selected text",
+              seen.get("after") == "selected-by-exec-click", seen)
+        # 2. Without a click they don't.
+        seen, res = clip_run("writes without a click", "write,exec", "load", clip)
+        by = {(r["tag"], r["op"]): r["r"] for r in res}
+        check("clipboard: control: the page tried both writes on load and on its timer",
+              set(by) == {("load", "write"), ("load", "exec"), ("timer", "write"), ("timer", "exec")}, res)
+        for tag in ["load", "timer"]:
+            check(f"clipboard: writeText on {tag} (no click) is refused with NotAllowedError",
+                  by.get((tag, "write")) == "err:NotAllowedError", by)
+            check(f"clipboard: execCommand('copy') on {tag} (no click) returns false",
+                  by.get((tag, "exec")) == "false", by)
+        check("clipboard: ... and the system clipboard still holds the seeded text",
+              seen.get("after") is not None and seen.get("after") == seen["seed"], seen)
+        # 3. Reads are refused, with or without a click.
+        for label, when in [("reads on a click", "click"), ("reads without a click", "load")]:
+            seen, res = clip_run(label, "read,paste", when, clip)
+            tags = ["click"] if when == "click" else ["load", "timer"]
+            by = {(r["tag"], r["op"]): r for r in res}
+            check(f"clipboard {label}: control: the page tried both reads ({', '.join(tags)})",
+                  set(by) == {(t, o) for t in tags for o in ["read", "paste"]}, res)
+            for tag in tags:
+                r = by.get((tag, "read"), {})
+                check(f"clipboard: navigator.clipboard.readText on {tag} is refused (the seeded text never reaches the page)",
+                      r.get("r", "").startswith("err:") and seen["seed"] not in r.get("text", ""), r)
+                r = by.get((tag, "paste"), {})
+                check(f"clipboard: execCommand('paste') on {tag} returns false and pastes nothing",
+                      r.get("r") == "false" and r.get("text") == "", r)
+            check(f"clipboard {label}: control: the seeded text was still on the clipboard to be read",
+                  seen.get("after") == seen["seed"], seen)
+            print(f"     (reported, not checked) readText's refusal: {[by[(t, 'read')].get('r') for t in tags if (t, 'read') in by]}")
+    finally:
+        clip.stop()
+
+
+def scenario_permissions():
+    """M5, behaviour 4: a public HTTPS page's permission requests are
+    refused without a prompt, asked on load and asked on a real click (so
+    WebKit's rule that some requests need a click can't be what refuses
+    them). Notification.requestPermission resolves "denied",
+    getCurrentPosition fails with code 1 (PERMISSION_DENIED), and the
+    microphone gives no access (this machine has no capture device, so the
+    page's answer is reported, and only "granted" fails). The display's
+    window list, sampled through each run, never shows a window but the
+    browser's (the upload scenario shows the same list does see WebKit's
+    own windows)."""
+    for when in ["load", "click"]:
+        reset_server_log()
+        seen = {"windows": set(), "samples": 0}
+
+        def drive():
+            if not window_id():
+                return
+            base = set(visible_windows())
+            seen["base"] = sorted(base)
+            if when == "click" and wait_server(lambda p: p == "/report/perm-ran-secure-true", 10):
+                time.sleep(1.0)
+                click_page()
+            end = time.time() + 10
+            while time.time() < end:
+                seen["windows"] |= set(visible_windows()) - base
+                seen["samples"] += 1
+                time.sleep(0.4)
+        run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive)
+        got = [p[len("/report/perm-"):] for p, _ in reports("perm-")]
+        label = f"permissions (asked on {'a click' if when == 'click' else 'load'})"
+        check(f"{label}: control: the page's script ran in a secure context", "ran-secure-true" in got, got)
+        if when == "click":
+            check(f"{label}: control: the click reached the page", "clicked" in got, got)
+        check(f"{label}: control: the window list was sampled through the run, the browser's window in it",
+              seen["samples"] >= 10 and "Untitled Browser" in seen.get("base", []), seen)
+        check(f'{label}: Notification.permission is not "granted" before the page asks',
+              any(g.startswith("notif-initial-") for g in got) and "notif-initial-granted" not in got, got)
+        check(f'{label}: Notification.requestPermission() resolves "denied"', "notif-denied" in got, got)
+        check(f"{label}: geolocation fails with code 1 (permission denied)",
+              "geo-err-1" in got and "geo-granted" not in got, got)
+        mic = [g for g in got if g.startswith("mic-")]
+        check(f"{label}: the microphone gives no access (the page got an answer, not access)",
+              len(mic) == 1 and mic != ["mic-granted"], got)
+        print(f"     (reported, not checked) what the page saw: {got}")
+        check(f"{label}: no prompt or other window appears", not (seen["windows"] - {"Untitled Browser"}),
+              sorted(seen["windows"]))
+
+
+def scenario_page_drops():
+    """M5, behaviour 5: text dragged from another program onto a web page
+    arrives there, as text/plain with its text (the page's report to the
+    server). The source is examples/spike_pane_drag's source window, a
+    second process. Controls: the drag was made and the source saw it end.
+    (Files dragged in don't arrive under the test display, so they are not
+    tested.)"""
+    if not DRAG_SOURCE.exists():
+        check("page drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    reset_server_log()
+    src_out = WORK / f"drag-source-{time.time_ns()}.log"
+    seen = {}
+
+    def drive():
+        wid = window_id()
+        env = clean_env({"SPIKE_ROLE": "source", "SPIKE_SECONDS": "30"})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sid = None
+            for _ in range(100):
+                found = xdo("search", "--name", "spike-source")
+                if found:
+                    sid = found.split()[0]
+                    break
+                time.sleep(0.1)
+            if not wid or not sid or not wait_server(lambda p: p == "/page-drop", 10):
+                return
+            time.sleep(3.0)  # the source's page loads
+            bo, so = window_origin(wid), window_origin(sid)
+            if not bo or not so:
+                return
+            seen["dragged"] = True
+            drag(so[0] + 100, so[1] + 20, bo[0] + 600, bo[1] + 500)  # "outside text", onto the page
+            wait_server(lambda p: p.startswith("/report/page-drop"), 3)
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                try:
+                    src.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(src.pid, 9)
+    run_browser("http://localhost:8080/page-drop", ms=16000, during=drive)
+    ends = []
+    for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
+        if line.startswith("IPC source "):
+            try:
+                m = json.loads(line[len("IPC source "):])
+            except json.JSONDecodeError:
+                continue
+            if m.get("ev") == "source-dragend":
+                ends.append(m.get("dropEffect"))
+    check("page drops: control: the drag was made", seen.get("dragged"), seen)
+    check("page drops: control: the source saw the drag end", len(ends) == 1, ends)
+    got = reports("page-")
+    check("page drops: the drag reaches the page (dragenter)", any(p == "/report/page-dragenter" for p, _ in got), got)
+    drops = [q for p, q in got if p == "/report/page-drop"]
+    check("page drops: the dropped text arrives, typed text/plain, with its text",
+          len(drops) == 1 and "text/plain" in drops[0]["types"].split(",") and drops[0]["text"] == "outside-text",
+          drops)
+    print(f"     (reported, not checked) the drop's types: {[d['types'] for d in drops]}; source dropEffect: {ends}")
+
+
 SCENARIOS = {
+    "upload": scenario_upload,
+    "clipboard": scenario_clipboard,
+    "permissions": scenario_permissions,
+    "page-drops": scenario_page_drops,
     "harness-events": scenario_harness_events,
     "fullscreen-focus": scenario_fullscreen_focus,
     "fullscreen-restore": scenario_fullscreen_restore,
@@ -4963,7 +5311,7 @@ def build():
     if hooks.returncode != 0:
         # The failed build leaves the plain binary at BIN.
         print("     (running the scenarios with the plain binary)")
-    # The outside-drops scenario's drag source: the T1 spike, as a second
+    # The outside-drops and page-drops scenarios' drag source: the T1 spike, as a second
     # program. Building it doesn't touch BIN.
     source = subprocess.run(["cargo", "build", "--example", DRAG_SOURCE.name], cwd=ROOT,
                             capture_output=True, text=True)
