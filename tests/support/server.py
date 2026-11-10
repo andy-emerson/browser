@@ -50,21 +50,25 @@ document.getElementById('b').addEventListener('click', () => {
   Promise.resolve(request.call(el)).then(() => report('granted'), () => report('refused'));
 });
 </script>""",
-    # D20 full screen (Simplify T6). A click anywhere asks for full screen.
-    # Every change of state is reported as /report/fs-state?in=0|1&w=&h=
-    # (the page's viewport), and every Esc the page sees as /report/fs-esc.
-    # ?mode=keep: the page tries to keep full screen: it cancels Esc
-    # (keydown, keyup and keypress, capturing, preventDefault and
-    # stopImmediatePropagation) and asks for full screen again whenever it
-    # leaves it, and on each Esc. The page shows a large word (PAGE) and no
-    # text about Esc, so the notice's text can only be the browser's.
+    # Full screen (D20, D66). A click anywhere asks for full screen. The page
+    # reports its load once (/report/fs-load), each click (/report/fs-click),
+    # every change of state as /report/fs-state?in=0|1&w=&h= (the page's
+    # viewport), every Esc it sees as /report/fs-esc, and any other key as
+    # /report/fs-key?k=&in=. ?mode=keep: the page tries to keep full screen:
+    # it cancels Esc (keydown, keyup and keypress, capturing, preventDefault
+    # and stopImmediatePropagation) and asks for full screen again whenever
+    # it leaves it, and on each Esc. ?mode=exit: 8 s after entering full
+    # screen the page leaves it itself (document.exitFullscreen()), reporting
+    # /report/fs-exit. The page shows a large word (PAGE) and no text about
+    # Esc, so any text about Esc on the display can only be the browser's.
     "/fullscreen-keys": """<!doctype html><title>fullscreen keys</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }
 button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff;
   font: bold 120px sans-serif; color: #000; }</style>
 <button id="b">PAGE</button>
 <script>
-const keep = new URLSearchParams(location.search).get('mode') === 'keep';
+const mode = new URLSearchParams(location.search).get('mode');
+const keep = mode === 'keep';
 const report = (r) => fetch('/report/' + r, { keepalive: true }).catch(() => {});
 const state = () => report('fs-state?in=' + (document.fullscreenElement ? 1 : 0)
   + '&w=' + innerWidth + '&h=' + innerHeight);
@@ -73,15 +77,22 @@ const ask = () => {
   if (!el.requestFullscreen || !document.fullscreenEnabled) { report('fs-unavailable'); return; }
   el.requestFullscreen().then(() => report('fs-granted'), (e) => report('fs-refused?why=' + encodeURIComponent(e.name)));
 };
-document.getElementById('b').addEventListener('click', ask);
+document.getElementById('b').addEventListener('click', () => { report('fs-click'); ask(); });
 document.addEventListener('fullscreenchange', () => {
   state();
   if (keep && !document.fullscreenElement) ask();
+  if (mode === 'exit' && document.fullscreenElement) setTimeout(() => {
+    report('fs-exit');
+    document.exitFullscreen();
+  }, 8000);
 });
 document.addEventListener('fullscreenerror', () => report('fs-error'));
 for (const type of ['keydown', 'keyup', 'keypress']) {
   addEventListener(type, (e) => {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape') {
+      if (type === 'keydown') report('fs-key?k=' + encodeURIComponent(e.key) + '&in=' + (document.fullscreenElement ? 1 : 0));
+      return;
+    }
     if (type === 'keydown') report('fs-esc?in=' + (document.fullscreenElement ? 1 : 0));
     if (keep) {
       e.preventDefault();
@@ -91,6 +102,7 @@ for (const type of ['keydown', 'keyup', 'keypress']) {
   }, { capture: true });
 }
 addEventListener('resize', () => report('fs-resize?w=' + innerWidth + '&h=' + innerHeight));
+report('fs-load');
 state();
 </script>""",
     # Full screen asked for late (Simplify T6 review): a click is reported
