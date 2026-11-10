@@ -49,7 +49,8 @@ fn body<'a>(code: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn found(code: &str) -> Vec<&'static str> {
-    FORBIDDEN.iter().copied().filter(|f| code.contains(f)).collect()
+    let code = code.to_lowercase();
+    FORBIDDEN.iter().copied().filter(|f| code.contains(&f.to_lowercase())).collect()
 }
 
 fn linux_code() -> String {
