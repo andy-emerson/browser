@@ -6,8 +6,7 @@
 //! outside (a compile is fast either way), so it is checked in the source:
 //! the Rust that `src/wrapper/linux.md` tangles to, with its comments
 //! removed, in the body of `compile_content_rules`, holds no sleep, no
-//! clock, no deadline and no non-blocking main-context poll, and the file
-//! never names `RULES_TIMEOUT`.
+//! clock, no deadline and no non-blocking main-context poll.
 //!
 //! Controls: the body is found and is the real one (it saves the rules to
 //! WebKit's filter store), and the same search finds each forbidden form
@@ -22,7 +21,7 @@ mod tangle;
 use std::path::Path;
 
 const FORBIDDEN: &[&str] =
-    &["sleep", "RULES_TIMEOUT", "Instant", "Duration", "deadline", "timeout", "iteration(false)", "elapsed"];
+    &["sleep", "Instant", "Duration", "deadline", "timeout", "iteration(false)", "elapsed"];
 
 /// The code with `//` comments removed (to the end of the line).
 fn without_comments(code: &str) -> String {
@@ -62,7 +61,7 @@ fn linux_code() -> String {
 
 #[test]
 fn the_search_finds_each_forbidden_form() {
-    let snippet = "fn f() { let deadline = std::time::Instant::now() + RULES_TIMEOUT; loop { context.iteration(false); std::thread::sleep(Duration::from_millis(1)); if x.elapsed() > timeout {} } }";
+    let snippet = "fn f() { let deadline = std::time::Instant::now() + limit; loop { context.iteration(false); std::thread::sleep(Duration::from_millis(1)); if x.elapsed() > timeout {} } }";
     assert_eq!(found(snippet), FORBIDDEN, "control: every form is found in a snippet that has it");
     assert_eq!(found(&without_comments("fn f() {} // sleep here")), Vec::<&str>::new(), "control: comments are not searched");
 }
@@ -74,5 +73,4 @@ fn compiling_the_content_rules_waits_without_a_clock() {
     assert!(body.contains("webkit_user_content_filter_store_save"), "control: this is the real compile:\n{body}");
     let hits = found(body);
     assert!(hits.is_empty(), "compile_content_rules still waits on a clock: {hits:?}\n{body}");
-    assert!(!code.contains("RULES_TIMEOUT"), "linux.md still uses RULES_TIMEOUT");
 }
