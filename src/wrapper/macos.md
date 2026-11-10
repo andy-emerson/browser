@@ -45,22 +45,17 @@ use super::{FullScreen, MainLoad};
 ## The container
 
 The container is the window itself: every view is built as a child of it.
-It also holds the full-screen notice while one is shown (under "Full
-screen").
 
 ```rust
 pub struct Container {
     window: Rc<Window>,
-    notice: RefCell<Option<Retained<AnyObject>>>,
 }
 ```
-
-Every view is built as a child of the window.
 
 ```rust
 impl Container {
     pub fn new(window: &Rc<Window>) -> Container {
-        Container { window: window.clone(), notice: RefCell::new(None) }
+        Container { window: window.clone() }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -307,10 +302,12 @@ pub fn harden_content_view(_view: &WebView) {}
 ## Full screen
 
 A page may go full screen (D20), but only the page that is shown and has
-the focus, as on Linux. WebKit does the work: on macOS it moves the page
-into a full-screen window of its own, and back when full screen ends. All
-of this section is unchecked on a Mac: it was written to match the Linux
-version and has never been compiled.
+the focus, as on Linux. WebKit does the work (D66): on macOS it moves the
+page's view into a full-screen window of its own, and back when full
+screen ends, and leaves full screen on Esc itself. The browser adds
+nothing to that but the check below and telling `main.rs`. All of this
+section is unchecked on a Mac: it was written to match the Linux version
+and has never been compiled.
 
 **Only the shown, focused page.** As on Linux, the refusal is the
 engine's own setting, element full screen in the view's preferences, which
@@ -321,8 +318,8 @@ before that. Whether changing the preferences reached through
 `configuration()` after the view is built takes effect, and whether the
 page then sees its request refused, is unchecked on a Mac. As a backstop,
 when the state shows a page entering or in full screen and `allow` says
-no, the page is taken out again at once, with the same exit script Esc
-uses (below), and nothing is reported, so `main.rs` changes nothing.
+no, the page is taken out again at once (`exit_full_screen`, below), and
+nothing is reported, so `main.rs` changes nothing.
 
 ```rust
 pub fn allow_full_screen(view: &WebView, on: bool) {
@@ -339,13 +336,6 @@ pub fn allow_full_screen(view: &WebView, on: bool) {
 }
 ```
 
-**An unchecked risk in the layout.** While a page is full screen,
-`main.rs` sets that view's bounds to the whole window
-(`arrange_full_screen`), as on Linux. On macOS WebKit has moved the view
-into its own full-screen window by then, and whether setting its frame
-there disturbs WebKit's layout, or where the view lands when WebKit puts
-it back, is unchecked on a Mac.
-
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
 followed with KVO, by an observer of the same class the address watch uses
@@ -354,9 +344,10 @@ becomes 2 and `Left` when it becomes 0. `FullScreenWatch` keeps the
 observer, and removes it when dropped, as `UrlWatch` does, but only if it
 was added: removing an observer that was never added raises an exception.
 Before macOS 13 the property doesn't exist, the observer isn't added,
-nothing is reported, and the page goes full screen with no notice and
-without the shown-and-focused check; that gap is accepted until it is
-checked.
+nothing is reported, and the page goes full screen without the backstop;
+that gap is accepted until it is checked. Unchecked on a Mac: that
+`main.rs` arranging the views when full screen ends, which sets the view's
+frame in the main window, doesn't disturb WebKit putting the view back.
 
 ```rust
 pub struct FullScreenWatch {
@@ -378,10 +369,6 @@ impl Drop for FullScreenWatch {
 }
 ```
 
-`watch_full_screen` follows the state, as above, and watches the keys, as
-below. At 44 lines it is over the guide of about 40 for a function's
-length, and is left unsplit until this file can be compiled on a Mac.
-
 ```rust
 impl Container {
     pub fn watch_full_screen(
@@ -391,22 +378,20 @@ impl Container {
         on: impl Fn(FullScreen) + 'static,
     ) -> FullScreenWatch {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-        let on = Rc::new(on);
-        let active = Rc::new(std::cell::Cell::new(false));
+        let active = std::cell::Cell::new(false);
         let weak = objc2::rc::Weak::from_retained(&webview);
-        let (on_state, state_active) = (on.clone(), active.clone());
         let on_change = move || {
             let Some(webview) = weak.load() else { return };
             let state: isize = unsafe { msg_send![&*webview, fullscreenState] };
             match state {
-                1 | 2 if !state_active.get() && !allow() => exit_full_screen(&webview),
-                2 if !state_active.get() => {
-                    state_active.set(true);
-                    on_state(FullScreen::Entered);
+                1 | 2 if !active.get() && !allow() => exit_full_screen(&webview),
+                2 if !active.get() => {
+                    active.set(true);
+                    on(FullScreen::Entered);
                 }
-                0 if state_active.get() => {
-                    state_active.set(false);
-                    on_state(FullScreen::Left);
+                0 if active.get() => {
+                    active.set(false);
+                    on(FullScreen::Left);
                 }
                 _ => {}
             }
@@ -425,49 +410,8 @@ impl Container {
                 );
             }
         }
-        watch_keys(&webview, active, on);
         FullScreenWatch { observer, added }
     }
-}
-```
-
-**Esc always exits.** WebKit's full-screen window leaves full screen on
-Esc itself. As on Linux the browser doesn't rely on that alone, nor on
-the keyboard being in that page: a local event monitor sees every key
-press in any of the browser's windows before AppKit handles it, whichever
-view has the keyboard, and on Esc while the page is full screen it also
-asks the document to leave full screen (`exit_full_screen`). The key then
-goes on unchanged. Every other key pressed while the page is full screen
-is reported as `KeyPressed`, the user's action that ends the notice (D57).
-The monitor holds the view weakly and removes itself once the view is
-gone, as the click monitor does (`on_click`).
-
-```rust
-fn watch_keys(webview: &Retained<WKWebView>, active: Rc<std::cell::Cell<bool>>, on: Rc<dyn Fn(FullScreen)>) {
-    let weak = objc2::rc::Weak::from_retained(webview);
-    let monitor: Rc<std::cell::Cell<*mut AnyObject>> = Rc::new(std::cell::Cell::new(std::ptr::null_mut()));
-    let mine = monitor.clone();
-    let block = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
-        let Some(webview) = weak.load() else {
-            let m = mine.replace(std::ptr::null_mut());
-            if !m.is_null() {
-                let _: () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: m] };
-            }
-            return event.as_ptr();
-        };
-        if !active.get() {
-            return event.as_ptr();
-        }
-        let key: u16 = unsafe { msg_send![event.as_ref(), keyCode] };
-        if key == 53 {
-            exit_full_screen(&webview);
-        } else {
-            on(FullScreen::KeyPressed);
-        }
-        event.as_ptr()
-    });
-    let key_down: u64 = 1 << 10;
-    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: key_down, handler: &*block] });
 }
 ```
 
@@ -489,71 +433,6 @@ fn exit_full_screen(webview: &WKWebView) {
             inContentWorld: world,
             completionHandler: std::ptr::null::<AnyObject>()
         ];
-    }
-}
-```
-
-### The notice
-
-While a page is full screen, the only thing of the browser's on screen is
-a short notice saying Esc exits (D20). On macOS the page is then in
-WebKit's own full-screen window, which is the key window, so the notice is
-a plain label (`NSTextField`) added to that window's content view, centred
-near its top, in the bar's notice colours. `None` removes it. No timer
-removes it: `main.rs` does, at the user's next action or when full screen
-ends (D57). `place_full_screen_notice` centres it again across the content
-view it is in; the `width` `main.rs` passes is its own window's, not
-WebKit's full-screen window's, so it isn't used here.
-
-```rust
-impl Container {
-    pub fn full_screen_notice(&self, text: Option<&str>) {
-        if let Some(old) = self.notice.borrow_mut().take() {
-            let _: () = unsafe { msg_send![&*old, removeFromSuperview] };
-        }
-        let Some(text) = text else { return };
-        unsafe {
-            let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
-            let window: *mut AnyObject = msg_send![app, keyWindow];
-            if window.is_null() {
-                return;
-            }
-            let content: *mut AnyObject = msg_send![window, contentView];
-            let label: Option<Retained<AnyObject>> =
-                msg_send![objc2::class!(NSTextField), labelWithString: &*NSString::from_str(text)];
-            let Some(label) = label else { return };
-            let colour = |r: f64, g: f64, b: f64| -> *mut AnyObject {
-                msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: 1.0f64]
-            };
-            let _: () = msg_send![&*label, setDrawsBackground: true];
-            let _: () = msg_send![&*label, setBackgroundColor: colour(1.0, 0.957, 0.898)];
-            let _: () = msg_send![&*label, setTextColor: colour(0.478, 0.29, 0.0)];
-            let _: () = msg_send![&*label, sizeToFit];
-            let frame: NSRect = msg_send![&*label, frame];
-            let size = frame.size;
-            let bounds: NSRect = msg_send![content, bounds];
-            let x = ((bounds.size.width - size.width) / 2.0).max(0.0);
-            let y = bounds.size.height - size.height - 16.0;
-            let _: () = msg_send![&*label, setFrameOrigin: NSPoint::new(x, y)];
-            let _: () = msg_send![content, addSubview: &*label];
-            *self.notice.borrow_mut() = Some(label);
-        }
-    }
-
-    pub fn place_full_screen_notice(&self, _width: u32) {
-        let notice = self.notice.borrow();
-        let Some(label) = notice.as_ref() else { return };
-        unsafe {
-            let content: *mut AnyObject = msg_send![&**label, superview];
-            if content.is_null() {
-                return;
-            }
-            let frame: NSRect = msg_send![&**label, frame];
-            let bounds: NSRect = msg_send![content, bounds];
-            let x = ((bounds.size.width - frame.size.width) / 2.0).max(0.0);
-            let y = bounds.size.height - frame.size.height - 16.0;
-            let _: () = msg_send![&**label, setFrameOrigin: NSPoint::new(x, y)];
-        }
     }
 }
 ```

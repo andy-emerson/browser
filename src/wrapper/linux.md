@@ -55,24 +55,21 @@ position, which is what the layout (`ui.md`) needs, since it gives every
 view its own rectangle and they never overlap. Every view, trusted or
 content, is built into this one container.
 
-Besides the views, the container holds the dimming (below), the
-full-screen notice (under "Full screen"), the view that holds the focus
-(under "Keeping the focus") and the page that is full screen, if one is.
+Besides the views, the container holds the dimming (below) and the view
+that holds the focus (under "Keeping the focus").
 
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
     dim: gtk::Box,
-    notice: gtk::Label,
     focused: Focused,
-    full_screen: HeldFullScreen,
 }
 ```
 
 Making the container puts the `Fixed` in the window, then adds the dimming
-and the notice to it, and connects the window's two handlers: one that
-keeps the keyboard in the focused page, and one that sees every key while
-a page is full screen. Every view is then built into the `Fixed` (`build`).
+to it, and connects the window's handler that keeps the keyboard in the
+focused page. Every view is then built into the `Fixed` (`build`), and a
+page that goes full screen leaves it for a while (under "Full screen").
 
 ```rust
 impl Container {
@@ -82,10 +79,8 @@ impl Container {
         vbox.pack_start(&fixed, true, true, 0);
         fixed.show_all();
         let dim = new_dim(&fixed);
-        let notice = new_notice(&fixed);
         let focused = hold_focus(window);
-        let full_screen = catch_escape(window);
-        Container { fixed, dim, notice, focused, full_screen }
+        Container { fixed, dim, focused }
     }
 
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
@@ -594,18 +589,18 @@ pub fn harden_content_view(view: &WebView) {
 
 A page may go full screen (D20), but only the page that is shown and has
 the focus: a page out of sight, or the other page of a pair, can't take the
-whole window from the one the user is looking at. WebKit grants a request
-made within about a second and a half of a click or key in the page, so
-without this a page could ask just after the user moved on.
+screen from the one the user is looking at. WebKit grants a request made
+within about a second and a half of a click or key in the page, so without
+this a page could ask just after the user moved on.
 
 The refusal is WebKit's `enable-fullscreen` setting, which `main.rs`
 turns on only for the view of the page that may go full screen
 (`allow_full_screen`). With it off, WebKit refuses the page's request
 before anything happens, and the page sees an error (the
-`fullscreen-focus` integration scenario checks this, and that nothing of
-the browser's changes). The page's `requestFullscreen` stays defined, as
-it was when the page loaded, so a page can't tell a refusal from any
-other. The setting is only changed when it differs.
+`fullscreen-focus` integration scenario checks this, and that no window
+appears). The page's `requestFullscreen` stays defined, as it was when the
+page loaded, so a page can't tell a refusal from any other. The setting is
+only changed when it differs.
 
 ```rust
 pub fn allow_full_screen(view: &WebView, on: bool) {
@@ -625,19 +620,48 @@ The handlers live as long as the view, so, as with `UrlWatch`, the
 pub struct FullScreenWatch;
 ```
 
-WebKit does the rest. When a page goes full screen, WebKit emits the
-view's `enter-fullscreen` signal; its own handler, which runs after the one
-connected here, makes tao's window full screen, and `leave-fullscreen`
-undoes it. The setting reaches the page's process a moment after it is
-changed, so the handler here asks `allow` again, which `main.rs` answers
-from what is on screen. Returning `true` doesn't refuse the page (WebKit
-has already let it in; it only keeps the window as it is), so a request
-`allow` turns down here is taken out again at once (`exit_full_screen`,
-below) and not reported: nothing of the browser's changes. An allowed one
-is recorded as the container's full-screen page and reported as
-`Entered`; leaving is reported as `Left`. Both return `false`, so WebKit's
-own handling goes on. `main.rs` then gives the page the whole window and hides
-everything of the browser's but the notice below.
+**A window of its own** (D66). When a page goes full screen, WebKit emits
+the view's `enter-fullscreen` signal. The handler connected here moves the
+view out of the container into a new top-level window, which holds only
+it, and shows that window full screen; the main window is left as it is.
+The window is made full screen before it is shown: GTK then writes
+`_NET_WM_STATE_FULLSCREEN` on it as it is mapped, which holds even with no
+window manager, as in the integration scenarios (a window already shown
+that asks changes nothing there). Sizing it to the screen is the window
+manager's; under a real one that is unchecked here. The view keeps the
+keyboard there. The handler returns `false`, so WebKit goes on; finding the
+view's window already full screen, it changes nothing more.
+
+Leaving is WebKit's: Esc in the page, or the page's own
+`document.exitFullscreen()`. WebKit then emits `leave-fullscreen`, and the
+handler here puts the view back in the container where it was, and
+closes its window; `main.rs` then arranges the views again, which
+gives the page back the keyboard. It is the same view, so the page is
+not loaded again. The view is moved back with GTK's `gtk_widget_reparent`
+(deprecated in GTK 3, and not in the `gtk` crate's safe API), which keeps
+it realized: removed and added again, as it is on the way in, WebKit drops
+its last frame when the view is unrealized and draws nothing until the page
+next changes, so the page came back blank. On the way in the page changes
+at once, to its full-screen layout, so there it doesn't matter.
+
+WebKitGTK's own key handling leaves full screen on `f` and `F` as well as
+Esc, before the page sees the key (`webkitWebViewBaseKeyPressEvent` in
+WebKit's `WebKitWebViewBase.cpp`); the browser follows the engine there.
+
+The setting reaches the page's process a moment after it is changed, so
+the enter handler first asks `allow`, which `main.rs` answers from what is
+on screen. Returning `true` doesn't refuse the page (WebKit has already let
+it in; it only keeps the view where it is), so a request `allow` turns down
+here is taken out again at once (`exit_full_screen`, below) and not
+reported: nothing of the browser's changes. An allowed one is reported as
+`Entered`, and leaving as `Left`.
+
+While the page is full screen, its window and where the view was in the
+container are held for the way back. If the view is destroyed while full
+screen (`main.rs` dropping a closed page's view), its window is closed
+with it. On the way back the window is closed only after the move: closed
+while the view is between the two, it was seen to take the view's own GDK
+window with it.
 
 ```rust
 impl Container {
@@ -648,76 +672,61 @@ impl Container {
         on: impl Fn(FullScreen) + 'static,
     ) -> FullScreenWatch {
         let webview = view.webview();
-        let on: Rc<dyn Fn(FullScreen)> = Rc::new(on);
-        let (held, on_enter) = (self.full_screen.clone(), on.clone());
+        let on = Rc::new(on);
+        let held: Rc<RefCell<Option<(gtk::Window, i32, i32)>>> = Rc::default();
+        let (fixed, on_enter, holding) = (self.fixed.clone(), on.clone(), held.clone());
         webview.connect_enter_fullscreen(move |webview| {
             if !allow() {
                 exit_full_screen(webview);
                 return true;
             }
-            *held.borrow_mut() = Some(FullScreenPage { view: webview.downgrade(), on: on_enter.clone() });
+            let (x, y) = (fixed.child_property(webview, "x"), fixed.child_property(webview, "y"));
+            fixed.remove(webview);
+            let window = full_screen_window(webview);
+            window.show();
+            webview.grab_focus();
+            *holding.borrow_mut() = Some((window, x, y));
             on_enter(FullScreen::Entered);
             false
         });
-        let held = self.full_screen.clone();
+        let (fixed, holding) = (self.fixed.clone(), held.clone());
         webview.connect_leave_fullscreen(move |webview| {
-            let mine = held.borrow().as_ref().and_then(|p| p.view.upgrade()).as_ref() == Some(webview);
-            if mine {
-                *held.borrow_mut() = None;
+            if let Some((window, x, y)) = holding.borrow_mut().take() {
+                let (view, to) = (webview.upcast_ref::<gtk::Widget>(), fixed.upcast_ref::<gtk::Widget>());
+                unsafe { gtk::ffi::gtk_widget_reparent(view.to_glib_none().0, to.to_glib_none().0) };
+                fixed.move_(webview, x, y);
+                unsafe { window.destroy() };
             }
             on(FullScreen::Left);
             false
+        });
+        webview.connect_destroy(move |_| {
+            if let Some((window, ..)) = held.borrow_mut().take() {
+                unsafe { window.destroy() };
+            }
         });
         FullScreenWatch
     }
 }
 ```
 
-The container's full-screen page is the view, held weakly, and what to
-tell `main.rs` about it. It is shared between the container and the
-window's key handler below.
+The full-screen window has no decorations, and holds the view alone. A
+request to close it, from the window manager, asks the page to leave full
+screen instead, so the view is never destroyed with it.
 
 ```rust
-struct FullScreenPage {
-    view: glib::WeakRef<webkit2gtk::WebView>,
-    on: Rc<dyn Fn(FullScreen)>,
-}
-```
-
-```rust
-type HeldFullScreen = Rc<RefCell<Option<FullScreenPage>>>;
-```
-
-**Esc always exits.** WebKitGTK's own key handling leaves full screen on
-Esc when the full-screen page has the keyboard, before the page sees the
-key, so the page can't cancel it (the `fullscreen` scenario checks this,
-with a page that cancels Esc and asks again). The browser doesn't rely on
-that alone, nor on the keyboard being in that page: the window's own
-`key-press-event` handler, connected here when the container is made, sees
-every key before the view that has the keyboard does. While a page is full
-screen, on Esc it asks that page's document to leave full screen
-(`exit_full_screen`); every other key is reported to it as `KeyPressed`.
-The key then goes on as usual. A page asking again after Esc is judged
-like any request: WebKit refuses it unless the user clicked or pressed a
-key in the page recently, and the page must still be the shown, focused
-one.
-
-```rust
-fn catch_escape(window: &Window) -> HeldFullScreen {
-    let full_screen: HeldFullScreen = Rc::default();
-    let held = full_screen.clone();
-    window.gtk_window().connect_key_press_event(move |_, key| {
-        let page = held.borrow().as_ref().and_then(|p| p.view.upgrade().map(|v| (v, p.on.clone())));
-        if let Some((view, on)) = page {
-            if key.keyval() == gdk::keys::constants::Escape {
-                exit_full_screen(&view);
-            } else {
-                on(FullScreen::KeyPressed);
-            }
+fn full_screen_window(webview: &webkit2gtk::WebView) -> gtk::Window {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_decorated(false);
+    window.fullscreen();
+    window.add(webview);
+    window.connect_delete_event(|window, _| {
+        if let Some(view) = window.child().and_then(|c| c.downcast::<webkit2gtk::WebView>().ok()) {
+            exit_full_screen(&view);
         }
-        glib::Propagation::Proceed
+        glib::Propagation::Stop
     });
-    full_screen
+    window
 }
 ```
 
@@ -729,63 +738,6 @@ world of the browser's own, `untitled-full-screen`, whose
 fn exit_full_screen(view: &webkit2gtk::WebView) {
     let exit = "void (document.fullscreenElement && document.exitFullscreen().catch(() => {}))";
     view.run_javascript_in_world(exit, "untitled-full-screen", None::<&gio::Cancellable>, |_| {});
-}
-```
-
-### The notice
-
-While a page is full screen, the only thing of the browser's on screen is
-a short notice saying Esc exits (D20). It is a `gtk::Label` in the
-container, plain like the bar's notices. Like the dimming, it has no window
-of its own, so it draws over the page and a click on it reaches the page,
-and it is kept from the window's `show_all`.
-
-```rust
-fn new_notice(fixed: &gtk::Fixed) -> gtk::Label {
-    let notice = gtk::Label::new(None);
-    let css = gtk::CssProvider::new();
-    css.load_from_data(
-        b"* { background-color: #fff4e5; color: #7a4a00; padding: 6px 12px; border-radius: 6px; font-size: 15px; }",
-    )
-    .expect("valid CSS");
-    notice.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    notice.set_no_show_all(true);
-    fixed.put(&notice, 0, 0);
-    notice
-}
-```
-
-`full_screen_notice` shows it with its text, or hides it with `None`. It
-is put again, last, so it is above every view. No timer hides it:
-`main.rs` hides it at the user's next action, or when full screen ends
-(D57). `place_full_screen_notice` centres it near the top, if it is
-shown, across a window `width` wide; `main.rs` calls it each time it
-arranges the views for full screen, which includes every resize, since
-under a window manager the window grows only after the page has gone full
-screen. The width is `main.rs`'s, not the container's allocation, which a
-resize hasn't yet reached when the views are arranged for it.
-
-```rust
-impl Container {
-    pub fn full_screen_notice(&self, text: Option<&str>) {
-        let Some(text) = text else {
-            self.notice.hide();
-            return;
-        };
-        self.notice.set_text(text);
-        self.fixed.remove(&self.notice);
-        self.fixed.put(&self.notice, 0, 0);
-        self.notice.show();
-    }
-
-    pub fn place_full_screen_notice(&self, width: u32) {
-        if !self.notice.is_visible() {
-            return;
-        }
-        let (_, notice_width) = self.notice.preferred_width();
-        let x = (width as i32 - notice_width).max(0) / 2;
-        self.fixed.move_(&self.notice, x, 16);
-    }
 }
 ```
 

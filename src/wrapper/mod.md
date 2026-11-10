@@ -26,9 +26,8 @@ platform (D49). Each platform's document takes these in this order:
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view;
 - **engine settings** wry doesn't expose, which harden a content view;
-- a page going **full screen** (only the shown, focused page) and leaving
-  it, Esc always leaving it wherever the keyboard is, and the notice that
-  says so (D20);
+- a page going **full screen** (only the shown, focused page, D20), in a
+  window of its own, and leaving it (D66);
 - following a view's **address and history**;
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
   a deadline;
@@ -44,8 +43,8 @@ not in the library (`lib.rs`), which is what lets the shared library be
 compiled for Windows as a check.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `build`, `dim`, `add_divider`, `set_focusable`, `watch_full_screen`,
-`full_screen_notice` and `place_full_screen_notice`), `place`, `Divider`
+its `build`, `dim`, `add_divider`, `set_focusable` and
+`watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
 `allow_full_screen`, `FullScreenWatch`, `install_url_watch` and
@@ -103,15 +102,13 @@ pub enum MainLoad {
 ```
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,
-leaving it, and, while it is in it, every key other than Esc, which is the
-user's action that ends the notice (D57).
+and leaving it.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullScreen {
     Entered,
     Left,
-    KeyPressed,
 }
 ```
 
