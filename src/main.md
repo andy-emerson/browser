@@ -1061,7 +1061,9 @@ impl Browser {
 ## Opening a page's view
 
 `open` starts a page's view, with a new generation, as a web page's or a
-terminal's. It returns false if the view couldn't be built.
+terminal's, and makes the `wrapper::ViewSender` every event of the view is
+sent through, with the view's key. It returns false if the view couldn't
+be built.
 
 ```rust
 impl Browser {
@@ -1069,10 +1071,10 @@ impl Browser {
         let Some(page) = self.rows.page(id).cloned() else { return false };
         let gen = self.next_gen;
         self.next_gen += 1;
-        let key = wrapper::view_key(id, gen);
+        let to = wrapper::ViewSender::new(wrapper::view_key(id, gen), self.proxy.clone());
         match page.kind {
-            Kind::Page => self.open_page(id, gen, key, &page.url),
-            Kind::Terminal => self.open_terminal(id, gen, key),
+            Kind::Page => self.open_page(id, gen, &to, &page.url),
+            Kind::Terminal => self.open_terminal(id, gen, &to),
         }
     }
 }
@@ -1103,11 +1105,11 @@ view the rules can't be applied to is not used.
 
 ```rust
 impl Browser {
-    fn open_page(&mut self, id: &str, gen: u64, key: String, url: &str) -> bool {
+    fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
-        let Some(view) = self.content_view(id, &key, &nav) else { return false };
-        let watch = self.url_watch(&view, &key);
-        let full_screen = self.full_screen_watch(&view, id, key);
+        let Some(view) = self.content_view(id, to, &nav) else { return false };
+        let watch = url_watch(&view, to);
+        let full_screen = self.full_screen_watch(&view, id, to);
         let running = PageView {
             gen,
             view,
@@ -1125,8 +1127,8 @@ impl Browser {
         true
     }
 
-    fn content_view(&self, id: &str, key: &str, nav: &Rc<RefCell<ViewNavigator>>) -> Option<WebView> {
-        let view = match wrapper::build_content_view(&self.container, key.to_string(), nav.clone(), self.proxy.clone()) {
+    fn content_view(&self, id: &str, to: &wrapper::ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> Option<WebView> {
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone()) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1150,21 +1152,21 @@ while `may_full_screen` names it, and logs each change and sends it as
 `FullScreen` with the view's key.
 
 ```rust
-impl Browser {
-    fn url_watch(&self, view: &WebView, key: &str) -> wrapper::UrlWatch {
-        let (proxy, key) = (self.proxy.clone(), key.to_string());
-        wrapper::install_url_watch(view, move || {
-            let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::UrlChanged });
-        })
-    }
+fn url_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::UrlWatch {
+    let to = to.clone();
+    wrapper::install_url_watch(view, move || to.send(ViewEvent::UrlChanged))
+}
+```
 
-    fn full_screen_watch(&self, view: &WebView, id: &str, key: String) -> wrapper::FullScreenWatch {
+```rust
+impl Browser {
+    fn full_screen_watch(&self, view: &WebView, id: &str, to: &wrapper::ViewSender) -> wrapper::FullScreenWatch {
         let (may, me) = (self.may_full_screen.clone(), id.to_string());
         let allow = move || may.borrow().as_deref() == Some(me.as_str());
-        let (proxy, page_id) = (self.proxy.clone(), id.to_string());
+        let (to, page_id) = (to.clone(), id.to_string());
         self.container.watch_full_screen(view, allow, move |change| {
             testlog::event!("full-screen", { "entry": page_id, "change": format!("{change:?}") });
-            let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::FullScreen(change) });
+            to.send(ViewEvent::FullScreen(change));
         })
     }
 }
@@ -1185,46 +1187,45 @@ other.
 
 ```rust
 impl Browser {
-    fn open_terminal(&mut self, id: &str, gen: u64, key: String) -> bool {
-        let view = match wrapper::build_terminal(&self.container, key.clone(), self.proxy.clone()) {
+    fn open_terminal(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender) -> bool {
+        let view = match wrapper::build_terminal(&self.container, to) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "terminal view failed", e);
                 return false;
             }
         };
-        let pty = self.spawn_shell(id, key);
+        let pty = spawn_shell(id, to);
         self.running
             .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, pty, pending: Some(Vec::new()) }));
         testlog::event!("entry-opened", { "entry": id, "kind": "terminal" });
         true
     }
+}
+```
 
-    fn spawn_shell(&self, id: &str, key: String) -> Option<Pty> {
-        let (out_proxy, exit_proxy) = (self.proxy.clone(), self.proxy.clone());
-        let (out_key, exit_key) = (key.clone(), key.clone());
-        let program = test_shell();
-        let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
-        let pty = Pty::spawn(
-            argv.as_deref(),
-            80,
-            24,
-            move |bytes| {
-                let _ = out_proxy.send_event(AppEvent::View { key: out_key.clone(), event: ViewEvent::PtyOutput(bytes) });
-            },
-            move |how: Ended| {
-                let _ = exit_proxy.send_event(AppEvent::View { key: exit_key, event: ViewEvent::PtyExited(how) });
-            },
-        );
-        match pty {
-            Ok(p) => Some(p),
-            Err(e) => {
-                eprintln!("shell failed to start: {e}");
-                testlog::event!("shell-failed", { "entry": id, "error": e.to_string() });
-                let how = Ended::CouldntStart(e.to_string());
-                let _ = self.proxy.send_event(AppEvent::View { key, event: ViewEvent::PtyExited(how) });
-                None
-            }
+`spawn_shell` starts the shell, with the view's sender for its output and
+its end.
+
+```rust
+fn spawn_shell(id: &str, to: &wrapper::ViewSender) -> Option<Pty> {
+    let (out, exit) = (to.clone(), to.clone());
+    let program = test_shell();
+    let argv: Option<Vec<&str>> = program.as_deref().map(|p| p.split(' ').collect());
+    let pty = Pty::spawn(
+        argv.as_deref(),
+        80,
+        24,
+        move |bytes| out.send(ViewEvent::PtyOutput(bytes)),
+        move |how: Ended| exit.send(ViewEvent::PtyExited(how)),
+    );
+    match pty {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("shell failed to start: {e}");
+            testlog::event!("shell-failed", { "entry": id, "error": e.to_string() });
+            to.send(ViewEvent::PtyExited(Ended::CouldntStart(e.to_string())));
+            None
         }
     }
 }

@@ -329,8 +329,8 @@ pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry
 ```
 
 There can be several terminals, so a terminal's messages carry its view key
-(below), `key`, to tell `main.rs` which terminal sent them. Clicks on it are
-reported like a content view's.
+(below), through `to`, to tell `main.rs` which terminal sent them. Clicks
+on it are reported like a content view's.
 
 The terminal page is told the paste size limit by its setup script, which
 defines a frozen `window.ubLimits` before the page runs. The page then
@@ -338,14 +338,14 @@ refuses an oversized paste itself, with the same limit `ui.md` holds the
 messages to (`ui::MAX_PASTE_BYTES`), so the two can't disagree.
 
 ```rust
-pub fn build_terminal(container: &Container, key: String, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ui::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
-    let id = key.clone();
-    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", proxy.clone(), Some(setup), move |raw| {
-        ui::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
+    let me = to.clone();
+    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), move |raw| {
+        ui::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
-    report_clicks(&view, key, proxy);
+    report_clicks(&view, to);
     Ok(view)
 }
 ```
@@ -469,8 +469,8 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 
 ### Content views
 
-`build_content_view` builds one content view; `id` is its view key, and
-`nav` the navigator it shares with `main.rs`. It must never get a message
+`build_content_view` builds one content view; `to` sends its events with
+its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler.
 
 The view is built incognito, which gives it a site-data store of its own,
@@ -490,24 +490,17 @@ do as the main frame loads, where the platform follows it. Last, clicks on
 the view are reported.
 
 ```rust
-pub fn build_content_view(
-    container: &Container,
-    id: String,
-    nav: Rc<RefCell<ViewNavigator>>,
-    proxy: EventLoopProxy<AppEvent>,
-) -> wry::Result<WebView> {
+pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCell<ViewNavigator>>) -> wry::Result<WebView> {
+    let judged = to.clone();
     let builder = WebViewBuilder::new()
         .with_incognito(true)
-        .with_new_window_req_handler(refuse_new_window(&id, &proxy))
-        .with_download_started_handler(refuse_download(&id, &proxy))
-        .with_document_title_changed_handler(pass_title(&id, &proxy))
-        .with_on_page_load_handler(record_page_load(&id, &proxy, &nav))
-        .with_navigation_handler({
-            let (id, proxy) = (id.clone(), proxy.clone());
-            move |url| judge(&id, &proxy, url)
-        });
-    let view = crate::wrapper::build_content(container, builder, follow_main_load(&id, &proxy, nav))?;
-    report_clicks(&view, id, proxy);
+        .with_new_window_req_handler(refuse_new_window(to))
+        .with_download_started_handler(refuse_download(to))
+        .with_document_title_changed_handler(pass_title(to))
+        .with_on_page_load_handler(record_page_load(to, &nav))
+        .with_navigation_handler(move |url| judge(&judged, url));
+    let view = crate::wrapper::build_content(container, builder, follow_main_load(to, nav))?;
+    report_clicks(&view, to);
     Ok(view)
 }
 ```
@@ -517,15 +510,11 @@ why, and the refusal is logged. A pop-up stays refused until the pop-up
 banner arrives (D12, milestone M7).
 
 ```rust
-fn refuse_new_window(
-    id: &str,
-    proxy: &EventLoopProxy<AppEvent>,
-) -> impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static {
-    let (id, proxy) = (id.to_string(), proxy.clone());
+fn refuse_new_window(to: &ViewSender) -> impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static {
+    let to = to.clone();
     move |url, _| {
-        testlog::event!("new-window-refused", { "entry": entry_of(&id), "url": url });
-        let event = ViewEvent::Refused("Refused: the page tried to open a new window");
-        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
+        testlog::event!("new-window-refused", { "entry": entry_of(&to.key), "url": url });
+        to.send(ViewEvent::Refused("Refused: the page tried to open a new window"));
         NewWindowResponse::Deny
     }
 }
@@ -535,12 +524,11 @@ A download is refused the same way, until open decision G9 settles where
 downloads go (milestone M5).
 
 ```rust
-fn refuse_download(id: &str, proxy: &EventLoopProxy<AppEvent>) -> impl Fn(String, &mut PathBuf) -> bool + 'static {
-    let (id, proxy) = (id.to_string(), proxy.clone());
+fn refuse_download(to: &ViewSender) -> impl Fn(String, &mut PathBuf) -> bool + 'static {
+    let to = to.clone();
     move |url, _path: &mut PathBuf| {
-        testlog::event!("download-refused", { "entry": entry_of(&id), "url": url });
-        let event = ViewEvent::Refused("Refused: downloads aren't available yet");
-        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
+        testlog::event!("download-refused", { "entry": entry_of(&to.key), "url": url });
+        to.send(ViewEvent::Refused("Refused: downloads aren't available yet"));
         false
     }
 }
@@ -549,11 +537,9 @@ fn refuse_download(id: &str, proxy: &EventLoopProxy<AppEvent>) -> impl Fn(String
 A page's title is passed on, for the navigator to show.
 
 ```rust
-fn pass_title(id: &str, proxy: &EventLoopProxy<AppEvent>) -> impl Fn(String) + 'static {
-    let (id, proxy) = (id.to_string(), proxy.clone());
-    move |title| {
-        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::Title(title) });
-    }
+fn pass_title(to: &ViewSender) -> impl Fn(String) + 'static {
+    let to = to.clone();
+    move |title| to.send(ViewEvent::Title(title))
 }
 ```
 
@@ -565,17 +551,12 @@ as well, saying whether the navigator took the commit for that of a
 navigation the user started.
 
 ```rust
-fn record_page_load(
-    id: &str,
-    proxy: &EventLoopProxy<AppEvent>,
-    nav: &Rc<RefCell<ViewNavigator>>,
-) -> impl Fn(PageLoadEvent, String) + 'static {
-    let (id, proxy, nav) = (id.to_string(), proxy.clone(), nav.clone());
+fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl Fn(PageLoadEvent, String) + 'static {
+    let (to, nav) = (to.clone(), nav.clone());
     move |event, url| {
         let started = matches!(event, PageLoadEvent::Started);
         let user = started && nav.borrow_mut().commit(&url);
-        let event = ViewEvent::PageLoad { started, user, url };
-        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
+        to.send(ViewEvent::PageLoad { started, user, url });
     }
 }
 ```
@@ -585,19 +566,15 @@ reported to the event loop as `LoadBegan`, before the commit, and its
 failure ends the mark of the user's navigation in the navigator (`ui.md`).
 
 ```rust
-fn follow_main_load(
-    id: &str,
-    proxy: &EventLoopProxy<AppEvent>,
-    nav: Rc<RefCell<ViewNavigator>>,
-) -> impl Fn(MainLoad) + 'static {
-    let (id, proxy) = (id.to_string(), proxy.clone());
+fn follow_main_load(to: &ViewSender, nav: Rc<RefCell<ViewNavigator>>) -> impl Fn(MainLoad) + 'static {
+    let to = to.clone();
     move |event| match event {
         MainLoad::Started(url) => {
-            testlog::event!("main-load-started", { "entry": entry_of(&id), "url": url });
-            let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
+            testlog::event!("main-load-started", { "entry": entry_of(&to.key), "url": url });
+            to.send(ViewEvent::LoadBegan);
         }
         MainLoad::Failed => {
-            testlog::event!("main-load-failed", { "entry": entry_of(&id) });
+            testlog::event!("main-load-failed", { "entry": entry_of(&to.key) });
             nav.borrow_mut().cancel();
         }
     }
@@ -612,14 +589,13 @@ event loop with its reason, so the bar can say why the page didn't go
 where it tried to.
 
 ```rust
-fn judge(id: &str, proxy: &EventLoopProxy<AppEvent>, url: String) -> bool {
+fn judge(to: &ViewSender, url: String) -> bool {
     let decision = viewer::check(&url, false);
-    testlog::event!("navigation", { "entry": entry_of(id), "url": url, "decision": format!("{decision:?}") });
+    testlog::event!("navigation", { "entry": entry_of(&to.key), "url": url, "decision": format!("{decision:?}") });
     match decision {
         viewer::Decision::Allow => true,
         viewer::Decision::Refuse(reason) => {
-            let event = ViewEvent::Refused(reason.notice());
-            let _ = proxy.send_event(AppEvent::View { key: id.to_string(), event });
+            to.send(ViewEvent::Refused(reason.notice()));
             false
         }
     }
@@ -647,6 +623,35 @@ pub fn parse_view_key(key: &str) -> Option<(&str, u64)> {
 }
 ```
 
+Every event a page's view or shell sends goes through a `ViewSender`,
+which holds the view's key and the event loop's proxy: `event` makes the
+`AppEvent` for one of the view's events, and `send` sends it. Each callback
+keeps a clone. `main.rs` makes one for each view it builds.
+
+```rust
+#[derive(Clone)]
+pub struct ViewSender {
+    key: String,
+    proxy: EventLoopProxy<AppEvent>,
+}
+```
+
+```rust
+impl ViewSender {
+    pub fn new(key: String, proxy: EventLoopProxy<AppEvent>) -> ViewSender {
+        ViewSender { key, proxy }
+    }
+
+    pub fn event(&self, event: ViewEvent) -> AppEvent {
+        AppEvent::View { key: self.key.clone(), event }
+    }
+
+    pub fn send(&self, event: ViewEvent) {
+        let _ = self.proxy.send_event(self.event(event));
+    }
+}
+```
+
 The test log names pages without the generation.
 
 ```rust
@@ -662,10 +667,9 @@ A click on a content view or a terminal is reported by the platform
 view's key, so `main.rs` can move the focus to it (D38).
 
 ```rust
-fn report_clicks(view: &WebView, key: String, proxy: EventLoopProxy<AppEvent>) {
-    crate::wrapper::on_click(view, move || {
-        let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::Clicked });
-    });
+fn report_clicks(view: &WebView, to: &ViewSender) {
+    let to = to.clone();
+    crate::wrapper::on_click(view, move || to.send(ViewEvent::Clicked));
 }
 ```
 
