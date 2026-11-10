@@ -16,6 +16,8 @@ platform (D49):
 - the **content rules**: compiling the request policy's content-blocking
   rules (see `content_rules.rs`) and attaching them to a content view;
 - **engine settings** wry doesn't expose, which harden a content view;
+- a page going **full screen** and leaving it, Esc always leaving it, and
+  the notice that says so (D20);
 - following a view's **address and history**, and asking where back or
   forward would go;
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -32,13 +34,14 @@ not in the library (`lib.rs`), which is what lets the shared library be
 compiled for Windows as a check.
 
 Both modules offer the same items: `Container` (with its `dim`,
-`set_focusable` and `add_divider`), `Divider` (with its `place`),
-`ContentRules`, `MainLoad`, `UrlWatch`, `build_content`,
-`compile_content_rules`, `guard_drags`, `harden_content_view`,
-`history_url`, `install_url_watch`, `on_click`, `catch_termination` (with
-its `Termination`), `place` and `stop`, and, only when the `test-hooks`
-feature is on, `wake_at`. Where a platform can't do what an item asks, the
-item does less, and its file says so.
+`set_focusable`, `add_divider` and `full_screen_notice`), `Divider` (with
+its `place`), `ContentRules`, `FullScreen`, `FullScreenWatch`, `MainLoad`,
+`UrlWatch`, `build_content`, `compile_content_rules`, `guard_drags`,
+`harden_content_view`, `history_url`, `install_url_watch`, `on_click`,
+`catch_termination` (with its `Termination`), `place`, `stop` and
+`watch_full_screen`, and, only when the `test-hooks` feature is on,
+`wake_at`. Where a platform can't do what an item asks, the item does less,
+and its file says so.
 
 ## Waiting for the content rules
 

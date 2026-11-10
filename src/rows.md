@@ -154,8 +154,9 @@ A new id is `e` and the next number, for rows and pages alike. Loaded,
 `next` starts above the highest number among the ids of that form, so no new
 id repeats a present one; ids of other forms can't collide with it. `ipc`
 accepts an id (`valid_id`) only while its number has at most nine digits,
-so it is the highest loaded id that decides how far new ids stay valid: a
-loaded `e999999999` makes the very next new id, `e1000000000`, invalid.
+so it is the highest loaded id that decides how far new ids stay valid. A
+file whose highest id leaves no room for a new row's two ids is refused
+when it is read (`from_toml`, B12).
 
 ```rust
 impl Navigator {
@@ -416,7 +417,9 @@ divider are not saved, so the file changes only when the rows do.
 
 A version-1 file (D31), from before M3, is read as one row per entry, the
 entry becoming the row's left page, with the entry's folder as the row's.
-Each converted row gets a fresh id. Nothing writes version 1 any more.
+Each converted row gets a fresh id: the lowest numbers no entry uses, so
+the conversion itself never brings the ids nearer their last valid one.
+Nothing writes version 1 any more.
 
 A file that can't be used is `Damaged`, with what is wrong. This module only
 reports it; `main.rs` keeps the file aside (D31).
@@ -495,10 +498,28 @@ fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
 }
 ```
 
-`from_toml` checks a version-1 file's page ids, and gives the converted
-rows their ids only after `from_rows` has counted the page ids, so a row's
-new id is no page's. A version-2 file has every id checked, row or page.
-`from_rows` leaves nothing selected.
+A navigator must be able to go on from what it read: a new row takes two
+ids, its page's and its own, and both must be ones `valid_id` accepts, or
+the saved file would not read again (B12). `continues` refuses a navigator
+whose next two ids would not both be valid, which is a file holding
+`e999999998` or `e999999999`. Such a file is damaged, like any other the
+browser can't use (D31).
+
+```rust
+const LAST_ID: u64 = 999_999_999;
+
+fn continues(n: Navigator) -> Result<Navigator, Damaged> {
+    if n.next + 1 > LAST_ID {
+        return Err(Damaged(format!("id e{} leaves no room for new ids", n.next - 1)));
+    }
+    Ok(n)
+}
+```
+
+`from_toml` checks a version-1 file's page ids, then gives each converted
+row the lowest number no page and no earlier row uses, so a row's new id is
+no page's. A version-2 file has every id checked, row or page. `from_rows`
+leaves nothing selected.
 
 ```rust
 impl Navigator {
@@ -506,7 +527,7 @@ impl Navigator {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => {
                 let file: Version1 = toml::from_str(text).map_err(damaged)?;
-                let rows: Vec<Row> = file
+                let mut rows: Vec<Row> = file
                     .entries
                     .into_iter()
                     .map(|e| {
@@ -515,16 +536,18 @@ impl Navigator {
                     })
                     .collect();
                 check_ids(rows.iter().map(|r| &r.left.id))?;
-                let mut n = Navigator::from_rows(rows);
-                for i in 0..n.rows.len() {
-                    n.rows[i].id = n.new_id();
+                let used: std::collections::HashSet<u64> =
+                    rows.iter().filter_map(|r| r.left.id[1..].parse().ok()).collect();
+                let mut free = (1..).filter(|n| !used.contains(n));
+                for row in &mut rows {
+                    row.id = format!("e{}", free.next().expect("unbounded"));
                 }
-                Ok(n)
+                continues(Navigator::from_rows(rows))
             }
             FORMAT_VERSION => {
                 let file: File = toml::from_str(text).map_err(damaged)?;
                 check_ids(file.rows.iter().flat_map(Row::ids))?;
-                Ok(Navigator::from_rows(file.rows))
+                continues(Navigator::from_rows(file.rows))
             }
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
