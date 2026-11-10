@@ -2479,7 +2479,7 @@ def scenario_test_hooks():
 # ------------------------------------------------------------------ M3
 
 # M3: test-log events. What the scenarios read from UB_TEST_LOG, emitted by
-# main.md (and views.md and the platform code). An `entry` field holds a
+# main.md (and the wrapper, src/wrapper/). An `entry` field holds a
 # page id; a `row` field a row id. Each is {"event", "detail", "t"}.
 #
 # Kept from M2, with page ids for entries:
@@ -3827,7 +3827,7 @@ def hue(rgb):
     return "red" if r > 60 and r > 2 * b and r > 2 * g else "blue" if b > 60 and b > 2 * r and b > 2 * g else "other"
 
 
-DIVIDER_WIDTH, MIN_PAGE_WIDTH = 6, 200  # layout.md
+DIVIDER_WIDTH, MIN_PAGE_WIDTH = 6, 200  # ui.md
 WIN_W, WIN_H = 1200, 800                # the window main.md opens
 
 

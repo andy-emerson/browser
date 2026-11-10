@@ -19,10 +19,10 @@ const MESSAGE_BRIDGE: &str = ".with_ipc_handler(";
 /// What a content view's builder must never be given: a message bridge,
 /// the bridge's parsers or page API, or a custom scheme.
 const FORBIDDEN: &[&str] =
-    &["with_ipc_handler", "ipc::", "postMessage", "with_custom_protocol", "with_asynchronous_custom_protocol"];
+    &["with_ipc_handler", "ui::parse", "postMessage", "with_custom_protocol", "with_asynchronous_custom_protocol"];
 
-/// A content view is begun in `views::build_content_view` and finished in
-/// `platform::build_content`, which each platform module defines and which
+/// A content view is begun in `wrapper::build_content_view` and finished in
+/// `wrapper::build_content`, which each platform module defines and which
 /// is handed the builder. Both are checked: every definition of
 /// `build_content`, one per platform, and there must be at least two, so a
 /// platform's version can't be skipped by moving it.

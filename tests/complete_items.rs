@@ -27,24 +27,13 @@ use tangle::tangle_file;
 /// this lists only the files that already pass; the four-part rewrite (D62,
 /// D63) adds every file it rewrites, until the list is every source.
 const ENFORCED: &[&str] = &[
-    "src/address.tests.md",
-    "src/content_rules.tests.md",
-    "src/ipc.md",
-    "src/ipc.tests.md",
-    "src/layout.md",
-    "src/layout.tests.md",
     "src/lib.md",
-    "src/navigation.tests.md",
-    "src/paste.md",
-    "src/paste.tests.md",
-    "src/platform/linux.md",
-    "src/platform/macos.md",
-    "src/platform/mod.md",
-    "src/policy.tests.md",
-    "src/pty.tests.md",
-    "src/rows.tests.md",
     "src/testlog.md",
-    "src/views.md",
+    "src/ui.tests.md",
+    "src/viewer.tests.md",
+    "src/wrapper/linux.md",
+    "src/wrapper/macos.md",
+    "src/wrapper/mod.md",
 ];
 
 /// A `rust` block: the line of its opening fence, and its code.

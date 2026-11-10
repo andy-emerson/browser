@@ -4,7 +4,7 @@
 //! shows web content. That wait must not poll on a clock or give up after
 //! a fixed time: it waits for WebKit's answer. This can't be observed from
 //! outside (a compile is fast either way), so it is checked in the source:
-//! the Rust that `src/platform/linux.md` tangles to, with its comments
+//! the Rust that `src/wrapper/linux.md` tangles to, with its comments
 //! removed, in the body of `compile_content_rules`, holds no sleep, no
 //! clock, no deadline and no non-blocking main-context poll, and the file
 //! never names `RULES_TIMEOUT`.
@@ -13,7 +13,7 @@
 //! WebKit's filter store), and the same search finds each forbidden form
 //! in a snippet that has it, so a search that never matches can't pass.
 //!
-//! macOS (`src/platform/macos.md`) is not checked here.
+//! macOS (`src/wrapper/macos.md`) is not checked here.
 
 #[path = "../tangle/tangle.rs"]
 #[allow(dead_code)]
@@ -55,8 +55,8 @@ fn found(code: &str) -> Vec<&'static str> {
 
 fn linux_code() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let md = std::fs::read_to_string(root.join("src/platform/linux.md")).expect("read linux.md");
-    let (code, _) = tangle::tangle_file(Path::new("src/platform/linux.md"), &md, None).expect("linux.md tangles");
+    let md = std::fs::read_to_string(root.join("src/wrapper/linux.md")).expect("read linux.md");
+    let (code, _) = tangle::tangle_file(Path::new("src/wrapper/linux.md"), &md, None).expect("linux.md tangles");
     without_comments(&code)
 }
 
