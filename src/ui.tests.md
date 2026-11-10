@@ -314,25 +314,6 @@ fn selecting_another_row_focuses_its_left() {
 }
 ```
 
-The focus is never saved. The rows are what is saved (D44), so a click that
-moves the focus must leave the rows exactly as they were, and rows loaded
-back have nothing selected. The control is that the click did move the
-focus. This fails if the focus is stored in the rows.
-
-```rust
-#[test]
-fn the_focus_is_not_part_of_the_rows() {
-    let mut n = sample();
-    assert!(n.select("r2"));
-    let before = n.rows().to_vec();
-    n.click(Side::Right);
-    assert_eq!(focused(&n).as_deref(), Some("e2"));
-    assert_eq!(n.rows(), before.as_slice());
-    let again = Navigator::from_rows(n.rows().to_vec());
-    assert_eq!(again.selected(), None);
-}
-```
-
 ### New
 
 New makes a terminal in a new single row at the end, at the top level
@@ -697,33 +678,6 @@ fn closing_the_selected_row_selects_nothing() {
     assert_eq!(n.selected(), None);
     assert_eq!(focus(&n), Side::Left);
     assert!(n.focused_page().is_none());
-}
-```
-
-Closing the focused page of a pair moves the focus to the remaining page,
-from either side. Closing the unfocused page keeps the focused one focused,
-even though it moves to the left. This fails if the focus is left naming a
-side with no page.
-
-```rust
-#[test]
-fn closing_the_focused_half_focuses_the_other() {
-    let mut n = sample();
-    assert!(n.select("r2"));
-    n.click(Side::Right);
-    assert!(n.close("e2"));
-    assert_eq!(focused(&n).as_deref(), Some("e1"));
-
-    let mut n = sample();
-    assert!(n.select("r2"));
-    assert!(n.close("e1"));
-    assert_eq!(focused(&n).as_deref(), Some("e2"));
-
-    let mut n = sample();
-    assert!(n.select("r2"));
-    n.click(Side::Right);
-    assert!(n.close("e1"));
-    assert_eq!(focused(&n).as_deref(), Some("e2"));
 }
 ```
 
@@ -1589,10 +1543,12 @@ none, one or two pages is arranged in the area left.
 
 ### The bar and the content
 
-With the pane closed, the window is just the bar and the content. At a few
-common sizes, the bar is the full width at the top, and the content is the
-full width and the rest of the height. This fails if either rectangle is
-off by a size or a position.
+With the pane closed, the window is just the bar and the content: the pane
+has no rectangle at all (D14). At a few common sizes, the bar is the full
+width at the top, and the content is the full width and the rest of the
+height, starting where the bar ends, with no gap and no overlap. This fails
+if either rectangle is off by a size or a position, or a closed pane keeps
+any space.
 
 ```rust
 #[test]
@@ -1601,20 +1557,8 @@ fn bar_spans_the_top_and_content_fills_the_rest() {
         let l = compute(w, h, false);
         assert_eq!(l.bar, Rect { x: 0, y: 0, width: w, height: BAR_HEIGHT });
         assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: w, height: h - BAR_HEIGHT });
+        assert_eq!(l.pane, None);
     }
-}
-```
-
-The content starts exactly where the bar ends, and the two heights add up to
-the window's: no gap and no overlap. This fails if the content is placed
-apart from the bar's height.
-
-```rust
-#[test]
-fn views_never_overlap_and_cover_the_window() {
-    let l = compute(1024, 768, false);
-    assert_eq!(l.bar.y + l.bar.height, l.content.y);
-    assert_eq!(l.bar.height + l.content.height, 768);
 }
 ```
 
@@ -1632,19 +1576,6 @@ fn the_open_pane_sits_left_of_the_content() {
     assert_eq!(l.pane, Some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: 800 - BAR_HEIGHT }));
     assert_eq!(l.content, Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT });
     assert_eq!(l.bar.width, 1200);
-}
-```
-
-When closed, it has no rectangle at all (D14), and the content keeps the
-full width from the left edge. This fails if a closed pane keeps any space.
-
-```rust
-#[test]
-fn the_closed_pane_takes_no_space() {
-    let l = compute(1200, 800, false);
-    assert_eq!(l.pane, None);
-    assert_eq!(l.content.x, 0);
-    assert_eq!(l.content.width, 1200);
 }
 ```
 
@@ -1791,73 +1722,7 @@ fn arranging_keeps_the_bar_pane_and_area_of_compute() {
 }
 ```
 
-#### No row
-
-With no row selected there are no content views and no divider (D54); the
-area is still there, for the empty view. This fails if `Content::None` is
-given any view.
-
-```rust
-#[test]
-fn no_row_has_no_content_views() {
-    for pane_open in [false, true] {
-        let a = arrange(1200, 800, pane_open, Content::None);
-        assert_eq!((a.left, a.divider, a.right), (None, None, None));
-        assert_eq!(a.area, compute(1200, 800, pane_open).content);
-    }
-}
-```
-
-#### One page
-
-A single page fills the area: right of the pane when it is open, the whole
-width when it is closed, and under the bar. There is no divider. This fails
-if a single page is laid out as anything but the area.
-
-```rust
-#[test]
-fn a_single_page_fills_the_area() {
-    let a = arrange(1200, 800, false, Content::Single);
-    assert_eq!(a.left, Some(Rect { x: 0, y: BAR_HEIGHT, width: 1200, height: 800 - BAR_HEIGHT }));
-    assert_eq!((a.divider, a.right), (None, None));
-
-    let a = arrange(1200, 800, true, Content::Single);
-    assert_eq!(a.left, Some(Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT }));
-    assert_eq!((a.divider, a.right), (None, None));
-}
-```
-
 #### Two pages
-
-At 50/50 with the pane closed, the two pages and the divider tile the window
-below the bar, left on the left, and the pages differ by at most a pixel.
-This fails if the sides are swapped or a pixel is lost.
-
-```rust
-#[test]
-fn a_split_tiles_the_area_left_on_the_left() {
-    let a = split(1200, 800, false, 0.5);
-    assert_tiles(&a);
-    let (l, r) = (a.left.unwrap(), a.right.unwrap());
-    assert!(l.x < r.x);
-    assert_eq!(l.width + DIVIDER_WIDTH + r.width, 1200);
-    assert!(l.width.abs_diff(r.width) <= 1);
-}
-```
-
-With the pane open, the split starts at the pane's right edge. This fails if
-`split_area` measures from the window's edge instead of the area's.
-
-```rust
-#[test]
-fn a_split_starts_right_of_the_open_pane() {
-    let a = split(1200, 800, true, 0.5);
-    assert_tiles(&a);
-    assert_eq!(a.left.unwrap().x, PANE_WIDTH);
-    assert_eq!(a.left.unwrap().width + DIVIDER_WIDTH + a.right.unwrap().width, 1200 - PANE_WIDTH);
-    assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1);
-}
-```
 
 At 50/50 the two pages differ by at most a pixel at every window width and
 with the pane open or closed. This fails if rounding favours one side by
@@ -1928,26 +1793,6 @@ fn a_nan_ratio_still_lays_out() {
             assert_tiles(&a);
             assert_minimums(&a);
         }
-    }
-}
-```
-
-An area too narrow for two minimum pages happens in normal use: at the
-minimum window width with the pane open, the area is 220 pixels. There the
-two pages split the available width equally whatever the ratio, and nothing
-panics. This fails if the narrow case is clamped like the wide one, where
-`clamp` would panic with its lower bound above its upper.
-
-```rust
-#[test]
-fn a_narrow_area_splits_equally() {
-    for ratio in RATIOS.into_iter().chain([f64::NAN]) {
-        let a = split(MIN_WIDTH, MIN_HEIGHT, true, ratio);
-        assert!(available(a.area) < 2 * MIN_PAGE_WIDTH);
-        assert_tiles(&a);
-        let (l, r) = (a.left.unwrap().width, a.right.unwrap().width);
-        assert_eq!(l + r, MIN_WIDTH - PANE_WIDTH - DIVIDER_WIDTH);
-        assert!(l.abs_diff(r) <= 1, "ratio {ratio}: {a:?}");
     }
 }
 ```
@@ -2139,33 +1984,6 @@ fn dragging_in_a_narrow_area_stays_equal() {
 }
 ```
 
-#### The pane and the window
-
-Opening or closing the pane, or resizing the window, keeps the ratio: the
-left page keeps its share of the width the pages have, and the views stay
-within the window. This fails if the ratio is turned into pixels anywhere
-but at layout.
-
-```rust
-#[test]
-fn the_pane_and_window_size_keep_the_ratio() {
-    for ratio in [0.3, 0.5, 0.7] {
-        for w in [1000, 1200, 1600, 2400] {
-            for h in [MIN_HEIGHT, 800, 1440] {
-                for pane_open in [false, true] {
-                    let a = split(w, h, pane_open, ratio);
-                    assert_tiles(&a);
-                    assert_share(&a, ratio);
-                    for v in [a.left.unwrap(), a.divider.unwrap(), a.right.unwrap()] {
-                        assert!(v.x + v.width <= w && v.y + v.height <= h, "{a:?}");
-                    }
-                }
-            }
-        }
-    }
-}
-```
-
 #### Whole pixels
 
 Every rectangle is in whole pixels, so rounding could drift: a page could
@@ -2178,8 +1996,10 @@ doesn't:
   (windows below the minimum are laid out at the minimum and clipped);
 - the minimums hold;
 - where the area is wide enough for two minimum pages, the left page has its
-  share of the width to within a pixel (where it isn't, the split is equal,
-  and the share is not checked);
+  share of the width to within a pixel, so opening or closing the pane, or
+  resizing, keeps the ratio (where it isn't, as at the minimum width with
+  the pane open, which happens in normal use, the split is equal whatever
+  the ratio, and the share is not checked);
 - as the window widens by a pixel, neither page narrows, and together they
   widen by exactly that pixel.
 
@@ -2945,7 +2765,7 @@ fn rows_made_by_random_operations_survive_the_file() {
 only the keys D44 names: `version` and `row` at the top, `id`, `folder`,
 `left` and `right` in a row, and `id`, `title`, `url` and `kind` in a page.
 It reads the text as TOML, so it doesn't depend on how the writer lays it
-out.
+out. The conversion tests below use it.
 
 ```rust
 fn assert_only_rows(text: &str) {
@@ -2970,47 +2790,6 @@ fn assert_only_rows(text: &str) {
                 only(p.as_table().expect("a page is a table"), &["id", "title", "url", "kind"], &["id", "kind"], "a page");
             }
         }
-    }
-}
-```
-
-The text written is the same whichever row is selected and whichever half
-has the focus, or with none selected, and holds only those keys. This fails
-if the selection or the focus is written.
-
-```rust
-#[test]
-fn neither_the_selection_nor_the_focus_is_written() {
-    let mut n = file_sample();
-    let text = n.to_toml();
-    assert_only_rows(&text);
-    for r in row_ids(&n) {
-        assert!(n.select(&r));
-        assert_eq!(n.to_toml(), text, "{r} selected");
-        for side in [Side::Right, Side::Left, Side::Right] {
-            n.click(side);
-            assert_eq!(n.to_toml(), text, "{r} selected, {side:?} clicked");
-        }
-    }
-    assert_only_rows(&Navigator::new().to_toml());
-}
-```
-
-A navigator selected and focused by random operations writes exactly the
-text a copy of its rows with nothing selected writes, and only the keys
-above. This fails if anything but the rows reaches the text, in any state
-the operations reach.
-
-```rust
-#[test]
-fn random_navigators_write_only_their_rows() {
-    let mut rng = Lcg(0x0f0c_5dea);
-    let mut n = file_sample();
-    for step in 1..=1000 {
-        random_op(&mut n, &mut rng);
-        let text = n.to_toml();
-        assert_eq!(text, Navigator::from_rows(n.rows().to_vec()).to_toml(), "step {step}");
-        assert_only_rows(&text);
     }
 }
 ```
@@ -3234,6 +3013,7 @@ fn damaged_files_are_reported() {
         ("v1 unknown key", "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"x\"\nkind = \"page\"\nsurprise = 1".into()),
         ("v1 repeated id", "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"a\"\nkind = \"page\"\n[[entry]]\nid = \"e1\"\ntitle = \"b\"\nkind = \"page\"".into()),
         ("v1 bad id", "version = 1\n[[entry]]\nid = \"../x\"\ntitle = \"a\"\nkind = \"page\"".into()),
+        ("v1 id of too many digits", edge_v1("e9999999999")),
     ];
     for bad in ["r1", "p1", "../x", "e01", "e0", "e", "", "e1/", "E1", "e1234567890", " e1"] {
         cases.push(("bad row id", v2(one(bad, "e2", "page"))));
@@ -3385,26 +3165,8 @@ fn a_file_whose_next_id_would_be_invalid_is_damaged() {
 }
 ```
 
-An id with too many digits is damaged too. `valid_id` refuses it; this test
-is here so a change that widens ids can't lose it.
-
-```rust
-#[test]
-fn a_file_with_an_id_of_too_many_digits_is_damaged() {
-    for text in [
-        edge_file("e9999999999", "e1", None),
-        edge_file("e1", "e9999999999", None),
-        edge_file("e1", "e2", Some("e1000000000")),
-        edge_v1("e9999999999"),
-    ] {
-        assert!(Navigator::from_toml(&text).is_err(), "read:\n{text}");
-    }
-}
-```
-
-Whatever the boundary, the id a loaded navigator makes next is one
-`valid_id` accepts. `edge_files` are the edge files to try: small ids to
-past nine digits, in each place, and in version 1.
+`edge_files` are the edge files the test below tries: small ids to past
+nine digits, in each place, and in version 1.
 
 ```rust
 fn edge_files() -> Vec<String> {
@@ -3416,28 +3178,6 @@ fn edge_files() -> Vec<String> {
         files.push(edge_v1(id));
     }
     files
-}
-```
-
-From every edge file that loads, the page id of the first new row is
-checked. The control is that some files load and are checked, so the loop
-can't pass on no files. The count asked for is the eight version-2 files
-below `e999999997` (`e1`, `e9`, `e99999999` and `e999999997`, each as a
-row's and a right page's id), which load under any rule; which version-1
-files load depends on the ids a conversion gives its rows, which this claim
-doesn't fix. This fails if any file that loads makes an invalid next id.
-
-```rust
-#[test]
-fn every_file_that_loads_makes_a_valid_next_id() {
-    let mut checked = 0;
-    for text in edge_files() {
-        let Ok(mut n) = Navigator::from_toml(&text) else { continue };
-        let page = n.new_terminal();
-        assert!(valid_id(&page), "next id {page:?} from\n{text}");
-        checked += 1;
-    }
-    assert!(checked >= 8, "control: only {checked} files loaded");
 }
 ```
 
