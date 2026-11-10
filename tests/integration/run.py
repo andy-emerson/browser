@@ -4601,8 +4601,9 @@ def fs_states(reps):
 
 def fullscreen_run(mode):
     """Loads /fullscreen-keys?mode=<mode> as the only page and clicks it to
-    ask for full screen. Then it leaves: by Esc (`plain`, after a bare `f`;
-    `keep`, where the page tries to keep full screen) or by the page's own
+    ask for full screen. Then it leaves: by Esc (`plain`, after first
+    leaving by a bare `f` and clicking to enter again; `keep`, where the
+    page tries to keep full screen) or by the page's own
     document.exitFullscreen() (`exit`). Then (not `keep`) the page is
     clicked where it was. Observes the X server's top-level windows, the
     main window's geometry, state and pixels, the display (OCR) and the
@@ -4632,14 +4633,26 @@ def fullscreen_run(mode):
             seen["ocr_fs"] = ocr(window_shot(fs[0], f"fs-{mode}-window"))
             focus_window(fs)
         seen["ocr_during"] = root_ocr(f"fs-{mode}-during")
+        seen["t_shot"] = time.time()
         if mode == "plain":
             seen["t_f"] = time.time()
             xdo("key", "f")
-            time.sleep(1.5)
+            time.sleep(2.0)
             seen["wins_after_f"] = top_windows()
+            xdo("mousemove", "--window", wid, "600", "400")
+            time.sleep(0.5)
+            seen["shot_after_f"] = window_shot(wid, "fs-plain-after-f")
+            seen["ocr_after_f"] = ocr(seen["shot_after_f"])
+            seen["t_again"] = time.time()
+            xdo("click", "1")
+            time.sleep(2.0)
+            seen["wins_again"] = top_windows()
+            again = the_new_window(seen["wins_again"], main)
+            if again:
+                focus_window(again)
         seen["t_leave"] = time.time()
         if mode == "exit":
-            end = time.time() + 8
+            end = time.time() + 12
             while time.time() < end and not any(p == "/report/fs-exit" for _, p in fs_reports()):
                 time.sleep(0.1)
             seen["t_leave"] = next((t for t, p in fs_reports() if p == "/report/fs-exit"), time.time())
@@ -4659,7 +4672,7 @@ def fullscreen_run(mode):
         seen["t_end"] = time.time()
 
     reset_server_log()
-    run_browser(f"https://public.test:8443/fullscreen-keys?mode={mode}", ms=26000, during=drive)
+    run_browser(f"https://public.test:8443/fullscreen-keys?mode={mode}", ms=34000, during=drive)
     seen["reports"] = fs_reports()
     return seen
 
@@ -4669,7 +4682,9 @@ def scenario_fullscreen():
     moves into a new top-level window holding only it, full screen; the
     main window is left as it was. Leaving is WebKit's: Esc, even when the
     page cancels the key and asks again, or the page's own
-    exitFullscreen(); a bare `f` doesn't leave. The page then returns to
+    exitFullscreen(), and on Linux a bare `f` too, as WebKitGTK does
+    (webkitWebViewBaseKeyPressEvent leaves on Esc, f and F before the page
+    sees the key); macOS follows its own engine. The page then returns to
     its place in the main window, the same page, still working. Nothing of
     ours is shown in full screen: no notice, no exit button, no bar.
 
@@ -4689,7 +4704,7 @@ def scenario_fullscreen():
         main, fs = r["main"], r["fs"]
         states = fs_states(reps)
         before = [s for s in states if s[0] < t_click]
-        during = [s for s in states if t_click <= s[0] < t_leave]
+        during = [s for s in states if t_click <= s[0] < r.get("t_f", t_leave)]
         after = [s for s in states if t_leave <= s[0] < r["t_click_after"]]
         print(f"     full screen ({mode}): reports {[p for _, p in reps]}")
         print(f"     full screen ({mode}): windows before {r['wins_before']}, during {r['wins_during']}, after {r['wins_after']}")
@@ -4721,17 +4736,29 @@ def scenario_fullscreen():
               main in r["wins_before"] and r["wins_during"].get(main) == r["wins_before"][main]
               and r["x_during"] == r["x_before"],
               (r["wins_during"].get(main), r["x_during"]))
+        # The display is read while the page is still full screen (no
+        # state out of it before the shot), and the page's word is read in it.
         check(f"full screen ({mode}): nothing of ours is shown in full screen: no bar in its window, "
               f"no notice or exit button on the display",
               fs and "page" in r["ocr_fs"] and "public.test" not in r["ocr_fs"]
+              and "page" in r["ocr_during"] and not any(not s[1] for s in during if s[0] < r["t_shot"])
               and "esc" not in r["ocr_during"] and "exit" not in r["ocr_during"], r["ocr_during"][:300])
         if mode == "plain":
-            t_f = r["t_f"]
-            check("full screen (plain): control: the page saw the bare f key while full screen",
-                  any(p == "/report/fs-key?k=f&in=1" for t, p in reps if t >= t_f), [p for t, p in reps if t >= t_f])
-            check("full screen (plain): a bare f key doesn't leave full screen",
-                  entered and not any(not s[1] for s in states if t_f <= s[0] < t_leave)
-                  and the_new_window(r["wins_after_f"], main) == fs, (states, r["wins_after_f"]))
+            t_f, t_again = r["t_f"], r["t_again"]
+            out_f = [s for s in states if t_f <= s[0] < t_again]
+            diff_f = shot_difference(r["shot_before"], r["shot_after_f"])
+            check("full screen (plain, Linux): a bare f leaves full screen, as Esc does: the page is out of it, "
+                  "and its window is gone",
+                  entered and out_f and not out_f[-1][1] and list(r["wins_after_f"]) == [main], (out_f, r["wins_after_f"]))
+            check(f"full screen (plain, Linux): after f the page is back in its place: the main window looks as before "
+                  f"(its word read there, {diff_f:.4f} of pixels differ)",
+                  entered and "page" in r["ocr_after_f"] and diff_f <= SAME_SHOT, r["ocr_after_f"][:200])
+            again = [s for s in states if t_again <= s[0] < t_leave]
+            check("full screen (plain): control: after f, a click there reaches the page and enters full screen "
+                  "again, in a second window, before Esc",
+                  any(p == "/report/fs-click" for t, p in reps if t_again <= t < t_leave)
+                  and any(s[1] for s in again) and the_new_window(r["wins_again"], main), (again, r["wins_again"]))
+            entered = entered and any(s[1] for s in again)
         if mode == "exit":
             check("full screen (exit): control: the page called document.exitFullscreen()",
                   any(p == "/report/fs-exit" for _, p in reps), [p for _, p in reps])

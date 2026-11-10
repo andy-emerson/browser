@@ -78,7 +78,7 @@ document.getElementById('b').addEventListener('click', () => {
     # /report/fs-key?k=&in=. ?mode=keep: the page tries to keep full screen:
     # it cancels Esc (keydown, keyup and keypress, capturing, preventDefault
     # and stopImmediatePropagation) and asks for full screen again whenever
-    # it leaves it, and on each Esc. ?mode=exit: 3 s after entering full
+    # it leaves it, and on each Esc. ?mode=exit: 8 s after entering full
     # screen the page leaves it itself (document.exitFullscreen()), reporting
     # /report/fs-exit. The page shows a large word (PAGE) and no text about
     # Esc, so any text about Esc on the display can only be the browser's.
@@ -105,7 +105,7 @@ document.addEventListener('fullscreenchange', () => {
   if (mode === 'exit' && document.fullscreenElement) setTimeout(() => {
     report('fs-exit');
     document.exitFullscreen();
-  }, 3000);
+  }, 8000);
 });
 document.addEventListener('fullscreenerror', () => report('fs-error'));
 for (const type of ['keydown', 'keyup', 'keypress']) {
