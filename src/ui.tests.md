@@ -914,6 +914,9 @@ unpaired row keeps its id with the right page in a new row after it. This
 fails on any sequence of operations that breaks an invariant or a rule,
 including orders of operations the tests above don't try.
 
+The test is a loop of steps: draw an operation, apply it with the checks of
+its own rule, and check the result and the invariants.
+
 ```rust
 #[test]
 fn random_operations_keep_the_invariants() {
@@ -926,122 +929,175 @@ fn random_operations_keep_the_invariants() {
         let pages = all_page_ids(&n);
         // Keep the list from growing without bound: past 12 rows, close.
         let op = if rows.len() > 12 { 8 } else { rng.below(9) };
-        let (ok, expected) = match op {
-            0 => {
-                let r = pick(&mut rng, &rows);
-                (n.select(&r), rows.contains(&r))
-            }
-            1 => {
-                n.click(rng.side());
-                (true, true)
-            }
-            2 => {
-                let id = n.new_terminal();
-                assert_eq!(focused(&n), Some(id), "step {step}");
-                let last = n.rows().last().unwrap();
-                assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
-                assert_eq!(last.folder, "", "step {step}");
-                (true, true)
-            }
-            3 => {
-                let was = before.focused.clone();
-                match (n.typed("https://r.example/"), was) {
-                    (Typed::Navigated { page }, Some(f)) => {
-                        assert_eq!(page, f, "step {step}");
-                        assert_eq!(n.focused_page().unwrap().title, "", "step {step}");
-                        assert_eq!(n.selected(), before.selected.as_deref(), "step {step}");
-                        assert_eq!(n.rows().len(), before.rows.len(), "step {step}");
-                    }
-                    (Typed::NewRow { page }, None) => {
-                        let last = n.rows().last().unwrap();
-                        assert_eq!(last.left.id, page, "step {step}");
-                        assert_eq!(last.folder, "", "step {step}");
-                        assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
-                    }
-                    (t, was) => panic!("step {step}: typed gave {t:?} with focus {was:?}"),
-                }
-                assert_eq!(n.focused_page().unwrap().url, "https://r.example/", "step {step}");
-                (true, true)
-            }
-            4 => {
-                let r = pick(&mut rng, &rows);
-                let to = rng.below(rows.len() + 3);
-                (n.move_row(&r, to), rows.contains(&r))
-            }
-            5 => {
-                let p = pick(&mut rng, &pages);
-                let r = pick(&mut rng, &rows);
-                let side = rng.side();
-                let from = row_of(&n, &p).map(|x| (x.id.clone(), x.right.is_some()));
-                let expected = match (row_of(&n, &p), n.rows().iter().find(|x| x.id == r)) {
-                    (Some(from), Some(into)) => from.id != into.id && into.right.is_none() && from.folder == into.folder,
-                    _ => false,
-                };
-                let ok = n.pair(&p, &r, side);
-                if ok {
-                    let into = get(&n, &r);
-                    let landed = match side {
-                        Side::Left => &into.left.id,
-                        Side::Right => &into.right.as_ref().unwrap().id,
-                    };
-                    assert_eq!(landed, &p, "step {step}");
-                    let (from, was_pair) = from.unwrap();
-                    if before.selected.as_deref() == Some(r.as_str()) {
-                        assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-                        assert_eq!(n.focus(), side, "step {step}");
-                        assert_eq!(focused(&n), Some(p.clone()), "step {step}");
-                    }
-                    if before.selected.as_deref() == Some(from.as_str()) {
-                        if was_pair {
-                            assert_eq!(n.selected(), Some(from.as_str()), "step {step}");
-                            assert_eq!(n.focus(), Side::Left, "step {step}");
-                        } else {
-                            assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-                            assert_eq!(n.focus(), side, "step {step}");
-                            assert_eq!(focused(&n), Some(p.clone()), "step {step}");
-                        }
-                    }
-                }
-                (ok, expected)
-            }
-            6 => {
-                let r = pick(&mut rng, &rows);
-                let expected = n.rows().iter().any(|x| x.id == r && x.right.is_some());
-                let ok = n.unpair(&r);
-                if ok {
-                    let i = before.rows.iter().position(|x| x.id == r).unwrap();
-                    let old = &before.rows[i];
-                    let (kept, made) = (&n.rows()[i], &n.rows()[i + 1]);
-                    assert_eq!(kept.id, r, "step {step}");
-                    assert_eq!(&kept.left, &old.left, "step {step}");
-                    assert!(kept.right.is_none(), "step {step}");
-                    assert_eq!(Some(&made.left), old.right.as_ref(), "step {step}");
-                    assert!(made.right.is_none(), "step {step}");
-                    assert_eq!(made.folder, old.folder, "step {step}");
-                    assert_eq!(kept.folder, old.folder, "step {step}");
-                    if before.selected.as_deref() == Some(r.as_str()) {
-                        assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-                        assert_eq!(n.focus(), Side::Left, "step {step}");
-                    }
-                }
-                (ok, expected)
-            }
-            7 => {
-                // Unknown ids into every operation that takes one.
-                let ok = n.select("nope") | n.move_row("nope", 0) | n.pair("nope", "nope", Side::Left) | n.unpair("nope") | n.close("nope");
-                (ok, false)
-            }
-            _ => {
-                let p = pick(&mut rng, &pages);
-                (n.close(&p), pages.contains(&p))
-            }
-        };
+        let (ok, expected) = random_step(&mut n, &mut rng, op, &before, &rows, &pages, step);
         assert_eq!(ok, expected, "step {step}: op {op} returned {ok}");
         if !ok {
             assert_eq!(snap(&n), before, "step {step}: op {op} returned false but changed something");
         }
         check_invariants(&n, step);
     }
+}
+```
+
+One step applies operation `op` to `n`, and returns what the operation
+returned with what the rules say it should return. `before`, `rows` and
+`pages` are the navigator as it was before the step. The operations whose
+rules say more than their result are checked by their own functions, below.
+
+```rust
+fn random_step(
+    n: &mut Navigator,
+    rng: &mut Lcg,
+    op: usize,
+    before: &Snapshot,
+    rows: &[String],
+    pages: &[String],
+    step: usize,
+) -> (bool, bool) {
+    match op {
+        0 => {
+            let r = pick(rng, rows);
+            (n.select(&r), rows.contains(&r))
+        }
+        1 => {
+            n.click(rng.side());
+            (true, true)
+        }
+        2 => step_new(n, step),
+        3 => step_typed(n, before, step),
+        4 => {
+            let r = pick(rng, rows);
+            let to = rng.below(rows.len() + 3);
+            (n.move_row(&r, to), rows.contains(&r))
+        }
+        5 => step_pair(n, rng, before, rows, pages, step),
+        6 => step_unpair(n, rng, before, rows, step),
+        7 => {
+            // Unknown ids into every operation that takes one.
+            let ok = n.select("nope") | n.move_row("nope", 0) | n.pair("nope", "nope", Side::Left) | n.unpair("nope") | n.close("nope");
+            (ok, false)
+        }
+        _ => {
+            let p = pick(rng, pages);
+            (n.close(&p), pages.contains(&p))
+        }
+    }
+}
+```
+
+New: the new terminal is focused, in the last row, which is selected and at
+the top level.
+
+```rust
+fn step_new(n: &mut Navigator, step: usize) -> (bool, bool) {
+    let id = n.new_terminal();
+    assert_eq!(focused(n), Some(id), "step {step}");
+    let last = n.rows().last().unwrap();
+    assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
+    assert_eq!(last.folder, "", "step {step}");
+    (true, true)
+}
+```
+
+A typed URL: with a page focused, that page is navigated, with an empty
+title, and the selection and the number of rows stay; with nothing selected,
+a new top-level row at the end is selected. Either way the focused page has
+the URL.
+
+```rust
+fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool) {
+    let was = before.focused.clone();
+    match (n.typed("https://r.example/"), was) {
+        (Typed::Navigated { page }, Some(f)) => {
+            assert_eq!(page, f, "step {step}");
+            assert_eq!(n.focused_page().unwrap().title, "", "step {step}");
+            assert_eq!(n.selected(), before.selected.as_deref(), "step {step}");
+            assert_eq!(n.rows().len(), before.rows.len(), "step {step}");
+        }
+        (Typed::NewRow { page }, None) => {
+            let last = n.rows().last().unwrap();
+            assert_eq!(last.left.id, page, "step {step}");
+            assert_eq!(last.folder, "", "step {step}");
+            assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
+        }
+        (t, was) => panic!("step {step}: typed gave {t:?} with focus {was:?}"),
+    }
+    assert_eq!(n.focused_page().unwrap().url, "https://r.example/", "step {step}");
+    (true, true)
+}
+```
+
+Pairing: it should succeed exactly when the page and the row exist, are
+different rows, the row has a free side, and both are in the same folder.
+When it succeeds, the page is on the side given, and the selection and
+focus move as the pairing tests pin.
+
+```rust
+fn step_pair(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[String], pages: &[String], step: usize) -> (bool, bool) {
+    let p = pick(rng, pages);
+    let r = pick(rng, rows);
+    let side = rng.side();
+    let from = row_of(n, &p).map(|x| (x.id.clone(), x.right.is_some()));
+    let expected = match (row_of(n, &p), n.rows().iter().find(|x| x.id == r)) {
+        (Some(from), Some(into)) => from.id != into.id && into.right.is_none() && from.folder == into.folder,
+        _ => false,
+    };
+    let ok = n.pair(&p, &r, side);
+    if ok {
+        let into = get(n, &r);
+        let landed = match side {
+            Side::Left => &into.left.id,
+            Side::Right => &into.right.as_ref().unwrap().id,
+        };
+        assert_eq!(landed, &p, "step {step}");
+        let (from, was_pair) = from.unwrap();
+        if before.selected.as_deref() == Some(r.as_str()) {
+            assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+            assert_eq!(n.focus(), side, "step {step}");
+            assert_eq!(focused(n), Some(p.clone()), "step {step}");
+        }
+        if before.selected.as_deref() == Some(from.as_str()) {
+            if was_pair {
+                assert_eq!(n.selected(), Some(from.as_str()), "step {step}");
+                assert_eq!(n.focus(), Side::Left, "step {step}");
+            } else {
+                assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+                assert_eq!(n.focus(), side, "step {step}");
+                assert_eq!(focused(n), Some(p.clone()), "step {step}");
+            }
+        }
+    }
+    (ok, expected)
+}
+```
+
+Unpairing: it should succeed exactly on a pair. When it does, the row keeps
+its id and left page, the right page is in a new single row right after it
+in the same folder, and a selected pair stays selected with the focus on
+Left.
+
+```rust
+fn step_unpair(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[String], step: usize) -> (bool, bool) {
+    let r = pick(rng, rows);
+    let expected = n.rows().iter().any(|x| x.id == r && x.right.is_some());
+    let ok = n.unpair(&r);
+    if ok {
+        let i = before.rows.iter().position(|x| x.id == r).unwrap();
+        let old = &before.rows[i];
+        let (kept, made) = (&n.rows()[i], &n.rows()[i + 1]);
+        assert_eq!(kept.id, r, "step {step}");
+        assert_eq!(&kept.left, &old.left, "step {step}");
+        assert!(kept.right.is_none(), "step {step}");
+        assert_eq!(Some(&made.left), old.right.as_ref(), "step {step}");
+        assert!(made.right.is_none(), "step {step}");
+        assert_eq!(made.folder, old.folder, "step {step}");
+        assert_eq!(kept.folder, old.folder, "step {step}");
+        if before.selected.as_deref() == Some(r.as_str()) {
+            assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
+            assert_eq!(n.focus(), Side::Left, "step {step}");
+        }
+    }
+    (ok, expected)
 }
 ```
 
