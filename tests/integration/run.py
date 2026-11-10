@@ -1126,13 +1126,14 @@ def scenario_terminal():
           r["pid"] is not None and r["alive_before"], (r["pid"], r["alive_before"]))
     check("close: control: the browser was still running when the shell was observed",
           r["browser_running"], r["browser_running"])
-    check("close: control: before the close, the file held both terminals",
-          [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
+    check("close: control: before the close, the file held e1 (e3's ended shell removed it)",
+          [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1"], r["nav_before"])
+    check("a shell ending by itself (e3) leaves the other terminal (e1) running, its shell alive",
+          r["running_after_e3"] == [["e1"]] and r["alive_before"], (r["running_after_e3"], r["proc"]))
     check("closing e1 stops it and shows the empty view (its row goes, D41, D54)",
-          r["stopped"] == ["e1"] and r["final"] == (None, [], ["e3"]), (r["stopped"], r["final"]))
+          r["stopped"] == ["e3", "e1"] and r["final"] == (None, [], []), (r["stopped"], r["final"]))
     check("closing the terminal ends its shell", r["gone_after"], r["proc"])
-    check("closing removes the page and its row from the file",
-          nav_shape(parse_nav(r["nav"])) == [("e4", ["e3"])], r["nav"])
+    check("closing removes the page and its row from the file", nav_shape(parse_nav(r["nav"])) == [], r["nav"])
 
 
 def proc_state(pid):
@@ -1144,9 +1145,10 @@ def proc_state(pid):
 
 
 def close_terminal_run():
-    """Two terminals in two rows (e1 in e2, e3 in e4); row e2 selected again
-    after New made e4; e1's shell prints its PID; then e1 is closed by the
-    pane's close. Returns what was observed."""
+    """Two terminals in two rows (e1 in e2, e3 in e4); e3's shell then ends
+    by itself (exit typed into it) while e1's runs; row e2 is selected
+    again; e1's shell prints its PID; then e1 is closed by the pane's close.
+    Returns what was observed."""
     data = WORK / f"close-{time.time_ns()}"
     seen = {"pid": None, "alive_before": False, "proc": [], "gone_after": False, "browser_running": False,
             "nav_before": ""}
@@ -1190,13 +1192,17 @@ def close_terminal_run():
         **script(NEW,
                  (2000, "type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r"),
                  (2600, "screen", ""),
-                 (3000, "pane", {"type": "new"}),
+                 (2800, "pane", {"type": "new"}),
+                 (3400, "type", "exit\r"),
                  (3800, "pane", {"type": "select", "row": "e2"}),
                  (4600, "pane", {"type": "close", "page": "e1"}))})
     ev = events(log)
     arr = arranges(ev)
     f = data / "navigator.toml"
+    t_e3 = next((e["t"] for e in ev if e["event"] == "entry-stopped" and e["detail"]["entry"] == "e3"), None)
     seen.update({
+        "running_after_e3": [a["running"] for t, a in [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"]
+                             if t_e3 is not None and t >= t_e3][:1],
         "stopped": [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped"],
         "final": (arr[-1]["selected"], arr[-1]["shown"], sorted(arr[-1]["running"])) if arr else None,
         "nav": f.read_text() if f.exists() else "",
