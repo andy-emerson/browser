@@ -2587,7 +2587,7 @@ def scenario_outside_drops():
 
     def drive():
         wid = window_id()
-        env = clean_env({"SPIKE_ROLE": "source", "SPIKE_SECONDS": "40"})
+        env = clean_env({"SPIKE_SECONDS": "40"})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
