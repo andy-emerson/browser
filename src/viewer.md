@@ -1101,7 +1101,10 @@ end-of-file here. The master's read fails with `EIO` once the terminal's
 programs have all closed it. And a read that would block on a master that
 has hung up means there is nothing left to read; on a master that hasn't,
 the wait reported it ready with nothing to read yet, and the read waits
-again. `write_all` writes all of `data`, waiting for room as often as it
+again. A read is never interrupted by a signal: the descriptor is
+non-blocking (`open_pty_handles`), so `read` returns at once and never
+sleeps where a signal could interrupt it, and there is no `EINTR` to
+retry. Only the wait can be interrupted, and it retries itself. `write_all` writes all of `data`, waiting for room as often as it
 needs to, and fails once the terminal is closed or has hung up, which is
 what stops the writer thread. A write that is interrupted or would block
 is retried after the next wait.
@@ -1118,7 +1121,6 @@ impl PtyHandle {
             match self.file.read(buf) {
                 Ok(n) => return Ok(n),
                 Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(0),
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     if hung_up {
                         return Ok(0);
