@@ -72,7 +72,7 @@ pub struct Container {
 Making the container puts the `Fixed` in the window, then adds the dimming
 and the notice to it, and connects the window's two handlers: one that
 keeps the keyboard in the focused page, and one that sees every key while
-a page is full screen.
+a page is full screen. Every view is then built into the `Fixed` (`build`).
 
 ```rust
 impl Container {
@@ -87,13 +87,7 @@ impl Container {
         let full_screen = catch_escape(window);
         Container { fixed, dim, notice, focused, full_screen }
     }
-}
-```
 
-Every view is built into the `Fixed`.
-
-```rust
-impl Container {
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
         builder.build_gtk(&self.fixed)
     }
@@ -764,7 +758,12 @@ fn new_notice(fixed: &gtk::Fixed) -> gtk::Label {
 `full_screen_notice` shows it with its text, or hides it with `None`. It
 is put again, last, so it is above every view. No timer hides it:
 `main.rs` hides it at the user's next action, or when full screen ends
-(D57).
+(D57). `place_full_screen_notice` centres it near the top, if it is
+shown, across a window `width` wide; `main.rs` calls it each time it
+arranges the views for full screen, which includes every resize, since
+under a window manager the window grows only after the page has gone full
+screen. The width is `main.rs`'s, not the container's allocation, which a
+resize hasn't yet reached when the views are arranged for it.
 
 ```rust
 impl Container {
@@ -778,18 +777,7 @@ impl Container {
         self.fixed.put(&self.notice, 0, 0);
         self.notice.show();
     }
-}
-```
 
-`place_full_screen_notice` centres it near the top, if it is shown, across
-a window `width` wide; `main.rs` calls it each time it arranges the views
-for full screen, which includes every resize, since under a window manager
-the window grows only after the page has gone full screen. The width is
-`main.rs`'s, not the container's allocation, which a resize hasn't yet
-reached when the views are arranged for it.
-
-```rust
-impl Container {
     pub fn place_full_screen_notice(&self, width: u32) {
         if !self.notice.is_visible() {
             return;
