@@ -1465,9 +1465,9 @@ def scenario_paste():
         check(f"{name}: it doesn't run before Enter", "pasted-2" not in before.replace("echo pasted-$((1+1))", ""), before)
         check(f"{name}: it runs after Enter", "pasted-2" in after.replace("echo pasted-$((1+1))", ""), after)
 
-    for label, text in [("zero-width space", "echo hidden\u200b"), ("escape sequence", "x\u001b[201~echo PWNED"),
-                        ("text-direction override", "echo \u202eabc"), ("line break", "echo one-$((5+5))\necho two"),
-                        ("trailing newline", "echo one-$((5+5))\n"), ("Windows line break", "echo one-$((5+5))\r\n")]:
+    # Each kind of refused text is the paste guard's unit tests (viewer.tests.md);
+    # end to end, a line break and an escape sequence.
+    for label, text in [("escape sequence", "x\u001b[201~echo PWNED"), ("line break", "echo one-$((5+5))\necho two")]:
         # After the paste, Enter and a marker command are typed: the marker
         # shows the shell was alive and reading, so an empty screen can't
         # pass for a refused paste, and Enter would run anything that got in.
@@ -1483,8 +1483,7 @@ def scenario_paste():
         check(f"the shell was alive and reading after it ({label})", "alive-7" in last, last[-300:])
         rest = last.replace("echo alive-$((3+4))", "")
         check(f"nothing of it reaches the shell ({label})",
-              "echo" not in rest and "PWNED" not in rest and "one-10" not in rest and "hidden" not in rest
-              and "abc" not in rest, last[-300:])
+              "echo" not in rest and "PWNED" not in rest and "one-10" not in rest, last[-300:])
 
     # A large paste reaches the shell whole (it is bigger than one keystroke
     # message may be).
