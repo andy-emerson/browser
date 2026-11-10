@@ -125,9 +125,52 @@ fn numbers_and_malformed_names_are_not_addresses() {
     for input in ["42", "1234", "2130706433", "1.2.3", "a.", "..", "-.-", ".example.com", "-x.example", "x-.example", "a.-b.example"] {
         assert_eq!(normalize_input(input), None, "{input}");
     }
-    assert_eq!(normalize_input("192.168.1.1").as_deref(), Some("https://192.168.1.1/"));
+    assert_eq!(normalize_input("192.168.1.1").as_deref(), Some("http://192.168.1.1/"));
     assert_eq!(normalize_input("[::1]:3000").as_deref(), Some("http://[::1]:3000/"));
     assert_eq!(normalize_input("example.com.").as_deref(), Some("https://example.com./"));
+}
+```
+
+A local-network address typed without a scheme gets `http://`, as other
+browsers do: the devices there (routers, printers, NAS boxes) usually serve
+plain HTTP, and D9 allows plain HTTP to them. That covers a private IPv4
+address, a single-label name given with a port, and a name with a local
+suffix. (A single word typed alone, such as `hello`, is still not an
+address.)
+
+```rust
+#[test]
+fn local_network_input_gets_http() {
+    let mut wrong = Vec::new();
+    for (input, want) in [
+        ("192.168.77.1:8080/typed", "http://192.168.77.1:8080/typed"),
+        ("10.0.0.5", "http://10.0.0.5/"),
+        ("nas:8080/typed", "http://nas:8080/typed"),
+        ("printer.local:8080/typed", "http://printer.local:8080/typed"),
+        ("router.lan", "http://router.lan/"),
+        ("box.home.arpa/admin", "http://box.home.arpa/admin"),
+    ] {
+        let got = normalize_input(input);
+        if got.as_deref() != Some(want) {
+            wrong.push(format!("{input} -> {got:?}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+```
+
+A public name or address typed without a scheme still gets `https://`.
+
+```rust
+#[test]
+fn public_input_without_a_scheme_gets_https() {
+    for (input, want) in [
+        ("example.com", "https://example.com/"),
+        ("public.test:8443/typed", "https://public.test:8443/typed"),
+        ("8.8.8.8", "https://8.8.8.8/"),
+    ] {
+        assert_eq!(normalize_input(input).as_deref(), Some(want), "{input}");
+    }
 }
 ```
 
@@ -184,7 +227,7 @@ fn credentials_before_the_host_are_still_credentials_beside_an_at_in_the_path() 
     assert_eq!((parsed.username(), parsed.password(), parsed.host_str()), ("user", Some("pass"), Some("example.com")));
     // And the policy still refuses it for its credentials.
     assert_eq!(
-        crate::policy::classify(got.as_deref().unwrap(), crate::policy::Kind::TopLevel { user_initiated: true }, None),
+        crate::policy::check(got.as_deref().unwrap(), true),
         crate::policy::Decision::Refuse(crate::policy::Reason::Credentials)
     );
 }

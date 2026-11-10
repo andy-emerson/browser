@@ -14,8 +14,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
-  policy (D20, `navigation.rs` and `policy.rs`), pop-ups and downloads are
-  refused, and each has a site-data store of its own, in memory only (D46).
+  policy (D20, `policy.rs`), pop-ups and downloads are refused, and each has
+  a site-data store of its own, in memory only (D46).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
 the pane and the terminals are all built through it. `tests/no_bridge.rs`
@@ -24,8 +24,8 @@ message handler or a custom scheme, or if a bridge is made anywhere else.
 
 Two more layers sit outside this file. `main.rs` hardens each content view
 (`platform::harden_content_view`) and attaches the content-blocking rules
-that enforce the request policy for everything a page loads
-(`platform::ContentRules`), both before the view loads anything.
+that keep a public page's own requests off the local network
+(`platform::ContentRules`, D60), both before the view loads anything.
 
 This file also places views in the window, names the views of pages by
 key, and reports clicks on them.
@@ -42,7 +42,7 @@ use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 use crate::platform::{Container, MainLoad};
 use crate::testlog;
 use crate::{AppEvent, ViewEvent};
-use untitled::navigation::{NavInfo, Navigator};
+use untitled::navigation::Navigator;
 use untitled::{ipc, layout, policy};
 ```
 
@@ -346,23 +346,17 @@ fn report_clicks(view: &WebView, key: String, proxy: EventLoopProxy<AppEvent>) {
 
 ## Judging a content view's navigation
 
-`judge` is called for every navigation of a content view. It asks the
-view's navigator (`navigation.rs`) to decide, logs the outcome for the
-tests, and returns whether the navigation may go ahead. A refusal is also
-sent to the event loop with its reason, so the bar can say why the page
-didn't go where it tried to.
+`judge` is called for every navigation of a content view that has a URL,
+whoever started it. It checks the URL with the request policy (`policy::check`, as not
+typed), logs the outcome for the tests, and returns whether the navigation
+may go ahead. A refusal is also sent to the event loop with its reason, so
+the bar can say why the page didn't go where it tried to.
 
 ```rust
-fn judge(id: &str, nav: &RefCell<Navigator>, proxy: &EventLoopProxy<AppEvent>, url: String, info: NavInfo) -> bool {
-    let judgement = nav.borrow_mut().decide(&url, info);
-    testlog::event!(
-        "navigation",
-        {
-            "entry": entry_of(id), "url": url, "user": judgement.user, "redirect": info.is_redirect, "form": info.is_form,
-            "decision": format!("{:?}", judgement.decision),
-        },
-    );
-    match judgement.decision {
+fn judge(id: &str, proxy: &EventLoopProxy<AppEvent>, url: String) -> bool {
+    let decision = policy::check(&url, false);
+    testlog::event!("navigation", { "entry": entry_of(id), "url": url, "decision": format!("{decision:?}") });
+    match decision {
         policy::Decision::Allow => true,
         policy::Decision::Refuse(reason) => {
             let event = ViewEvent::Refused(crate::reason_text(reason));
@@ -394,23 +388,19 @@ What the builder adds:
 - **Titles** are passed on, for the navigator to show.
 - **Page loads.** wry reports a load as `Started` when it commits (on
   Linux, from WebKit's committed event), on both platforms. The commit is
-  recorded in the navigator right here, inside the engine's callback, not
-  later in the event loop, so there is never a moment in which a navigation
-  is judged against the page before the one now showing. The event then
+  recorded in the navigator right here, inside the engine's callback, so
+  the page showing is known as soon as the engine has it. The event then
   goes to the event loop as well, saying whether the navigator took the
   commit for that of a navigation the user started.
+- **Navigations.** Every navigation, of the page and of its frames (the
+  engine doesn't tell them apart), goes through wry's navigation handler to
+  `judge`, except one WebKit reports with no request or no URL: wry 0.57.1
+  then leaves the decision to WebKit's default, which allows it.
 
-Then the platform builds the view (`platform::build_content`). Every
-navigation, of the page and of its frames (the engine doesn't tell them
-apart), goes through `judge`, with as much as the platform knows about it:
-on Linux, whether it is a redirect or a form.
-
-Where the platform follows the main frame's load (Linux), its start and
-redirects update the navigator, so that a redirect is judged against the
-server that sent it, and the start is reported to the event loop as
-`LoadBegan`, before the commit. Its start and its failure also end the
-user's pending action in the navigator (`navigation.rs`, "The user's
-action").
+Then the platform builds the view (`platform::build_content`). Where the
+platform follows the main frame's load (Linux), its start is reported to the
+event loop as `LoadBegan`, before the commit, and its failure ends the mark
+of the user's navigation in the navigator (`navigation.rs`).
 
 Last, clicks on the view are reported.
 
@@ -455,27 +445,25 @@ pub fn build_content_view(
                 let event = ViewEvent::PageLoad { started, user, url };
                 let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
             }
+        })
+        .with_navigation_handler({
+            let (id, proxy) = (id.clone(), proxy.clone());
+            move |url| judge(&id, &proxy, url)
         });
-    let check = {
-        let (id, nav, proxy) = (id.clone(), nav.clone(), proxy.clone());
-        move |url, info| judge(&id, &nav, &proxy, url, info)
-    };
     let on_load = {
         let (id, proxy) = (id.clone(), proxy.clone());
         move |event| match event {
             MainLoad::Started(url) => {
                 testlog::event!("main-load-started", { "entry": entry_of(&id), "url": url });
-                nav.borrow_mut().main_load_started(&url);
                 let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
             }
-            MainLoad::Redirected(url) => nav.borrow_mut().main_redirected(&url),
             MainLoad::Failed => {
                 testlog::event!("main-load-failed", { "entry": entry_of(&id) });
-                nav.borrow_mut().load_failed();
+                nav.borrow_mut().cancel();
             }
         }
     };
-    let view = crate::platform::build_content(container, builder, check, on_load)?;
+    let view = crate::platform::build_content(container, builder, on_load)?;
     report_clicks(&view, id, proxy);
     Ok(view)
 }

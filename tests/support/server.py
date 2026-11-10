@@ -7,14 +7,21 @@ argument as one JSON object per line: {"port", "host", "path", "cookie",
 
 public.test and other.test resolve to 127.0.0.1 in the test environment but
 are not local addresses to the browser, so they stand in for public sites.
+
+It listens on 127.0.0.1, or on the address in UB_TEST_BIND: the
+local-network scenario runs a second copy on a local-network address
+(192.168.77.1), with a certificate for that address and its test names, and
+both copies append to the same log.
 """
 import json
+import os
 import ssl
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = sys.argv[1]
+BIND = os.environ.get("UB_TEST_BIND", "127.0.0.1")
 CERT = sys.argv[2] if len(sys.argv) > 2 else None
 KEY = sys.argv[3] if len(sys.argv) > 3 else None
 lock = threading.Lock()
@@ -30,7 +37,6 @@ PAGES = {
 <img src="http://public.test:8080/sub/http-from-public">
 <img src="http://localhost:8080/sub/local-from-public">
 <img src="https://other.test:8443/sub/https-from-public">
-<img src="https://user:pw@other.test:8443/sub/creds-from-public">
 <script>
 try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}
 try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}
@@ -86,20 +92,39 @@ addEventListener('load', () => setTimeout(() => {
   location.href = 'https://public.test:8443/redirect?to=' + encodeURIComponent('http://localhost:8080/PWNED-redirect');
 }, 300));</script>""",
     # Back to a pushState entry, then the page navigates on popstate.
+    # ?to=<url> names where it goes (read before the pushState drops the query).
     "/pop": """<!doctype html><title>pop</title><script>
+const to = new URLSearchParams(location.search).get('to') || 'http://localhost:8080/PWNED-pop';
 history.pushState({}, '', '/pop#second');
 // The report shows the user's Back reached the page (a positive control).
 addEventListener('popstate', () => {
-  fetch('/report/popstate').finally(() => { location.href = 'http://localhost:8080/PWNED-pop'; });
+  fetch('/report/popstate').finally(() => { location.href = to; });
 });
 </script>""",
-    # Keeps trying to reach localhost while the user loads something else.
+    # Keeps navigating to ?to=<url> (default localhost) while the user loads
+    # something else.
     "/racer": """<!doctype html><title>racer</title><script>
+const to = new URLSearchParams(location.search).get('to') || 'http://localhost:8080/PWNED-race';
 // Every 200 ms: often enough to race a 2-second load. (Every few ms, the
 // attempts cancel the user's load inside WebKit; recorded as a known bug.)
-setInterval(() => { location.href = 'http://localhost:8080/PWNED-race'; }, 200);
+setInterval(() => { location.href = to; }, 200);
 </script>""",
     "/download-page": "<!doctype html><title>download</title>ok",
+    # Calls window.open with no click: WebKit's own pop-up blocking applies.
+    "/popup-noclick": """<!doctype html><title>popup no click</title><script>
+const w = window.open('https://other.test:8443/popup-target-noclick');
+fetch('/report/popup-noclick-' + (w ? 'opened' : 'refused'));
+</script>""",
+    # A local app (served from localhost) reaching the local network, over
+    # plain HTTP and HTTPS, and a public server over HTTPS.
+    "/local-to-lan": """<!doctype html><title>local to lan</title>
+<img src="http://192.168.77.1:8080/sub/lan-img-from-local">
+<img src="https://printer.local:8443/sub/lan-https-from-local">
+<img src="https://other.test:8443/sub/public-https-from-local-lan">
+<script>
+fetch('http://nas:8080/sub/lan-fetch-from-local').catch(() => {});
+fetch('http://localhost:8080/sub/local-own-lan-ctl').catch(() => {});
+</script>""",
     "/closer": """<!doctype html><title>closer</title><script>
 addEventListener('load', () => setTimeout(() => window.close(), 300));</script>""",
     "/bridge-probe": """<!doctype html><title>bridge probe</title><script>
@@ -112,8 +137,12 @@ fetch('/report/bridge-' + kinds);
     "/link-to-public-js": """<!doctype html><title>local link</title><script>
 addEventListener('load', () => setTimeout(() => { location.href = 'https://public.test:8443/js-to-local'; }, 300));
 </script>""",
+    # A public page whose script, the moment it commits, makes its own
+    # requests to localhost (and one public one, as a control).
     "/js-to-local": """<!doctype html><title>js to local</title><script>
-location.href = 'http://localhost:8080/PWNED-js';
+fetch('https://other.test:8443/report/js-to-local-ran').catch(() => {});
+fetch('http://localhost:8080/PWNED-js').catch(() => {});
+new Image().src = 'https://localhost:8443/PWNED-js-img';
 </script>""",
     # A local app with frames, then a link to its own page.
     "/local-with-frames": """<!doctype html><title>local frames</title>
@@ -233,6 +262,53 @@ r.onsuccess = () => {
 }
 
 
+# The public-to-local page: every kind of request a page makes on its own, to
+# every form of local address, over HTTPS (so mixed-content blocking, WebKit's,
+# can't be what refuses them), and the same kinds to a public server as the
+# positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>.
+LOCAL_TARGETS = [("localhost", 8443), ("127.0.0.1", 8443), ("192.168.77.1", 8443), ("nas", 8443),
+                 ("printer.local", 8443), ("router.lan", 8443), ("svc.internal", 8443), ("box.home.arpa", 8443)]
+REQUEST_KINDS = ["img", "script", "fetch", "iframe", "wss"]
+
+
+def request_html(kind, url):
+    if kind == "img":
+        return f'<img src="{url}">'
+    if kind == "script":
+        return f'<script src="{url}"></script>'
+    if kind == "iframe":
+        return f'<iframe src="{url}"></iframe>'
+    if kind == "fetch":
+        return f"<script>fetch({json.dumps(url)}).catch(() => {{}});</script>"
+    ws = "wss" + url[len("https"):]
+    return f"<script>try {{ new WebSocket({json.dumps(ws)}); }} catch (e) {{}}</script>"
+
+
+PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
+    [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
+    + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS])
+
+
+def pdf_bytes():
+    """A one-page PDF whose page is filled with red, so a displayed PDF can
+    be told from a blank view by its pixels."""
+    content = b"1 0 0 rg 0 0 612 792 re f"
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << >> >>",
+            b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % off for off in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return bytes(out)
+
+
 def make_handler(port):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -261,6 +337,26 @@ def make_handler(port):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if path == "/doc.pdf":
+                self._send(200, "application/pdf", pdf_bytes())
+                return
+            if path == "/link":
+                # /link?to=<url>: one link to <url> that fills the window, so
+                # a click anywhere on the page follows it. The click is
+                # reported first (a positive control that the click landed).
+                from urllib.parse import parse_qs, urlsplit
+                import html
+                to = parse_qs(urlsplit(self.path).query).get("to", [""])[0]
+                body = (
+                    "<!doctype html><title>link</title>"
+                    "<style>a { position: fixed; inset: 0; display: block; background: #eef; }</style>"
+                    f'<a id="a" href="{html.escape(to, quote=True)}">link</a><script>'
+                    "document.getElementById('a').addEventListener('click', () => "
+                    "fetch('/report/link-clicked', { keepalive: true }));"
+                    "</script>"
+                )
+                self._send(200, "text/html", body.encode())
                 return
             if path.startswith("/redirect"):
                 from urllib.parse import unquote
@@ -335,7 +431,7 @@ def make_handler(port):
 
 
 def serve(port, tls):
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(port))
+    httpd = ThreadingHTTPServer((BIND, port), make_handler(port))
     if tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(CERT, KEY)

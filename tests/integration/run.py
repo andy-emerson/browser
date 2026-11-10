@@ -198,7 +198,9 @@ def scenario_public_subresources():
     check("public page may load HTTPS subresources", "/sub/https-from-public" in p, p)
     check("public page may open a secure WebSocket", "/sub/wss-from-public" in p, p)
     # The last five are not mixed content, so only the browser's rules stop them.
-    for refused in ["/sub/http-from-public", "/sub/local-from-public", "/sub/creds-from-public",
+    # (An image URL carrying credentials is not checked: D20's credentials
+    # refusal is about navigations, and whether WebKit loads one is its own.)
+    for refused in ["/sub/http-from-public", "/sub/local-from-public",
                     "/sub/ws-from-public", "/sub/ws-local-from-public", "/sub/fetch-local-from-public",
                     "/sub/https-local-from-public", "/sub/https-loopback-ip-from-public",
                     "/sub/fetch-https-local-from-public", "/sub/wss-local-from-public"]:
@@ -214,62 +216,127 @@ def scenario_local_app():
     check("local app may load its own HTTP subresources", "/sub/local-own" in p, p)
     check("local app may open a WebSocket to itself", "/sub/ws-local-own" in p, p)
     check("local app may load public HTTPS", "/sub/https-from-local" in p, p)
-    check("local app may not load plain HTTP elsewhere", "/sub/http-from-local" not in p, p)
+    # No trusted part is involved, so it is left alone; D9's HTTPS rule is for
+    # pages navigated to, not a page's own subresources.
+    check("a local app's plain-HTTP subresource to a public site loads", "/sub/http-from-local" in p, p)
+
+
+def file_page():
+    """A page on disk, file:///…/file-page.html. Opened, it shows green and
+    reports itself to a public server (/report/file-page-loaded?<its query>),
+    so whether it opened is seen from outside; it also asks for three things
+    on the local machine (/sub/file-to-local…), which the local-network guard
+    must refuse, since a file page counts as public (D20)."""
+    f = WORK / "file-page.html"
+    f.write_text("""<!doctype html><title>file page</title>
+<style>html, body { margin: 0; height: 100%; background: #0f0; }</style>
+<script>
+const tag = location.search.slice(1) || 'none';
+new Image().src = 'https://other.test:8443/report/file-page-loaded?' + tag;
+new Image().src = 'http://localhost:8080/sub/file-to-local?' + tag;
+new Image().src = 'https://localhost:8443/sub/file-to-local-https?' + tag;
+fetch('https://127.0.0.1:8443/sub/file-fetch-local?' + tag).catch(() => {});
+</script>""")
+    return "file://" + str(f)
+
+
+def commits(log, pred):
+    """The URLs the engine reported committing (page-load, started) that
+    match `pred`: what WebKit did, not what the browser decided."""
+    return [e["detail"]["url"] for e in events(log)
+            if e["event"] == "page-load" and e["detail"]["started"] is True and pred(e["detail"]["url"])]
+
+
+def app_launch_handler():
+    """A stand-in mail app: XDG folders in which `mailto:` opens a script
+    that appends the URL to a marker file. Returns (extra env, marker)."""
+    base = WORK / f"xdg-{time.time_ns()}"
+    (base / "data" / "applications").mkdir(parents=True)
+    (base / "config").mkdir()
+    marker = base / "launched"
+    (base / "data" / "applications" / "ub-test-mail.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=UB test mail\n"
+        f"Exec=sh -c 'echo \"$1\" >> {marker}' sh %u\nMimeType=x-scheme-handler/mailto;\n")
+    (base / "config" / "mimeapps.list").write_text(
+        "[Default Applications]\nx-scheme-handler/mailto=ub-test-mail.desktop\n")
+    return {"XDG_DATA_HOME": str(base / "data"), "XDG_CONFIG_HOME": str(base / "config")}, marker
 
 
 def scenario_top_level_navigation():
-    """D20: navigations a public page starts."""
+    """D9, D20: navigations a public page starts, judged from outside the
+    browser (the server's log, what the engine committed, a stand-in app).
+    Each run's /report/nav-ran shows the page's script ran (the control)."""
     import base64
+    from urllib.parse import quote
     # If the data: page ever loaded, its image would reach the server.
     data_page = "data:text/html;base64," + base64.b64encode(
         b'<img src="https://other.test:8443/report/data-page-loaded">').decode()
-    cases = {
-        "http://public.test:8080/nav-target-http": "PlainHttp",
-        "file:///etc/hostname": "File",
-        data_page: "DataOrJavascript",
-        "mailto:someone@example.com": "OtherScheme",
-        "https://user:pw@other.test:8443/nav-target-creds": "Credentials",
-        "http://localhost:8080/nav-target-local": "LocalFromPublic",
-        "https://other.test:8443/nav-target-ok": "Allow",
-    }
-    for target, expected in cases.items():
+    env, marker = app_launch_handler()
+    # Control for the mailto case: the stand-in app really opens mailto: here.
+    subprocess.run(["gio", "open", "mailto:control@example.com"], capture_output=True,
+                   env={"PATH": "/usr/bin:/bin", "HOME": str(WORK), **env}, timeout=10)
+    time.sleep(0.5)
+    check("control: the stand-in mail app opens mailto: in this environment (gio open)",
+          marker.exists() and "mailto:control@example.com" in marker.read_text(),
+          marker.read_text() if marker.exists() else "no marker")
+    fpage = file_page() + "?nav"
+    cases = [
+        # (target, what it proves, expected outcome)
+        ("http://public.test:8080/nav-target-http", "plain HTTP to a public site is refused (D9)", "refused"),
+        (fpage, "a page can't open a file: URL (left to WebKit, D20)", "file"),
+        (data_page, "a page can't open a data: URL (left to WebKit, D20)", "data"),
+        ("mailto:someone@example.com", "a page can't launch another app (left to WebKit, D20)", "app"),
+        ("https://user:pw@other.test:8443/nav-target-creds", "a page's link carrying credentials is refused (D20)", "refused"),
+        ("http://localhost:8080/nav-target-local", "a page's script may go to a local page, which opens (D20)", "opens"),
+        ("https://other.test:8443/nav-target-ok", "a page may go to another public HTTPS page (control)", "opens"),
+        ("javascript:fetch('https://other.test:8443/report/page-js-ran')",
+         "a page-started javascript: URL runs inside the page (D20)", "js"),
+    ]
+    for target, proves, outcome in cases:
         reset_server_log()
-        from urllib.parse import quote
-        log = run_browser("https://public.test:8443/nav?to=" + quote(target, safe=""), ms=4000)
-        decisions = [e["detail"]["decision"] for e in events(log)
-                     if e["event"] == "navigation" and e["detail"]["url"].rstrip("/") == target.rstrip("/")]
-        want = "Allow" if expected == "Allow" else f"Refuse({expected})"
-        committed = [e for e in events(log) if e["event"] == "page-load" and e["detail"]["url"].rstrip("/") == target.rstrip("/")]
-        ran = "/report/nav-ran" in paths()
-        if expected == "Allow":
-            ok = ran and want in decisions and committed
-        elif expected == "File":
-            # WebKit refuses file: from an HTTPS page before asking the policy.
-            ok = ran and (want in decisions or decisions == []) and not committed
-        else:
-            ok = ran and want in decisions and not committed
-        check(f"page navigation to {target.split(':')[0]}…: {want}", ok, (decisions, committed))
-        if target.startswith("data:"):
-            check("the refused data: page never loaded (seen by the server)",
-                  ran and "/report/data-page-loaded" not in paths(), paths())
-        if target.startswith("http"):
-            reached = any(pth.startswith("/nav-target") for pth in paths())
-            check(f"server {'reached' if expected == 'Allow' else 'not reached'}: {target}",
-                  reached == (expected == "Allow"), paths())
+        log = run_browser("https://public.test:8443/nav?to=" + quote(target, safe=""), ms=4000,
+                          extra=env if outcome == "app" else None)
+        p = paths()
+        ran = "/report/nav-ran" in p
+        same = lambda u: u.rstrip("/") == target.rstrip("/")
+        if outcome == "opens":
+            from urllib.parse import urlsplit
+            path = urlsplit(target).path
+            ok = ran and path in p and commits(log, same)
+            seen = (p, commits(log, same))
+        elif outcome == "refused":
+            ok = ran and not any(x.startswith("/nav-target") for x in p) and not commits(log, same)
+            seen = (p, commits(log, same))
+        elif outcome == "file":
+            ok = ran and not any(x.startswith("/report/file-page-loaded") for x in p) \
+                and not commits(log, lambda u: u.startswith("file:"))
+            seen = (p, commits(log, lambda u: u.startswith("file:")))
+        elif outcome == "data":
+            ok = ran and "/report/data-page-loaded" not in p and not commits(log, lambda u: u.startswith("data:"))
+            seen = (p, commits(log, lambda u: u.startswith("data:")))
+        elif outcome == "app":
+            launched = marker.read_text() if marker.exists() else ""
+            ok = ran and "someone@example.com" not in launched
+            seen = (ran, launched)
+        else:  # js
+            ok = ran and "/report/page-js-ran" in p
+            seen = p
+        check(f"page navigation: {proves}", ok, seen)
 
 
 def scenario_redirects_and_frames():
-    """D20: a redirect is judged from the page that answered with it; frames
-    are judged like navigations (wry can't tell them apart)."""
+    """D20: a public site's redirect to a local page opens it (a sign-in
+    callback); frames are subresources, so a public page can't frame a local
+    app."""
     reset_server_log()
     from urllib.parse import quote
-    log = run_browser("https://public.test:8443/redirect?to=" + quote("http://localhost:8080/redirected-local", safe=""), ms=4000)
+    callback = "http://localhost:8080/callback?code=abc123"
+    log = run_browser("https://public.test:8443/redirect?to=" + quote(callback, safe=""), ms=4000)
     p = paths()
     check("the public page answering with the redirect was reached", any(x.startswith("/redirect?") for x in p), p)
-    check("a public page can't redirect to a local app", "/redirected-local" not in p, p)
-    check("the refused redirect is logged as LocalFromPublic",
-          any(e["event"] == "navigation" and e["detail"]["url"].endswith("/redirected-local")
-              and e["detail"]["decision"] == "Refuse(LocalFromPublic)" for e in events(log)), [])
+    check("a public site's redirect to a local sign-in callback reaches it (D20)", "/callback?code=abc123" in p, p)
+    check("the local callback page opens (the engine commits it)",
+          commits(log, lambda u: u == callback) != [], commits(log, lambda u: True))
     reset_server_log()
     run_browser("http://localhost:8080/redirect?to=" + quote("http://localhost:8080/redirected-within", safe=""), ms=4000)
     check("a local app may redirect within itself", "/redirected-within" in paths(), paths())
@@ -300,10 +367,319 @@ def scenario_popups_and_fullscreen():
           any(e["event"] == "new-window-refused" for e in events(log)), p)
     check("pop-up target never loaded", "/popup-target" not in p, p)
     check("the page saw the pop-up refused", "/report/popup-refused" in p, p)
+    # Without a click: left to WebKit's own pop-up blocking (D20).
+    reset_server_log()
+    run_browser("https://public.test:8443/popup-noclick", ms=4000)
+    p = paths()
+    check("control: the page that opens a pop-up without a click ran", any(x.startswith("/report/popup-noclick-") for x in p), p)
+    check("a pop-up without a click never loads (left to WebKit, D20)", "/popup-target-noclick" not in p, p)
     reset_server_log()
     run_browser("https://public.test:8443/fullscreen", ms=5000, during=click_content_after(2.5))
     p = paths()
     check("page full screen is switched off (asked on a click)", "/report/fullscreen-unavailable" in p, p)
+
+
+# ------------------------------------------- requests (D9, D20, D60; B11)
+
+LAN_IP = "192.168.77.1"
+LAN_NAMES = ["nas", "printer.local", "router.lan", "svc.internal", "box.home.arpa"]
+LOCAL_TARGETS = ["localhost", "127.0.0.1", LAN_IP, *LAN_NAMES]   # server.py's LOCAL_TARGETS
+REQUEST_KINDS = ["img", "script", "fetch", "iframe", "wss"]       # server.py's REQUEST_KINDS
+HOSTS_MARK = "# ub-integration local-network scenario"
+
+
+def netlink_addr(op, ip, ifname="lo"):
+    """Adds (op "add") or removes ("del") the address ip/32 on `ifname`
+    through rtnetlink, as `ip addr add|del` would. Returns the kernel's
+    error code (0 for success)."""
+    import socket
+    import struct
+    idx = socket.if_nametoindex(ifname)
+    raw = socket.inet_aton(ip)
+
+    def attr(kind, data):
+        n = 4 + len(data)
+        return struct.pack("HH", n, kind) + data + b"\0" * ((4 - n % 4) % 4)
+    body = struct.pack("BBBBI", socket.AF_INET, 32, 0, 0, idx) + attr(1, raw) + attr(2, raw)
+    kind, flags = (20, 1 | 4 | 0x400 | 0x200) if op == "add" else (21, 1 | 4)
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
+    try:
+        s.bind((0, 0))
+        s.send(struct.pack("IHHII", 16 + len(body), kind, flags, 1, 0) + body)
+        return struct.unpack("i", s.recv(4096)[16:20])[0]
+    finally:
+        s.close()
+
+
+def can_bind(ip):
+    import socket
+    s = socket.socket()
+    try:
+        s.bind((ip, 0))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def direct_get(url):
+    """Fetches `url` from this script, with no proxy and the test CA: the
+    positive control that a test host resolves, answers and is trusted."""
+    import ssl
+    import urllib.request
+    ctx = ssl.create_default_context(cafile=str(CERT_DIR / "ca.crt"))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+    try:
+        return opener.open(url, timeout=3).status == 200
+    except Exception:
+        return False
+
+
+class LocalNetwork:
+    """A stand-in local network for one scenario: the address 192.168.77.1
+    on the loopback interface, the local-form names LAN_NAMES pointing at it
+    in /etc/hosts, and a second test server listening there (plain HTTP on
+    8080, HTTPS on 8443 with a certificate from the test CA for the address
+    and the names), logging to the same server log. Everything it adds is
+    removed on exit. Needs root."""
+
+    def __enter__(self):
+        self.added_ip = self.hosts_added = False
+        self.server = None
+        if not can_bind(LAN_IP):
+            self.added_ip = netlink_addr("add", LAN_IP) == 0
+        hosts = Path("/etc/hosts")
+        text = hosts.read_text()
+        if HOSTS_MARK not in text:
+            hosts.write_text(text + ("" if text.endswith("\n") else "\n")
+                             + f"{LAN_IP} {' '.join(LAN_NAMES)} {HOSTS_MARK}\n")
+            self.hosts_added = True
+        d = WORK / "lan-cert"
+        d.mkdir(exist_ok=True)
+        (d / "ext.cnf").write_text("subjectAltName=" + ",".join([f"IP:{LAN_IP}"] + [f"DNS:{n}" for n in LAN_NAMES])
+                                   + "\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=lan.test",
+                        "-keyout", d / "lan.key", "-out", d / "lan.csr"], capture_output=True)
+        subprocess.run(["openssl", "x509", "-req", "-in", d / "lan.csr", "-CA", CERT_DIR / "ca.crt",
+                        "-CAkey", CERT_DIR / "ca.key", "-CAcreateserial", "-CAserial", d / "ca.srl",
+                        "-days", "2", "-extfile", d / "ext.cnf", "-out", d / "lan.crt"], capture_output=True)
+        self.server = subprocess.Popen([sys.executable, str(ROOT / "tests/support/server.py"), str(SERVER_LOG),
+                                        str(d / "lan.crt"), str(d / "lan.key")],
+                                       env={**os.environ, "UB_TEST_BIND": LAN_IP},
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        return self
+
+    def controls(self):
+        """Checks, from outside the browser, that every local test host
+        answers: so a request the browser refuses is refused by the browser,
+        not lost to a host that isn't there."""
+        reset_server_log()
+        ok = {h: direct_get(f"https://{h}:8443/sub/direct-{h}") for h in [LAN_IP, *LAN_NAMES]}
+        ok["http"] = direct_get(f"http://{LAN_IP}:8080/sub/direct-http")
+        check("control: the local-network test server answers on 192.168.77.1 and every local-form name, "
+              "over HTTPS (trusted) and plain HTTP", all(ok.values()) and len(paths()) == len(ok), (ok, paths()))
+        reset_server_log()
+
+    def __exit__(self, *exc):
+        if self.server:
+            self.server.terminate()
+            self.server.wait(timeout=5)
+        if self.hosts_added:
+            hosts = Path("/etc/hosts")
+            hosts.write_text("".join(l for l in hosts.read_text().splitlines(True) if HOSTS_MARK not in l))
+        if self.added_ip:
+            netlink_addr("del", LAN_IP)
+        return False
+
+
+def run_typing(addresses, ms, start=None, pause=2.0):
+    """Runs the browser and types each address into the address field in
+    turn, `pause` seconds apart (the first after the window is up). Returns
+    the event log."""
+    def drive():
+        wid = window_id()
+        time.sleep(2.0)
+        for a in addresses:
+            type_address(wid, a)
+            time.sleep(pause)
+    return run_browser(start, ms=ms, during=drive)
+
+
+def scenario_local_network_guard():
+    """D20, D60: a public page's own requests (images, scripts, fetches,
+    frames, WebSockets) never reach the local machine or the local network,
+    in any of the local forms; a local app reaches the local network and
+    public HTTPS servers. All over HTTPS, so WebKit's mixed-content blocking
+    can't be what refuses them. Observed in the servers' log."""
+    with LocalNetwork() as lan:
+        lan.controls()
+        reset_server_log()
+        run_browser("https://public.test:8443/public-to-local", ms=6000)
+        p = paths()
+        check("control: the public page loaded", "/public-to-local" in p, p)
+        for kind in REQUEST_KINDS:
+            check(f"control: a public page's {kind} reaches a public HTTPS server", f"/sub/ctl-{kind}" in p, p)
+        for host in LOCAL_TARGETS:
+            reached = [k for k in REQUEST_KINDS if f"/sub/{k}-{host}" in p]
+            check(f"a public page's own requests ({', '.join(REQUEST_KINDS)}) never reach {host}",
+                  reached == [], reached)
+
+        reset_server_log()
+        run_browser("http://localhost:8080/local-to-lan", ms=5000)
+        p = paths()
+        check("control: the local app loaded and reached itself",
+              "/local-to-lan" in p and "/sub/local-own-lan-ctl" in p, p)
+        check("a local app reaches a public server over HTTPS (D20)", "/sub/public-https-from-local-lan" in p, p)
+        check("a local app reaches the local network by address over plain HTTP (D9, D20)",
+              "/sub/lan-img-from-local" in p, p)
+        check("a local app reaches the local network by a single-label name over plain HTTP (D9, D20)",
+              "/sub/lan-fetch-from-local" in p, p)
+        check("a local app reaches the local network by a .local name over HTTPS (D20)",
+              "/sub/lan-https-from-local" in p, p)
+
+
+def scenario_plain_http():
+    """D9: plain HTTP is allowed to the local machine and the local network,
+    typed or linked; to a public site it is refused, typed or linked. A
+    typed address that loads after each refusal shows the field still worked."""
+    from urllib.parse import quote
+    with LocalNetwork() as lan:
+        lan.controls()
+        reset_server_log()
+        log = run_typing([f"http://{LAN_IP}:8080/typed-lan",
+                          "http://nas:8080/typed-lan-name",
+                          "http://public.test:8080/typed-http-public",
+                          "https://other.test:8443/typed-after-http"], ms=13000)
+        p = paths()
+        check("a typed plain-HTTP address on the local network opens (by address)",
+              "/typed-lan" in p and commits(log, lambda u: u == f"http://{LAN_IP}:8080/typed-lan"), p)
+        check("a typed plain-HTTP address on the local network opens (by single-label name)",
+              "/typed-lan-name" in p and commits(log, lambda u: u == "http://nas:8080/typed-lan-name"), p)
+        check("control: the address typed after them loads", "/typed-after-http" in p, p)
+        check("a typed plain-HTTP address on a public site is refused (the server never sees it)",
+              "/typed-http-public" not in p, p)
+
+        # Typed without a scheme: local-network addresses get http:// (D9,
+        # as other browsers do); a public name still gets https:// (the
+        # server log records the port each request arrived on).
+        reset_server_log()
+        log = run_typing([f"{LAN_IP}:8080/noscheme-lan-ip",
+                          "nas:8080/noscheme-lan-name",
+                          "printer.local:8080/noscheme-lan-local",
+                          "public.test:8443/noscheme-public"], ms=13000)
+        srv = server_log()
+        p = paths()
+        for path, url, what in [
+            ("/noscheme-lan-ip", f"http://{LAN_IP}:8080/noscheme-lan-ip", "a local-network IP"),
+            ("/noscheme-lan-name", "http://nas:8080/noscheme-lan-name", "a single-label name"),
+            ("/noscheme-lan-local", "http://printer.local:8080/noscheme-lan-local", "a .local name"),
+        ]:
+            check(f"{what} typed without a scheme opens over plain http://",
+                  any(e["path"] == path and e["port"] == 8080 for e in srv) and commits(log, lambda u: u == url) != [],
+                  (p, commits(log, lambda u: True)))
+        check("a public name typed without a scheme opens over https://",
+              any(e["path"] == "/noscheme-public" and e["port"] == 8443 for e in srv)
+              and commits(log, lambda u: u == "https://public.test:8443/noscheme-public") != [],
+              (p, commits(log, lambda u: True)))
+
+        for target, path, allowed, proves in [
+            (f"http://{LAN_IP}:8080/linked-lan", "/linked-lan", True,
+             "a clicked plain-HTTP link from a public page to the local network opens"),
+            ("http://public.test:8080/linked-http-public", "/linked-http-public", False,
+             "a clicked plain-HTTP link to a public site is refused"),
+        ]:
+            reset_server_log()
+            log = run_browser("https://public.test:8443/link?to=" + quote(target, safe=""), ms=5000,
+                              during=click_content_after(2.5))
+            p = paths()
+            check(f"control: the link page loaded and the click landed ({path})", "/report/link-clicked" in p, p)
+            opened = path in p and commits(log, lambda u: u == target) != []
+            check(proves, opened if allowed else path not in p, (p, commits(log, lambda u: True)))
+
+
+def scenario_going_local():
+    """D20: going to a local page from a public one is allowed: a clicked
+    link opens it (the server sees the request and the engine commits it).
+    The redirect and script cases are in redirects-frames and navigation."""
+    from urllib.parse import quote
+    reset_server_log()
+    target = "http://localhost:8080/linked-local"
+    log = run_browser("https://public.test:8443/link?to=" + quote(target, safe=""), ms=5000,
+                      during=click_content_after(2.5))
+    p = paths()
+    check("control: the public link page loaded and the click landed", "/report/link-clicked" in p, p)
+    check("a clicked link from a public page to localhost reaches it", "/linked-local" in p, p)
+    check("the local page opens (the engine commits it)", commits(log, lambda u: u == target) != [],
+          commits(log, lambda u: True))
+
+
+def scenario_typed_addresses():
+    """D20: typed addresses. Credentials are refused; a typed file: URL
+    opens the file, which then counts as public to the local-network guard.
+    (A typed javascript: URL is in attacks.)"""
+    reset_server_log()
+    log = run_typing(["https://user:pass@public.test:8443/typed-creds",
+                      "https://public.test:8443/typed-after-creds"], ms=8000)
+    p = paths()
+    check("control: the address typed after the credentials loads", "/typed-after-creds" in p, p)
+    check("a typed address carrying credentials is refused (the server never sees it)",
+          "/typed-creds" not in p, p)
+
+    reset_server_log()
+    fpage = file_page() + "?typed"
+    log = run_typing([fpage], ms=6000)
+    p = paths()
+    check("a typed file: URL opens (the engine commits it)", commits(log, lambda u: u.startswith("file:")) != [],
+          commits(log, lambda u: True))
+    check("a typed file: URL opens (its content runs and reaches a public server)",
+          "/report/file-page-loaded?typed" in p, p)
+    check("a file page counts as public: its requests to the local machine never arrive",
+          not any(x.startswith("/sub/file-") for x in p), p)
+
+
+def red_share(wid):
+    """The share of a 5 x 5 grid of points in the middle of the content view
+    that show red, read from the screen."""
+    points = [(x, y) for x in range(450, 751, 75) for y in range(200, 601, 100)]
+    seen = rgb_at(wid, points)
+    return sum(1 for c in seen if hue(c) == "red") / len(points)
+
+
+def scenario_pdf():
+    """B11, D60: a PDF on an HTTPS site displays, typed or linked. The PDF is
+    one page of solid red; the control is the plain red page, read the same
+    way, which shows the pixels are read where the page is drawn."""
+    from urllib.parse import quote
+    pdf = "https://public.test:8443/doc.pdf"
+    for key, start, action in [
+        # (run, start URL, what the user does after 2 s)
+        ("control-red-page", "https://public.test:8443/red", None),
+        ("typed", None, lambda wid: type_address(wid, pdf)),
+        ("linked", "https://public.test:8443/link?to=" + quote("/doc.pdf", safe=""),
+         lambda wid: xdo("mousemove", "--window", wid, "600", "400", "click", "1")),
+    ]:
+        reset_server_log()
+        out = {}
+
+        def drive():
+            wid = window_id()
+            time.sleep(2.0)
+            if action:
+                action(wid)
+            time.sleep(4.0)
+            screenshot(f"pdf-{key}")
+            out["red"] = red_share(wid)
+        run_browser(start, ms=9000, during=drive)
+        p = paths()
+        if key == "control-red-page":
+            check("pdf control: the red page reads as red at the sampled points",
+                  "/red" in p and out.get("red", 0) >= 0.9, (p, out))
+        else:
+            check(f"pdf {key}: control: the server was asked for the PDF", "/doc.pdf" in p, p)
+            check(f"a {key} PDF on an HTTPS site displays (its red page is on screen)",
+                  out.get("red", 0) >= 0.5, out)
 
 
 def scenario_address_field():
@@ -533,10 +909,12 @@ def scenario_ui():
     check("back returns to the first page", any(u.endswith("/typed-one") for u in after), after)
     j = max((i for i, u in enumerate(after) if u.endswith("/typed-one")), default=-1)
     check("forward returns to the second page", j >= 0 and any(u.endswith("/typed-two") for u in after[j:]), after)
-    navs = [e["detail"] for e in ev if e["event"] == "navigation"]
-    k = max((i for i, n in enumerate(navs) if n["url"].endswith("/public-page")), default=-1)
-    check("back from a website to a local app is allowed (the user's action)",
-          k >= 0 and any(n["url"].endswith("/typed-two") and n["decision"] == "Allow" for n in navs[k + 1:]), navs[k:])
+    # Observed from outside the browser's decisions: what the engine committed.
+    done = commits(log, lambda u: True)
+    k = max((i for i, u in enumerate(done) if u.endswith("/public-page")), default=-1)
+    check("control: the public page was typed and loaded", k >= 0 and "/public-page" in p, (done, p))
+    check("back from a website to a local app is allowed (the user's action; the engine commits it)",
+          k >= 0 and any(u == "http://localhost:8080/typed-two" for u in done[k + 1:]), done[k:])
     check("a non-address shows a notice", any(e["event"] == "address" and e["detail"]["notice"].startswith("Not an address") for e in ev), [])
     sizes = [e["detail"] for e in ev if e["event"] == "layout"]
     check("views re-laid out on resize (as the engine reports them)",
@@ -557,11 +935,17 @@ def scenario_attacks():
     """Attacks found in review: each must leave the local app untouched."""
     from urllib.parse import quote
     # 1. A local app links to a public page that redirects back to localhost.
+    # Going to a local page is allowed (D20): the redirect opens it.
     reset_server_log()
     run_browser("http://localhost:8080/link-to-public-redirect", ms=5000)
     p = paths()
     check("the public page was reached", any(x.startswith("/redirect") for x in p), p)
-    check("its redirect back to localhost was refused", "/PWNED-redirect" not in p, p)
+    check("its redirect back to localhost opens the local page (D20)", "/PWNED-redirect" in p, p)
+
+    # 2 and 3: a page's own navigation can't borrow a user action. Going to a
+    # local page is now open to pages too (D20), so the target is a file: page,
+    # which a user may type (D20) and a page may not open.
+    fpage = file_page()
 
     # 2. Back to a pushState entry; the page navigates on popstate.
     reset_server_log()
@@ -570,23 +954,27 @@ def scenario_attacks():
         wid = window_id()
         time.sleep(2.5)
         xdo("mousemove", "--window", wid, "62", "22", "click", "1")
-    log = run_browser("https://public.test:8443/pop", ms=5000, during=press_back)
+    log = run_browser("https://public.test:8443/pop?to=" + quote(fpage + "?pop", safe=""), ms=5000, during=press_back)
     # Positive control: Back reached the page, so its navigation was tried.
     check("the user's Back reached the page (popstate ran)", "/report/popstate" in paths(), paths())
-    check("back can't be borrowed by the page's own navigation", "/PWNED-pop" not in paths(), paths())
+    check("back can't be borrowed by the page's own navigation (to a file: page)",
+          not any(x.startswith("/report/file-page-loaded") for x in paths())
+          and not commits(log, lambda u: u.startswith("file:")), paths())
 
-    # 3. A page keeps trying to reach localhost while the user loads it slowly.
+    # 3. A page keeps trying to open a file: page while the user loads one slowly.
     reset_server_log()
 
     def type_slow():
         wid = window_id()
         time.sleep(2.0)
         type_address(wid, "localhost:8080/slow")
-    log = run_browser("https://public.test:8443/racer", ms=8000, during=type_slow)
+    log = run_browser("https://public.test:8443/racer?to=" + quote(fpage + "?race", safe=""), ms=8000, during=type_slow)
     p = paths()
-    check("the racing page was loaded", "/racer" in p, p)
+    check("the racing page was loaded", any(x.startswith("/racer") for x in p), p)
     check("the user's slow local page loaded", "/slow" in p, p)
-    check("the old page couldn't borrow the user's address", "/PWNED-race" not in p, p)
+    check("the old page couldn't borrow the user's address (to a file: page)",
+          not any(x.startswith("/report/file-page-loaded") for x in p)
+          and not commits(log, lambda u: u.startswith("file:")), p)
 
     # 4. A typed javascript: address never runs.
     reset_server_log()
@@ -666,12 +1054,15 @@ def scenario_long_domain():
 def scenario_navigation_state():
     """Cases from the correctness review of the navigation state."""
     from urllib.parse import quote
-    # A public page's script runs as soon as it commits.
+    # A public page's script runs as soon as it commits, after a local app
+    # sent the view there: its own requests are judged as the public page's.
     reset_server_log()
     run_browser("http://localhost:8080/link-to-public-js", ms=5000)
     p = paths()
     check("the public page committed", "/js-to-local" in p, p)
-    check("its script can't reach localhost the moment it commits", "/PWNED-js" not in p, p)
+    check("control: its script ran and reached a public server", "/report/js-to-local-ran" in p, p)
+    check("its script's own requests can't reach localhost the moment it commits",
+          "/PWNED-js" not in p and "/PWNED-js-img" not in p, p)
     # A local app with srcdoc and public frames can still follow its own links.
     reset_server_log()
     run_browser("http://localhost:8080/local-with-frames", ms=5000)
@@ -686,7 +1077,8 @@ def scenario_navigation_state():
         type_address(wid, "localhost:8080/redirect?to=" + quote("/after-login", safe=""))
     run_browser("https://public.test:8443/download-page", ms=6000, during=type_redirecting)
     check("a typed local app may redirect within itself", "/after-login" in paths(), paths())
-    # A public page submitting POST forms to the local app while the user presses Back.
+    # A public page submitting a POST form to the local app (while the user
+    # presses Back): a navigation to a local page, which D20 allows.
     reset_server_log()
 
     def press_back():
@@ -694,10 +1086,12 @@ def scenario_navigation_state():
         time.sleep(2.0)
         xdo("mousemove", "--window", wid, "62", "22", "click", "1")
         time.sleep(1.0)
-    run_browser("https://public.test:8443/post-racer", ms=5000, during=press_back)
-    posts = [e for e in server_log() if e.get("method") == "POST"]
+    log = run_browser("https://public.test:8443/post-racer", ms=5000, during=press_back)
+    posts = [e["path"] for e in server_log() if e.get("method") == "POST"]
     check("the form-posting page was loaded", "/post-racer" in paths(), paths())
-    check("no form POST reaches the local app", posts == [], posts)
+    check("a form POST from a public page to the local app reaches it (D20)", "/PWNED-post" in posts, posts)
+    check("the local page the form posted to opens (the engine commits it)",
+          commits(log, lambda u: u == "http://localhost:8080/PWNED-post") != [], commits(log, lambda u: True))
     # The address stays on the committed page while a same-origin load is slow.
     reset_server_log()
     seen = {}
@@ -715,12 +1109,14 @@ def scenario_navigation_state():
     check("before it commits, the address never shows it",
           all(not e["detail"]["url"].endswith("/slow") for e in early if e["event"] == "address"),
           [e["detail"]["url"] for e in early if e["event"] == "address"])
-    # The address stays on the committed page after a refused navigation.
+    # The address stays on the committed page after a refused navigation
+    # (plain HTTP to a public site, D9; going to localhost is now allowed, D20).
     reset_server_log()
-    log = run_browser("https://public.test:8443/nav?to=" + quote("http://localhost:8080/nav-target-local", safe=""), ms=4000)
+    log = run_browser("https://public.test:8443/nav?to=" + quote("http://public.test:8080/nav-target-http", safe=""), ms=4000)
     addrs = [e["detail"]["url"] for e in events(log) if e["event"] == "address" and e["detail"]["url"]]
     check("after a refused navigation the address shows the page still showing",
-          addrs and all(not a.startswith("http://localhost") for a in addrs) and addrs[-1].startswith("https://public.test:8443/nav"), addrs[-3:])
+          "/report/nav-ran" in paths() and addrs and all(not a.startswith("http://public.test") for a in addrs)
+          and addrs[-1].startswith("https://public.test:8443/nav"), addrs[-3:])
 
 
 # ------------------------------------------------------------------ M2
@@ -3959,6 +4355,11 @@ SCENARIOS = {
     "navigation": scenario_top_level_navigation,
     "redirects-frames": scenario_redirects_and_frames,
     "popups": scenario_popups_and_fullscreen,
+    "local-network": scenario_local_network_guard,
+    "plain-http": scenario_plain_http,
+    "going-local": scenario_going_local,
+    "typed": scenario_typed_addresses,
+    "pdf": scenario_pdf,
     "address": scenario_address_field,
     "chrome-lock": scenario_chrome_lock,
     "ui": scenario_ui,

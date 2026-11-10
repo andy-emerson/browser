@@ -1,40 +1,35 @@
 # Content rules: tests
 
-These tests check that the rules in `content_rules.md` agree with
-`policy::classify` for subresources, and that the rule list keeps the shape
-WebKit needs. They are the body of the `tests` module inside
+These tests check that the rules in `content_rules.md` block exactly what
+the local-network guard refuses (D20, D60), and that the rule list keeps the
+shape WebKit needs. They are the body of the `tests` module inside
 `content_rules`, so `super::*` is that module. The `regex` crate is a
 dev-dependency, used to run the rules' patterns.
 
 ```rust
 use super::*;
-use crate::policy::{classify, Decision, Kind};
+use crate::policy::is_local_network;
 use regex::RegexBuilder;
 ```
 
 ## A model of WebKit
 
-The agreement test can't run WebKit, so it applies the rules with a small
-model of how WebKit does. `host` is the comparison the model uses for
-first- and third-party: the lowercased host without a trailing dot, or the
-empty string for a URL with no host.
+The tests can't run WebKit, so they apply the rules with a small model of
+how WebKit does. `matches` runs one of the rules' patterns, ignoring case
+as WebKit does by default.
 
 ```rust
-fn host(url: &str) -> String {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase()))
-        .unwrap_or_default()
+fn matches(pattern: &str, url: &str) -> bool {
+    RegexBuilder::new(pattern).case_insensitive(true).build().unwrap().is_match(url)
 }
 ```
 
 `blocked` decides whether an image that the page `top` loads from `target`
 is blocked. It goes through the rules in order, as WebKit does, skipping
 those whose resource types don't include images, whose URL filter doesn't
-match (case-insensitively), whose `load-type: third-party` doesn't apply
-because target and top share a host, or whose `if-top-url` doesn't match the
-top page. A `block` sets the result and an `ignore-previous-rules` clears it.
-Only images are modelled; every other subresource type gets the same rules.
+match, or whose `if-top-url` patterns don't match the top page. A `block`
+sets the result and an `ignore-previous-rules` clears it. Images stand for
+every subresource type, which the same patterns cover.
 
 ```rust
 fn blocked(target: &str, top: &str) -> bool {
@@ -45,16 +40,11 @@ fn blocked(target: &str, top: &str) -> bool {
         if !types.is_empty() && !types.contains(&"image") {
             continue;
         }
-        let re = RegexBuilder::new(t["url-filter"].as_str().unwrap()).case_insensitive(true).build().unwrap();
-        if !re.is_match(target) {
-            continue;
-        }
-        if t["load-type"] == json!(["third-party"]) && host(target) == host(top) {
+        if !matches(t["url-filter"].as_str().unwrap(), target) {
             continue;
         }
         if let Some(tops) = t["if-top-url"].as_array() {
-            let any = tops.iter().any(|p| RegexBuilder::new(p.as_str().unwrap()).case_insensitive(true).build().unwrap().is_match(top));
-            if !any {
+            if !tops.iter().any(|p| matches(p.as_str().unwrap(), top)) {
                 continue;
             }
         }
@@ -68,143 +58,58 @@ fn blocked(target: &str, top: &str) -> bool {
 }
 ```
 
-## Agreement with the policy
+## What the guard refuses
 
-Every target is loaded from every top page: a public page, two local apps, a
-LAN device's page and a `.local` device's page. The targets cover each
-scheme the rules handle, each loopback form, each local range and suffix,
-names that only look local, credentials and `file:`. For each pair, the
-rules must block exactly when `classify` refuses; all disagreements are
-collected and reported together.
+`guard_refuses` is the guard as D20 states it, in Rust: a request is
+refused when its host is on the local machine or the local network and the
+top page is not a local app, that is, not an `http:` or `https:` page on a
+local host. A `file:`, `data:` or `about:` page counts as public.
 
 ```rust
-#[test]
-fn rules_agree_with_the_policy_for_subresources() {
-    let tops = [
-        "https://public.example/page",
-        "http://localhost:5173/",
-        "http://127.0.0.1:8000/",
-        "https://192.168.1.1/",
-        "https://printer.local/",
-    ];
-    let targets = [
-        "https://cdn.example/x.png",
-        "http://cdn.example/x.png",
-        "ws://cdn.example/s",
-        "wss://cdn.example/s",
-        "http://localhost:5173/a.js",
-        "ws://localhost:5173/hmr",
-        "http://127.0.0.1:8000/x",
-        "https://localhost:8443/x",
-        "https://LOCALHOST:8443/x",
-        "https://localhost.:8443/x",
-        "https://[::1]:8443/x",
-        "https://[::ffff:7f00:1]:8443/x",
-        "https://[::ffff:c0a8:101]/x",
-        "https://[::]:8443/x",
-        "https://[fd00::1]/x",
-        "https://[fe80::1]/x",
-        "https://192.168.1.1/style.css",
-        "https://192.168.1.2/x",
-        "https://10.0.0.5/x",
-        "https://172.16.0.1/x",
-        "https://172.32.0.1/x",
-        "https://100.64.0.1/x",
-        "https://169.254.1.1/x",
-        "https://0.0.0.0:8080/x",
-        "https://printer.local/x",
-        "https://printer.local./x",
-        "https://foo.localhost/x",
-        "https://router/x",
-        "https://nas.lan/x",
-        "https://db.internal/x",
-        "https://box.home.arpa/x",
-        "https://127.example.com/x",
-        "https://10.cdn.example/x",
-        "https://user:pw@cdn.example/x",
-        "https://user@localhost:8443/x",
-        "file:///etc/passwd",
-    ];
-    let mut mismatches = Vec::new();
-    for top in tops {
-        for target in targets {
-            let policy_refuses = classify(target, Kind::Subresource, Some(top)) != Decision::Allow;
-            if policy_refuses != blocked(target, top) {
-                mismatches.push(format!("{target} from {top}: policy refuses={policy_refuses}, rules block={}", !policy_refuses));
-            }
-        }
-    }
-    assert!(mismatches.is_empty(), "rules and policy disagree:\n{}", mismatches.join("\n"));
+fn host_is_local(url: &url::Url) -> bool {
+    url.host().map_or(false, |h| is_local_network(&h))
+}
+
+fn guard_refuses(target: &url::Url, top: &url::Url) -> bool {
+    let local_app = matches!(top.scheme(), "http" | "https") && host_is_local(top);
+    host_is_local(target) && !local_app
 }
 ```
 
-## The shape of the list
+## Agreement over a wide grid
 
-The JSON text handed to WebKit parses back to exactly the rule list, and the
-list is not trivially short. No pattern uses alternation, which WebKit's
-rule regexes don't support. The credentials rule is a block and comes last, so no
-`ignore-previous-rules` can lift it.
-
-```rust
-#[test]
-fn the_json_handed_to_webkit_is_the_rule_list() {
-    let parsed: Value = serde_json::from_str(&rules_json()).expect("rules_json is JSON");
-    assert_eq!(parsed, Value::Array(rules()));
-    assert!(parsed.as_array().unwrap().len() > 10);
-}
-
-#[test]
-fn no_pattern_uses_alternation() {
-    for p in LOCAL_NETWORK.iter().chain(LOOPBACK).chain(LOOPBACK_PAGES) {
-        assert!(!p.contains('|'), "{p}");
-    }
-}
-
-#[test]
-fn credentials_rule_comes_last() {
-    let v = rules();
-    assert_eq!(v.last().unwrap()["action"]["type"], "block");
-    assert!(v.last().unwrap()["trigger"]["url-filter"].as_str().unwrap().contains('@'));
-}
-```
-
-## Never looser than the policy
-
-The rules may block more than the policy refuses, but never less: a
-subresource the policy refuses must be blocked. The grid here is wider than
-the agreement test's: IPv6 in every local range and in short and mapped
-forms, numeric IPv4 forms the parser rewrites, local names in odd case and
-with trailing dots, credentials, and the schemes the policy refuses as
-subresources (`javascript:`, `ftp:`, `file:`, `about:` pages other than
-blank and srcdoc, `mailto:`, `tel:`, app schemes), with `data:` and `blob:`,
-which it allows, alongside.
+Every target is loaded from every top page. The tops are public pages, a
+file page and a blank one, and local apps on loopback, on the LAN and on
+local names. The targets cover each scheme a subresource uses, loopback in
+every form, each local range and suffix in odd case and with trailing dots,
+IPv6 in every local range and in short and mapped forms, numeric IPv4 forms
+the parser rewrites, names and addresses that only begin like local ones,
+and credentials before public and local hosts.
 
 WebKit hands the rules a URL in its standard form, so the model matches the
 rules against the parsed URL's text (`[::ffff:127.0.0.1]` becomes
-`[::ffff:7f00:1]`, `127.1` becomes `127.0.0.1`). A target that doesn't parse
-can't be loaded at all, so the grid has none.
-
-`subresource_grid` lists every (target, top) pair with the policy's answer
-and the rules'. Its first check is a control: the grid really holds
-refusals of each kind (so a grid of allowed URLs can't pass vacuously), and
-the model blocks some of them.
+`[::ffff:7f00:1]`, `127.1` becomes `127.0.0.1`).
 
 ```rust
-const WIDE_TOPS: &[&str] = &[
+const TOPS: &[&str] = &[
     "https://public.example/page",
-    "https://other.public.example/",
+    "https://other.public.example:8443/",
+    "file:///home/me/page.html",
+    "about:blank",
     "http://localhost:5173/",
     "http://127.0.0.1:8000/",
     "http://[::1]:3000/",
     "https://192.168.1.1/",
+    "http://router/",
     "https://printer.local/",
+    "https://[fd00::1]/",
 ];
 
-const WIDE_TARGETS: &[&str] = &[
-    // Public, and plain HTTP or WebSocket to public hosts.
+const TARGETS: &[&str] = &[
+    // Public, over each scheme.
     "https://cdn.example/x.png",
-    "wss://cdn.example/s",
     "http://cdn.example/x.png",
+    "wss://cdn.example/s",
     "ws://cdn.example/s",
     // Loopback, in every form.
     "https://localhost/x",
@@ -212,31 +117,32 @@ const WIDE_TARGETS: &[&str] = &[
     "http://localhost:5173/a.js",
     "ws://localhost:5173/hmr",
     "https://127.0.0.1/x",
-    "http://127.0.0.1:8000/x",
     "https://127.1/x",
     "https://2130706433/x",
     "https://0x7f.0.0.1/x",
     "https://127.0.0.2/x",
-    "http://127.0.0.2/x",
     "https://[::1]/x",
-    "http://[::1]:3000/x",
-    "ws://[::1]:3000/x",
+    "wss://[::1]:3000/x",
     "https://[0:0:0:0:0:0:0:1]/x",
     "https://[::ffff:127.0.0.1]/x",
-    "http://[::ffff:127.0.0.1]/x",
-    "https://[::ffff:7f00:1]/x",
-    // Local IPv6.
+    // Local IPv6, and mapped local IPv4 in each range.
     "https://[::]/x",
     "https://[fc00::1]/x",
     "https://[fd12:3456::1]/x",
     "https://[fe80::1]/x",
     "https://[febf::1]/x",
     "https://[::ffff:192.168.1.1]/x",
-    "https://[::ffff:a00:1]/x",
-    // Public IPv6 that only look local to a text pattern.
+    "https://[::ffff:10.0.0.1]/x",
+    "https://[::ffff:172.20.0.1]/x",
+    "https://[::ffff:169.254.1.1]/x",
+    "https://[::ffff:100.64.0.1]/x",
+    "https://[::ffff:0.0.0.0]/x",
+    // Public IPv6 that begins like a local range.
     "https://[fc::1]/x",
     "https://[fe8::1]/x",
-    "https://[::ffff:808:808]/x",
+    "https://[fec0::1]/x",
+    "https://[::ffff:8.8.8.8]/x",
+    "https://[::ffff:172.32.0.1]/x",
     "https://[2001:db8::1]/x",
     // Local IPv4 and names.
     "https://10.0.0.1/x",
@@ -250,7 +156,7 @@ const WIDE_TARGETS: &[&str] = &[
     "https://0.0.0.0/x",
     "https://router/x",
     "https://router./x",
-    "https://ROUTER/x",
+    "https://ROUTER:8080/x",
     "https://printer.local/x",
     "https://printer.LOCAL./x",
     "https://app.localhost/x",
@@ -263,137 +169,103 @@ const WIDE_TARGETS: &[&str] = &[
     "https://127.example.com/x",
     "https://local.example/x",
     "https://localhost.example/x",
-    // Credentials.
+    "https://printer.local.example/x",
+    // Credentials, before public and local hosts.
     "https://user:pw@cdn.example/x",
+    "https://localhost:pw@cdn.example/x",
     "https://user@cdn.example/x",
     "https://user@localhost/x",
-    "ftp://user:pw@cdn.example/x",
-    // Other schemes.
-    "file:///etc/passwd",
-    "FILE:///etc/passwd",
-    "file://localhost/etc/passwd",
-    "javascript:alert(1)",
-    "JavaScript:alert(1)",
-    "ftp://cdn.example/f",
-    "ftp://localhost/f",
-    "ftp://192.168.1.1/f",
-    "about:config",
-    "about:blank",
-    "about:srcdoc",
-    "mailto:someone@example.com",
-    "tel:+15550100",
-    "sms:+15550100",
-    "chrome://settings/",
-    "gopher://cdn.example/x",
-    "view-source:https://cdn.example/",
-    "steam://run/1",
+    "https://user:pw@192.168.1.1/x",
+    "https://a@b@router/x",
+    // Hosts in a path or query are not hosts.
+    "https://cdn.example/localhost/x",
+    "https://cdn.example/x?u=http://192.168.1.1/",
+    // No host.
     "data:image/png;base64,AAAA",
     "blob:https://public.example/0f0e",
 ];
 
-struct Pair {
-    target: &'static str,
-    top: &'static str,
-    refused: Decision,
-    blocked: bool,
-}
-
-fn subresource_grid() -> Vec<Pair> {
-    let mut grid = Vec::new();
-    for &top in WIDE_TOPS {
-        for &target in WIDE_TARGETS {
-            let standard = url::Url::parse(target).unwrap_or_else(|e| panic!("grid target {target} doesn't parse: {e}"));
-            grid.push(Pair {
-                target,
-                top,
-                refused: classify(target, Kind::Subresource, Some(top)),
-                blocked: blocked(standard.as_str(), top),
-            });
+#[test]
+fn the_rules_block_exactly_what_the_guard_refuses() {
+    let (mut refused, mut allowed) = (0, 0);
+    let mut mismatches = Vec::new();
+    for &top in TOPS {
+        let top_url = url::Url::parse(top).unwrap();
+        for &target in TARGETS {
+            let t = url::Url::parse(target).unwrap_or_else(|e| panic!("grid target {target} doesn't parse: {e}"));
+            let want = guard_refuses(&t, &top_url);
+            if want {
+                refused += 1;
+            } else {
+                allowed += 1;
+            }
+            if want != blocked(t.as_str(), top_url.as_str()) {
+                mismatches.push(format!("{} from {top}: guard refuses={want}, rules block={}", t.as_str(), !want));
+            }
         }
     }
-    grid
-}
-
-#[test]
-fn the_wide_grid_holds_every_kind_of_refusal() {
-    use crate::policy::Reason::*;
-    let grid = subresource_grid();
-    for reason in [Credentials, File, DataOrJavascript, OtherScheme, PlainHttp, LocalFromPublic] {
-        assert!(
-            grid.iter().any(|p| p.refused == Decision::Refuse(reason)),
-            "the grid has no subresource the policy refuses for {reason:?}"
-        );
-    }
-    assert!(grid.iter().any(|p| p.refused == Decision::Allow), "the grid has nothing the policy allows");
-    assert!(grid.iter().any(|p| p.blocked), "the model blocks nothing");
-    assert!(grid.iter().any(|p| !p.blocked), "the model blocks everything");
-}
-
-#[test]
-fn the_rules_block_every_subresource_the_policy_refuses() {
-    let looser: Vec<String> = subresource_grid()
-        .iter()
-        .filter(|p| p.refused != Decision::Allow && !p.blocked)
-        .map(|p| format!("{} from {}: policy {:?}, rules allow", p.target, p.top, p.refused))
-        .collect();
-    assert!(looser.is_empty(), "the rules are looser than the policy for {} pairs:\n{}", looser.len(), looser.join("\n"));
+    assert!(refused > 100 && allowed > 100, "the grid is lopsided: {refused} refused, {allowed} allowed");
+    assert!(mismatches.is_empty(), "rules and guard disagree in {} pairs:\n{}", mismatches.len(), mismatches.join("\n"));
 }
 ```
 
-## Where the rules are stricter
+The first assertion is the control: the grid holds many requests of each
+answer, so it can't pass by refusing everything or nothing. The second
+fails on any pair where the rules block what the guard allows (a local app
+cut off from its network, or a public site blocked), or let through what it
+refuses.
 
-The rules' text patterns block some addresses the policy allows; the
-module's prose names them: an IPv4-mapped address whose IPv4 address is
-public, and short IPv6 forms such as `[fc::1]` that begin with the text of
-a local range but are outside it. They are blocked from every top page,
-local apps included. This is that list, pinned exactly for the wide grid
-above: every pair the rules block that the policy allows. A change to
-the rules or to the policy that adds or removes one fails here, and the
-list is then updated on purpose.
+## Frames
+
+The frame rule for each pattern is a block of child-frame documents only,
+with the same URL filter as the subresource rule beside it, so a public page
+can't frame a local one, and a top-level navigation to a local page is never
+blocked. This fails if the frame rules go, or start blocking top-level
+documents.
 
 ```rust
-const KNOWN_OVER_BLOCKS: &[(&str, &str)] = &[
-    // [fc::1] is 00fc::1, outside fc00::/7; the pattern [fc matches its text.
-    ("https://[fc::1]/x", "https://public.example/page"),
-    ("https://[fc::1]/x", "https://other.public.example/"),
-    ("https://[fc::1]/x", "http://localhost:5173/"),
-    ("https://[fc::1]/x", "http://127.0.0.1:8000/"),
-    ("https://[fc::1]/x", "http://[::1]:3000/"),
-    ("https://[fc::1]/x", "https://192.168.1.1/"),
-    ("https://[fc::1]/x", "https://printer.local/"),
-    // [fe8::1] is 0fe8::1, outside fe80::/10; the pattern [fe8 matches its text.
-    ("https://[fe8::1]/x", "https://public.example/page"),
-    ("https://[fe8::1]/x", "https://other.public.example/"),
-    ("https://[fe8::1]/x", "http://localhost:5173/"),
-    ("https://[fe8::1]/x", "http://127.0.0.1:8000/"),
-    ("https://[fe8::1]/x", "http://[::1]:3000/"),
-    ("https://[fe8::1]/x", "https://192.168.1.1/"),
-    ("https://[fe8::1]/x", "https://printer.local/"),
-    // IPv4-mapped 8.8.8.8, a public address; the pattern [::ffff: matches every mapped address.
-    ("https://[::ffff:808:808]/x", "https://public.example/page"),
-    ("https://[::ffff:808:808]/x", "https://other.public.example/"),
-    ("https://[::ffff:808:808]/x", "http://localhost:5173/"),
-    ("https://[::ffff:808:808]/x", "http://127.0.0.1:8000/"),
-    ("https://[::ffff:808:808]/x", "http://[::1]:3000/"),
-    ("https://[::ffff:808:808]/x", "https://192.168.1.1/"),
-    ("https://[::ffff:808:808]/x", "https://printer.local/"),
-];
+#[test]
+fn frames_are_blocked_like_subresources_and_navigations_are_not() {
+    let v = rules();
+    let frames: Vec<&Value> = v.iter().filter(|r| r["trigger"]["resource-type"] == json!(["document"])).collect();
+    let subs: Vec<&Value> = v.iter().filter(|r| r["trigger"]["resource-type"] == json!(SUBRESOURCE_TYPES)).collect();
+    assert_eq!(frames.len(), subs.len());
+    for (f, s) in frames.iter().zip(&subs) {
+        assert_eq!(f["trigger"]["load-context"], json!(["child-frame"]));
+        assert_eq!(f["trigger"]["url-filter"], s["trigger"]["url-filter"]);
+        assert_eq!(f["action"]["type"], "block");
+    }
+}
+```
+
+## The shape of the list
+
+The JSON text handed to WebKit parses back to exactly the rule list. No
+pattern uses alternation or counted repeats, which WebKit's rule regexes
+don't support. The local-app exception comes last, so it lifts every block
+before it. This fails if the list stops being valid for WebKit in these
+ways, or the exception moves before a block it should lift.
+
+```rust
+#[test]
+fn the_json_handed_to_webkit_is_the_rule_list() {
+    let parsed: Value = serde_json::from_str(&rules_json()).expect("rules_json is JSON");
+    assert_eq!(parsed, Value::Array(rules()));
+}
 
 #[test]
-fn the_rules_over_block_exactly_the_known_cases() {
-    let mut found: Vec<(&str, &str)> = subresource_grid()
-        .iter()
-        .filter(|p| p.refused == Decision::Allow && p.blocked)
-        .map(|p| (p.target, p.top))
-        .collect();
-    found.sort();
-    let mut want = KNOWN_OVER_BLOCKS.to_vec();
-    want.sort();
-    let added: Vec<_> = found.iter().filter(|f| !want.contains(f)).collect();
-    let gone: Vec<_> = want.iter().filter(|w| !found.contains(w)).collect();
-    assert!(
-        added.is_empty() && gone.is_empty(),
-        "the over-blocks changed.\nnew: {added:#?}\nno longer over-blocked: {gone:#?}"
-    );
+fn no_pattern_uses_alternation_or_counted_repeats() {
+    for p in local_hosts() {
+        assert!(!p.contains('|') && !p.contains('{'), "{p}");
+    }
+}
+
+#[test]
+fn the_local_app_exception_comes_last() {
+    let v = rules();
+    let last = v.last().unwrap();
+    assert_eq!(last["action"]["type"], "ignore-previous-rules");
+    assert!(last["trigger"]["if-top-url"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(v[..v.len() - 1].iter().all(|r| r["action"]["type"] == "block"));
 }
 ```

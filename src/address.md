@@ -116,8 +116,8 @@ sent anywhere; it is simply not loaded.
 
 This function only shapes the text. It doesn't decide whether the URL may be
 loaded: a scheme is kept as typed, and a URL with credentials is kept with
-them, because the request policy (D20) decides on those itself, and when it
-refuses, the navigation bar tells the user why.
+them, because the request policy (D9, D20) decides on those itself, and when
+it refuses, the navigation bar tells the user why.
 
 Surrounding whitespace is trimmed. Text that is empty, or has whitespace
 inside it, is not an address.
@@ -178,8 +178,9 @@ The parsed host isn't enough to judge whether the text looks like an
 address, because the URL parser is generous: it reads `42`, `1.2.3` and
 `2130706433` as IPv4 addresses. So the host is also cut out of the text as
 typed: up to the first `/`, `\`, `?` or `#`, then after the last `@` in
-that part, and then without its port. (A bracketed IPv6 host is cut at its
-`]` instead, since its colons are not a port.) The `@` is searched for only
+that part, and then without its port, noting whether one was typed. (A
+bracketed IPv6 host is cut at its `]` instead, since its colons are not a
+port.) The `@` is searched for only
 before the path, query and fragment, so in `a.example/@evil.example` the
 typed host is `a.example`, and the text after the `@` is only a path. The
 URL parser, given `http://` and the same text, ends the host at the same
@@ -192,23 +193,25 @@ an address when:
 - it is a bracketed IPv6 address; or
 - no label is empty or starts or ends with `-`, and
   - for an IPv4 host, it was typed as exactly four numbers;
-  - for a name, it is a loopback name, or it has more than one label and
+  - for a name, it is a loopback name, a single label typed with a port
+    (an intranet name such as `nas:8080`), or it has more than one label and
     some letter in it.
 
 So a single word such as `hello`, or an intranet name such as `router`, is
-not an address when typed alone; it has to be typed with a scheme. An IPv6
+not an address when typed alone; it has to be typed with a port or a
+scheme. An IPv6
 host can only come from brackets, so the `Ipv6` arm, reached only without
 them, is never true.
 
 ```rust
     let local = Url::parse(&format!("http://{input}")).ok()?;
     let host = local.host()?;
-    let is_local = crate::policy::is_loopback(&host);
+    let loopback = crate::policy::is_loopback(&host);
     let typed_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let typed_host = if typed_host.starts_with('[') {
-        typed_host.split(']').next().unwrap_or("")
+    let (typed_host, with_port) = if typed_host.starts_with('[') {
+        (typed_host.split(']').next().unwrap_or(""), typed_host.contains("]:"))
     } else {
-        typed_host.split(':').next().unwrap_or("")
+        (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
     };
     let labels: Vec<&str> = typed_host.trim_end_matches('.').split('.').collect();
     let well_formed = !labels.iter().any(|l| l.is_empty() || l.starts_with('-') || l.ends_with('-'));
@@ -217,20 +220,25 @@ them, is never true.
             && match host {
                 Host::Ipv4(_) => labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit())),
                 Host::Ipv6(_) => false,
-                Host::Domain(_) => is_local || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic()))),
+                Host::Domain(_) => {
+                    loopback
+                        || (labels.len() == 1 && with_port)
+                        || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic())))
+                }
             });
     if !looks_like_host {
         return None;
     }
 ```
 
-Finally the scheme is chosen. A local app gets `http://`, since local apps
-mostly serve plain HTTP and are the one place the policy allows it (D20).
-Everything else gets `https://`, including LAN addresses such as
-`192.168.1.1`, since plain HTTP to them would be refused anyway.
+Finally the scheme is chosen. An address on the local machine or the
+local network (by `policy::is_local_network`) gets `http://`, as in other
+browsers: local apps, routers, printers and NAS boxes mostly serve plain
+HTTP, and D9 allows it to them. Everything else, every public site, gets
+`https://`.
 
 ```rust
-    if is_local {
+    if crate::policy::is_local_network(&host) {
         return Some(local.to_string());
     }
     Url::parse(&format!("https://{input}")).ok().map(|u| u.to_string())

@@ -30,14 +30,16 @@ so each declaration names its generated file.
 
 - `address`: turning what the user typed into an address, and splitting an
   address for display in the bar.
-- `content_rules`: the content-blocking rules that enforce the request policy
-  for everything a page loads.
+- `content_rules`: the content-blocking rules of the local-network guard,
+  for what a page loads itself.
 - `ipc`: the messages the bar, the pane and terminals send, and their
   validation.
 - `layout`: where each view sits in the window.
-- `navigation`: judging each navigation of a content view.
+- `navigation`: a content view's committed page, and the mark of a
+  navigation the user started.
 - `paste`: checking a paste before it reaches a shell.
-- `policy`: the request policy.
+- `policy`: the request policy: what the browser itself refuses, and which
+  hosts are local.
 - `pty`: running a shell on a pseudo-terminal.
 - `rows`: the navigator: rows of one or two pages, the selected row, the
   focus, and its file.
