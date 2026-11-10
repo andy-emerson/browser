@@ -55,18 +55,14 @@ pub struct Container {
 }
 ```
 
+Every view is built as a child of the window.
+
 ```rust
 impl Container {
     pub fn new(window: &Rc<Window>) -> Container {
         Container { window: window.clone(), notice: RefCell::new(None) }
     }
-}
-```
 
-Every view is built as a child of the window.
-
-```rust
-impl Container {
     pub fn build(&self, builder: WebViewBuilder) -> wry::Result<WebView> {
         builder.build_as_child(&*self.window)
     }
@@ -505,7 +501,9 @@ WebKit's own full-screen window, which is the key window, so the notice is
 a plain label (`NSTextField`) added to that window's content view, centred
 near its top, in the bar's notice colours. `None` removes it. No timer
 removes it: `main.rs` does, at the user's next action or when full screen
-ends (D57).
+ends (D57). `place_full_screen_notice` centres it again across the content
+view it is in; the `width` `main.rs` passes is its own window's, not
+WebKit's full-screen window's, so it isn't used here.
 
 ```rust
 impl Container {
@@ -541,15 +539,7 @@ impl Container {
             *self.notice.borrow_mut() = Some(label);
         }
     }
-}
-```
 
-`place_full_screen_notice` centres it again across the content view it is
-in; the `width` `main.rs` passes is its own window's, not WebKit's
-full-screen window's, so it isn't used here.
-
-```rust
-impl Container {
     pub fn place_full_screen_notice(&self, _width: u32) {
         let notice = self.notice.borrow();
         let Some(label) = notice.as_ref() else { return };
