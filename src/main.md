@@ -108,6 +108,12 @@ written the navigator and the loop ends, without handling the event.
 Otherwise the event is handled (`Browser::handle_event`), and the loop ends
 if the event ended the browser.
 
+`main` keeps its own handles to the window and the proxy, and gives the
+browser clones. The loop never returns, so these handles are never dropped:
+when the loop ends, tao drops the closure, and the `Browser` in it, before
+the process exits, and the window still lives until the process exits,
+after the views and shells have gone.
+
 ```rust
 fn main() {
     let termination = wrapper::catch_termination();
@@ -118,7 +124,7 @@ fn main() {
         let _ = quit.send_event(AppEvent::Quit);
     });
     let window = open_window(&event_loop);
-    let mut browser = Browser::launch(window, proxy);
+    let mut browser = Browser::launch(window.clone(), proxy.clone());
     let mut hooks = Hooks::start(&mut browser);
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = hooks.pass(&mut browser);
@@ -273,9 +279,7 @@ struct Browser {
 
 ### Running views
 
-A page's running view is either a web page's or a terminal's. Both have a
-generation (see "Events") and a web view. `focus` gives the view the
-keyboard; a terminal's page is also told to focus the terminal inside it.
+A page's running view is either a web page's or a terminal's.
 
 ```rust
 enum Running {
@@ -283,6 +287,12 @@ enum Running {
     Terminal(TerminalView),
 }
 ```
+
+Most of the browser doesn't care which kind a view is: routing an event
+needs its generation (see "Events"), placing it needs its web view, and
+focusing it needs both kinds handled alike. `focus` gives the view the
+keyboard; a terminal's page is also told to focus the terminal inside it,
+since the page having the keyboard doesn't put it in the terminal.
 
 ```rust
 impl Running {
@@ -785,6 +795,9 @@ impl Browser {
     }
 }
 ```
+
+Reload is marked the same way, so the reloaded page's commit saves the
+navigator like any other navigation the user started (D58).
 
 ```rust
 impl Browser {
@@ -1380,7 +1393,11 @@ fn reason_text(reason: viewer::Reason) -> &'static str {
 }
 ```
 
-`navigate_user` checks and loads an address in a web page's view.
+`navigate_user` is for an address a page already holds when its view
+opens, such as a saved page being selected. That address may not have been
+checked in this run (it was read from the navigator's file), so it is
+checked against the policy as the user's own before it loads, and only a
+web page's view loads it.
 
 ```rust
 impl Browser {
@@ -1409,7 +1426,9 @@ impl Browser {
 
 ## Arranging the views
 
-`shown` is the pages of the selected row, left first: none, one or two.
+`shown` is what is on screen: the pages of the selected row, left first,
+none, one or two. Arranging, routing a click to a side and dragging the
+divider all go by it, so they agree on what the user sees.
 
 ```rust
 impl Browser {
@@ -1421,7 +1440,8 @@ impl Browser {
 }
 ```
 
-`focused` is the focused page's id.
+`focused` names the page the user's keys and the bar's buttons act on. The
+navigator decides which page that is; this file only asks it.
 
 ```rust
 impl Browser {
@@ -1866,8 +1886,9 @@ fn write_navigator(data: &Path, text: &str) -> std::io::Result<()> {
 }
 ```
 
-The temporary file is synced before the rename, so the rename never puts a
-file in place whose contents haven't reached the disk.
+The temporary file is synced before the rename, so its contents are on the
+disk before it is renamed into place. The folder is not synced, so this
+says nothing about whether the rename itself survives a crash.
 
 ```rust
 fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
@@ -1994,6 +2015,10 @@ waits for the next event.
 #[cfg(not(feature = "test-hooks"))]
 struct Hooks;
 ```
+
+The plain `start` and `pass` keep `main` the same in both builds: `main`
+calls them without knowing which build it is in, and in a plain build they
+read nothing and never ask the loop to wake on a clock (D57, D59).
 
 ```rust
 #[cfg(not(feature = "test-hooks"))]
