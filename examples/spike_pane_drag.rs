@@ -30,11 +30,17 @@ use wry::WebViewBuilderExtUnix;
 
 const SOURCE_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;padding:0;font:16px sans-serif;background:#ffd}
-div{height:40px;line-height:40px;padding:0 8px;box-sizing:border-box;border-bottom:1px solid #999}
+div,a{display:block;height:40px;line-height:40px;padding:0 8px;box-sizing:border-box;border-bottom:1px solid #999}
 </style></head><body>
 <div id="s-text" draggable="true">outside text</div>
+<div id="s-file" draggable="true">outside file uri</div>
+<a id="s-link" href="https://example.invalid/outside">outside link</a>
 <script>
 document.getElementById("s-text").addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "outside-text"));
+document.getElementById("s-file").addEventListener("dragstart", (e) => {
+  e.dataTransfer.setData("text/uri-list", "file:///etc/hostname");
+  e.dataTransfer.setData("text/plain", "file:///etc/hostname");
+});
 document.addEventListener("dragend", (e) => window.ipc.postMessage(JSON.stringify({ ev: "source-dragend", id: e.target.id, dropEffect: e.dataTransfer.dropEffect })));
 </script></body></html>"#;
 
