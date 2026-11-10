@@ -373,7 +373,7 @@ def click_content_after(delay):
 def scenario_popups_and_fullscreen():
     """D12 (until M7): new windows are refused, even when the page asks on a
     click. D20: page full screen is allowed when asked on a click (the
-    notice and Esc are checked by the `fullscreen` scenario)."""
+    window and leaving it are checked by the `fullscreen` scenario)."""
     reset_server_log()
     log = run_browser("https://public.test:8443/popup", ms=5000, during=click_content_after(2.5))
     p = paths()
@@ -4505,12 +4505,81 @@ def ocr(png):
     return r.stdout.lower()
 
 
+X_ENV = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
+
+
 def x_state(wid):
     """The window's geometry and _NET_WM_STATE, as the X server has them."""
-    env = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
-    geo = xdo("getwindowgeometry", "--shell", wid) if wid else ""
-    st = subprocess.run(["xprop", "-id", str(wid), "_NET_WM_STATE"], env=env, capture_output=True, text=True).stdout if wid else ""
+    geo = xdo("getwindowgeometry", "--shell", str(wid)) if wid else ""
+    st = subprocess.run(["xprop", "-id", str(wid), "_NET_WM_STATE"], env=X_ENV, capture_output=True, text=True).stdout if wid else ""
     return {"geometry": " ".join(geo.split()), "state": st.strip()}
+
+
+def top_windows():
+    """The top-level windows the X server shows now, as {id: (x, y, width,
+    height)}: the root's viewable children (there is no window manager
+    here, so no frames between)."""
+    out = subprocess.run(["xwininfo", "-root", "-children"], env=X_ENV, capture_output=True, text=True).stdout
+    wins = {}
+    for wid in re.findall(r"^\s+(0x[0-9a-f]+) ", out, re.M):
+        info = subprocess.run(["xwininfo", "-id", wid], env=X_ENV, capture_output=True, text=True).stdout
+        if "Map State: IsViewable" in info:
+            wins[int(wid, 16)] = tuple(int(re.search(rf"{k}:\s+(-?\d+)", info).group(1)) for k in
+                                       ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"))
+    return wins
+
+
+def screen_rect():
+    info = subprocess.run(["xwininfo", "-root"], env=X_ENV, capture_output=True, text=True).stdout
+    return (0, 0, *(int(re.search(rf"{k}:\s+(\d+)", info).group(1)) for k in ("Width", "Height")))
+
+
+def full_screen_x(wid, rect):
+    """Whether the X server has the window full screen: its _NET_WM_STATE
+    says so, or it covers the screen. With no window manager, GTK writes
+    _NET_WM_STATE_FULLSCREEN itself for a window made full screen before it
+    is shown, and nothing resizes it; a window already shown that asks
+    changes neither (a WebKitGTK probe for Simplify T6 showed that)."""
+    return "_NET_WM_STATE_FULLSCREEN" in x_state(wid)["state"] or rect == screen_rect()
+
+
+def the_new_window(wins, main):
+    """The one top-level window in `wins` besides the main one, as (id,
+    rect), or None if there is none or more than one."""
+    new = [(w, g) for w, g in wins.items() if w != main]
+    return new[0] if len(new) == 1 else None
+
+
+def focus_window(win):
+    """Gives a window the keyboard and the pointer, as a window manager
+    gives them to a new full-screen window. There is none here."""
+    wid, (x, y, w, h) = win
+    xdo("mousemove", str(x + w // 2), str(y + h // 2))
+    xdo("windowfocus", str(wid))
+    time.sleep(0.3)
+
+
+def window_shot(wid, name):
+    """A screenshot of one window as the display shows it, saved as an artifact."""
+    ART.mkdir(parents=True, exist_ok=True)
+    shot = ART / f"{name}.png"
+    subprocess.run(["import", "-window", str(wid), str(shot)], env=X_ENV, capture_output=True)
+    return shot
+
+
+def shot_difference(a, b):
+    """The share of pixels that differ by more than 10% between two shots
+    (1.0 if they can't be compared, as when their sizes differ)."""
+    r = subprocess.run(["compare", "-metric", "AE", "-fuzz", "10%", str(a), str(b), "null:"],
+                       env=X_ENV, capture_output=True, text=True)
+    size = subprocess.run(["identify", "-format", "%w %h", str(a)], env=X_ENV, capture_output=True, text=True).stdout.split()
+    try:
+        return float(r.stderr.split()[0]) / (int(size[0]) * int(size[1]))
+    except (ValueError, IndexError):
+        return 1.0
+
+
+SAME_SHOT = 0.005   # at most this share of pixels may differ for "looks as before"
 
 
 def fs_reports(a=None, b=None):
@@ -4531,109 +4600,175 @@ def fs_states(reps):
 
 
 def fullscreen_run(mode):
-    """Loads /fullscreen-keys (with ?mode=keep if `mode` is 'keep'), clicks the page
-    to ask for full screen, then presses Esc, observing the page's reports,
-    the X window and the display (OCR) before, during and after."""
+    """Loads /fullscreen-keys?mode=<mode> as the only page and clicks it to
+    ask for full screen. Then it leaves: by Esc (`plain`, after a bare `f`;
+    `keep`, where the page tries to keep full screen) or by the page's own
+    document.exitFullscreen() (`exit`). Then (not `keep`) the page is
+    clicked where it was. Observes the X server's top-level windows, the
+    main window's geometry, state and pixels, the display (OCR) and the
+    page's reports, before, during and after."""
     seen = {}
 
     def drive():
         wid = window_id()
-        seen["wid"] = wid
+        if not wid:
+            return
+        main = seen["main"] = int(wid)
         time.sleep(3.0)
+        xdo("mousemove", "--window", wid, "600", "400")
+        time.sleep(0.3)
+        seen["wins_before"] = top_windows()
         seen["x_before"] = x_state(wid)
-        shot = ART / f"fs-{mode}-before.png"
-        ART.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["import", "-window", "root", str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
-                       capture_output=True)
-        seen["ocr_before"] = ocr(shot)
+        seen["shot_before"] = window_shot(wid, f"fs-{mode}-before")
+        seen["ocr_before"] = ocr(seen["shot_before"])
         seen["t_click"] = time.time()
-        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        xdo("click", "1")
         time.sleep(2.0)
+        seen["wins_during"] = top_windows()
         seen["x_during"] = x_state(wid)
-        shot = ART / f"fs-{mode}-during.png"
-        subprocess.run(["import", "-window", "root", str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
-                       capture_output=True)
-        seen["ocr_during"] = ocr(shot)
-        seen["t_esc"] = time.time()
-        xdo("key", "Escape")
+        fs = seen["fs"] = the_new_window(seen["wins_during"], main)
+        if fs:
+            seen["fs_full"], seen["fs_state"] = full_screen_x(*fs), x_state(fs[0])
+            seen["ocr_fs"] = ocr(window_shot(fs[0], f"fs-{mode}-window"))
+            focus_window(fs)
+        seen["ocr_during"] = root_ocr(f"fs-{mode}-during")
+        if mode == "plain":
+            seen["t_f"] = time.time()
+            xdo("key", "f")
+            time.sleep(1.5)
+            seen["wins_after_f"] = top_windows()
+        seen["t_leave"] = time.time()
+        if mode == "exit":
+            end = time.time() + 8
+            while time.time() < end and not any(p == "/report/fs-exit" for _, p in fs_reports()):
+                time.sleep(0.1)
+            seen["t_leave"] = next((t for t, p in fs_reports() if p == "/report/fs-exit"), time.time())
+        else:
+            xdo("key", "Escape")
         time.sleep(3.0)
+        seen["wins_after"] = top_windows()
         seen["x_after"] = x_state(wid)
+        xdo("mousemove", "--window", wid, "600", "400")
+        time.sleep(0.5)
+        seen["shot_after"] = window_shot(wid, f"fs-{mode}-after")
+        seen["ocr_after"] = ocr(seen["shot_after"])
+        seen["t_click_after"] = time.time()
+        if mode != "keep":
+            xdo("click", "1")
+            time.sleep(1.5)
         seen["t_end"] = time.time()
-        screenshot(f"fs-{mode}-after")
 
     reset_server_log()
-    url = "https://public.test:8443/fullscreen-keys" + ("?mode=keep" if mode == "keep" else "")
-    run_browser(url, ms=12000, during=drive)
+    run_browser(f"https://public.test:8443/fullscreen-keys?mode={mode}", ms=26000, during=drive)
     seen["reports"] = fs_reports()
     return seen
 
 
 def scenario_fullscreen():
-    """D20 (Simplify T6): a page may go full screen, asked on a click; while
-    it is, a short notice says Esc exits; Esc always exits, even when the
-    page cancels the key and asks for full screen again.
+    """D66 (and D20): a page may go full screen, asked on a click. It then
+    moves into a new top-level window holding only it, full screen; the
+    main window is left as it was. Leaving is WebKit's: Esc, even when the
+    page cancels the key and asks again, or the page's own
+    exitFullscreen(); a bare `f` doesn't leave. The page then returns to
+    its place in the main window, the same page, still working. Nothing of
+    ours is shown in full screen: no notice, no exit button, no bar.
 
-    Observed under Xvfb, which has no window manager: the page's own state
-    (document.fullscreenElement, the fullscreenchange event, its viewport),
-    and the display, read by OCR. The X window can't be observed going full
-    screen here: with no window manager, GTK's request changes neither its
-    size nor _NET_WM_STATE (a WebKitGTK probe showed the page entering full
-    screen while the window stayed 1200x800). So "the page has more of the
-    window" means the bar is no longer over it, not that the window grew.
-    The X state is printed for the record, not checked."""
-    for mode in ["plain", "keep"]:
+    Observed from outside under Xvfb, which has no window manager: the X
+    server's top-level windows, their geometry and _NET_WM_STATE (see
+    `full_screen_x`), screenshots of each window (OCR and pixels), and the
+    page's own reports (document.fullscreenElement, its viewport, the keys
+    and clicks it sees, its load). The harness gives the full-screen
+    window the keyboard, as a window manager would."""
+    for mode in ["plain", "keep", "exit"]:
         r = fullscreen_run(mode)
         reps = r["reports"]
-        t_click, t_esc = r.get("t_click"), r.get("t_esc")
-        if t_click is None:
-            check(f"full screen ({mode}): control: the run reached the click", False, r)
+        t_click, t_leave = r.get("t_click"), r.get("t_leave")
+        if r.get("t_end") is None:
+            check(f"full screen ({mode}): control: the run reached its end", False, {k: r.get(k) for k in ("main", "t_click", "t_leave")})
             continue
+        main, fs = r["main"], r["fs"]
         states = fs_states(reps)
         before = [s for s in states if s[0] < t_click]
-        during = [s for s in states if t_click <= s[0] < t_esc]
-        after = [s for s in states if s[0] >= t_esc]
+        during = [s for s in states if t_click <= s[0] < t_leave]
+        after = [s for s in states if t_leave <= s[0] < r["t_click_after"]]
         print(f"     full screen ({mode}): reports {[p for _, p in reps]}")
-        print(f"     full screen ({mode}): X before {r['x_before']}, during {r['x_during']}, after {r['x_after']}")
+        print(f"     full screen ({mode}): windows before {r['wins_before']}, during {r['wins_during']}, after {r['wins_after']}")
+        print(f"     full screen ({mode}): main X before {r['x_before']}, during {r['x_during']}, after {r['x_after']}")
         check(f"full screen ({mode}): control: the page loaded, not in full screen",
               before and not before[-1][1], before)
+        check(f"full screen ({mode}): control: before the click the X server shows one top-level window, "
+              f"the browser's, not full screen",
+              list(r["wins_before"]) == [main] and "FULLSCREEN" not in r["x_before"]["state"], (r["wins_before"], r["x_before"]))
         # Control: OCR reads the page's large word and the bar's small text
-        # (the address), so a notice's short text would be read; and nothing
+        # (the address), so short text of ours would be read; and nothing
         # on the display says "esc" before full screen.
-        check(f"full screen ({mode}): control: OCR reads the page's word and the address, and no 'esc'",
+        check(f"full screen ({mode}): control: OCR reads the page's word and the address in the main window, and no 'esc'",
               "page" in r["ocr_before"] and "public.test" in r["ocr_before"] and "esc" not in r["ocr_before"],
               r["ocr_before"][:200])
         entered = any(s[1] for s in during)
         check(f"full screen ({mode}): a page may go full screen, asked on a click",
-              entered and any(p == "/report/fs-granted" for t, p in reps if t_click <= t < t_esc),
+              entered and any(p == "/report/fs-granted" for t, p in reps if t_click <= t < t_leave),
               [p for t, p in reps if t >= t_click][:6])
-        if before:
-            bw, bh = before[-1][2], before[-1][3]
-            big = [s for s in during if s[1]]
-            check(f"full screen ({mode}): in full screen the page has more of the window than before (no bar)",
-                  big and big[-1][3] > bh and big[-1][2] >= bw, (before[-1:], big[-1:]))
-        check(f"full screen ({mode}): while full screen, a notice on the display says Esc exits",
-              entered and "esc" in r["ocr_during"], r["ocr_during"][:300])
-        check(f"full screen ({mode}): Esc exits full screen",
-              entered and after and not after[-1][1], (during[-1:], after))
-        out = next((i for i, s in enumerate(after) if not s[1]), None)
-        check(f"full screen ({mode}): after Esc the page stays out of full screen (3 s)",
-              entered and out is not None and not any(s[1] for s in after[out:])
-              and not any(p == "/report/fs-granted" for t, p in reps if t >= t_esc), after)
-        if mode == "keep":
+        check(f"full screen ({mode}): the page goes full screen in a second top-level window, full screen",
+              fs and r.get("fs_full"), (r["wins_during"], r.get("fs_state")))
+        big = [s for s in during if s[1]]
+        check(f"full screen ({mode}): the full-screen window holds the page alone: its word is read there, "
+              f"and its viewport is the window's size",
+              fs and "page" in r["ocr_fs"] and big and (big[-1][2], big[-1][3]) == fs[1][2:],
+              (fs, big[-1:], r.get("ocr_fs", "")[:200]))
+        check(f"full screen ({mode}): while the page is full screen, the main window is still shown, "
+              f"its geometry and state unchanged",
+              main in r["wins_before"] and r["wins_during"].get(main) == r["wins_before"][main]
+              and r["x_during"] == r["x_before"],
+              (r["wins_during"].get(main), r["x_during"]))
+        check(f"full screen ({mode}): nothing of ours is shown in full screen: no bar in its window, "
+              f"no notice or exit button on the display",
+              fs and "page" in r["ocr_fs"] and "public.test" not in r["ocr_fs"]
+              and "esc" not in r["ocr_during"] and "exit" not in r["ocr_during"], r["ocr_during"][:300])
+        if mode == "plain":
+            t_f = r["t_f"]
+            check("full screen (plain): control: the page saw the bare f key while full screen",
+                  any(p == "/report/fs-key?k=f&in=1" for t, p in reps if t >= t_f), [p for t, p in reps if t >= t_f])
+            check("full screen (plain): a bare f key doesn't leave full screen",
+                  entered and not any(not s[1] for s in states if t_f <= s[0] < t_leave)
+                  and the_new_window(r["wins_after_f"], main) == fs, (states, r["wins_after_f"]))
+        if mode == "exit":
+            check("full screen (exit): control: the page called document.exitFullscreen()",
+                  any(p == "/report/fs-exit" for _, p in reps), [p for _, p in reps])
+        how = "the page's exitFullscreen()" if mode == "exit" else "Esc"
+        check(f"full screen ({mode}): {how} leaves full screen: the page is out of it, and its window is gone",
+              entered and after and not after[-1][1] and list(r["wins_after"]) == [main], (after, r["wins_after"]))
+        check(f"full screen ({mode}): after leaving, the main window's geometry and state are as before",
+              main in r["wins_before"] and r["wins_after"].get(main) == r["wins_before"][main]
+              and r["x_after"] == r["x_before"], r["x_after"])
+        diff = shot_difference(r["shot_before"], r["shot_after"])
+        check(f"full screen ({mode}): after leaving, the page is back in its place: the main window looks as before "
+              f"(its word read there, {diff:.4f} of pixels differ)",
+              entered and "page" in r["ocr_after"] and diff <= SAME_SHOT, r["ocr_after"][:200])
+        loads = [p for _, p in reps if p == "/report/fs-load"]
+        check(f"full screen ({mode}): it is the same page, not loaded again", len(loads) == 1, loads)
+        if mode != "keep":
+            check(f"full screen ({mode}): back in the main window the page still works: a click there reaches it",
+                  any(p == "/report/fs-click" for t, p in reps if t >= r["t_click_after"]),
+                  [p for t, p in reps if t >= r["t_click_after"]])
+        else:
+            out = next((i for i, s in enumerate(after) if not s[1]), None)
+            check("full screen (keep): after Esc the page stays out of full screen (3 s)",
+                  entered and out is not None and not any(s[1] for s in after[out:])
+                  and not any(p == "/report/fs-granted" for t, p in reps if t >= t_leave), after)
             # Control: the page did try to keep full screen after Esc: it
             # asked again (refused or not), or saw Esc and cancelled it.
-            tried = [p for t, p in reps if t >= t_esc and (p.startswith("/report/fs-refused") or p == "/report/fs-granted"
-                                                           or p.startswith("/report/fs-esc"))]
+            tried = [p for t, p in reps if t >= t_leave and (p.startswith("/report/fs-refused") or p == "/report/fs-granted"
+                                                             or p.startswith("/report/fs-esc"))]
             check("full screen (keep): control: after Esc the page tried to keep full screen", entered and tried,
-                  [p for t, p in reps if t >= t_esc])
+                  [p for t, p in reps if t >= t_leave])
 
 
 def root_ocr(name):
     """OCR of the whole display now, saved as an artifact named `name`."""
     ART.mkdir(parents=True, exist_ok=True)
     shot = ART / f"{name}.png"
-    subprocess.run(["import", "-window", "root", str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
-                   capture_output=True)
+    subprocess.run(["import", "-window", "root", str(shot)], env=X_ENV, capture_output=True)
     return ocr(shot)
 
 
@@ -4665,7 +4800,9 @@ def late_run(case):
     cases: `shown` (control: nothing else happens), `hidden` (the user
     selects another row before the request), `pair-focused` (control: the
     page is a pair's left, focused), `pair-unfocused` (the user clicks the
-    pair's other page before the request). Returns what was observed."""
+    pair's other page before the request). At 7 s the top-level windows
+    are read, and Esc is pressed (in the full-screen window, if there is
+    one). Returns what was observed."""
     pair = case.startswith("pair")
     data = WORK / f"late-{case}-{time.time_ns()}"
     if pair:
@@ -4686,6 +4823,7 @@ def late_run(case):
         t0 = run_start(before)
         if not (wid and t0 and wait_for(before, loaded("e1"), 12) and (not pair or wait_for(before, loaded("e3"), 12))):
             return
+        seen["main"] = int(wid)
         arr = arranges(events(latest_log(before)))
         left = arr[-1]["left"] if arr else None
         right = arr[-1]["right"] if arr else None
@@ -4699,11 +4837,13 @@ def late_run(case):
             seen["t_click_other"] = time.time()
             xdo("mousemove", "--window", wid, str(right[0] + 100), str(right[1] + 200), "click", "1")
         until(t0 + 7.0)
-        seen["ocr_during"] = root_ocr(f"late-{case}-during")
-        seen["t_esc"] = time.time()
+        seen["wins"] = top_windows()
+        fs = the_new_window(seen["wins"], seen["main"])
+        if fs:
+            focus_window(fs)
         xdo("key", "Escape")
         time.sleep(2.0)
-        seen["ocr_after"] = root_ocr(f"late-{case}-after")
+        seen["wins_after"] = top_windows()
 
     reset_server_log()
     log = run_browser(None, ms=13000, data_dir=data, during=drive, extra=script(*steps))
@@ -4713,33 +4853,31 @@ def late_run(case):
 
 
 def scenario_fullscreen_focus():
-    """Simplify T6 review: only the page that is shown and focused may go
-    full screen. A page asks 1.5 s after a click (WebKit still grants
+    """Simplify T6 review, D20: only the page that is shown and focused may
+    go full screen. A page asks 1.5 s after a click (WebKit still grants
     that); if by then its row is no longer shown, or the user has clicked
     the pair's other page, the request is refused: the page sees no full
-    screen (an error), nothing of ours leaves the display (the bar is still
-    read there), and there is no notice. Controls: the same request with
-    nothing in between is granted. And whenever a page is full screen, Esc
-    exits it, even when the keyboard is elsewhere: here a script selects
-    another row while the page is full screen."""
+    screen (an error), and no full-screen window appears (D66). Controls:
+    the same request with nothing in between is granted, in a second
+    window, which Esc closes."""
     for case in ["shown", "hidden", "pair-focused", "pair-unfocused"]:
         r = late_run(case)
         reps = r["reports"]
         t_click = r.get("t_click")
         print(f"     late full screen ({case}): reports {reps}")
+        print(f"     late full screen ({case}): windows at 7 s {r.get('wins')}, after Esc {r.get('wins_after')}")
         check(f"late full screen ({case}): control: the run reached the click, and the page saw it",
               t_click is not None and "/report/fsd-clicked?n=A" in reps, reps)
         if t_click is None:
             continue
-        ev = r["events"]
+        ev, main = r["events"], r["main"]
         granted = "/report/fsd-granted?n=A" in reps
         entered = "/report/fsd-state?in=1&n=A" in reps
         if case in ("shown", "pair-focused"):
-            check(f"late full screen ({case}): control: the shown, focused page's late request is granted",
-                  granted and entered, reps)
-            check(f"late full screen ({case}): control: the notice shows", "esc" in r["ocr_during"], r["ocr_during"][:200])
-            check(f"late full screen ({case}): control: Esc exits", "/report/fsd-state?in=0&n=A" in reps
-                  and "esc" not in r["ocr_after"], (reps, r["ocr_after"][:200]))
+            check(f"late full screen ({case}): control: the shown, focused page's late request is granted, "
+                  f"in a second window", granted and entered and the_new_window(r["wins"], main), (reps, r["wins"]))
+            check(f"late full screen ({case}): control: Esc exits, and the second window is gone",
+                  "/report/fsd-state?in=0&n=A" in reps and list(r["wins_after"]) == [main], (reps, r["wins_after"]))
             continue
         if case == "hidden":
             arr = [a for e in ev if e["event"] == "arrange" and e["t"] >= t_click for a in [e["detail"]]]
@@ -4752,59 +4890,16 @@ def scenario_fullscreen_focus():
         what = "a hidden page's" if case == "hidden" else "the unfocused page of a pair's"
         check(f"{what} late request for full screen is refused (the page sees an error, not full screen)",
               not granted and not entered and "/report/fsd-refused?n=A" in reps, reps)
-        check(f"after {what} request, nothing of ours leaves the display (the bar's address is read)",
-              "localhost" in r["ocr_during"], r["ocr_during"][:200])
-        check(f"after {what} request, no full-screen notice is shown", "esc" not in r["ocr_during"],
-              r["ocr_during"][:200])
-
-    # Esc while the keyboard is elsewhere: page e1 goes full screen on a
-    # click, then the script selects row e4 (whose page takes the keyboard
-    # in the normal layout), then Esc.
-    data = WORK / f"esc-elsewhere-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", "https://public.test:8443/fullscreen-keys", "page"), None),
-                      ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None)])
-    seen = {}
-    before = set(WORK.glob("events-*.log"))
-
-    def drive():
-        wid = window_id()
-        t0 = run_start(before)
-        if not (wid and t0 and wait_for(before, loaded("e1"), 12)):
-            return
-        until(t0 + 4.0)
-        seen["t_click"] = time.time()
-        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
-        until(t0 + 6.8)
-        seen["t_esc"] = time.time()
-        xdo("key", "Escape")
-        time.sleep(2.0)
-        seen["ocr_after"] = root_ocr("esc-elsewhere-after")
-
-    reset_server_log()
-    log = run_browser(None, ms=11000, data_dir=data, during=drive, extra=script(
-        (300, "pane", {"type": "select", "row": "e2"}), (6000, "pane", {"type": "select", "row": "e4"})))
-    ev = events(log)
-    reps = fs_reports()
-    t_click, t_esc = seen.get("t_click"), seen.get("t_esc")
-    states = fs_states(reps)
-    print(f"     esc elsewhere: reports {[p for _, p in reps]}")
-    check("esc elsewhere: control: the page went full screen on the click",
-          t_click is not None and any(s[1] for s in states if t_click <= s[0] < t_click + 2.0), states)
-    check("esc elsewhere: control: the other row was selected while the page was full screen",
-          any(e["event"] == "arrange" and e["detail"]["selected"] == "e4" for e in ev if t_click and e["t"] >= t_click),
-          [(e["detail"]["selected"], e["detail"]["shown"]) for e in ev if e["event"] == "arrange"][-3:])
-    check("whenever a page is full screen, Esc leaves it, even with the keyboard elsewhere",
-          t_esc is not None and states and not states[-1][1] and any(not s[1] for s in states if s[0] >= t_click + 1.0),
-          states)
-    check("after Esc with the keyboard elsewhere, no full-screen notice is left on the display",
-          t_esc is not None and "esc" not in seen.get("ocr_after", "esc"), seen.get("ocr_after", "")[:200])
+        check(f"after {what} request, no full-screen window appears (the main window is the only one)",
+              list(r["wins"]) == [main], r["wins"])
 
 
 def scenario_fullscreen_restore():
-    """Simplify T6 review: leaving full screen puts back exactly the layout
-    before it: a pair, the pane open, the focus on the left, the right
-    dimmed, the divider dragged off the middle. And the notice goes away on
-    a click in the page (a key is checked by `fullscreen`)."""
+    """D66, Simplify T6 review: a page of a pair going full screen leaves
+    the main window as it was, and returns to its side: a pair, the pane
+    open, the focus on the left, the right dimmed, the divider dragged off
+    the middle. Observed in the layout the browser logs and in the main
+    window's pixels before and after."""
     data = WORK / f"fs-restore-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "https://public.test:8443/fullscreen-keys", "page"),
                        ("e3", "http://localhost:8080/bright?n=R", "page"))])
@@ -4824,47 +4919,63 @@ def scenario_fullscreen_restore():
         left = seen["before"]["left"] if seen["before"] else None
         if not isinstance(left, list):
             return
-        seen["ocr_before"] = root_ocr("fs-restore-before")
+        main = seen["main"] = int(wid)
+        point = (str(left[0] + 100), str(left[1] + 200))
+        xdo("mousemove", "--window", wid, *point)
+        time.sleep(0.5)
+        seen["x_before"] = x_state(wid)
+        seen["shot_before"] = window_shot(wid, "fs-restore-before")
         seen["t_click"] = time.time()
-        xdo("mousemove", "--window", wid, str(left[0] + 100), str(left[1] + 200), "click", "1")
+        xdo("click", "1")
         time.sleep(2.0)
-        seen["ocr_during"] = root_ocr("fs-restore-during")
-        seen["t_click2"] = time.time()
-        xdo("mousemove", "--window", wid, "700", "500", "click", "1")
-        time.sleep(1.5)
-        seen["ocr_after_click"] = root_ocr("fs-restore-after-click")
+        seen["wins"] = top_windows()
+        seen["x_during"] = x_state(wid)
+        fs = the_new_window(seen["wins"], main)
+        if fs:
+            focus_window(fs)
         seen["t_esc"] = time.time()
         xdo("key", "Escape")
         time.sleep(2.0)
-        ev = events(latest_log(before))
-        seen["arranged_after_esc"] = any(e["event"] == "arrange" and e["t"] >= seen["t_esc"] for e in ev)
-        seen["after"] = arranges(ev)[-1]
-        seen["ocr_after"] = root_ocr("fs-restore-after")
+        seen["wins_after"] = top_windows()
+        seen["after"] = arranges(events(latest_log(before)))[-1]
+        xdo("mousemove", "--window", wid, *point)
+        time.sleep(0.5)
+        seen["shot_after"] = window_shot(wid, "fs-restore-after")
+        seen["ocr_after"] = ocr(seen["shot_after"])
 
     reset_server_log()
-    run_browser(None, ms=16000, data_dir=data, during=drive, extra=script(
+    log = run_browser(None, ms=16000, data_dir=data, during=drive, extra=script(
         (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"})))
     b, a = seen.get("before"), seen.get("after")
     reps = fs_reports()
     states = fs_states(reps)
-    t_click, t_click2, t_esc = seen.get("t_click"), seen.get("t_click2"), seen.get("t_esc")
+    t_click, t_esc, main = seen.get("t_click"), seen.get("t_esc"), seen.get("main")
     print(f"     restore: before {b}\n     restore: after  {a}\n     restore: reports {[p for _, p in reps]}")
+    print(f"     restore: windows during {seen.get('wins')}, after {seen.get('wins_after')}")
     ok_before = b and b["pane"] and b["shown"] == ["e1", "e3"] and b["focus"] == "e1" and b["dimmed"] == "e3" \
         and isinstance(b["left"], list) and isinstance(b["right"], list) and abs(b["left"][2] - b["right"][2]) > 40
     check("restore: control: before full screen, a pair with the pane open, left focused, right dimmed, "
           "the divider off the middle", ok_before, b)
-    entered = t_click is not None and any(s[1] for s in states if s[0] >= t_click)
-    check("restore: control: the left page went full screen and the notice showed",
-          entered and "esc" in seen.get("ocr_during", ""), (states, seen.get("ocr_during", "")[:200]))
-    check("restore: control: the page was still full screen after the click",
-          entered and t_click2 is not None and not any(not s[1] for s in states if t_click2 <= s[0] < t_esc), states)
-    check("the full-screen notice goes away on a click in the page",
-          entered and "esc" not in seen.get("ocr_after_click", "esc"), seen.get("ocr_after_click", "")[:200])
-    check("restore: control: Esc left full screen", entered and states and not states[-1][1], states)
+    entered = t_click is not None and any(s[1] for s in states if t_click <= s[0] < t_esc)
+    check("restore: control: the left page went full screen, in a second window",
+          entered and the_new_window(seen.get("wins", {}), main), (states, seen.get("wins")))
+    during = [e["detail"] for e in events(log) if e["event"] == "arrange" and t_click and t_click <= e["t"] < t_esc]
+    keys = ["pane", "selected", "area", "right"]
+    check("while the left page is full screen, the main window keeps its size and its layout "
+          "(pane, row, area, the other page and the divider)",
+          entered and seen.get("x_during") == seen.get("x_before") and all(d.get(k) == b.get(k) for d in during for k in keys),
+          (seen.get("x_during"), [{k: d.get(k) for k in keys} for d in during]))
+    check("restore: control: Esc left full screen, and the second window is gone",
+          entered and states and not states[-1][1] and list(seen.get("wins_after", {})) == [main],
+          (states, seen.get("wins_after")))
     keys = ["pane", "selected", "shown", "focus", "dimmed", "area", "left", "right"]
     check("after full screen, the layout is exactly as before (pair, pane, focus, dimming, divider)",
-          entered and seen.get("arranged_after_esc") and b and a and all(a.get(k) == b.get(k) for k in keys),
+          entered and b and a and all(a.get(k) == b.get(k) for k in keys),
           {k: (b.get(k), a.get(k)) for k in keys if b and a and a.get(k) != b.get(k)})
+    diff = shot_difference(seen["shot_before"], seen["shot_after"]) if entered else 1.0
+    check(f"after full screen, the main window looks as before, the page back on its side "
+          f"(its word read there, {diff:.4f} of pixels differ)",
+          entered and "page" in seen.get("ocr_after", "") and diff <= SAME_SHOT, seen.get("ocr_after", "")[:200])
 
 
 def scenario_harness_events():
