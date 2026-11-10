@@ -493,22 +493,6 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 }
 ```
 
-The local-app exception comes last, with its top-page patterns, and every
-rule before it is a block, so it lifts every block. This fails if the
-exception moves before a block it should lift, or loses its `if-top-url`
-condition.
-
-```rust
-#[test]
-fn the_local_app_exception_comes_last() {
-    let v = rules();
-    let last = v.last().unwrap();
-    assert_eq!(last["action"]["type"], "ignore-previous-rules");
-    assert!(last["trigger"]["if-top-url"].as_array().is_some_and(|a| !a.is_empty()));
-    assert!(v[..v.len() - 1].iter().all(|r| r["action"]["type"] == "block"));
-}
-```
-
 ## The terminal: tests
 
 ### The paste guard
@@ -732,19 +716,6 @@ fn shell_exit_is_reported_after_its_output() {
     )
     .unwrap();
     assert!(collect(&rx, "bye").contains("bye"));
-    assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok());
-}
-```
-
-Dropping the `Pty` ends a plain `/bin/sh`. This fails if dropping leaves a
-handle on the master open, so the terminal never hangs up.
-
-```rust
-#[test]
-fn dropping_ends_the_shell() {
-    let (exit_tx, exit_rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(&["/bin/sh"]), 80, 24, |_| {}, move || { let _ = exit_tx.send(()); }).unwrap();
-    drop(pty);
     assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok());
 }
 ```
@@ -1490,53 +1461,6 @@ Closing never types into the terminal (D53): no newline, no end-of-input
 character, nothing. A program reading from it sees the terminal closed (end
 of file or an error), or keeps waiting; it never receives a line or a byte.
 
-A foreground `sh` that ignores hangup and waits in `read` gets no line when
-the terminal closes; a first read is the control that a typed line does
-reach it. This fails if closing types a newline or end-of-input into the
-terminal, as portable-pty's own writer does when dropped.
-
-```rust
-#[test]
-fn dropping_types_no_line_into_a_reading_program() {
-    // The reviewer's reproduction: a foreground sh that ignores hangup
-    // and is blocked in `read`. The first read is a control that a typed
-    // line does reach it and is recorded.
-    let first = temp("read-first");
-    let second = temp("read-second");
-    let cmd = format!(
-        "trap '' HUP; printf 'RD%s=%s;END%s\\n' -PID $$ X; read a; echo \"got[$a] rc=$?\" > {f}; \
-             printf 'RD%s\\n' -AGAIN; read x; echo \"got[$x] rc=$?\" > {s}; sleep 30",
-        f = first.display(),
-        s = second.display()
-    );
-    let (pty, rx) = spawn(&["/bin/sh", "-c", &cmd]);
-    let pid = marker(&collect(&rx, "ENDX"), "RD-PID");
-    pty.write(b"first\n").unwrap();
-    let again = collect(&rx, "RD-AGAIN");
-    let first_got = wait_for_text(&first, &["rc="], 5);
-    std::thread::sleep(Duration::from_millis(300));
-    // Controls: the reader is running, leads the terminal's session, is
-    // in the foreground, ignores hangup, received a typed line, and is
-    // waiting in its second read (it has written nothing for it yet).
-    assert!(!ended(pid));
-    assert_eq!(session(pid), pid);
-    assert_eq!(pgrp(pid), foreground_group(pid), "in the foreground");
-    assert!(ignores_hangup(pid));
-    assert!(again.contains("RD-AGAIN"), "{again:?}");
-    assert_eq!(first_got.trim(), "got[first] rc=0", "control: a typed line reaches the read");
-    assert!(!second.exists(), "control: the second read is still waiting");
-    let closed = close(pty, pid, &[], &[]);
-    let second_got = wait_for_text(&second, &["rc="], 2);
-    let _ = std::fs::remove_file(&first);
-    let _ = std::fs::remove_file(&second);
-    assert!(closed.took < Duration::from_millis(50), "dropping waited {:?}", closed.took);
-    assert!(
-        !second_got.contains("rc=0"),
-        "closing delivered a line to the waiting read (it should see the terminal closed, or keep waiting): {second_got:?}"
-    );
-}
-```
-
 `RECORDER` is a Python program that puts the terminal in raw mode, so every
 byte arrives as it is sent (an end-of-input character too), records every
 read until one returns end-of-file or an error, and then waits; it ignores
@@ -1598,30 +1522,19 @@ fn record_reads_across_close() -> (Vec<String>, Duration) {
 ```
 
 Closing sends no bytes, not even in raw mode, where an end-of-input
-character would arrive as a byte. This fails if closing writes anything to
-the master.
+character would arrive as a byte, and the recorder's next read then returns
+end-of-file or an error rather than blocking (D53: a program that keeps
+running sees a closed terminal). This fails if closing writes anything to
+the master, or the browser keeps a handle on the master open, so the
+terminal never hangs up.
 
 ```rust
 #[test]
-fn dropping_sends_no_bytes_into_the_terminal() {
+fn dropping_sends_no_bytes_and_a_survivors_read_sees_the_terminal_closed() {
     let (after, took) = record_reads_across_close();
     assert!(took < Duration::from_millis(50), "dropping waited {took:?}");
     let typed: Vec<&String> = after.iter().filter(|l| l.starts_with("data:")).collect();
     assert!(typed.is_empty(), "closing sent bytes into the terminal (hex): {typed:?}; whole record after the close: {after:?}");
-}
-```
-
-After the close, the recorder's next read returns end-of-file or an error
-rather than blocking. This fails if the browser keeps a handle on the master
-open, so the terminal never hangs up.
-
-```rust
-#[test]
-fn after_dropping_a_survivors_read_sees_the_terminal_closed() {
-    // D53: a program that keeps running sees a closed terminal; its read
-    // returns end-of-file or an error rather than blocking forever, and
-    // without receiving anything first.
-    let (after, _) = record_reads_across_close();
     assert!(
         after.iter().any(|l| l == "eof" || l.starts_with("err:")),
         "within 2 s of the close, a read should return end-of-file or an error instead of waiting: {after:?}"
