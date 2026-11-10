@@ -561,6 +561,29 @@ def scenario_plain_http():
         check("a typed plain-HTTP address on a public site is refused (the server never sees it)",
               "/typed-http-public" not in p, p)
 
+        # Typed without a scheme: local-network addresses get http:// (D9,
+        # as other browsers do); a public name still gets https:// (the
+        # server log records the port each request arrived on).
+        reset_server_log()
+        log = run_typing([f"{LAN_IP}:8080/noscheme-lan-ip",
+                          "nas:8080/noscheme-lan-name",
+                          "printer.local:8080/noscheme-lan-local",
+                          "public.test:8443/noscheme-public"], ms=13000)
+        srv = server_log()
+        p = paths()
+        for path, url, what in [
+            ("/noscheme-lan-ip", f"http://{LAN_IP}:8080/noscheme-lan-ip", "a local-network IP"),
+            ("/noscheme-lan-name", "http://nas:8080/noscheme-lan-name", "a single-label name"),
+            ("/noscheme-lan-local", "http://printer.local:8080/noscheme-lan-local", "a .local name"),
+        ]:
+            check(f"{what} typed without a scheme opens over plain http://",
+                  any(e["path"] == path and e["port"] == 8080 for e in srv) and commits(log, lambda u: u == url) != [],
+                  (p, commits(log, lambda u: True)))
+        check("a public name typed without a scheme opens over https://",
+              any(e["path"] == "/noscheme-public" and e["port"] == 8443 for e in srv)
+              and commits(log, lambda u: u == "https://public.test:8443/noscheme-public") != [],
+              (p, commits(log, lambda u: True)))
+
         for target, path, allowed, proves in [
             (f"http://{LAN_IP}:8080/linked-lan", "/linked-lan", True,
              "a clicked plain-HTTP link from a public page to the local network opens"),
