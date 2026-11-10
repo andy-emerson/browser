@@ -3,22 +3,34 @@
 
 Runs the real browser under a virtual display (Xvfb) against the test server
 in tests/support/server.py, and checks what the server received and what the
-browser logged (UB_TEST_LOG). Requires: Xvfb, xdotool, ImageMagick `import`,
-dbus-run-session, and the test hosts and certificate set up by
+browser logged (UB_TEST_LOG). Requires root, Xvfb, xdotool, ImageMagick
+`import`, dbus-run-session, and the test certificate set up by
 tests/support/setup-linux.sh.
 
 Usage: tests/integration/run.py [scenario ...]   (default: all)
 Exits non-zero if any check fails. Screenshots go to $UB_ARTIFACTS
-(default /tmp/ub-artifacts).
+(default /tmp/ub-artifacts). Callers need no lock: run it as it is, as many
+times at once as wanted, alongside builds and `cargo test`.
 
 The browser's test hooks (UB_TEST_SCRIPT, UB_EXIT_AFTER_MS and the rest) are
 built only with the Cargo feature `test-hooks`. So the suite first builds the
-plain binary and keeps a copy of it (for the `test-hooks` scenario, which
-checks that it ignores the hooks), then builds the binary with the feature,
-which every scenario runs. It also builds the T1 spike's drag source
+plain binary and copies it into the run's own folder (for the `test-hooks`
+scenario, which checks that it ignores the hooks), then builds the binary
+with the feature, which every scenario runs, and copies it there too. It
+also builds and copies the T1 spike's drag source
 (examples/spike_pane_drag.rs), a second program the outside-drops
 scenario drags text from. The M5 scenarios (upload, clipboard,
 permissions) also need xclip.
+
+Runs are isolated, so two can't collide. The builds come first, outside any
+lock of ours (Cargo locks its target folder), and the scenarios run the
+copies, so another build can't change them mid-run. Then the run waits for
+one of two slots (SLOTS: two at most, as the machine has two cores and some
+scenarios have timing windows) and moves into its own network and mount
+namespaces: its own loopback with its own test server on 8080 and 8443, its
+own /etc/hosts holding the test hosts' line (public.test, other.test and a
+long look-alike name, all 127.0.0.1), and its own Xvfb, with its own X
+socket folder.
 
 At launch the browser shows the empty view (D54): nothing is selected and
 nothing runs. So a scenario that needs a terminal makes one first, with the
@@ -34,9 +46,11 @@ e2, the next page e3 in row e4, and so on. Pane messages name rows by row id
 The test-log events the scenarios read are listed under "M3: test-log
 events" below.
 """
+import fcntl
 import json
 import re
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -45,16 +59,25 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BIN = ROOT / "target" / "debug" / "untitled-browser"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+BUILT_BIN = TARGET / "debug" / "untitled-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
-DRAG_SOURCE = ROOT / "target" / "debug" / "examples" / "spike_pane_drag"
+BUILT_DRAG_SOURCE = TARGET / "debug" / "examples" / "spike_pane_drag"
 CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
 ART = Path(os.environ.get("UB_ARTIFACTS", "/tmp/ub-artifacts"))
-DISPLAY = ":99"
+DISPLAY = None  # set by start_display()
+# The two run slots. The first is the lock callers used to wrap whole runs
+# in, so a run of an older run.py under `flock` still counts as one of two.
+SLOTS = [Path("/home/claude/.ub-integration.lock.2"), Path("/home/claude/.ub-integration.lock")]
+LONG_HOST = "accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789abcdef.public.test"
+HOSTS_LINE = f"127.0.0.1 public.test other.test {LONG_HOST}\n"
 
 WORK = Path(tempfile.mkdtemp(prefix="ub-it-"))
 SERVER_LOG = WORK / "server.log"
+# The run's own copies of what it runs, so a build elsewhere can't change them.
+BIN = WORK / "untitled-browser"
 PLAIN_BIN = WORK / "untitled-browser-plain"
+DRAG_SOURCE = WORK / "spike_pane_drag"
 results = []
 
 
@@ -995,7 +1018,7 @@ def scenario_bridge_and_stores():
 def scenario_long_domain():
     """D35: a long look-alike subdomain can't push the real domain out of view.
     Judged from the screenshot long-domain.png."""
-    long_host = "accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789abcdef.public.test"
+    long_host = LONG_HOST
 
     def shoot():
         wid = window_id()
@@ -4893,62 +4916,144 @@ SCENARIOS = {
 
 
 def build():
-    """Builds the plain binary and keeps a copy as PLAIN_BIN, then builds the
-    test-hooks binary at BIN. If the test-hooks build fails, that is a
-    failed check, and the scenarios run the plain binary left at BIN (whose
-    hooks, if it still has them, let them run)."""
-    plain = subprocess.run(["cargo", "build", "--bin", "untitled-browser"], cwd=ROOT,
-                           capture_output=True, text=True)
-    check("the plain binary builds", plain.returncode == 0, plain.stderr[-2000:])
-    if plain.returncode == 0:
-        shutil.copy2(BIN, PLAIN_BIN)
-    hooks = subprocess.run(["cargo", "build", "--bin", "untitled-browser", "--features", TEST_HOOKS_FEATURE],
+    """Builds the plain binary and copies it to PLAIN_BIN, then builds the
+    test-hooks binary and copies it to BIN. If the test-hooks build fails,
+    that is a failed check, and the scenarios run the plain binary left in
+    the target folder (whose hooks, if it still has them, let them run).
+    Cargo locks its target folder for each build, and the run keeps its own
+    copies, so builds need no lock of ours: except that, until every caller
+    runs this run.py, a run of an older one (which runs the target folder's
+    binary throughout, under SLOTS[1]) must not have it rebuilt, so builds
+    wait for that lock (shared) unless this run holds it."""
+    guard = None
+    if HELD.get("slot") != SLOTS[1]:
+        guard = open(SLOTS[1], "a")
+        fcntl.flock(guard, fcntl.LOCK_SH)
+    try:
+        plain = subprocess.run(["cargo", "build", "--bin", "untitled-browser"], cwd=ROOT,
+                               capture_output=True, text=True)
+        check("the plain binary builds", plain.returncode == 0, plain.stderr[-2000:])
+        if plain.returncode == 0:
+            shutil.copy2(BUILT_BIN, PLAIN_BIN)
+        hooks = subprocess.run(["cargo", "build", "--bin", "untitled-browser", "--features", TEST_HOOKS_FEATURE],
+                               cwd=ROOT, capture_output=True, text=True)
+        check(f"the test-hooks binary builds (cargo build --features {TEST_HOOKS_FEATURE})", hooks.returncode == 0,
+              hooks.stderr[-600:])
+        HOOKS_BUILT["ok"] = hooks.returncode == 0
+        if BUILT_BIN.exists():
+            shutil.copy2(BUILT_BIN, BIN)
+        # tests/test_hooks.rs in the test-hooks build: it holds every hook, so the
+        # plain build's search for them (in `cargo test`) can't pass vacuously.
+        t = subprocess.run(["cargo", "test", "--features", TEST_HOOKS_FEATURE, "--test", "test_hooks"],
                            cwd=ROOT, capture_output=True, text=True)
-    check(f"the test-hooks binary builds (cargo build --features {TEST_HOOKS_FEATURE})", hooks.returncode == 0,
-          hooks.stderr[-600:])
-    HOOKS_BUILT["ok"] = hooks.returncode == 0
-    # tests/test_hooks.rs in the test-hooks build: it holds every hook, so the
-    # plain build's search for them (in `cargo test`) can't pass vacuously.
-    t = subprocess.run(["cargo", "test", "--features", TEST_HOOKS_FEATURE, "--test", "test_hooks"],
-                       cwd=ROOT, capture_output=True, text=True)
-    check(f"the test-hooks build holds every hook (cargo test --features {TEST_HOOKS_FEATURE} --test test_hooks)",
-          t.returncode == 0, (t.stdout + t.stderr)[-1500:])
-    if hooks.returncode != 0:
-        # The failed build leaves the plain binary at BIN.
-        print("     (running the scenarios with the plain binary)")
-    # The outside-drops scenario's drag source: the T1 spike, as a second
-    # program. Building it doesn't touch BIN.
-    source = subprocess.run(["cargo", "build", "--example", DRAG_SOURCE.name], cwd=ROOT,
-                            capture_output=True, text=True)
-    check("the drag source (T1 spike) builds", source.returncode == 0, source.stderr[-600:])
+        check(f"the test-hooks build holds every hook (cargo test --features {TEST_HOOKS_FEATURE} --test test_hooks)",
+              t.returncode == 0, (t.stdout + t.stderr)[-1500:])
+        if hooks.returncode != 0:
+            # The failed build leaves the plain binary at BUILT_BIN.
+            print("     (running the scenarios with the plain binary)")
+        # The outside-drops scenario's drag source: the T1 spike, as a second
+        # program.
+        source = subprocess.run(["cargo", "build", "--example", DRAG_SOURCE.name], cwd=ROOT,
+                                capture_output=True, text=True)
+        check("the drag source (T1 spike) builds", source.returncode == 0, source.stderr[-600:])
+        if source.returncode == 0:
+            shutil.copy2(BUILT_DRAG_SOURCE, DRAG_SOURCE)
+    finally:
+        if guard:
+            guard.close()
 
 
 HOOKS_BUILT = {"ok": False}
+HELD = {}
 
 
-def main():
-    names = sys.argv[1:] or list(SCENARIOS)
-    build()
-    xvfb = None
-    if subprocess.run(["xdpyinfo", "-display", DISPLAY], capture_output=True).returncode != 0:
-        xvfb = subprocess.Popen(["Xvfb", DISPLAY, "-screen", "0", "1400x900x24"],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def take_slot():
+    """Waits for one of the two SLOTS and holds it until the process ends:
+    two runs at most, as the machine has two cores and some scenarios have
+    timing windows."""
+    while True:
+        for path in SLOTS:
+            f = open(path, "a")
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                HELD.update(slot=path, file=f)
+                return
+            except BlockingIOError:
+                f.close()
         time.sleep(1)
+
+
+def isolate():
+    """Moves this process (and so everything it starts) into its own network
+    and mount namespaces: its own loopback, so its test servers' ports and
+    the local-network scenario's address are its own, and its own /etc/hosts
+    (a copy holding the test hosts' line, bind-mounted over it), so the line
+    can't be lost and the local-network scenario's edits stay inside the
+    run. Needs root."""
+    os.unshare(os.CLONE_NEWNS | os.CLONE_NEWNET)
+    subprocess.run(["mount", "--make-rprivate", "/"], check=True)
+    hosts = WORK / "hosts"
+    hosts.write_text("".join(l for l in Path("/etc/hosts").read_text().splitlines(True)
+                             if "public.test" not in l and HOSTS_MARK not in l) + HOSTS_LINE)
+    subprocess.run(["mount", "--bind", str(hosts), "/etc/hosts"], check=True)
+    # Its own X socket folder too: another run's Xvfb may have the same
+    # display number (abstract sockets are per network namespace, but the
+    # socket file is not), and removes its socket file when it ends.
+    Path("/tmp/.X11-unix").mkdir(mode=0o1777, exist_ok=True)
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "mode=1777", "tmpfs", "/tmp/.X11-unix"], check=True)
+    import socket
+    import struct
+    s = socket.socket()  # lo up: SIOCGIFFLAGS, then SIOCSIFFLAGS with IFF_UP
+    flags = struct.unpack("16sH", fcntl.ioctl(s, 0x8913, struct.pack("16sH", b"lo", 0))[:18])[1]
+    fcntl.ioctl(s, 0x8914, struct.pack("16sH", b"lo", flags | 1))
+    s.close()
+    # With only 127.0.0.1, WebKit fails every load at once without trying
+    # (seen: main-load-failed, nothing reaches the server), as if offline.
+    # Any other address fixes it; this one is reserved for documentation
+    # (TEST-NET-1), and nothing is served on it.
+    netlink_addr("add", "192.0.2.1")
+
+
+def start_display():
+    """Starts the run's own Xvfb on a display number it picks as free, and
+    sets DISPLAY to it. Returns the Xvfb process."""
+    global DISPLAY
+    r, w = os.pipe()
+    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1400x900x24"], pass_fds=(w,),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.close(w)
+    DISPLAY = ":" + os.read(r, 16).decode().strip()
+    xvfb.displayfd = r  # left open: Xvfb exits if the pipe's reader goes
+    XENV["DISPLAY"] = DISPLAY
+    return xvfb
+
+
+def start_server():
     server = subprocess.Popen([sys.executable, str(ROOT / "tests/support/server.py"), str(SERVER_LOG),
                                str(CERT_DIR / "srv.crt"), str(CERT_DIR / "srv.key")],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
     if server.poll() is not None:
-        print("FAIL the test server could not start (are ports 8080 and 8443 free?)")
+        print("FAIL the test server could not start")
         sys.exit(1)
+    return server
+
+
+def main():
+    names = sys.argv[1:] or list(SCENARIOS)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so the run folder is removed
+    procs = []
     try:
+        build()
+        take_slot()
+        isolate()
+        procs = [start_display(), start_server()]
         for n in names:
             print(f"== {n}")
             SCENARIOS[n]()
     finally:
-        server.terminate()
-        if xvfb:
-            xvfb.terminate()
+        for p in procs:
+            p.terminate()
         shutil.rmtree(WORK, ignore_errors=True)
     failed = [r for r in results if not r[1]]
     if RETRIES:
