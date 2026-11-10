@@ -48,11 +48,11 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
 `allow_full_screen`, `FullScreenWatch`, `install_url_watch` and
-`UrlWatch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`UrlWatch`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
-platforms report back, `MainLoad` and `FullScreen`, is the same on both,
+platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below.
 
 Both platforms compile the content rules by handing them to WebKit and
@@ -83,24 +83,6 @@ pub use macos::*;
 ```
 
 ### What the platforms report
-
-Two things a platform module reports back are the same on every platform,
-so they are defined once, here, and each module uses them.
-
-`MainLoad` is the engine's report of a content view's main-frame load
-(`build_content`): its start, with the view's URL at the time, which is
-only logged (when a page starts the navigation, it is still the old
-page's), and its failure. Linux makes both; macOS never makes either,
-since nothing there reports the main frame's load, so the type is allowed
-to go unused, which it does only on macOS.
-
-```rust
-#[allow(dead_code)]
-pub enum MainLoad {
-    Started(String),
-    Failed,
-}
-```
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,
 and leaving it.
@@ -145,10 +127,9 @@ What a page's view or shell reports:
   navigation the user started (`ViewNavigator::commit`).
 - `Refused`: a navigation, pop-up or download was refused; the notice says
   which.
-- `LoadBegan`: a page's main frame started loading. Only Linux sends it,
-  and it comes before the commit.
-- `UrlChanged`: a page's address or history changed, including changes made
-  without loading (`history.pushState`, a hash change).
+- `UrlChanged`: a page's address, its history, or whether it is loading
+  changed, including changes made without loading (`history.pushState`, a
+  hash change).
 - `Title`: a page's title changed.
 - `FullScreen`: a page went full screen or left it (`FullScreen`, above).
 - `PtyOutput`: a shell wrote output.
@@ -161,7 +142,6 @@ pub enum ViewEvent {
     Clicked,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
-    LoadBegan,
     UrlChanged,
     Title(String),
     FullScreen(FullScreen),
@@ -196,7 +176,7 @@ message handler or a custom scheme, or if a bridge is made anywhere else.
 So every setting a content view's builder is given stays in the body of
 `build_content_view` itself, where that test reads it. The handlers' own
 work doesn't: it lives in `refuse_new_window`, `refuse_download`,
-`pass_title`, `record_page_load` and `follow_main_load`, and the bridge's
+`pass_title` and `record_page_load`, and the bridge's
 in `deliver`. The test follows the calls: it reads `build_content_view`,
 each platform's `build_content`, and every function in the same file that
 they call, directly or through each other, so that work is checked too.
@@ -491,8 +471,9 @@ engine doesn't tell them apart), goes through wry's navigation handler to
 then leaves the decision to WebKit's default, which allows it.
 
 Then the platform builds the view (`wrapper::build_content`), with what to
-do as the main frame loads, where the platform follows it. Last, clicks on
-the view are reported.
+do when the main frame's load fails, where the platform reports that
+(Linux): the failure is logged, and ends the mark of the user's navigation
+in the navigator (`ui.md`). Last, clicks on the view are reported.
 
 ```rust
 pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCell<ViewNavigator>>) -> wry::Result<WebView> {
@@ -504,7 +485,11 @@ pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCel
         .with_document_title_changed_handler(pass_title(to))
         .with_on_page_load_handler(record_page_load(to, &nav))
         .with_navigation_handler(move |url| judge(&judged, url));
-    let view = crate::wrapper::build_content(container, builder, follow_main_load(to, nav))?;
+    let failed = to.clone();
+    let view = crate::wrapper::build_content(container, builder, move || {
+        testlog::event!("main-load-failed", { "entry": failed.key.page });
+        nav.borrow_mut().cancel();
+    })?;
     report_clicks(&view, to);
     Ok(view)
 }
@@ -562,26 +547,6 @@ fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl F
         let started = matches!(event, PageLoadEvent::Started);
         let user = started && nav.borrow_mut().commit(&url);
         to.send(ViewEvent::PageLoad { started, user, url });
-    }
-}
-```
-
-Where the platform follows the main frame's load (Linux), its start is
-reported to the event loop as `LoadBegan`, before the commit, and its
-failure ends the mark of the user's navigation in the navigator (`ui.md`).
-
-```rust
-fn follow_main_load(to: &ViewSender, nav: Rc<RefCell<ViewNavigator>>) -> impl Fn(MainLoad) + 'static {
-    let to = to.clone();
-    move |event| match event {
-        MainLoad::Started(url) => {
-            testlog::event!("main-load-started", { "entry": to.key.page, "url": url });
-            to.send(ViewEvent::LoadBegan);
-        }
-        MainLoad::Failed => {
-            testlog::event!("main-load-failed", { "entry": to.key.page });
-            nav.borrow_mut().cancel();
-        }
     }
 }
 ```

@@ -16,8 +16,9 @@ larger of the platform modules:
   used here (in `compile_content_rules`, `on_saved` and `ContentRules`).
   The one other `unsafe` block is in `harden_content_view`.
 
-WebKitGTK also reports what wry doesn't about a content view's load: when
-the main frame starts loading, and when that load fails (`build_content`).
+WebKitGTK also reports what wry doesn't about a content view's load:
+whether it is loading (`is_loading`), and when the main frame's load fails
+(`build_content`).
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
 drags with the widget they started in (spike T1). Focus is GTK's, and the
@@ -41,10 +42,10 @@ use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use untitled::ui::Rect;
-use webkit2gtk::{LoadEvent, SettingsExt, WebViewExt};
+use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
-use super::{FullScreen, MainLoad};
+use super::FullScreen;
 ```
 
 ## The container
@@ -252,51 +253,29 @@ impl Divider {
 
 `wrapper/mod.md` hands over a content view's builder, which already carries wry's
 navigation handler (every navigation is checked there, the same on every
-platform), and what to do as the main frame loads. The view is built, then
-given the load hook below, before it loads anything, since `main.rs`
-navigates it only later.
+platform), and `on_failed`, what to do when the main frame's load fails.
+The view is built, then given the failure hook, before it loads anything,
+since `main.rs` navigates it only later.
+
+wry reports a load only when it commits and when it finishes, not when it
+fails (which includes a load the user stopped); then the mark of the
+user's navigation ends (`ui.md`). WebKitGTK's `load-failed` signal reports
+it, for the main frame only, so there is no frame load to filter out. The
+handler returns `false`, which leaves the failure to WebKit's own handling
+(its error page) as before.
 
 ```rust
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
-    on_load: impl Fn(MainLoad) + 'static,
+    on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let view = container.build(builder)?;
-    install_main_load_hook(&view, on_load);
-    Ok(view)
-}
-```
-
-### Following the main frame's load
-
-wry reports a load only when it commits and when it finishes. Two more
-moments matter to the browser. When the main frame starts loading, the bar
-shows the page as loading (`LoadBegan` in `main.rs`), so the address field
-keeps the committed page until the new one commits. When that load fails
-(which includes a load the user stopped), the mark of the user's navigation
-ends (`ui.md`).
-
-`MainLoad` (`wrapper/mod.md`) carries the two.
-
-WebKitGTK's `load-changed` and `load-failed` signals report both, for the
-main frame only, so there is no frame load to filter out. The failure
-handler returns `false`, which leaves the failure to WebKit's own handling
-(its error page) as before.
-
-```rust
-fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
-    let on = Rc::new(on);
-    let on_failed = on.clone();
-    view.webview().connect_load_changed(move |webview, event| {
-        if event == LoadEvent::Started {
-            on(MainLoad::Started(webview.uri().map(|u| u.to_string()).unwrap_or_default()));
-        }
-    });
     view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
-        on_failed(MainLoad::Failed);
+        on_failed();
         false
     });
+    Ok(view)
 }
 ```
 
@@ -682,21 +661,22 @@ fn exit_full_screen(view: &webkit2gtk::WebView) {
 }
 ```
 
-## Watching the address and history
+## Watching the address, history and loading
 
-The navigation bar shows the focused page's address and whether back and
-forward are possible, so `main.rs` needs to hear whenever either changes.
-That includes changes a page makes without loading (`history.pushState`, a
-hash change), and history changes that leave the address as it was (a
-`pushState` to the same address). Two GTK signals cover these: the view's
-`uri` property notification, and the back-forward list's `changed` signal.
-The `webkit2gtk` crate doesn't bind `changed`, so it is connected by name.
+The navigation bar shows the focused page's address, whether back and
+forward are possible, and whether it is loading, so `main.rs` needs to hear
+whenever any of these changes. That includes changes a page makes without
+loading (`history.pushState`, a hash change), and history changes that
+leave the address as it was (a `pushState` to the same address). Three GTK
+signals cover these: the view's `uri` and `is-loading` property
+notifications, and the back-forward list's `changed` signal. The
+`webkit2gtk` crate doesn't bind `changed`, so it is connected by name.
 
-WebKit changes the address and history before it reports the load start or
-commit that goes with them. Reporting at once would let the bar show a page
-that is still loading as if it had committed. So each change is reported
-once GTK is idle, after those reports (`install_main_load_hook` above, and
-wry's page-load handler in `wrapper/mod.md`) have been handled.
+WebKit changes the address and history before it reports the commit that
+goes with them. Reporting at once would let the bar show a page that is
+still loading as if it had committed. So each change is reported once GTK
+is idle, after that report (wry's page-load handler in `wrapper/mod.md`)
+has been handled.
 
 ```rust
 pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlWatch {
@@ -706,8 +686,9 @@ pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlW
         let on_change = on_change.clone();
         glib::idle_add_local_once(move || on_change());
     };
-    let on_uri = later.clone();
+    let (on_uri, on_loading) = (later.clone(), later.clone());
     webview.connect_uri_notify(move |_| on_uri());
+    webview.connect_is_loading_notify(move |_| on_loading());
     if let Some(list) = webview.back_forward_list() {
         list.connect_local("changed", false, move |_| {
             later();
@@ -725,6 +706,16 @@ the view.
 
 ```rust
 pub struct UrlWatch;
+```
+
+`is_loading` is the engine's own answer to whether a view is loading:
+from the start of a load until it has finished or failed. `main.rs` asks
+it whenever it shows the page.
+
+```rust
+pub fn is_loading(view: &WebView) -> bool {
+    view.webview().is_loading()
+}
 ```
 
 ## Stopping a load

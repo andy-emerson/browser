@@ -15,9 +15,10 @@ macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. The parts not yet checked on a
 Mac say so.
 
-Nothing follows a content view's main-frame load here: WKWebView's
+Nothing reports a content view's failed main-frame load here: WKWebView's
 navigation delegate belongs to wry, which reports only commits and finished
-loads (`build_content`).
+loads (`build_content`). Whether a view is loading is WKWebView's own
+`isLoading` (`is_loading`).
 
 ```rust
 use std::cell::RefCell;
@@ -39,7 +40,7 @@ use tao::window::Window;
 use untitled::ui::Rect;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
-use super::{FullScreen, MainLoad};
+use super::FullScreen;
 ```
 
 ## The container
@@ -117,15 +118,15 @@ impl Divider {
 
 The builder `wrapper/mod.md` hands over already carries wry's navigation handler,
 through which every navigation is checked, so the view is only built.
-Nothing reports the main frame's load, so `on_load` is never called. So on
-macOS the bar shows a page as loading only from its commit, and a failed
-load leaves the user's mark until the next commit (`ui.md`).
+Nothing reports the main frame's failed load, so `on_failed` is never
+called, and a failed load leaves the user's mark until the next commit
+(`ui.md`, B9).
 
 ```rust
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
-    _on_load: impl Fn(MainLoad) + 'static,
+    _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     container.build(builder)
 }
@@ -445,12 +446,13 @@ fn exit_full_screen(webview: &WKWebView) {
 }
 ```
 
-## Watching the address and history
+## Watching the address, history and loading
 
 As on Linux, `main.rs` needs to hear whenever a page's address changes,
 including changes a page makes without loading (`history.pushState`, a
-hash change), and whenever it can newly go back or forward. WKWebView
-publishes these as the properties `URL`, `canGoBack` and `canGoForward`,
+hash change), whenever it can newly go back or forward, and whenever it
+starts or stops loading. WKWebView publishes these as the properties
+`URL`, `canGoBack`, `canGoForward` and `loading` (read as `isLoading`),
 which can be followed with key-value observation (KVO): the watch
 registers an observer (below) for each of the `WATCHED` keys of this view.
 Unchecked on a Mac.
@@ -499,7 +501,7 @@ impl Drop for UrlWatch {
 ```
 
 ```rust
-const WATCHED: [&str; 3] = ["URL", "canGoBack", "canGoForward"];
+const WATCHED: [&str; 4] = ["URL", "canGoBack", "canGoForward", "loading"];
 ```
 
 KVO reports changes by calling a method on an observer object, so the
@@ -537,6 +539,15 @@ define_class!(
 
     unsafe impl NSObjectProtocol for UrlObserver {}
 );
+```
+
+`is_loading` is the engine's own answer to whether a view is loading.
+Unchecked on a Mac.
+
+```rust
+pub fn is_loading(view: &WebView) -> bool {
+    unsafe { view.webview().isLoading() }
+}
 ```
 
 ## Stopping a load

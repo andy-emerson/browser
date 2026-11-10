@@ -277,11 +277,10 @@ A web page's running view holds:
 - the web view;
 - its `ViewNavigator` (`untitled::ui`), which holds the committed page
   and the mark of a navigation the user started;
-- `loading`, whether a load is under way;
 - `requested`, set once an address was asked for, so the page isn't an
   empty new page even before anything commits;
-- `_watch`, which reports the view's address and history changes for as
-  long as it is kept, and `_full_screen`, which reports the page going full
+- `_watch`, which reports the view's address, history and loading changes
+  for as long as it is kept, and `_full_screen`, which reports the page going full
   screen and leaving it (D20).
 
 ```rust
@@ -289,7 +288,6 @@ struct PageView {
     gen: u64,
     view: WebView,
     nav: Rc<RefCell<ViewNavigator>>,
-    loading: bool,
     requested: bool,
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
@@ -299,7 +297,8 @@ struct PageView {
 `shown_url` is the address the bar shows for the page: the committed page,
 or the engine's current URL when that has the same origin as the committed
 one, which is a page changing its own address with `history.pushState`. The
-engine's URL is not used while a load is under way, so a URL still loading,
+engine's URL is not used while the engine says a load is under way
+(`wrapper::is_loading`), so a URL still loading,
 or one that was refused, is never shown as if it were the page. Before
 anything commits, the engine's URL is shown, except for `about:blank`, which
 shows as an empty address.
@@ -319,7 +318,7 @@ impl PageView {
             }
             Some(c) => {
                 let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
-                if !self.loading && origin(&engine).is_some() && origin(&engine) == origin(&c) {
+                if !wrapper::is_loading(&self.view) && origin(&engine).is_some() && origin(&engine) == origin(&c) {
                     engine
                 } else {
                     c
@@ -720,10 +719,10 @@ Back, forward and reload are the user's own actions, so each is marked in
 the page's navigator before the view acts: `go` goes back (or forward),
 and the reloaded page's commit saves the navigator like any other
 navigation the user started (D58). `stop_load` clears the user's mark and
-stops the load in the engine. The page stays `loading` until the engine
-reports the stopped load finished, as for any load: until then the engine
-may still give the stopped address as its URL, which `shown_url` would
-otherwise take for the page's own change (D8).
+stops the load in the engine. The engine reports the page loading until
+the stopped load has finished, as for any load: until then it may still
+give the stopped address as its URL, which `shown_url` would otherwise
+take for the page's own change (D8).
 
 ```rust
 impl Browser {
@@ -792,8 +791,8 @@ impl Browser {
 
 `handle_view` acts on an event whose view `is_current` has already confirmed is
 the page's running one. The larger cases have steps of their own, below. A
-change of address or history updates the bar, and records the page's
-address. A page's main frame starting to load marks it loading. A title
+change of address, history or loading updates the bar, and records the
+page's address. A title
 change is recorded the same way as an address. A refusal is shown in the
 bar only if the page it came from is focused. A change of full screen goes
 to `full_screen_changed`.
@@ -812,10 +811,6 @@ impl Browser {
                 if self.record_url(id) {
                     self.push_pane();
                 }
-            }
-            ViewEvent::LoadBegan => {
-                self.set_loading(id, true);
-                self.push_bar("");
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Title(title) => {
@@ -864,8 +859,8 @@ impl Browser {
 }
 ```
 
-A page's load committing or finishing (`page_load`) sets whether it is
-loading, is logged, and then takes the step for a commit or for a finish;
+A page's load committing or finishing (`page_load`) is logged, and then
+takes the step for a commit or for a finish;
 either way the bar is updated. When a load commits (`committed`), its
 address is the page's new address. If the commit is of a navigation the
 user started (an address typed, back, forward or reload, or a saved page
@@ -882,7 +877,6 @@ cookie probe, a test hook, runs when a load finishes.
 ```rust
 impl Browser {
     fn page_load(&mut self, id: &str, started: bool, user: bool, url: &str) {
-        self.set_loading(id, started);
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
         if started {
             self.committed(id, user, url);
@@ -911,19 +905,11 @@ impl Browser {
 }
 ```
 
-Whether a web page's load is under way (`set_loading`) is what `shown_url`
-and the bar go by; a terminal has no loads. `record_url` records a web
-page's shown address (`shown_url`) in its page, and returns whether that
-changed it.
+`record_url` records a web page's shown address (`shown_url`) in its page,
+and returns whether that changed it; a terminal has no address of its own.
 
 ```rust
 impl Browser {
-    fn set_loading(&mut self, id: &str, loading: bool) {
-        if let Some(Running::Page(p)) = self.running.get_mut(id) {
-            p.loading = loading;
-        }
-    }
-
     fn record_url(&mut self, id: &str) -> bool {
         let Some(Running::Page(p)) = self.running.get(id) else { return false };
         let url = p.shown_url();
@@ -1110,7 +1096,6 @@ impl Browser {
             gen,
             view,
             nav,
-            loading: false,
             requested: false,
             _watch: watch,
             _full_screen: full_screen,
@@ -1572,7 +1557,10 @@ impl Browser {
         }
         testlog::event!(
             "address",
-            { "url": state.url, "domain": state.domain, "notice": notice, "terminal": state.terminal },
+            {
+                "url": state.url, "domain": state.domain, "notice": notice, "terminal": state.terminal,
+                "loading": state.loading,
+            },
         );
         self.last_bar = json.clone();
         let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.update({json});"));
@@ -1584,7 +1572,7 @@ impl Browser {
         let (url, loading, requested, back, forward) = match self.focused_view() {
             Some(p) => (
                 p.shown_url(),
-                p.loading,
+                wrapper::is_loading(&p.view),
                 p.requested,
                 p.view.can_go_back().unwrap_or(false),
                 p.view.can_go_forward().unwrap_or(false),
