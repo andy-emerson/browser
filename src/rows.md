@@ -154,8 +154,9 @@ A new id is `e` and the next number, for rows and pages alike. Loaded,
 `next` starts above the highest number among the ids of that form, so no new
 id repeats a present one; ids of other forms can't collide with it. `ipc`
 accepts an id (`valid_id`) only while its number has at most nine digits,
-so it is the highest loaded id that decides how far new ids stay valid: a
-loaded `e999999999` makes the very next new id, `e1000000000`, invalid.
+so it is the highest loaded id that decides how far new ids stay valid. A
+file whose highest id leaves no room for a new row's two ids is refused
+when it is read (`from_toml`, B12).
 
 ```rust
 impl Navigator {
@@ -495,10 +496,29 @@ fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
 }
 ```
 
+A navigator must be able to go on from what it read: a new row takes two
+ids, its page's and its own, and both must be ones `valid_id` accepts, or
+the saved file would not read again (B12). `continues` refuses a navigator
+whose next two ids would not both be valid: one holding `e999999998` or
+`e999999999`, or a version-1 file whose converted rows take them. Such a
+file is damaged, like any other the browser can't use (D31).
+
+```rust
+const LAST_ID: u64 = 999_999_999;
+
+fn continues(n: Navigator) -> Result<Navigator, Damaged> {
+    if n.next + 1 > LAST_ID {
+        return Err(Damaged(format!("id e{} leaves no room for new ids", n.next - 1)));
+    }
+    Ok(n)
+}
+```
+
 `from_toml` checks a version-1 file's page ids, and gives the converted
 rows their ids only after `from_rows` has counted the page ids, so a row's
 new id is no page's. A version-2 file has every id checked, row or page.
-`from_rows` leaves nothing selected.
+`from_rows` leaves nothing selected. Either way, `continues` checks the
+navigator last, so a version-1 file's converted rows count too.
 
 ```rust
 impl Navigator {
@@ -519,12 +539,12 @@ impl Navigator {
                 for i in 0..n.rows.len() {
                     n.rows[i].id = n.new_id();
                 }
-                Ok(n)
+                continues(n)
             }
             FORMAT_VERSION => {
                 let file: File = toml::from_str(text).map_err(damaged)?;
                 check_ids(file.rows.iter().flat_map(Row::ids))?;
-                Ok(Navigator::from_rows(file.rows))
+                continues(Navigator::from_rows(file.rows))
             }
             v => Err(Damaged(format!("unknown format version {v}"))),
         }

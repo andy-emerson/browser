@@ -1448,6 +1448,168 @@ fn ids_made_after_loading_are_new() {
 }
 ```
 
+### 16a. A file the navigator can't continue from is damaged (B12)
+
+A loaded navigator makes its new ids from the highest id it read, and an id
+past nine digits is one `valid_id` refuses, so the file would not read
+again and `ipc` would refuse the id. A file holding such an id, or one
+whose next id would be invalid, is damaged, as D31 treats a file that can't
+be read (B12).
+
+`edge_file` is a version-2 file with one row: the row, its left page and an
+optional right page, with the given ids. `edge_v1` is a version-1 file with
+one entry. The highest id is put in each place it can be: the row, the left
+page, the right page.
+
+```rust
+fn edge_file(row: &str, left: &str, right: Option<&str>) -> String {
+    let mut text = format!("version = 2\n{}{}", row_toml(row), page_toml("row.left", left, "terminal"));
+    if let Some(r) = right {
+        text.push_str(&page_toml("row.right", r, "page"));
+    }
+    text
+}
+
+fn edge_v1(id: &str) -> String {
+    format!("version = 1\n[[entry]]\nid = \"{id}\"\ntitle = \"Terminal\"\nkind = \"terminal\"\n")
+}
+```
+
+The positive control: files whose highest id is `e999999995` load, in every
+place, and a new row made from them has a page and a row id `valid_id`
+accepts, and is saved to a file that reads again. So the tests below can't
+pass by every edge file being refused. The control sits two rows below the
+edge: its new row takes `e999999996` and `e999999997`, so the saved file
+still has room for one more row, and must read again.
+
+```rust
+#[test]
+fn a_file_just_below_the_last_ids_loads_and_continues() {
+    for text in [
+        edge_file("e999999995", "e1", None),
+        edge_file("e1", "e999999995", None),
+        edge_file("e1", "e2", Some("e999999995")),
+    ] {
+        let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("control: {d:?}\n{text}"));
+        let page = n.new_terminal();
+        let row = n.selected().unwrap().to_string();
+        assert!(valid_id(&page) && valid_id(&row), "control: new ids {page:?}, {row:?} from\n{text}");
+        assert!(Navigator::from_toml(&n.to_toml()).is_ok(), "control: the saved file reads again");
+    }
+}
+```
+
+The claim itself: a file whose next row's two ids would not both be valid
+is damaged, wherever its highest id is, in version 2 and version 1. That is
+a file holding `e999999999` (the next id is `e1000000000`) or `e999999998`
+(the next row's own id would be `e1000000000`). Today such a file loads.
+
+```rust
+#[test]
+fn a_file_whose_next_id_would_be_invalid_is_damaged() {
+    let cases = [
+        ("row id", edge_file("e999999999", "e1", None)),
+        ("left page id", edge_file("e1", "e999999999", None)),
+        ("right page id", edge_file("e1", "e2", Some("e999999999"))),
+        ("version-1 entry id", edge_v1("e999999999")),
+        ("row id e999999998", edge_file("e999999998", "e1", None)),
+        ("left page id e999999998", edge_file("e1", "e999999998", None)),
+        ("right page id e999999998", edge_file("e1", "e2", Some("e999999998"))),
+        ("version-1 entry id e999999998", edge_v1("e999999998")),
+    ];
+    for (what, text) in cases {
+        match Navigator::from_toml(&text) {
+            Err(Damaged(why)) => assert!(!why.is_empty(), "{what}: no reason given"),
+            Ok(n) => panic!("{what}: a file holding e999999999 was read as {:?}", n.rows()),
+        }
+    }
+}
+```
+
+An id with too many digits is damaged too. This holds already (`valid_id`
+refuses it); it is here so a fix that widens ids can't lose it.
+
+```rust
+#[test]
+fn a_file_with_an_id_of_too_many_digits_is_damaged() {
+    for text in [
+        edge_file("e9999999999", "e1", None),
+        edge_file("e1", "e9999999999", None),
+        edge_file("e1", "e2", Some("e1000000000")),
+        edge_v1("e9999999999"),
+    ] {
+        assert!(Navigator::from_toml(&text).is_err(), "read:\n{text}");
+    }
+}
+```
+
+Whatever the boundary, the id a loaded navigator makes next is one
+`valid_id` accepts: from every edge file that loads, the page id of the
+first new row is checked. The edge files run from small ids to past nine
+digits, in each place, and in version 1. The control is that some files
+load and are checked, so the loop can't pass on no files. The count asked
+for is the eight version-2 files below `e999999997` (`e1`, `e9`,
+`e99999999` and `e999999997`, each as a row's and a right page's id), which
+load under any rule; which version-1 files load depends on the ids a
+conversion gives its rows, which this claim doesn't fix.
+
+```rust
+fn edge_files() -> Vec<String> {
+    let mut files = Vec::new();
+    for id in ["e1", "e9", "e99999999", "e999999997", "e999999998", "e999999999", "e1000000000"] {
+        let other = if id == "e1" { "e2" } else { "e1" };
+        files.push(edge_file(id, other, None));
+        files.push(edge_file("e1", "e2", Some(if id == "e1" { "e3" } else { id })));
+        files.push(edge_v1(id));
+    }
+    files
+}
+
+#[test]
+fn every_file_that_loads_makes_a_valid_next_id() {
+    let mut checked = 0;
+    for text in edge_files() {
+        let Ok(mut n) = Navigator::from_toml(&text) else { continue };
+        let page = n.new_terminal();
+        assert!(valid_id(&page), "next id {page:?} from\n{text}");
+        checked += 1;
+    }
+    assert!(checked >= 8, "control: only {checked} files loaded");
+}
+```
+
+From any file that loads, the first new row's two ids are valid and the
+navigator saves. The saved file must also read again, except at the edge:
+a row made from a file whose highest id is `e999999997` takes the last two
+ids, and the file then holding `e999999999` is damaged. That is an
+accepted, named limit, not a guarantee: a file the browser saves itself
+reaches it only after about a billion new rows, so "every file the browser
+saves reads again" holds in practice but not at the very last ids. The
+edge is skipped by name here, so every other saved file is still checked.
+
+```rust
+#[test]
+fn every_file_that_loads_can_save_its_first_new_row() {
+    let mut reread = 0;
+    for text in edge_files() {
+        let Ok(mut n) = Navigator::from_toml(&text) else { continue };
+        let page = n.new_terminal();
+        let row = n.selected().unwrap().to_string();
+        assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
+        let saved = n.to_toml();
+        assert!(saved.starts_with("version = 2"), "the navigator saves:\n{saved}");
+        // The accepted limit: a row that takes the last valid id leaves a
+        // file with no room for another row.
+        if row == "e999999999" || page == "e999999999" {
+            continue;
+        }
+        assert!(Navigator::from_toml(&saved).is_ok(), "the saved file is damaged:\n{saved}");
+        reread += 1;
+    }
+    assert!(reread >= 6, "control: only {reread} saved files were read again");
+}
+```
+
 ### 17. The file changes exactly when the rows do
 
 `main.rs` writes the file only when `to_toml` gives text other than what
