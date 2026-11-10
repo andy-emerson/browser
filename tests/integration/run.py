@@ -4011,11 +4011,17 @@ def scenario_out_of_range_ids():
           panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e2"] and not panes[0].get("notice")
           and not list(data.glob("navigator.toml.damaged-*")), panes[:1])
 
-    # One bad id end to end; which files are damaged (rows', right pages',
-    # too many digits, version 1) is ui.tests.md's damaged_files_are_reported.
-    for label, rows in [("the last nine-digit id, as a page's", [("e2", ("e999999999", "", "terminal"), None)])]:
+    # One bad id end to end, then a damaged version-1 file (set aside, no
+    # next launch); which files are damaged (rows', right pages', too many
+    # digits) is ui.tests.md's damaged_files_are_reported.
+    for label, rows in [("the last nine-digit id, as a page's", [("e2", ("e999999999", "", "terminal"), None)]),
+                        ("a damaged version-1 file", "version = 1\n[[entry]]\nid = 7\n")]:
         data = WORK / f"ids-{time.time_ns()}"
-        write_rows(data, rows)
+        if isinstance(rows, str):
+            data.mkdir()
+            (data / "navigator.toml").write_text(rows)
+        else:
+            write_rows(data, rows)
         text = (data / "navigator.toml").read_text()
         ev, panes = launch(data)
         kept = list(data.glob("navigator.toml.damaged-*"))
@@ -4027,6 +4033,8 @@ def scenario_out_of_range_ids():
               and arr and all(a["selected"] is None for a in arr), (panes[:1], arr[:1]))
         check(f"a file holding {label}: the damage is logged once",
               sum(e["event"] == "navigator-damaged" for e in ev) == 1, [e for e in ev if e["event"] == "navigator-damaged"])
+        if isinstance(rows, str):
+            continue
         # Said once: the next launch has nothing to say, and sets nothing aside.
         ev2, panes2 = launch(data)
         check(f"a file holding {label}: the next launch says nothing and keeps the one file aside",
