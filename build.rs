@@ -1,8 +1,8 @@
 //! Runs the tangler (D52) on every build: the literate Markdown sources under
 //! `src/` become the Rust files under `tangled/` that the compiler reads.
 //! The rules (which files and blocks are code, what is an error, how lines
-//! map) are in `tangle/tangle.rs`, which the equivalence checker and
-//! `tests/tangle.rs` load too.
+//! map) are in `tangle/tangle.rs`, which the tests (`tests/tangle.rs`,
+//! `tests/commonmark_agreement.rs`, `tests/complete_items.rs`) load too.
 //!
 //! # When it runs
 //!
