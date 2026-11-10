@@ -12,8 +12,11 @@ for these (D20). What is left here is what WebKit doesn't refuse:
   machine and the local network, typed or linked, since routers, printers
   and local apps usually serve it. Every public site needs HTTPS.
 - **URLs carrying credentials** (`user:pass@host`), typed or navigated to by
-  a page. WebKit opens them, and the part before the `@` disguises where a
-  link goes.
+  a page (a link, a script or a form). WebKit opens them, and the part
+  before the `@` disguises where a link goes. A server's redirect to one is
+  followed: WebKit strips the credentials before it asks the navigation
+  hook, so the address it goes to has nothing before its host to disguise
+  it.
 - **A typed `javascript:` URL.** A typed address never runs as code. A page's
   own `javascript:` link runs inside that page, as in every browser.
 - **The local-network guard.** A public page's own requests (images,

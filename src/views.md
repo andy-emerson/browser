@@ -346,8 +346,8 @@ fn report_clicks(view: &WebView, key: String, proxy: EventLoopProxy<AppEvent>) {
 
 ## Judging a content view's navigation
 
-`judge` is called for every navigation of a content view, whoever started
-it. It checks the URL with the request policy (`policy::check`, as not
+`judge` is called for every navigation of a content view that has a URL,
+whoever started it. It checks the URL with the request policy (`policy::check`, as not
 typed), logs the outcome for the tests, and returns whether the navigation
 may go ahead. A refusal is also sent to the event loop with its reason, so
 the bar can say why the page didn't go where it tried to.
@@ -394,7 +394,8 @@ What the builder adds:
   commit for that of a navigation the user started.
 - **Navigations.** Every navigation, of the page and of its frames (the
   engine doesn't tell them apart), goes through wry's navigation handler to
-  `judge`.
+  `judge`, except one WebKit reports with no request or no URL: wry 0.57.1
+  then leaves the decision to WebKit's default, which allows it.
 
 Then the platform builds the view (`platform::build_content`). Where the
 platform follows the main frame's load (Linux), its start is reported to the
