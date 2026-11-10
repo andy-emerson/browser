@@ -16,14 +16,17 @@ what the local-network guard refuses (D60).
 
 ### Shorthands
 
-`allow` and `refuse` assert what `check` decides, and print the navigation
-when they fail.
+`allow` asserts that `check` allows a navigation, and prints the navigation
+when it doesn't.
 
 ```rust
 fn allow(t: &str, typed: bool) {
     assert_eq!(check(t, typed), Decision::Allow, "{t} typed={typed}");
 }
 ```
+
+`refuse` asserts that `check` refuses a navigation for the reason `r`, and
+prints the navigation when it doesn't.
 
 ```rust
 fn refuse(t: &str, typed: bool, r: Reason) {
@@ -793,8 +796,8 @@ fn stat(pid: i32) -> Option<(char, i32, i32, i32, i32)> {
 }
 ```
 
-`pgrp`, `session` and `foreground_group` pick one of them out, for a
-process that is still running.
+`pgrp` is a running process's process group: whether it is a job of its
+own, or in the shell's group.
 
 ```rust
 fn pgrp(pid: i32) -> i32 {
@@ -802,11 +805,17 @@ fn pgrp(pid: i32) -> i32 {
 }
 ```
 
+`session` is a running process's session: whether it is still in the
+terminal's session, whose leader is the shell.
+
 ```rust
 fn session(pid: i32) -> i32 {
     stat(pid).expect("running").3
 }
 ```
+
+`foreground_group` is the foreground group of a running process's terminal:
+whether the process is in the foreground or the background.
 
 ```rust
 fn foreground_group(pid: i32) -> i32 {
@@ -1958,12 +1967,16 @@ fn cpu_ticks() -> u64 {
 }
 ```
 
-`Survivors` holds the detached programs with their sessions, and kills them,
-and anything left in their sessions, when it drops, however the test ends.
+`Survivors` holds the detached programs the test leaves running, each with
+the session it was started in.
 
 ```rust
 struct Survivors(Vec<(i32, i32)>);
 ```
+
+Dropping `Survivors` kills the detached programs, and anything left in their
+sessions, so they are gone however the test ends, a failed assertion
+included.
 
 ```rust
 impl Drop for Survivors {

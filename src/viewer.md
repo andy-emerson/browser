@@ -94,7 +94,10 @@ pub fn check(target: &str, typed: bool) -> Decision {
 }
 ```
 
-The answer is to allow the navigation, or to refuse it for a reason.
+Both callers act on the same answer, so a typed address and a page's
+navigation can't be judged by different rules: a refused navigation doesn't
+go ahead, typed or not, and either way the refusal's reason becomes the
+notice in the bar.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,9 +148,6 @@ probing a router's admin page or a development server. It covers:
 Names are judged by their form only. A public name whose DNS points at a
 private address is not caught here (B4); the check happens before any
 lookup, and nothing here resolves names.
-
-The short comments in the IPv4 and IPv6 arms label the range each bit test
-stands for.
 
 ```rust
 pub fn is_local_network(host: &Host<&str>) -> bool {
@@ -664,7 +664,7 @@ closes the master's own handle.
 
 ```rust
 pub struct Pty {
-    _closing: device::Closing,
+    _closing: PtyClosing,
     input: mpsc::Sender<Vec<u8>>,
     flow: Flow,
     master: Box<dyn MasterPty + Send>,
@@ -686,7 +686,7 @@ it, since output and the end come from different threads.
 
 Everything that can fail is done before the shell starts, so a failed
 `spawn` leaves no shell behind: the reader's and writer's handles are made
-first (`device::open`, at the end of this document), and only then is the
+first (`open_pty_handles`, at the end of this document), and only then is the
 shell started on the terminal's other side. The browser's own handle on that
 side is closed straight away. Only the shell and its programs then hold the
 terminal open, so it hangs up once they have all closed it. Then the three
@@ -703,7 +703,7 @@ impl Pty {
     ) -> std::io::Result<Pty> {
         let pair = native_pty_system().openpty(size(cols, rows)).map_err(to_io)?;
         let cmd = shell_command(program);
-        let (reader, writer, closing) = device::open(&*pair.master)?;
+        let (reader, writer, closing) = open_pty_handles(&*pair.master)?;
         let child = pair.slave.spawn_command(cmd).map_err(to_io)?;
         drop(pair.slave);
         start_waiter(child, on_exit);
@@ -782,7 +782,7 @@ acknowledgements or the close. A chunk is sent before it is counted, so the
 count can exceed `MAX_IN_FLIGHT` by up to one read.
 
 ```rust
-fn start_reader(mut reader: device::Handle, flow: Flow, on_output: impl Fn(Vec<u8>) + Send + 'static) {
+fn start_reader(mut reader: PtyHandle, flow: Flow, on_output: impl Fn(Vec<u8>) + Send + 'static) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         while let Ok(n @ 1..) = reader.read(&mut buf) {
@@ -811,7 +811,7 @@ once after the terminal closes, input still queued then is dropped. It also
 stops when the sending end is dropped.
 
 ```rust
-fn start_writer(mut writer: device::Handle) -> mpsc::Sender<Vec<u8>> {
+fn start_writer(mut writer: PtyHandle) -> mpsc::Sender<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         for data in rx {
@@ -838,7 +838,10 @@ impl Pty {
 }
 ```
 
-`resize` sets the terminal's size. A failure is ignored.
+`resize` sets the terminal's size when the view's size changes. A failed
+resize changes nothing else: the terminal keeps its old size, the shell
+keeps running, and the next size change tries again. So there is nothing
+for the caller to do about it, and nothing is reported.
 
 ```rust
 impl Pty {
@@ -865,12 +868,14 @@ impl Pty {
 
 #### Closing
 
-Nothing in the `Pty`'s `drop` waits or signals: the fields close the terminal
-as they drop, in the order given with the struct. `drop` itself only marks
-the terminal closed and wakes the reader, so that a reader paused for
-acknowledgements stops waiting and ends. Unlike the reader, `drop` doesn't
-panic if the lock is poisoned (a thread panicked while holding it): it skips
-the mark and still wakes the reader.
+A reader paused for acknowledgements waits on the condition variable, not
+on the master, so closing the handles alone wouldn't wake it. `Pty`'s
+`drop` exists to wake it: it marks the terminal closed and wakes the
+reader, which then stops waiting and ends. It never waits or signals, so
+closing a terminal never holds up the browser; the fields then close the
+terminal as they drop, in the order given with the struct. Unlike the
+reader, `drop` doesn't panic if the lock is poisoned (a thread panicked
+while holding it): it skips the mark and still wakes the reader.
 
 ```rust
 impl Drop for Pty {
@@ -998,159 +1003,199 @@ impl<F: FnOnce() + Send + 'static> OnExit<()> for F {
 #### The master side
 
 This is the terminal's master side as the reader and writer threads use it.
-There is only a Unix version, so it is one module under `#[cfg(unix)]`, and
-since a module can't be split across blocks, it is one block. Its parts, in
-the order they appear in it:
+There is only a Unix version, so each item below is compiled only on Unix
+(`#[cfg(unix)]`).
 
-- **Two handles.** Each thread has its own handle: a duplicate of the
-  master's file descriptor. portable-pty offers a writer of its own for the
-  master, but that writer types a newline and the end-of-input character
-  into the terminal when it is dropped, and closing must type nothing (D53).
-  Using duplicated descriptors means portable-pty's writer is never made.
-- **`Closing`.** Each handle waits on two things at once: its descriptor,
-  and one end of a socket pair whose other end `Closing` holds. Dropping
-  `Closing` closes that end, which wakes both threads, and they end and
-  close their handles. `Closing` holds the socket only so that dropping it
-  closes it; nothing reads the field, hence the `allow`.
-- **`Handle`** is one thread's own descriptor on the master, and a shared
-  reference to the socket end it watches for the close.
-- **`Ready`.** Waiting ends in one of two ways: the master is ready, or the
-  terminal has been closed. When the master is ready it may also report
-  that it has hung up, which it does once no program has the terminal open
-  any longer.
-- **`open`** makes the two handles on `master`, one for reading and one for
-  writing, and the `Closing` that closes them. The descriptor is borrowed,
-  not owned: it belongs to `master`, which stays open while it is borrowed
-  here, and is only duplicated. Before duplicating, the descriptor is made
-  non-blocking, so that a thread waits only in `wait`, where the close can
-  wake it, never in a `read` or `write`. The flag belongs to the open file
-  the descriptors share, so it applies to the duplicates and to `master`'s
-  own descriptor alike.
-- **`wait`** blocks, with no timeout, until the master is ready for `events`
-  or the terminal is closed. The waiting is done with `filedescriptor::poll`,
-  portable-pty's own: `poll` on Linux, and `select` on macOS, whose `poll`
-  doesn't support devices such as a terminal. The close is checked first,
-  so a busy shell whose master is always ready can't hold it off. A wait
-  interrupted by a signal is retried. An invalid descriptor is an error. If
-  neither is ready, it waits again.
-- **`read`** returns output, or `Ok(0)` at end-of-file or once the terminal
-  is closed, which is what ends the reader thread's loop. Two errors also
-  mean end-of-file here. The master's read fails with `EIO` once the
-  terminal's programs have all closed it. And a read that would block on a
-  master that has hung up means there is nothing left to read; on a master
-  that hasn't, the wait reported it ready with nothing to read yet, and the
-  read waits again.
-- **`write_all`** writes all of `data`, waiting for room as often as it
-  needs to, and fails once the terminal is closed or has hung up. A write
-  that is interrupted or would block is retried after the next wait.
+Each thread has its own handle: a duplicate of the master's file
+descriptor. portable-pty offers a writer of its own for the master, but that
+writer types a newline and the end-of-input character into the terminal when
+it is dropped, and closing must type nothing (D53). Using duplicated
+descriptors means portable-pty's writer is never made.
+
+Each handle waits on two things at once: its descriptor, and one end of a
+socket pair whose other end `PtyClosing` holds. Dropping `PtyClosing` closes
+that end, which wakes both threads, and they end and close their handles.
+The waiting is done with `filedescriptor::poll`, portable-pty's own: `poll`
+on Linux, and `select` on macOS, whose `poll` doesn't support devices such
+as a terminal.
+
+The handles read and write the master as a file, and wait on it and on the
+socket by their raw descriptors. `Arc` and `MasterPty` are imported above,
+with the rest of the pty code.
 
 ```rust
 #[cfg(unix)]
-mod device {
-    use std::fs::File;
-    use std::io::{Error, ErrorKind, Read, Result, Write};
-    use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
-    use std::os::unix::net::UnixStream;
-    use std::sync::Arc;
+use std::fs::File;
+#[cfg(unix)]
+use std::io::{Error, ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 
-    use filedescriptor::{pollfd, Error as FdError, POLLERR, POLLHUP, POLLIN, POLLOUT};
-    use portable_pty::MasterPty;
+#[cfg(unix)]
+use filedescriptor::{pollfd, Error as FdError, POLLERR, POLLHUP, POLLIN, POLLOUT};
+```
 
-    pub struct Closing(#[allow(dead_code)] UnixStream);
+`PtyClosing` is what the `Pty` drops to close both handles. It holds the
+socket only so that dropping it closes it; nothing reads the field, hence
+the `allow`.
 
-    pub struct Handle {
-        file: File,
-        closing: Arc<UnixStream>,
-    }
+```rust
+#[cfg(unix)]
+struct PtyClosing(#[allow(dead_code)] UnixStream);
+```
 
-    enum Ready {
-        Master { hung_up: bool },
-        Closed,
-    }
+A `PtyHandle` is one thread's own descriptor on the master, and a shared
+reference to the socket end it watches for the close.
 
-    pub fn open(master: &dyn MasterPty) -> Result<(Handle, Handle, Closing)> {
-        let fd = master.as_raw_fd().ok_or_else(|| Error::other("the terminal has no file descriptor"))?;
-        // SAFETY: `fd` is the master's, which stays open while `master` is borrowed.
-        let master_fd = unsafe { BorrowedFd::borrow_raw(fd) };
-        // SAFETY: fcntl on an open descriptor has no memory-safety requirements.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
-                return Err(Error::last_os_error());
-            }
+```rust
+#[cfg(unix)]
+struct PtyHandle {
+    file: File,
+    closing: Arc<UnixStream>,
+}
+```
+
+Waiting ends in one of two ways: the master is ready, or the terminal has
+been closed. When the master is ready it may also report that it has hung
+up, which it does once no program has the terminal open any longer; the
+reader and writer each decide what a hangup means for them.
+
+```rust
+#[cfg(unix)]
+enum PtyReady {
+    Master { hung_up: bool },
+    Closed,
+}
+```
+
+`open_pty_handles` makes the two handles on `master`, one for reading and
+one for writing, and the `PtyClosing` that closes them.
+
+The descriptor is borrowed, not owned: it belongs to `master`, which stays
+open while it is borrowed here, and is only duplicated. Before duplicating,
+the descriptor is made non-blocking, so that a thread waits only in `wait`,
+where the close can wake it, never in a `read` or `write`. The flag belongs
+to the open file the descriptors share, so it applies to the duplicates and
+to `master`'s own descriptor alike.
+
+```rust
+#[cfg(unix)]
+fn open_pty_handles(master: &dyn MasterPty) -> std::io::Result<(PtyHandle, PtyHandle, PtyClosing)> {
+    let fd = master.as_raw_fd().ok_or_else(|| Error::other("the terminal has no file descriptor"))?;
+    // SAFETY: `fd` is the master's, which stays open while `master` is borrowed.
+    let master_fd = unsafe { BorrowedFd::borrow_raw(fd) };
+    // SAFETY: fcntl on an open descriptor has no memory-safety requirements.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+            return Err(Error::last_os_error());
         }
-        let (closer, closing) = UnixStream::pair()?;
-        let closing = Arc::new(closing);
-        let handle = || -> Result<Handle> {
-            Ok(Handle { file: File::from(master_fd.try_clone_to_owned()?), closing: closing.clone() })
-        };
-        Ok((handle()?, handle()?, Closing(closer)))
     }
+    let (closer, closing) = UnixStream::pair()?;
+    let closing = Arc::new(closing);
+    let handle = || -> std::io::Result<PtyHandle> {
+        Ok(PtyHandle { file: File::from(master_fd.try_clone_to_owned()?), closing: closing.clone() })
+    };
+    Ok((handle()?, handle()?, PtyClosing(closer)))
+}
+```
 
-    impl Handle {
-        fn wait(&self, events: libc::c_short) -> Result<Ready> {
-            loop {
-                let pollfd = |fd: RawFd, events| pollfd { fd, events, revents: 0 };
-                let mut fds = [pollfd(self.file.as_raw_fd(), events), pollfd(self.closing.as_raw_fd(), POLLIN)];
-                if let Err(e) = filedescriptor::poll(&mut fds, None) {
-                    let e = match e {
-                        FdError::Poll(e) | FdError::Io(e) => e,
-                        e => Error::other(e),
-                    };
-                    if e.kind() == ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(e);
-                }
-                if fds[1].revents != 0 {
-                    return Ok(Ready::Closed);
-                }
-                let got = fds[0].revents;
-                if got & libc::POLLNVAL != 0 {
-                    return Err(Error::other("the terminal's descriptor is invalid"));
-                }
-                if got != 0 {
-                    return Ok(Ready::Master { hung_up: got & (POLLHUP | POLLERR) != 0 });
-                }
-            }
-        }
+`wait` blocks, with no timeout, until the master is ready for `events` or
+the terminal is closed. The close is checked first, so a busy shell whose
+master is always ready can't hold it off. A wait interrupted by a signal is
+retried. An invalid descriptor is an error. If neither is ready, it waits
+again.
 
-        pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-            loop {
-                let hung_up = match self.wait(POLLIN)? {
-                    Ready::Closed => return Ok(0),
-                    Ready::Master { hung_up } => hung_up,
+```rust
+#[cfg(unix)]
+impl PtyHandle {
+    fn wait(&self, events: libc::c_short) -> std::io::Result<PtyReady> {
+        loop {
+            let pollfd = |fd: RawFd, events| pollfd { fd, events, revents: 0 };
+            let mut fds = [pollfd(self.file.as_raw_fd(), events), pollfd(self.closing.as_raw_fd(), POLLIN)];
+            if let Err(e) = filedescriptor::poll(&mut fds, None) {
+                let e = match e {
+                    FdError::Poll(e) | FdError::Io(e) => e,
+                    e => Error::other(e),
                 };
-                match self.file.read(buf) {
-                    Ok(n) => return Ok(n),
-                    Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(0),
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                        if hung_up {
-                            return Ok(0);
-                        }
-                    }
-                    Err(e) => return Err(e),
+                if e.kind() == ErrorKind::Interrupted {
+                    continue;
                 }
+                return Err(e);
+            }
+            if fds[1].revents != 0 {
+                return Ok(PtyReady::Closed);
+            }
+            let got = fds[0].revents;
+            if got & libc::POLLNVAL != 0 {
+                return Err(Error::other("the terminal's descriptor is invalid"));
+            }
+            if got != 0 {
+                return Ok(PtyReady::Master { hung_up: got & (POLLHUP | POLLERR) != 0 });
             }
         }
+    }
+}
+```
 
-        pub fn write_all(&mut self, mut data: &[u8]) -> Result<()> {
-            while !data.is_empty() {
-                match self.wait(POLLOUT)? {
-                    Ready::Closed => return Err(Error::other("the terminal is closed")),
-                    Ready::Master { hung_up: true } => return Err(Error::other("the terminal is hung up")),
-                    Ready::Master { hung_up: false } => {}
+`read` returns output, or `Ok(0)` at end-of-file or once the terminal is
+closed, which is what ends the reader thread's loop. Two errors also mean
+end-of-file here. The master's read fails with `EIO` once the terminal's
+programs have all closed it. And a read that would block on a master that
+has hung up means there is nothing left to read; on a master that hasn't,
+the wait reported it ready with nothing to read yet, and the read waits
+again.
+
+```rust
+#[cfg(unix)]
+impl PtyHandle {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let hung_up = match self.wait(POLLIN)? {
+                PtyReady::Closed => return Ok(0),
+                PtyReady::Master { hung_up } => hung_up,
+            };
+            match self.file.read(buf) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => return Ok(0),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if hung_up {
+                        return Ok(0);
+                    }
                 }
-                match self.file.write(data) {
-                    Ok(0) => return Err(ErrorKind::WriteZero.into()),
-                    Ok(n) => data = &data[n..],
-                    Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
-                    Err(e) => return Err(e),
-                }
+                Err(e) => return Err(e),
             }
-            Ok(())
         }
+    }
+}
+```
+
+`write_all` writes all of `data`, waiting for room as often as it needs to,
+and fails once the terminal is closed or has hung up, which is what stops
+the writer thread. A write that is interrupted or would block is retried
+after the next wait.
+
+```rust
+#[cfg(unix)]
+impl PtyHandle {
+    fn write_all(&mut self, mut data: &[u8]) -> std::io::Result<()> {
+        while !data.is_empty() {
+            match self.wait(POLLOUT)? {
+                PtyReady::Closed => return Err(Error::other("the terminal is closed")),
+                PtyReady::Master { hung_up: true } => return Err(Error::other("the terminal is hung up")),
+                PtyReady::Master { hung_up: false } => {}
+            }
+            match self.file.write(data) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(n) => data = &data[n..],
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 }
 ```
