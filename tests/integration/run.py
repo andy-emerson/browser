@@ -147,6 +147,7 @@ def launch(extra, binary=None, data_dir=None, ms=60000, cwd=None, err=None):
         "UB_EXIT_AFTER_MS": str(ms),
         **extra,
     })
+    env = {k: v for k, v in env.items() if v is not None}  # an extra of None unsets a variable
     proc = subprocess.Popen(["dbus-run-session", "--", str(binary or BIN)], env=env, cwd=cwd or str(WORK),
                             stdout=subprocess.DEVNULL, stderr=open(err, "w") if err else subprocess.DEVNULL,
                             start_new_session=True)
@@ -880,6 +881,14 @@ def scenario_ui():
         type_address(wid, "hello")
         time.sleep(0.8)
         screenshot("ui-4-notice")
+        # Activating the field shows the whole URL as editable text: End,
+        # then a suffix, then Return sends the URL with the suffix.
+        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+        time.sleep(0.4)
+        xdo("key", "End")
+        xdo("type", "--delay", "20", "?edited")
+        xdo("key", "Return")
+        time.sleep(1.5)
         # Resize.
         xdo("windowsize", wid, "900", "600")
         time.sleep(1.5)
@@ -902,6 +911,9 @@ def scenario_ui():
     check("control: the public page was typed and loaded", k >= 0 and "/public-page" in p, (done, p))
     check("back from a website to a local app is allowed (the user's action; the engine commits it)",
           k >= 0 and any(u == "http://localhost:8080/typed-two" for u in done[k + 1:]), done[k:])
+    sent = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
+    check("the activated address field holds the whole URL as editable text (End, a suffix, Return)",
+          'Navigate { input: "http://localhost:8080/typed-two?edited" }' in sent, sent[-4:])
     check("a non-address shows a notice", any(e["event"] == "address" and e["detail"]["notice"].startswith("Not an address") for e in ev), [])
     sizes = [e["detail"] for e in ev if e["event"] == "layout"]
     check("views re-laid out on resize (as the engine reports them)",
@@ -1064,9 +1076,11 @@ def scenario_terminal():
     """M2: New makes a terminal (D43); input, output, resize, full-screen
     programs work; closing the terminal ends its shell (D53), removing it
     (D41)."""
-    data = WORK / f"term-{time.time_ns()}"
-    log = run_browser(None, ms=6000, data_dir=data, extra={
-        "UB_TEST_SHELL": BASH,
+    # This run leaves UB_DATA_DIR unset, so the navigator is saved in the
+    # default data folder, ~/.local/share/untitled-browser (WHAT, "Own
+    # files"), under the run's own scratch HOME.
+    log = run_browser(None, ms=6000, extra={
+        "UB_TEST_SHELL": BASH, "UB_DATA_DIR": None,
         **script(NEW,
                  (2000, "type", "echo m2-$((40+2))\r"),
                  (3000, "screen", ""),
@@ -1076,8 +1090,9 @@ def scenario_terminal():
     arr = arranges(ev)
     check("nothing is shown at launch (D54)", arr and arr[0]["selected"] is None and arr[0]["shown"] == [], arr[:1])
     check("New shows a terminal in a new row", any(a["selected"] == "e2" and a["shown"] == ["e1"] for a in arr), arr[-1:])
+    data = LAST_HOME["path"] / ".local" / "share" / "untitled-browser"
     pages = nav_pages(read_nav(data))
-    check("navigator.toml (version 2) records the terminal",
+    check("navigator.toml (version 2) records the terminal, in the default data folder when UB_DATA_DIR is unset",
           [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "terminal")], pages)
     sc = screens(log)
     check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
@@ -1428,16 +1443,55 @@ def scenario_paste():
         check(f"nothing of it reaches the shell ({label})",
               "echo" not in rest and "PWNED" not in rest and "one-10" not in rest, last[-300:])
 
+    # A real paste from the system clipboard (seeded by xclip, pasted with the
+    # paste key in the terminal) takes the same guarded route: a two-line
+    # text is refused and runs nothing, and, as the control, a one-line text
+    # reaches the prompt. Enter is typed after each.
+    clip = Clipboard()
+    seeded = {}
+
+    def real_pastes():
+        wid = window_id()
+        time.sleep(2.0)
+        for label, text in [("two lines", "echo one-$((5+5))\necho two"), ("one line", "echo real-$((2+3))")]:
+            seeded[label] = clip.seed(text)
+            xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+            time.sleep(0.3)
+            xdo("key", "ctrl+shift+v")
+            time.sleep(0.8)
+            xdo("type", "--delay", "20", "\n")
+            time.sleep(0.8)
+    try:
+        log = run_browser(None, ms=9000, during=real_pastes, extra={
+            "UB_TEST_SHELL": BASH, **script(NEW, (8000, "screen", ""))})
+    finally:
+        clip.stop()
+    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
+    sc = screens(log)
+    last = sc[-1] if sc else ""
+    check("real paste: control: the clipboard was seeded with each text", seeded == {"two lines": True, "one line": True},
+          seeded)
+    check("a real paste from the system clipboard reaches the terminal's guard: the two-line one refused, "
+          "the one-line one accepted", [p["accepted"] for p in pastes] == [False, True], pastes)
+    check("the refused real paste runs nothing, and the accepted one runs after Enter",
+          "one-10" not in last and "echo two" not in last and "real-5" in
+          last.replace("echo real-$((2+3))", ""), last[-300:])
+
     # A large paste reaches the shell whole (it is bigger than one keystroke
-    # message may be).
-    big = "#" + "x" * (100 * 1024)
+    # message may be), byte for byte: the program reports the SHA-256 of what
+    # it read, so a tab (the one control character a paste may hold) or a
+    # non-ASCII character changed on the way fails, even at the same length.
+    import hashlib
+    big = "#\tcafé\t" + "x" * (100 * 1024) + "\tend"
+    want = big.encode()
     log = run_browser(None, ms=7000, extra={
         "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}",
         **script(NEW, (2000, "paste", big), (6000, "screen", ""))})
     sc = screens(log)
     pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
     check("a 100 KB paste is accepted", pastes and pastes[0]["accepted"] is True, pastes)
-    check("and reaches the program whole", sc and f"GOT {len(big)}" in sc[-1], sc[-1][-200:] if sc else sc)
+    check("and reaches the program whole, byte for byte (tabs included)",
+          sc and f"GOT {len(want)} {hashlib.sha256(want).hexdigest()}" in sc[-1], sc[-1][-200:] if sc else sc)
 
 
 def scenario_pane_and_navigator():
@@ -2573,14 +2627,13 @@ def drag(x1, y1, x2, y2):
 
 
 def scenario_outside_drops():
-    """T8, D7, D45, B15: a text dragged in from another program reaches no
-    trusted view's page: the address field (then Return, which would send
-    what was dropped), a terminal, and the pane. The drag source is the T1
-    spike's source window (a second process), and the source is told no
-    drop happened. The same drag onto a web page reaches it (M5, behaviour
-    5), as text/plain with its text: the claim, and the control that the
-    drags can land. (Files dragged in don't arrive under the test display,
-    so they are not tested.)"""
+    """T8, D7, D45, B15: a text, a file URI and a link dragged in from
+    another program reach no trusted view's page: the address field (then
+    Return, which would send what was dropped), a terminal, and the pane.
+    The drag source is the T1 spike's source window (a second process), and
+    the source is told no drop happened. Each drag is matched to the item
+    the source reports it ended, so a moved layout can't swap them.
+    Control: the same three dragged onto a web page reach it."""
     if not DRAG_SOURCE.exists():
         check("outside drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
@@ -2592,8 +2645,9 @@ def scenario_outside_drops():
     before = set(WORK.glob("events-*.log"))
 
     def drive():
+        seen["start"] = time.time()
         wid = window_id()
-        env = clean_env({"SPIKE_SECONDS": "40"})
+        env = clean_env({"SPIKE_SECONDS": "60"})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
@@ -2611,35 +2665,42 @@ def scenario_outside_drops():
             seen["origins"] = (bo, so)
             if not bo or not so:
                 return
-            start = (so[0] + 100, so[1] + 20)  # "outside text", the source's first item
+            # The source's items, each 40 px tall: text, a file URI, a link.
+            items = {"text": (so[0] + 100, so[1] + 20), "file": (so[0] + 100, so[1] + 60),
+                     "link": (so[0] + 60, so[1] + 100)}
 
             def to(x, y):
                 return (bo[0] + x, bo[1] + y)
+
+            def drags(view, x, y, then=None):
+                for kind, at in items.items():
+                    # A click on the source's empty part first clears any
+                    # selection a drag left, which the next drag would carry
+                    # instead of its item.
+                    xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
+                    time.sleep(0.3)
+                    t0 = time.time()
+                    drag(*at, *to(x, y))
+                    if then:
+                        then()
+                    seen["drags"].append((view, kind, t0, time.time()))
             # 1. Onto the address field, then Return.
-            seen["drags"].append(("bar", time.time()))
-            drag(*start, *to(300, 22))
-            xdo("key", "Return")
-            time.sleep(1.0)
+            drags("bar", 300, 22, lambda: (xdo("key", "Return"), time.sleep(1.0)))
             screenshot("drops-bar")
             # 2. Onto the terminal (New's, shown full width).
-            seen["drags"].append(("terminal", time.time()))
-            drag(*start, *to(300, 600))
-            time.sleep(0.5)
+            drags("terminal", 300, 600, lambda: time.sleep(0.5))
             # 3. Onto the open pane.
             xdo("mousemove", "--window", wid, "25", "22", "click", "1")
             time.sleep(1.0)
-            seen["drags"].append(("pane", time.time()))
-            drag(*start, *to(130, 600))
-            time.sleep(0.5)
+            drags("pane", 130, 600, lambda: time.sleep(0.5))
             xdo("mousemove", "--window", wid, "25", "22", "click", "1")
             time.sleep(0.5)
             # 4. Control: onto a web page, once the script has selected it.
-            if wait_for(before, lambda e: e["event"] == "pane-message" and '"e2"' in e["detail"]["message"], 20) \
+            if wait_for(before, lambda e: e["event"] == "pane-message" and '"e2"' in e["detail"]["message"], 30) \
                     and wait_for(before, loaded("e1"), 8):
                 time.sleep(1.0)
-                seen["drags"].append(("page", time.time()))
-                drag(*start, *to(300, 600))
-                time.sleep(1.0)
+                drags("page", 300, 600, lambda: time.sleep(0.5))
+            seen["end"] = round(time.time() - seen["start"], 1)
         finally:
             if src.poll() is None:
                 os.killpg(src.pid, 15)
@@ -2647,9 +2708,11 @@ def scenario_outside_drops():
                     src.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     os.killpg(src.pid, 9)
-    log = run_browser(None, ms=26000, data_dir=data, during=drive, stop_after=True, extra={
+    # The select comes once the terminal's drags are over (the pane's need
+    # no shown terminal); the run is stopped once the page's drags are done.
+    log = run_browser(None, ms=57000, data_dir=data, during=drive, stop_after=True, extra={
         "UB_TEST_SHELL": BASH,
-        **script(NEW, (17000, "pane", {"type": "select", "row": "e2"}))})
+        **script(NEW, (34000, "pane", {"type": "select", "row": "e2"}))})
     ev = events(log)
     ends = []
     for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
@@ -2659,26 +2722,40 @@ def scenario_outside_drops():
             except json.JSONDecodeError:
                 continue
             if m.get("ev") == "source-dragend":
-                ends.append(m.get("dropEffect"))
-    names = [n for n, _ in seen["drags"]]
-    effects = dict(zip(names, ends)) if len(ends) == len(names) else {}
-    refused = {e["detail"].get("view") for e in ev if e["event"] == "drag-refused"}
-    drops = [q for p, q in reports("drop")]
-    # Controls: every drag was made, and the source saw each one end.
-    check("outside drops: control: all four drags were made", names == ["bar", "terminal", "pane", "page"], seen)
-    check("outside drops: control: the source saw each drag end", len(ends) == len(names), ends)
-    # The claim, and for the trusted views the control that a drop can land.
-    check("text dragged in from another program onto a web page arrives there, typed text/plain, with its text",
-          len(drops) == 1 and "text/plain" in drops[0]["types"].split(",") and drops[0]["text"] == "outside-text",
-          drops)
+                ends.append((m.get("id"), m.get("dropEffect")))
+    names = [(v, k) for v, k, _, _ in seen["drags"]]
+    effects = dict(zip(names, [e for _, e in ends])) if len(ends) == len(names) else {}
+    item_ids = {"text": "s-text", "file": "s-file", "link": "s-link"}
+    refused = [(e["detail"].get("view"), e["t"]) for e in ev if e["event"] == "drag-refused"]
+    from urllib.parse import parse_qs, urlsplit
+    drops = [{k: v[0] for k, v in parse_qs(urlsplit(e["path"]).query, keep_blank_values=True).items()}
+             for e in server_log() if e["path"].startswith("/report/drop")]
+    # Controls: every drag was made, the source saw each one end with the
+    # item it was meant to drag, and the three dragged onto a web page
+    # reached it: the text with its text, the file and the link as a URI
+    # list (WebKit doesn't give the page their text/plain).
+    want = [(v, k) for v in ["bar", "terminal", "pane", "page"] for k in ["text", "file", "link"]]
+    check("outside drops: control: all twelve drags were made (text, a file and a link onto each trusted view "
+          "and onto a page)", names == want, seen)
+    check("outside drops: control: the source saw each drag end, of the item meant (text, file, link)",
+          [i for i, _ in ends] == [item_ids[k] for _, k in names], (ends, names))
+    check("outside drops: control: the text, the file and the link dragged onto a web page reached it",
+          len(drops) == 3 and drops[0].get("text") == "outside-text"
+          and all("text/uri-list" in d.get("types", "").split(",") for d in drops[1:]), drops)
+    # The claim.
     bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
-    check("text dropped on the address field never reaches the bar (Return sends nothing of it)",
-          not any("outside-text" in m for m in bar_msgs), bar_msgs)
-    for view in ["bar", "terminal", "pane"]:
-        check(f"the {view} refuses the outside drag (drag-refused logged)", view in refused, sorted(refused))
-        check(f"the source is told no drop happened on the {view} (dropEffect none, B15)",
-              effects.get(view) == "none", effects)
-    print(f"     (reported, not checked) the source's dropEffect on the web page: {effects.get('page')}")
+    check("nothing dropped on the address field reaches the bar (Return sends none of the text, file or link)",
+          not any(x in m for m in bar_msgs for x in ["outside-text", "/etc/hostname", "example.invalid"]), bar_msgs)
+    for view, kind, t0, t1 in seen["drags"]:
+        if view == "page":
+            continue
+        check(f"the {view} refuses the outside {kind} drag (drag-refused logged during it)",
+              any(v == view and t0 <= t <= t1 for v, t in refused), refused)
+        check(f"the source is told no drop of the {kind} happened on the {view} (dropEffect none, B15)",
+              effects.get((view, kind)) == "none", effects)
+    print(f"     (reported, not checked) the source's dropEffect on the web page: "
+          f"{[effects.get(('page', k)) for k in item_ids]}; the drive ended {seen.get('end')} s after it began, "
+          f"the terminal's drags {round(seen['drags'][5][3] - seen['start'], 1) if len(seen['drags']) > 5 else None} s")
 
 
 # The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop
@@ -4710,8 +4787,9 @@ def scenario_permissions():
     only catch incognito being turned off (with a granting handler it then
     resolves "granted").
 
-    The microphone is not checked: on this machine getUserMedia fails
-    (OverconstrainedError, no capture device) before any permission request,
+    The microphone and the camera are not checked: on this machine
+    getUserMedia fails for each (OverconstrainedError, no capture device;
+    the camera's answer was seen once, 2026-11-10) before any permission request,
     so a check would pass even with an allow-all handler. The page's answer
     is printed as a note. Testing it needs WebKit's mock capture devices in
     the test-hooks build, a src/ change for later.

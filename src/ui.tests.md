@@ -1312,6 +1312,25 @@ fn credentials_in_input_are_kept_for_the_policy_to_refuse() {
 }
 ```
 
+Credentials may hold an `@` themselves, so the host is what follows the
+last `@` in the typed authority. Here the host is an IPv4 address, which is
+an address only when typed as four numbers, so reading it from after the
+first `@` (`home:pw@1.2.3.4`, cut at its colon to `home`) would turn the
+input into a non-address instead of a URL refused for its credentials. This
+fails if `typed_host` looks for the first `@` instead of the last.
+
+```rust
+#[test]
+fn credentials_holding_an_at_end_at_the_last_at() {
+    let got = normalize_input("me@home:pw@1.2.3.4");
+    assert_eq!(host_of(got.as_deref().unwrap_or("")), "1.2.3.4", "{got:?}");
+    assert_eq!(
+        crate::viewer::check(got.as_deref().unwrap(), true),
+        crate::viewer::Decision::Refuse(crate::viewer::Reason::Credentials)
+    );
+}
+```
+
 An `@` after the host, in the path, query or fragment, is part of the
 address, not credentials: such text is an address of the site before the
 `@`, with that path, and its host is never the text after the `@`. Each

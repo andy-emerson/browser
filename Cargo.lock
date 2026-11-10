@@ -2371,6 +2371,7 @@ dependencies = [
  "portable-pty",
  "psl",
  "pulldown-cmark",
+ "quote",
  "regex",
  "serde",
  "serde_json",
