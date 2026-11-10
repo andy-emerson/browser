@@ -696,12 +696,12 @@ threads start.
 
 ```rust
 impl Pty {
-    pub fn spawn<How>(
+    pub fn spawn(
         program: Option<&[&str]>,
         cols: u16,
         rows: u16,
         on_output: impl Fn(Vec<u8>) + Send + 'static,
-        on_exit: impl OnExit<How>,
+        on_exit: impl FnOnce(Ended) + Send + 'static,
     ) -> std::io::Result<Pty> {
         let pair = native_pty_system().openpty(size(cols, rows)).map_err(to_io)?;
         let cmd = shell_command(program);
@@ -746,13 +746,13 @@ whenever it comes, even after the `Pty` has been dropped, and the thread
 lasts as long as the shell does.
 
 ```rust
-fn start_waiter<How>(mut child: Box<dyn Child + Send + Sync>, on_exit: impl OnExit<How>) {
+fn start_waiter(mut child: Box<dyn Child + Send + Sync>, on_exit: impl FnOnce(Ended) + Send + 'static) {
     std::thread::spawn(move || {
         let how = match child.wait() {
             Ok(status) => status.into(),
             Err(e) => Ended::Unknown(e.to_string()),
         };
-        on_exit.ended(how);
+        on_exit(how);
     });
 }
 ```
@@ -951,42 +951,6 @@ impl From<ExitStatus> for Ended {
             Some(signal) => Ended::Signal(signal.to_string()),
             None => Ended::Exited(status.exit_code()),
         }
-    }
-}
-```
-
-#### The exit callback
-
-`spawn` accepts two kinds of exit callback: a closure that takes how the
-shell ended (what `main.md` passes), or one that takes nothing (what most
-tests pass). `OnExit` is the trait both implement. Its type parameter `How`
-exists only to tell the two implementations apart: without it they would be
-two implementations of the same trait for any `F`, which Rust refuses as
-overlapping. With it, the compiler infers `How` from the closure's
-signature.
-
-```rust
-pub trait OnExit<How>: Send + 'static {
-    fn ended(self, how: Ended);
-}
-```
-
-A closure that takes how the shell ended is given it.
-
-```rust
-impl<F: FnOnce(Ended) + Send + 'static> OnExit<Ended> for F {
-    fn ended(self, how: Ended) {
-        self(how)
-    }
-}
-```
-
-A closure that takes nothing is only told that the shell ended.
-
-```rust
-impl<F: FnOnce() + Send + 'static> OnExit<()> for F {
-    fn ended(self, _how: Ended) {
-        self()
     }
 }
 ```

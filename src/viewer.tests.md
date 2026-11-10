@@ -671,7 +671,7 @@ output stays well under `MAX_IN_FLIGHT`.
 ```rust
 fn spawn(argv: &[&str]) -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = mpsc::channel();
-    let pty = Pty::spawn(Some(argv), 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap();
+    let pty = Pty::spawn(Some(argv), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     (Arc::new(pty), rx)
 }
 ```
@@ -718,7 +718,7 @@ fn shell_exit_is_reported_after_its_output() {
         80,
         24,
         move |b| { let _ = tx.send(b); },
-        move || { let _ = exit_tx.send(()); },
+        move |_| { let _ = exit_tx.send(()); },
     )
     .unwrap();
     assert!(collect(&rx, "bye").contains("bye"));
@@ -1926,7 +1926,7 @@ sending its output to a channel.
 ```rust
 fn spawn_default() -> (Pty, mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = mpsc::channel();
-    (Pty::spawn(None, 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap(), rx)
+    (Pty::spawn(None, 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap(), rx)
 }
 ```
 
@@ -1953,7 +1953,7 @@ pause, pauses early, or doesn't wake on `ack`.
 #[test]
 fn output_pauses_until_acknowledged() {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", "yes"]), 80, 24, move |b| { let _ = tx.send(b); }, || {}).unwrap();
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", "yes"]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let read_for = |ms| {
         let mut n = 0;
         let end = Instant::now() + Duration::from_millis(ms);
