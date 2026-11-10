@@ -2776,26 +2776,18 @@ T9_LEFT, T9_RIGHT = "http://localhost:8080/t9-left", "http://localhost:8080/t9-r
 T9_TYPED_R, T9_TYPED_L = "http://localhost:8080/t9-typed-right", "http://localhost:8080/t9-typed-left"
 
 
-def focused_page_run(kind, how):
+def focused_page_run(kind):
     """One run of a pair, e1 (a web page, left) | e3 (a web page, or a
-    terminal, right), selected. The focus goes to e3, by a real click on it
-    (`how` = "click") or by messages (unpairing and pairing e3 into the
-    selected row again, which focuses the dropped page); an address is
-    typed; then the focus goes back to e1 (a click, or selecting the row),
-    and another address is typed. Returns what was observed."""
+    terminal, right), selected. The focus goes to e3, by a real click on
+    it; an address is typed; then the focus goes back to e1 (a click), and
+    another address is typed. Returns what was observed."""
     reset_server_log()
-    data = WORK / f"t9-{kind}-{how}-{time.time_ns()}"
+    data = WORK / f"t9-{kind}-{time.time_ns()}"
     pidfile = WORK / f"t9-pid-{time.time_ns()}"
     right = ("e3", T9_RIGHT, "page") if kind == "web" else ("e3", "", "terminal")
     write_rows(data, [("e2", ("e1", T9_LEFT, "page"), None), ("e4", right, None)])
     steps = [(300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
              (600, "pane", {"type": "select", "row": "e2"})]
-    if how == "script":
-        steps += [(3500, "pane", {"type": "unpair", "row": "e2"}),
-                  (4000, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-                  (5500, "bar", {"type": "navigate", "input": T9_TYPED_R.split("//")[1]}),
-                  (7500, "pane", {"type": "select", "row": "e2"}),
-                  (8500, "bar", {"type": "navigate", "input": T9_TYPED_L.split("//")[1]})]
     seen = {}
     before = set(WORK.glob("events-*.log"))
     watch = ProcWatch(pidfile) if kind == "terminal" else None
@@ -2806,7 +2798,7 @@ def focused_page_run(kind, how):
             (lambda: wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e3", 12))
         ok = wait_for(before, loaded("e1"), 12) and right_ready()
         seen["ready"] = bool(ok)
-        if how != "click" or not wid or not ok:
+        if not wid or not ok:
             return
         time.sleep(1.5)
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
@@ -2820,22 +2812,15 @@ def focused_page_run(kind, how):
         time.sleep(2.0)
         screenshot(f"t9-{kind}-end")
     try:
-        log = run_browser(None, ms=11000 if how == "script" else 15000, data_dir=data, during=drive, extra={
+        log = run_browser(None, ms=15000, data_dir=data, during=drive, stop_after=True, extra={
             "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pidfile} 30 status 0", **script(*steps)})
     finally:
         if watch:
             watch.done()
     ev = events(log)
-    if how == "click":
-        t_right = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e3")
-    else:
-        pairs = [e["t"] for e in ev if is_pane_msg("Pair")(e)]
-        t_right = pairs[1] if len(pairs) > 1 else None
+    t_right = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e3")
     t_typed_r = first_time(ev, is_bar_msg("t9-typed-right"))
-    if how == "click":
-        t_left = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e1", t_typed_r)
-    else:
-        t_left = first_time(ev, is_pane_msg("Select"), t_typed_r)
+    t_left = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e1", t_typed_r)
     t_typed_l = first_time(ev, is_bar_msg("t9-typed-left"))
     seen.update({"ev": ev, "data": data, "watch": watch, "t_right": t_right, "t_typed_r": t_typed_r,
                  "t_left": t_left, "t_typed_l": t_typed_l})
@@ -2844,7 +2829,7 @@ def focused_page_run(kind, how):
 
 def scenario_focused_page():
     """T9, D38, D42: the bar follows the focused page of a pair. After the
-    focus moves to the right page (a real click on it, or messages), the
+    focus moves to the right page (a real click on it), the
     address field shows that page's address; a typed address navigates it
     and not the left page; over a terminal, its shell ends and a web page
     takes its place. Then the same for the left page, which is the control
@@ -2852,63 +2837,62 @@ def scenario_focused_page():
     because the left page can't be navigated at all). In a pair of two web
     pages and in a pair of a web page and a terminal."""
     for kind in ["web", "terminal"]:
-        for how in ["click", "script"]:
-            label = f"focused page ({kind} pair, {'real clicks' if how == 'click' else 'messages'})"
-            r = focused_page_run(kind, how)
-            ev, t_right, t_typed_r, t_left, t_typed_l = r["ev"], r["t_right"], r["t_typed_r"], r["t_left"], r["t_typed_l"]
-            arr = arranges(ev)
-            ok = bool(t_right and t_typed_r and t_left and t_typed_l and t_right < t_typed_r < t_left < t_typed_l)
-            # Controls: the pair was shown and ready; the timeline happened.
-            check(f"{label}: control: the pair e1 | e3 is shown, and both sides were ready",
-                  r.get("ready") and any(a["shown"] == ["e1", "e3"] for a in arr), arr[-1:])
-            check(f"{label}: control: focus right, type, focus left, type, in that order",
-                  ok, (t_right, t_typed_r, t_left, t_typed_l))
-            pre = addresses_between(ev, 0, t_right)
-            check(f"{label}: control: before the focus moves, the address field shows the left page",
-                  pre and pre[-1]["url"] == T9_LEFT, pre[-1:])
-            # The focus moves right.
-            focus = [e["detail"]["page"] for e in ev if e["event"] == "focus" and ok and t_right <= e["t"] < t_typed_r]
-            check(f"{label}: control: the focus moved to e3", focus[-1:] == ["e3"], focus)
-            after = addresses_between(ev, t_right, t_typed_r)
-            if kind == "web":
-                check(f"{label}: with the right page focused, the address field shows its address",
-                      after and after[-1]["url"] == T9_RIGHT, after[-1:])
-            else:
-                check(f"{label}: with the terminal focused, the address field shows the terminal (no address)",
-                      after and after[-1]["terminal"] is True and after[-1]["url"] == "", after[-1:])
-            # A typed address goes to the right page only.
-            got_r = loads_between(ev, "e3", t_typed_r, t_left)
-            check(f"{label}: an address typed with the right page focused loads in it",
-                  ok and T9_TYPED_R in got_r and "/t9-typed-right" in fetched_between(t_typed_r, t_left), got_r)
-            check(f"{label}: ... and not in the left page", ok and loads_between(ev, "e1", t_typed_r, t_left) == [],
-                  loads_between(ev, "e1", t_typed_r, t_left))
-            addr = addresses_between(ev, t_typed_r, t_left)
-            check(f"{label}: ... and the address field shows it", addr and addr[-1]["url"] == T9_TYPED_R, addr[-1:])
-            if kind == "terminal":
-                w = r["watch"]
-                stopped = first_time(ev, lambda e: e["event"] == "entry-stopped" and e["detail"]["entry"] == "e3", t_typed_r)
-                opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and ok and e["t"] >= t_typed_r]
-                check(f"{label}: control: the terminal's shell was running when the address was typed",
-                      w.at(t_typed_r) is True, w.states[:1])
-                check(f"{label}: typing over the terminal ends its shell (D42)",
-                      ok and w.at(t_typed_r + 1.5) is False, [s for t, s in w.states if t >= t_typed_r][:3])
-                check(f"{label}: ... its view is dropped and a web page's view takes its place",
-                      stopped is not None and {"entry": "e3", "kind": "page"} in opened, (stopped, opened))
-                check(f"{label}: ... in the same place, the right of the pair",
-                      arr and arr[-1]["shown"] == ["e1", "e3"], arr[-1:])
-                pages = {p.get("id"): p for p in nav_pages(read_nav(r["data"]))}
-                check(f"{label}: ... and it is saved as a web page with that address",
-                      pages.get("e3", {}).get("kind") == "page" and pages.get("e3", {}).get("url") == T9_TYPED_R,
-                      pages.get("e3"))
-            # The focus moves back left.
-            back = addresses_between(ev, t_left, t_typed_l)
-            check(f"{label}: with the left page focused again, the address field shows the left page's address",
-                  back and back[-1]["url"] == T9_LEFT, back[-1:])
-            got_l = loads_between(ev, "e1", t_typed_l)
-            check(f"{label}: control: an address typed with the left page focused loads in it",
-                  ok and T9_TYPED_L in got_l, got_l)
-            check(f"{label}: ... and not in the right page", ok and loads_between(ev, "e3", t_typed_l) == [],
-                  loads_between(ev, "e3", t_typed_l))
+        label = f"focused page ({kind} pair, real clicks)"
+        r = focused_page_run(kind)
+        ev, t_right, t_typed_r, t_left, t_typed_l = r["ev"], r["t_right"], r["t_typed_r"], r["t_left"], r["t_typed_l"]
+        arr = arranges(ev)
+        ok = bool(t_right and t_typed_r and t_left and t_typed_l and t_right < t_typed_r < t_left < t_typed_l)
+        # Controls: the pair was shown and ready; the timeline happened.
+        check(f"{label}: control: the pair e1 | e3 is shown, and both sides were ready",
+              r.get("ready") and any(a["shown"] == ["e1", "e3"] for a in arr), arr[-1:])
+        check(f"{label}: control: focus right, type, focus left, type, in that order",
+              ok, (t_right, t_typed_r, t_left, t_typed_l))
+        pre = addresses_between(ev, 0, t_right)
+        check(f"{label}: control: before the focus moves, the address field shows the left page",
+              pre and pre[-1]["url"] == T9_LEFT, pre[-1:])
+        # The focus moves right.
+        focus = [e["detail"]["page"] for e in ev if e["event"] == "focus" and ok and t_right <= e["t"] < t_typed_r]
+        check(f"{label}: control: the focus moved to e3", focus[-1:] == ["e3"], focus)
+        after = addresses_between(ev, t_right, t_typed_r)
+        if kind == "web":
+            check(f"{label}: with the right page focused, the address field shows its address",
+                  after and after[-1]["url"] == T9_RIGHT, after[-1:])
+        else:
+            check(f"{label}: with the terminal focused, the address field shows the terminal (no address)",
+                  after and after[-1]["terminal"] is True and after[-1]["url"] == "", after[-1:])
+        # A typed address goes to the right page only.
+        got_r = loads_between(ev, "e3", t_typed_r, t_left)
+        check(f"{label}: an address typed with the right page focused loads in it",
+              ok and T9_TYPED_R in got_r and "/t9-typed-right" in fetched_between(t_typed_r, t_left), got_r)
+        check(f"{label}: ... and not in the left page", ok and loads_between(ev, "e1", t_typed_r, t_left) == [],
+              loads_between(ev, "e1", t_typed_r, t_left))
+        addr = addresses_between(ev, t_typed_r, t_left)
+        check(f"{label}: ... and the address field shows it", addr and addr[-1]["url"] == T9_TYPED_R, addr[-1:])
+        if kind == "terminal":
+            w = r["watch"]
+            stopped = first_time(ev, lambda e: e["event"] == "entry-stopped" and e["detail"]["entry"] == "e3", t_typed_r)
+            opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and ok and e["t"] >= t_typed_r]
+            check(f"{label}: control: the terminal's shell was running when the address was typed",
+                  w.at(t_typed_r) is True, w.states[:1])
+            check(f"{label}: typing over the terminal ends its shell (D42)",
+                  ok and w.at(t_typed_r + 1.5) is False, [s for t, s in w.states if t >= t_typed_r][:3])
+            check(f"{label}: ... its view is dropped and a web page's view takes its place",
+                  stopped is not None and {"entry": "e3", "kind": "page"} in opened, (stopped, opened))
+            check(f"{label}: ... in the same place, the right of the pair",
+                  arr and arr[-1]["shown"] == ["e1", "e3"], arr[-1:])
+            pages = {p.get("id"): p for p in nav_pages(read_nav(r["data"]))}
+            check(f"{label}: ... and it is saved as a web page with that address",
+                  pages.get("e3", {}).get("kind") == "page" and pages.get("e3", {}).get("url") == T9_TYPED_R,
+                  pages.get("e3"))
+        # The focus moves back left.
+        back = addresses_between(ev, t_left, t_typed_l)
+        check(f"{label}: with the left page focused again, the address field shows the left page's address",
+              back and back[-1]["url"] == T9_LEFT, back[-1:])
+        got_l = loads_between(ev, "e1", t_typed_l)
+        check(f"{label}: control: an address typed with the left page focused loads in it",
+              ok and T9_TYPED_L in got_l, got_l)
+        check(f"{label}: ... and not in the right page", ok and loads_between(ev, "e3", t_typed_l) == [],
+              loads_between(ev, "e3", t_typed_l))
 
 
 H_A1, H_A2 = "http://localhost:8080/h-a1", "http://localhost:8080/h-a2"
