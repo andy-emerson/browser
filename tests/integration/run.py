@@ -4804,6 +4804,12 @@ def build():
     check(f"the test-hooks binary builds (cargo build --features {TEST_HOOKS_FEATURE})", hooks.returncode == 0,
           hooks.stderr[-600:])
     HOOKS_BUILT["ok"] = hooks.returncode == 0
+    # tests/test_hooks.rs in the test-hooks build: it holds every hook, so the
+    # plain build's search for them (in `cargo test`) can't pass vacuously.
+    t = subprocess.run(["cargo", "test", "--features", TEST_HOOKS_FEATURE, "--test", "test_hooks"],
+                       cwd=ROOT, capture_output=True, text=True)
+    check(f"the test-hooks build holds every hook (cargo test --features {TEST_HOOKS_FEATURE} --test test_hooks)",
+          t.returncode == 0, (t.stdout + t.stderr)[-1500:])
     if hooks.returncode != 0:
         # The failed build leaves the plain binary at BIN.
         print("     (running the scenarios with the plain binary)")
