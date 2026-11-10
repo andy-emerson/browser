@@ -263,7 +263,9 @@ New adds a terminal row. A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
 place stay, and with an empty title until the engine reports one; `half`
 picks the page, as in `focused_page`. With nothing selected it adds a page
-row.
+row. Both add a single row the same way (`push`): at the end, at the top
+level, selected and focused, and return its page's id. The page's id is
+taken first, then the row's.
 
 ```rust
 impl Navigator {
@@ -280,15 +282,7 @@ impl Navigator {
         *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
         Typed::Navigated { page: p.id.clone() }
     }
-}
-```
 
-Both add a single row the same way: at the end, at the top level, selected
-and focused, and return its page's id. The page's id is taken first, then
-the row's.
-
-```rust
-impl Navigator {
     fn push(&mut self, kind: Kind, url: &str) -> String {
         let page = self.new_id();
         let id = self.new_id();
@@ -322,6 +316,10 @@ the target row is selected, or the page's old row was selected and
 disappears, the selection is the target, focused on the dropped page. If
 the old row was a selected pair, the selection stays on it, now a single
 row. Removing the old row moves the target up by one if it came after.
+Unpairing splits a pair into two rows in its place, left first. The left
+page stays in the original row, which keeps its id, so a selected pair
+stays selected; the right page goes into a new row, with a new id, in the
+same folder.
 
 ```rust
 impl Navigator {
@@ -343,16 +341,7 @@ impl Navigator {
         self.refocus();
         true
     }
-}
-```
 
-Unpairing splits a pair into two rows in its place, left first. The left
-page stays in the original row, which keeps its id, so a selected pair stays
-selected; the right page goes into a new row, with a new id, in the same
-folder.
-
-```rust
-impl Navigator {
     pub fn unpair(&mut self, row: &str) -> bool {
         let Some(i) = self.index(row) else { return false };
         let Some(right) = self.rows[i].right.take() else { return false };
@@ -365,7 +354,10 @@ impl Navigator {
 ```
 
 Closing removes a page, and with it a row left empty; `refocus` then
-leaves nothing selected if that row was the selected one.
+leaves nothing selected if that row was the selected one. `take` takes a
+page out of row `i`, for pairing and closing: from a pair, the page left
+behind ends up on the left; from a single-page row, the row goes. It
+returns the page and whether the row went; nothing else works that out.
 
 ```rust
 impl Navigator {
@@ -375,15 +367,7 @@ impl Navigator {
         self.refocus();
         true
     }
-}
-```
 
-Taking a page out of row `i`, for pairing and closing: from a pair, the page
-left behind ends up on the left; from a single-page row, the row goes. It
-returns the page and whether the row went; nothing else works that out.
-
-```rust
-impl Navigator {
     fn take(&mut self, i: usize, page: &str) -> (Page, bool) {
         let row = &mut self.rows[i];
         match row.right.take() {
@@ -401,6 +385,8 @@ After any change to the rows or the focus, `refocus` applies the focus rule
 in one place: a selected row that has gone leaves nothing selected, and a
 selected single row is focused on Left. So the selected row always exists,
 which `focus_at` relies on, and Right is focused only in a pair.
+`focus_at` gives the selected row's place in the list and the focused
+side, for the operations that act on the focused page.
 
 ```rust
 impl Navigator {
@@ -410,14 +396,7 @@ impl Navigator {
             Some((row, if pair { side } else { Side::Left }))
         });
     }
-}
-```
 
-`focus_at` gives the selected row's place in the list and the focused side,
-for the operations that act on the focused page.
-
-```rust
-impl Navigator {
     fn focus_at(&self) -> Option<(usize, Side)> {
         let (row, side) = self.selected.as_ref()?;
         Some((self.index(row).expect("the selected row exists"), *side))
@@ -455,7 +434,9 @@ A new id is `e` and the next number, for rows and pages alike. An id is
 valid only while its number has at most nine digits, so it is the highest
 loaded id that decides how far new ids stay valid; a file whose highest id
 leaves no room for a new row's two ids is refused when it is read
-(`continues`, under the file below, B12).
+(`continues`, under the file below, B12). Every operation finds rows and
+pages by id: a row's place by its id, the place of the row holding a page,
+and whether a row is the selected one.
 
 ```rust
 impl Navigator {
@@ -463,14 +444,7 @@ impl Navigator {
         self.next += 1;
         format!("e{}", self.next - 1)
     }
-}
-```
 
-Every operation finds rows and pages by id: a row's place by its id, the
-place of the row holding a page, and whether a row is the selected one.
-
-```rust
-impl Navigator {
     fn index(&self, row: &str) -> Option<usize> {
         self.rows.iter().position(|r| r.id == row)
     }
@@ -506,7 +480,8 @@ Both setters return whether anything changed, which main uses to know the
 rows need saving. An unknown id is no change. A URL over the limit is
 refused whole, not cut, and the page keeps its old one. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
-changed only once, and one that is empty after trimming is ignored.
+changed only once, and one that is empty after trimming is ignored. Both
+find the page with an id, on either side of any row, with `page_mut`.
 
 ```rust
 impl Navigator {
@@ -530,13 +505,7 @@ impl Navigator {
             _ => false,
         }
     }
-}
-```
 
-The page with an id, on either side of any row, for changing it.
-
-```rust
-impl Navigator {
     fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.rows.iter_mut().flat_map(|r| std::iter::once(&mut r.left).chain(&mut r.right)).find(|p| p.id == id)
     }
@@ -1384,6 +1353,8 @@ When a load commits, its URL is the page showing, and the mark is used up.
 set, or this is the view's first commit. A page's own navigation that
 commits while the user's is still pending is reported as the user's too;
 the caller only saves the navigator for it, which is harmless.
+`user_started` sets the mark, and `cancel` clears it, for a stopped or
+failed load. `committed` gives the page showing, if any.
 
 ```rust
 impl ViewNavigator {
@@ -1392,14 +1363,7 @@ impl ViewNavigator {
         self.committed = Some(url.to_string());
         std::mem::take(&mut self.user) || first
     }
-}
-```
 
-`user_started` sets the mark, and `cancel` clears it, for a stopped or
-failed load.
-
-```rust
-impl ViewNavigator {
     pub fn user_started(&mut self) {
         self.user = true;
     }
@@ -1407,13 +1371,7 @@ impl ViewNavigator {
     pub fn cancel(&mut self) {
         self.user = false;
     }
-}
-```
 
-`committed` gives the page showing, if any.
-
-```rust
-impl ViewNavigator {
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
     }
@@ -1458,7 +1416,13 @@ impl Navigator {
 ```
 
 `from_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know.
+format, and refuses any version it doesn't know. A version-2 file has
+every id checked, row or page. `from_rows` leaves nothing selected, and
+`continues` checks last that the navigator can make new ids. A version-1
+file has its page ids checked, and gives the converted rows their ids only
+after `from_rows` has counted the page ids, so a row's new id is no
+page's. `continues` checks the navigator last, so the converted rows' ids
+count too.
 
 ```rust
 impl Navigator {
@@ -1469,30 +1433,13 @@ impl Navigator {
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
-}
-```
 
-A version-2 file has every id checked, row or page. `from_rows` leaves
-nothing selected, and `continues` checks last that the navigator can make
-new ids.
-
-```rust
-impl Navigator {
     fn from_version_2(text: &str) -> Result<Navigator, Damaged> {
         let file: File = toml::from_str(text).map_err(damaged)?;
         check_ids(file.rows.iter().flat_map(Row::ids))?;
         continues(Navigator::from_rows(file.rows))
     }
-}
-```
 
-A version-1 file has its page ids checked, and gives the converted rows
-their ids only after `from_rows` has counted the page ids, so a row's new id
-is no page's. `continues` checks the navigator last, so the converted rows'
-ids count too.
-
-```rust
-impl Navigator {
     fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
         let file: Version1 = toml::from_str(text).map_err(damaged)?;
         let rows: Vec<Row> = file
