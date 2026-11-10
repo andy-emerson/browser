@@ -564,6 +564,7 @@ def scenario_local_network_guard():
         check("a local app reaches the local network by a .local name over HTTPS (D20)",
               "/sub/lan-https-from-local" in p, p)
         check("a local app may open a WebSocket to itself", "/sub/ws-local-own" in p, p)
+        check("a local app may frame a local page", "/sub/frame-local-own" in p, p)
         # No trusted part is involved, so it is left alone; D9's HTTPS rule is
         # for pages navigated to, not a page's own subresources.
         check("a local app's plain-HTTP subresource to a public site loads", "/sub/http-from-local" in p, p)

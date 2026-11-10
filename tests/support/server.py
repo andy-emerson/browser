@@ -149,7 +149,8 @@ fetch('/report/popup-noclick-' + (w ? 'opened' : 'refused'));
 fetch('http://nas:8080/sub/lan-fetch-from-local').catch(() => {});
 fetch('http://localhost:8080/sub/local-own-lan-ctl').catch(() => {});
 try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
-</script>""",
+</script>
+<iframe src="http://localhost:8080/sub/frame-local-own"></iframe>""",
     "/closer": """<!doctype html><title>closer</title><script>
 addEventListener('load', () => setTimeout(() => window.close(), 300));</script>""",
     "/bridge-probe": """<!doctype html><title>bridge probe</title><script>

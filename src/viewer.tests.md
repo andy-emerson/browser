@@ -241,20 +241,21 @@ fn matches(pattern: &str, url: &str) -> bool {
 }
 ```
 
-`blocked` decides whether an image that the page `top` loads from `target`
-is blocked. It goes through the rules in order, as WebKit does, skipping
-those whose resource types don't include images, whose URL filter doesn't
-match, or whose `if-top-url` patterns don't match the top page. A `block`
-sets the result and an `ignore-previous-rules` clears it. Images stand for
-every subresource type, which the same patterns cover.
+`blocked` decides whether a load of `kind` that the page `top` makes from
+`target` is blocked: `"image"`, standing for every subresource type, which
+the same patterns cover, or `"document"`, a document in a child frame. It
+goes through the rules in order, as WebKit does, skipping those whose
+resource types don't include `kind`, whose URL filter doesn't match, or
+whose `if-top-url` patterns don't match the top page. A `block` sets the
+result and an `ignore-previous-rules` clears it.
 
 ```rust
-fn blocked(target: &str, top: &str) -> bool {
+fn blocked(kind: &str, target: &str, top: &str) -> bool {
     let mut blocked = false;
     for rule in rules() {
         let t = &rule["trigger"];
         let types: Vec<&str> = t["resource-type"].as_array().map_or(vec![], |a| a.iter().filter_map(|v| v.as_str()).collect());
-        if !types.is_empty() && !types.contains(&"image") {
+        if !types.is_empty() && !types.contains(&kind) {
             continue;
         }
         if !matches(t["url-filter"].as_str().unwrap(), target) {
@@ -408,7 +409,10 @@ const TARGETS: &[&str] = &[
 ];
 ```
 
-The rules block exactly what the guard refuses, over the whole grid. WebKit
+The rules block exactly what the guard refuses, over the whole grid, for a
+subresource and for a framed document alike (a frame is judged as a
+subresource). So the local-app exception must come after every block,
+the frame blocks too. WebKit
 hands the rules a URL in its standard form, so the model matches the rules
 against the parsed URL's text (`[::ffff:127.0.0.1]` becomes
 `[::ffff:7f00:1]`, `127.1` becomes `127.0.0.1`).
@@ -416,8 +420,8 @@ against the parsed URL's text (`[::ffff:127.0.0.1]` becomes
 The first assertion is the control: the grid holds many requests of each
 answer, so it can't pass by refusing everything or nothing. The second
 fails on any pair where the rules block what the guard allows (a local app
-cut off from its network, or a public site blocked), or let through what it
-refuses.
+cut off from its network or from framing a local page, or a public site
+blocked), or let through what it refuses.
 
 ```rust
 #[test]
@@ -434,8 +438,10 @@ fn the_rules_block_exactly_what_the_guard_refuses() {
             } else {
                 allowed += 1;
             }
-            if want != blocked(t.as_str(), top_url.as_str()) {
-                mismatches.push(format!("{} from {top}: guard refuses={want}, rules block={}", t.as_str(), !want));
+            for kind in ["image", "document"] {
+                if want != blocked(kind, t.as_str(), top_url.as_str()) {
+                    mismatches.push(format!("{kind} {} from {top}: guard refuses={want}, rules block={}", t.as_str(), !want));
+                }
             }
         }
     }
