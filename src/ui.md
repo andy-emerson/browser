@@ -1,31 +1,714 @@
 # UI: where the viewers are, how they look, and what the user controls
 
-This is the UI part of the browser (`WHAT.md`, "The four parts"): the
-address field's text, the navigator's rows and their file, the layout of
-the views, the messages from the bar, the pane and the terminals, and the
-mark of a navigation the user started. It is the library module `ui`, and
-its sections below were modules of their own before the code was put in
-four parts (D62).
+This is the UI part of the browser (`WHAT.md`, "The four parts"). It decides
+where the viewers are, how they look and what the user controls, and never
+what is inside a viewer. It is the library module `ui`: plain Rust with no
+window and no web view, so all of it is tested directly (`ui.tests.md`), and
+`main.md` wires it to the views.
 
-## Address: the address field's two directions
+What the user does arrives in main as an event, and main asks this part
+what it means:
+
+1. **The navigator** is the list of rows in the menu pane and the rules for
+   changing it: which row is selected, which half has the focus, and how
+   rows are made, rearranged and closed. Main calls its operations and
+   builds and places the views from what it then holds.
+2. **The address field** goes both ways. Text the user typed is shaped
+   into a URL to load (`normalize_input`), and the URL the engine reports is
+   split for display, with its registrable domain emphasized (`display`).
+3. **The layout** turns the window's size, whether the pane is open, and
+   what the selected row holds into a rectangle for each view
+   (`arrange`), and turns a drag of the divider into the split's new ratio
+   (`ratio_at`).
+4. **The messages** from the navigation bar, the menu pane and each
+   terminal are parsed into a closed set before main acts on them
+   (`parse`, `parse_pane`, `parse_terminal`).
+5. **The state sent back** to the bar and the pane is what they display
+   (`ChromeState`, `PaneState`).
+6. **The user's navigation** is marked on each content view
+   (`ViewNavigator`), so that main saves the navigator when a navigation the
+   user started commits (D58).
+7. **The file** is `navigator.toml`, which the rows are saved in and read
+   back from (`to_toml`, `from_toml`).
+
+The sections below follow that order.
+
+## The navigator
+
+The navigator is the list in the menu pane: rows, in the user's order, each
+holding one or two pages, a page being a web page or a terminal (D37). This
+section is that list as data, together with the rules for which row is
+selected, which half of it has the focus, and how the user rearranges it.
+It holds no views.
+
+The rules it implements:
+
+- **Rows.** A row holds one or two pages, never more. Its left page is
+  always there; its right page is optional, so a row can't be empty either.
+  Left in the row is left on screen (D37).
+- **Selection.** At most one row is selected and shown. A new navigator, and
+  one loaded from the file, has none selected: the empty view (D54).
+- **Focus.** The focus is the left or right half of the selected row, the
+  half clicked last. A single-page row counts as both sides, and its focus
+  is Left. Selecting another row puts the focus on its left; pairing a page
+  into the selected row puts it on the dropped page. The focus is runtime
+  state only and is never saved (D38).
+- **New.** New makes a terminal in a new row at the end, selects it, and
+  focuses it (D43).
+- **A typed URL.** With a row selected, a typed URL navigates the focused
+  page, even a terminal, which then becomes a web page (D42). With none
+  selected, it makes a new page row at the end, selected and focused.
+- **Rearranging.** A row can be moved to another place in the list. A page
+  can be paired into a single-page row on either side, leaving its old row;
+  a pair can be unpaired into two rows, left first (D40). Pairing works only
+  within a folder until folders are managed (G15).
+- **Closing.** Closing removes a page. A row left empty disappears, and if it
+  was the selected row nothing is selected afterwards (D41, D54).
+- **Ids.** Every page and every row has an id unique among the current rows.
+  A new id never repeats one already present.
+- **Titles and URLs** come from web pages, so they are bounded before they
+  are kept.
+
+An operation given an id it doesn't know changes nothing and reports false.
+
+### Pages and rows
+
+Pages and rows are saved in the file as they are, so they derive serde's
+traits.
+
+```rust
+use serde::{Deserialize, Serialize};
+```
+
+A page is a web page or a terminal. In the file, the kind is written in lower
+case.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Page,
+    Terminal,
+}
+```
+
+The two halves of a row, which the focus and pairing name. The pane names a
+side in lower case (`PaneMessage::Pair`, under the messages below).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Left,
+    Right,
+}
+```
+
+A page has an id, a title, a URL and its kind. Every field is required in
+the file, and a key the format doesn't define makes the file damaged
+(`deny_unknown_fields`).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub kind: Kind,
+}
+```
+
+A row has an id, its folder (a folder's name, or empty for the top level),
+and one or two pages. The left page is a field, not an option, which is what
+makes an empty row impossible; the right page is the only field the file
+may leave out.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    pub id: String,
+    pub folder: String,
+    pub left: Page,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<Page>,
+}
+```
+
+`pages` gives a row's pages, left first, and `ids` every id a row holds, its
+own first. Every search below for a page goes through `pages`, so no search
+can forget the right half.
+
+```rust
+impl Row {
+    pub fn pages(&self) -> impl Iterator<Item = &Page> {
+        std::iter::once(&self.left).chain(&self.right)
+    }
+
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.id).chain(self.pages().map(|p| &p.id))
+    }
+}
+```
+
+### The navigator itself
+
+The navigator holds the rows, the selected row's id with the side that has
+the focus, and the number the next new id will use. The selection and the
+focus are one `Option`, so with nothing selected there is no focus to go
+stale, and `focus()` says Left. The fields are private, so every change goes
+through the operations below and their rules.
+
+```rust
+#[derive(Debug)]
+pub struct Navigator {
+    rows: Vec<Row>,
+    selected: Option<(String, Side)>,
+    next: u64,
+}
+```
+
+A navigator is made empty, or from rows (as the file is read), with nothing
+selected either way. `next` starts above the highest number among the ids of
+the form `valid_id` accepts, so no new id repeats a present one; ids of
+other forms can't collide with it.
+
+```rust
+impl Navigator {
+    pub fn new() -> Self {
+        Navigator::from_rows(Vec::new())
+    }
+
+    pub fn from_rows(rows: Vec<Row>) -> Self {
+        let next = rows
+            .iter()
+            .flat_map(Row::ids)
+            .filter(|id| valid_id(id))
+            .filter_map(|id| id[1..].parse::<u64>().ok())
+            .max()
+            .map_or(1, |n| n + 1);
+        Navigator { rows, selected: None, next }
+    }
+}
+```
+
+What is shown: the rows in order, the selected row, the side with the
+focus, the focused page, and a page by id. Main reads these to build the
+pane's state and to place the views.
+
+```rust
+impl Navigator {
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_ref().map(|(row, _)| row.as_str())
+    }
+
+    pub fn focus(&self) -> Side {
+        self.selected.as_ref().map_or(Side::Left, |(_, side)| *side)
+    }
+
+    pub fn focused_page(&self) -> Option<&Page> {
+        let (i, side) = self.focus_at()?;
+        let r = &self.rows[i];
+        Some(half(side, &r.left, r.right.as_ref()))
+    }
+
+    pub fn page(&self, id: &str) -> Option<&Page> {
+        self.rows.iter().flat_map(Row::pages).find(|p| p.id == id)
+    }
+}
+```
+
+### Selecting and clicking
+
+`select` shows a row, with the focus on its left, and says whether the row
+exists. `click` moves the focus to the half clicked; `refocus` then puts a
+single row's focus back on Left, so a click on the right of a single row
+leaves nothing behind to decide the focus later.
+
+```rust
+impl Navigator {
+    pub fn select(&mut self, row: &str) -> bool {
+        let known = self.index(row).is_some();
+        if known {
+            self.selected = Some((row.to_string(), Side::Left));
+        }
+        known
+    }
+
+    pub fn click(&mut self, side: Side) {
+        if let Some((_, focus)) = &mut self.selected {
+            *focus = side;
+        }
+        self.refocus();
+    }
+}
+```
+
+### New and a typed URL
+
+`typed` says which page a typed URL went to, so main knows which view to
+load it in: the focused page, or a new page in a new row.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    Navigated { page: String },
+    NewRow { page: String },
+}
+```
+
+New adds a terminal row. A typed URL with a row selected replaces the
+focused page with a web page of that URL, keeping its id so its view and its
+place stay, and with an empty title until the engine reports one; `half`
+picks the page, as in `focused_page`. With nothing selected it adds a page
+row.
+
+```rust
+impl Navigator {
+    pub fn new_terminal(&mut self) -> String {
+        self.push(Kind::Terminal, "")
+    }
+
+    pub fn typed(&mut self, url: &str) -> Typed {
+        let Some((i, side)) = self.focus_at() else {
+            return Typed::NewRow { page: self.push(Kind::Page, url) };
+        };
+        let r = &mut self.rows[i];
+        let p = half(side, &mut r.left, r.right.as_mut());
+        *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
+        Typed::Navigated { page: p.id.clone() }
+    }
+}
+```
+
+Both add a single row the same way: at the end, at the top level, selected
+and focused, and return its page's id. The page's id is taken first, then
+the row's.
+
+```rust
+impl Navigator {
+    fn push(&mut self, kind: Kind, url: &str) -> String {
+        let page = self.new_id();
+        let id = self.new_id();
+        let left = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind };
+        self.rows.push(Row { id: id.clone(), folder: String::new(), left, right: None });
+        self.selected = Some((id, Side::Left));
+        page
+    }
+}
+```
+
+### Rearranging and closing
+
+`move_row` puts a row at place `to` in the list after the move, clamped to
+the last place. The selection names the row by id, so it follows the row.
+
+```rust
+impl Navigator {
+    pub fn move_row(&mut self, row: &str, to: usize) -> bool {
+        let Some(i) = self.index(row) else { return false };
+        let r = self.rows.remove(i);
+        self.rows.insert(to.min(self.rows.len()), r);
+        true
+    }
+}
+```
+
+Pairing drops a page into a single-page row, on the side given, and is
+refused into a pair, into the page's own row, and across folders (G15). If
+the target row is selected, or the page's old row was selected and
+disappears, the selection is the target, focused on the dropped page. If
+the old row was a selected pair, the selection stays on it, now a single
+row. Removing the old row moves the target up by one if it came after.
+
+```rust
+impl Navigator {
+    pub fn pair(&mut self, page: &str, into_row: &str, side: Side) -> bool {
+        let (Some(from), Some(into)) = (self.row_of(page), self.index(into_row)) else { return false };
+        if from == into || self.rows[into].right.is_some() || self.rows[from].folder != self.rows[into].folder {
+            return false;
+        }
+        let from_id = self.rows[from].id.clone();
+        let (p, gone) = self.take(from, page);
+        let t = &mut self.rows[into - usize::from(gone && from < into)];
+        t.right = Some(match side {
+            Side::Left => std::mem::replace(&mut t.left, p),
+            Side::Right => p,
+        });
+        if self.is_selected(into_row) || (gone && self.is_selected(&from_id)) {
+            self.selected = Some((into_row.to_string(), side));
+        }
+        self.refocus();
+        true
+    }
+}
+```
+
+Unpairing splits a pair into two rows in its place, left first. The left
+page stays in the original row, which keeps its id, so a selected pair stays
+selected; the right page goes into a new row, with a new id, in the same
+folder.
+
+```rust
+impl Navigator {
+    pub fn unpair(&mut self, row: &str) -> bool {
+        let Some(i) = self.index(row) else { return false };
+        let Some(right) = self.rows[i].right.take() else { return false };
+        let new = Row { id: self.new_id(), folder: self.rows[i].folder.clone(), left: right, right: None };
+        self.rows.insert(i + 1, new);
+        self.refocus();
+        true
+    }
+}
+```
+
+Closing removes a page, and with it a row left empty; `refocus` then
+leaves nothing selected if that row was the selected one.
+
+```rust
+impl Navigator {
+    pub fn close(&mut self, page: &str) -> bool {
+        let Some(i) = self.row_of(page) else { return false };
+        self.take(i, page);
+        self.refocus();
+        true
+    }
+}
+```
+
+Taking a page out of row `i`, for pairing and closing: from a pair, the page
+left behind ends up on the left; from a single-page row, the row goes. It
+returns the page and whether the row went; nothing else works that out.
+
+```rust
+impl Navigator {
+    fn take(&mut self, i: usize, page: &str) -> (Page, bool) {
+        let row = &mut self.rows[i];
+        match row.right.take() {
+            Some(p) if p.id == page => (p, false),
+            Some(p) => (std::mem::replace(&mut row.left, p), false),
+            None => (self.rows.remove(i).left, true),
+        }
+    }
+}
+```
+
+### The focus rule
+
+After any change to the rows or the focus, `refocus` applies the focus rule
+in one place: a selected row that has gone leaves nothing selected, and a
+selected single row is focused on Left. So the selected row always exists,
+which `focus_at` relies on, and Right is focused only in a pair.
+
+```rust
+impl Navigator {
+    fn refocus(&mut self) {
+        self.selected = self.selected.take().and_then(|(row, side)| {
+            let pair = self.rows[self.index(&row)?].right.is_some();
+            Some((row, if pair { side } else { Side::Left }))
+        });
+    }
+}
+```
+
+`focus_at` gives the selected row's place in the list and the focused side,
+for the operations that act on the focused page.
+
+```rust
+impl Navigator {
+    fn focus_at(&self) -> Option<(usize, Side)> {
+        let (row, side) = self.selected.as_ref()?;
+        Some((self.index(row).expect("the selected row exists"), *side))
+    }
+}
+```
+
+`half` picks a row's page on a side, for reading and for writing alike, so
+both agree that a single row's only page is on either side.
+
+```rust
+fn half<T>(side: Side, left: T, right: Option<T>) -> T {
+    match (side, right) {
+        (Side::Right, Some(p)) => p,
+        _ => left,
+    }
+}
+```
+
+### Ids
+
+An id is `e` followed by 1 to 9 decimal digits, without a leading zero, so
+no two spellings name the same number, and the number always fits a `u64`.
+The file is refused with any other id, and the pane's messages use the same
+check on the ids they carry.
+
+```rust
+pub fn valid_id(id: &str) -> bool {
+    let digits = id.strip_prefix('e').unwrap_or("");
+    (1..=9).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()) && !digits.starts_with('0')
+}
+```
+
+A new id is `e` and the next number, for rows and pages alike. An id is
+valid only while its number has at most nine digits, so it is the highest
+loaded id that decides how far new ids stay valid; a file whose highest id
+leaves no room for a new row's two ids is refused when it is read
+(`continues`, under the file below, B12).
+
+```rust
+impl Navigator {
+    fn new_id(&mut self) -> String {
+        self.next += 1;
+        format!("e{}", self.next - 1)
+    }
+}
+```
+
+Every operation finds rows and pages by id: a row's place by its id, the
+place of the row holding a page, and whether a row is the selected one.
+
+```rust
+impl Navigator {
+    fn index(&self, row: &str) -> Option<usize> {
+        self.rows.iter().position(|r| r.id == row)
+    }
+
+    fn row_of(&self, page: &str) -> Option<usize> {
+        self.rows.iter().position(|r| r.pages().any(|p| p.id == page))
+    }
+
+    fn is_selected(&self, row: &str) -> bool {
+        self.selected.as_ref().is_some_and(|(s, _)| s == row)
+    }
+}
+```
+
+### Titles and URLs
+
+A page's title and URL come from the page, through its view. A title is
+kept to 200 characters, counted as characters so cutting never splits one,
+and a URL to 8 KiB, counted in bytes.
+
+```rust
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_URL: usize = 8 * 1024;
+```
+
+Both setters return whether anything changed, which main uses to know the
+rows need saving. An unknown id is no change. A URL over the limit is
+refused whole, not cut, and the page keeps its old one. A title is trimmed
+and cut before it is compared, so a long title that keeps arriving counts as
+changed only once, and one that is empty after trimming is ignored.
+
+```rust
+impl Navigator {
+    pub fn set_url(&mut self, id: &str, url: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if url.len() <= MAX_URL && p.url != url => {
+                p.url = url.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_title(&mut self, id: &str, title: &str) -> bool {
+        let title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
+        match self.page_mut(id) {
+            Some(p) if !title.is_empty() && p.title != title => {
+                p.title = title;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+```
+
+The page with an id, on either side of any row, for changing it.
+
+```rust
+impl Navigator {
+    fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
+        self.rows.iter_mut().flat_map(|r| std::iter::once(&mut r.left).chain(&mut r.right)).find(|p| p.id == id)
+    }
+}
+```
+
+## The address field
 
 The address field in the navigation bar works in two directions, and this
-module holds the text handling for both.
+section holds the text handling for both.
 
+- **In, from typing.** When the user types an address and presses Enter,
+  `normalize_input` turns the text into a URL to load, or says it isn't an
+  address at all. Main then checks the URL with the request policy
+  (`viewer::check`), as a navigation the user asked for, before loading it.
 - **Out, for display.** The field shows the URL the engine reports for the
   shown page, never one a page supplies (D8), with the registrable domain
   emphasized and the rest de-emphasized (D35). `display` splits the URL into
-  those three runs of text; `main.rs` sends them to the navigation bar's page.
-- **In, from typing.** When the user types an address and presses Enter,
-  `normalize_input` turns the text into a URL to load, or says it isn't an
-  address at all. `main.rs` then checks the URL with the request policy, as
-  a navigation the user asked for, before loading it.
+  those three runs of text, which go to the bar in its state.
 
-Both are plain functions on strings, tested directly (the tests are in
-`ui.tests.md`).
+Both are plain functions on strings. The URL parser and its host type come
+from the `url` crate.
 
 ```rust
 use url::{Host, Url};
+```
+
+### Typed input
+
+`normalize_input` turns what the user typed into a URL to load, or `None` if
+it isn't an address. v1 has no search, so text that isn't an address is not
+sent anywhere; it is simply not loaded.
+
+This function only shapes the text. It doesn't decide whether the URL may be
+loaded: a scheme is kept as typed, and a URL with credentials is kept with
+them, because the request policy (D9, D20) decides on those itself, and when
+it refuses, the navigation bar tells the user why.
+
+It reads as these steps. Surrounding whitespace is trimmed, and text that is
+empty, or has whitespace inside it, is not an address. Text that starts
+with a scheme is parsed as it is, and returned in the parser's standard
+form. Text without one is parsed as if it followed `http://`, to read its
+host the way the engine would; text that doesn't parse that way, has no
+host, or doesn't look like an address, is not one. Then the scheme is
+chosen: an address on the local machine or the local network (by
+`viewer::is_local_network`) gets `http://`, as in other browsers, since
+local apps, routers, printers and NAS boxes mostly serve plain HTTP and D9
+allows it to them. Everything else, every public site, gets `https://`.
+
+```rust
+pub fn normalize_input(input: &str) -> Option<String> {
+    let input = input.trim();
+    if input.is_empty() || input.contains(char::is_whitespace) {
+        return None;
+    }
+    if has_scheme(input) {
+        return Url::parse(input).ok().map(|u| u.to_string());
+    }
+    let local = Url::parse(&format!("http://{input}")).ok()?;
+    let host = local.host()?;
+    if !looks_like_host(input, &host) {
+        return None;
+    }
+    if crate::viewer::is_local_network(&host) {
+        return Some(local.to_string());
+    }
+    Url::parse(&format!("https://{input}")).ok().map(|u| u.to_string())
+}
+```
+
+The typed authority is the text up to the first `/`, `\`, `?` or `#`: the
+part that can hold credentials and the host. An `@` after one of those is in
+the path, query or fragment, and is part of the address, as in
+`youtube.com/@channel`. A `\` counts as a `/`, because the URL parser and
+the engine read it as one in a web address.
+
+```rust
+fn typed_authority(input: &str) -> &str {
+    input.split(['/', '\\', '?', '#']).next().unwrap_or("")
+}
+```
+
+Whether the text starts with a scheme. Text with a colon and an `@` may
+start with a scheme (`mailto:a@b.c`) or with a username and password
+(`user:pass@host`). It is read as starting with credentials, and so as
+having no scheme, when both of these hold:
+
+- its typed authority has an `@`; and
+- it has a colon, and the text before the first colon is not one of the
+  schemes known to take an `@` after it (`AT_SCHEMES`), and the text after
+  that colon doesn't start with `//`.
+
+`user@example.com:8080` passes this test too, which is harmless: it has no
+scheme either.
+
+Otherwise, it has a scheme when the part before the first colon has the
+form of one (a letter, then letters, digits, `+`, `-` or `.`) and what
+follows the colon doesn't start with a digit. The digit test is what keeps
+`localhost:3000` and `example.com:8443` a host and port rather than a
+scheme.
+
+```rust
+fn has_scheme(input: &str) -> bool {
+    const AT_SCHEMES: &[&str] = &["mailto", "sms", "tel", "xmpp", "data", "javascript", "about", "blob", "file"];
+    let credentials_first = typed_authority(input).contains('@')
+        && input.split_once(':').map_or(false, |(s, rest)| {
+            !rest.starts_with("//") && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str())
+        });
+    !credentials_first
+        && input.split_once(':').map_or(false, |(s, rest)| {
+            !s.is_empty()
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+                && s.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
+                && !rest.chars().next().map_or(false, |c| c.is_ascii_digit())
+        })
+}
+```
+
+Whether text without a scheme looks like an address. The parsed host isn't
+enough to judge, because the URL parser is generous: it reads `42`, `1.2.3`
+and `2130706433` as IPv4 addresses. So the host is also cut out of the text
+as typed (`typed_host`), and, without a trailing dot, split into labels. It
+looks like an address when:
+
+- it is a bracketed IPv6 address; or
+- no label is empty or starts or ends with `-`, and
+  - for an IPv4 host, it was typed as exactly four numbers;
+  - for a name, it is a loopback name (by `viewer::is_loopback`), a single
+    label typed with a port (an intranet name such as `nas:8080`), or it
+    has more than one label and some letter in it.
+
+So a single word such as `hello`, or an intranet name such as `router`, is
+not an address when typed alone; it has to be typed with a port or a
+scheme. An IPv6 host can only come from brackets, so the `Ipv6` arm, reached
+only without them, is never true.
+
+```rust
+fn looks_like_host(input: &str, host: &Host<&str>) -> bool {
+    let loopback = crate::viewer::is_loopback(host);
+    let (typed_host, with_port) = typed_host(input);
+    let labels: Vec<&str> = typed_host.trim_end_matches('.').split('.').collect();
+    let well_formed = !labels.iter().any(|l| l.is_empty() || l.starts_with('-') || l.ends_with('-'));
+    typed_host.starts_with('[')
+        || (well_formed
+            && match host {
+                Host::Ipv4(_) => labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit())),
+                Host::Ipv6(_) => false,
+                Host::Domain(_) => {
+                    loopback
+                        || (labels.len() == 1 && with_port)
+                        || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic())))
+                }
+            })
+}
+```
+
+The host as typed: the typed authority, after its last `@`, and without its
+port, noting whether one was typed. (A bracketed IPv6 host is cut at its `]`
+instead, since its colons are not a port.) The `@` is searched for only in
+the authority, so in `a.example/@evil.example` the typed host is
+`a.example`, and the text after the `@` is only a path. The URL parser,
+given `http://` and the same text, ends the host at the same characters, a
+`\` included, so the host checked here is the host the parsed URL has: in
+`a.example\@evil.example` both are `a.example`.
+
+```rust
+fn typed_host(input: &str) -> (&str, bool) {
+    let authority = typed_authority(input);
+    let typed_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if typed_host.starts_with('[') {
+        (typed_host.split(']').next().unwrap_or(""), typed_host.contains("]:"))
+    } else {
+        (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
+    }
+}
 ```
 
 ### Display
@@ -51,816 +734,99 @@ pub struct Display {
 part of the host that someone registered, and so shows who controls the
 page. A lookalike host such as `paypal.com.login.evil.example` puts a
 familiar name in front of it, and emphasis on `evil.example` shows what it
-hides. The public suffix list, which says where registrable domains begin,
-comes from the `psl` crate.
+hides.
 
-The emphasis has to land on the URL's own text, so the function first finds
-where the host is in that text. It parses the URL to learn the host, then
-looks for it in the original: after `scheme://`, inside the authority (up to
-the first `/`, `?` or `#`), and after the last `@`, so that a name before an
-`@` (`https://bank.example@evil.example/`) is never taken for the host. The
-search ignores ASCII letter case; lowercasing ASCII doesn't change byte
-lengths, so a position found in the lowercased text is valid in the
-original.
+The emphasis has to land on the URL's own text, so `display` parses the URL
+to learn the host, finds where the host is in the text (`host_in_text`),
+and chooses the part of it to emphasize (`emphasized`). The three runs are
+then cut from the original text, so letter case is shown as the engine
+reported it.
 
 Whenever this can't be done, the whole URL is shown de-emphasized, with an
 empty domain: when it doesn't parse, when it has no host (`about:blank`,
-`data:`), when it has no `://`, and when the parsed host isn't in the text
-as written, which can happen if the parser rewrote it (for example a Unicode
-name into its ASCII form). De-emphasizing everything is the safe failure: it
-emphasizes nothing that might be wrong.
+`data:`), and when the host can't be found in the text. De-emphasizing
+everything is the safe failure: it emphasizes nothing that might be wrong.
 
 ```rust
 pub fn display(url: &str) -> Display {
     let whole = || Display { before: url.to_string(), domain: String::new(), after: String::new() };
     let Ok(parsed) = Url::parse(url) else { return whole() };
-    let Some(host_str) = parsed.host_str() else { return whole() };
-    let Some(scheme_end) = url.find("://").map(|i| i + 3) else { return whole() };
-    let rest = &url[scheme_end..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let host_start_in_auth = authority.rfind('@').map_or(0, |i| i + 1);
-    let Some(host_pos) = authority[host_start_in_auth..].to_ascii_lowercase().find(&host_str.to_ascii_lowercase())
-    else {
-        return whole();
-    };
-    let host_start = scheme_end + host_start_in_auth + host_pos;
-    let host_end = host_start + host_str.len();
+    let Some(host) = parsed.host_str() else { return whole() };
+    let Some(host_start) = host_in_text(url, host) else { return whole() };
+    let (domain_start, domain_end) = emphasized(&parsed, host, host_start);
+    Display {
+        before: url[..domain_start].to_string(),
+        domain: url[domain_start..domain_end].to_string(),
+        after: url[domain_end..].to_string(),
+    }
+}
 ```
 
-With the host found, the emphasized part is chosen. A trailing dot is part of
-the host's text but not of its domain, so it is left out of the emphasis and
-falls into `after` (a host that is only a dot keeps it). For a name, the
-emphasis is its registrable domain; when there is none, as for `localhost`,
-a single-label name or a bare public suffix, it is the whole host. For an IP
-address it is the whole host, brackets included for IPv6. A port is outside
-the host, so it is never emphasized.
-
-The registrable domain is always the tail of the host, so it ends where the
-host ends and starts its own length before that. The three runs are then cut
-from the original text, so letter case is shown as the engine reported it.
+Where the parsed host starts in the URL's text: after `scheme://`, inside
+the authority (up to the first `/`, `?` or `#`), and after the last `@`, so
+that a name before an `@` (`https://bank.example@evil.example/`) is never
+taken for the host. The search ignores ASCII letter case; lowercasing ASCII
+doesn't change byte lengths, so a position found in the lowercased text is
+valid in the original. It finds nothing when the URL has no `://`, or when
+the parsed host isn't in the text as written, which can happen if the
+parser rewrote it (for example a Unicode name into its ASCII form).
 
 ```rust
-    let dot = usize::from(host_str.ends_with('.') && host_str.len() > 1);
-    let host_end = host_end - dot;
-    let bare = &host_str[..host_str.len() - dot];
-    let emphasized = match parsed.host() {
+fn host_in_text(url: &str, host: &str) -> Option<usize> {
+    let scheme_end = url.find("://")? + 3;
+    let rest = &url[scheme_end..];
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let after_at = authority.rfind('@').map_or(0, |i| i + 1);
+    let found = authority[after_at..].to_ascii_lowercase().find(&host.to_ascii_lowercase())?;
+    Some(scheme_end + after_at + found)
+}
+```
+
+The emphasized part of the host, as the start and end of its text in the
+URL. A trailing dot is part of the host's text but not of its domain, so it
+is left out of the emphasis and falls into `after` (a host that is only a
+dot keeps it). For a name, the emphasis is its registrable domain, from the
+public suffix list of the `psl` crate; when there is none, as for
+`localhost`, a single-label name or a bare public suffix, it is the whole
+host. For an IP address it is the whole host, brackets included for IPv6. A
+port is outside the host, so it is never emphasized. The registrable domain
+is always the tail of the host, so it ends where the host ends and starts
+its own length before that.
+
+```rust
+fn emphasized(parsed: &Url, host: &str, host_start: usize) -> (usize, usize) {
+    let dot = usize::from(host.ends_with('.') && host.len() > 1);
+    let bare = &host[..host.len() - dot];
+    let domain = match parsed.host() {
         Some(Host::Domain(_)) => psl::domain_str(bare).unwrap_or(bare),
         _ => bare,
     };
-    let domain_start = host_end - emphasized.len();
-    Display {
-        before: url[..domain_start].to_string(),
-        domain: url[domain_start..host_end].to_string(),
-        after: url[host_end..].to_string(),
-    }
+    let end = host_start + bare.len();
+    (end - domain.len(), end)
 }
 ```
 
-### Typed input
-
-`normalize_input` turns what the user typed into a URL to load, or `None` if
-it isn't an address. v1 has no search, so text that isn't an address is not
-sent anywhere; it is simply not loaded.
-
-This function only shapes the text. It doesn't decide whether the URL may be
-loaded: a scheme is kept as typed, and a URL with credentials is kept with
-them, because the request policy (D9, D20) decides on those itself, and when
-it refuses, the navigation bar tells the user why.
-
-Surrounding whitespace is trimmed. Text that is empty, or has whitespace
-inside it, is not an address.
-
-The first question is whether the text starts with a scheme. Text with a
-colon and an `@` may start with a scheme (`mailto:a@b.c`) or with a username
-and password (`user:pass@host`). It is read as starting with credentials,
-and so as having no scheme, when both of these hold:
-
-- it has an `@` before the first `/`, `\`, `?` or `#` (an `@` after one of
-  those is in the path, query or fragment, and is part of the address, as in
-  `youtube.com/@channel`; a `\` counts as a `/`, because the URL parser and
-  the engine read it as one in a web address); and
-- it has a colon, and the text before the first colon is not one of the
-  schemes known to take an `@` after it (`AT_SCHEMES`), and the text after
-  that colon doesn't start with `//`.
-
-`user@example.com:8080` passes this test too, which is harmless: it has no
-scheme either.
-
-Otherwise, it has a scheme when the part before the first colon has the
-form of one (a letter, then letters, digits, `+`, `-` or `.`) and what follows
-the colon doesn't start with a digit. The digit test is what keeps
-`localhost:3000` and `example.com:8443` a host and port rather than a
-scheme. A text with a scheme is parsed as it is, and returned in the
-parser's standard form.
-
-```rust
-pub fn normalize_input(input: &str) -> Option<String> {
-    let input = input.trim();
-    if input.is_empty() || input.contains(char::is_whitespace) {
-        return None;
-    }
-    const AT_SCHEMES: &[&str] = &["mailto", "sms", "tel", "xmpp", "data", "javascript", "about", "blob", "file"];
-    let authority = input.split(['/', '\\', '?', '#']).next().unwrap_or("");
-    let credentials_first = authority.contains('@')
-        && input.split_once(':').map_or(false, |(s, rest)| {
-            !rest.starts_with("//") && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str())
-        });
-    let has_scheme = !credentials_first
-        && input.split_once(':').map_or(false, |(s, rest)| {
-            !s.is_empty()
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-                && s.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
-                && !rest.chars().next().map_or(false, |c| c.is_ascii_digit())
-        });
-    if has_scheme {
-        return Url::parse(input).ok().map(|u| u.to_string());
-    }
-```
-
-Without a scheme, the text is parsed as if it followed `http://`, to read
-its host the way the engine would. Text that doesn't parse that way, or has
-no host, is not an address. A loopback host (by `viewer::is_loopback`) is a
-local app.
-
-The parsed host isn't enough to judge whether the text looks like an
-address, because the URL parser is generous: it reads `42`, `1.2.3` and
-`2130706433` as IPv4 addresses. So the host is also cut out of the text as
-typed: up to the first `/`, `\`, `?` or `#`, then after the last `@` in
-that part, and then without its port, noting whether one was typed. (A
-bracketed IPv6 host is cut at its `]` instead, since its colons are not a
-port.) The `@` is searched for only
-before the path, query and fragment, so in `a.example/@evil.example` the
-typed host is `a.example`, and the text after the `@` is only a path. The
-URL parser, given `http://` and the same text, ends the host at the same
-characters, a `\` included, so the host checked here is the host the parsed
-URL has: in `a.example\@evil.example` both are `a.example`.
-
-The typed host, without a trailing dot, is split into labels. It looks like
-an address when:
-
-- it is a bracketed IPv6 address; or
-- no label is empty or starts or ends with `-`, and
-  - for an IPv4 host, it was typed as exactly four numbers;
-  - for a name, it is a loopback name, a single label typed with a port
-    (an intranet name such as `nas:8080`), or it has more than one label and
-    some letter in it.
-
-So a single word such as `hello`, or an intranet name such as `router`, is
-not an address when typed alone; it has to be typed with a port or a
-scheme. An IPv6
-host can only come from brackets, so the `Ipv6` arm, reached only without
-them, is never true.
-
-```rust
-    let local = Url::parse(&format!("http://{input}")).ok()?;
-    let host = local.host()?;
-    let loopback = crate::viewer::is_loopback(&host);
-    let typed_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let (typed_host, with_port) = if typed_host.starts_with('[') {
-        (typed_host.split(']').next().unwrap_or(""), typed_host.contains("]:"))
-    } else {
-        (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
-    };
-    let labels: Vec<&str> = typed_host.trim_end_matches('.').split('.').collect();
-    let well_formed = !labels.iter().any(|l| l.is_empty() || l.starts_with('-') || l.ends_with('-'));
-    let looks_like_host = typed_host.starts_with('[')
-        || (well_formed
-            && match host {
-                Host::Ipv4(_) => labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit())),
-                Host::Ipv6(_) => false,
-                Host::Domain(_) => {
-                    loopback
-                        || (labels.len() == 1 && with_port)
-                        || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic())))
-                }
-            });
-    if !looks_like_host {
-        return None;
-    }
-```
-
-Finally the scheme is chosen. An address on the local machine or the
-local network (by `viewer::is_local_network`) gets `http://`, as in other
-browsers: local apps, routers, printers and NAS boxes mostly serve plain
-HTTP, and D9 allows it to them. Everything else, every public site, gets
-`https://`.
-
-```rust
-    if crate::viewer::is_local_network(&host) {
-        return Some(local.to_string());
-    }
-    Url::parse(&format!("https://{input}")).ok().map(|u| u.to_string())
-}
-```
-
-## Rows: the navigator's model
-
-The navigator is the list in the menu pane: rows, in the user's order, each
-holding one or two pages, a page being a web page or a terminal (D37). This
-module is that list as data, together with the rules for which row is
-selected, which half of it has the focus, and how the user rearranges it.
-It holds no views: `main.rs` builds and places them from what it says.
-
-The rules it implements:
-
-- **Rows.** A row holds one or two pages, never more. Its left page is
-  always there; its right page is optional, so a row can't be empty either.
-  Left in the row is left on screen (D37).
-- **Selection.** At most one row is selected and shown. A new navigator, and
-  one loaded from the file, has none selected: the empty view (D54).
-- **Focus.** The focus is the left or right half of the selected row, the
-  half clicked last. A single-page row counts as both sides, and its focus
-  is Left. Selecting another row puts the focus on its left; pairing a page
-  into the selected row puts it on the dropped page. The focus is runtime state only and
-  is never saved (D38).
-- **New.** New makes a terminal in a new row at the end, selects it, and
-  focuses it (D43).
-- **A typed URL.** With a row selected, a typed URL navigates the focused
-  page, even a terminal, which then becomes a web page (D42). With none
-  selected, it makes a new page row at the end, selected and focused.
-- **Rearranging.** A row can be moved to another place in the list. A page can
-  be paired into a single-page row on either side, leaving its old row; a
-  pair can be unpaired into two rows, left first (D40). Pairing works only
-  within a folder until folders are managed (G15).
-- **Closing.** Closing removes a page. A row left empty disappears, and if it
-  was the selected row nothing is selected afterwards (D41, D54).
-- **Ids.** Every page and every row has an id unique among the current rows.
-  A new id never repeats one already present.
-- **Titles and URLs** come from web pages, so they are bounded before they
-  are kept.
-
-An operation given an id it doesn't know changes nothing and reports false.
-
-The tests are in `ui.tests.md`.
-
-### Pages and rows
-
-A page is a web page or a terminal. In the file, the kind is written in lower
-case.
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Page,
-    Terminal,
-}
-```
-
-The two halves of a row. The pane names a side in lower case (the IPC section
-below).
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Left,
-    Right,
-}
-```
-
-A page has an id, a title, a URL and its kind. A row has an id, its folder
-(a folder's name, or empty for the top level), and one or two pages. They
-are written to the file as they are, so every field is required but the
-right page, and a key the format doesn't define makes the file damaged
-(`deny_unknown_fields`).
-
-```rust
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Page {
-    pub id: String,
-    pub title: String,
-    pub url: String,
-    pub kind: Kind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Row {
-    pub id: String,
-    pub folder: String,
-    pub left: Page,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub right: Option<Page>,
-}
-```
-
-`pages` gives a row's pages, left first, and `ids` every id a row holds, its
-own first.
-
-```rust
-impl Row {
-    pub fn pages(&self) -> impl Iterator<Item = &Page> {
-        std::iter::once(&self.left).chain(&self.right)
-    }
-
-    fn ids(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.id).chain(self.pages().map(|p| &p.id))
-    }
-}
-```
-
-### Ids
-
-An id is `e` followed by 1 to 9 decimal digits, without a leading zero, so
-no two spellings name the same number, and the number always fits a `u64`.
-The file is refused with any other id, and the IPC section below uses the same
-check on ids in messages from the menu pane.
-
-```rust
-pub fn valid_id(id: &str) -> bool {
-    let digits = id.strip_prefix('e').unwrap_or("");
-    (1..=9).contains(&digits.len()) && digits.chars().all(|c| c.is_ascii_digit()) && !digits.starts_with('0')
-}
-```
-
-### Where a typed URL went
-
-`typed` says which page the URL went to: the focused page, or a new page in a
-new row.
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Typed {
-    Navigated { page: String },
-    NewRow { page: String },
-}
-```
-
-### The navigator
-
-The navigator holds the rows, the selected row's id with the side that has
-the focus, and the number the next new id will use. The selection and the
-focus are one `Option`, so with nothing selected there is no focus to go
-stale, and `focus()` says Left.
-
-```rust
-#[derive(Debug)]
-pub struct Navigator {
-    rows: Vec<Row>,
-    selected: Option<(String, Side)>,
-    next: u64,
-}
-```
-
-A new id is `e` and the next number, for rows and pages alike. Loaded,
-`next` starts above the highest number among the ids of that form, so no new
-id repeats a present one; ids of other forms can't collide with it. The IPC
-section accepts an id (`valid_id`) only while its number has at most nine digits,
-so it is the highest loaded id that decides how far new ids stay valid. A
-file whose highest id leaves no room for a new row's two ids is refused
-when it is read (`from_toml`, B12).
-
-```rust
-impl Navigator {
-    pub fn new() -> Self {
-        Navigator::from_rows(Vec::new())
-    }
-
-    pub fn from_rows(rows: Vec<Row>) -> Self {
-        let next = rows
-            .iter()
-            .flat_map(Row::ids)
-            .filter(|id| valid_id(id))
-            .filter_map(|id| id[1..].parse::<u64>().ok())
-            .max()
-            .map_or(1, |n| n + 1);
-        Navigator { rows, selected: None, next }
-    }
-
-    fn new_id(&mut self) -> String {
-        self.next += 1;
-        format!("e{}", self.next - 1)
-    }
-
-    fn index(&self, row: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.id == row)
-    }
-
-    fn row_of(&self, page: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.pages().any(|p| p.id == page))
-    }
-
-    fn is_selected(&self, row: &str) -> bool {
-        self.selected.as_ref().is_some_and(|(s, _)| s == row)
-    }
-```
-
-After any change to the rows or the focus, `refocus` applies the focus rule
-in one place: a selected row that has gone leaves nothing selected, and a
-selected single row is focused on Left. So the selected row always exists,
-which `focus_at` relies on, and Right is focused only in a pair.
-
-```rust
-    fn refocus(&mut self) {
-        self.selected = self.selected.take().and_then(|(row, side)| {
-            let pair = self.rows[self.index(&row)?].right.is_some();
-            Some((row, if pair { side } else { Side::Left }))
-        });
-    }
-
-    fn focus_at(&self) -> Option<(usize, Side)> {
-        let (row, side) = self.selected.as_ref()?;
-        Some((self.index(row).expect("the selected row exists"), *side))
-    }
-}
-```
-
-`half` picks a row's page on a side, for reading and for writing alike.
-
-```rust
-fn half<T>(side: Side, left: T, right: Option<T>) -> T {
-    match (side, right) {
-        (Side::Right, Some(p)) => p,
-        _ => left,
-    }
-}
-
-impl Navigator {
-```
-
-What is shown.
-
-```rust
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
-    }
-
-    pub fn selected(&self) -> Option<&str> {
-        self.selected.as_ref().map(|(row, _)| row.as_str())
-    }
-
-    pub fn focus(&self) -> Side {
-        self.selected.as_ref().map_or(Side::Left, |(_, side)| *side)
-    }
-
-    pub fn focused_page(&self) -> Option<&Page> {
-        let (i, side) = self.focus_at()?;
-        let r = &self.rows[i];
-        Some(half(side, &r.left, r.right.as_ref()))
-    }
-
-    pub fn select(&mut self, row: &str) -> bool {
-        let known = self.index(row).is_some();
-        if known {
-            self.selected = Some((row.to_string(), Side::Left));
-        }
-        known
-    }
-
-    pub fn click(&mut self, side: Side) {
-        if let Some((_, focus)) = &mut self.selected {
-            *focus = side;
-        }
-        self.refocus();
-    }
-
-    pub fn page(&self, id: &str) -> Option<&Page> {
-        self.rows.iter().flat_map(Row::pages).find(|p| p.id == id)
-    }
-}
-```
-
-### Titles and URLs
-
-A page's title and URL come from the page, through its view. A title is
-kept to 200 characters, counted as characters so cutting never splits one,
-and a URL to 8 KiB, counted in bytes.
-
-```rust
-pub const MAX_TITLE_CHARS: usize = 200;
-pub const MAX_URL: usize = 8 * 1024;
-```
-
-Both setters return whether anything changed. An unknown id is no change. A
-URL over the limit is refused whole, not cut, and the page keeps its old
-one. A title is trimmed and cut before it is compared, so a long title that
-keeps arriving counts as changed only once, and one that is empty after
-trimming is ignored.
-
-```rust
-impl Navigator {
-    fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
-        self.rows.iter_mut().flat_map(|r| std::iter::once(&mut r.left).chain(&mut r.right)).find(|p| p.id == id)
-    }
-
-    pub fn set_url(&mut self, id: &str, url: &str) -> bool {
-        match self.page_mut(id) {
-            Some(p) if url.len() <= MAX_URL && p.url != url => {
-                p.url = url.to_string();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn set_title(&mut self, id: &str, title: &str) -> bool {
-        let title: String = title.trim().chars().take(MAX_TITLE_CHARS).collect();
-        match self.page_mut(id) {
-            Some(p) if !title.is_empty() && p.title != title => {
-                p.title = title;
-                true
-            }
-            _ => false,
-        }
-    }
-```
-
-New and a typed URL with nothing selected both add a single row at the end,
-at the top level, selected, and return its page's id. A navigated page keeps
-its id; `half` picks it, as in `focused_page`.
-
-```rust
-    fn push(&mut self, kind: Kind, url: &str) -> String {
-        let page = self.new_id();
-        let id = self.new_id();
-        let left = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind };
-        self.rows.push(Row { id: id.clone(), folder: String::new(), left, right: None });
-        self.selected = Some((id, Side::Left));
-        page
-    }
-
-    pub fn new_terminal(&mut self) -> String {
-        self.push(Kind::Terminal, "")
-    }
-
-    pub fn typed(&mut self, url: &str) -> Typed {
-        let Some((i, side)) = self.focus_at() else {
-            return Typed::NewRow { page: self.push(Kind::Page, url) };
-        };
-        let r = &mut self.rows[i];
-        let p = half(side, &mut r.left, r.right.as_mut());
-        *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
-        Typed::Navigated { page: p.id.clone() }
-    }
-
-    pub fn move_row(&mut self, row: &str, to: usize) -> bool {
-        let Some(i) = self.index(row) else { return false };
-        let r = self.rows.remove(i);
-        self.rows.insert(to.min(self.rows.len()), r);
-        true
-    }
-```
-
-Taking a page out of row `i`, for pairing and closing: from a pair, the page
-left behind ends up on the left; from a single-page row, the row goes. It
-returns the page and whether the row went; nothing else works that out.
-
-```rust
-    fn take(&mut self, i: usize, page: &str) -> (Page, bool) {
-        let row = &mut self.rows[i];
-        match row.right.take() {
-            Some(p) if p.id == page => (p, false),
-            Some(p) => (std::mem::replace(&mut row.left, p), false),
-            None => (self.rows.remove(i).left, true),
-        }
-    }
-```
-
-Pairing. If the target row is selected, or the page's old row was selected
-and disappears, the selection is the target, focused on the dropped page. If
-the old row was a selected pair, the selection stays on it, now a single
-row. Removing the old row moves the target up by one if it came after.
-
-```rust
-    pub fn pair(&mut self, page: &str, into_row: &str, side: Side) -> bool {
-        let (Some(from), Some(into)) = (self.row_of(page), self.index(into_row)) else { return false };
-        if from == into || self.rows[into].right.is_some() || self.rows[from].folder != self.rows[into].folder {
-            return false;
-        }
-        let from_id = self.rows[from].id.clone();
-        let (p, gone) = self.take(from, page);
-        let t = &mut self.rows[into - usize::from(gone && from < into)];
-        t.right = Some(match side {
-            Side::Left => std::mem::replace(&mut t.left, p),
-            Side::Right => p,
-        });
-        if self.is_selected(into_row) || (gone && self.is_selected(&from_id)) {
-            self.selected = Some((into_row.to_string(), side));
-        }
-        self.refocus();
-        true
-    }
-
-    pub fn unpair(&mut self, row: &str) -> bool {
-        let Some(i) = self.index(row) else { return false };
-        let Some(right) = self.rows[i].right.take() else { return false };
-        let new = Row { id: self.new_id(), folder: self.rows[i].folder.clone(), left: right, right: None };
-        self.rows.insert(i + 1, new);
-        self.refocus();
-        true
-    }
-
-    pub fn close(&mut self, page: &str) -> bool {
-        let Some(i) = self.row_of(page) else { return false };
-        self.take(i, page);
-        self.refocus();
-        true
-    }
-}
-```
-
-### The file
-
-The rows are saved as `navigator.toml`, version 2 (D44): a `version`, then
-one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
-`left` page and an optional `right` page, a page being an `id`, a `title`, a
-`url` and a `kind` (`page` or `terminal`). The selection, the focus and the
-divider are not saved, so the file changes only when the rows do.
-
-A version-1 file (D31), from before M3, is read as one row per entry, the
-entry becoming the row's left page, with the entry's folder as the row's.
-Each converted row gets a fresh id. Nothing writes version 1 any more.
-
-A file that can't be used is `Damaged`, with what is wrong. This section only
-reports it; `main.rs` keeps the file aside (D31).
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Damaged(pub String);
-```
-
-The version is read first, ignoring the rest, to choose the format. A
-version-2 file is the version and the rows, each written as a `[[row]]`
-table; unknown top-level keys are refused.
-
-```rust
-pub const FORMAT_VERSION: u32 = 2;
-
-#[derive(Deserialize)]
-struct Version {
-    version: u32,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    version: u32,
-    #[serde(default, rename = "row")]
-    rows: Vec<Row>,
-}
-
-fn damaged(e: toml::de::Error) -> Damaged {
-    Damaged(e.message().to_string())
-}
-```
-
-A version-1 file is the version and its entries, each an `[[entry]]`
-table. An entry has an id, a title, a URL, its kind and its folder; the URL
-and the folder may be left out, and are then empty. Unknown keys are refused
-here too. The version is already known when this is read, so its field is
-not kept.
-
-```rust
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Version1 {
-    #[serde(rename = "version")]
-    _version: u32,
-    #[serde(default, rename = "entry")]
-    entries: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    id: String,
-    title: String,
-    #[serde(default)]
-    url: String,
-    kind: Kind,
-    #[serde(default)]
-    folder: String,
-}
-```
-
-Besides what serde checks, every id read must be one `valid_id` accepts and
-used once, since every operation finds rows and pages by id.
-
-```rust
-fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
-    let mut seen = std::collections::HashSet::new();
-    for id in ids {
-        if !valid_id(id) || !seen.insert(id) {
-            return Err(Damaged(format!("bad or repeated id {id:?}")));
-        }
-    }
-    Ok(())
-}
-```
-
-A navigator must be able to go on from what it read: a new row takes two
-ids, its page's and its own, and both must be ones `valid_id` accepts, or
-the saved file would not read again (B12). `continues` refuses a navigator
-whose next two ids would not both be valid: one holding `e999999998` or
-`e999999999`, or a version-1 file whose converted rows take them. Such a
-file is damaged, like any other the browser can't use (D31).
-
-```rust
-const LAST_ID: u64 = 999_999_999;
-
-fn continues(n: Navigator) -> Result<Navigator, Damaged> {
-    if n.next + 1 > LAST_ID {
-        return Err(Damaged(format!("id e{} leaves no room for new ids", n.next - 1)));
-    }
-    Ok(n)
-}
-```
-
-`from_toml` checks a version-1 file's page ids, and gives the converted
-rows their ids only after `from_rows` has counted the page ids, so a row's
-new id is no page's. A version-2 file has every id checked, row or page.
-`from_rows` leaves nothing selected. Either way, `continues` checks the
-navigator last, so a version-1 file's converted rows count too.
-
-```rust
-impl Navigator {
-    pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
-        match toml::from_str::<Version>(text).map_err(damaged)?.version {
-            1 => {
-                let file: Version1 = toml::from_str(text).map_err(damaged)?;
-                let rows: Vec<Row> = file
-                    .entries
-                    .into_iter()
-                    .map(|e| {
-                        let left = Page { id: e.id, title: e.title, url: e.url, kind: e.kind };
-                        Row { id: String::new(), folder: e.folder, left, right: None }
-                    })
-                    .collect();
-                check_ids(rows.iter().map(|r| &r.left.id))?;
-                let mut n = Navigator::from_rows(rows);
-                for i in 0..n.rows.len() {
-                    n.rows[i].id = n.new_id();
-                }
-                continues(n)
-            }
-            FORMAT_VERSION => {
-                let file: File = toml::from_str(text).map_err(damaged)?;
-                check_ids(file.rows.iter().flat_map(Row::ids))?;
-                continues(Navigator::from_rows(file.rows))
-            }
-            v => Err(Damaged(format!("unknown format version {v}"))),
-        }
-    }
-```
-
-`to_toml` writes version 2, version first, and only the rows. The data is
-only strings and an enum, so the `expect` treats a failure as a bug.
-
-```rust
-    pub fn to_toml(&self) -> String {
-        toml::to_string(&File { version: FORMAT_VERSION, rows: self.rows.clone() }).expect("navigator serializes")
-    }
-}
-```
-
-## Layout: where each view sits in the window
-
-The window holds several web views: the navigation bar across the top, and
-below it the menu pane and the shown entry (a page or a terminal), side by
-side. This section decides the rectangle each of them gets. `main.rs` asks for
-a layout whenever the window is resized or the pane opens or closes, and
-moves the views to match.
-
-Layout is a pure function of three inputs: the window's width, its height, and
-whether the menu pane is open. Nothing here touches a window or a view, so the
-geometry can be tested without starting one (the tests are in
-`ui.tests.md`).
-
-All coordinates are logical pixels, with the origin at the window's top left.
-The views are placed in logical pixels too (`wrapper/mod.md` hands them to wry as
-logical sizes), so the scale factor of a high-density screen never enters
-here.
-
-### The fixed sizes
-
-The navigation bar runs across the top of the window at a fixed height. This
-number must agree with the height the bar's own page gives itself (the `nav`
-rule in `assets/chrome/index.html`, also 44px); if the two drift apart, the
-bar's view either clips the bar or shows a strip of empty view below it.
-
-```rust
-pub const BAR_HEIGHT: u32 = 44;
-```
-
-The layout is designed for windows no smaller than 480 by 320. `main.rs` gives
-the window this as its minimum size, so in normal use the layout never sees a
-smaller one; `compute` still guards against it, below.
-
-```rust
-pub const MIN_WIDTH: u32 = 480;
-pub const MIN_HEIGHT: u32 = 320;
-```
+## The layout
+
+The window holds several views: the navigation bar across the top, and
+below it the menu pane and the selected row's pages, side by side. This
+section decides the rectangle each of them gets. Main asks for an
+arrangement whenever the window is resized, the pane opens or closes, or
+the selection or its divider changes, and moves the views to match.
+
+The layout is a pure function of its inputs. Nothing here touches a window
+or a view, so the geometry is tested without starting one.
+
+All coordinates are logical pixels, with the origin at the window's top
+left. The views are placed in logical pixels too (`wrapper/mod.md` hands
+them to wry as logical sizes), so the scale factor of a high-density screen
+never enters here.
 
 ### Rectangles
 
-A rectangle is a position and a size. Unsigned integers are enough: every view
-sits inside the window, so nothing is ever placed at a negative coordinate, and
-a size can't be negative.
+A rectangle is a position and a size. Unsigned integers are enough: every
+view sits inside the window, so nothing is ever placed at a negative
+coordinate, and a size can't be negative.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -872,27 +838,74 @@ pub struct Rect {
 }
 ```
 
-### The menu pane
+### Arranging the window
 
-When open, the menu pane is a fixed-width column on the left, below the bar.
-Its width is fixed: it doesn't grow with the window, so a wider window gives
-all its extra width to the content.
+What the content area holds: no row, a single page, or a split of two. A
+selected row shows one page full width, or two pages side by side with left
+on the left (D37). With no row selected there are no content views, and the
+empty view shows (D54). A split's `ratio` is the left page's share of the
+width the two pages have between them (the area less the divider). It
+starts at 0.5 (D39), and any value, even NaN, is accepted and clamped when
+laid out.
 
 ```rust
-pub const PANE_WIDTH: u32 = 260;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Content {
+    None,
+    Single,
+    Split { ratio: f64 },
+}
 ```
 
-### The layout
+An arrangement is a rectangle for every view on screen. `bar` and `pane` are
+as in `Layout`, below, and `area` is `Layout`'s `content`: the whole content
+area, where the empty view shows when nothing is selected. `left`, `divider`
+and `right` are the views placed in it: `left` alone for a single page, all
+three for a split, and none for no row.
 
-A layout holds one rectangle per view:
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrangement {
+    pub bar: Rect,
+    pub pane: Option<Rect>,
+    pub area: Rect,
+    pub left: Option<Rect>,
+    pub divider: Option<Rect>,
+    pub right: Option<Rect>,
+}
+```
+
+`arrange` is what main calls. It takes the bar, the pane and the content
+area from `compute`, then places the views in the area: a single page fills
+it, and a split is divided by `split_area`.
+
+```rust
+pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
+    let l = compute(window_width, window_height, pane_open);
+    let area = l.content;
+    let (left, divider, right) = match content {
+        Content::None => (None, None, None),
+        Content::Single => (Some(area), None, None),
+        Content::Split { ratio } => {
+            let (left, divider, right) = split_area(area, ratio);
+            (Some(left), Some(divider), Some(right))
+        }
+    };
+    Arrangement { bar: l.bar, pane: l.pane, area, left, divider, right }
+}
+```
+
+### The bar, the pane and the content area
+
+A layout holds the rectangles around the content:
 
 - `bar`: the navigation bar, a trusted view.
 - `pane`: the menu pane, or `None` when it is closed. A closed pane takes no
-  space and leaves no edge or strip on screen (D14), so there is no rectangle
-  to give it; the caller hides the pane's view instead.
-- `content`: where the shown entry goes. Only one entry is shown at a time, so
-  one rectangle serves pages and terminals alike. Hidden entries are not laid
-  out here; `main.rs` moves them off the window.
+  space and leaves no edge or strip on screen (D14), so there is no
+  rectangle to give it; main hides the pane's view instead.
+- `content`: the content area, which `arrange` divides among the selected
+  row's pages. Pages not shown are not laid out here; main moves them off
+  the window.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -903,8 +916,6 @@ pub struct Layout {
 }
 ```
 
-### Computing it
-
 The bar spans the full width at the top. Everything below the bar is split
 between the pane, if open, and the content, which takes all that remains.
 So the views never overlap, and together they cover the window exactly:
@@ -912,10 +923,10 @@ the bar's height plus the content's height is the window's height, and the
 pane's width plus the content's width is the window's width.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
-views then extend past the window's edge and are clipped, which is better than
-the alternative: the subtractions below would otherwise underflow, and the
-content view could be given a zero size. This relies on the minimum being
-larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
+views then extend past the window's edge and are clipped, which is better
+than the alternative: the subtractions below would otherwise underflow, and
+the content view could be given a zero size. This relies on the minimum
+being larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
 `BAR_HEIGHT`, and `MIN_WIDTH` must exceed `PANE_WIDTH` with room to spare
 for a usable page (220 pixels at the minimum width).
 
@@ -933,82 +944,67 @@ pub fn compute(window_width: u32, window_height: u32, pane_open: bool) -> Layout
 }
 ```
 
-### Rows: one page, two pages, or none
+The navigation bar runs across the top of the window at a fixed height. This
+number must agree with the height the bar's own page gives itself (the `nav`
+rule in `assets/chrome/index.html`, also 44px); if the two drift apart, the
+bar's view either clips the bar or shows a strip of empty view below it.
 
-A selected row shows one page full width, or two pages side by side with left
-on the left (D37). With no row selected there are no content views, and the
-empty view shows (D54). Between the two pages of a split is the divider, a
-thin native strip that the user drags (D39; spike T3).
+```rust
+pub const BAR_HEIGHT: u32 = 44;
+```
+
+When open, the menu pane is a fixed-width column on the left, below the bar.
+Its width is fixed: it doesn't grow with the window, so a wider window gives
+all its extra width to the content.
+
+```rust
+pub const PANE_WIDTH: u32 = 260;
+```
+
+The layout is designed for windows no smaller than 480 by 320. Main gives
+the window this as its minimum size, so in normal use the layout never sees
+a smaller one; `compute` still guards against it.
+
+```rust
+pub const MIN_WIDTH: u32 = 480;
+pub const MIN_HEIGHT: u32 = 320;
+```
+
+### A split and its divider
+
+Between the two pages of a split is the divider, a thin native strip that
+the user drags (D39; spike T3).
 
 ```rust
 pub const DIVIDER_WIDTH: u32 = 6;
+```
+
+Each page of a split keeps at least this width wherever the area has room
+for two, so a drag can't squeeze a page to nothing.
+
+```rust
 pub const MIN_PAGE_WIDTH: u32 = 200;
 ```
 
-What the content area holds. A split's `ratio` is the left page's share of
-the width the two pages have between them (the area less the divider). It
-starts at 0.5 (D39), and any value, even NaN, is accepted and clamped when
-laid out.
-
-```rust
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Content {
-    None,
-    Single,
-    Split { ratio: f64 },
-}
-```
-
-An arrangement is a layout with the content area divided for what it holds.
-`bar` and `pane` are as in `Layout`, and `area` is `Layout`'s `content`: the
-whole content area, where the empty view shows when nothing is selected.
-`left`, `divider` and `right` are the views placed in it: `left` alone for a
-single page, all three for a split, and none for no row.
-
-```rust
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Arrangement {
-    pub bar: Rect,
-    pub pane: Option<Rect>,
-    pub area: Rect,
-    pub left: Option<Rect>,
-    pub divider: Option<Rect>,
-    pub right: Option<Rect>,
-}
-```
-
-`arrange` takes the bar, pane and area from `compute`, then places the views
-in the area. A split rounds the left page's share to whole pixels and gives
-the right page the rest, so the views tile the area with no pixel lost, and
-neither page narrows as the window widens. The left page is clamped so both
-pages keep `MIN_PAGE_WIDTH`; the float-to-integer cast saturates (NaN becomes
-0, infinities the ends), so every ratio lands somewhere in range. An area too
+`split_area` divides the area into the left page, the divider and the right
+page. It rounds the left page's share to whole pixels and gives the right
+page the rest, so the views tile the area with no pixel lost, and neither
+page narrows as the window widens. The left page is clamped so both pages
+keep `MIN_PAGE_WIDTH`; the float-to-integer cast saturates (NaN becomes 0,
+infinities the ends), so every ratio lands somewhere in range. An area too
 narrow for two minimum pages is split equally instead.
 
 ```rust
-pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
-    let l = compute(window_width, window_height, pane_open);
-    let area = l.content;
+fn split_area(area: Rect, ratio: f64) -> (Rect, Rect, Rect) {
     let page = |x, width| Rect { x, width, ..area };
-    let (left, divider, right) = match content {
-        Content::None => (None, None, None),
-        Content::Single => (Some(area), None, None),
-        Content::Split { ratio } => {
-            let available = area.width - DIVIDER_WIDTH;
-            let left = if available < 2 * MIN_PAGE_WIDTH {
-                available / 2
-            } else {
-                ((ratio * available as f64).round() as u32).clamp(MIN_PAGE_WIDTH, available - MIN_PAGE_WIDTH)
-            };
-            let divider_x = area.x + left;
-            (
-                Some(page(area.x, left)),
-                Some(page(divider_x, DIVIDER_WIDTH)),
-                Some(page(divider_x + DIVIDER_WIDTH, available - left)),
-            )
-        }
+    let available = area.width - DIVIDER_WIDTH;
+    let left = if available < 2 * MIN_PAGE_WIDTH {
+        available / 2
+    } else {
+        ((ratio * available as f64).round() as u32).clamp(MIN_PAGE_WIDTH, available - MIN_PAGE_WIDTH)
     };
-    Arrangement { bar: l.bar, pane: l.pane, area, left, divider, right }
+    let divider_x = area.x + left;
+    (page(area.x, left), page(divider_x, DIVIDER_WIDTH), page(divider_x + DIVIDER_WIDTH, available - left))
 }
 ```
 
@@ -1016,11 +1012,11 @@ pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: 
 coordinates, the ratio whose split centres the divider on it. The left page
 would end half a divider left of x, and its share of the available width is
 the ratio. That share is clamped to the range the minimum widths allow here,
-from a minimum left page to a minimum right page, so the ratio kept is the one
-on screen; an infinite or huge x gives an end of the range. An area too narrow
-for two minimum pages has no range and is split equally whatever the ratio,
-so it gets 0.5, as does a NaN x. The height plays no part, so any is passed
-to `compute`.
+from a minimum left page to a minimum right page, so the ratio kept is the
+one on screen; an infinite or huge x gives an end of the range. An area too
+narrow for two minimum pages has no range and is split equally whatever the
+ratio, so it gets 0.5, as does a NaN x. The height plays no part, so any is
+passed to `compute`.
 
 ```rust
 pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
@@ -1035,13 +1031,12 @@ pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
 }
 ```
 
-## IPC: messages between the trusted views and Rust
+## The messages from the trusted views
 
 The browser's own interface is made of web views: the navigation bar, the
 menu pane, and each terminal. These trusted views talk to Rust by posting
-JSON strings, and Rust talks back by pushing state to them. This section
-defines both directions: the messages each view may send, how they are
-parsed, and the state Rust sends.
+JSON strings. This section defines the messages each view may send and how
+they are parsed; the state sent back to them is the next section.
 
 The rule it implements is D7: every message from a trusted view is parsed
 into a closed set before Rust acts on it. A message is either one of the
@@ -1053,47 +1048,21 @@ Content views, which show websites, have no message bridge at all, so
 nothing here is reachable from a website. (That is checked by
 `tests/no_bridge.rs`, not here.)
 
-### Limits
-
-Every message has a size limit, checked before it is parsed, so a view can't
-make Rust parse an arbitrarily large string.
-
-- Messages from the navigation bar and the menu pane are at most 16 KiB.
-- A URL in a navigate message is at most the longest URL a page keeps
-  (`ui::MAX_URL`).
-
-```rust
-pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
-pub const MAX_URL_BYTES: usize = crate::ui::MAX_URL;
-```
-
-A terminal sends two kinds of text, with separate limits: typed text
-(keystrokes) up to 64 KiB, and pasted text up to 1 MiB. The paste limit is
-also given to the terminal page itself (`wrapper::build_terminal` puts it in
-`window.ubLimits.maxPaste`), so the page knows the largest paste Rust will
-take.
-
-```rust
-pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
-pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
-```
-
 ### The messages
 
 Each view has its own enum, so a message one view may send is not accepted
 from another: the bar can't send a pane message, and a terminal can't
 navigate. All three are read the same way. A message is a JSON object whose
-`type` field names the variant in kebab case (`toggle-pane`, `new`),
-with the variant's fields beside it. `deny_unknown_fields` drops a message
-with any field the variant doesn't have.
+`type` field names the variant in kebab case (`toggle-pane`, `new`), with
+the variant's fields beside it. `deny_unknown_fields` drops a message with
+any field the variant doesn't have, and every variant without fields is
+read through `no_fields` (below) to do the same.
 
-#### The navigation bar
-
-The bar may say it has loaded and wants the current state (`ready`), ask
-for back, forward, reload or stop, open or close the menu pane
-(`toggle-pane`), or ask to navigate to what the user typed (`navigate`, with
-the typed text as `input`). What the user typed is not yet a URL; turning it
-into one is the job of the address section above.
+The navigation bar may say it has loaded and wants the current state
+(`ready`), ask for back, forward, reload or stop, open or close the menu
+pane (`toggle-pane`), or ask to navigate to what the user typed
+(`navigate`, with the typed text as `input`). What the user typed is not
+yet a URL; turning it into one is `normalize_input`'s job.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1115,13 +1084,11 @@ pub enum ChromeMessage {
 }
 ```
 
-#### The menu pane
-
-The pane's messages are the navigator's operations on rows (the rows section
-above): it may say it is ready, `select` a row, ask for a `new` terminal,
-`move` a row to a place, `pair` a page into a row on a side, `unpair` a row,
-or `close` a page. Rows and pages are named by id. Here an id is only checked
-for its form; whether it names a row or a page is the navigator's to say.
+The menu pane's messages are the navigator's operations: it may say it is
+ready, `select` a row, ask for a `new` terminal, `move` a row to a place,
+`pair` a page into a row on a side, `unpair` a row, or `close` a page. Rows
+and pages are named by id. Here an id is only checked for its form; whether
+it names a row or a page is the navigator's to say.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1133,25 +1100,25 @@ pub enum PaneMessage {
     #[serde(deserialize_with = "no_fields")]
     New,
     Move { row: String, to: usize },
-    Pair { page: String, row: String, side: crate::ui::Side },
+    Pair { page: String, row: String, side: Side },
     Unpair { row: String },
     Close { page: String },
 }
 ```
 
-#### A terminal
-
 A terminal view may say it is ready, and send:
 
 - `input`: keystrokes, written to the shell as they are;
 - `resize`: its new size in columns and rows;
-- `paste`: text the user pasted, which is checked by `viewer.md` before it
-  reaches the shell, and refused if it fails;
+- `paste`: text the user pasted, which is checked by the viewer part
+  (`viewer.md`) before it reaches the shell, and refused if it fails;
 - `ack`: how many bytes of output the view has drawn. The shell's output is
-  paused while too much of it is sent but not yet drawn (`viewer.md`, the pty
-  section), and these acknowledgements let it continue.
+  paused while too much of it is sent but not yet drawn (`viewer.md`), and
+  these acknowledgements let it continue.
 
-Only pastes are checked; keystrokes go to the shell unchecked.
+Only pastes are checked; keystrokes go to the shell unchecked. The field
+types do part of the checking: a negative or fractional size or byte count
+doesn't fit `u16` or `u32` and the message is dropped.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1166,59 +1133,32 @@ pub enum TerminalMessage {
 }
 ```
 
-The field types do part of the checking: a negative or fractional size or
-byte count doesn't fit `u16` or `u32` and the message is dropped.
-
-#### Messages without fields
-
-serde's `deny_unknown_fields` on an internally tagged enum covers only the
-variants that have fields. A unit variant such as `Ready` would otherwise
-accept `{"type":"back","extra":1}` and ignore the extra field. So every
-unit variant above is read through `no_fields`, which accepts only an
-object with nothing in it besides `type` (serde has already taken `type`
-out).
-
-```rust
-fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct NoFields {}
-    NoFields::deserialize(d).map(|_| ())
-}
-```
-
 ### Parsing
 
-`parse_within` is the common first step for every view. It reads a message
-no larger than `max` bytes, or returns `None` to drop it, in three steps:
-
-1. **The size.** A message longer than `max` is dropped before any parsing.
-2. **The shape.** A message must be a JSON object with a string `type`.
-   serde's internally tagged enums also accept other shapes, such as the
-   array `["ready"]` (read as the tag followed by the fields), so the text is
-   first parsed into a `serde_json::Value` and its shape checked.
-3. **The message.** The message itself is then read from the text again,
-   not from the `Value`. Parsing into a `Value` loses things serde would
-   reject in the text, such as a repeated key; reading from the text keeps
-   those rejections.
+Every message has a size limit, checked before it is parsed, so a view can't
+make Rust parse an arbitrarily large string. Messages from the navigation
+bar and the menu pane are at most 16 KiB, and a URL in a navigate message
+is at most the longest URL a page keeps (`MAX_URL`).
 
 ```rust
-fn parse_within<T: serde::de::DeserializeOwned>(raw: &str, max: usize) -> Option<T> {
-    if raw.len() > max {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    if !value.get("type").is_some_and(serde_json::Value::is_string) {
-        return None;
-    }
-    serde_json::from_str(raw).ok()
-}
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+pub const MAX_URL_BYTES: usize = MAX_URL;
 ```
 
-Each view then has its own parser, which adds the checks its fields need.
+A terminal sends two kinds of text, with separate limits: typed text
+(keystrokes) up to 64 KiB, and pasted text up to 1 MiB. The paste limit is
+also given to the terminal page itself (`wrapper::build_terminal` puts it in
+`window.ubLimits.maxPaste`), so the page knows the largest paste Rust will
+take.
 
-The bar's `navigate` is dropped if its input is longer than a URL may be, or
-is empty or only whitespace.
+```rust
+pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
+pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
+```
+
+Each view has its own parser, which reads the message with `parse_within`
+and then adds the checks its fields need. The bar's `navigate` is dropped
+if its input is longer than a URL may be, or is empty or only whitespace.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
@@ -1233,7 +1173,7 @@ pub fn parse(raw: &str) -> Option<ChromeMessage> {
 ```
 
 A pane message is dropped unless every id it carries has the form the
-navigator gives ids (`ui::valid_id`: `e` followed by a number), so it can't
+navigator gives ids (`valid_id`: `e` followed by a number), so it can't
 carry a path or other text into Rust as an id.
 
 ```rust
@@ -1245,7 +1185,7 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
         PaneMessage::Pair { page, row, .. } => &[page, row],
         PaneMessage::Close { page } => &[page],
     };
-    ids.iter().all(|id| crate::ui::valid_id(id)).then_some(message)
+    ids.iter().all(|id| valid_id(id)).then_some(message)
 }
 ```
 
@@ -1274,20 +1214,60 @@ pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
 }
 ```
 
-### State pushed to the views
+`parse_within` is the common first step for every view. It reads a message
+no larger than `max` bytes, or returns `None` to drop it, in three steps:
+
+1. **The size.** A message longer than `max` is dropped before any parsing.
+2. **The shape.** A message must be a JSON object with a string `type`.
+   serde's internally tagged enums also accept other shapes, such as the
+   array `["ready"]` (read as the tag followed by the fields), so the text is
+   first parsed into a `serde_json::Value` and its shape checked.
+3. **The message.** The message itself is then read from the text again,
+   not from the `Value`. Parsing into a `Value` loses things serde would
+   reject in the text, such as a repeated key; reading from the text keeps
+   those rejections.
+
+```rust
+fn parse_within<T: serde::de::DeserializeOwned>(raw: &str, max: usize) -> Option<T> {
+    if raw.len() > max {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if !value.get("type").is_some_and(serde_json::Value::is_string) {
+        return None;
+    }
+    serde_json::from_str(raw).ok()
+}
+```
+
+serde's `deny_unknown_fields` on an internally tagged enum covers only the
+variants that have fields. A unit variant such as `Ready` would otherwise
+accept `{"type":"back","extra":1}` and ignore the extra field. So every
+unit variant above is read through `no_fields`, which accepts only an
+object with nothing in it besides `type` (serde has already taken `type`
+out).
+
+```rust
+fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NoFields {}
+    NoFields::deserialize(d).map(|_| ())
+}
+```
+
+## The state sent to the views
 
 Rust pushes state to the bar and the pane as JSON. They only display it;
 nothing in it is a request. Since these types go out and never come in,
 they are only `Serialize`.
-
-#### The navigation bar
 
 The bar's state uses camelCase names (`canGoBack`), the names the bar's
 page reads (`assets/chrome/index.html`).
 
 - `url` is the URL the engine reports, in full. `before`, `domain` and
   `after` are the same URL split for display, so the bar can set the domain
-  apart from the rest (D35; the split is made by `display`, above).
+  apart from the rest (D35; the split is made by `display`).
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
 - `notice` is a short message, such as why a navigation was refused, or
   empty for none.
@@ -1318,15 +1298,34 @@ pub struct ChromeState {
 }
 ```
 
-#### The menu pane
-
 The pane is sent the navigator's rows, each as the pane displays it, and a
-notice. A row has its id, its folder (empty for the top level), whether it
-is selected, and its left page and right page (`null` for a single row). A
-page has its id, its title, a `detail` line (the page's host, or
-"Terminal" for a terminal; `main.rs` uses "Empty" for a page with no host
-yet), and whether it is running, which the pane shows as a dot. These field
-names are single words, so they need no renaming.
+notice. The field names here are single words, so they need no renaming.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneState {
+    pub rows: Vec<PaneRow>,
+    pub notice: String,
+}
+```
+
+A row has its id, its folder (empty for the top level), whether it is
+selected, and its left page and right page (`null` for a single row).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaneRow {
+    pub id: String,
+    pub folder: String,
+    pub selected: bool,
+    pub left: PanePage,
+    pub right: Option<PanePage>,
+}
+```
+
+A page has its id, its title, a `detail` line (the page's host, or
+"Terminal" for a terminal; main uses "Empty" for a page with no host yet),
+and whether it is running, which the pane shows as a dot.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1336,40 +1335,25 @@ pub struct PanePage {
     pub detail: String,
     pub running: bool,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PaneRow {
-    pub id: String,
-    pub folder: String,
-    pub selected: bool,
-    pub left: PanePage,
-    pub right: Option<PanePage>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PaneState {
-    pub rows: Vec<PaneRow>,
-    pub notice: String,
-}
 ```
 
-## Navigation: the page showing, and the user's navigation
+## The user's navigation
 
 Each content view has a `ViewNavigator` (not to be confused with the rows the
-user sees, `Navigator`), shared by `main.rs` and the view's engine callbacks
-in the wrapper (`wrapper/mod.md`). It judges nothing: every navigation is
+user sees, `Navigator`), shared by main and the view's engine callbacks in
+the wrapper (`wrapper/mod.md`). It judges nothing: every navigation is
 checked by `viewer::check` alone, the same whoever started it (D20). It keeps
 two things the browser needs to know about a view:
 
 - **The committed page**: the document actually showing. The address field
   shows it (D8), so a URL still loading, or one that was refused, is never
-  shown as if it were the page (`main.rs`, `shown_url`). It is updated from
-  inside the engine's commit callback.
+  shown as if it were the page (`shown_url` in `main.md`). It is updated
+  from inside the engine's commit callback.
 - **The mark of a navigation the user started**: an address typed, back,
   forward or reload, or a saved page selected. When the next load commits,
-  the mark says the commit is most likely the user's, and `main.rs` saves
-  the rows' navigator then (D58). The first commit of a view is always taken
-  as the user's: nothing has loaded yet, so nothing but the user can have
+  the mark says the commit is most likely the user's, and main saves the
+  rows' navigator then (D58). The first commit of a view is always taken as
+  the user's: nothing has loaded yet, so nothing but the user can have
   started it.
 
 The mark isn't ended by time (D57), since no clock says how long the engine
@@ -1388,24 +1372,6 @@ pub struct ViewNavigator {
 }
 ```
 
-`committed` gives the page showing, if any. `user_started` sets the mark,
-and `cancel` clears it, for a stopped or failed load.
-
-```rust
-impl ViewNavigator {
-    pub fn committed(&self) -> Option<&str> {
-        self.committed.as_deref()
-    }
-
-    pub fn user_started(&mut self) {
-        self.user = true;
-    }
-
-    pub fn cancel(&mut self) {
-        self.user = false;
-    }
-```
-
 When a load commits, its URL is the page showing, and the mark is used up.
 `commit` returns whether the commit is taken as the user's: the mark was
 set, or this is the view's first commit. A page's own navigation that
@@ -1413,10 +1379,232 @@ commits while the user's is still pending is reported as the user's too;
 the caller only saves the navigator for it, which is harmless.
 
 ```rust
+impl ViewNavigator {
     pub fn commit(&mut self, url: &str) -> bool {
         let first = self.committed.is_none();
         self.committed = Some(url.to_string());
         std::mem::take(&mut self.user) || first
     }
+}
+```
+
+`user_started` sets the mark, and `cancel` clears it, for a stopped or
+failed load.
+
+```rust
+impl ViewNavigator {
+    pub fn user_started(&mut self) {
+        self.user = true;
+    }
+
+    pub fn cancel(&mut self) {
+        self.user = false;
+    }
+}
+```
+
+`committed` gives the page showing, if any.
+
+```rust
+impl ViewNavigator {
+    pub fn committed(&self) -> Option<&str> {
+        self.committed.as_deref()
+    }
+}
+```
+
+## The file
+
+The rows are saved as `navigator.toml`, version 2 (D44): a `version`, then
+one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
+`left` page and an optional `right` page, a page being an `id`, a `title`, a
+`url` and a `kind` (`page` or `terminal`). The selection, the focus and the
+divider are not saved, so the file changes only when the rows do.
+
+A version-1 file (D31), from before M3, is read as one row per entry, the
+entry becoming the row's left page, with the entry's folder as the row's.
+Each converted row gets a fresh id. Nothing writes version 1 any more.
+
+A file that can't be used is `Damaged`, with what is wrong. This section only
+reports it; main keeps the file aside (D31).
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Damaged(pub String);
+```
+
+The version written, and the only one besides version 1 that is read.
+
+```rust
+pub const FORMAT_VERSION: u32 = 2;
+```
+
+`to_toml` writes version 2, version first, and only the rows. The data is
+only strings and an enum, so the `expect` treats a failure as a bug.
+
+```rust
+impl Navigator {
+    pub fn to_toml(&self) -> String {
+        toml::to_string(&File { version: FORMAT_VERSION, rows: self.rows.clone() }).expect("navigator serializes")
+    }
+}
+```
+
+`from_toml` reads the version first, ignoring the rest, to choose the
+format, and refuses any version it doesn't know.
+
+```rust
+impl Navigator {
+    pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
+        match toml::from_str::<Version>(text).map_err(damaged)?.version {
+            1 => Navigator::from_version_1(text),
+            FORMAT_VERSION => Navigator::from_version_2(text),
+            v => Err(Damaged(format!("unknown format version {v}"))),
+        }
+    }
+}
+```
+
+A version-2 file has every id checked, row or page. `from_rows` leaves
+nothing selected, and `continues` checks last that the navigator can make
+new ids.
+
+```rust
+impl Navigator {
+    fn from_version_2(text: &str) -> Result<Navigator, Damaged> {
+        let file: File = toml::from_str(text).map_err(damaged)?;
+        check_ids(file.rows.iter().flat_map(Row::ids))?;
+        continues(Navigator::from_rows(file.rows))
+    }
+}
+```
+
+A version-1 file has its page ids checked, and gives the converted rows
+their ids only after `from_rows` has counted the page ids, so a row's new id
+is no page's. `continues` checks the navigator last, so the converted rows'
+ids count too.
+
+```rust
+impl Navigator {
+    fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
+        let file: Version1 = toml::from_str(text).map_err(damaged)?;
+        let rows: Vec<Row> = file
+            .entries
+            .into_iter()
+            .map(|e| {
+                let left = Page { id: e.id, title: e.title, url: e.url, kind: e.kind };
+                Row { id: String::new(), folder: e.folder, left, right: None }
+            })
+            .collect();
+        check_ids(rows.iter().map(|r| &r.left.id))?;
+        let mut n = Navigator::from_rows(rows);
+        for i in 0..n.rows.len() {
+            n.rows[i].id = n.new_id();
+        }
+        continues(n)
+    }
+}
+```
+
+### The formats
+
+The version alone, read first to choose the format.
+
+```rust
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
+}
+```
+
+A version-2 file is the version and the rows, each written as a `[[row]]`
+table; unknown top-level keys are refused.
+
+```rust
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    version: u32,
+    #[serde(default, rename = "row")]
+    rows: Vec<Row>,
+}
+```
+
+A version-1 file is the version and its entries, each an `[[entry]]` table.
+Unknown keys are refused here too. The version is already known when this
+is read, so its field is not kept.
+
+```rust
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Version1 {
+    #[serde(rename = "version")]
+    _version: u32,
+    #[serde(default, rename = "entry")]
+    entries: Vec<Entry>,
+}
+```
+
+An entry has an id, a title, a URL, its kind and its folder; the URL and the
+folder may be left out, and are then empty.
+
+```rust
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    title: String,
+    #[serde(default)]
+    url: String,
+    kind: Kind,
+    #[serde(default)]
+    folder: String,
+}
+```
+
+### Checks beyond the format
+
+A TOML error becomes `Damaged` with the parser's message as the reason.
+
+```rust
+fn damaged(e: toml::de::Error) -> Damaged {
+    Damaged(e.message().to_string())
+}
+```
+
+Besides what serde checks, every id read must be one `valid_id` accepts and
+used once, since every operation finds rows and pages by id.
+
+```rust
+fn check_ids<'a>(ids: impl Iterator<Item = &'a String>) -> Result<(), Damaged> {
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if !valid_id(id) || !seen.insert(id) {
+            return Err(Damaged(format!("bad or repeated id {id:?}")));
+        }
+    }
+    Ok(())
+}
+```
+
+The number of the last id `valid_id` accepts: nine digits.
+
+```rust
+const LAST_ID: u64 = 999_999_999;
+```
+
+A navigator must be able to go on from what it read: a new row takes two
+ids, its page's and its own, and both must be ones `valid_id` accepts, or
+the saved file would not read again (B12). `continues` refuses a navigator
+whose next two ids would not both be valid: one holding `e999999998` or
+`e999999999`, or a version-1 file whose converted rows take them. Such a
+file is damaged, like any other the browser can't use (D31).
+
+```rust
+fn continues(n: Navigator) -> Result<Navigator, Damaged> {
+    if n.next + 1 > LAST_ID {
+        return Err(Damaged(format!("id e{} leaves no room for new ids", n.next - 1)));
+    }
+    Ok(n)
 }
 ```
