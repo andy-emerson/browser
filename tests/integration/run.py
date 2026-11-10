@@ -2406,67 +2406,13 @@ def scenario_signal_at_startup():
 
 
 def scenario_test_hooks():
-    """The test hooks exist only in a test-hooks build: the plain binary
-    holds none of their names, and run with UB_EXIT_AFTER_MS and UB_TEST_LOG
-    set it neither exits by itself nor writes the log."""
-    HOOKS = ["UB_TEST_LOG", "UB_TEST_SCRIPT", "UB_TEST_SHELL", "UB_TEST_COOKIE_PROBE",
-             "UB_TEST_CHROME_NAV", "UB_START_URL", "UB_EXIT_AFTER_MS"]
-    plain = PLAIN_BIN.read_bytes() if PLAIN_BIN.exists() else b""
-    hooked = BIN.read_bytes() if BIN.exists() else b""
-    # Controls: the search finds a name that is not a hook in both, and the
-    # hooks in the test-hooks build.
-    check("test hooks: control: the plain binary was built and is searchable", b"UB_DATA_DIR" in plain, len(plain))
-    check("test hooks: control: the test-hooks binary holds every hook",
-          all(h.encode() in hooked for h in HOOKS), [h for h in HOOKS if h.encode() not in hooked])
-    check("the plain binary holds none of the test hooks",
-          plain and not any(h.encode() in plain for h in HOOKS), [h for h in HOOKS if h.encode() in plain])
-
-    # window.ub.screen(), the terminal's text for the checks, is a test
-    # hook: the terminal page embedded in the plain binary doesn't define it.
-    # Controls: the page is found in the binary and is the real one, and the
-    # pattern finds the definition the page used to carry. That the
-    # test-hooks build still supplies it is checked here by a run that reads
-    # the screen (and by every scenario that does).
-    defines = re.compile(rb"""\bscreen\s*\([^)]*\)\s*\{|\bscreen\s*:|\.screen\s*=[^=]|["']screen["']\s*:""")
-    title = plain.find(b"<title>Terminal</title>")
-    start = plain.lower().rfind(b"<!doctype html>", 0, title) if title >= 0 else -1
-    end = plain.find(b"</html>", title) if title >= 0 else -1
-    page = plain[start:end + 7] if start >= 0 and end >= 0 else b""
-    check("test hooks: control: the pattern finds the old screen() definition",
-          bool(defines.search(b"window.ub = {\n    screen() {\n")), [])
-    check("test hooks: control: the plain binary's terminal page is found",
-          b"pasteAccepted" in page and b"new Terminal(" in page, len(page))
-    found = [m.group(0) for m in defines.finditer(page)]
-    check("the plain binary's terminal page defines no window.ub.screen", page and found == [], found)
-    log = run_browser(None, ms=4000, extra={
-        "UB_TEST_SHELL": BASH, **script(NEW, (2000, "type", "echo hook-$((1+1))\r"), (3000, "screen", ""))})
-    sc = screens(log)
-    check("test hooks: a test-hooks build still reads the terminal's screen",
-          sc and "hook-2" in sc[-1].replace("echo hook-$((1+1))", ""), sc[-1:])
-
-    def launch(binary, log, data):
-        env = clean_env({"UB_EXIT_AFTER_MS": "500", "UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data),
-                         "UB_TEST_SHELL": BASH})
-        return subprocess.Popen(["dbus-run-session", "--", str(binary)], env=env, cwd=str(WORK),
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-
-    def stop(proc):
-        if proc.poll() is None:
-            os.killpg(proc.pid, 15)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, 9)
-                proc.wait(timeout=10)
-        for _ in range(50):
-            if not xdo("search", "--name", "Untitled Browser"):
-                break
-            time.sleep(0.1)
-
+    """The test hooks exist only in a test-hooks build: run with
+    UB_EXIT_AFTER_MS and UB_TEST_LOG set, the plain binary neither exits by
+    itself nor writes the log. (That neither binary holds the other's hook
+    names, window.ub.screen included, is tests/test_hooks.rs.)"""
     # Control: the test-hooks binary, with the same environment, exits by
     # itself and writes its log.
-    log = WORK / f"hooks-{time.time_ns()}.log"
-    proc = launch(BIN, log, WORK / f"hooks-data-{time.time_ns()}")
+    proc, log = launch({"UB_TEST_SHELL": BASH}, ms=500)
     try:
         code = proc.wait(timeout=20)
     except subprocess.TimeoutExpired:
@@ -2478,8 +2424,7 @@ def scenario_test_hooks():
     if not PLAIN_BIN.exists():
         check("the plain binary ignores UB_EXIT_AFTER_MS", False, "no plain binary")
         return
-    log = WORK / f"plain-{time.time_ns()}.log"
-    proc = launch(PLAIN_BIN, log, WORK / f"plain-data-{time.time_ns()}")
+    proc, log = launch({"UB_TEST_SHELL": BASH}, binary=PLAIN_BIN, ms=500)
     try:
         wid = window_id()
         time.sleep(4.0)
