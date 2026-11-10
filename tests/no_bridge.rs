@@ -20,7 +20,8 @@ const MESSAGE_BRIDGE: &str = ".with_ipc_handler(";
 /// the bridge's parsers, messages, limits or page API, or a custom scheme.
 /// The bridge's items are those of the IPC section of `src/ui.md`, each
 /// named here, since the module path (`ui::`) is shared with the rest of
-/// the UI.
+/// the UI. `MAX_URL` is defined with the navigator, but it is also the
+/// limit on a navigate message's input, so it is named too.
 const FORBIDDEN: &[&str] = &[
     "with_ipc_handler",
     "postMessage",
@@ -39,7 +40,7 @@ const FORBIDDEN: &[&str] = &[
     "PaneRow",
     "PanePage",
     "MAX_MESSAGE_BYTES",
-    "MAX_URL_BYTES",
+    "MAX_URL",
     "MAX_TERMINAL_INPUT_BYTES",
     "MAX_PASTE_BYTES",
 ];

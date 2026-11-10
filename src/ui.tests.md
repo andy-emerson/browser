@@ -110,6 +110,17 @@ fn focused(n: &Navigator) -> Option<String> {
 }
 ```
 
+`focus` gives the side that has the focus, or Left with nothing selected.
+The navigator doesn't show the side, only the focused page, and in a single
+row the page is the same on either side; the tests read the side through the
+private `focus_at` so that they can check a single row never keeps Right.
+
+```rust
+fn focus(n: &Navigator) -> Side {
+    n.focus_at().map_or(Side::Left, |(_, side)| side)
+}
+```
+
 A snapshot of everything observable, for checking that an operation changed
 nothing. The focus side is included only when a row is selected, since it
 means nothing otherwise.
@@ -129,7 +140,7 @@ struct Snapshot {
 ```rust
 fn snap(n: &Navigator) -> Snapshot {
     let selected = n.selected().map(str::to_string);
-    let focus = selected.as_ref().map(|_| n.focus());
+    let focus = selected.as_ref().map(|_| focus(n));
     Snapshot { rows: n.rows().to_vec(), selected, focus, focused: focused(n) }
 }
 ```
@@ -166,7 +177,7 @@ fn a_row_never_holds_three_pages() {
 ### At most one row is selected
 
 A new navigator and a loaded one have nothing selected (D54), and a loaded
-one keeps its rows as given. With nothing selected, `focus()` is Left.
+one keeps its rows as given. With nothing selected, `focus` is Left.
 `select` of a known row selects it, and selecting another replaces it; an
 unknown row returns false and leaves the selection alone. This fails if a
 navigator starts with a row selected, or if `select` accepts an unknown row
@@ -178,13 +189,13 @@ fn selection_is_one_row_or_none() {
     let n = Navigator::new();
     assert!(n.rows().is_empty());
     assert_eq!(n.selected(), None);
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert!(n.focused_page().is_none());
 
     let mut n = sample();
     assert_eq!(n.rows(), sample_rows().as_slice());
     assert_eq!(n.selected(), None);
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert!(n.focused_page().is_none());
 
     assert!(n.select("r2"));
@@ -199,7 +210,7 @@ fn selection_is_one_row_or_none() {
 ### The focus
 
 A single-page row counts as both sides: whichever half is clicked, its only
-page is focused, and `focus()` stays Left. No hidden side is kept for a
+page is focused, and `focus` stays Left. No hidden side is kept for a
 single row, so nothing remembered there can decide the focus later. This
 fails if `click` keeps Right on a single row.
 
@@ -210,10 +221,10 @@ fn a_single_row_counts_as_both_sides() {
     assert!(n.select("r1"));
     assert_eq!(focused(&n).as_deref(), Some("p1"));
     n.click(Side::Right);
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("p1"));
     n.click(Side::Left);
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("p1"));
 }
 ```
@@ -232,7 +243,7 @@ fn closing_half_of_the_selected_pair_leaves_the_focus_left() {
             assert!(n.select("r2"));
             n.click(clicked);
             assert!(n.close(closing));
-            assert_eq!(n.focus(), Side::Left, "{closing} closed, {clicked:?} clicked");
+            assert_eq!(focus(&n), Side::Left, "{closing} closed, {clicked:?} clicked");
             assert_eq!(focused(&n).as_deref(), Some(staying), "{closing} closed, {clicked:?} clicked");
         }
     }
@@ -256,7 +267,7 @@ fn pairing_into_the_selected_row_focuses_the_dropped_page() {
             n.click(clicked);
             assert!(n.pair("p2", "r1", side));
             assert_eq!(n.selected(), Some("r1"), "dropped {side:?}, {clicked:?} clicked");
-            assert_eq!(n.focus(), side, "dropped {side:?}, {clicked:?} clicked");
+            assert_eq!(focus(&n), side, "dropped {side:?}, {clicked:?} clicked");
             assert_eq!(focused(&n).as_deref(), Some("p2"), "dropped {side:?}, {clicked:?} clicked");
         }
     }
@@ -271,13 +282,13 @@ fails if `click` stops moving the focus in a pair.
 fn a_click_moves_the_focus() {
     let mut n = sample();
     assert!(n.select("r2"));
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("e1"));
     n.click(Side::Right);
-    assert_eq!(n.focus(), Side::Right);
+    assert_eq!(focus(&n), Side::Right);
     assert_eq!(focused(&n).as_deref(), Some("e2"));
     n.click(Side::Left);
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("e1"));
 }
 ```
@@ -293,12 +304,12 @@ fn selecting_another_row_focuses_its_left() {
     let mut n = sample();
     assert!(n.select("r2"));
     n.click(Side::Right);
-    assert_eq!(n.focus(), Side::Right);
+    assert_eq!(focus(&n), Side::Right);
     assert!(n.select("r4"));
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("p2"));
     assert!(n.select("r2"));
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert_eq!(focused(&n).as_deref(), Some("e1"));
 }
 ```
@@ -344,7 +355,7 @@ fn new_makes_a_selected_terminal_row_at_the_end() {
     assert_eq!(last.folder, "");
     assert!(last.right.is_none());
     assert_eq!(n.selected(), Some(last.id.as_str()));
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert_eq!(focused(&n), Some(id));
 
     let mut empty = Navigator::new();
@@ -394,7 +405,7 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     assert_eq!(r2.right.as_ref(), Some(&e2));
     assert_eq!(r2.folder, "Local");
     assert_eq!(n.rows().len(), 4);
-    assert_eq!(n.focus(), Side::Right);
+    assert_eq!(focus(&n), Side::Right);
     assert_eq!(focused(&n).as_deref(), Some("e2"));
 }
 ```
@@ -527,7 +538,7 @@ fn pairing_the_selected_rows_only_page_selects_its_new_row() {
         assert!(n.select("r4"));
         assert!(n.pair("p2", "r1", side));
         assert_eq!(n.selected(), Some("r1"));
-        assert_eq!(n.focus(), side);
+        assert_eq!(focus(&n), side);
         assert_eq!(focused(&n).as_deref(), Some("p2"));
     }
 }
@@ -548,7 +559,7 @@ fn pairing_out_of_the_selected_pair_keeps_it_selected() {
             n.click(clicked);
             assert!(n.pair(leaving, "r3", Side::Right));
             assert_eq!(n.selected(), Some("r2"), "{leaving} left, {clicked:?} clicked");
-            assert_eq!(n.focus(), Side::Left, "{leaving} left, {clicked:?} clicked");
+            assert_eq!(focus(&n), Side::Left, "{leaving} left, {clicked:?} clicked");
             assert_eq!(focused(&n).as_deref(), Some(staying), "{leaving} left, {clicked:?} clicked");
         }
     }
@@ -633,7 +644,7 @@ fn unpairing_the_selected_pair_keeps_its_left_selected() {
         n.click(clicked);
         assert!(n.unpair("r2"));
         assert_eq!(n.selected(), Some("r2"), "{clicked:?} clicked");
-        assert_eq!(n.focus(), Side::Left, "{clicked:?} clicked");
+        assert_eq!(focus(&n), Side::Left, "{clicked:?} clicked");
         assert_eq!(focused(&n).as_deref(), Some("e1"), "{clicked:?} clicked");
     }
 
@@ -666,7 +677,7 @@ fn closing_removes_the_page_and_an_empty_row() {
 }
 ```
 
-When the selected row disappears, nothing is selected (D54), and `focus()`
+When the selected row disappears, nothing is selected (D54), and `focus`
 is Left, even if the right half was clicked before. The control: closing one
 page of the selected pair keeps it selected, and closing a page in another
 row leaves the selection alone. This fails if the selection outlives its
@@ -684,7 +695,7 @@ fn closing_the_selected_row_selects_nothing() {
     n.click(Side::Right);
     assert!(n.close("e2"));
     assert_eq!(n.selected(), None);
-    assert_eq!(n.focus(), Side::Left);
+    assert_eq!(focus(&n), Side::Left);
     assert!(n.focused_page().is_none());
 }
 ```
@@ -829,10 +840,10 @@ operation above, with ids picked from the current rows or unknown. After each
 operation the model's invariants are checked:
 
 - page ids are unique among pages, and row ids among rows;
-- the selection is a row that exists, or none, and with none `focus()` is
+- the selection is a row that exists, or none, and with none `focus` is
   Left;
 - whenever a row is selected, the focused page is the page on the side
-  `focus()` names in that row, so a single row's focus is Left.
+  `focus` names in that row, so a single row's focus is Left.
 
 That no row is empty or holds more than two pages is not checked here: a
 `Row` has one left page and an optional right one, so neither can be built.
@@ -883,15 +894,15 @@ fn pick(rng: &mut Lcg, ids: &[String]) -> String {
 fn check_invariants(n: &Navigator, step: usize) {
     assert_ids_unique(n);
     match n.selected() {
-        None => assert_eq!(n.focus(), Side::Left, "step {step}: nothing selected but the focus is Right"),
+        None => assert_eq!(focus(n), Side::Left, "step {step}: nothing selected but the focus is Right"),
         Some(sel) => {
             let r = n.rows().iter().find(|r| r.id == sel).unwrap_or_else(|| panic!("step {step}: selected {sel} is gone"));
             let f = n.focused_page().unwrap_or_else(|| panic!("step {step}: a row is selected but no page is focused"));
-            let on_side = match n.focus() {
+            let on_side = match focus(n) {
                 Side::Left => Some(&r.left),
                 Side::Right => r.right.as_ref(),
             };
-            assert_eq!(on_side, Some(f), "step {step}: focus {:?} in row {sel} is not the focused page {}", n.focus(), f.id);
+            assert_eq!(on_side, Some(f), "step {step}: focus {:?} in row {sel} is not the focused page {}", focus(n), f.id);
         }
     }
 }
@@ -1053,16 +1064,16 @@ fn step_pair(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[String
         let (from, was_pair) = from.unwrap();
         if before.selected.as_deref() == Some(r.as_str()) {
             assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-            assert_eq!(n.focus(), side, "step {step}");
+            assert_eq!(focus(n), side, "step {step}");
             assert_eq!(focused(n), Some(p.clone()), "step {step}");
         }
         if before.selected.as_deref() == Some(from.as_str()) {
             if was_pair {
                 assert_eq!(n.selected(), Some(from.as_str()), "step {step}");
-                assert_eq!(n.focus(), Side::Left, "step {step}");
+                assert_eq!(focus(n), Side::Left, "step {step}");
             } else {
                 assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-                assert_eq!(n.focus(), side, "step {step}");
+                assert_eq!(focus(n), side, "step {step}");
                 assert_eq!(focused(n), Some(p.clone()), "step {step}");
             }
         }
@@ -1094,7 +1105,7 @@ fn step_unpair(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[Stri
         assert_eq!(kept.folder, old.folder, "step {step}");
         if before.selected.as_deref() == Some(r.as_str()) {
             assert_eq!(n.selected(), Some(r.as_str()), "step {step}");
-            assert_eq!(n.focus(), Side::Left, "step {step}");
+            assert_eq!(focus(n), Side::Left, "step {step}");
         }
     }
     (ok, expected)
@@ -2328,7 +2339,7 @@ is dropped from `parse` or `parse_within`.
 ```rust
 #[test]
 fn drops_oversized_input() {
-    let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL_BYTES + 1));
+    let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL + 1));
     assert_eq!(parse(&long_url), None);
     // Valid apart from its size: only the size check can drop it.
     let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));

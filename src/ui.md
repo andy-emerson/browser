@@ -158,7 +158,7 @@ impl Row {
 The navigator holds the rows, the selected row's id with the side that has
 the focus, and the number the next new id will use. The selection and the
 focus are one `Option`, so with nothing selected there is no focus to go
-stale, and `focus()` says Left. The fields are private, so every change goes
+stale. The fields are private, so every change goes
 through the operations below and their rules.
 
 ```rust
@@ -194,9 +194,9 @@ impl Navigator {
 }
 ```
 
-What is shown: the rows in order, the selected row, the side with the
-focus, the focused page, and a page by id. Main reads these to build the
-pane's state and to place the views.
+What is shown: the rows in order, the selected row, the focused page, and
+a page by id. Main reads these to build the pane's state and to place the
+views.
 
 ```rust
 impl Navigator {
@@ -206,10 +206,6 @@ impl Navigator {
 
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_ref().map(|(row, _)| row.as_str())
-    }
-
-    pub fn focus(&self) -> Side {
-        self.selected.as_ref().map_or(Side::Left, |(_, side)| *side)
     }
 
     pub fn focused_page(&self) -> Option<&Page> {
@@ -500,8 +496,7 @@ pub const MAX_TITLE_CHARS: usize = 200;
 ```
 
 A URL is kept to 8 KiB, counted in bytes. The same number bounds the text
-the bar sends for a typed address (`MAX_URL_BYTES`, under the messages
-below).
+the bar sends for a typed address (`parse`, under the messages below).
 
 ```rust
 pub const MAX_URL: usize = 8 * 1024;
@@ -1151,14 +1146,6 @@ bar and the menu pane are at most 16 KiB.
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 ```
 
-A URL in a navigate message is at most the longest URL a page keeps
-(`MAX_URL`), so typed text is bounded by the same number as a page's
-URL.
-
-```rust
-pub const MAX_URL_BYTES: usize = MAX_URL;
-```
-
 A terminal sends two kinds of text, with separate limits. Typed text
 (keystrokes) is at most 64 KiB.
 
@@ -1177,13 +1164,14 @@ pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 
 Each view has its own parser, which reads the message with `parse_within`
 and then adds the checks its fields need. The bar's `navigate` is dropped
-if its input is longer than a URL may be, or is empty or only whitespace.
+if its input is longer than a URL may be (`MAX_URL`, the longest URL a
+page keeps), or is empty or only whitespace.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
     let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     if let ChromeMessage::Navigate { input } = &message {
-        if input.len() > MAX_URL_BYTES || input.trim().is_empty() {
+        if input.len() > MAX_URL || input.trim().is_empty() {
             return None;
         }
     }
