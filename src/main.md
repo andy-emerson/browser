@@ -162,7 +162,8 @@ the data folder. Nothing reads it any more, so it is deleted at launch
 link: if `site-data` is a link, only the link is removed, never what it
 points to, and `remove_dir_all` doesn't follow links inside the folder
 either. A folder that can't be deleted is reported on standard error and
-left; the next launch tries again.
+left; the next launch tries again. Anything else named `site-data`, a file
+or a link, is removed too: nothing of the browser's has that name.
 
 ```rust
 fn delete_old_site_data(data: &std::path::Path) {
@@ -357,7 +358,10 @@ impl Running {
   the navigator, and is never saved (D39);
 - `rows`, the navigator, and `running`, the running view of each page that
   has one, by page id;
-- `full_screen`, the page that is full screen, if one is (D20);
+- `full_screen`, the page that is full screen, if one is (D20), and
+  `may_full_screen`, the one page that may go full screen now: the shown,
+  focused page, kept by `arrange`. It is shared with each page's
+  full-screen watch, which asks it when the page requests full screen;
 - `pane_notice`, a notice for the pane (a damaged navigator file, or a save
   that failed), kept until the user acts in the pane;
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
@@ -385,6 +389,7 @@ struct Browser {
     rows: rows::Navigator,
     running: HashMap<String, Running>,
     full_screen: Option<String>,
+    may_full_screen: Rc<RefCell<Option<String>>>,
     pane_notice: String,
     last_bar: String,
     next_gen: u64,
@@ -440,8 +445,9 @@ larger window.
 Then the focus (D38). Every view but the focused page's is made unable to
 take the keyboard, and the focused one is given it; Tab can't take it out
 of that page, to another page or to the bar or the pane
-(`Container::set_focusable`). In a pair, the other page is dimmed (D56);
-otherwise nothing is.
+(`Container::set_focusable`). The focused page is the only one that may go
+full screen (`may_full_screen`, D20). In a pair, the other page is dimmed
+(D56); otherwise nothing is.
 
 While a page of the selected row is full screen, the views are arranged
 for that instead (`arrange_full_screen`, below).
@@ -486,6 +492,7 @@ for that instead (`arrange_full_screen`, below).
             }
             self.container.set_focusable(running.view(), Some(id) == focus.as_ref());
         }
+        self.allow_full_screen(focus.clone().filter(|f| shown.contains(f)));
         let dimmed = shown.iter().position(|s| shown.len() == 2 && Some(s) != focus.as_ref());
         self.container.dim(dimmed.and_then(|i| places[i]));
         let dimmed = dimmed.map(|i| shown[i].clone());
@@ -510,7 +517,9 @@ A page may go full screen (D20), and while it is, it has the whole window
 and nothing else of the browser's is on screen but the notice that Esc
 exits: the bar, the pane, the divider and the dimming are hidden, and every
 other view, the other page of a pair included, is moved off the window as
-hidden pages are. The page keeps the keyboard. Leaving full screen arranges
+hidden pages are. The page keeps the keyboard, stays the one page that may
+be full screen, and the notice is centred across the window as it now is.
+Leaving full screen arranges
 the views as before (`arrange`), since nothing about the layout was changed
 but where the views were put: the pane's state, the selected row and the
 split are as they were.
@@ -531,6 +540,8 @@ split are as they were.
             }
             self.container.set_focusable(running.view(), id == page);
         }
+        self.allow_full_screen(Some(page.to_string()));
+        self.container.place_full_screen_notice(w);
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
         if let Some(running) = self.running.get(page) {
             running.focus();
@@ -538,20 +549,44 @@ split are as they were.
     }
 ```
 
-`full_screen_changed` acts on what the page's view reported. Going full
-screen records the page, arranges the views for it and shows the notice;
+`allow_full_screen` records the one page that may go full screen, and
+turns full screen on in the engine for that page's view alone
+(`platform::allow_full_screen`), and for the page that is full screen now,
+if another: turning it off there would keep that page from leaving. A
+page whose view has it off is refused at once by the engine when it asks,
+and sees an error, as for any refused request. The engine's setting is the
+refusal; the full-screen watch checks `may_full_screen` again when a
+request arrives, in case one comes before the engine has the new setting.
+
+```rust
+    fn allow_full_screen(&mut self, page: Option<String>) {
+        for (id, running) in &self.running {
+            if let Running::Page(p) = running {
+                let on = page.as_ref() == Some(id) || self.full_screen.as_ref() == Some(id);
+                platform::allow_full_screen(&p.view, on);
+            }
+        }
+        *self.may_full_screen.borrow_mut() = page;
+    }
+```
+
+`full_screen_changed` acts on what the page's view reported. Only the page
+`may_full_screen` names gets as far as `Entered`: the platform refuses any
+other's request. Going full screen records the page, shows the notice and
+arranges the views for it;
 leaving it hides the notice and arranges the views as before. The notice
 has no timer (D57): it stays until the user's next action, a key or a click
 in the page, or until full screen ends. Esc is handled by the platform
-(`platform::watch_full_screen`), which always leaves full screen on it.
+(`Container::watch_full_screen`), which always leaves full screen on it,
+wherever the keyboard is.
 
 ```rust
     fn full_screen_changed(&mut self, id: &str, change: platform::FullScreen) {
         match change {
             platform::FullScreen::Entered => {
                 self.full_screen = Some(id.to_string());
-                self.arrange();
                 self.container.full_screen_notice(Some("Press Esc to exit full screen"));
+                self.arrange();
             }
             platform::FullScreen::Left => {
                 if self.full_screen.as_deref() == Some(id) {
@@ -725,7 +760,8 @@ A web page gets its own `Navigator` and a content view built by
 (`platform::harden_content_view`) and given the content rules; a view the
 rules can't be applied to is not used. It gets a URL watch that sends
 `UrlChanged` with its key, and a full-screen watch
-(`platform::watch_full_screen`) that logs each change and sends it as
+(`Container::watch_full_screen`) that lets the page go full screen only
+while `may_full_screen` names it, and logs each change and sends it as
 `FullScreen`.
 
 A page that already has an address (a saved page being selected, or a typed
@@ -753,8 +789,10 @@ page is the user asking for it.
                 let watch = platform::install_url_watch(&view, move || {
                     let _ = proxy.send_event(AppEvent::View { key: url_key.clone(), event: ViewEvent::UrlChanged });
                 });
+                let (may, me) = (self.may_full_screen.clone(), id.to_string());
+                let allow = move || may.borrow().as_deref() == Some(me.as_str());
                 let (proxy, page_id) = (self.proxy.clone(), id.to_string());
-                let full_screen = platform::watch_full_screen(&view, move |change| {
+                let full_screen = self.container.watch_full_screen(&view, allow, move |change| {
                     testlog::event!("full-screen", { "entry": page_id, "change": format!("{change:?}") });
                     let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::FullScreen(change) });
                 });
@@ -1699,6 +1737,7 @@ open, at launch below. Generations start at 1.
         rows,
         running: HashMap::new(),
         full_screen: None,
+        may_full_screen: Rc::default(),
         pane_notice,
         last_bar: String::new(),
         next_gen: 1,
