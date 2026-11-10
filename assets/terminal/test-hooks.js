@@ -1,5 +1,5 @@
 // The terminal page's test hook, built into test-hooks builds only
-// (views.md, build_terminal). It runs as part of the page's setup script,
+// (src/wrapper/mod.md, build_terminal). It runs as part of the page's setup script,
 // before the page's own scripts, and gives the page a window.ub.screen()
 // that returns the terminal's text (every line of its buffer, scrollback
 // included), for the integration tests to read.

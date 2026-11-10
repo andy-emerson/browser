@@ -2,7 +2,7 @@
 //! one the user clicked last, with no bridge into the page (D7: no IPC
 //! handler, no injected scripts)?
 //!
-//! Two views, built the way `views.rs` builds content views (no IPC handler,
+//! Two views, built the way `src/wrapper/mod.md` builds content views (no IPC handler,
 //! no initialization script, no custom scheme), sit side by side in a
 //! `gtk::Fixed`. Each loads a local file with a GET form holding one input.
 //! On Linux the spike connects, on each view's WebKitWebView widget:

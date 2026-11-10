@@ -1,6 +1,6 @@
 //! Spike for assumption A3 (M1 T3): a content view with a persistent store
 //! and a trusted-style view with a never-on-disk store, side by side in one
-//! window, configured the way `views.rs` configures them.
+//! window, configured the way `src/wrapper/mod.md` configures them.
 //!
 //! The persistent view loads `$SPIKE_PERSISTENT_URL` and the never-on-disk
 //! view loads `$SPIKE_PRIVATE_URL`. Run twice with the same data folder (first

@@ -5,7 +5,7 @@ reach, through the `objc2` crates' bindings to WebKit and Foundation. wry
 does more of the work here than on Linux: views are children of tao's
 window, and wry's `set_bounds` places them with nothing more to do. Content
 rules use `WKContentRuleListStore`, which compiles the same JSON as
-WebKitGTK's filters (`content_rules.rs`).
+WebKitGTK's filters (`viewer.md`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. The parts not yet checked on a
@@ -32,7 +32,7 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
-use untitled::layout::Rect;
+use untitled::ui::Rect;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 ```
 
@@ -89,13 +89,13 @@ impl Divider {
 
 ## Building a content view
 
-The builder `views.rs` hands over already carries wry's navigation handler,
+The builder `wrapper/mod.md` hands over already carries wry's navigation handler,
 through which every navigation is checked, so the view is only built.
 Nothing reports the main frame's load, so `on_load` is never called, and
-`MainLoad` is never made here; it exists so that `views.rs` is the same on
+`MainLoad` is never made here; it exists so that `wrapper/mod.md` is the same on
 every platform. So on macOS the bar shows a page as loading only from its
 commit, and a failed load leaves the user's mark until the next commit
-(`navigation.rs`).
+(`ui.md`).
 
 ```rust
 #[allow(dead_code)]
@@ -175,7 +175,7 @@ impl Container {
 
 Not done on macOS: `guard_drags` does nothing. Refusing a drag by where it
 started needs the view's own dragging methods, which wry's view class
-decides. wry's drag handler (`views.rs`) is expected to block dropped files
+decides. wry's drag handler (`wrapper/mod.md`) is expected to block dropped files
 on the bar and the terminals, but not text, and not on the pane; that is
 unchecked on a Mac.
 
@@ -444,7 +444,7 @@ impl Container {
 ## Placing a view
 
 On macOS wry's `set_bounds` places the view, so there is nothing more to
-do. The function exists so that `views.rs` can call it on every platform.
+do. The function exists so that `wrapper/mod.md` can call it on every platform.
 
 ```rust
 pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32) {}
@@ -668,7 +668,7 @@ pub fn stop(view: &WebView) {
 ## Content rules
 
 As on Linux, the local-network guard's content-blocking rules (D20, D60,
-`content_rules.rs`) are compiled once at launch and added to every content
+`viewer.md`) are compiled once at launch and added to every content
 view before it loads anything, and the browser exits if they don't compile.
 Here the compiled form is a `WKContentRuleList`, added to the view's user
 content controller. `view.manager()` is wry's handle on the view's live

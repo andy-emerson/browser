@@ -36,7 +36,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use untitled::layout::Rect;
+use untitled::ui::Rect;
 use webkit2gtk::{
     LoadEvent, SettingsExt, WebViewExt,
 };
@@ -47,7 +47,7 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 tao's window on Linux holds a vertical box. The container is a `gtk::Fixed`
 packed into it to fill the window: a `Fixed` places each child at an exact
-position, which is what the layout (`layout.md`) needs, since it gives every
+position, which is what the layout (`ui.md`) needs, since it gives every
 view its own rectangle and they never overlap. Every view, trusted or
 content, is built into this one container.
 
@@ -412,7 +412,7 @@ impl Container {
 
 ## Building a content view
 
-`views.rs` hands over a content view's builder, which already carries wry's
+`wrapper/mod.md` hands over a content view's builder, which already carries wry's
 navigation handler (every navigation is checked there, the same on every
 platform), and what to do as the main frame loads. The view is built, then
 given the load hook below, before it loads anything, since `main.rs`
@@ -437,7 +437,7 @@ moments matter to the browser. When the main frame starts loading, the bar
 shows the page as loading (`LoadBegan` in `main.rs`), so the address field
 keeps the committed page until the new one commits. When that load fails
 (which includes a load the user stopped), the mark of the user's navigation
-ends (`navigation.rs`). WebKitGTK's `load-changed` and `load-failed` signals
+ends (`ui.md`). WebKitGTK's `load-changed` and `load-failed` signals
 report both, for the main frame only, so there is no frame load to filter
 out.
 
@@ -469,12 +469,12 @@ fn install_main_load_hook(view: &WebView, on: impl Fn(MainLoad) + 'static) {
 
 ## Placing a view
 
-`views.rs` places a view by calling wry's `set_bounds` and then this
+`wrapper/mod.md` places a view by calling wry's `set_bounds` and then this
 function. Inside a `gtk::Fixed`, `set_bounds` only gives the view a
 temporary allocation, which GTK's next layout pass undoes, so here the
 view's position in the `Fixed` and its size request are set as well, and a
 new layout pass is queued. Positions may be negative: a hidden page's view
-is placed left of the window (`views.rs`).
+is placed left of the window (`wrapper/mod.md`).
 
 ```rust
 pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
@@ -584,7 +584,7 @@ WebKit changes the address and history before it reports the load start or
 commit that goes with them. Reporting at once would let the bar show a page
 that is still loading as if it had committed. So each change is reported
 once GTK is idle, after those reports (`install_main_load_hook` above, and
-wry's page-load handler in `views.rs`) have been handled.
+wry's page-load handler in `wrapper/mod.md`) have been handled.
 
 The handlers live as long as the view itself, so there is nothing to keep
 or to undo. `UrlWatch` exists so that both platforms return the same type:
@@ -748,11 +748,11 @@ pub fn stop(view: &WebView) {
 
 The local-network guard (D20, D60) is enforced by WebKit itself: what a
 page loads (images, scripts, fetches, WebSockets and frames) is checked
-against content-blocking rules that `content_rules.rs` writes as JSON. On
+against content-blocking rules that `viewer.md` writes as JSON. On
 Linux WebKit compiles that JSON into a user content filter, and the filter
 is added to each content view's user content manager. Trusted views never
 get it: they load only bundled pages, which their own Content-Security-Policy
-restricts (`views.rs`).
+restricts (`wrapper/mod.md`).
 
 The rules are compiled once at launch and the one compiled filter is
 shared by every content view. If they can't be compiled, `main.rs` refuses

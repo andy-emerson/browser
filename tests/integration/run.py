@@ -1741,7 +1741,7 @@ def scenario_pane_and_navigator():
 
     # A damaged navigator file is kept aside and the browser starts with the
     # empty view, and says so: a damaged version-1 file, and a version-2 file
-    # with an id `ipc` would refuse.
+    # with an id the IPC section of ui.md would refuse.
     for label, text in [("version 1", "version = 1\n[[entry]]\nid = 7\n"),
                         ("version 2", 'version = 2\n[[row]]\nid = "x"\nfolder = ""\n[row.left]\n'
                                       'id = "e1"\ntitle = ""\nurl = ""\nkind = "terminal"\n')]:
@@ -2479,7 +2479,7 @@ def scenario_test_hooks():
 # ------------------------------------------------------------------ M3
 
 # M3: test-log events. What the scenarios read from UB_TEST_LOG, emitted by
-# main.md (and views.md and the platform code). An `entry` field holds a
+# main.md (and the wrapper, src/wrapper/). An `entry` field holds a
 # page id; a `row` field a row id. Each is {"event", "detail", "t"}.
 #
 # Kept from M2, with page ids for entries:
@@ -2515,7 +2515,7 @@ def scenario_test_hooks():
 #            dimmed: the unfocused page of a selected pair, else null;
 #            running: every page with a running view;
 #            area, left, right: the layout's rectangles [x, y, w, h]
-#            (layout::Arrangement), left and right null when absent.
+#            (ui::Arrangement), left and right null when absent.
 #            Logged at launch (the empty view) and whenever the views are
 #            placed.
 #   pane     the PaneState sent to the pane: {rows, notice}; rows a list of
@@ -3425,7 +3425,7 @@ def scenario_focused_history():
               "/h-b2" in fetched and not any(p.startswith("/h-a") for p in fetched), fetched)
 
 
-PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (layout::compute)
+PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (ui::compute)
 
 
 def pane_items(ev, label):
@@ -3472,7 +3472,7 @@ def scenario_pane_ui():
     and pill e7 onto the left of row e4 (pair, left), clicks e4's unpair
     button, hovers and clicks e3's close button, drags e4's grip above e2
     (move), clicks New, and clicks row e2 (select). Each action must send
-    its validated message (`pane-message`, logged only once `ipc` accepted
+    its validated message (`pane-message`, logged only once ui.md's IPC section accepted
     it), and the `pane` state that follows must show it done. Screenshots
     go to $UB_ARTIFACTS as t10-*.png. Outside drops stay refused: see the
     outside-drops scenario."""
@@ -3827,7 +3827,7 @@ def hue(rgb):
     return "red" if r > 60 and r > 2 * b and r > 2 * g else "blue" if b > 60 and b > 2 * r and b > 2 * g else "other"
 
 
-DIVIDER_WIDTH, MIN_PAGE_WIDTH = 6, 200  # layout.md
+DIVIDER_WIDTH, MIN_PAGE_WIDTH = 6, 200  # ui.md
 WIN_W, WIN_H = 1200, 800                # the window main.md opens
 
 

@@ -12,10 +12,10 @@ logging is off unless the environment variable `UB_TEST_LOG` names a file.
 When it does, each event is appended to that file as one JSON object per
 line. When it doesn't, nothing is written, and the `event!` macro below
 doesn't even build the event's detail, so the logging calls left throughout
-`main.rs` and `views.rs` cost a check and nothing more in normal use.
+`main.rs` and the wrapper cost a check and nothing more in normal use.
 
 This module belongs to the binary, not the library: it is declared in
-`main.rs`, and only the window-side code (`main.rs`, `views.rs`) logs.
+`main.rs`, and only the window-side code (`main.rs`, the wrapper) logs.
 
 ```rust
 use std::fs::File;
