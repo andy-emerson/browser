@@ -627,9 +627,8 @@ it, and shows that window full screen; the main window is left as it is.
 The window is made full screen before it is shown: GTK then writes
 `_NET_WM_STATE_FULLSCREEN` on it as it is mapped, which holds even with no
 window manager, as in the integration scenarios (a window already shown
-that asks changes nothing there). Sizing it to the screen is the window
-manager's; under a real one that is unchecked here. The view keeps the
-keyboard there. The handler returns `false`, so WebKit goes on; finding the
+that asks changes nothing there). Under a real window manager this is
+unchecked here. The view keeps the keyboard there. The handler returns `false`, so WebKit goes on; finding the
 view's window already full screen, it changes nothing more.
 
 Leaving is WebKit's: Esc in the page, or the page's own
@@ -637,12 +636,16 @@ Leaving is WebKit's: Esc in the page, or the page's own
 handler here puts the view back in the container where it was, and
 closes its window; `main.rs` then arranges the views again, which
 gives the page back the keyboard. It is the same view, so the page is
-not loaded again. The view is moved back with GTK's `gtk_widget_reparent`
-(deprecated in GTK 3, and not in the `gtk` crate's safe API), which keeps
-it realized: removed and added again, as it is on the way in, WebKit drops
-its last frame when the view is unrealized and draws nothing until the page
-next changes, so the page came back blank. On the way in the page changes
-at once, to its full-screen layout, so there it doesn't matter.
+not loaded again.
+
+Moving the view takes it out of one window and adds it to the other, as
+wry's own `reparent` does. That unrealizes it, and WebKit drops its last
+frame then and draws nothing until the page renders a new one. On the way
+in the page renders one at once, for its full-screen layout. On the way
+back it does only if its size changes, so the full-screen window is sized
+to its monitor (below): the page's place in the main window is always
+smaller, by the bar at least, so the page comes back at a new size and is
+drawn again. Back at the same size, it was seen to stay blank.
 
 WebKitGTK's own key handling leaves full screen on `f` and `F` as well as
 Esc, before the page sees the key (`webkitWebViewBaseKeyPressEvent` in
@@ -659,9 +662,8 @@ reported: nothing of the browser's changes. An allowed one is reported as
 While the page is full screen, its window and where the view was in the
 container are held for the way back. If the view is destroyed while full
 screen (`main.rs` dropping a closed page's view), its window is closed
-with it. On the way back the window is closed only after the move: closed
-while the view is between the two, it was seen to take the view's own GDK
-window with it.
+with it. On the way back the window is closed after the view has left it,
+so the view isn't destroyed with it.
 
 ```rust
 impl Container {
@@ -681,8 +683,9 @@ impl Container {
                 return true;
             }
             let (x, y) = (fixed.child_property(webview, "x"), fixed.child_property(webview, "y"));
-            fixed.remove(webview);
             let window = full_screen_window(webview);
+            fixed.remove(webview);
+            window.add(webview);
             window.show();
             webview.grab_focus();
             *holding.borrow_mut() = Some((window, x, y));
@@ -692,9 +695,8 @@ impl Container {
         let (fixed, holding) = (self.fixed.clone(), held.clone());
         webview.connect_leave_fullscreen(move |webview| {
             if let Some((window, x, y)) = holding.borrow_mut().take() {
-                let (view, to) = (webview.upcast_ref::<gtk::Widget>(), fixed.upcast_ref::<gtk::Widget>());
-                unsafe { gtk::ffi::gtk_widget_reparent(view.to_glib_none().0, to.to_glib_none().0) };
-                fixed.move_(webview, x, y);
+                window.remove(webview);
+                fixed.put(webview, x, y);
                 unsafe { window.destroy() };
             }
             on(FullScreen::Left);
@@ -710,16 +712,21 @@ impl Container {
 }
 ```
 
-The full-screen window has no decorations, and holds the view alone. A
-request to close it, from the window manager, asks the page to leave full
-screen instead, so the view is never destroyed with it.
+The full-screen window has no decorations, and holds the view alone. It
+is sized to the monitor the view is on, as a window manager sizes a
+full-screen window, so that it is that size with none too. A request to
+close it, from the window manager, asks the page to leave full screen
+instead, so the view is never destroyed with it.
 
 ```rust
 fn full_screen_window(webview: &webkit2gtk::WebView) -> gtk::Window {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_decorated(false);
+    let monitor = webview.window().and_then(|w| webview.display().monitor_at_window(&w));
+    if let Some(screen) = monitor.map(|m| m.geometry()) {
+        window.set_default_size(screen.width(), screen.height());
+    }
     window.fullscreen();
-    window.add(webview);
     window.connect_delete_event(|window, _| {
         if let Some(view) = window.child().and_then(|c| c.downcast::<webkit2gtk::WebView>().ok()) {
             exit_full_screen(&view);
