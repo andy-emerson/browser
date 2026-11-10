@@ -31,9 +31,12 @@ PIXEL = bytes.fromhex(
     "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
 )
 
+# Pages served with a long-lived cookie (persist=yes) and a session cookie
+# (session=yes).
+COOKIE_SETTERS = {"/cookie-set", "/store-set"}
+
 PAGES = {
     "/cookie-set": "<!doctype html><title>cookie set</title>set",
-    "/cookie-check": "<!doctype html><title>cookie check</title>check",
     "/fullscreen": """<!doctype html><title>fullscreen</title>
 <style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
 <button id="b">full screen</button>
@@ -227,7 +230,8 @@ document.addEventListener('drop', (e) => {
 <style>html, body { margin: 0; height: 100%; background: #f00; }</style>""",
     "/blue": """<!doctype html><title>blue</title>
 <style>html, body { margin: 0; height: 100%; background: #00f; }</style>""",
-    # Stores a value in localStorage, IndexedDB and the Cache API, then
+    # Stores a value in localStorage, IndexedDB and the Cache API (and is
+    # served with a long-lived and a session cookie, COOKIE_SETTERS), then
     # visits /store-check?same in the same page, which reads them back.
     "/store-set": """<!doctype html><title>store set</title><script>
 localStorage.setItem('k', 'v-ls');
@@ -503,14 +507,9 @@ def make_handler(port):
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
-            elif self.path == "/cookie-set?then=check":
-                # Sets both cookies, then visits /cookie-check in the same session.
-                body = (b"<!doctype html><title>cookie set</title><script>addEventListener('load', () => "
-                        b"setTimeout(() => { location.href = '/cookie-check?same-session'; }, 300));</script>")
-                self._send(200, "text/html", body, {"Set-Cookie": "persist=yes; Max-Age=86400; Path=/"})
             elif path in PAGES:
                 headers = {}
-                if path == "/cookie-set":
+                if path in COOKIE_SETTERS:
                     headers["Set-Cookie"] = "persist=yes; Max-Age=86400; Path=/"
                 self._send(200, "text/html", PAGES[path].encode(), headers)
                 if path == "/cookie-set":

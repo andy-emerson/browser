@@ -2426,43 +2426,50 @@ def data_listing(data):
 
 
 def scenario_page_stores():
-    """T8, D46: every page has its own store, in memory only. A cookie set in
-    one page is absent from another page on the same site, and absent from
-    the first page's after a restart; the data folder holds no site data,
-    and nothing is written outside it."""
+    """T8, T12, D46: every page has its own store, in memory only, read by
+    the pages themselves. Page e1 sets a long-lived and a session cookie and
+    stores a value in localStorage, IndexedDB and the Cache API, then reads
+    them back in the same page (the control: the stores work in this run).
+    Page e3, on the same site, finds none of them (each page has its own
+    store). After a relaunch, page e1 finds none of them; the data folder
+    holds no site data, and nothing is written outside it."""
     reset_server_log()
     data = WORK / f"stores-{time.time_ns()}"
-    # e1 sets a long-lived and a session cookie, then visits
-    # /cookie-check?same-session itself; e3 is on the same site.
-    write_rows(data, [("e2", ("e1", "http://localhost:8080/cookie-set?then=check", "page"), None),
-                      ("e4", ("e3", "http://localhost:8080/cookie-check?view=other", "page"), None)])
-    run_browser(None, ms=6000, data_dir=data, extra={
-        **script((300, "pane", {"type": "select", "row": "e2"}),
-                 (3000, "pane", {"type": "select", "row": "e4"}))})
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/store-set", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
+    run_browser(None, ms=5500, data_dir=data, extra=script(
+        (300, "pane", {"type": "select", "row": "e2"}), (3000, "pane", {"type": "select", "row": "e4"})))
     home1 = LAST_HOME["path"]
-    srv = server_log()
-    same = [e["cookie"] for e in srv if e["path"] == "/cookie-check?same-session"]
-    other = [e["cookie"] for e in srv if e["path"] == "/cookie-check?view=other"]
-    # Control: the page that set the cookies sends them back.
+    reps = {r.get("at"): r for r in store_reports()}
+    same, other = reps.get("same"), reps.get("other")
+    cookies = {at: [e["cookie"] for e in server_log() if e["path"] == f"/store-check?{at}"] for at in ["same", "other"]}
     check("page stores: control: the page that set its cookies sends them",
-          any("persist=yes" in c and "session=yes" in c for c in same), same)
-    check("page stores: control: the other page on the same site was loaded", other != [], other)
+          any("persist=yes" in c and "session=yes" in c for c in cookies["same"]), cookies)
+    check("page stores: control: the page reads back its localStorage and IndexedDB values in the same run",
+          same and same.get("ls") == "v-ls" and same.get("idb") == "v-idb", same)
+    cache_works = bool(same) and same.get("cache") == "v-cache"
+    print(f"     (reported) the Cache API in a page, same run: {same and same.get('cache')!r}")
     check("a cookie set in one page is absent from another page on the same site",
-          other != [] and all(c == "" for c in other), other)
-
-    # Restart, with page e1 now pointing at the check (the file is the
-    # browser's own; only e1's address is changed).
+          cookies["other"] != [] and all(c == "" for c in cookies["other"]), cookies)
+    check("another page on the same site finds none of its stores",
+          other and other.get("ls") == "" and other.get("idb") == "" and other.get("cache") in ("", "unavailable"), other)
     nav = read_nav(data)
     check("page stores: control: the first run saved both rows", nav_shape(nav) == [("e2", ["e1"]), ("e4", ["e3"])], nav)
-    write_rows(data, [("e2", ("e1", "http://localhost:8080/cookie-check?after-restart", "page"), None),
-                      ("e4", ("e3", "http://localhost:8080/cookie-check?view=other", "page"), None)])
+    # Relaunch, with page e1 now pointing at the check (the file is the
+    # browser's own; only e1's address is changed).
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/store-check?after-restart", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
     reset_server_log()
-    run_browser(None, ms=3500, data_dir=data, extra={**script((300, "pane", {"type": "select", "row": "e2"}))})
+    run_browser(None, ms=4000, data_dir=data, extra=script((300, "pane", {"type": "select", "row": "e2"})))
     home2 = LAST_HOME["path"]
-    after = [e["cookie"] for e in server_log() if e["path"] == "/cookie-check?after-restart"]
-    check("page stores: control: after the restart the page loaded", after != [], after)
-    check("a page's cookie is absent after a restart", after != [] and all(c == "" for c in after), after)
-
+    after = {r.get("at"): r for r in store_reports()}.get("after-restart")
+    cookie = [e["cookie"] for e in server_log() if e["path"] == "/store-check?after-restart"]
+    check("page stores: control: after the relaunch the page loaded and reported", after is not None, store_reports())
+    check("a page's cookie is absent after a relaunch", cookie != [] and all(c == "" for c in cookie), cookie)
+    check("after a relaunch, the page's localStorage is empty", after and after.get("ls") == "", after)
+    check("after a relaunch, the page's IndexedDB is empty", after and after.get("idb") == "", after)
+    if cache_works:
+        check("after a relaunch, the page's Cache API store is empty", after and after.get("cache") in ("", "unavailable"), after)
     # Nothing a page stored is on disk: the data folder holds only the
     # navigator (and the compiled content rules), and nothing is written
     # outside it. Control: the listing sees the navigator file.
@@ -3899,44 +3906,6 @@ def store_reports():
             for e in server_log() if e["path"].startswith("/report/store?")]
 
 
-def scenario_relaunch_stores():
-    """T12, D46: nothing a page stored survives a relaunch, read by the page
-    itself. Page e1 stores a value in localStorage, IndexedDB and the Cache
-    API, then reads them back in the same page (the control: the stores
-    work in this run). Page e3, on the same site, finds nothing (each page
-    has its own store). After a relaunch, page e1 finds nothing. Already
-    covered elsewhere: cookies across a restart, no site data in the data
-    folder and nothing written outside it (page-stores)."""
-    reset_server_log()
-    data = WORK / f"relaunch-stores-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", "http://localhost:8080/store-set", "page"), None),
-                      ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
-    run_browser(None, ms=5500, data_dir=data, extra=script(
-        (300, "pane", {"type": "select", "row": "e2"}), (3000, "pane", {"type": "select", "row": "e4"})))
-    reps = {r.get("at"): r for r in store_reports()}
-    same, other = reps.get("same"), reps.get("other")
-    check("relaunch stores: control: the page reads back its localStorage and IndexedDB values in the same run",
-          same and same.get("ls") == "v-ls" and same.get("idb") == "v-idb", same)
-    cache_works = bool(same) and same.get("cache") == "v-cache"
-    print(f"     (reported) the Cache API in a page, same run: {same and same.get('cache')!r}")
-    check("relaunch stores: another page on the same site finds none of them",
-          other and other.get("ls") == "" and other.get("idb") == "" and other.get("cache") in ("", "unavailable"), other)
-    nav = read_nav(data)
-    check("relaunch stores: control: the first run saved both rows", nav_shape(nav) == [("e2", ["e1"]), ("e4", ["e3"])], nav)
-    write_rows(data, [("e2", ("e1", "http://localhost:8080/store-check?after-restart", "page"), None),
-                      ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
-    reset_server_log()
-    run_browser(None, ms=4000, data_dir=data, extra=script((300, "pane", {"type": "select", "row": "e2"})))
-    after = {r.get("at"): r for r in store_reports()}.get("after-restart")
-    check("relaunch stores: control: after the relaunch the page loaded and reported", after is not None, store_reports())
-    check("after a relaunch, the page's localStorage is empty", after and after.get("ls") == "", after)
-    check("after a relaunch, the page's IndexedDB is empty", after and after.get("idb") == "", after)
-    if cache_works:
-        check("after a relaunch, the page's Cache API store is empty", after and after.get("cache") in ("", "unavailable"), after)
-    check("relaunch stores: the data folder holds no site data (only navigator.toml)",
-          data_listing(data) == ["navigator.toml"], data_listing(data))
-
-
 # ------------------------------------------------------------- Simplify T7
 
 def tree(d):
@@ -4851,7 +4820,6 @@ SCENARIOS = {
     "divider": scenario_divider,
     "relaunch-rows": scenario_relaunch_rows,
     "close-last": scenario_close_last,
-    "relaunch-stores": scenario_relaunch_stores,
 }
 
 
