@@ -1,93 +1,35 @@
-//! No time limit or polling in preparing the content rules (Linux).
+//! No timers in our own code (WHAT.md): the shipped browser waits only on
+//! events. This can't be observed from outside (a wait on a clock and a
+//! wait on an event look the same when both are quick), so it is checked in
+//! the source: every product source, that is every Markdown source in
+//! `src/` but the `.tests.md` files (`src/wrapper/macos.md` included), and
+//! every bundled page in `assets/` but the vendored third-party code and the
+//! terminal's test hook, holds no form of waiting on a clock.
 //!
-//! The browser waits for WebKit to compile its content rules before it
-//! shows web content. That wait must not poll on a clock or give up after
-//! a fixed time: it waits for WebKit's answer. This can't be observed from
-//! outside (a compile is fast either way), so it is checked in the source:
-//! the Rust that `src/wrapper/linux.md` tangles to, with its comments
-//! removed, in the body of `compile_content_rules`, holds no sleep, no
-//! clock, no deadline and no non-blocking main-context poll.
-//!
-//! Controls: the body is found and is the real one (it saves the rules to
-//! WebKit's filter store), and the same search finds each forbidden form
-//! in a snippet that has it, so a search that never matches can't pass.
-//!
-//! macOS (`src/wrapper/macos.md`) is not checked here.
-//!
-//! The last tests hold the whole shipped browser to the same rule (WHAT.md,
-//! "No timers in our own code"): every product source, that is every
-//! Markdown source in `src/` but the `.tests.md` files, and every bundled
-//! page in `assets/` but the vendored third-party code and the terminal's
-//! test hook. Rust is read as `syn` parses it, so comments are left out,
-//! and without its top-level items under `#[cfg(feature = "test-hooks")]` or
+//! Rust is read as `syn` parses it, so comments are left out, and without
+//! its top-level items under `#[cfg(feature = "test-hooks")]` or
 //! `#[cfg(test)]`, which the shipped browser doesn't hold. Pages are read
-//! without their comments. Reading a clock for a timestamp
-//! (`SystemTime::now()`) is not a wait, so these forms are words and types
-//! of waiting rather than every mention of time. Controls: each form is
-//! found where it is written, and the test hooks' own timers in `main.md`
-//! are found when they are not left out.
+//! whole, comments included: no comment of theirs names a form, and
+//! stripping them can't be made safe without parsing JavaScript (a `/*` or
+//! `//` inside a string would hide the code after it), so a comment that
+//! names a form fails the test rather than code hiding behind a string.
+//! Reading a clock for a timestamp (`SystemTime::now()` in Rust) is not a
+//! wait, so the forms are words and types of waiting rather than every
+//! mention of time. GLib's one-shot idle callback
+//! (`idle_add_local_once`), which `linux.md` runs once per event, is left
+//! out for the same reason.
+//!
+//! Controls: each form is found where it is written; the test hooks' own
+//! timers in `main.md` are found when they are not left out; and the
+//! content rules' compile (`compile_content_rules` in `linux.md`, the wait
+//! D57 names) is still in the shipped code read, so leaving out too much
+//! can't make the test pass.
 
 #[path = "../tangle/tangle.rs"]
 #[allow(dead_code)]
 mod tangle;
 
 use std::path::Path;
-
-const FORBIDDEN: &[&str] =
-    &["sleep", "Instant", "Duration", "deadline", "timeout", "iteration(false)", "elapsed"];
-
-/// The code with `//` comments removed (to the end of the line).
-fn without_comments(code: &str) -> String {
-    code.lines().map(|l| l.find("//").map_or(l, |i| &l[..i])).collect::<Vec<_>>().join("\n")
-}
-
-/// The body of `fn name`, from its first `{` to the matching `}`.
-fn body<'a>(code: &'a str, name: &str) -> Option<&'a str> {
-    let start = code.find(&format!("fn {name}("))?;
-    let open = start + code[start..].find('{')?;
-    let mut depth = 0;
-    for (i, c) in code[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&code[open..open + i + 1]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn found(code: &str) -> Vec<&'static str> {
-    let code = code.to_lowercase();
-    FORBIDDEN.iter().copied().filter(|f| code.contains(&f.to_lowercase())).collect()
-}
-
-fn linux_code() -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let md = std::fs::read_to_string(root.join("src/wrapper/linux.md")).expect("read linux.md");
-    let (code, _) = tangle::tangle_file(Path::new("src/wrapper/linux.md"), &md, None).expect("linux.md tangles");
-    without_comments(&code)
-}
-
-#[test]
-fn the_search_finds_each_forbidden_form() {
-    let snippet = "fn f() { let deadline = std::time::Instant::now() + limit; loop { context.iteration(false); std::thread::sleep(Duration::from_millis(1)); if x.elapsed() > timeout {} } }";
-    assert_eq!(found(snippet), FORBIDDEN, "control: every form is found in a snippet that has it");
-    assert_eq!(found(&without_comments("fn f() {} // sleep here")), Vec::<&str>::new(), "control: comments are not searched");
-}
-
-#[test]
-fn compiling_the_content_rules_waits_without_a_clock() {
-    let code = linux_code();
-    let body = body(&code, "compile_content_rules").expect("compile_content_rules is in linux.md");
-    assert!(body.contains("webkit_user_content_filter_store_save"), "control: this is the real compile:\n{body}");
-    let hits = found(body);
-    assert!(hits.is_empty(), "compile_content_rules still waits on a clock: {hits:?}\n{body}");
-}
 
 /// The forms of waiting on a clock, in Rust or in a page's script.
 const TIMER_FORMS: &[&str] = &[
@@ -101,6 +43,13 @@ const TIMER_FORMS: &[&str] = &[
     r"\bWaitUntil\b",
     r"ControlFlow\s*::\s*Poll\b",
     r"iteration\s*\(\s*false\s*\)",
+    r"spin_loop",
+    r"yield_now",
+    r"requestAnimationFrame",
+    r"(?i)requestIdleCallback",
+    r"\bDate\s*\.\s*now\b",
+    r"\bperformance\s*\.\s*now\b",
+    r"\bnew\s+Date\b",
 ];
 
 fn timer_forms(code: &str) -> Vec<&'static str> {
@@ -156,14 +105,10 @@ fn attrs(item: &syn::Item) -> &[syn::Attribute] {
     }
 }
 
-/// A bundled page without its `/* */`, `<!-- -->` and `//` comments (a `//`
-/// only at the start of a line or after a space, so a URL's isn't one).
+/// A bundled page, whole.
 fn page_of(rel: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let text = std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
-    let blocks = regex::Regex::new(r"(?s)/\*.*?\*/|<!--.*?-->").unwrap().replace_all(&text, "");
-    let lines = regex::Regex::new(r"(?m)(^|\s)//.*$").unwrap().replace_all(&blocks, "");
-    lines.into_owned()
+    std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
 
 /// Every product source, by path from the package root: the Markdown in
@@ -198,14 +143,16 @@ fn product_sources() -> Vec<String> {
 #[test]
 fn the_timer_search_finds_each_form_and_leaves_out_what_isnt_shipped() {
     let snippet = "std::thread::sleep(d); let t: Instant; let d: Duration; deadline; recv_timeout; setTimeout(f); \
-                   setInterval(f); x.elapsed(); ControlFlow::WaitUntil(t); ControlFlow::Poll; context.iteration(false)";
+                   setInterval(f); x.elapsed(); ControlFlow::WaitUntil(t); ControlFlow::Poll; context.iteration(false); \
+                   std::hint::spin_loop(); std::thread::yield_now(); requestAnimationFrame(f); requestIdleCallback(f); \
+                   while (Date.now() < t) {} performance.now(); new Date()";
     assert_eq!(timer_forms(snippet), TIMER_FORMS, "control: every form is found in a snippet that has it");
-    assert_eq!(timer_forms("SystemTime::now().duration_since(UNIX_EPOCH); iteration(true)"), Vec::<&str>::new(),
-               "control: a timestamp and a blocking iteration are not waits on a clock");
+    assert_eq!(timer_forms("SystemTime::now().duration_since(UNIX_EPOCH); iteration(true); glib::idle_add_local_once(f)"), Vec::<&str>::new(),
+               "control: a timestamp, a blocking iteration and a one-shot idle callback are not waits on a clock");
     assert!(!timer_forms(&rust_of("src/main.md", false)).is_empty(),
             "control: main.md's test hooks hold timers, found when they are not left out");
-    assert!(page_of("assets/terminal/terminal.html").contains("addEventListener"),
-            "control: a page's code is still there without its comments");
+    assert!(rust_of("src/wrapper/linux.md", true).contains("webkit_user_content_filter_store_save"),
+            "control: the content rules' compile is in the shipped code read");
 }
 
 #[test]

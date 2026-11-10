@@ -270,7 +270,8 @@ let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' 
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
-  fetch('/report/drop?text=' + encodeURIComponent(e.dataTransfer.getData('text/plain')));
+  const dt = e.dataTransfer;
+  fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
 });
 </script>""",
     "/title-spoof": """<!doctype html><title>https://bank.example/login</title>

@@ -2981,8 +2981,9 @@ def scenario_outside_drops():
     another program reach no trusted view's page: the address field (then
     Return, which would send what was dropped), a terminal, and the pane.
     The drag source is the T1 spike's source window (a second process), and
-    the source is told no drop happened. Control: the text dragged onto a
-    web page reaches it."""
+    the source is told no drop happened. Each drag is matched to the item
+    the source reports it ended, so a moved layout can't swap them.
+    Control: the same three dragged onto a web page reach it."""
     if not DRAG_SOURCE.exists():
         check("outside drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
@@ -2994,6 +2995,7 @@ def scenario_outside_drops():
     before = set(WORK.glob("events-*.log"))
 
     def drive():
+        seen["start"] = time.time()
         wid = window_id()
         env = clean_env({"SPIKE_ROLE": "source", "SPIKE_SECONDS": "60"})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
@@ -3016,13 +3018,17 @@ def scenario_outside_drops():
             # The source's items, each 40 px tall: text, a file URI, a link.
             items = {"text": (so[0] + 100, so[1] + 20), "file": (so[0] + 100, so[1] + 60),
                      "link": (so[0] + 60, so[1] + 100)}
-            start = items["text"]
 
             def to(x, y):
                 return (bo[0] + x, bo[1] + y)
 
             def drags(view, x, y, then=None):
                 for kind, at in items.items():
+                    # A click on the source's empty part first clears any
+                    # selection a drag left, which the next drag would carry
+                    # instead of its item.
+                    xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
+                    time.sleep(0.3)
                     t0 = time.time()
                     drag(*at, *to(x, y))
                     if then:
@@ -3043,10 +3049,8 @@ def scenario_outside_drops():
             if wait_for(before, lambda e: e["event"] == "pane-message" and '"e2"' in e["detail"]["message"], 30) \
                     and wait_for(before, loaded("e1"), 8):
                 time.sleep(1.0)
-                t0 = time.time()
-                drag(*start, *to(300, 600))
-                time.sleep(1.0)
-                seen["drags"].append(("page", "text", t0, time.time()))
+                drags("page", 300, 600, lambda: time.sleep(0.5))
+            seen["end"] = round(time.time() - seen["start"], 1)
         finally:
             if src.poll() is None:
                 os.killpg(src.pid, 15)
@@ -3054,9 +3058,11 @@ def scenario_outside_drops():
                     src.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     os.killpg(src.pid, 9)
-    log = run_browser(None, ms=52000, data_dir=data, during=drive, extra={
+    # The select comes once the terminal's drags are over (the pane's need
+    # no shown terminal), and the run ends just after the page's drags.
+    log = run_browser(None, ms=57000, data_dir=data, during=drive, extra={
         "UB_TEST_SHELL": BASH,
-        **script(NEW, (43000, "pane", {"type": "select", "row": "e2"}))})
+        **script(NEW, (34000, "pane", {"type": "select", "row": "e2"}))})
     ev = events(log)
     ends = []
     for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
@@ -3066,19 +3072,26 @@ def scenario_outside_drops():
             except json.JSONDecodeError:
                 continue
             if m.get("ev") == "source-dragend":
-                ends.append(m.get("dropEffect"))
+                ends.append((m.get("id"), m.get("dropEffect")))
     names = [(v, k) for v, k, _, _ in seen["drags"]]
-    effects = dict(zip(names, ends)) if len(ends) == len(names) else {}
+    effects = dict(zip(names, [e for _, e in ends])) if len(ends) == len(names) else {}
+    item_ids = {"text": "s-text", "file": "s-file", "link": "s-link"}
     refused = [(e["detail"].get("view"), e["t"]) for e in ev if e["event"] == "drag-refused"]
-    drops = [e["path"] for e in server_log() if e["path"].startswith("/report/drop")]
-    # Controls: every drag was made, the source saw each one end, and the
-    # drag onto a web page reached the page with its text.
-    want = [(v, k) for v in ["bar", "terminal", "pane"] for k in ["text", "file", "link"]] + [("page", "text")]
-    check("outside drops: control: all ten drags were made (text, a file and a link onto each trusted view, "
-          "text onto a page)", names == want, seen)
-    check("outside drops: control: the source saw each drag end", len(ends) == len(names), ends)
-    check("outside drops: control: the text dragged onto a web page reached it",
-          drops == ["/report/drop?text=outside-text"], drops)
+    from urllib.parse import parse_qs, urlsplit
+    drops = [{k: v[0] for k, v in parse_qs(urlsplit(e["path"]).query, keep_blank_values=True).items()}
+             for e in server_log() if e["path"].startswith("/report/drop")]
+    # Controls: every drag was made, the source saw each one end with the
+    # item it was meant to drag, and the three dragged onto a web page
+    # reached it: the text with its text, the file and the link as a URI
+    # list (WebKit doesn't give the page their text/plain).
+    want = [(v, k) for v in ["bar", "terminal", "pane", "page"] for k in ["text", "file", "link"]]
+    check("outside drops: control: all twelve drags were made (text, a file and a link onto each trusted view "
+          "and onto a page)", names == want, seen)
+    check("outside drops: control: the source saw each drag end, of the item meant (text, file, link)",
+          [i for i, _ in ends] == [item_ids[k] for _, k in names], (ends, names))
+    check("outside drops: control: the text, the file and the link dragged onto a web page reached it",
+          len(drops) == 3 and drops[0].get("text") == "outside-text"
+          and all("text/uri-list" in d.get("types", "").split(",") for d in drops[1:]), drops)
     # The claim.
     bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
     check("nothing dropped on the address field reaches the bar (Return sends none of the text, file or link)",
@@ -3090,7 +3103,9 @@ def scenario_outside_drops():
               any(v == view and t0 <= t <= t1 for v, t in refused), refused)
         check(f"the source is told no drop of the {kind} happened on the {view} (dropEffect none, B15)",
               effects.get((view, kind)) == "none", effects)
-    print(f"     (reported, not checked) the source's dropEffect on the web page: {effects.get(('page', 'text'))}")
+    print(f"     (reported, not checked) the source's dropEffect on the web page: "
+          f"{[effects.get(('page', k)) for k in item_ids]}; the drive ended {seen.get('end')} s after it began, "
+          f"the terminal's drags {round(seen['drags'][5][3] - seen['start'], 1) if len(seen['drags']) > 5 else None} s")
 
 
 # The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop
