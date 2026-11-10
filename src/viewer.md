@@ -107,8 +107,7 @@ pub enum Decision {
 }
 ```
 
-A refusal carries a reason, which `main.md` turns into the notice the user
-sees. The reasons are:
+A refusal carries a reason, which becomes the notice the user sees. The reasons are:
 
 - `Unparseable`: the target is not a URL at all.
 - `Credentials`: the URL carries a username or password
@@ -124,6 +123,21 @@ pub enum Reason {
     Credentials,
     Script,
     PlainHttp,
+}
+```
+
+Each reason has a sentence for the bar, which shows it as the notice.
+
+```rust
+impl Reason {
+    pub fn notice(self) -> &'static str {
+        match self {
+            Reason::Unparseable => "Not a valid address",
+            Reason::Credentials => "Refused: address contains a username or password",
+            Reason::Script => "Refused: a typed address can't run a script",
+            Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
+        }
+    }
 }
 ```
 

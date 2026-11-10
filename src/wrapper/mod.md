@@ -112,6 +112,63 @@ pub enum FullScreen {
 }
 ```
 
+## Events
+
+Every view and shell reports to `main.md`'s event loop as an `AppEvent`,
+sent through tao's proxy. They are defined here, beside the views that send
+them, so the wrapper never names anything of `main`'s. An event from a
+page's view or shell carries its view key (under "View keys").
+
+Besides the views' own, two events come from outside them: `Divider`, sent on every
+motion of a drag of the divider, with the pointer's x in the window; and
+`Quit`, sent when the operating system asks the browser to end (a
+termination signal; see "The program" in `main.md`).
+
+```rust
+#[derive(Debug)]
+pub enum AppEvent {
+    Chrome(ChromeMessage),
+    Pane(PaneMessage),
+    View { key: String, event: ViewEvent },
+    Divider(f64),
+    Quit,
+}
+```
+
+What a page's view or shell reports:
+
+- `Terminal`: a validated message from a terminal view's page.
+- `Clicked`: the user pressed a mouse button on the view.
+- `PageLoad`: a page's load committed (`started`) or finished. For a
+  commit, `user` says whether the navigator took it for the commit of a
+  navigation the user started (`ViewNavigator::commit`).
+- `Refused`: a navigation, pop-up or download was refused; the notice says
+  which.
+- `LoadBegan`: a page's main frame started loading. Only Linux sends it,
+  and it comes before the commit.
+- `UrlChanged`: a page's address or history changed, including changes made
+  without loading (`history.pushState`, a hash change).
+- `Title`: a page's title changed.
+- `FullScreen`: a page went full screen or left it (`FullScreen`, above).
+- `PtyOutput`: a shell wrote output.
+- `PtyExited`: a shell ended, or couldn't start.
+
+```rust
+#[derive(Debug)]
+pub enum ViewEvent {
+    Terminal(TerminalMessage),
+    Clicked,
+    PageLoad { started: bool, user: bool, url: String },
+    Refused(&'static str),
+    LoadBegan,
+    UrlChanged,
+    Title(String),
+    FullScreen(FullScreen),
+    PtyOutput(Vec<u8>),
+    PtyExited(Ended),
+}
+```
+
 ## Views: building the web views, by trust
 
 Every web view in the window is built here, and this is where web content
@@ -165,8 +222,8 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use crate::{AppEvent, ViewEvent};
-use untitled::ui::ViewNavigator;
+use untitled::ui::{ChromeMessage, PaneMessage, TerminalMessage, ViewNavigator};
+use untitled::viewer::Ended;
 use untitled::{ui, viewer};
 ```
 
@@ -561,7 +618,7 @@ fn judge(id: &str, proxy: &EventLoopProxy<AppEvent>, url: String) -> bool {
     match decision {
         viewer::Decision::Allow => true,
         viewer::Decision::Refuse(reason) => {
-            let event = ViewEvent::Refused(crate::reason_text(reason));
+            let event = ViewEvent::Refused(reason.notice());
             let _ = proxy.send_event(AppEvent::View { key: id.to_string(), event });
             false
         }

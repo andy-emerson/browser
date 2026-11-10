@@ -75,6 +75,7 @@ use untitled::ui::ViewNavigator;
 use untitled::viewer::{Ended, Pty};
 use untitled::ui::{Kind, Side, Typed};
 use untitled::{ui, viewer};
+use wrapper::{AppEvent, ViewEvent};
 ```
 
 ## The program
@@ -159,66 +160,18 @@ fn open_window(event_loop: &EventLoop<AppEvent>) -> Rc<Window> {
 Everything that happens in a view arrives at the event loop as an
 `AppEvent`: views and shells call back on their own terms, and each callback
 sends an event through tao's proxy rather than touching the browser's state
-itself. Messages from the bar and the pane have already been validated by
-the UI (`ui.md`) before they become events.
+itself. The events are defined by the wrapper, which builds the views that
+send them (`wrapper/mod.md`, "Events"), so the dependency points only from
+main to the wrapper. Messages from the bar and the pane have already been
+validated by the UI (`ui.md`) before they become events.
 
-An event from a page's view or shell carries that view's *key*
-(`wrapper::view_key`): the page's id and the view's generation, a number that
-is new for every view the browser builds. A page whose view is dropped and
-built again (a typed URL over a terminal) gets a new generation, while
-events from the old view may still be queued. `Browser::resolve`, below,
-drops any event whose key isn't the page's current view, so an event from a
-view already dropped never reaches the view that replaced it.
-
-Two more events come from outside the views: `Divider`, sent on every
-motion of a drag of the divider, with the pointer's x in the window; and
-`Quit`, sent when the operating system asks the browser to end (a
-termination signal; see "The program").
-
-```rust
-#[derive(Debug)]
-pub enum AppEvent {
-    Chrome(ChromeMessage),
-    Pane(PaneMessage),
-    View { key: String, event: ViewEvent },
-    Divider(f64),
-    Quit,
-}
-```
-
-What a page's view or shell reports:
-
-- `Terminal`: a validated message from a terminal view's page.
-- `Clicked`: the user pressed a mouse button on the view.
-- `PageLoad`: a page's load committed (`started`) or finished. For a
-  commit, `user` says whether the navigator took it for the commit of a
-  navigation the user started (`ViewNavigator::commit`).
-- `Refused`: a navigation, pop-up or download was refused; the notice says
-  which.
-- `LoadBegan`: a page's main frame started loading. Only Linux sends it,
-  and it comes before the commit.
-- `UrlChanged`: a page's address or history changed, including changes made
-  without loading (`history.pushState`, a hash change).
-- `Title`: a page's title changed.
-- `FullScreen`: a page went full screen or left it (`wrapper::FullScreen`).
-- `PtyOutput`: a shell wrote output.
-- `PtyExited`: a shell ended, or couldn't start.
-
-```rust
-#[derive(Debug)]
-pub enum ViewEvent {
-    Terminal(TerminalMessage),
-    Clicked,
-    PageLoad { started: bool, user: bool, url: String },
-    Refused(&'static str),
-    LoadBegan,
-    UrlChanged,
-    Title(String),
-    FullScreen(wrapper::FullScreen),
-    PtyOutput(Vec<u8>),
-    PtyExited(Ended),
-}
-```
+An event from a page's view or shell carries that view's key: the page's id
+and the view's generation, a number that is new for every view the browser
+builds. A page whose view is dropped and built again (a typed URL over a
+terminal) gets a new generation, while events from the old view may still
+be queued. `Browser::resolve`, below, drops any event whose key isn't the
+page's current view, so an event from a view already dropped never reaches
+the view that replaced it.
 
 ## The browser's state
 
@@ -1292,23 +1245,8 @@ impl Browser {
         let decision = viewer::check(url, true);
         let viewer::Decision::Refuse(reason) = decision else { return false };
         testlog::event!("navigation", { "url": url, "user": true, "decision": format!("{decision:?}") });
-        self.push_bar(reason_text(reason));
+        self.push_bar(reason.notice());
         true
-    }
-}
-```
-
-Each reason the request policy gives for refusing a navigation has a
-sentence for the bar.
-
-```rust
-fn reason_text(reason: viewer::Reason) -> &'static str {
-    use viewer::Reason::*;
-    match reason {
-        Unparseable => "Not a valid address",
-        Credentials => "Refused: address contains a username or password",
-        Script => "Refused: a typed address can't run a script",
-        PlainHttp => "Refused: plain HTTP is only allowed on your local network",
     }
 }
 ```
