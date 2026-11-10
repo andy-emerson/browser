@@ -184,9 +184,12 @@ addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 30
     "/timer": """<!doctype html><title>Timer page</title><script>
 let n = 0; setInterval(() => { fetch('/tick?timer=' + (n++)); }, 300);
 </script>""",
-    # Changes its title once, 1.5 s after load, when nothing else is happening.
+    # Changes its title 20 times, the last to LATE-TITLE-SET, from 1 s to
+    # 1.5 s after load, then nothing else happens.
     "/late-title": """<!doctype html><title>late-title-before</title><script>
-addEventListener('load', () => setTimeout(() => { document.title = 'LATE-TITLE-SET'; }, 1500));
+addEventListener('load', () => setTimeout(() => {
+  let n = 0; const t = setInterval(() => { document.title = ++n < 20 ? 'late-' + n : 'LATE-TITLE-SET'; if (n >= 20) clearInterval(t); }, 25);
+}, 1000));
 </script>""",
     # Claims a bank's address in its title; changes its address 3 s after
     # load, then its hash 3 s after that, when nothing else is happening (no

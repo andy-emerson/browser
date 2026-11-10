@@ -1718,8 +1718,9 @@ def scenario_page_changes_wait_for_the_user():
     check("a page's own title change is not in the file before the user's next action",
           ok and quiet and all(LATE not in txt for t, st, txt in quiet), [txt for t, st, txt in quiet][-1:])
     after_new = [txt for t, st, txt in polls if ok and t_new <= t < t_new + 1.0]
-    check("the user's next action writes the page's new title (within 1 s)",
-          any(LATE in x for x in after_new), after_new[-1:])
+    check("the user's next action writes the page's last title, of its 20 changes (within 1 s)",
+          after_new and [p.get("title") for p in nav_pages(parse_nav(after_new[-1])) if p.get("id") == "e1"] == [LATE],
+          after_new[-1:])
 
     # 2. Quitting writes it.
     data = WORK / f"late-title-quit-{time.time_ns()}"
@@ -1739,7 +1740,8 @@ def scenario_page_changes_wait_for_the_user():
     check("late title at quit: the file existed and was polled before quit", bool(before_exit) and all(before_exit), len(before_exit))
     check("late title at quit: not in the file while the browser ran",
           bool(before_exit) and all(LATE not in x for x in before_exit), before_exit[-1:])
-    check("quitting writes the page's new title", LATE in final, final)
+    check("quitting writes the page's last title, of its 20 changes",
+          [p.get("title") for p in nav_pages(parse_nav(final))] == [LATE], final)
 
 
 def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=()):
