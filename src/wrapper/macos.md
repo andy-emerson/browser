@@ -404,7 +404,8 @@ impl Drop for FullScreenWatch {
 ```
 
 `watch_full_screen` follows the state, as above, and watches the keys, as
-below.
+below. At 44 lines it is over the guide of about 40 for a function's
+length, and is left unsplit until this file can be compiled on a Mac.
 
 ```rust
 impl Container {
@@ -758,6 +759,10 @@ running browser makes it save and exit with status 0; and that a signal
 arriving before the event loop runs works too, which relies on tao queuing
 the proxy's event before `NSApp` has finished launching and delivering it
 once the loop starts.
+
+At 50 lines `catch_termination` is over the guide of about 40 for a
+function's length, and is left unsplit until this file can be compiled on
+a Mac.
 
 ```rust
 pub fn catch_termination() -> Termination {

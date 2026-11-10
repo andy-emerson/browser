@@ -44,7 +44,7 @@ not in the library (`lib.rs`), which is what lets the shared library be
 compiled for Windows as a check.
 
 Both modules offer the same items, in the order above: `Container` (with
-its `dim`, `add_divider`, `set_focusable`, `watch_full_screen`,
+its `build`, `dim`, `add_divider`, `set_focusable`, `watch_full_screen`,
 `full_screen_notice` and `place_full_screen_notice`), `place`, `Divider`
 (with its `place`), `build_content` and `MainLoad`, `on_click`,
 `guard_drags`, `ContentRules` and `compile_content_rules`,
@@ -105,18 +105,22 @@ the pane and the terminals are all built through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else.
 So every setting a content view's builder is given stays in the body of
-`build_content_view` itself, where that test reads it; only the handlers'
-own work is split out into functions of their own.
+`build_content_view` itself, where that test reads it. The handlers' own
+work doesn't: it lives in `refuse_new_window`, `refuse_download`,
+`pass_title`, `record_page_load` and `follow_main_load`, and the bridge's
+in `deliver`. `tests/no_bridge.rs` doesn't yet read those functions; a
+separate change to the test is extending it to them.
 
 Two more layers sit outside this section. `main.rs` hardens each content view
 (`wrapper::harden_content_view`) and attaches the content-blocking rules
 that keep a public page's own requests off the local network
 (`wrapper::ContentRules`, D60), both before the view loads anything.
 
-The section then names the views of pages by key, reports clicks on them,
-and places views in the window. These are the outside names it uses: wry's
-builder and its handlers' types, the event loop's events, the test log,
-and the UI's and the viewer's checks.
+After the trusted views and the content views, the section names the
+views of pages by key, reports clicks on them, and last places views in
+the window. These are the outside names it uses: wry's builder and its
+handlers' types, the event loop's events, the test log, and the UI's and
+the viewer's checks.
 
 ```rust
 use std::borrow::Cow;
