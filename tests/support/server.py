@@ -185,9 +185,14 @@ let n = 0; setInterval(() => { fetch('/tick?timer=' + (n++)); }, 300);
     "/late-title": """<!doctype html><title>late-title-before</title><script>
 addEventListener('load', () => setTimeout(() => { document.title = 'LATE-TITLE-SET'; }, 1500));
 </script>""",
-    # Changes its address 3 s after load, when nothing else is happening.
-    "/idle-push": """<!doctype html><title>idle push</title><script>
-addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/idle-push/pushed'), 3000));
+    # Claims a bank's address in its title; changes its address 3 s after
+    # load, then its hash 3 s after that, when nothing else is happening (no
+    # report, so no request can be what wakes the browser).
+    "/idle-push": """<!doctype html><title>https://bank.example/login</title><script>
+addEventListener('load', () => setTimeout(() => {
+  history.pushState({}, '', '/idle-push/pushed');
+  setTimeout(() => { location.hash = 'h2'; }, 3000);
+}, 3000));
 </script>""",
     # Changes its address while still loading: the inline script runs before
     # the slow image, which keeps the page loading for about 2 s. The report
@@ -197,11 +202,6 @@ history.replaceState({}, '', '/load-push/replaced');
 fetch('/report/load-push-ran?at=' + encodeURIComponent(location.pathname));
 </script>
 <img src="/slow">""",
-    # Changes its hash 3 s after load, when nothing else is happening (no
-    # report, so no request can be what wakes the browser).
-    "/idle-hash": """<!doctype html><title>idle hash</title><script>
-addEventListener('load', () => setTimeout(() => { location.hash = 'h2'; }, 3000));
-</script>""",
     # Changes its title to "T n" every 300 ms, and reports the same n, so a
     # hidden page's timer can be seen from the server and in its saved title.
     "/title-timer": """<!doctype html><title>T 0</title><script>
@@ -220,11 +220,6 @@ document.addEventListener('drop', (e) => {
   const dt = e.dataTransfer;
   fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
 });
-</script>""",
-    "/title-spoof": """<!doctype html><title>https://bank.example/login</title>
-<script>
-// After load, so only the browser's polling can notice it.
-addEventListener('load', () => setTimeout(() => history.pushState({}, '', '/title-spoof/pushed'), 800));
 </script>""",
     # Plain pages of one colour, so the divider's position can be read from
     # the screen: which page's colour a point shows.
