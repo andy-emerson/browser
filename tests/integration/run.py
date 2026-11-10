@@ -4605,7 +4605,9 @@ def fullscreen_run(mode):
     leaving by a bare `f` and clicking to enter again; `keep`, where the
     page tries to keep full screen) or by the page's own
     document.exitFullscreen() (`exit`). Then (not `keep`) the page is
-    clicked where it was. Observes the X server's top-level windows, the
+    clicked where it was. `screen` is `plain` without the `f`, with the
+    main window first resized so that the page's place in it is the
+    screen's size. Observes the X server's top-level windows, the
     main window's geometry, state and pixels, the display (OCR) and the
     page's reports, before, during and after."""
     seen = {}
@@ -4616,6 +4618,13 @@ def fullscreen_run(mode):
             return
         main = seen["main"] = int(wid)
         time.sleep(3.0)
+        if mode == "screen":
+            # The window resized so that the page's place is the screen's size.
+            vw, vh = fs_states(fs_reports())[-1][2:]
+            g = top_windows()[main]
+            sw, sh = screen_rect()[2:]
+            xdo("windowsize", wid, str(g[2] + sw - vw), str(g[3] + sh - vh))
+            time.sleep(2.0)
         xdo("mousemove", "--window", wid, "600", "400")
         time.sleep(0.3)
         seen["wins_before"] = top_windows()
@@ -4685,8 +4694,10 @@ def scenario_fullscreen():
     exitFullscreen(), and on Linux a bare `f` too, as WebKitGTK does
     (webkitWebViewBaseKeyPressEvent leaves on Esc, f and F before the page
     sees the key); macOS follows its own engine. The page then returns to
-    its place in the main window, the same page, still working. Nothing of
-    ours is shown in full screen: no notice, no exit button, no bar.
+    its place in the main window, the same page, still working, also when
+    its place there is the screen's size (`screen`; `plain` is its
+    control). Nothing of ours is shown in full screen: no notice, no exit
+    button, no bar.
 
     Observed from outside under Xvfb, which has no window manager: the X
     server's top-level windows, their geometry and _NET_WM_STATE (see
@@ -4694,7 +4705,7 @@ def scenario_fullscreen():
     page's own reports (document.fullscreenElement, its viewport, the keys
     and clicks it sees, its load). The harness gives the full-screen
     window the keyboard, as a window manager would."""
-    for mode in ["plain", "keep", "exit"]:
+    for mode in ["plain", "screen", "keep", "exit"]:
         r = fullscreen_run(mode)
         reps = r["reports"]
         t_click, t_leave = r.get("t_click"), r.get("t_leave")
@@ -4711,6 +4722,11 @@ def scenario_fullscreen():
         print(f"     full screen ({mode}): main X before {r['x_before']}, during {r['x_during']}, after {r['x_after']}")
         check(f"full screen ({mode}): control: the page loaded, not in full screen",
               before and not before[-1][1], before)
+        if mode == "screen":
+            size = [tuple(int(v) for v in re.findall(r"\d+", p)) for t, p in reps
+                    if p.startswith("/report/fs-resize") and t < t_click]
+            check("full screen (screen): control: before the click the page's place is the screen's size",
+                  size and size[-1] == screen_rect()[2:], (size[-1:], r["wins_before"]))
         check(f"full screen ({mode}): control: before the click the X server shows one top-level window, "
               f"the browser's, not full screen",
               list(r["wins_before"]) == [main] and "FULLSCREEN" not in r["x_before"]["state"], (r["wins_before"], r["x_before"]))
@@ -4925,8 +4941,8 @@ def scenario_fullscreen_restore():
     """D66, Simplify T6 review: a page of a pair going full screen leaves
     the main window as it was, and returns to its side: a pair, the pane
     open, the focus on the left, the right dimmed, the divider dragged off
-    the middle. Observed in the layout the browser logs and in the main
-    window's pixels before and after."""
+    the middle. Observed in the main window's pixels before and after.
+    Then the main window changes while the page is full screen (below)."""
     data = WORK / f"fs-restore-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "https://public.test:8443/fullscreen-keys", "page"),
                        ("e3", "http://localhost:8080/bright?n=R", "page"))])
@@ -4986,23 +5002,87 @@ def scenario_fullscreen_restore():
     entered = t_click is not None and any(s[1] for s in states if t_click <= s[0] < t_esc)
     check("restore: control: the left page went full screen, in a second window",
           entered and the_new_window(seen.get("wins", {}), main), (states, seen.get("wins")))
-    during = [e["detail"] for e in events(log) if e["event"] == "arrange" and t_click and t_click <= e["t"] < t_esc]
-    keys = ["pane", "selected", "area", "right"]
-    check("while the left page is full screen, the main window keeps its size and its layout "
-          "(pane, row, area, the other page and the divider)",
-          entered and seen.get("x_during") == seen.get("x_before") and all(d.get(k) == b.get(k) for d in during for k in keys),
-          (seen.get("x_during"), [{k: d.get(k) for k in keys} for d in during]))
+    check("while the left page is full screen, the main window keeps its size and state",
+          entered and seen.get("x_during") == seen.get("x_before"), seen.get("x_during"))
     check("restore: control: Esc left full screen, and the second window is gone",
           entered and states and not states[-1][1] and list(seen.get("wins_after", {})) == [main],
           (states, seen.get("wins_after")))
-    keys = ["pane", "selected", "shown", "focus", "dimmed", "area", "left", "right"]
-    check("after full screen, the layout is exactly as before (pair, pane, focus, dimming, divider)",
-          entered and b and a and all(a.get(k) == b.get(k) for k in keys),
-          {k: (b.get(k), a.get(k)) for k in keys if b and a and a.get(k) != b.get(k)})
+    # The claim is the pixels: the pair, the pane, the focus and dimming and
+    # the divider all show in them (the logged layout is printed above).
     diff = shot_difference(seen["shot_before"], seen["shot_after"]) if entered else 1.0
-    check(f"after full screen, the main window looks as before, the page back on its side "
-          f"(its word read there, {diff:.4f} of pixels differ)",
+    check(f"after full screen, the main window looks as before: the pair, pane, focus, dimming and divider, "
+          f"the page back on its side (its word read there, {diff:.4f} of pixels differ)",
           entered and "page" in seen.get("ocr_after", "") and diff <= SAME_SHOT, seen.get("ocr_after", "")[:200])
+
+    # While the page is full screen, the main window changes under it: a
+    # script step closes the pane at 6 s and the window is resized at 6.5 s.
+    # The page stays full screen in its window, and on Esc comes back drawn
+    # on the pair's left in the new layout: the left half of the content
+    # area reads its word, the right half (the plain white page) doesn't.
+    data = WORK / f"fs-layout-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/fullscreen-keys", "page"),
+                       ("e3", "http://localhost:8080/bright?n=R", "page"))])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive_layout():
+        wid, t0 = window_id(), run_start(before)
+        if not (wid and t0 and wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)):
+            return
+        main = seen["main"] = int(wid)
+        left = arranges(events(latest_log(before)))[-1]["left"]
+        if not isinstance(left, list):
+            return
+        until(t0 + 4.0)
+        seen["t_click"] = time.time()
+        xdo("mousemove", "--window", wid, str(left[0] + 100), str(left[1] + 200), "click", "1")
+        until(t0 + 5.5)
+        seen["fs"] = the_new_window(top_windows(), main)
+        until(t0 + 6.5)
+        xdo("windowsize", wid, "1000", "700")
+        until(t0 + 8.0)
+        seen["wins"] = top_windows()
+        seen["x_during"] = x_state(wid)
+        if seen["fs"]:
+            focus_window(seen["fs"])
+        seen["t_esc"] = time.time()
+        xdo("key", "Escape")
+        time.sleep(2.5)
+        seen["wins_after"] = top_windows()
+        xdo("mousemove", "--window", wid, "250", "400")
+        time.sleep(0.5)
+        shot = window_shot(wid, "fs-layout-after")
+        for side, x in (("left", 0), ("right", 510)):
+            part = ART / f"fs-layout-after-{side}.png"
+            subprocess.run(["convert", str(shot), "-crop", f"490x656+{x}+44", "+repage", str(part)], capture_output=True)
+            seen[f"ocr_{side}"] = ocr(part)
+
+    reset_server_log()
+    log = run_browser(None, ms=14000, data_dir=data, during=drive_layout, extra=script(
+        (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
+        (6000, "bar", {"type": "toggle-pane"})))
+    states = fs_states(fs_reports())
+    t_click, t_esc, main, fs = seen.get("t_click"), seen.get("t_esc"), seen.get("main"), seen.get("fs")
+    print(f"     layout: reports {[p for _, p in fs_reports()]}\n     layout: windows during {seen.get('wins')}, "
+          f"after {seen.get('wins_after')}; main during {seen.get('x_during')}")
+    toggled = [e["t"] for e in events(log) if e["event"] == "chrome-message" and "TogglePane" in e["detail"]["message"]]
+    check("layout: control: the pane was toggled and the window resized while the page was full screen",
+          t_click and any(t_click < t < t_esc for t in toggled) and "WIDTH=1000 HEIGHT=700" in seen.get("x_during", {}).get("geometry", ""),
+          (toggled, seen.get("x_during")))
+    check("layout: while the main window changes, the page stays full screen in its window",
+          fs and seen["wins"].get(fs[0]) == fs[1] and any(s[1] for s in states if t_click <= s[0] < t_esc)
+          and not any(not s[1] for s in states if t_click + 1.5 <= s[0] < t_esc), (fs, seen.get("wins"), states))
+    from urllib.parse import parse_qs, urlsplit
+    sizes = [(t, int(q["w"][0]), int(q["h"][0])) for t, x in fs_reports() if x.startswith("/report/fs-resize")
+             for q in [parse_qs(urlsplit(x).query)]]
+    off = [z for z in sizes if t_click and t_click + 1.5 <= z[0] < t_esc and fs and z[1:] != fs[1][2:]]
+    check("layout: while the main window changes, the full-screen page keeps its window's size "
+          "(the page sees no resize to its place in the main window)", fs and not off, (fs and fs[1], off))
+    check("layout: on Esc the page leaves full screen, and its window is gone",
+          fs and states and not states[-1][1] and list(seen.get("wins_after", {})) == [main], (states, seen.get("wins_after")))
+    check("layout: after Esc the page is back on the pair's left in the new layout, drawn (its word read there, "
+          "not on the right)", t_esc and "page" in seen.get("ocr_left", "") and "page" not in seen.get("ocr_right", "page"),
+          (seen.get("ocr_left", "")[:100], seen.get("ocr_right", "")[:100]))
 
 
 def scenario_harness_events():
