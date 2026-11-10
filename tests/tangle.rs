@@ -239,6 +239,25 @@ fn comments_literals_and_prose_are_not_searched() {
     assert_eq!(code_lines(&accepted(md, "markers in comments, literals and prose")).len(), 7);
 }
 
+/// Comments and literals end where Rust ends them: a nested block comment
+/// at its own closer, a string or character literal not at an escaped
+/// quote, and a raw string with a `b` or `c` prefix at its own closer. So
+/// a marker inside one is not code, and a `#[test]` after one is still
+/// found.
+#[test]
+fn comments_and_literals_end_where_rust_ends_them() {
+    for (code, what) in [
+        ("/* a /* b */ c */ #[test] fn t() {}", "after a nested comment"),
+        ("const S: &str = \"a\\\"\"; #[test] fn t() {}", "after a string with an escaped quote"),
+        ("const Q: char = '\\\"'; #[test] fn t() {}", "after an escaped double-quote character"),
+        ("const Q: [char; 2] = ['\\'','\"']; #[test] fn t() {}", "after an escaped quote character"),
+    ] {
+        refused(&in_block(code), Some(4), &format!("#[test] {what}"));
+    }
+    let md = in_block("/* a /* b */ #[test] */\nconst S: &str = \"a\\\" #[test]\";\nconst Q: char = '\\''; const T: &str = \"#[test]\";\nconst B: &[u8] = br#\"\" #[test]\"#;\nconst C: &core::ffi::CStr = cr#\"\" #[test]\"#;");
+    assert_eq!(code_lines(&accepted(&md, "markers inside nested comments and literals")).len(), 5);
+}
+
 // ---------------------------------------------------------------------------
 // No code meant only for tests in a module's own code.
 // ---------------------------------------------------------------------------
@@ -375,9 +394,10 @@ fn tree_within_5s(root: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Every source under `src/` is tangled to the same path under `tangled/`,
-/// with its tests beside it; stale generated files are removed, unconverted
-/// `.rs` sources are left alone, and a file whose content is unchanged is
-/// not rewritten (so Cargo does not rebuild for nothing).
+/// with its tests beside it; stale generated `.rs` files are removed (and
+/// nothing else in `tangled/`), unconverted `.rs` sources are left alone,
+/// and a file whose content is unchanged is not rewritten (so Cargo does
+/// not rebuild for nothing).
 #[test]
 fn the_tree_tangles_sources_and_removes_stale_files() {
     let d = TempDir::new("tree");
@@ -387,6 +407,7 @@ fn the_tree_tangles_sources_and_removes_stale_files() {
     d.write("src/plain.rs", "pub fn plain() {}\n");
     d.write("tangled/old.rs", "stale\n");
     d.write("tangled/sub/gone.tests.rs", "stale\n");
+    d.write("tangled/notes.txt", "not generated\n");
     let files = tangle_tree(d.path()).expect("a clean tree tangles");
     let want: Vec<PathBuf> = ["tangled/a.rs", "tangled/a.tests.rs", "tangled/sub/b.rs"].iter().map(PathBuf::from).collect();
     assert_eq!(relative(d.path(), files), want);
@@ -397,6 +418,7 @@ fn the_tree_tangles_sources_and_removes_stale_files() {
     assert!(!d.path().join("tangled/old.rs").exists(), "stale tangled/old.rs not removed");
     assert!(!d.path().join("tangled/sub/gone.tests.rs").exists(), "stale tangled/sub/gone.tests.rs not removed");
     assert!(d.path().join("src/plain.rs").is_file(), "an unconverted .rs under src/ must be left alone");
+    assert!(d.path().join("tangled/notes.txt").is_file(), "only .rs files are removed from tangled/");
 
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
     fs::File::options().write(true).open(d.path().join("tangled/a.rs")).unwrap().set_modified(old).unwrap();
