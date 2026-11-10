@@ -1341,21 +1341,8 @@ def scenario_shell_end():
 
 def scenario_address_after_last_terminal():
     """D53: when the only terminal's shell ends, the empty view shows and the
-    address field still takes typed input: an address typed into it loads."""
-    # Positive control: typing into the address field loads a page in this
-    # setup (a page shown, no terminal involved).
-    reset_server_log()
-
-    def type_on_page():
-        wid = window_id()
-        time.sleep(2.5)
-        type_address(wid, "localhost:8080/typed-control")
-        time.sleep(1.5)
-    run_browser("http://localhost:8080/start-control", ms=6000, during=type_on_page)
-    p = paths()
-    check("control: the start page loaded", "/start-control" in p, p)
-    check("control: an address typed into the field loads", "/typed-control" in p, p)
-
+    address field still takes typed input: an address typed into it loads.
+    (That typing an address loads at all is ui's and focus-keys'.)"""
     # The only terminal (made by New) has a shell that ends at once; then an
     # address is typed.
     reset_server_log()
