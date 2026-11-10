@@ -129,7 +129,7 @@ termination signal; see "The program" in `main.md`).
 pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage),
-    View { key: String, event: ViewEvent },
+    View { key: ViewKey, event: ViewEvent },
     Divider(f64),
     Quit,
 }
@@ -513,7 +513,7 @@ banner arrives (D12, milestone M7).
 fn refuse_new_window(to: &ViewSender) -> impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static {
     let to = to.clone();
     move |url, _| {
-        testlog::event!("new-window-refused", { "entry": entry_of(&to.key), "url": url });
+        testlog::event!("new-window-refused", { "entry": to.key.page, "url": url });
         to.send(ViewEvent::Refused("Refused: the page tried to open a new window"));
         NewWindowResponse::Deny
     }
@@ -527,7 +527,7 @@ downloads go (milestone M5).
 fn refuse_download(to: &ViewSender) -> impl Fn(String, &mut PathBuf) -> bool + 'static {
     let to = to.clone();
     move |url, _path: &mut PathBuf| {
-        testlog::event!("download-refused", { "entry": entry_of(&to.key), "url": url });
+        testlog::event!("download-refused", { "entry": to.key.page, "url": url });
         to.send(ViewEvent::Refused("Refused: downloads aren't available yet"));
         false
     }
@@ -570,11 +570,11 @@ fn follow_main_load(to: &ViewSender, nav: Rc<RefCell<ViewNavigator>>) -> impl Fn
     let to = to.clone();
     move |event| match event {
         MainLoad::Started(url) => {
-            testlog::event!("main-load-started", { "entry": entry_of(&to.key), "url": url });
+            testlog::event!("main-load-started", { "entry": to.key.page, "url": url });
             to.send(ViewEvent::LoadBegan);
         }
         MainLoad::Failed => {
-            testlog::event!("main-load-failed", { "entry": entry_of(&to.key) });
+            testlog::event!("main-load-failed", { "entry": to.key.page });
             nav.borrow_mut().cancel();
         }
     }
@@ -591,7 +591,7 @@ where it tried to.
 ```rust
 fn judge(to: &ViewSender, url: String) -> bool {
     let decision = viewer::check(&url, false);
-    testlog::event!("navigation", { "entry": entry_of(&to.key), "url": url, "decision": format!("{decision:?}") });
+    testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": format!("{decision:?}") });
     match decision {
         viewer::Decision::Allow => true,
         viewer::Decision::Refuse(reason) => {
@@ -604,22 +604,17 @@ fn judge(to: &ViewSender, url: String) -> bool {
 
 ### View keys
 
-Each view a page gets has a key, `PAGE#GENERATION`, and every event from
-the view carries it. A page whose view is dropped and built again gets a
-new generation, so an event still arriving from the dropped view can be
-told apart from the new view's, and ignored. `main.rs` hands out the
-generations.
+Each view a page gets has a key, the page's id and the view's generation,
+and every event from the view carries it. A page whose view is dropped and
+built again gets a new generation, so an event still arriving from the
+dropped view can be told apart from the new view's, and ignored. `main.rs`
+hands out the generations. The test log writes a key as `PAGE#GENERATION`.
 
 ```rust
-pub fn view_key(page: &str, gen: u64) -> String {
-    format!("{page}#{gen}")
-}
-```
-
-```rust
-pub fn parse_view_key(key: &str) -> Option<(&str, u64)> {
-    let (page, gen) = key.split_once('#')?;
-    Some((page, gen.parse().ok()?))
+#[derive(Clone, Debug)]
+pub struct ViewKey {
+    pub page: String,
+    pub gen: u64,
 }
 ```
 
@@ -631,15 +626,15 @@ keeps a clone. `main.rs` makes one for each view it builds.
 ```rust
 #[derive(Clone)]
 pub struct ViewSender {
-    key: String,
+    key: ViewKey,
     proxy: EventLoopProxy<AppEvent>,
 }
 ```
 
 ```rust
 impl ViewSender {
-    pub fn new(key: String, proxy: EventLoopProxy<AppEvent>) -> ViewSender {
-        ViewSender { key, proxy }
+    pub fn new(page: &str, gen: u64, proxy: EventLoopProxy<AppEvent>) -> ViewSender {
+        ViewSender { key: ViewKey { page: page.to_string(), gen }, proxy }
     }
 
     pub fn event(&self, event: ViewEvent) -> AppEvent {
@@ -649,14 +644,6 @@ impl ViewSender {
     pub fn send(&self, event: ViewEvent) {
         let _ = self.proxy.send_event(self.event(event));
     }
-}
-```
-
-The test log names pages without the generation.
-
-```rust
-fn entry_of(key: &str) -> &str {
-    parse_view_key(key).map_or(key, |(page, _)| page)
 }
 ```
 

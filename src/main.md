@@ -169,7 +169,7 @@ An event from a page's view or shell carries that view's key: the page's id
 and the view's generation, a number that is new for every view the browser
 builds. A page whose view is dropped and built again (a typed URL over a
 terminal) gets a new generation, while events from the old view may still
-be queued. `Browser::resolve`, below, drops any event whose key isn't the
+be queued. `Browser::is_current`, below, drops any event whose key isn't the
 page's current view, so an event from a view already dropped never reaches
 the view that replaced it.
 
@@ -565,11 +565,10 @@ browser ends:
 - A resize rearranges the views (`resized`).
 - Messages from the bar and the pane go to their handlers, and a motion
   of the divider to `drag_divider`.
-- An event from a page's view or shell is resolved by its key: `resolve`
-  turns the view key back into a page id, but only if the view that sent
-  it is still that page's running view (the page has one, and it has the
-  key's generation). Otherwise the event is stale, and it is logged and
-  dropped.
+- An event from a page's view or shell is handled for the page its key
+  names, but only if the view that sent it is still that page's running
+  view (`is_current`: the page has one, and it has the key's generation).
+  Otherwise the event is stale, and it is logged and dropped.
 
 ```rust
 impl Browser {
@@ -589,8 +588,8 @@ impl Browser {
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
             Event::UserEvent(AppEvent::View { key, event }) => {
-                if let Some(id) = self.resolve(&key) {
-                    self.handle_view(&id, event);
+                if self.is_current(&key) {
+                    self.handle_view(&key.page, event);
                 }
             }
             _ => {}
@@ -598,15 +597,12 @@ impl Browser {
         false
     }
 
-    fn resolve(&self, key: &str) -> Option<String> {
-        let (id, gen) = wrapper::parse_view_key(key)?;
-        match self.running.get(id) {
-            Some(r) if r.gen() == gen => Some(id.to_string()),
-            _ => {
-                testlog::event!("stale-event", { "key": key });
-                None
-            }
+    fn is_current(&self, key: &wrapper::ViewKey) -> bool {
+        let current = self.running.get(&key.page).is_some_and(|r| r.gen() == key.gen);
+        if !current {
+            testlog::event!("stale-event", { "key": format!("{}#{}", key.page, key.gen) });
         }
+        current
     }
 }
 ```
@@ -794,7 +790,7 @@ impl Browser {
 
 ## Events from a page's view
 
-`handle_view` acts on an event whose view `resolve` has already confirmed is
+`handle_view` acts on an event whose view `is_current` has already confirmed is
 the page's running one. The larger cases have steps of their own, below. A
 change of address or history updates the bar, and records the page's
 address. A page's main frame starting to load marks it loading. A title
@@ -1071,7 +1067,7 @@ impl Browser {
         let Some(page) = self.rows.page(id).cloned() else { return false };
         let gen = self.next_gen;
         self.next_gen += 1;
-        let to = wrapper::ViewSender::new(wrapper::view_key(id, gen), self.proxy.clone());
+        let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
         match page.kind {
             Kind::Page => self.open_page(id, gen, &to, &page.url),
             Kind::Terminal => self.open_terminal(id, gen, &to),
