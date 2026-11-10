@@ -1,10 +1,11 @@
 # Wrapper: building the views, and the platform boundary
 
 This is the wrapper part of the browser (`WHAT.md`, "The four parts"): it
-talks to wry and the engine. This shared document holds the platform
-boundary and the building of the web views; `linux.md` and `macos.md`
-hold each platform's code. Its view-building sections were `views.md`
-before the code was put in four parts (D62).
+talks to wry and the engine. It builds each view with its settings, and
+holds everything that differs by platform behind one boundary. This shared
+document holds the boundary and the building of the web views; `linux.md`
+and `macos.md` hold each platform's code. Its view-building sections were
+`views.md` before the code was put in four parts (D62).
 
 ## The platform boundary
 
@@ -12,7 +13,7 @@ The browser embeds the operating system's own WebKit through tao (windows)
 and wry (web views). wry hides most of the differences between platforms,
 but not all of them. Everything the browser needs that wry doesn't give it
 the same way everywhere lives behind this boundary, in one module per
-platform (D49):
+platform (D49). Each platform's document takes these in this order:
 
 - the **container** the views are placed in, how a view is moved and
   sized inside it, the dimming of an unfocused view, and the divider
@@ -42,26 +43,24 @@ itself doesn't compile for Windows. This module is declared in `main.rs`,
 not in the library (`lib.rs`), which is what lets the shared library be
 compiled for Windows as a check.
 
-Both modules offer the same items: `Container` (with its `dim`,
-`set_focusable`, `add_divider`, `watch_full_screen`, `full_screen_notice`
-and `place_full_screen_notice`), `Divider` (with its `place`),
-`ContentRules`, `FullScreen`, `FullScreenWatch`, `MainLoad`, `UrlWatch`,
-`build_content`, `compile_content_rules`, `guard_drags`,
-`harden_content_view`, `install_url_watch`, `on_click`,
-`catch_termination` (with its `Termination`), `allow_full_screen`, `place`
-and `stop`, and, only when the `test-hooks` feature is on, `wake_at`. Where
-a platform can't do what an item asks, the item does less, and its file
-says so.
-
-## Waiting for the content rules
+Both modules offer the same items, in the order above: `Container` (with
+its `build`, `dim`, `add_divider`, `set_focusable`, `watch_full_screen`,
+`full_screen_notice` and `place_full_screen_notice`), `place`, `Divider`
+(with its `place`), `build_content` and `MainLoad`, `on_click`,
+`guard_drags`, `ContentRules` and `compile_content_rules`,
+`harden_content_view`, `allow_full_screen`, `FullScreen` and
+`FullScreenWatch`, `install_url_watch` and `UrlWatch`, `stop`, only when
+the `test-hooks` feature is on `wake_at`, and `catch_termination` (with its
+`Termination`). Where a platform can't do what an item asks, the item does
+less, and its file says so.
 
 Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
 are in place (`main.rs` exits if they don't compile), so the launch waits
 for that answer, however long it takes: the wait is woken by WebKit's
-callback, with no clock and no time limit.
+callback, with no clock and no time limit (D57).
 
-## Choosing the platform
+### Choosing the platform
 
 Exactly one platform module is compiled, chosen by the target operating
 system, and its items are re-exported, so the rest of the browser writes
@@ -105,158 +104,39 @@ The bridge is made in one place only, `build_trusted_view`, and the bar,
 the pane and the terminals are all built through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else.
+So every setting a content view's builder is given stays in the body of
+`build_content_view` itself, where that test reads it. The handlers' own
+work doesn't: it lives in `refuse_new_window`, `refuse_download`,
+`pass_title`, `record_page_load` and `follow_main_load`, and the bridge's
+in `deliver`. The test follows the calls: it reads `build_content_view`,
+each platform's `build_content`, and every function in the same file that
+they call, directly or through each other, so that work is checked too.
 
 Two more layers sit outside this section. `main.rs` hardens each content view
 (`wrapper::harden_content_view`) and attaches the content-blocking rules
 that keep a public page's own requests off the local network
 (`wrapper::ContentRules`, D60), both before the view loads anything.
 
-This section also places views in the window, names the views of pages by
-key, and reports clicks on them.
+After the trusted views and the content views, the section names the
+views of pages by key, reports clicks on them, and last places views in
+the window. These are the outside names it uses: wry's builder and its
+handlers' types, the event loop's events, the test log, and the UI's and
+the viewer's checks.
 
 ```rust
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use tao::event_loop::EventLoopProxy;
 use wry::http::{header, Request, Response};
-use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
+use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
 use crate::{AppEvent, ViewEvent};
 use untitled::ui::ViewNavigator;
 use untitled::{ui, viewer};
-```
-
-### The bundled pages
-
-Bundled pages are served from the origin `app://localhost`: the `app`
-scheme, which only trusted views register, on the host `localhost`. The host
-and the origin are macros rather than constants because `concat!` only
-accepts literals, and the terminal's Content-Security-Policy below is built
-from the origin at compile time.
-
-```rust
-macro_rules! host {
-    () => {
-        "localhost"
-    };
-}
-macro_rules! origin {
-    () => {
-        concat!("app://", host!())
-    };
-}
-const ORIGIN: &str = origin!();
-```
-
-The three pages trusted views load, by their path on that origin:
-
-```rust
-const BAR_PAGE: &str = "/index.html";
-const PANE_PAGE: &str = "/pane.html";
-const TERMINAL_PAGE: &str = "/terminal.html";
-```
-
-`bundled` is the whole list of files the scheme serves, each compiled into
-the browser with `include_bytes!`, so nothing is read from disk at run time.
-Each file comes with its content type and the Content-Security-Policy it is
-served with:
-
-- The bar and the pane are single, self-contained pages. Their policy,
-  `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
-  styles and scripts written inline in the page itself.
-- The terminal page loads the vendored xterm.js, its fit add-on and its
-  stylesheet (`assets/terminal/vendor/`) from the same origin, so its
-  policy, `TERMINAL_CSP`, also allows scripts and styles from
-  `app://localhost`. The vendored files are served with the same policy.
-
-Any other path is not a bundled file.
-
-```rust
-fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
-    const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
-    const TERMINAL_CSP: &str =
-        concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
-    const HTML: &str = "text/html; charset=utf-8";
-    Some(match path {
-        BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
-        TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
-        "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
-        "/terminal/addon-fit.js" => {
-            (include_bytes!("../../assets/terminal/vendor/addon-fit.js"), "text/javascript", TERMINAL_CSP)
-        }
-        "/terminal/xterm.css" => (include_bytes!("../../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
-        _ => return None,
-    })
-}
-```
-
-The `include_bytes!` paths are relative to the file the macro is in. The
-generated file is `tangled/wrapper/mod.rs`, two levels below the package
-root, so `../../assets/` names the package's `assets` folder.
-
-`serve` answers every request on the `app` scheme. A request is served only
-if its host is `localhost` and its path is a bundled file; anything else
-gets a plain 404. Every response carries a Content-Security-Policy, the 404
-included (`default-src 'none'`), so nothing served on the scheme is ever
-without one.
-
-```rust
-fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let ours = request.uri().host() == Some(host!());
-    let (status, body, kind, csp) = match bundled(request.uri().path()).filter(|_| ours) {
-        Some((body, kind, csp)) => (200, body, kind, csp),
-        None => (404, &b"not found"[..], "text/plain", "default-src 'none'"),
-    };
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, kind)
-        .header("Content-Security-Policy", csp)
-        .body(Cow::Borrowed(body))
-        .expect("valid response")
-}
-```
-
-### Placing views
-
-The layout (`ui.md`) gives each view a rectangle in logical pixels, and
-views are placed in logical pixels too, so the screen's scale factor never
-enters the arithmetic. Views are built without bounds, and `main.rs` places
-each one before anything is drawn.
-
-`place_at` gives a view the size of `r` at a position that may differ from
-`r`'s own. It sets the bounds through wry and then calls `wrapper::place`,
-which on Linux also moves the view in its GTK container, because wry's
-bounds alone don't stay put there (`wrapper/linux.md`); on macOS it does
-nothing. An error from wry's `set_bounds` is ignored.
-
-```rust
-fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect) {
-    let rect = wry::Rect {
-        position: wry::dpi::LogicalPosition::new(x, y).into(),
-        size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
-    };
-    let _ = view.set_bounds(rect);
-    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32);
-}
-```
-
-`set_bounds` places a view at its rectangle. `set_bounds_offscreen` places
-it, at the same size, entirely to the left of the window, with a 100-pixel
-margin. That is how hidden pages are hidden: the view is not stopped, so it
-keeps running unseen (D30).
-
-```rust
-pub fn set_bounds(view: &WebView, r: ui::Rect) {
-    place_at(view, r.x as i32, r.y as i32, r);
-}
-
-pub fn set_bounds_offscreen(view: &WebView, r: ui::Rect) {
-    place_at(view, -(r.width as i32) - 100, r.y as i32, r);
-}
 ```
 
 ### Trusted views
@@ -268,24 +148,20 @@ the trusted view's contract (D7):
 - **Data.** The view is incognito: it keeps no cookies, storage or cache on
   disk, and shares nothing with the websites' store (D28). Its developer
   tools are off.
-- **The page.** It registers the `app` scheme, served by `serve`, and loads
-  `page` from it. `setup`, if given, is a script run before the page's own;
-  terminals use it to pass the paste limit.
-- **The bridge.** Each message is turned into an event by `on_message`,
-  which returns `None` to drop it; the callers pass the matching parser from
-  `ui.md`, which validates the message. An event is sent to the event loop
-  only if the message also came from the view's own page: the URL wry
-  reports for the sender must be exactly `page`'s URL. Every dropped
-  message is logged for the tests with the page and the message's length,
-  not its content.
+- **The page.** It registers the `app` scheme, served by `serve` (below),
+  and loads `page` from it. `setup`, if given, is a script run before the
+  page's own; terminals use it to pass the paste limit.
+- **The bridge.** Each message is handed to `deliver` (below), which sends
+  it on only if it is valid and came from the view's own page.
 - **Navigation.** The only navigation allowed is to the page's own URL.
   Anything else is refused and logged.
 - **Drags.** A drag that starts outside the view is refused before the
   page sees it (`wrapper::guard_drags`), and logged with `name`, once for
-  each refused pointer motion over the view and once for a refused drop. wry's drag-and-drop handler returns `true` on the bar and the
-  terminals, which blocks the system's handling of anything dropped from
-  inside, too. On the pane it returns `false`, so drags that start in the
-  pane reach its page (D45; spike T1).
+  each refused pointer motion over the view and once for a refused drop.
+  wry's drag-and-drop handler returns `true` on the bar and the terminals,
+  which blocks the system's handling of anything dropped from inside, too.
+  On the pane it returns `false`, so drags that start in the pane reach its
+  page (D45; spike T1).
 - **New windows** are denied.
 
 ```rust
@@ -308,15 +184,7 @@ pub fn build_trusted_view(
         .with_devtools(false)
         .with_custom_protocol("app".into(), |_id, request| serve(request))
         .with_url(&page_url)
-        .with_ipc_handler(move |request: Request<String>| {
-            let from_page = request.uri().to_string() == page_url;
-            match on_message(request.body()) {
-                Some(event) if from_page => {
-                    let _ = proxy.send_event(event);
-                }
-                _ => testlog::event!("ipc-dropped", { "page": page, "len": request.body().len() }),
-            }
-        })
+        .with_ipc_handler(move |request: Request<String>| deliver(page, &page_url, &proxy, &on_message, request))
         .with_navigation_handler(move |url| {
             let allowed = url == lock_url;
             if !allowed {
@@ -329,6 +197,32 @@ pub fn build_trusted_view(
     let view = container.build(builder)?;
     crate::wrapper::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }));
     Ok(view)
+}
+```
+
+`deliver` is the bridge's gate. The message is turned into an event by
+`on_message`, which returns `None` to drop it; the callers pass the
+matching parser from `ui.md`, which validates the message. The event is
+sent to the event loop only if the message also came from the view's own
+page: the URL wry reports for the sender must be exactly `page_url`. Every
+dropped message is logged for the tests with the page and the message's
+length, not its content.
+
+```rust
+fn deliver(
+    page: &str,
+    page_url: &str,
+    proxy: &EventLoopProxy<AppEvent>,
+    on_message: &impl Fn(&str) -> Option<AppEvent>,
+    request: Request<String>,
+) {
+    let from_page = request.uri().to_string() == page_url;
+    match on_message(request.body()) {
+        Some(event) if from_page => {
+            let _ = proxy.send_event(event);
+        }
+        _ => testlog::event!("ipc-dropped", { "page": page, "len": request.body().len() }),
+    }
 }
 ```
 
@@ -355,6 +249,19 @@ defines a frozen `window.ubLimits` before the page runs. The page then
 refuses an oversized paste itself, with the same limit `ui.md` holds the
 messages to (`ui::MAX_PASTE_BYTES`), so the two can't disagree.
 
+```rust
+pub fn build_terminal(container: &Container, key: String, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
+    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ui::MAX_PASTE_BYTES);
+    let setup = format!("{limits}\n{}", terminal_test_hooks());
+    let id = key.clone();
+    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", proxy.clone(), Some(setup), move |raw| {
+        ui::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
+    })?;
+    report_clicks(&view, key, proxy);
+    Ok(view)
+}
+```
+
 In a test-hooks build the setup script also carries the terminal's test
 hook, `assets/terminal/test-hooks.js`, which gives the page a
 `window.ub.screen()` for the integration tests to read the terminal's text
@@ -367,21 +274,267 @@ terminal from outside the page.
 fn terminal_test_hooks() -> &'static str {
     include_str!("../../assets/terminal/test-hooks.js")
 }
+```
 
+```rust
 #[cfg(not(feature = "test-hooks"))]
 fn terminal_test_hooks() -> &'static str {
     ""
 }
+```
 
-pub fn build_terminal(container: &Container, key: String, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ui::MAX_PASTE_BYTES);
-    let setup = format!("{limits}\n{}", terminal_test_hooks());
-    let id = key.clone();
-    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", proxy.clone(), Some(setup), move |raw| {
-        ui::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
-    })?;
-    report_clicks(&view, key, proxy);
+### The bundled pages
+
+Bundled pages are served from the origin `app://localhost`: the `app`
+scheme, which only trusted views register, on the host `localhost`. The host
+and the origin are macros rather than constants because `concat!` only
+accepts literals, and the terminal's Content-Security-Policy below is built
+from the origin at compile time.
+
+```rust
+macro_rules! host {
+    () => {
+        "localhost"
+    };
+}
+```
+
+```rust
+macro_rules! origin {
+    () => {
+        concat!("app://", host!())
+    };
+}
+```
+
+```rust
+const ORIGIN: &str = origin!();
+```
+
+The three pages trusted views load, by their path on that origin:
+
+```rust
+const BAR_PAGE: &str = "/index.html";
+const PANE_PAGE: &str = "/pane.html";
+const TERMINAL_PAGE: &str = "/terminal.html";
+```
+
+`serve` answers every request on the `app` scheme. A request is served only
+if its host is `localhost` and its path is a bundled file; anything else
+gets a plain 404. Every response carries a Content-Security-Policy, the 404
+included (`default-src 'none'`), so nothing served on the scheme is ever
+without one.
+
+```rust
+fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let ours = request.uri().host() == Some(host!());
+    let (status, body, kind, csp) = match bundled(request.uri().path()).filter(|_| ours) {
+        Some((body, kind, csp)) => (200, body, kind, csp),
+        None => (404, &b"not found"[..], "text/plain", "default-src 'none'"),
+    };
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, kind)
+        .header("Content-Security-Policy", csp)
+        .body(Cow::Borrowed(body))
+        .expect("valid response")
+}
+```
+
+`bundled` is the whole list of files the scheme serves, each compiled into
+the browser with `include_bytes!`, so nothing is read from disk at run time.
+Each file comes with its content type and the Content-Security-Policy it is
+served with:
+
+- The bar and the pane are single, self-contained pages. Their policy,
+  `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
+  styles and scripts written inline in the page itself.
+- The terminal page loads the vendored xterm.js, its fit add-on and its
+  stylesheet (`assets/terminal/vendor/`) from the same origin, so its
+  policy, `TERMINAL_CSP`, also allows scripts and styles from
+  `app://localhost`. The vendored files are served with the same policy.
+
+Any other path is not a bundled file. The `include_bytes!` paths are
+relative to the file the macro is in. The generated file is
+`tangled/wrapper/mod.rs`, two levels below the package root, so
+`../../assets/` names the package's `assets` folder.
+
+```rust
+fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
+    const PAGE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
+    const TERMINAL_CSP: &str =
+        concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
+    const HTML: &str = "text/html; charset=utf-8";
+    Some(match path {
+        BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
+        "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
+        "/terminal/addon-fit.js" => {
+            (include_bytes!("../../assets/terminal/vendor/addon-fit.js"), "text/javascript", TERMINAL_CSP)
+        }
+        "/terminal/xterm.css" => (include_bytes!("../../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
+        _ => return None,
+    })
+}
+```
+
+### Content views
+
+`build_content_view` builds one content view; `id` is its view key, and
+`nav` the navigator it shares with `main.rs`. It must never get a message
+handler.
+
+The view is built incognito, which gives it a site-data store of its own,
+in memory only (D46; spike T4). It is built with no URL: nothing loads
+until `main.rs` navigates it, after it has hardened the view and attached
+the content rules, and after the hooks below are in place.
+
+The builder is given, in order, the handlers below: new windows and
+downloads refused, titles passed on, page loads recorded, and every
+navigation judged. Every navigation, of the page and of its frames (the
+engine doesn't tell them apart), goes through wry's navigation handler to
+`judge`, except one WebKit reports with no request or no URL: wry 0.57.1
+then leaves the decision to WebKit's default, which allows it.
+
+Then the platform builds the view (`wrapper::build_content`), with what to
+do as the main frame loads, where the platform follows it. Last, clicks on
+the view are reported.
+
+```rust
+pub fn build_content_view(
+    container: &Container,
+    id: String,
+    nav: Rc<RefCell<ViewNavigator>>,
+    proxy: EventLoopProxy<AppEvent>,
+) -> wry::Result<WebView> {
+    let builder = WebViewBuilder::new()
+        .with_incognito(true)
+        .with_new_window_req_handler(refuse_new_window(&id, &proxy))
+        .with_download_started_handler(refuse_download(&id, &proxy))
+        .with_document_title_changed_handler(pass_title(&id, &proxy))
+        .with_on_page_load_handler(record_page_load(&id, &proxy, &nav))
+        .with_navigation_handler({
+            let (id, proxy) = (id.clone(), proxy.clone());
+            move |url| judge(&id, &proxy, url)
+        });
+    let view = crate::wrapper::build_content(container, builder, follow_main_load(&id, &proxy, nav))?;
+    report_clicks(&view, id, proxy);
     Ok(view)
+}
+```
+
+A new window is refused, the event loop is told so that the bar can say
+why, and the refusal is logged. A pop-up stays refused until the pop-up
+banner arrives (D12, milestone M7).
+
+```rust
+fn refuse_new_window(
+    id: &str,
+    proxy: &EventLoopProxy<AppEvent>,
+) -> impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static {
+    let (id, proxy) = (id.to_string(), proxy.clone());
+    move |url, _| {
+        testlog::event!("new-window-refused", { "entry": entry_of(&id), "url": url });
+        let event = ViewEvent::Refused("Refused: the page tried to open a new window");
+        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
+        NewWindowResponse::Deny
+    }
+}
+```
+
+A download is refused the same way, until open decision G9 settles where
+downloads go (milestone M5).
+
+```rust
+fn refuse_download(id: &str, proxy: &EventLoopProxy<AppEvent>) -> impl Fn(String, &mut PathBuf) -> bool + 'static {
+    let (id, proxy) = (id.to_string(), proxy.clone());
+    move |url, _path: &mut PathBuf| {
+        testlog::event!("download-refused", { "entry": entry_of(&id), "url": url });
+        let event = ViewEvent::Refused("Refused: downloads aren't available yet");
+        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
+        false
+    }
+}
+```
+
+A page's title is passed on, for the navigator to show.
+
+```rust
+fn pass_title(id: &str, proxy: &EventLoopProxy<AppEvent>) -> impl Fn(String) + 'static {
+    let (id, proxy) = (id.to_string(), proxy.clone());
+    move |title| {
+        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::Title(title) });
+    }
+}
+```
+
+wry reports a load as `Started` when it commits (on Linux, from WebKit's
+committed event), on both platforms. The commit is recorded in the
+navigator right here, inside the engine's callback, so the page showing is
+known as soon as the engine has it. The event then goes to the event loop
+as well, saying whether the navigator took the commit for that of a
+navigation the user started.
+
+```rust
+fn record_page_load(
+    id: &str,
+    proxy: &EventLoopProxy<AppEvent>,
+    nav: &Rc<RefCell<ViewNavigator>>,
+) -> impl Fn(PageLoadEvent, String) + 'static {
+    let (id, proxy, nav) = (id.to_string(), proxy.clone(), nav.clone());
+    move |event, url| {
+        let started = matches!(event, PageLoadEvent::Started);
+        let user = started && nav.borrow_mut().commit(&url);
+        let event = ViewEvent::PageLoad { started, user, url };
+        let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
+    }
+}
+```
+
+Where the platform follows the main frame's load (Linux), its start is
+reported to the event loop as `LoadBegan`, before the commit, and its
+failure ends the mark of the user's navigation in the navigator (`ui.md`).
+
+```rust
+fn follow_main_load(
+    id: &str,
+    proxy: &EventLoopProxy<AppEvent>,
+    nav: Rc<RefCell<ViewNavigator>>,
+) -> impl Fn(MainLoad) + 'static {
+    let (id, proxy) = (id.to_string(), proxy.clone());
+    move |event| match event {
+        MainLoad::Started(url) => {
+            testlog::event!("main-load-started", { "entry": entry_of(&id), "url": url });
+            let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
+        }
+        MainLoad::Failed => {
+            testlog::event!("main-load-failed", { "entry": entry_of(&id) });
+            nav.borrow_mut().cancel();
+        }
+    }
+}
+```
+
+`judge` is called for every navigation of a content view that has a URL,
+whoever started it. It checks the URL with the request policy
+(`viewer::check`, as not typed), logs the outcome for the tests, and
+returns whether the navigation may go ahead. A refusal is also sent to the
+event loop with its reason, so the bar can say why the page didn't go
+where it tried to.
+
+```rust
+fn judge(id: &str, proxy: &EventLoopProxy<AppEvent>, url: String) -> bool {
+    let decision = viewer::check(&url, false);
+    testlog::event!("navigation", { "entry": entry_of(id), "url": url, "decision": format!("{decision:?}") });
+    match decision {
+        viewer::Decision::Allow => true,
+        viewer::Decision::Refuse(reason) => {
+            let event = ViewEvent::Refused(crate::reason_text(reason));
+            let _ = proxy.send_event(AppEvent::View { key: id.to_string(), event });
+            false
+        }
+    }
 }
 ```
 
@@ -397,7 +550,9 @@ generations.
 pub fn view_key(page: &str, gen: u64) -> String {
     format!("{page}#{gen}")
 }
+```
 
+```rust
 pub fn parse_view_key(key: &str) -> Option<(&str, u64)> {
     let (page, gen) = key.split_once('#')?;
     Some((page, gen.parse().ok()?))
@@ -426,127 +581,43 @@ fn report_clicks(view: &WebView, key: String, proxy: EventLoopProxy<AppEvent>) {
 }
 ```
 
-### Judging a content view's navigation
+### Placing views
 
-`judge` is called for every navigation of a content view that has a URL,
-whoever started it. It checks the URL with the request policy (`viewer::check`, as not
-typed), logs the outcome for the tests, and returns whether the navigation
-may go ahead. A refusal is also sent to the event loop with its reason, so
-the bar can say why the page didn't go where it tried to.
+The layout (`ui.md`) gives each view a rectangle in logical pixels, and
+views are placed in logical pixels too, so the screen's scale factor never
+enters the arithmetic. Views are built without bounds, and `main.rs` places
+each one before anything is drawn.
+
+`set_bounds` places a view at its rectangle. `set_bounds_offscreen` places
+it, at the same size, entirely to the left of the window, with a 100-pixel
+margin. That is how hidden pages are hidden: the view is not stopped, so it
+keeps running unseen (D30).
 
 ```rust
-fn judge(id: &str, proxy: &EventLoopProxy<AppEvent>, url: String) -> bool {
-    let decision = viewer::check(&url, false);
-    testlog::event!("navigation", { "entry": entry_of(id), "url": url, "decision": format!("{decision:?}") });
-    match decision {
-        viewer::Decision::Allow => true,
-        viewer::Decision::Refuse(reason) => {
-            let event = ViewEvent::Refused(crate::reason_text(reason));
-            let _ = proxy.send_event(AppEvent::View { key: id.to_string(), event });
-            false
-        }
-    }
+pub fn set_bounds(view: &WebView, r: ui::Rect) {
+    place_at(view, r.x as i32, r.y as i32, r);
 }
 ```
 
-### Content views
+```rust
+pub fn set_bounds_offscreen(view: &WebView, r: ui::Rect) {
+    place_at(view, -(r.width as i32) - 100, r.y as i32, r);
+}
+```
 
-`build_content_view` builds one content view; `id` is its view key, and
-`nav` the navigator it shares with `main.rs`. It must never get a message
-handler.
-
-The view is built incognito, which gives it a site-data store of its own,
-in memory only (D46; spike T4). It is built with no URL: nothing loads
-until `main.rs` navigates it, after it has hardened the view and attached
-the content rules, and after the hooks below are in place.
-
-What the builder adds:
-
-- **New windows** are refused, the event loop is told so that the bar can
-  say why, and the refusal is logged. A pop-up stays refused until the
-  pop-up banner arrives (D12, milestone M7).
-- **Downloads** are refused the same way, until open decision G9 settles
-  where they go (milestone M5).
-- **Titles** are passed on, for the navigator to show.
-- **Page loads.** wry reports a load as `Started` when it commits (on
-  Linux, from WebKit's committed event), on both platforms. The commit is
-  recorded in the navigator right here, inside the engine's callback, so
-  the page showing is known as soon as the engine has it. The event then
-  goes to the event loop as well, saying whether the navigator took the
-  commit for that of a navigation the user started.
-- **Navigations.** Every navigation, of the page and of its frames (the
-  engine doesn't tell them apart), goes through wry's navigation handler to
-  `judge`, except one WebKit reports with no request or no URL: wry 0.57.1
-  then leaves the decision to WebKit's default, which allows it.
-
-Then the platform builds the view (`wrapper::build_content`). Where the
-platform follows the main frame's load (Linux), its start is reported to the
-event loop as `LoadBegan`, before the commit, and its failure ends the mark
-of the user's navigation in the navigator (`ui.md`).
-
-Last, clicks on the view are reported.
+`place_at` gives a view the size of `r` at a position that may differ from
+`r`'s own. It sets the bounds through wry and then calls `wrapper::place`,
+which on Linux also moves the view in its GTK container, because wry's
+bounds alone don't stay put there (`wrapper/linux.md`); on macOS it does
+nothing. An error from wry's `set_bounds` is ignored.
 
 ```rust
-pub fn build_content_view(
-    container: &Container,
-    id: String,
-    nav: Rc<RefCell<ViewNavigator>>,
-    proxy: EventLoopProxy<AppEvent>,
-) -> wry::Result<WebView> {
-    let builder = WebViewBuilder::new()
-        .with_incognito(true)
-        .with_new_window_req_handler({
-            let (id, proxy) = (id.clone(), proxy.clone());
-            move |url, _| {
-                testlog::event!("new-window-refused", { "entry": entry_of(&id), "url": url });
-                let event = ViewEvent::Refused("Refused: the page tried to open a new window");
-                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
-                NewWindowResponse::Deny
-            }
-        })
-        .with_download_started_handler({
-            let (id, proxy) = (id.clone(), proxy.clone());
-            move |url, _path| {
-                testlog::event!("download-refused", { "entry": entry_of(&id), "url": url });
-                let event = ViewEvent::Refused("Refused: downloads aren't available yet");
-                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
-                false
-            }
-        })
-        .with_document_title_changed_handler({
-            let (id, proxy) = (id.clone(), proxy.clone());
-            move |title| {
-                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::Title(title) });
-            }
-        })
-        .with_on_page_load_handler({
-            let (id, proxy, nav) = (id.clone(), proxy.clone(), nav.clone());
-            move |event, url| {
-                let started = matches!(event, PageLoadEvent::Started);
-                let user = started && nav.borrow_mut().commit(&url);
-                let event = ViewEvent::PageLoad { started, user, url };
-                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event });
-            }
-        })
-        .with_navigation_handler({
-            let (id, proxy) = (id.clone(), proxy.clone());
-            move |url| judge(&id, &proxy, url)
-        });
-    let on_load = {
-        let (id, proxy) = (id.clone(), proxy.clone());
-        move |event| match event {
-            MainLoad::Started(url) => {
-                testlog::event!("main-load-started", { "entry": entry_of(&id), "url": url });
-                let _ = proxy.send_event(AppEvent::View { key: id.clone(), event: ViewEvent::LoadBegan });
-            }
-            MainLoad::Failed => {
-                testlog::event!("main-load-failed", { "entry": entry_of(&id) });
-                nav.borrow_mut().cancel();
-            }
-        }
+fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect) {
+    let rect = wry::Rect {
+        position: wry::dpi::LogicalPosition::new(x, y).into(),
+        size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
     };
-    let view = crate::wrapper::build_content(container, builder, on_load)?;
-    report_clicks(&view, id, proxy);
-    Ok(view)
+    let _ = view.set_bounds(rect);
+    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32);
 }
 ```

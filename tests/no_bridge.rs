@@ -46,22 +46,98 @@ const FORBIDDEN: &[&str] = &[
 
 /// A content view is begun in `wrapper::build_content_view` and finished in
 /// `wrapper::build_content`, which each platform module defines and which
-/// is handed the builder. Both are checked: every definition of
-/// `build_content`, one per platform, and there must be at least two, so a
-/// platform's version can't be skipped by moving it.
+/// is handed the builder. Every definition of `build_content` is checked,
+/// one per platform, and there must be at least two, so a platform's version
+/// can't be skipped by moving it.
+///
+/// The content view's own code is more than those bodies: its handlers are
+/// made by helpers (`refuse_new_window`, `pass_title`, ...) whose closures
+/// are installed on the view. So every function a checked body calls, by
+/// name or as a method, that its own file defines is checked too, and so on
+/// from there. Moving code into a helper in the same file can't hide it.
+/// Calls into other modules (`viewer::check`, `crate::reason_text`) are not
+/// followed: those are shared with the rest of the browser.
 #[test]
 fn content_view_has_no_message_handler() {
     let files = product_files();
-    let mut bodies = vec![("build_content_view".to_string(), function_body(&files, "build_content_view"))];
+    let mut roots = function_bodies(&files, "build_content_view");
+    assert_eq!(roots.len(), 1, "build_content_view defined more than once: {:?}", roots.iter().map(|d| &d.0).collect::<Vec<_>>());
     let finished = function_bodies(&files, "build_content");
     assert!(finished.len() >= 2, "build_content should be defined by each platform module; found {:?}",
         finished.iter().map(|(p, _)| p).collect::<Vec<_>>());
-    bodies.extend(finished.into_iter().map(|(path, body)| (format!("build_content in {}", path.display()), body)));
-    for (name, body) in &bodies {
+    roots.extend(finished);
+
+    let checked = reached_from(&files, roots);
+    let helpers = checked.iter().filter(|(_, name, _)| name != "build_content_view" && name != "build_content").count();
+    assert!(helpers > 0, "no helper of build_content_view was found: the call walk is broken");
+    for (path, name, body) in &checked {
         for forbidden in FORBIDDEN {
-            assert!(!body.contains(forbidden), "{name} must not use {forbidden}");
+            assert!(!body.contains(forbidden), "{name} in {} must not use {forbidden} (checked: {:?})",
+                path.display(), checked.iter().map(|c| &c.1).collect::<Vec<_>>());
         }
     }
+}
+
+/// The given functions, and every function they call (transitively) that
+/// is defined in the caller's own file, each once, as (file, name, body).
+fn reached_from(files: &[(PathBuf, String)], roots: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String, String)> {
+    let mut seen: Vec<(PathBuf, String, String)> = Vec::new();
+    let mut todo: Vec<(PathBuf, String, String)> =
+        roots.into_iter().map(|(path, body)| { let name = defined_name(&body); (path, name, body) }).collect();
+    while let Some((path, name, body)) = todo.pop() {
+        if seen.iter().any(|(p, n, b)| *p == path && *n == name && *b == body) {
+            continue;
+        }
+        let text = &files.iter().find(|(p, _)| *p == path).unwrap().1;
+        for callee in called_names(&body[body.find('{').unwrap_or(0)..]) {
+            for callee_body in bodies_in(&path, text, &callee) {
+                todo.push((path.clone(), callee.clone(), callee_body));
+            }
+        }
+        seen.push((path, name, body));
+    }
+    seen
+}
+
+/// The name in a body that starts `fn name(` or `fn name<`.
+fn defined_name(body: &str) -> String {
+    body["fn ".len()..].chars().take_while(|&c| is_ident(c as u8)).collect()
+}
+
+/// Every identifier directly followed by `(` (a call of a function or a
+/// method, or a tuple constructor), each once.
+fn called_names(code: &str) -> Vec<String> {
+    let b = code.as_bytes();
+    let mut names: Vec<String> = Vec::new();
+    for (i, _) in code.match_indices('(') {
+        let start = (0..i).rev().take_while(|&j| is_ident(b[j])).last();
+        if let Some(start) = start {
+            let name = code[start..i].to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// Every definition of `fn name` in one file, each from its signature to
+/// its closing brace.
+fn bodies_in(path: &Path, text: &str, name: &str) -> Vec<String> {
+    let needle = format!("fn {name}");
+    text.match_indices(&needle)
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            let after = text.as_bytes().get(i + needle.len());
+            let before = if i == 0 { None } else { text.as_bytes().get(i - 1) };
+            matches!(after, Some(b'(') | Some(b'<')) && !before.is_some_and(|&c| is_ident(c))
+        })
+        .map(|start| {
+            let end = matching_brace_end(&text[start..])
+                .unwrap_or_else(|| panic!("{name} in {} has no balanced body", path.display()));
+            text[start..start + end].to_string()
+        })
+        .collect()
 }
 
 #[test]
@@ -110,19 +186,12 @@ fn function_body(files: &[(PathBuf, String)], name: &str) -> String {
 /// Every definition of `fn name` in the product, with its file, each from
 /// its signature to its closing brace. Panics if there is none.
 fn function_bodies(files: &[(PathBuf, String)], name: &str) -> Vec<(PathBuf, String)> {
-    let needle = format!("fn {name}(");
-    let defs: Vec<(&PathBuf, &String, usize)> = files
+    let defs: Vec<(PathBuf, String)> = files
         .iter()
-        .flat_map(|(path, text)| text.match_indices(&needle).map(move |(i, _)| (path, text, i)))
+        .flat_map(|(path, text)| bodies_in(path, text, name).into_iter().map(move |body| (path.clone(), body)))
         .collect();
     assert!(!defs.is_empty(), "{name} not found in any product source");
-    defs.into_iter()
-        .map(|(path, text, start)| {
-            let end = matching_brace_end(&text[start..])
-                .unwrap_or_else(|| panic!("{name} in {} has no balanced body", path.display()));
-            (path.clone(), text[start..start + end].to_string())
-        })
-        .collect()
+    defs
 }
 
 /// Byte offset just past the brace closing the first `{` in `code`, ignoring
