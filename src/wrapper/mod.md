@@ -108,8 +108,9 @@ So every setting a content view's builder is given stays in the body of
 `build_content_view` itself, where that test reads it. The handlers' own
 work doesn't: it lives in `refuse_new_window`, `refuse_download`,
 `pass_title`, `record_page_load` and `follow_main_load`, and the bridge's
-in `deliver`. `tests/no_bridge.rs` doesn't yet read those functions; a
-separate change to the test is extending it to them.
+in `deliver`. The test follows the calls: it reads `build_content_view`,
+each platform's `build_content`, and every function in the same file that
+they call, directly or through each other, so that work is checked too.
 
 Two more layers sit outside this section. `main.rs` hardens each content view
 (`wrapper::harden_content_view`) and attaches the content-blocking rules
