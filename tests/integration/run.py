@@ -1612,9 +1612,11 @@ def scenario_paste():
 
 def scenario_pane_and_navigator():
     """M2 and M3: the menu button opens and closes the pane, which leaves
-    nothing on screen when closed; New and close (D41: close removes the
-    page); hidden pages keep running; the navigator survives relaunch, and
-    the launch shows the empty view (D54)."""
+    nothing on screen when closed; New; a refused typed address makes no
+    page; closing the only terminal shows the empty view (D54). Hidden
+    pages, and closing one, are hidden-timer's; relaunch is relaunch-rows';
+    damaged files are out-of-range-ids'; a page's own changes are
+    page-changes'."""
     # Click the menu button, open and closed; New in between (as the pane's
     # message: the pane's buttons are T10's).
     data = WORK / f"nav-{time.time_ns()}"
@@ -1659,40 +1661,6 @@ def scenario_pane_and_navigator():
           nav_shape(read_nav(data)) == [("e2", ["e1"]), ("e4", ["e3"])]
           and [p.get("kind") for p in nav_pages(read_nav(data))] == ["terminal", "terminal"], read_nav(data))
 
-    # A hidden page keeps running; closing stops it and removes it (D41).
-    reset_server_log()
-    data = WORK / f"life-{time.time_ns()}"
-    snap = {}
-
-    def before_close():
-        # Between New (3.5 s) and close (6.5 s): the page is still listed, so
-        # the removal check below can't pass for want of a page.
-        time.sleep(5.5)
-        f = data / "navigator.toml"
-        snap["nav"] = f.read_text() if f.exists() else ""
-    log = run_browser(None, ms=9000, data_dir=data, during=before_close, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/timer"}),  # e1 in e2
-                 (3500, "pane", {"type": "new"}),                                      # e3 in e4; e1 hidden
-                 (6500, "pane", {"type": "close", "page": "e1"}))})
-    ev = events(log)
-    t_hide = next(iter(pane_message_times(ev, "New")), None)
-    t_close = next(iter(pane_message_times(ev, "Close")), None)
-    ticks = [e["t"] for e in server_log() if e["path"].startswith("/tick")]
-    check("a typed address with nothing selected makes a page in a new row",
-          any(e["event"] == "entry-opened" and e["detail"] == {"entry": "e1", "kind": "page"} for e in ev), [])
-    hidden = [t for t in ticks if t_hide and t_close and t_hide + 0.5 < t < t_close] if t_hide and t_close else []
-    after = [t for t in ticks if t_close and t > t_close + 0.7]
-    check("the page keeps running while hidden (3 s hidden)", len(hidden) >= 5, (len(hidden), t_hide, t_close))
-    check("closing stops it", t_close is not None and after == [], len(after))
-    stopped = [e for e in ev if e["event"] == "entry-stopped"]
-    check("closing stops the page's view", any(e["detail"]["entry"] == "e1" for e in stopped), stopped)
-    check("control: before the close, the file held the page and its address",
-          nav_shape(parse_nav(snap.get("nav", ""))) == [("e2", ["e1"]), ("e4", ["e3"])]
-          and "localhost:8080/timer" in snap.get("nav", ""), snap)
-    check("closing removes the page, and its row, from the navigator (D41)",
-          nav_shape(read_nav(data)) == [("e4", ["e3"])], read_nav(data))
-
     # A refused typed address makes no page; closing the only terminal shows
     # the empty view (D54), and the old shell's last events are dropped.
     data = WORK / f"refused-{time.time_ns()}"
@@ -1720,81 +1688,6 @@ def scenario_pane_and_navigator():
     check("the closed shell's exit arrives and is dropped as stale", any(k.startswith("e1#") for k in stale), stale)
     check("the closed shell's exit is not handled", exited == [], exited)
 
-    # Changes a page makes by itself are not written as they happen: a page
-    # changing its title 50 times is written once, at quit (no user action
-    # follows the typed address). Adapted from the check that such changes
-    # were batched once a second.
-    data = WORK / f"title-flood-{time.time_ns()}"
-    log = run_browser(None, ms=7000, data_dir=data, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/title-flood"}))})
-    ev = events(log)
-    nav = (data / "navigator.toml").read_text()
-    i_nav = next((i for i, e in enumerate(ev) if e["event"] == "chrome-message" and "title-flood" in e["detail"]["message"]), None)
-    i_typed = next((i for i, e in enumerate(ev) if i_nav is not None and i > i_nav and e["event"] == "navigator-saved"), None)
-    i_exit = next((i for i, e in enumerate(ev) if e["event"] == "exit"), None)
-    titles = pane_titles(ev)
-    # Positive controls: the typed address was saved at once, the flood
-    # reached the browser, and the browser quit by itself.
-    check("title flood: the typed address is saved at once", i_typed is not None, [e["event"] for e in ev[i_nav or 0:][:12]])
-    check("title flood: the page's titles reached the browser (Title 50 seen)", "Title 50" in titles, titles[-3:])
-    check("title flood: the browser quit by itself", i_exit is not None, [])
-    saves = [i for i, e in enumerate(ev) if e["event"] == "navigator-saved"]
-    # The save at quit is the one logged just before or just after "exit".
-    during = [i for i in saves if i_typed is not None and i_exit is not None
-              and i_typed < i and i not in (i_exit - 1, i_exit + 1)]
-    check("a page changing its title often is not written while it changes", i_exit is not None and during == [],
-          (during, i_exit))
-    check("title flood: it is written at quit", i_exit is not None and (i_exit - 1 in saves or i_exit + 1 in saves),
-          (saves[-2:], i_exit))
-    check("its last title is saved", [p.get("title") for p in nav_pages(parse_nav(nav))] == ["Title 50"], nav)
-
-    # Relaunch: the rows and their order survive; the launch shows the empty
-    # view, and nothing loads or runs until a row is selected (D54).
-    data = WORK / f"relaunch-{time.time_ns()}"
-    run_browser(None, ms=6000, data_dir=data, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/first-page"}),  # e1 in e2
-                 (3000, "pane", {"type": "new"}))})                                         # e3 in e4
-    saved = (data / "navigator.toml").read_text()
-    reset_server_log()
-    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": BASH})
-    again = (data / "navigator.toml").read_text()
-    ev = events(log)
-    arr = arranges(ev)
-    check("the saved page holds its address",
-          [p.get("url") for p in nav_pages(parse_nav(saved))][:1] == ["http://localhost:8080/first-page"], saved)
-    check("the rows survive relaunch in their order, unchanged",
-          saved == again and nav_shape(parse_nav(again)) == [("e2", ["e1"]), ("e4", ["e3"])], again)
-    check("nothing is selected or running at relaunch",
-          arr and all(a["selected"] is None and a["shown"] == [] and a["running"] == [] for a in arr), arr[:1])
-    check("no page or terminal is opened at relaunch", not any(e["event"] == "entry-opened" for e in ev), [])
-    check("no page loads until its row is selected", "/first-page" not in paths(), paths())
-    # Positive control: selecting the saved page's row loads it.
-    reset_server_log()
-    run_browser(None, ms=4000, data_dir=data, extra={
-        "UB_TEST_SHELL": BASH, **script((1500, "pane", {"type": "select", "row": "e2"}))})
-    check("the saved page loads when its row is selected", "/first-page" in paths(), paths())
-
-    # A damaged navigator file is kept aside and the browser starts with the
-    # empty view, and says so: a damaged version-1 file, and a version-2 file
-    # with an id the IPC section of ui.md would refuse.
-    for label, text in [("version 1", "version = 1\n[[entry]]\nid = 7\n"),
-                        ("version 2", 'version = 2\n[[row]]\nid = "x"\nfolder = ""\n[row.left]\n'
-                                      'id = "e1"\ntitle = ""\nurl = ""\nkind = "terminal"\n')]:
-        data = WORK / f"damaged-{time.time_ns()}"
-        data.mkdir()
-        (data / "navigator.toml").write_text(text)
-        log = run_browser(None, ms=3500, data_dir=data, extra={"UB_TEST_SHELL": BASH})
-        ev = events(log)
-        kept = list(data.glob("navigator.toml.damaged-*"))
-        panes = [e["detail"] for e in ev if e["event"] == "pane"]
-        arr = arranges(ev)
-        check(f"a damaged navigator file ({label}) is kept aside", len(kept) == 1 and kept[0].read_text() == text, kept)
-        check(f"after a damaged file ({label}) the browser starts with the empty view and says so",
-              panes and "couldn't be read" in panes[0]["notice"] and panes[0].get("rows") == []
-              and arr and all(a["selected"] is None for a in arr), (panes[:1], arr[:1]))
-
 
 def file_stat(f):
     """What a rewrite of `f` changes, observed from outside the browser: the
@@ -1818,8 +1711,9 @@ def scenario_navigator_writes():
     only then: after each structural action (pair, unpair, move, close) the
     file holds the rows as they now are; selecting rows and clicking views,
     which change only the selection and the focus, don't rewrite it; exit
-    with nothing pending doesn't either. Observed from outside, by the
-    file's stat and text."""
+    with nothing pending doesn't either (that quitting writes what is
+    pending is page-changes'). Observed from outside, by the file's stat
+    and text."""
     data = WORK / f"writes-{time.time_ns()}"
     f = data / "navigator.toml"
     ms = 12500
@@ -1832,24 +1726,17 @@ def scenario_navigator_writes():
         # view of the selected pair, then its left view: real clicks, which
         # move the focus (D38) and change nothing in the file.
         wid = window_id()
-        end = time.time() + ms / 1000 + 3
-        while time.time() < end:
-            st = file_stat(f)
-            try:
-                text = f.read_text() if st else ""
-            except FileNotFoundError:
-                text = ""
-            polls.append((time.time(), st, text))
-            if wid and "right" not in clicked:
-                log = latest_log(before)
-                if log and len(pane_message_times(events(log), "Select")) >= 3:
-                    time.sleep(0.4)
-                    clicked["right"] = time.time()
-                    xdo("mousemove", "--window", wid, "900", "400", "click", "1")
-                    time.sleep(0.5)
-                    clicked["left"] = time.time()
-                    xdo("mousemove", "--window", wid, "300", "400", "click", "1")
-            time.sleep(0.05)
+
+        def click_once():
+            log = latest_log(before) if wid and "right" not in clicked else None
+            if log and len(pane_message_times(events(log), "Select")) >= 3:
+                time.sleep(0.4)
+                clicked["right"] = time.time()
+                xdo("mousemove", "--window", wid, "900", "400", "click", "1")
+                time.sleep(0.5)
+                clicked["left"] = time.time()
+                xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+        poll_file(f, time.time() + ms / 1000 + 3, polls, click_once)
     log = run_browser(None, ms=ms, data_dir=data, during=drive, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}),  # e1 in e2
@@ -1934,19 +1821,11 @@ def scenario_navigator_writes():
     check("the final file holds the page and the terminal, with their kinds and the page's address",
           [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "page"), ("e3", "terminal")]
           and pages[0].get("url") == "http://localhost:8080/download-page", pages)
-    # Positive control for exit: a page's title, set about a second before
-    # exit with no user action after it, is in the file after it (written at
-    # quit).
-    data2 = WORK / f"writes-exit-{time.time_ns()}"
-    run_browser(None, ms=2600, data_dir=data2, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}))})
-    titles = [p.get("title") for p in nav_pages(read_nav(data2))]
-    check("a page title set just before exit is in the file after it", titles == ["download"], titles)
 
 
-def poll_file(f, until, polls):
-    """Appends (wall time, stat, text) for `f` every 50 ms until `until`."""
+def poll_file(f, until, polls, each=None):
+    """Appends (wall time, stat, text) for `f` every 50 ms until `until`,
+    calling `each`, if given, after each poll."""
     while time.time() < until:
         st = file_stat(f)
         try:
@@ -1954,6 +1833,8 @@ def poll_file(f, until, polls):
         except FileNotFoundError:
             text = ""
         polls.append((time.time(), st, text))
+        if each:
+            each()
         time.sleep(0.05)
 
 
@@ -2647,20 +2528,31 @@ def scenario_focus_keys():
 
 
 def scenario_hidden_timer():
-    """T8, D41: a hidden page keeps running. A page whose timer changes its
-    title every 300 ms (and reports each change) is shown, then another row
-    is selected; its title keeps changing while hidden, as the server's
-    reports and the title saved at quit show."""
+    """T8, D41: a hidden page keeps running, and closing it stops it. A page
+    whose timer changes its title every 300 ms (and reports each change) is
+    shown, then another row is selected; its title keeps changing while
+    hidden, as the server's reports and the title saved at quit show. A
+    second timer page (e5, reporting /tick?timer=), started first and
+    hidden since, is closed while hidden: its reports stop."""
     reset_server_log()
     data = WORK / f"hidden-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/title-timer", "page"), None),
-                      ("e4", ("e3", "http://localhost:8080/download-page", "page"), None)])
+                      ("e4", ("e3", "http://localhost:8080/download-page", "page"), None),
+                      ("e6", ("e5", "http://localhost:8080/timer", "page"), None)])
     log = run_browser(None, ms=8500, data_dir=data, extra={
-        **script((300, "pane", {"type": "select", "row": "e2"}),
-                 (3000, "pane", {"type": "select", "row": "e4"}))})
+        **script((300, "pane", {"type": "select", "row": "e6"}),
+                 (600, "pane", {"type": "select", "row": "e2"}),
+                 (3000, "pane", {"type": "select", "row": "e4"}),
+                 (6000, "pane", {"type": "close", "page": "e5"}))})
     ev = events(log)
     sel = pane_message_times(ev, "Select")
-    t_show, t_hide = (sel + [None, None])[:2]
+    t_show, t_hide = (sel[1:] + [None, None])[:2]
+    t_close = next(iter(pane_message_times(ev, "Close")), None)
+    other = [e["t"] for e in server_log() if e["path"].startswith("/tick?timer=")]
+    check("hidden timer: control: the closed page ran while hidden, before the close",
+          t_show and t_close and len([t for t in other if t_show + 0.5 < t < t_close]) >= 5, len(other))
+    check("closing a hidden page stops it (no report after the close)",
+          t_close is not None and [t for t in other if t > t_close + 0.7] == [], other[-3:])
     t_exit = next((e["t"] for e in ev if e["event"] == "exit"), None)
     from urllib.parse import parse_qs, urlsplit
     ticks = [(e["t"], int(parse_qs(urlsplit(e["path"]).query)["n"][0])) for e in server_log()
@@ -2745,46 +2637,6 @@ def scenario_page_stores():
         written = sorted(str(f.relative_to(home)) for f in home.rglob("*")
                          if f.is_file() and not f.relative_to(home).parts[:2] == (".cache", "mesa_shader_cache"))
         check(f"nothing is written outside the data folder (run {n})", written == [], written)
-
-
-def scenario_empty_launch():
-    """T8, D54: with saved rows, the browser launches with no row selected
-    and nothing running: no page loads (the server sees nothing) and no
-    shell starts (its PID file is never written), and the launch doesn't
-    rewrite the file. Control: selecting the rows starts both."""
-    reset_server_log()
-    data = WORK / f"empty-{time.time_ns()}"
-    pidfile = WORK / f"empty-pid-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", "http://localhost:8080/should-not-load", "page"), None),
-                      ("e4", ("e3", "", "terminal"), None)])
-    f = data / "navigator.toml"
-    text_before, stat_before = f.read_text(), file_stat(f)
-    shell = f"/bin/sh {SHELL_END} {pidfile} 30 status 0"
-    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": shell})
-    ev = events(log)
-    arr = arranges(ev)
-    panes = [e["detail"] for e in ev if e["event"] == "pane"]
-    check("empty launch: control: the browser ran to its exit", any(e["event"] == "exit" for e in ev), [])
-    check("empty launch: control: the pane was told the saved rows",
-          panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e2", "e4"], panes[-1:])
-    check("at launch no row is selected and nothing is shown or running (logged at launch)",
-          arr and all(a["selected"] is None and a["shown"] == [] and a["running"] == [] and a["focus"] is None
-                      for a in arr), arr[:2])
-    check("at launch no page or terminal view is built", not any(e["event"] == "entry-opened" for e in ev), [])
-    check("at launch no saved page loads (the server sees no request)", server_log() == [], paths())
-    check("at launch no shell starts (its PID file is never written)", not pidfile.exists(), pidfile)
-    check("the launch doesn't rewrite navigator.toml", file_stat(f) == stat_before and f.read_text() == text_before,
-          (stat_before, file_stat(f)))
-    # Control: the same file, with the rows selected, starts both.
-    reset_server_log()
-    log = run_browser(None, ms=5000, data_dir=data, extra={
-        "UB_TEST_SHELL": shell,
-        **script((800, "pane", {"type": "select", "row": "e4"}), (1600, "pane", {"type": "select", "row": "e2"}))})
-    opened = [e["detail"] for e in events(log) if e["event"] == "entry-opened"]
-    check("empty launch: control: selecting the rows starts the terminal and the page",
-          {"entry": "e3", "kind": "terminal"} in opened and {"entry": "e1", "kind": "page"} in opened, opened)
-    check("empty launch: control: the shell then starts (its PID file is written)", pidfile.exists(), pidfile)
-    check("empty launch: control: the page then loads", "/should-not-load" in paths(), paths())
 
 
 def region_brightness(shot, box):
@@ -4107,9 +3959,7 @@ def scenario_relaunch_rows():
     the pane is told the same rows, sides and order, nothing is selected,
     nothing runs (no view, no request, no shell), and the file is not
     rewritten. Run 3, the control: selecting e6 shows e5 on the left and e7
-    on the right. Already covered elsewhere: single rows and their order
-    (pane-navigator), nothing running at launch with a page and a terminal
-    saved (empty-launch)."""
+    on the right, the page loads and the shell starts."""
     reset_server_log()
     data = WORK / f"relaunch-rows-{time.time_ns()}"
     pid1, pid2 = WORK / f"rr-pid1-{time.time_ns()}", WORK / f"rr-pid2-{time.time_ns()}"
@@ -4158,13 +4008,15 @@ def scenario_relaunch_rows():
           ([e["detail"] for e in ev2 if e["event"] == "entry-opened"], paths(), pid2.exists()))
     check("the relaunch doesn't rewrite navigator.toml", stat1 and file_stat(f) == stat1 and f.read_text() == text1,
           (stat1, file_stat(f)))
-    # Control: the sides are the sides on screen.
+    # Control: the sides are the sides on screen, and selecting starts them.
     log = run_browser(None, ms=4000, data_dir=data, extra={
         "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pid2} 30 status 0", **script((800, "pane", {"type": "select", "row": "e6"}))})
     a3 = arranges(events(log))
     check("relaunch rows: control: selecting e6 after a relaunch shows e5 on the left and e7 on the right",
           any(a["shown"] == ["e5", "e7"] and isinstance(a["left"], list) and isinstance(a["right"], list)
               and a["left"][0] < a["right"][0] for a in a3), a3[-1:])
+    check("relaunch rows: control: then the page loads and the shell starts (its PID file is written)",
+          "/t12-c" in paths() and pid2.exists(), (paths(), pid2.exists()))
 
 
 def scenario_close_last():
@@ -4358,7 +4210,8 @@ def scenario_out_of_range_ids():
     from (the last nine-digit id, whose next is invalid, or one with too
     many digits) is set aside, kept beside the new one, and the browser
     starts with the empty navigator and says so; at the next launch it says
-    nothing. Control: a file just below the edge loads."""
+    nothing. Control: a file just below the edge loads. This is also the
+    end-to-end check of damaged-file handling in general."""
     def launch(data):
         log = run_browser(None, ms=3000, data_dir=data, extra={"UB_TEST_SHELL": BASH})
         ev = events(log)
@@ -4372,12 +4225,9 @@ def scenario_out_of_range_ids():
           panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e2"] and not panes[0].get("notice")
           and not list(data.glob("navigator.toml.damaged-*")), panes[:1])
 
-    for label, rows in [
-        ("the last nine-digit id, as a page's", [("e2", ("e999999999", "", "terminal"), None)]),
-        ("the last nine-digit id, as a row's", [("e999999999", ("e1", "", "terminal"), None)]),
-        ("the last nine-digit id, as a right page's", [("e2", ("e1", "", "terminal"), ("e999999999", "", "page"))]),
-        ("an id of too many digits", [("e2", ("e9999999999", "", "terminal"), None)]),
-    ]:
+    # One bad id end to end; which files are damaged (rows', right pages',
+    # too many digits, version 1) is ui.tests.md's damaged_files_are_reported.
+    for label, rows in [("the last nine-digit id, as a page's", [("e2", ("e999999999", "", "terminal"), None)])]:
         data = WORK / f"ids-{time.time_ns()}"
         write_rows(data, rows)
         text = (data / "navigator.toml").read_text()
@@ -5226,7 +5076,6 @@ SCENARIOS = {
     "focus-keys": scenario_focus_keys,
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,
-    "empty-launch": scenario_empty_launch,
     "dimming": scenario_dimming,
     "outside-drops": scenario_outside_drops,
     "bar-buttons": scenario_bar_buttons,

@@ -228,12 +228,7 @@ addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 30
     # Reports every 300 ms while it runs (to see hidden pages keep running
     # and closed ones stop).
     "/timer": """<!doctype html><title>Timer page</title><script>
-let n = 0; setInterval(() => { fetch('/tick?n=' + (n++)); }, 300);
-</script>""",
-    # Changes its title 50 times in about 2.5 s (none of the changes is saved
-    # until the user acts or the browser quits).
-    "/title-flood": """<!doctype html><title>Title 0</title><script>
-let n = 0; const t = setInterval(() => { document.title = 'Title ' + (++n); if (n >= 50) clearInterval(t); }, 50);
+let n = 0; setInterval(() => { fetch('/tick?timer=' + (n++)); }, 300);
 </script>""",
     # Changes its title once, 1.5 s after load, when nothing else is happening.
     "/late-title": """<!doctype html><title>late-title-before</title><script>
