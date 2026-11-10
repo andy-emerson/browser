@@ -2177,7 +2177,7 @@ def scenario_test_hooks():
 #            {id, folder, selected, left, right}, left and right each a page
 #            {id, title, detail, ...} (right null for a single row). The
 #            scenarios read only rows[].id, the pages' id and title, and
-#            notice; T10 may add fields.
+#            notice.
 #
 # New:
 #   view-clicked {page}
@@ -2193,7 +2193,7 @@ def scenario_test_hooks():
 # Script targets (UB_TEST_SCRIPT): "type", "paste" and "screen" act on the
 # focused page when it is a terminal, and do nothing otherwise.
 #
-# For T10 (to be added by its writer; the T10 scenario reads them):
+# Added in T10 (the pane-ui scenarios read them):
 #   pane     each page in rows[].left and rows[].right gains
 #            running: bool   whether the page has a running view (the dot).
 #   pane-rects {label, items}

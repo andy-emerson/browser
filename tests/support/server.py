@@ -130,7 +130,6 @@ document.getElementById('b').addEventListener('click', () => {
     "/frames": """<!doctype html><title>frames</title>
 <iframe srcdoc="<p>srcdoc frame</p>"></iframe>
 <iframe src="https://other.test:8443/sub/frame-https"></iframe>
-<iframe src="data:text/html,<p>data frame</p>"></iframe>
 <iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
     "/download-page": "<!doctype html><title>download</title>ok",
     # Calls window.open with no click: WebKit's own pop-up blocking applies.
@@ -512,8 +511,6 @@ def make_handler(port):
                 if path in COOKIE_SETTERS:
                     headers["Set-Cookie"] = "persist=yes; Max-Age=86400; Path=/"
                 self._send(200, "text/html", PAGES[path].encode(), headers)
-                if path == "/cookie-set":
-                    pass
             elif path.startswith("/sub/"):
                 self._send(200, "image/png", PIXEL)
             else:

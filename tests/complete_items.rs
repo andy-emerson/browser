@@ -167,19 +167,3 @@ fn the_checker_reports_split_items_and_passes_complete_ones() {
     assert_eq!(blocks("src/m.md", whole, &out).len(), 4, "every rust block, and only those, should be found");
     assert_eq!(failures("src/m.md", whole, &out), Vec::<String>::new());
 }
-
-/// Not a check: lists every source's blocks that are not complete items.
-/// Run with `cargo test --test complete_items -- --ignored --nocapture`
-/// to see which files the four-part rewrite still has to bring under the
-/// rule.
-#[test]
-#[ignore]
-fn survey() {
-    for name in all_sources() {
-        let bad = check_source(&name);
-        println!("{:4} {name}", bad.len());
-        for b in &bad {
-            println!("       {b}");
-        }
-    }
-}
