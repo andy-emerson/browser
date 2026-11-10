@@ -45,6 +45,8 @@ block2 = "0.6"
 
 [dev-dependencies]
 regex = "1"
+# Test-only: prints parsed Rust back as tokens (tests/no_timers.rs).
+quote = "1"
 # Test-only cross-check of the tangler against a real CommonMark parser
 # (tests/commonmark_agreement.rs). Never used by the browser or build.rs.
 pulldown-cmark = { version = "0.13", default-features = false }
