@@ -1,9 +1,13 @@
 //! Spike for M3 T1 (D45): can a trusted view take HTML5 drags that start
 //! inside it, while drops from outside it are still refused?
 //!
-//! The pane view is built the way `src/wrapper/mod.md` builds a trusted view: incognito,
-//! no developer tools, one page on the `app` scheme, navigation locked to that
-//! page, new windows denied, and `with_drag_drop_handler(|_| true)`. Its page
+//! The pane view is incognito, with no developer tools, one page on the `app`
+//! scheme, navigation locked to that page, new windows denied, and
+//! `with_drag_drop_handler(|_| true)` unless `SPIKE_WRY_BLOCK=0`. That is not
+//! how the browser's pane is configured now: `src/wrapper/mod.md` returns
+//! `false` from the pane's drag-drop handler and refuses outside drags with its
+//! own guard (`guard_drags`). The integration tests (`tests/integration/run.py`)
+//! use this program only as a drag source, with `SPIKE_ROLE=source`. Its page
 //! is a list of draggable items whose drag events are reported through the IPC
 //! handler, which prints them to stdout as `IPC {...}`. The drag-drop handler
 //! prints `WRY ...` and the navigation handler `NAV ...`.
@@ -18,7 +22,7 @@
 //!   refuses any drag whose source widget is not this view, before WebKit
 //!   sees it.
 //! - `SPIKE_WRY_BLOCK=0` makes the wry drag-drop handler return `false`
-//!   (pass every drag on to WebKit) instead of `true`, the browser's setting.
+//!   (pass every drag on to WebKit) instead of `true`, this spike's default.
 //! - `SPIKE_SECONDS` (default 30) is how long the process runs.
 
 use std::time::{Duration, Instant};
