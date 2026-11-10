@@ -3823,8 +3823,8 @@ def scenario_relaunch_rows():
     check("after a relaunch, no row is selected (the selection isn't saved)",
           p2 and all(not r.get("selected") for r in p2[0].get("rows", [])) and a2 and all(a["selected"] is None for a in a2),
           (p2[:1], a2[:1]))
-    check("after a relaunch, nothing is shown or running", a2 and all(a["shown"] == [] and a["running"] == [] for a in a2),
-          a2[:1])
+    check("after a relaunch, nothing is shown, running or focused",
+          a2 and all(a["shown"] == [] and a["running"] == [] and a["focus"] is None for a in a2), a2[:1])
     check("after a relaunch, no view is built, no page is asked for, no shell starts",
           not any(e["event"] == "entry-opened" for e in ev2) and server_log() == [] and not pid2.exists(),
           ([e["detail"] for e in ev2 if e["event"] == "entry-opened"], paths(), pid2.exists()))
