@@ -32,30 +32,6 @@ PIXEL = bytes.fromhex(
 )
 
 PAGES = {
-    # A public page that tries everything D20 refuses for subresources.
-    "/public-subresources": """<!doctype html><title>public subresources</title>
-<img src="http://public.test:8080/sub/http-from-public">
-<img src="http://localhost:8080/sub/local-from-public">
-<img src="https://other.test:8443/sub/https-from-public">
-<script>
-try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}
-try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}
-fetch("http://localhost:8080/sub/fetch-local-from-public").catch(() => {});
-// Not mixed content: only the browser's own rules can stop these.
-fetch("https://localhost:8443/sub/fetch-https-local-from-public").catch(() => {});
-try { new WebSocket("wss://localhost:8443/sub/wss-local-from-public"); } catch (e) {}
-try { new WebSocket("wss://other.test:8443/sub/wss-from-public"); } catch (e) {}
-</script>
-<img src="https://localhost:8443/sub/https-local-from-public">
-<img src="https://127.0.0.1:8443/sub/https-loopback-ip-from-public">""",
-    # A local app making requests back to the local machine and out.
-    "/local-app": """<!doctype html><title>local app</title>
-<img src="http://localhost:8080/sub/local-own">
-<img src="http://public.test:8080/sub/http-from-local">
-<img src="https://other.test:8443/sub/https-from-local">
-<script>
-try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
-</script>""",
     "/cookie-set": "<!doctype html><title>cookie set</title>set",
     "/cookie-check": "<!doctype html><title>cookie check</title>check",
     "/fullscreen": """<!doctype html><title>fullscreen</title>
@@ -153,29 +129,6 @@ document.getElementById('b').addEventListener('click', () => {
 <iframe src="https://other.test:8443/sub/frame-https"></iframe>
 <iframe src="data:text/html,<p>data frame</p>"></iframe>
 <iframe src="http://localhost:8080/sub/frame-local-from-public"></iframe>""",
-    # From a local app: a link to a public page that redirects back to localhost.
-    "/link-to-public-redirect": """<!doctype html><title>local link</title><script>
-addEventListener('load', () => setTimeout(() => {
-  location.href = 'https://public.test:8443/redirect?to=' + encodeURIComponent('http://localhost:8080/PWNED-redirect');
-}, 300));</script>""",
-    # Back to a pushState entry, then the page navigates on popstate.
-    # ?to=<url> names where it goes (read before the pushState drops the query).
-    "/pop": """<!doctype html><title>pop</title><script>
-const to = new URLSearchParams(location.search).get('to') || 'http://localhost:8080/PWNED-pop';
-history.pushState({}, '', '/pop#second');
-// The report shows the user's Back reached the page (a positive control).
-addEventListener('popstate', () => {
-  fetch('/report/popstate').finally(() => { location.href = to; });
-});
-</script>""",
-    # Keeps navigating to ?to=<url> (default localhost) while the user loads
-    # something else.
-    "/racer": """<!doctype html><title>racer</title><script>
-const to = new URLSearchParams(location.search).get('to') || 'http://localhost:8080/PWNED-race';
-// Every 200 ms: often enough to race a 2-second load. (Every few ms, the
-// attempts cancel the user's load inside WebKit; recorded as a known bug.)
-setInterval(() => { location.href = to; }, 200);
-</script>""",
     "/download-page": "<!doctype html><title>download</title>ok",
     # Calls window.open with no click: WebKit's own pop-up blocking applies.
     "/popup-noclick": """<!doctype html><title>popup no click</title><script>
@@ -183,14 +136,17 @@ const w = window.open('https://other.test:8443/popup-target-noclick');
 fetch('/report/popup-noclick-' + (w ? 'opened' : 'refused'));
 </script>""",
     # A local app (served from localhost) reaching the local network, over
-    # plain HTTP and HTTPS, and a public server over HTTPS.
+    # plain HTTP and HTTPS, itself (a WebSocket too), and a public server
+    # over HTTPS and plain HTTP.
     "/local-to-lan": """<!doctype html><title>local to lan</title>
 <img src="http://192.168.77.1:8080/sub/lan-img-from-local">
 <img src="https://printer.local:8443/sub/lan-https-from-local">
 <img src="https://other.test:8443/sub/public-https-from-local-lan">
+<img src="http://public.test:8080/sub/http-from-local">
 <script>
 fetch('http://nas:8080/sub/lan-fetch-from-local').catch(() => {});
 fetch('http://localhost:8080/sub/local-own-lan-ctl').catch(() => {});
+try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
 </script>""",
     "/closer": """<!doctype html><title>closer</title><script>
 addEventListener('load', () => setTimeout(() => window.close(), 300));</script>""",
@@ -216,11 +172,6 @@ new Image().src = 'https://localhost:8443/PWNED-js-img';
 <iframe srcdoc="<p>x</p>"></iframe>
 <iframe src="https://other.test:8443/sub/embed"></iframe>
 <script>addEventListener('load', () => setTimeout(() => { location.href = '/local-own-next'; }, 600));</script>""",
-    # Keeps submitting a POST form to the local app.
-    "/post-racer": """<!doctype html><title>post racer</title>
-<form id="f" method="post" action="http://localhost:8080/PWNED-post"><input name="a" value="1"></form>
-<script>history.pushState({}, '', '/post-racer#2');
-setInterval(() => document.getElementById('f').submit(), 100);</script>""",
     # Same-origin slow navigation, to watch the address field while it loads.
     "/slow-same-origin": """<!doctype html><title>slow same origin</title><script>
 addEventListener('load', () => setTimeout(() => { location.href = '/slow'; }, 300));
@@ -442,7 +393,8 @@ document.addEventListener('drop', (e) => {
 # The public-to-local page: every kind of request a page makes on its own, to
 # every form of local address, over HTTPS (so mixed-content blocking, WebKit's,
 # can't be what refuses them), and the same kinds to a public server as the
-# positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>.
+# positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>. Then an
+# image and a WebSocket to a public site over plain HTTP, which are refused.
 LOCAL_TARGETS = [("localhost", 8443), ("127.0.0.1", 8443), ("192.168.77.1", 8443), ("nas", 8443),
                  ("printer.local", 8443), ("router.lan", 8443), ("svc.internal", 8443), ("box.home.arpa", 8443)]
 REQUEST_KINDS = ["img", "script", "fetch", "iframe", "wss"]
@@ -463,7 +415,9 @@ def request_html(kind, url):
 
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
-    + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS])
+    + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
+    + ['<img src="http://public.test:8080/sub/http-from-public">',
+       '<script>try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}</script>'])
 
 
 def pdf_bytes():

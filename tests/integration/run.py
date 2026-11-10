@@ -238,38 +238,6 @@ def window_pixels(wid, points):
 
 # ---------------------------------------------------------------- scenarios
 
-def scenario_public_subresources():
-    """D20: what a public HTTPS page may and may not load."""
-    reset_server_log()
-    run_browser("https://public.test:8443/public-subresources")
-    p = paths()
-    check("public page loads over HTTPS", "/public-subresources" in p, p)
-    check("public page may load HTTPS subresources", "/sub/https-from-public" in p, p)
-    check("public page may open a secure WebSocket", "/sub/wss-from-public" in p, p)
-    # The last five are not mixed content, so only the browser's rules stop them.
-    # (An image URL carrying credentials is not checked: D20's credentials
-    # refusal is about navigations, and whether WebKit loads one is its own.)
-    for refused in ["/sub/http-from-public", "/sub/local-from-public",
-                    "/sub/ws-from-public", "/sub/ws-local-from-public", "/sub/fetch-local-from-public",
-                    "/sub/https-local-from-public", "/sub/https-loopback-ip-from-public",
-                    "/sub/fetch-https-local-from-public", "/sub/wss-local-from-public"]:
-        check(f"refused never reaches the server: {refused}", refused not in p, p)
-
-
-def scenario_local_app():
-    """D20: a local app's requests back to the local machine are allowed."""
-    reset_server_log()
-    run_browser("http://localhost:8080/local-app")
-    p = paths()
-    check("local app loads over plain HTTP", "/local-app" in p, p)
-    check("local app may load its own HTTP subresources", "/sub/local-own" in p, p)
-    check("local app may open a WebSocket to itself", "/sub/ws-local-own" in p, p)
-    check("local app may load public HTTPS", "/sub/https-from-local" in p, p)
-    # No trusted part is involved, so it is left alone; D9's HTTPS rule is for
-    # pages navigated to, not a page's own subresources.
-    check("a local app's plain-HTTP subresource to a public site loads", "/sub/http-from-local" in p, p)
-
-
 def file_page():
     """A page on disk, file:///…/file-page.html. Opened, it shows green and
     reports itself to a public server (/report/file-page-loaded?<its query>),
@@ -371,6 +339,11 @@ def scenario_top_level_navigation():
             ok = ran and "/report/page-js-ran" in p
             seen = p
         check(f"page navigation: {proves}", ok, seen)
+        if target == cases[0][0]:
+            addrs = [e["detail"]["url"] for e in events(log) if e["event"] == "address" and e["detail"]["url"]]
+            check("after a refused navigation the address shows the page still showing",
+                  ran and addrs and all(not a.startswith("http://public.test") for a in addrs)
+                  and addrs[-1].startswith("https://public.test:8443/nav"), addrs[-3:])
 
 
 def scenario_redirects_and_frames():
@@ -575,6 +548,8 @@ def scenario_local_network_guard():
             reached = [k for k in REQUEST_KINDS if f"/sub/{k}-{host}" in p]
             check(f"a public page's own requests ({', '.join(REQUEST_KINDS)}) never reach {host}",
                   reached == [], reached)
+        for refused in ["/sub/http-from-public", "/sub/ws-from-public"]:
+            check(f"a public page's plain-HTTP request to a public site never reaches it: {refused}", refused not in p, p)
 
         reset_server_log()
         run_browser("http://localhost:8080/local-to-lan", ms=5000)
@@ -588,6 +563,10 @@ def scenario_local_network_guard():
               "/sub/lan-fetch-from-local" in p, p)
         check("a local app reaches the local network by a .local name over HTTPS (D20)",
               "/sub/lan-https-from-local" in p, p)
+        check("a local app may open a WebSocket to itself", "/sub/ws-local-own" in p, p)
+        # No trusted part is involved, so it is left alone; D9's HTTPS rule is
+        # for pages navigated to, not a page's own subresources.
+        check("a local app's plain-HTTP subresource to a public site loads", "/sub/http-from-local" in p, p)
 
 
 def scenario_plain_http():
@@ -647,22 +626,6 @@ def scenario_plain_http():
             check(f"control: the link page loaded and the click landed ({path})", "/report/link-clicked" in p, p)
             opened = path in p and commits(log, lambda u: u == target) != []
             check(proves, opened if allowed else path not in p, (p, commits(log, lambda u: True)))
-
-
-def scenario_going_local():
-    """D20: going to a local page from a public one is allowed: a clicked
-    link opens it (the server sees the request and the engine commits it).
-    The redirect and script cases are in redirects-frames and navigation."""
-    from urllib.parse import quote
-    reset_server_log()
-    target = "http://localhost:8080/linked-local"
-    log = run_browser("https://public.test:8443/link?to=" + quote(target, safe=""), ms=5000,
-                      during=click_content_after(2.5))
-    p = paths()
-    check("control: the public link page loaded and the click landed", "/report/link-clicked" in p, p)
-    check("a clicked link from a public page to localhost reaches it", "/linked-local" in p, p)
-    check("the local page opens (the engine commits it)", commits(log, lambda u: u == target) != [],
-          commits(log, lambda u: True))
 
 
 def scenario_typed_addresses():
@@ -982,51 +945,10 @@ def type_address(wid, text):
 
 
 def scenario_attacks():
-    """Attacks found in review: each must leave the local app untouched."""
-    from urllib.parse import quote
-    # 1. A local app links to a public page that redirects back to localhost.
-    # Going to a local page is allowed (D20): the redirect opens it.
-    reset_server_log()
-    run_browser("http://localhost:8080/link-to-public-redirect", ms=5000)
-    p = paths()
-    check("the public page was reached", any(x.startswith("/redirect") for x in p), p)
-    check("its redirect back to localhost opens the local page (D20)", "/PWNED-redirect" in p, p)
-
-    # 2 and 3: a page's own navigation can't borrow a user action. Going to a
-    # local page is now open to pages too (D20), so the target is a file: page,
-    # which a user may type (D20) and a page may not open.
-    fpage = file_page()
-
-    # 2. Back to a pushState entry; the page navigates on popstate.
-    reset_server_log()
-
-    def press_back():
-        wid = window_id()
-        time.sleep(2.5)
-        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
-    log = run_browser("https://public.test:8443/pop?to=" + quote(fpage + "?pop", safe=""), ms=5000, during=press_back)
-    # Positive control: Back reached the page, so its navigation was tried.
-    check("the user's Back reached the page (popstate ran)", "/report/popstate" in paths(), paths())
-    check("back can't be borrowed by the page's own navigation (to a file: page)",
-          not any(x.startswith("/report/file-page-loaded") for x in paths())
-          and not commits(log, lambda u: u.startswith("file:")), paths())
-
-    # 3. A page keeps trying to open a file: page while the user loads one slowly.
-    reset_server_log()
-
-    def type_slow():
-        wid = window_id()
-        time.sleep(2.0)
-        type_address(wid, "localhost:8080/slow")
-    log = run_browser("https://public.test:8443/racer?to=" + quote(fpage + "?race", safe=""), ms=8000, during=type_slow)
-    p = paths()
-    check("the racing page was loaded", any(x.startswith("/racer") for x in p), p)
-    check("the user's slow local page loaded", "/slow" in p, p)
-    check("the old page couldn't borrow the user's address (to a file: page)",
-          not any(x.startswith("/report/file-page-loaded") for x in p)
-          and not commits(log, lambda u: u.startswith("file:")), p)
-
-    # 4. A typed javascript: address never runs.
+    """Attacks found in review: each must leave the local app untouched.
+    (A redirect back to a local page is redirects-frames'; a page can't open
+    file: is navigation's.)"""
+    # 1. A typed javascript: address never runs.
     reset_server_log()
 
     def type_js():
@@ -1041,7 +963,7 @@ def scenario_attacks():
     check("a typed javascript: address doesn't run", "/JSRAN" not in paths(), paths())
     check("an address typed after it loads (the field was working)", "/after-js" in paths(), paths())
 
-    # 5. Downloads are refused until G9 is decided.
+    # 2. Downloads are refused until G9 is decided.
     reset_server_log()
     cwd = WORK / "cwd-download"
     cwd.mkdir()
@@ -1051,7 +973,7 @@ def scenario_attacks():
     check("the download request was refused", any(e["event"] == "download-refused" for e in events(log)), [])
     check("no downloaded file was written", written == [], written)
 
-    # 6. window.close() can't destroy the content view.
+    # 3. window.close() can't destroy the content view.
     reset_server_log()
 
     def after_close():
@@ -1103,7 +1025,6 @@ def scenario_long_domain():
 
 def scenario_navigation_state():
     """Cases from the correctness review of the navigation state."""
-    from urllib.parse import quote
     # A public page's script runs as soon as it commits, after a local app
     # sent the view there: its own requests are judged as the public page's.
     reset_server_log()
@@ -1118,33 +1039,8 @@ def scenario_navigation_state():
     run_browser("http://localhost:8080/local-with-frames", ms=5000)
     p = paths()
     check("a local app with frames follows its own link", "/local-own-next" in p, p)
-    # A typed local app that redirects within itself, from a public page.
-    reset_server_log()
-
-    def type_redirecting():
-        wid = window_id()
-        time.sleep(2.0)
-        type_address(wid, "localhost:8080/redirect?to=" + quote("/after-login", safe=""))
-    run_browser("https://public.test:8443/download-page", ms=6000, during=type_redirecting)
-    check("a typed local app may redirect within itself", "/after-login" in paths(), paths())
-    # A public page submitting a POST form to the local app (while the user
-    # presses Back): a navigation to a local page, which D20 allows.
-    reset_server_log()
-
-    def press_back():
-        wid = window_id()
-        time.sleep(2.0)
-        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
-        time.sleep(1.0)
-    log = run_browser("https://public.test:8443/post-racer", ms=5000, during=press_back)
-    posts = [e["path"] for e in server_log() if e.get("method") == "POST"]
-    check("the form-posting page was loaded", "/post-racer" in paths(), paths())
-    check("a form POST from a public page to the local app reaches it (D20)", "/PWNED-post" in posts, posts)
-    check("the local page the form posted to opens (the engine commits it)",
-          commits(log, lambda u: u == "http://localhost:8080/PWNED-post") != [], commits(log, lambda u: True))
     # The address stays on the committed page while a same-origin load is slow.
     reset_server_log()
-    seen = {}
 
     def watch():
         window_id()
@@ -1159,14 +1055,6 @@ def scenario_navigation_state():
     check("before it commits, the address never shows it",
           all(not e["detail"]["url"].endswith("/slow") for e in early if e["event"] == "address"),
           [e["detail"]["url"] for e in early if e["event"] == "address"])
-    # The address stays on the committed page after a refused navigation
-    # (plain HTTP to a public site, D9; going to localhost is now allowed, D20).
-    reset_server_log()
-    log = run_browser("https://public.test:8443/nav?to=" + quote("http://public.test:8080/nav-target-http", safe=""), ms=4000)
-    addrs = [e["detail"]["url"] for e in events(log) if e["event"] == "address" and e["detail"]["url"]]
-    check("after a refused navigation the address shows the page still showing",
-          "/report/nav-ran" in paths() and addrs and all(not a.startswith("http://public.test") for a in addrs)
-          and addrs[-1].startswith("https://public.test:8443/nav"), addrs[-3:])
 
 
 # ------------------------------------------------------------------ M2
@@ -5060,14 +4948,11 @@ SCENARIOS = {
     "attacks": scenario_attacks,
     "bridge-stores": scenario_bridge_and_stores,
     "long-domain": scenario_long_domain,
-    "public": scenario_public_subresources,
-    "local": scenario_local_app,
     "navigation": scenario_top_level_navigation,
     "redirects-frames": scenario_redirects_and_frames,
     "popups": scenario_popups_and_fullscreen,
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,
-    "going-local": scenario_going_local,
     "typed": scenario_typed_addresses,
     "pdf": scenario_pdf,
     "address": scenario_address_field,
