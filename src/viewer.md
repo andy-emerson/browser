@@ -587,18 +587,6 @@ fn is_hidden(c: char) -> bool {
 }
 ```
 
-`prepare` returns the bytes an accepted paste sends to the terminal, or why
-it is refused. The bytes are the text's own UTF-8, unchanged, which is the
-"sent as typed text, not bracketed" rule above in code. At present only the
-tests call it: `main.md` calls `check_paste` and, on `Ok`, writes the text's
-bytes to the shell itself, which comes to the same bytes.
-
-```rust
-pub fn prepare(text: &str) -> Result<Vec<u8>, Refusal> {
-    check_paste(text).map(|()| text.as_bytes().to_vec())
-}
-```
-
 ### The shell in its pseudo-terminal
 
 A terminal entry runs a shell in a pseudo-terminal (D11). This code starts

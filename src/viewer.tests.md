@@ -628,16 +628,6 @@ fn any_line_break_is_refused() {
 }
 ```
 
-An accepted paste is sent byte for byte, tab included. This fails if
-`prepare` changes the text, for example by bracketing it.
-
-```rust
-#[test]
-fn accepted_text_is_sent_as_it_is() {
-    assert_eq!(prepare("ls -la\t~"), Ok(b"ls -la\t~".to_vec()));
-}
-```
-
 The refusal messages name the offending code point. This fails if a
 message stops saying which character it refused.
 
