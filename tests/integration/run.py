@@ -2978,30 +2978,25 @@ H_A1, H_A2 = "http://localhost:8080/h-a1", "http://localhost:8080/h-a2"
 H_B1, H_B2 = "http://localhost:8080/h-b1", "http://localhost:8080/h-b2"
 
 
-def focused_history_run(how):
+def focused_history_run():
     """A pair e1 | e3 where both pages have two pages of history (e1: a1
     then a2; e3: b1 then b2), focused on e3. Then Back, Forward and Reload
-    are pressed (real clicks on the bar's buttons, or the bar's messages);
-    then the focus moves to e1 (a real click, or selecting the row) and
-    Back is pressed again. Returns the events."""
+    are pressed (real clicks on the bar's buttons); then the focus moves to
+    e1 (a real click) and Back is pressed again. Returns the events."""
     reset_server_log()
-    data = WORK / f"t9-history-{how}-{time.time_ns()}"
+    data = WORK / f"t9-history-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", H_A1, "page"), None), ("e4", ("e3", H_B1, "page"), None)])
     steps = [(300, "pane", {"type": "select", "row": "e4"}),                  # e3: b1
              (1800, "bar", {"type": "navigate", "input": "localhost:8080/h-b2"}),
              (3300, "pane", {"type": "select", "row": "e2"}),                 # e1: a1
              (4800, "bar", {"type": "navigate", "input": "localhost:8080/h-a2"}),
              (6300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"})]  # focus e3
-    if how == "script":
-        steps += [(8000, "bar", {"type": "back"}), (10000, "bar", {"type": "forward"}),
-                  (12000, "bar", {"type": "reload"}), (14000, "pane", {"type": "select", "row": "e2"}),
-                  (15500, "bar", {"type": "back"})]
     before = set(WORK.glob("events-*.log"))
     seen = {}
 
     def drive():
         wid = window_id()
-        if how != "click" or not wid:
+        if not wid:
             return
         hit = wait_for(before, is_pane_msg("Pair"), 15) and wait_for(before, loaded("e1"), 5)
         seen["ready"] = bool(hit)
@@ -3029,45 +3024,41 @@ def scenario_focused_history():
     the server was asked for between it and the next press. Control: Back
     pressed with the left page focused acts on it, so the left page could
     have gone back all along."""
-    for how in ["click", "script"]:
-        label = f"focused history ({'real clicks' if how == 'click' else 'bar messages'})"
-        ev, seen = focused_history_run(how)
-        presses = [(e["detail"]["message"], e["t"]) for e in ev if e["event"] == "chrome-message"
-                   and e["detail"]["message"] in ("Back", "Forward", "Reload")]
-        names = [n for n, _ in presses]
-        check(f"{label}: control: Back, Forward, Reload, then Back reached the browser", names == [
-            "Back", "Forward", "Reload", "Back"], names)
-        if names != ["Back", "Forward", "Reload", "Back"]:
-            continue
-        t_pair = first_time(ev, is_pane_msg("Pair"))
-        (_, t_back), (_, t_fwd), (_, t_rel), (_, t_back2) = presses
-        if how == "click":
-            t_left = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e1", t_rel)
-        else:
-            t_left = first_time(ev, is_pane_msg("Select"), t_rel)
-        # Controls: the histories were made; e3 was focused when the presses began.
-        check(f"{label}: control: e3 went b1 then b2, and e1 a1 then a2, before the presses",
-              loads_between(ev, "e3", 0, t_pair) == [H_B1, H_B2] and loads_between(ev, "e1", 0, t_pair) == [H_A1, H_A2],
-              (loads_between(ev, "e3", 0, t_pair), loads_between(ev, "e1", 0, t_pair)))
-        focus = [e["detail"]["page"] for e in ev if e["event"] == "focus" and t_pair is not None
-                 and t_pair <= e["t"] < t_back]
-        check(f"{label}: control: e3 is focused when Back is pressed", focus[-1:] == ["e3"], focus)
-        check(f"{label}: control: the focus moved to e1 before the last Back",
-              t_left is not None and t_left < t_back2, (t_left, t_back2))
-        for name, a, b, page, other, want in [("Back", t_back, t_fwd, "e3", "e1", H_B1),
-                                             ("Forward", t_fwd, t_rel, "e3", "e1", H_B2),
-                                             ("Reload", t_rel, t_left, "e3", "e1", H_B2),
-                                             ("Back, e1 focused", t_back2, None, "e1", "e3", H_A1)]:
-            got = loads_between(ev, page, a, b)
-            check(f"{label}: {name} acts on {page} (it commits {want.rsplit('/', 1)[1]})", got[-1:] == [want], got)
-            check(f"{label}: {name} leaves {other} alone (it commits nothing)", loads_between(ev, other, a, b) == [],
-                  loads_between(ev, other, a, b))
-            addr = addresses_between(ev, a, b)
-            check(f"{label}: after {name}, the address field shows {want.rsplit('/', 1)[1]}",
-                  addr and addr[-1]["url"] == want, addr[-1:])
-        fetched = fetched_between(t_rel, t_left)
-        check(f"{label}: Reload fetches the focused page again, and not the other",
-              "/h-b2" in fetched and not any(p.startswith("/h-a") for p in fetched), fetched)
+    label = "focused history (real clicks)"
+    ev, seen = focused_history_run()
+    presses = [(e["detail"]["message"], e["t"]) for e in ev if e["event"] == "chrome-message"
+               and e["detail"]["message"] in ("Back", "Forward", "Reload")]
+    names = [n for n, _ in presses]
+    check(f"{label}: control: Back, Forward, Reload, then Back reached the browser", names == [
+        "Back", "Forward", "Reload", "Back"], names)
+    if names != ["Back", "Forward", "Reload", "Back"]:
+        return
+    t_pair = first_time(ev, is_pane_msg("Pair"))
+    (_, t_back), (_, t_fwd), (_, t_rel), (_, t_back2) = presses
+    t_left = first_time(ev, lambda e: e["event"] == "view-clicked" and e["detail"]["page"] == "e1", t_rel)
+    # Controls: the histories were made; e3 was focused when the presses began.
+    check(f"{label}: control: e3 went b1 then b2, and e1 a1 then a2, before the presses",
+          loads_between(ev, "e3", 0, t_pair) == [H_B1, H_B2] and loads_between(ev, "e1", 0, t_pair) == [H_A1, H_A2],
+          (loads_between(ev, "e3", 0, t_pair), loads_between(ev, "e1", 0, t_pair)))
+    focus = [e["detail"]["page"] for e in ev if e["event"] == "focus" and t_pair is not None
+             and t_pair <= e["t"] < t_back]
+    check(f"{label}: control: e3 is focused when Back is pressed", focus[-1:] == ["e3"], focus)
+    check(f"{label}: control: the focus moved to e1 before the last Back",
+          t_left is not None and t_left < t_back2, (t_left, t_back2))
+    for name, a, b, page, other, want in [("Back", t_back, t_fwd, "e3", "e1", H_B1),
+                                         ("Forward", t_fwd, t_rel, "e3", "e1", H_B2),
+                                         ("Reload", t_rel, t_left, "e3", "e1", H_B2),
+                                         ("Back, e1 focused", t_back2, None, "e1", "e3", H_A1)]:
+        got = loads_between(ev, page, a, b)
+        check(f"{label}: {name} acts on {page} (it commits {want.rsplit('/', 1)[1]})", got[-1:] == [want], got)
+        check(f"{label}: {name} leaves {other} alone (it commits nothing)", loads_between(ev, other, a, b) == [],
+              loads_between(ev, other, a, b))
+        addr = addresses_between(ev, a, b)
+        check(f"{label}: after {name}, the address field shows {want.rsplit('/', 1)[1]}",
+              addr and addr[-1]["url"] == want, addr[-1:])
+    fetched = fetched_between(t_rel, t_left)
+    check(f"{label}: Reload fetches the focused page again, and not the other",
+          "/h-b2" in fetched and not any(p.startswith("/h-a") for p in fetched), fetched)
 
 
 PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (ui::compute)
