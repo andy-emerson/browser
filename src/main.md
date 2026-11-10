@@ -4,7 +4,7 @@ This is the browser program itself. It opens the window, builds the web
 views, and runs tao's event loop, which every click, message and shell
 output passes through.
 
-Most decisions are made elsewhere. The navigator (`untitled::rows`) holds
+Most decisions are made elsewhere. The navigator (`untitled::ui::Navigator`) holds
 the rows, which row is selected and which of its pages has the focus; this
 file turns that into views. A page gets a view when the user first selects
 its row, or makes it with New: a content view for a web page, or a terminal
@@ -30,9 +30,9 @@ The program is in these parts, in this order:
 
 ## Modules and imports
 
-Three modules belong to the binary rather than the library, because they
-need the window: `platform` (the engine- and OS-specific code), `testlog`
-(events for the integration tests) and `views` (building the web views).
+Two modules belong to the binary rather than the library, because they
+need the window: `testlog` (events for the integration tests) and `wrapper`
+(building the web views, and the engine- and OS-specific code).
 Each is tangled from its Markdown source, so each declaration points at the
 generated file. These paths are resolved from the generated `main.rs` in
 `tangled/`, and `../tangled/` from there is `tangled/` again, so they name
@@ -40,12 +40,10 @@ the same files whichever folder the including file is in (see `lib.md` for
 why the crate root lives in `tangled/`).
 
 ```rust
-#[path = "../tangled/platform/mod.rs"]
-mod platform;
 #[path = "../tangled/testlog.rs"]
 mod testlog;
-#[path = "../tangled/views.rs"]
-mod views;
+#[path = "../tangled/wrapper/mod.rs"]
+mod wrapper;
 ```
 
 The rest of the browser comes from the library crate, `untitled`.
@@ -65,12 +63,12 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::WindowBuilder;
 use wry::WebView;
 
-use untitled::ipc::{ChromeMessage, ChromeState, PaneMessage, PanePage, PaneRow, PaneState, TerminalMessage};
-use untitled::layout::{Content, Rect};
-use untitled::navigation::Navigator;
-use untitled::pty::{Ended, Pty};
-use untitled::rows::{self, Kind, Side, Typed};
-use untitled::{address, content_rules, layout, paste, policy};
+use untitled::ui::{ChromeMessage, ChromeState, PaneMessage, PanePage, PaneRow, PaneState, TerminalMessage};
+use untitled::ui::{Content, Rect};
+use untitled::ui::ViewNavigator;
+use untitled::viewer::{Ended, Pty};
+use untitled::ui::{Kind, Side, Typed};
+use untitled::{ui, viewer};
 ```
 
 ## Events
@@ -79,10 +77,10 @@ Everything that happens in a view arrives at the event loop as an
 `AppEvent`: views and shells call back on their own terms, and each callback
 sends an event through tao's proxy rather than touching the browser's state
 itself. Messages from the bar and the pane have already been validated by
-`ipc` before they become events.
+the UI (`ui.md`) before they become events.
 
 An event from a page's view or shell carries that view's *key*
-(`views::view_key`): the page's id and the view's generation, a number that
+(`wrapper::view_key`): the page's id and the view's generation, a number that
 is new for every view the browser builds. A page whose view is dropped and
 built again (a typed URL over a terminal) gets a new generation, while
 events from the old view may still be queued. `Browser::resolve`, below,
@@ -111,7 +109,7 @@ What a page's view or shell reports:
 - `Clicked`: the user pressed a mouse button on the view.
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
-  navigation the user started (`Navigator::commit`).
+  navigation the user started (`ViewNavigator::commit`).
 - `Refused`: a navigation, pop-up or download was refused; the notice says
   which.
 - `LoadBegan`: a page's main frame started loading. Only Linux sends it,
@@ -120,7 +118,7 @@ What a page's view or shell reports:
   without loading (`history.pushState`, a hash change).
 - `Title`: a page's title changed.
 - `FullScreen`: a page went full screen or left it, or a key was pressed
-  while it was full screen (`platform::FullScreen`).
+  while it was full screen (`wrapper::FullScreen`).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
 
@@ -134,7 +132,7 @@ pub enum ViewEvent {
     LoadBegan,
     UrlChanged,
     Title(String),
-    FullScreen(platform::FullScreen),
+    FullScreen(wrapper::FullScreen),
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
 }
@@ -184,8 +182,8 @@ Each reason the request policy gives for refusing a navigation has a
 sentence for the bar.
 
 ```rust
-fn reason_text(reason: policy::Reason) -> &'static str {
-    use policy::Reason::*;
+fn reason_text(reason: viewer::Reason) -> &'static str {
+    use viewer::Reason::*;
     match reason {
         Unparseable => "Not a valid address",
         Credentials => "Refused: address contains a username or password",
@@ -211,7 +209,7 @@ A web page's running view holds:
 
 - `gen`, the view's generation (see "Events");
 - the web view;
-- its `Navigator` (`untitled::navigation`), which holds the committed page
+- its `ViewNavigator` (`untitled::ui`), which holds the committed page
   and the mark of a navigation the user started;
 - `loading`, whether a load is under way;
 - `requested`, set once an address was asked for, so the page isn't an
@@ -224,11 +222,11 @@ A web page's running view holds:
 struct PageView {
     gen: u64,
     view: WebView,
-    nav: Rc<RefCell<Navigator>>,
+    nav: Rc<RefCell<ViewNavigator>>,
     loading: bool,
     requested: bool,
-    _watch: platform::UrlWatch,
-    _full_screen: platform::FullScreenWatch,
+    _watch: wrapper::UrlWatch,
+    _full_screen: wrapper::FullScreenWatch,
 }
 ```
 
@@ -275,7 +273,7 @@ the `PtyExited` event sent for that (see "Opening a page's view") arrives.
 The terminal's page can't be written to until it has loaded and said it is
 ready, so shell output is held in `pending` until then, and `pending` is
 `None` once the page is ready. This needs no limit of its own: the shell
-pauses once `pty::MAX_IN_FLIGHT` bytes are unacknowledged by the page, which
+pauses once `viewer::MAX_IN_FLIGHT` bytes are unacknowledged by the page, which
 bounds what can pile up.
 
 ```rust
@@ -373,17 +371,17 @@ impl Running {
 ```rust
 struct Browser {
     window: Rc<tao::window::Window>,
-    container: platform::Container,
-    rules: platform::ContentRules,
+    container: wrapper::Container,
+    rules: wrapper::ContentRules,
     proxy: EventLoopProxy<AppEvent>,
     data: PathBuf,
     bar: WebView,
     pane: WebView,
     pane_open: bool,
-    divider: platform::Divider,
+    divider: wrapper::Divider,
     ratio: f64,
     split_of: Vec<String>,
-    rows: rows::Navigator,
+    rows: ui::Navigator,
     running: HashMap<String, Running>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
@@ -427,7 +425,7 @@ impl Browser {
 ## Arranging the views
 
 `arrange` places every view, for the window's current size, whether the
-pane is open, and the selected row (`layout::arrange`): the bar; the pane
+pane is open, and the selected row (`ui::arrange`): the bar; the pane
 if open (hidden if not); the selected row's page, full width, or its two
 pages side by side at `ratio`, with the divider between them (D37, D39).
 The split starts at 50/50, and goes back to it whenever what is shown
@@ -467,13 +465,13 @@ for that instead (`arrange_full_screen`, below).
             _ => Content::Split { ratio: self.ratio },
         };
         let (w, h) = size(&self.window);
-        let a = layout::arrange(w, h, self.pane_open, content);
-        views::set_bounds(&self.bar, a.bar);
+        let a = ui::arrange(w, h, self.pane_open, content);
+        wrapper::set_bounds(&self.bar, a.bar);
         let _ = self.bar.set_visible(true);
         self.divider.place(a.divider);
         match a.pane {
             Some(r) => {
-                views::set_bounds(&self.pane, r);
+                wrapper::set_bounds(&self.pane, r);
                 let _ = self.pane.set_visible(true);
             }
             None => {
@@ -484,8 +482,8 @@ for that instead (`arrange_full_screen`, below).
         let focus = self.focused();
         for (id, running) in &self.running {
             match shown.iter().position(|s| s == id).and_then(|i| places[i]) {
-                Some(r) => views::set_bounds(running.view(), r),
-                None => views::set_bounds_offscreen(running.view(), a.area),
+                Some(r) => wrapper::set_bounds(running.view(), r),
+                None => wrapper::set_bounds_offscreen(running.view(), a.area),
             }
             self.container.set_focusable(running.view(), Some(id) == focus.as_ref());
         }
@@ -531,9 +529,9 @@ split are as they were.
         self.container.dim(None);
         for (id, running) in &self.running {
             if id == page {
-                views::set_bounds(running.view(), whole);
+                wrapper::set_bounds(running.view(), whole);
             } else {
-                views::set_bounds_offscreen(running.view(), whole);
+                wrapper::set_bounds_offscreen(running.view(), whole);
             }
             self.container.set_focusable(running.view(), id == page);
         }
@@ -548,7 +546,7 @@ split are as they were.
 
 `allow_full_screen` records the one page that may go full screen, and
 turns full screen on in the engine for that page's view alone
-(`platform::allow_full_screen`), and for the page that is full screen now,
+(`wrapper::allow_full_screen`), and for the page that is full screen now,
 if another: turning it off there would keep that page from leaving. A
 page whose view has it off is refused at once by the engine when it asks,
 and sees an error, as for any refused request. The engine's setting is the
@@ -560,7 +558,7 @@ request arrives, in case one comes before the engine has the new setting.
         for (id, running) in &self.running {
             if let Running::Page(p) = running {
                 let on = page.as_ref() == Some(id) || self.full_screen.as_ref() == Some(id);
-                platform::allow_full_screen(&p.view, on);
+                wrapper::allow_full_screen(&p.view, on);
             }
         }
         *self.may_full_screen.borrow_mut() = page;
@@ -578,14 +576,14 @@ in the page, or until full screen ends. Esc is handled by the platform
 wherever the keyboard is.
 
 ```rust
-    fn full_screen_changed(&mut self, id: &str, change: platform::FullScreen) {
+    fn full_screen_changed(&mut self, id: &str, change: wrapper::FullScreen) {
         match change {
-            platform::FullScreen::Entered => {
+            wrapper::FullScreen::Entered => {
                 self.full_screen = Some(id.to_string());
                 self.container.full_screen_notice(Some("Press Esc to exit full screen"));
                 self.arrange();
             }
-            platform::FullScreen::Left => {
+            wrapper::FullScreen::Left => {
                 if self.full_screen.as_deref() == Some(id) {
                     self.full_screen = None;
                     self.container.full_screen_notice(None);
@@ -593,7 +591,7 @@ wherever the keyboard is.
                     self.push_bar("");
                 }
             }
-            platform::FullScreen::KeyPressed => self.container.full_screen_notice(None),
+            wrapper::FullScreen::KeyPressed => self.container.full_screen_notice(None),
         }
     }
 ```
@@ -601,7 +599,7 @@ wherever the keyboard is.
 ## Dragging the divider
 
 Each motion of a drag moves the split so the divider is centred on the
-pointer, as far as both pages keep their minimum width (`layout::ratio_at`),
+pointer, as far as both pages keep their minimum width (`ui::ratio_at`),
 and the views are arranged again, which logs `arrange`. A motion that
 leaves the ratio as it was arranges nothing. The split is not saved, so
 nothing is written (D39).
@@ -612,7 +610,7 @@ nothing is written (D39).
             return;
         }
         let (w, _) = size(&self.window);
-        let ratio = layout::ratio_at(w, self.pane_open, x);
+        let ratio = ui::ratio_at(w, self.pane_open, x);
         if ratio != self.ratio {
             self.ratio = ratio;
             self.arrange();
@@ -629,7 +627,7 @@ and dropped.
 
 ```rust
     fn resolve(&self, key: &str) -> Option<String> {
-        let (id, gen) = views::parse_view_key(key)?;
+        let (id, gen) = wrapper::parse_view_key(key)?;
         match self.running.get(id) {
             Some(r) if r.gen() == gen => Some(id.to_string()),
             _ => {
@@ -748,13 +746,13 @@ view couldn't be built.
         let Some(page) = self.rows.page(id).cloned() else { return false };
         let gen = self.next_gen;
         self.next_gen += 1;
-        let key = views::view_key(id, gen);
+        let key = wrapper::view_key(id, gen);
         match page.kind {
 ```
 
-A web page gets its own `Navigator` and a content view built by
-`views::build_content_view`. Before the view loads anything it is hardened
-(`platform::harden_content_view`) and given the content rules; a view the
+A web page gets its own `ViewNavigator` and a content view built by
+`wrapper::build_content_view`. Before the view loads anything it is hardened
+(`wrapper::harden_content_view`) and given the content rules; a view the
 rules can't be applied to is not used. It gets a URL watch that sends
 `UrlChanged` with its key, and a full-screen watch
 (`Container::watch_full_screen`) that lets the page go full screen only
@@ -767,8 +765,8 @@ page is the user asking for it.
 
 ```rust
             Kind::Page => {
-                let nav = Rc::new(RefCell::new(Navigator::default()));
-                let view = match views::build_content_view(&self.container, key.clone(), nav.clone(), self.proxy.clone()) {
+                let nav = Rc::new(RefCell::new(ViewNavigator::default()));
+                let view = match wrapper::build_content_view(&self.container, key.clone(), nav.clone(), self.proxy.clone()) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("content view failed: {e}");
@@ -776,14 +774,14 @@ page is the user asking for it.
                         return false;
                     }
                 };
-                platform::harden_content_view(&view);
+                wrapper::harden_content_view(&view);
                 if let Err(e) = self.rules.apply(&view) {
                     eprintln!("content rules failed to apply: {e}");
                     testlog::event!("entry-open-failed", { "entry": id });
                     return false;
                 }
                 let (proxy, url_key) = (self.proxy.clone(), key.clone());
-                let watch = platform::install_url_watch(&view, move || {
+                let watch = wrapper::install_url_watch(&view, move || {
                     let _ = proxy.send_event(AppEvent::View { key: url_key.clone(), event: ViewEvent::UrlChanged });
                 });
                 let (may, me) = (self.may_full_screen.clone(), id.to_string());
@@ -823,7 +821,7 @@ running, like any other.
 
 ```rust
             Kind::Terminal => {
-                let view = match views::build_terminal(&self.container, key.clone(), self.proxy.clone()) {
+                let view = match wrapper::build_terminal(&self.container, key.clone(), self.proxy.clone()) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("terminal view failed: {e}");
@@ -879,8 +877,8 @@ page is a web page with one.
     }
 ```
 
-`push_bar` sends the bar its state (`ipc::ChromeState`): the focused page's
-address, split for display by `untitled::address`, whether it is loading,
+`push_bar` sends the bar its state (`ui::ChromeState`): the focused page's
+address, split for display by `untitled::ui::display`, whether it is loading,
 whether back and forward are possible, a notice, whether the pane is open,
 and whether the focused page is a terminal. Two states are for when there
 is no address to show:
@@ -908,7 +906,7 @@ again. A notice is always sent, so the same notice twice still shows.
             ),
             None => (String::new(), false, false, false, false),
         };
-        let d = address::display(&url);
+        let d = ui::display(&url);
         let state = ChromeState {
             empty_page: !terminal && !nothing_shown && url.is_empty() && !loading && !requested,
             url,
@@ -936,14 +934,14 @@ again. A notice is always sent, so the same notice twice still shows.
     }
 ```
 
-`push_pane` sends the pane its state (`ipc::PaneState`): every row, with its
+`push_pane` sends the pane its state (`ui::PaneState`): every row, with its
 folder, whether it is selected, and its pages, each with its title, a
 detail line (the page's host, "Empty" for a page with no host, or
 "Terminal") and whether it has a running view; and the pane's notice.
 
 ```rust
     fn push_pane(&self) {
-        let page = |p: &rows::Page| PanePage {
+        let page = |p: &ui::Page| PanePage {
             id: p.id.clone(),
             title: p.title.clone(),
             detail: match p.kind {
@@ -984,8 +982,8 @@ the engine's navigation check.
 
 ```rust
     fn refused_for_user(&mut self, page: Option<&str>, url: &str) -> bool {
-        let decision = policy::check(url, true);
-        let policy::Decision::Refuse(reason) = decision else { return false };
+        let decision = viewer::check(url, true);
+        let viewer::Decision::Refuse(reason) = decision else { return false };
         if testlog::enabled() {
             let mut detail = serde_json::json!({ "url": url, "user": true, "decision": format!("{decision:?}") });
             if let Some(id) = page {
@@ -1023,9 +1021,9 @@ marks the page as having been asked for an address.
 When the bar's page says it is ready, it is sent its state, even if that is
 the same as the last one sent. Toggling the pane rearranges the views.
 
-An address typed in the bar is normalized (`address::normalize_input`) and
+An address typed in the bar is normalized (`ui::normalize_input`) and
 checked first: an address the policy refuses never reaches a page. The
-navigator then says which page it goes to (`rows::Navigator::typed`): the
+navigator then says which page it goes to (`ui::Navigator::typed`): the
 focused page, or with nothing selected a new page in a new row. A web page
 that has a view loads it there. Any other page is given a new view by
 `apply`, which loads the address the navigator gave it; so a terminal's view
@@ -1055,7 +1053,7 @@ its URL, which `shown_url` would otherwise take for the page's own change
                     self.push_pane();
                 }
             }
-            ChromeMessage::Navigate { input } => match address::normalize_input(&input) {
+            ChromeMessage::Navigate { input } => match ui::normalize_input(&input) {
                 Some(url) => {
                     if self.refused_for_user(None, &url) {
                         return;
@@ -1080,7 +1078,7 @@ its URL, which `shown_url` would otherwise take for the page's own change
             ChromeMessage::Stop => {
                 let Some(page) = self.focused_view() else { return };
                 page.nav.borrow_mut().cancel();
-                platform::stop(&page.view);
+                wrapper::stop(&page.view);
             }
         }
     }
@@ -1105,7 +1103,7 @@ ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.ub.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
 opened) still shows. This adds no message from the bar: the pane's message
-was validated by `ipc` like every other.
+was validated by the UI (`ui.md`) like every other.
 
 ```rust
     fn handle_pane(&mut self, message: PaneMessage) {
@@ -1246,9 +1244,9 @@ When a terminal's page is ready, the output held for it is written, and it
 takes the keyboard if it is focused. Keystrokes go to the shell, as do
 resizes and acknowledgements of the output the page has written.
 
-A paste is checked first (`untitled::paste`). An accepted paste is written to
-the shell and the page told so; a refused one is not written, and the page
-shows why.
+A paste is checked first (`untitled::viewer::check_paste`). An accepted paste
+is written to the shell and the page told so; a refused one is not written,
+and the page shows why.
 
 ```rust
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
@@ -1278,7 +1276,7 @@ shows why.
                     pty.ack(bytes as usize);
                 }
             }
-            TerminalMessage::Paste { data } => match paste::check(&data) {
+            TerminalMessage::Paste { data } => match viewer::check_paste(&data) {
                 Ok(()) => {
                     testlog::event!("paste", { "entry": id, "accepted": true, "bytes": data.len() });
                     if let Some(pty) = &t.pty {
@@ -1446,12 +1444,12 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
     let raw = message.to_string();
     match target {
         "bar" => {
-            if let Some(m) = untitled::ipc::parse(&raw) {
+            if let Some(m) = untitled::ui::parse(&raw) {
                 browser.handle_chrome(m);
             }
         }
         "pane" => {
-            if let Some(m) = untitled::ipc::parse_pane(&raw) {
+            if let Some(m) = untitled::ui::parse_pane(&raw) {
                 browser.handle_pane(m);
             }
         }
@@ -1539,9 +1537,9 @@ the loop is to wait next. It runs the script's steps that are due. Once the
 exit time has passed, it writes the navigator, logs the exit and returns
 `ControlFlow::Exit`. Otherwise the loop sleeps until the earliest deadline
 left (the next step, or the exit), or until the next event if there is
-none. `platform::wake_at` is asked to wake the loop at that deadline too,
+none. `wrapper::wake_at` is asked to wake the loop at that deadline too,
 because tao's GTK loop doesn't honour the deadline by itself (see
-`platform/linux.md`).
+`wrapper/linux.md`).
 
 ```rust
     fn pass(&mut self, browser: &mut Browser) -> ControlFlow {
@@ -1555,7 +1553,7 @@ because tao's GTK loop doesn't honour the deadline by itself (see
         }
         match [self.script.next(), self.exit_at].into_iter().flatten().min() {
             Some(t) => {
-                platform::wake_at(t);
+                wrapper::wake_at(t);
                 ControlFlow::WaitUntil(t)
             }
             None => ControlFlow::Wait,
@@ -1586,12 +1584,12 @@ impl Hooks {
 ## Starting the browser
 
 First of all, `main` catches termination signals (SIGTERM, SIGINT, SIGHUP;
-`platform::catch_termination`), so that from the first line of `main` a
+`wrapper::catch_termination`), so that from the first line of `main` a
 signal no longer ends the process outright. (One that arrives before
 `main`, while the program is still being loaded, still does.) Then it builds the event loop, and as
 soon as the loop's proxy exists, a signal is made to send `AppEvent::Quit`
 through it (`Termination::on`), with no timer or polling (see
-`platform/linux.md`). A signal that came before that, or comes during the
+`wrapper/linux.md`). A signal that came before that, or comes during the
 rest of startup (while the content rules compile, say), is not lost. A
 signal whose GLib source is ready before the content rules' wait finishes
 iterating the main context has its `Quit` sent there, and it waits in the
@@ -1606,7 +1604,7 @@ layout's minimum.
 
 ```rust
 fn main() {
-    let termination = platform::catch_termination();
+    let termination = wrapper::catch_termination();
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let quit = proxy.clone();
@@ -1617,11 +1615,11 @@ fn main() {
         WindowBuilder::new()
             .with_title("Untitled Browser")
             .with_inner_size(LogicalSize::new(1200.0, 800.0))
-            .with_min_inner_size(LogicalSize::new(layout::MIN_WIDTH as f64, layout::MIN_HEIGHT as f64))
+            .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64))
             .build(&event_loop)
             .expect("window"),
     );
-    let container = platform::Container::new(&window);
+    let container = wrapper::Container::new(&window);
     let data = data_dir();
 ```
 
@@ -1637,7 +1635,7 @@ local-network guard can't hold for what pages load (D60), so the browser
 refuses to show web content rather than run without them: it exits.
 
 ```rust
-    let rules = match platform::compile_content_rules(&content_rules::rules_json(), &data.join("content-rules")) {
+    let rules = match wrapper::compile_content_rules(&viewer::rules_json(), &data.join("content-rules")) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("content rules failed to compile: {e}");
@@ -1650,7 +1648,7 @@ refuses to show web content rather than run without them: it exits.
 
 ### Reading the navigator
 
-The navigator is read from its file (`rows::Navigator::from_toml`, which
+The navigator is read from its file (`ui::Navigator::from_toml`, which
 also reads version 1), along with what the file holds as the navigator
 would write it, so an unchanged navigator is never rewritten. No file is an
 empty navigator. A file that can't be read, or can't be parsed, is
@@ -1663,9 +1661,9 @@ navigator is never saved this run, so the file is never written over.
     let mut pane_notice = String::new();
     let mut no_save = false;
     let read = match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((rows::Navigator::new(), None)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((ui::Navigator::new(), None)),
         Err(e) => Err(e.to_string()),
-        Ok(text) => rows::Navigator::from_toml(&text)
+        Ok(text) => ui::Navigator::from_toml(&text)
             .map(|rows| {
                 let saved = rows.to_toml();
                 (rows, Some(saved))
@@ -1694,7 +1692,7 @@ navigator is never saved this run, so the file is never written over.
                 }
             };
             testlog::event!("navigator-damaged", { "kept": kept, "saving": !no_save });
-            (rows::Navigator::new(), None)
+            (ui::Navigator::new(), None)
         }
     };
 ```
@@ -1706,8 +1704,8 @@ a drag to the event loop; they are placed, and the pane hidden unless it is
 open, at launch below. Generations start at 1.
 
 ```rust
-    let bar = views::build_bar(&container, proxy.clone()).expect("navigation bar");
-    let pane = views::build_pane(&container, proxy.clone()).expect("menu pane");
+    let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
+    let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
     let drag = proxy.clone();
     let divider = container.add_divider(move |x| {
         let _ = drag.send_event(AppEvent::Divider(x));

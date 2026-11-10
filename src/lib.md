@@ -5,12 +5,12 @@ The browser is two crates in one package. The binary, `untitled-browser`
 This library, `untitled`, holds the parts that don't need a window: what the
 browser decides, as opposed to what it shows.
 
-Everything here is plain Rust with unit tests. `main.md`, `platform` and
-`views.md` wire it to tao, wry and WebKit. Keeping the two apart means the
+Everything here is plain Rust with unit tests. `main.md` and the wrapper
+(`wrapper/`) wire it to tao, wry and WebKit. Keeping the two apart means the
 library's tests run without a display or a web engine, and the library
-doesn't depend on any one platform: `platform` is declared in the binary,
+doesn't depend on any one platform: `wrapper` is declared in the binary,
 not here, which is what lets the library be compiled for Windows as a check
-(see `platform/mod.md`).
+(see `wrapper/mod.md`).
 
 ## The crate root
 
@@ -28,39 +28,16 @@ so each declaration names its generated file.
 
 ## The modules
 
-- `address`: turning what the user typed into an address, and splitting an
-  address for display in the bar.
-- `content_rules`: the content-blocking rules of the local-network guard,
-  for what a page loads itself.
-- `ipc`: the messages the bar, the pane and terminals send, and their
-  validation.
-- `layout`: where each view sits in the window.
-- `navigation`: a content view's committed page, and the mark of a
-  navigation the user started.
-- `paste`: checking a paste before it reaches a shell.
-- `policy`: the request policy: what the browser itself refuses, and which
-  hosts are local.
-- `pty`: running a shell on a pseudo-terminal.
-- `rows`: the navigator: rows of one or two pages, the selected row, the
-  focus, and its file.
+- `ui`: the UI part (`ui.md`): the address field's text, the navigator's
+  rows and their file, the layout, the messages from the bar, the pane and
+  the terminals, and the mark of a navigation the user started.
+- `viewer`: the viewer part (`viewer.md`): the request policy, the
+  local-network guard's content rules, the paste check, and the shell in
+  its pseudo-terminal.
 
 ```rust
-#[path = "../tangled/address.rs"]
-pub mod address;
-#[path = "../tangled/content_rules.rs"]
-pub mod content_rules;
-#[path = "../tangled/ipc.rs"]
-pub mod ipc;
-#[path = "../tangled/layout.rs"]
-pub mod layout;
-#[path = "../tangled/navigation.rs"]
-pub mod navigation;
-#[path = "../tangled/paste.rs"]
-pub mod paste;
-#[path = "../tangled/policy.rs"]
-pub mod policy;
-#[path = "../tangled/pty.rs"]
-pub mod pty;
-#[path = "../tangled/rows.rs"]
-pub mod rows;
+#[path = "../tangled/ui.rs"]
+pub mod ui;
+#[path = "../tangled/viewer.rs"]
+pub mod viewer;
 ```

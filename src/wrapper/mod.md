@@ -1,4 +1,88 @@
-# Views: building the web views, by trust
+# Wrapper: building the views, and the platform boundary
+
+This is the wrapper part of the browser (`WHAT.md`, "The four parts"): it
+talks to wry and the engine. This shared document holds the platform
+boundary and the building of the web views; `linux.md` and `macos.md`
+hold each platform's code. Its view-building sections were `views.md`
+before the code was put in four parts (D62).
+
+## The platform boundary
+
+The browser embeds the operating system's own WebKit through tao (windows)
+and wry (web views). wry hides most of the differences between platforms,
+but not all of them. Everything the browser needs that wry doesn't give it
+the same way everywhere lives behind this boundary, in one module per
+platform (D49):
+
+- the **container** the views are placed in, how a view is moved and
+  sized inside it, the dimming of an unfocused view, and the divider
+  between the two pages of a pair;
+- **building a content view**, with the engine's report of the main
+  frame's load where it gives one;
+- which view was **clicked**, keeping the **focus** on one view, and
+  refusing **drags** from outside a trusted view;
+- the **content rules**: compiling the local-network guard's
+  content-blocking rules (see `viewer.md`) and attaching them to a
+  content view;
+- **engine settings** wry doesn't expose, which harden a content view;
+- a page going **full screen** (only the shown, focused page) and leaving
+  it, Esc always leaving it wherever the keyboard is, and the notice that
+  says so (D20);
+- following a view's **address and history**;
+- **stopping a load**, and, in a test-hooks build, waking the event loop at
+  a deadline;
+- **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
+  event loop hears about, so the browser can save and exit cleanly.
+
+On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
+WKWebView. Windows is designed for but not built (D49): a Windows module
+using WebView2 would be a third file here offering the same items, so that
+no shared code has to change. There is no Windows branch yet, so the browser
+itself doesn't compile for Windows. This module is declared in `main.rs`,
+not in the library (`lib.rs`), which is what lets the shared library be
+compiled for Windows as a check.
+
+Both modules offer the same items: `Container` (with its `dim`,
+`set_focusable`, `add_divider`, `watch_full_screen`, `full_screen_notice`
+and `place_full_screen_notice`), `Divider` (with its `place`),
+`ContentRules`, `FullScreen`, `FullScreenWatch`, `MainLoad`, `UrlWatch`,
+`build_content`, `compile_content_rules`, `guard_drags`,
+`harden_content_view`, `install_url_watch`, `on_click`,
+`catch_termination` (with its `Termination`), `allow_full_screen`, `place`
+and `stop`, and, only when the `test-hooks` feature is on, `wake_at`. Where
+a platform can't do what an item asks, the item does less, and its file
+says so.
+
+## Waiting for the content rules
+
+Both platforms compile the content rules by handing them to WebKit and
+waiting for its answer. The browser shows no web content before the rules
+are in place (`main.rs` exits if they don't compile), so the launch waits
+for that answer, however long it takes: the wait is woken by WebKit's
+callback, with no clock and no time limit.
+
+## Choosing the platform
+
+Exactly one platform module is compiled, chosen by the target operating
+system, and its items are re-exported, so the rest of the browser writes
+`wrapper::place` and never names a platform. The files these declarations
+load are `linux.rs` and `macos.rs` beside this module's own generated file,
+in `tangled/wrapper/`, which `build.rs` tangles from `linux.md` and
+`macos.md`.
+
+```rust
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::*;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+```
+
+## Views: building the web views, by trust
 
 Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
@@ -7,27 +91,27 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   pane and the terminals. They load only pages bundled into the browser,
   served from the browser's own `app` scheme with a strict
   Content-Security-Policy. Each gets a message bridge to Rust, and every
-  message it sends is validated (by `ipc.rs`) and dropped unless it came
+  message it sends is validated (by `ui.md`) and dropped unless it came
   from the view's own page. They never navigate away from that page, refuse
   drags from outside (D45), open no windows, have no developer tools, and
   keep no data on disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
-  policy (D20, `policy.rs`), pop-ups and downloads are refused, and each has
+  policy (D20, `viewer.md`), pop-ups and downloads are refused, and each has
   a site-data store of its own, in memory only (D46).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
 the pane and the terminals are all built through it. `tests/no_bridge.rs`
-holds this file to that: it fails if `build_content_view` ever gains a
+holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else.
 
-Two more layers sit outside this file. `main.rs` hardens each content view
-(`platform::harden_content_view`) and attaches the content-blocking rules
+Two more layers sit outside this section. `main.rs` hardens each content view
+(`wrapper::harden_content_view`) and attaches the content-blocking rules
 that keep a public page's own requests off the local network
-(`platform::ContentRules`, D60), both before the view loads anything.
+(`wrapper::ContentRules`, D60), both before the view loads anything.
 
-This file also places views in the window, names the views of pages by
+This section also places views in the window, names the views of pages by
 key, and reports clicks on them.
 
 ```rust
@@ -39,14 +123,13 @@ use tao::event_loop::EventLoopProxy;
 use wry::http::{header, Request, Response};
 use wry::{NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
-use crate::platform::{Container, MainLoad};
 use crate::testlog;
 use crate::{AppEvent, ViewEvent};
-use untitled::navigation::Navigator;
-use untitled::{ipc, layout, policy};
+use untitled::ui::ViewNavigator;
+use untitled::{ui, viewer};
 ```
 
-## The bundled pages
+### The bundled pages
 
 Bundled pages are served from the origin `app://localhost`: the `app`
 scheme, which only trusted views register, on the host `localhost`. The host
@@ -98,23 +181,22 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         concat!("default-src 'none'; style-src ", origin!(), " 'unsafe-inline'; script-src ", origin!(), " 'unsafe-inline'");
     const HTML: &str = "text/html; charset=utf-8";
     Some(match path {
-        BAR_PAGE => (include_bytes!("../assets/chrome/index.html"), HTML, PAGE_CSP),
-        PANE_PAGE => (include_bytes!("../assets/chrome/pane.html"), HTML, PAGE_CSP),
-        TERMINAL_PAGE => (include_bytes!("../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
-        "/terminal/xterm.js" => (include_bytes!("../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
+        BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
+        PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
+        "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
-            (include_bytes!("../assets/terminal/vendor/addon-fit.js"), "text/javascript", TERMINAL_CSP)
+            (include_bytes!("../../assets/terminal/vendor/addon-fit.js"), "text/javascript", TERMINAL_CSP)
         }
-        "/terminal/xterm.css" => (include_bytes!("../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
+        "/terminal/xterm.css" => (include_bytes!("../../assets/terminal/vendor/xterm.css"), "text/css", TERMINAL_CSP),
         _ => return None,
     })
 }
 ```
 
 The `include_bytes!` paths are relative to the file the macro is in. The
-generated file is `tangled/views.rs`, one level below the package root just
-as `src/views.rs` was, so `../assets/` still names the package's `assets`
-folder.
+generated file is `tangled/wrapper/mod.rs`, two levels below the package
+root, so `../../assets/` names the package's `assets` folder.
 
 `serve` answers every request on the `app` scheme. A request is served only
 if its host is `localhost` and its path is a bundled file; anything else
@@ -138,27 +220,27 @@ fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
 }
 ```
 
-## Placing views
+### Placing views
 
-The layout (`layout.md`) gives each view a rectangle in logical pixels, and
+The layout (`ui.md`) gives each view a rectangle in logical pixels, and
 views are placed in logical pixels too, so the screen's scale factor never
 enters the arithmetic. Views are built without bounds, and `main.rs` places
 each one before anything is drawn.
 
 `place_at` gives a view the size of `r` at a position that may differ from
-`r`'s own. It sets the bounds through wry and then calls `platform::place`,
+`r`'s own. It sets the bounds through wry and then calls `wrapper::place`,
 which on Linux also moves the view in its GTK container, because wry's
-bounds alone don't stay put there (`platform/linux.md`); on macOS it does
+bounds alone don't stay put there (`wrapper/linux.md`); on macOS it does
 nothing. An error from wry's `set_bounds` is ignored.
 
 ```rust
-fn place_at(view: &WebView, x: i32, y: i32, r: layout::Rect) {
+fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect) {
     let rect = wry::Rect {
         position: wry::dpi::LogicalPosition::new(x, y).into(),
         size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
     };
     let _ = view.set_bounds(rect);
-    crate::platform::place(view, x, y, r.width as i32, r.height as i32);
+    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32);
 }
 ```
 
@@ -168,16 +250,16 @@ margin. That is how hidden pages are hidden: the view is not stopped, so it
 keeps running unseen (D30).
 
 ```rust
-pub fn set_bounds(view: &WebView, r: layout::Rect) {
+pub fn set_bounds(view: &WebView, r: ui::Rect) {
     place_at(view, r.x as i32, r.y as i32, r);
 }
 
-pub fn set_bounds_offscreen(view: &WebView, r: layout::Rect) {
+pub fn set_bounds_offscreen(view: &WebView, r: ui::Rect) {
     place_at(view, -(r.width as i32) - 100, r.y as i32, r);
 }
 ```
 
-## Trusted views
+### Trusted views
 
 `build_trusted_view` builds a view on one bundled page, and is the only
 place a message bridge is made. Every part of the builder below is part of
@@ -191,7 +273,7 @@ the trusted view's contract (D7):
   terminals use it to pass the paste limit.
 - **The bridge.** Each message is turned into an event by `on_message`,
   which returns `None` to drop it; the callers pass the matching parser from
-  `ipc.rs`, which validates the message. An event is sent to the event loop
+  `ui.md`, which validates the message. An event is sent to the event loop
   only if the message also came from the view's own page: the URL wry
   reports for the sender must be exactly `page`'s URL. Every dropped
   message is logged for the tests with the page and the message's length,
@@ -199,7 +281,7 @@ the trusted view's contract (D7):
 - **Navigation.** The only navigation allowed is to the page's own URL.
   Anything else is refused and logged.
 - **Drags.** A drag that starts outside the view is refused before the
-  page sees it (`platform::guard_drags`), and logged with `name`, once for
+  page sees it (`wrapper::guard_drags`), and logged with `name`, once for
   each refused pointer motion over the view and once for a refused drop. wry's drag-and-drop handler returns `true` on the bar and the
   terminals, which blocks the system's handling of anything dropped from
   inside, too. On the pane it returns `false`, so drags that start in the
@@ -245,7 +327,7 @@ pub fn build_trusted_view(
         .with_drag_drop_handler(move |_| page != PANE_PAGE)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
     let view = container.build(builder)?;
-    crate::platform::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }));
+    crate::wrapper::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }));
     Ok(view)
 }
 ```
@@ -256,11 +338,11 @@ parser, and the event their messages become. The bar's messages become
 
 ```rust
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, BAR_PAGE, "bar", proxy, None, |raw| ipc::parse(raw).map(AppEvent::Chrome))
+    build_trusted_view(container, BAR_PAGE, "bar", proxy, None, |raw| ui::parse(raw).map(AppEvent::Chrome))
 }
 
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, PANE_PAGE, "pane", proxy, None, |raw| ipc::parse_pane(raw).map(AppEvent::Pane))
+    build_trusted_view(container, PANE_PAGE, "pane", proxy, None, |raw| ui::parse_pane(raw).map(AppEvent::Pane))
 }
 ```
 
@@ -270,8 +352,8 @@ reported like a content view's.
 
 The terminal page is told the paste size limit by its setup script, which
 defines a frozen `window.ubLimits` before the page runs. The page then
-refuses an oversized paste itself, with the same limit `ipc.rs` holds the
-messages to (`ipc::MAX_PASTE_BYTES`), so the two can't disagree.
+refuses an oversized paste itself, with the same limit `ui.md` holds the
+messages to (`ui::MAX_PASTE_BYTES`), so the two can't disagree.
 
 In a test-hooks build the setup script also carries the terminal's test
 hook, `assets/terminal/test-hooks.js`, which gives the page a
@@ -283,7 +365,7 @@ terminal from outside the page.
 ```rust
 #[cfg(feature = "test-hooks")]
 fn terminal_test_hooks() -> &'static str {
-    include_str!("../assets/terminal/test-hooks.js")
+    include_str!("../../assets/terminal/test-hooks.js")
 }
 
 #[cfg(not(feature = "test-hooks"))]
@@ -292,18 +374,18 @@ fn terminal_test_hooks() -> &'static str {
 }
 
 pub fn build_terminal(container: &Container, key: String, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ipc::MAX_PASTE_BYTES);
+    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ui::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let id = key.clone();
     let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", proxy.clone(), Some(setup), move |raw| {
-        ipc::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
+        ui::parse_terminal(raw).map(|message| AppEvent::View { key: id.clone(), event: ViewEvent::Terminal(message) })
     })?;
     report_clicks(&view, key, proxy);
     Ok(view)
 }
 ```
 
-## View keys
+### View keys
 
 Each view a page gets has a key, `PAGE#GENERATION`, and every event from
 the view carries it. A page whose view is dropped and built again gets a
@@ -330,35 +412,35 @@ fn entry_of(key: &str) -> &str {
 }
 ```
 
-## Clicks
+### Clicks
 
 A click on a content view or a terminal is reported by the platform
-(`platform::on_click`) and sent to the event loop as `Clicked`, with the
+(`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
 view's key, so `main.rs` can move the focus to it (D38).
 
 ```rust
 fn report_clicks(view: &WebView, key: String, proxy: EventLoopProxy<AppEvent>) {
-    crate::platform::on_click(view, move || {
+    crate::wrapper::on_click(view, move || {
         let _ = proxy.send_event(AppEvent::View { key: key.clone(), event: ViewEvent::Clicked });
     });
 }
 ```
 
-## Judging a content view's navigation
+### Judging a content view's navigation
 
 `judge` is called for every navigation of a content view that has a URL,
-whoever started it. It checks the URL with the request policy (`policy::check`, as not
+whoever started it. It checks the URL with the request policy (`viewer::check`, as not
 typed), logs the outcome for the tests, and returns whether the navigation
 may go ahead. A refusal is also sent to the event loop with its reason, so
 the bar can say why the page didn't go where it tried to.
 
 ```rust
 fn judge(id: &str, proxy: &EventLoopProxy<AppEvent>, url: String) -> bool {
-    let decision = policy::check(&url, false);
+    let decision = viewer::check(&url, false);
     testlog::event!("navigation", { "entry": entry_of(id), "url": url, "decision": format!("{decision:?}") });
     match decision {
-        policy::Decision::Allow => true,
-        policy::Decision::Refuse(reason) => {
+        viewer::Decision::Allow => true,
+        viewer::Decision::Refuse(reason) => {
             let event = ViewEvent::Refused(crate::reason_text(reason));
             let _ = proxy.send_event(AppEvent::View { key: id.to_string(), event });
             false
@@ -367,7 +449,7 @@ fn judge(id: &str, proxy: &EventLoopProxy<AppEvent>, url: String) -> bool {
 }
 ```
 
-## Content views
+### Content views
 
 `build_content_view` builds one content view; `id` is its view key, and
 `nav` the navigator it shares with `main.rs`. It must never get a message
@@ -397,10 +479,10 @@ What the builder adds:
   `judge`, except one WebKit reports with no request or no URL: wry 0.57.1
   then leaves the decision to WebKit's default, which allows it.
 
-Then the platform builds the view (`platform::build_content`). Where the
+Then the platform builds the view (`wrapper::build_content`). Where the
 platform follows the main frame's load (Linux), its start is reported to the
 event loop as `LoadBegan`, before the commit, and its failure ends the mark
-of the user's navigation in the navigator (`navigation.rs`).
+of the user's navigation in the navigator (`ui.md`).
 
 Last, clicks on the view are reported.
 
@@ -408,7 +490,7 @@ Last, clicks on the view are reported.
 pub fn build_content_view(
     container: &Container,
     id: String,
-    nav: Rc<RefCell<Navigator>>,
+    nav: Rc<RefCell<ViewNavigator>>,
     proxy: EventLoopProxy<AppEvent>,
 ) -> wry::Result<WebView> {
     let builder = WebViewBuilder::new()
@@ -463,7 +545,7 @@ pub fn build_content_view(
             }
         }
     };
-    let view = crate::platform::build_content(container, builder, on_load)?;
+    let view = crate::wrapper::build_content(container, builder, on_load)?;
     report_clicks(&view, id, proxy);
     Ok(view)
 }

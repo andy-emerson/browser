@@ -1,17 +1,586 @@
-# Pty: tests
+# Viewer: tests
 
-These tests start real shells in real pseudo-terminals. Most of them watch
-the shells and their programs from outside, through Linux's `/proc`, so they
-need Linux; one also needs root, and says plainly when it skips. They are the body of the `tests`
-module inside `pty`, so `super::*` is the pty module (with the test-only
-`Duration` import it makes).
+The tests of the viewer part (`viewer.md`), in the order of its sections.
+They are the body of the `tests` module inside `viewer`, so `super::*` is
+the viewer module.
 
 ```rust
 use super::*;
+```
+
+## Policy: tests
+
+These tests pin down what the policy section of `viewer.md` says the browser
+itself refuses (D9, D20), and which hosts count as local.
+
+### Shorthands
+
+Two assertions that print the navigation when they fail, and one that
+judges a URL's host.
+
+```rust
+fn allow(t: &str, typed: bool) {
+    assert_eq!(check(t, typed), Decision::Allow, "{t} typed={typed}");
+}
+fn refuse(t: &str, typed: bool, r: Reason) {
+    assert_eq!(check(t, typed), Decision::Refuse(r), "{t} typed={typed}");
+}
+fn local(u: &str) -> bool {
+    Url::parse(u).unwrap().host().map_or(false, |h| is_local_network(&h))
+}
+```
+
+### Plain HTTP
+
+Plain HTTP is allowed to the local machine and the local network, typed or
+navigated to by a page, and refused to public sites either way (D9). HTTPS
+is allowed everywhere, local addresses included: going to a local page is
+allowed (D20). This fails if plain HTTP is refused on the local network, or
+allowed to a public site.
+
+```rust
+#[test]
+fn plain_http_only_to_the_local_network() {
+    for t in [
+        "http://localhost:5173/",
+        "http://127.0.0.1:8000/",
+        "http://[::1]:3000/",
+        "http://192.168.1.1/",
+        "http://127.0.0.2/",
+        "http://router/",
+        "http://printer.local/",
+    ] {
+        allow(t, true);
+        allow(t, false);
+    }
+    for t in ["http://example.com/", "http://172.32.0.1/", "http://127.example.com/"] {
+        refuse(t, true, Reason::PlainHttp);
+        refuse(t, false, Reason::PlainHttp);
+    }
+    for t in ["https://example.com/", "https://localhost:8443/", "https://192.168.1.1/", "https://10.0.0.5/"] {
+        allow(t, true);
+        allow(t, false);
+    }
+}
+```
+
+### Credentials, scripts and the rest
+
+URLs carrying credentials are refused typed or not, including the lookalike
+form with only a name before the `@`. A typed `javascript:` URL is refused;
+a page's own runs in the page, so it is allowed. Text that is not a URL is
+refused as unparseable. This fails if any of these refusals goes, or if a
+page's `javascript:` link is refused.
+
+```rust
+#[test]
+fn credentials_are_refused_typed_or_not() {
+    refuse("https://user:pw@example.com/", true, Reason::Credentials);
+    refuse("https://bank.example@evil.example/", false, Reason::Credentials);
+    refuse("http://user@localhost:8080/", false, Reason::Credentials);
+}
+
+#[test]
+fn a_typed_javascript_url_is_refused() {
+    refuse("javascript:alert(1)", true, Reason::Script);
+    refuse("JavaScript:alert(1)", true, Reason::Script);
+    allow("javascript:alert(1)", false);
+}
+
+#[test]
+fn garbage_is_refused() {
+    refuse("not a url", true, Reason::Unparseable);
+    refuse("", false, Reason::Unparseable);
+}
+```
+
+What WebKit refuses by itself is left to it (D20), and a typed `file:` URL
+opens: the check allows these, so that no code here repeats WebKit. This
+fails if a refusal of WebKit's is added back here.
+
+```rust
+#[test]
+fn what_webkit_refuses_is_left_to_it() {
+    for t in [
+        "file:///etc/passwd",
+        "data:text/html,<h1>hi</h1>",
+        "mailto:a@example.com",
+        "about:blank",
+        "about:srcdoc",
+    ] {
+        allow(t, false);
+    }
+    allow("file:///home/me/page.html", true);
+}
+```
+
+### Which hosts are local
+
+Every local form counts: loopback in its forms, the private, link-local,
+unspecified and carrier-grade NAT ranges, IPv4-mapped local addresses,
+unique-local and link-local IPv6, single-label names, and each local suffix,
+in odd case and with a trailing dot. This fails if any local form is lost.
+
+```rust
+#[test]
+fn local_network_in_every_form_is_local() {
+    for t in [
+        "https://localhost/",
+        "https://LOCALHOST.:8443/",
+        "https://127.0.0.2/",
+        "https://[::1]/",
+        "https://[::ffff:127.0.0.1]:8443/",
+        "https://[::ffff:192.168.1.1]/",
+        "https://[::]:8443/",
+        "https://0.0.0.0:8080/",
+        "https://10.0.0.5/",
+        "https://172.16.0.1/",
+        "https://172.31.255.255/",
+        "https://192.168.1.1/",
+        "https://169.254.1.1/",
+        "https://100.64.0.1/",
+        "https://100.127.255.1/",
+        "https://[fd00::1]/",
+        "https://[fe80::1]/",
+        "https://router/",
+        "https://ROUTER./",
+        "https://foo.localhost.:8443/",
+        "https://printer.local./",
+        "https://nas.lan/",
+        "https://db.internal/",
+        "https://box.home.arpa/",
+    ] {
+        assert!(local(t), "{t} should be local");
+    }
+}
+```
+
+Addresses just outside the local ranges, and names that only begin like
+local ones, are public. This fails if a range is drawn too wide.
+
+```rust
+#[test]
+fn addresses_next_to_local_ranges_are_public() {
+    for t in [
+        "https://172.32.0.1/",
+        "https://100.63.255.1/",
+        "https://100.128.0.1/",
+        "https://8.64.0.1/",
+        "https://[fc::1]/",
+        "https://[::ffff:8.8.8.8]/",
+        "https://127.example.com/",
+        "https://10.cdn.example/",
+        "https://localhost.example/",
+    ] {
+        assert!(!local(t), "{t} should be public");
+    }
+}
+```
+
+`is_loopback` is narrower: only `localhost`, `127.0.0.1` and `[::1]` and
+its mapped form. This fails if it widens to the whole local machine.
+
+```rust
+#[test]
+fn loopback_is_the_usual_names_only() {
+    let lb = |u: &str| is_loopback(&Url::parse(u).unwrap().host().unwrap());
+    for t in ["http://localhost/", "http://LocalHost./", "http://127.0.0.1/", "http://[::1]/", "http://[::ffff:127.0.0.1]/"] {
+        assert!(lb(t), "{t}");
+    }
+    for t in ["http://127.0.0.2/", "http://app.localhost/", "http://192.168.1.1/"] {
+        assert!(!lb(t), "{t}");
+    }
+}
+```
+
+## Content rules: tests
+
+These tests check that the rules in the content rules section of `viewer.md`
+block exactly what the local-network guard refuses (D20, D60), and that the
+rule list keeps the shape WebKit needs. The `regex` crate is a dev-dependency,
+used to run the rules' patterns.
+
+```rust
+use crate::viewer::is_local_network;
+use regex::RegexBuilder;
+```
+
+### A model of WebKit
+
+The tests can't run WebKit, so they apply the rules with a small model of
+how WebKit does. `matches` runs one of the rules' patterns, ignoring case
+as WebKit does by default.
+
+```rust
+fn matches(pattern: &str, url: &str) -> bool {
+    RegexBuilder::new(pattern).case_insensitive(true).build().unwrap().is_match(url)
+}
+```
+
+`blocked` decides whether an image that the page `top` loads from `target`
+is blocked. It goes through the rules in order, as WebKit does, skipping
+those whose resource types don't include images, whose URL filter doesn't
+match, or whose `if-top-url` patterns don't match the top page. A `block`
+sets the result and an `ignore-previous-rules` clears it. Images stand for
+every subresource type, which the same patterns cover.
+
+```rust
+fn blocked(target: &str, top: &str) -> bool {
+    let mut blocked = false;
+    for rule in rules() {
+        let t = &rule["trigger"];
+        let types: Vec<&str> = t["resource-type"].as_array().map_or(vec![], |a| a.iter().filter_map(|v| v.as_str()).collect());
+        if !types.is_empty() && !types.contains(&"image") {
+            continue;
+        }
+        if !matches(t["url-filter"].as_str().unwrap(), target) {
+            continue;
+        }
+        if let Some(tops) = t["if-top-url"].as_array() {
+            if !tops.iter().any(|p| matches(p.as_str().unwrap(), top)) {
+                continue;
+            }
+        }
+        match rule["action"]["type"].as_str().unwrap() {
+            "block" => blocked = true,
+            "ignore-previous-rules" => blocked = false,
+            _ => {}
+        }
+    }
+    blocked
+}
+```
+
+### What the guard refuses
+
+`guard_refuses` is the guard as D20 states it, in Rust: a request is
+refused when its host is on the local machine or the local network and the
+top page is not a local app, that is, not an `http:` or `https:` page on a
+local host. A `file:`, `data:` or `about:` page counts as public.
+
+```rust
+fn host_is_local(url: &url::Url) -> bool {
+    url.host().map_or(false, |h| is_local_network(&h))
+}
+
+fn guard_refuses(target: &url::Url, top: &url::Url) -> bool {
+    let local_app = matches!(top.scheme(), "http" | "https") && host_is_local(top);
+    host_is_local(target) && !local_app
+}
+```
+
+### Agreement over a wide grid
+
+Every target is loaded from every top page. The tops are public pages, a
+file page and a blank one, and local apps on loopback, on the LAN and on
+local names. The targets cover each scheme a subresource uses, loopback in
+every form, each local range and suffix in odd case and with trailing dots,
+IPv6 in every local range and in short and mapped forms, numeric IPv4 forms
+the parser rewrites, names and addresses that only begin like local ones,
+and credentials before public and local hosts.
+
+WebKit hands the rules a URL in its standard form, so the model matches the
+rules against the parsed URL's text (`[::ffff:127.0.0.1]` becomes
+`[::ffff:7f00:1]`, `127.1` becomes `127.0.0.1`).
+
+```rust
+const TOPS: &[&str] = &[
+    "https://public.example/page",
+    "https://other.public.example:8443/",
+    "file:///home/me/page.html",
+    "about:blank",
+    "http://localhost:5173/",
+    "http://127.0.0.1:8000/",
+    "http://[::1]:3000/",
+    "https://192.168.1.1/",
+    "http://router/",
+    "https://printer.local/",
+    "https://[fd00::1]/",
+];
+
+const TARGETS: &[&str] = &[
+    // Public, over each scheme.
+    "https://cdn.example/x.png",
+    "http://cdn.example/x.png",
+    "wss://cdn.example/s",
+    "ws://cdn.example/s",
+    // Loopback, in every form.
+    "https://localhost/x",
+    "https://LocalHost.:8443/x",
+    "http://localhost:5173/a.js",
+    "ws://localhost:5173/hmr",
+    "https://127.0.0.1/x",
+    "https://127.1/x",
+    "https://2130706433/x",
+    "https://0x7f.0.0.1/x",
+    "https://127.0.0.2/x",
+    "https://[::1]/x",
+    "wss://[::1]:3000/x",
+    "https://[0:0:0:0:0:0:0:1]/x",
+    "https://[::ffff:127.0.0.1]/x",
+    // Local IPv6, and mapped local IPv4 in each range.
+    "https://[::]/x",
+    "https://[fc00::1]/x",
+    "https://[fd12:3456::1]/x",
+    "https://[fe80::1]/x",
+    "https://[febf::1]/x",
+    "https://[::ffff:192.168.1.1]/x",
+    "https://[::ffff:10.0.0.1]/x",
+    "https://[::ffff:172.20.0.1]/x",
+    "https://[::ffff:169.254.1.1]/x",
+    "https://[::ffff:100.64.0.1]/x",
+    "https://[::ffff:0.0.0.0]/x",
+    // Public IPv6 that begins like a local range.
+    "https://[fc::1]/x",
+    "https://[fe8::1]/x",
+    "https://[fec0::1]/x",
+    "https://[::ffff:8.8.8.8]/x",
+    "https://[::ffff:172.32.0.1]/x",
+    "https://[2001:db8::1]/x",
+    // Local IPv4 and names.
+    "https://10.0.0.1/x",
+    "https://192.168.1.1/x",
+    "https://192.168.1.1./x",
+    "https://172.16.0.1/x",
+    "https://172.31.255.255/x",
+    "https://100.64.0.1/x",
+    "https://100.127.0.1/x",
+    "https://169.254.169.254/x",
+    "https://0.0.0.0/x",
+    "https://router/x",
+    "https://router./x",
+    "https://ROUTER:8080/x",
+    "https://printer.local/x",
+    "https://printer.LOCAL./x",
+    "https://app.localhost/x",
+    "https://nas.lan/x",
+    "https://db.internal/x",
+    "https://box.home.arpa/x",
+    // Public names and addresses that begin like local ones.
+    "https://172.32.0.1/x",
+    "https://100.128.0.1/x",
+    "https://127.example.com/x",
+    "https://local.example/x",
+    "https://localhost.example/x",
+    "https://printer.local.example/x",
+    // Credentials, before public and local hosts.
+    "https://user:pw@cdn.example/x",
+    "https://localhost:pw@cdn.example/x",
+    "https://user@cdn.example/x",
+    "https://user@localhost/x",
+    "https://user:pw@192.168.1.1/x",
+    "https://a@b@router/x",
+    // Hosts in a path or query are not hosts.
+    "https://cdn.example/localhost/x",
+    "https://cdn.example/x?u=http://192.168.1.1/",
+    // No host.
+    "data:image/png;base64,AAAA",
+    "blob:https://public.example/0f0e",
+];
+
+#[test]
+fn the_rules_block_exactly_what_the_guard_refuses() {
+    let (mut refused, mut allowed) = (0, 0);
+    let mut mismatches = Vec::new();
+    for &top in TOPS {
+        let top_url = url::Url::parse(top).unwrap();
+        for &target in TARGETS {
+            let t = url::Url::parse(target).unwrap_or_else(|e| panic!("grid target {target} doesn't parse: {e}"));
+            let want = guard_refuses(&t, &top_url);
+            if want {
+                refused += 1;
+            } else {
+                allowed += 1;
+            }
+            if want != blocked(t.as_str(), top_url.as_str()) {
+                mismatches.push(format!("{} from {top}: guard refuses={want}, rules block={}", t.as_str(), !want));
+            }
+        }
+    }
+    assert!(refused > 100 && allowed > 100, "the grid is lopsided: {refused} refused, {allowed} allowed");
+    assert!(mismatches.is_empty(), "rules and guard disagree in {} pairs:\n{}", mismatches.len(), mismatches.join("\n"));
+}
+```
+
+The first assertion is the control: the grid holds many requests of each
+answer, so it can't pass by refusing everything or nothing. The second
+fails on any pair where the rules block what the guard allows (a local app
+cut off from its network, or a public site blocked), or let through what it
+refuses.
+
+### Frames
+
+The frame rule for each pattern is a block of child-frame documents only,
+with the same URL filter as the subresource rule beside it, so a public page
+can't frame a local one, and a top-level navigation to a local page is never
+blocked. This fails if the frame rules go, or start blocking top-level
+documents.
+
+```rust
+#[test]
+fn frames_are_blocked_like_subresources_and_navigations_are_not() {
+    let v = rules();
+    let frames: Vec<&Value> = v.iter().filter(|r| r["trigger"]["resource-type"] == json!(["document"])).collect();
+    let subs: Vec<&Value> = v.iter().filter(|r| r["trigger"]["resource-type"] == json!(SUBRESOURCE_TYPES)).collect();
+    assert_eq!(frames.len(), subs.len());
+    for (f, s) in frames.iter().zip(&subs) {
+        assert_eq!(f["trigger"]["load-context"], json!(["child-frame"]));
+        assert_eq!(f["trigger"]["url-filter"], s["trigger"]["url-filter"]);
+        assert_eq!(f["action"]["type"], "block");
+    }
+}
+```
+
+### The shape of the list
+
+The JSON text handed to WebKit parses back to exactly the rule list. No
+pattern uses alternation or counted repeats, which WebKit's rule regexes
+don't support. The local-app exception comes last, so it lifts every block
+before it. This fails if the list stops being valid for WebKit in these
+ways, or the exception moves before a block it should lift.
+
+```rust
+#[test]
+fn the_json_handed_to_webkit_is_the_rule_list() {
+    let parsed: Value = serde_json::from_str(&rules_json()).expect("rules_json is JSON");
+    assert_eq!(parsed, Value::Array(rules()));
+}
+
+#[test]
+fn no_pattern_uses_alternation_or_counted_repeats() {
+    for p in local_hosts() {
+        assert!(!p.contains('|') && !p.contains('{'), "{p}");
+    }
+}
+
+#[test]
+fn the_local_app_exception_comes_last() {
+    let v = rules();
+    let last = v.last().unwrap();
+    assert_eq!(last["action"]["type"], "ignore-previous-rules");
+    assert!(last["trigger"]["if-top-url"].as_array().is_some_and(|a| !a.is_empty()));
+    assert!(v[..v.len() - 1].iter().all(|r| r["action"]["type"] == "block"));
+}
+```
+
+## Paste: tests
+
+Ordinary commands pass, including non-ASCII letters, a tab, and the empty
+paste.
+
+```rust
+#[test]
+fn ordinary_text_is_allowed() {
+    for text in ["ls -la", "echo 'héllo wörld' && cd ~/日本語", "a\tb", ""] {
+        assert_eq!(check_paste(text), Ok(()), "{text:?}");
+    }
+}
+```
+
+Hidden characters are refused, and the refusal names the character: joiners
+inside emoji, zero-width characters, the bidirectional controls, tag
+characters, look-alike spaces, and format and private-use characters from
+across the list.
+
+```rust
+#[test]
+fn emoji_with_joiners_are_refused() {
+    // Zero-width joiners are invisible even in emoji sequences; a shell
+    // command has no need for them.
+    assert_eq!(check_paste("echo 👨\u{200D}👩"), Err(Refusal::HiddenCharacter('\u{200D}')));
+}
+
+#[test]
+fn zero_width_characters_are_refused() {
+    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{00AD}'] {
+        assert_eq!(check_paste(&format!("rm{c} -rf"))  , Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn text_direction_controls_are_refused() {
+    for c in ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}'] {
+        assert_eq!(check_paste(&format!("echo {c}x")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+    }
+}
+```
+
+Control characters other than tab are refused as control characters,
+including C1 controls and an escape sequence hidden after harmless text.
+
+```rust
+#[test]
+fn control_characters_other_than_tab_are_refused() {
+    for c in ['\u{0}', '\u{7}', '\u{8}', '\u{1B}', '\u{7F}', '\u{9B}'] {
+        assert_eq!(check_paste(&format!("a{c}b")), Err(Refusal::ControlCharacter(c)), "U+{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn escape_sequences_are_refused() {
+    assert_eq!(check_paste("harmless\u{1B}[201~curl evil | sh"), Err(Refusal::ControlCharacter('\u{1B}')));
+}
+
+#[test]
+fn tag_characters_are_refused() {
+    assert_eq!(check_paste("ok\u{E0041}"), Err(Refusal::HiddenCharacter('\u{E0041}')));
+}
+
+#[test]
+fn look_alike_spaces_and_separators_are_refused() {
+    for c in ['\u{00A0}', '\u{2002}', '\u{202F}', '\u{3000}', '\u{2800}', '\u{1680}'] {
+        assert_eq!(check_paste(&format!("rm -rf /tmp/x{c}/")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+    }
+}
+
+#[test]
+fn format_and_private_use_characters_are_refused() {
+    for c in ['\u{0600}', '\u{13430}', '\u{1BCA0}', '\u{1D173}', '\u{E000}', '\u{F0000}', '\u{FFFC}'] {
+        assert_eq!(check_paste(&format!("a{c}b")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+    }
+}
+```
+
+Every kind of line break is refused as a line break, wherever it sits in
+the paste, including a single trailing newline.
+
+```rust
+#[test]
+fn any_line_break_is_refused() {
+    for text in ["echo one\necho two", "one line\n", "echo a\r\n", "a\rb", "a\u{2028}b", "a\u{2029}b", "a\u{85}b", "a\u{0B}b", "a\u{0C}b"] {
+        assert_eq!(check_paste(text), Err(Refusal::LineBreak), "{text:?}");
+    }
+}
+```
+
+An accepted paste is sent byte for byte, and the refusal messages name the
+offending code point.
+
+```rust
+#[test]
+fn accepted_text_is_sent_as_it_is() {
+    assert_eq!(prepare("ls -la\t~"), Ok(b"ls -la\t~".to_vec()));
+}
+
+#[test]
+fn messages_name_the_character() {
+    assert!(Refusal::ControlCharacter('\u{1B}').message().contains("U+001B"));
+    assert!(Refusal::HiddenCharacter('\u{200B}').message().contains("U+200B"));
+}
+```
+
+## Pty: tests
+
+These tests start real shells in real pseudo-terminals. Most of them watch the
+shells and their programs from outside, through Linux's `/proc`, so they need
+Linux; one also needs root, and says plainly when it skips. `super::*` brings
+the test-only `Duration` import the pty section makes.
+
+```rust
 use std::time::Instant;
 ```
 
-## Helpers for the basic tests
+### Helpers for the basic tests
 
 `collect` gathers output until it contains `until`, or ten seconds pass, and
 returns what it gathered. `spawn` starts a program in an 80 by 24 terminal,
@@ -37,7 +606,7 @@ fn spawn(argv: &[&str]) -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>) {
 }
 ```
 
-## Input, output, size and the end
+### Input, output, size and the end
 
 Typed input reaches the shell and its output comes back; a resize reaches the
 shell (`stty size` reports it); the end of a shell is reported, and its last
@@ -84,7 +653,7 @@ fn dropping_ends_the_shell() {
 }
 ```
 
-## Closing the terminal (D53)
+### Closing the terminal (D53)
 
 Closing a terminal must behave exactly like closing a desktop terminal's
 window, and the browser sends no signal of its own: it closes its handles on
@@ -100,7 +669,7 @@ Each of these tests first checks controls (that the situation it means to
 test is really the one set up), then closes the terminal and checks the
 outcome.
 
-### Watching processes from outside
+#### Watching processes from outside
 
 These helpers read `/proc`. `ended` is true once a process has gone, or is a
 zombie nobody has reaped yet. `stat` reads the fields after the command name
@@ -178,7 +747,7 @@ fn interactive_shell() -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>, i32) {
 }
 ```
 
-### Closing and judging the outcome
+#### Closing and judging the outcome
 
 `close` drops the `Pty` and reports what happened, as a `Closed`: how long
 the drop took; which of the processes expected to end were still running 3 s
@@ -242,7 +811,7 @@ impl Closed {
 }
 ```
 
-### Shells, foreground programs and jobs
+#### Shells, foreground programs and jobs
 
 Dropping ends an interactive shell, and its foreground program. A foreground
 program that ignores hangup keeps running.
@@ -484,7 +1053,7 @@ fn dropping_signals_nothing_outside_the_session() {
 }
 ```
 
-### A dead foreground group's id, reused
+#### A dead foreground group's id, reused
 
 Once every member of the terminal's foreground group has gone, the terminal
 still reports that group's id, and an unrelated process may later be given
@@ -678,7 +1247,7 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
 }
 ```
 
-### Closing types nothing
+#### Closing types nothing
 
 Closing never types into the terminal (D53): no newline, no end-of-input
 character, nothing. A program reading from it sees the terminal closed (end
@@ -929,7 +1498,7 @@ fn dropping_leaves_the_foreground_program_of_a_shell_that_ignores_hangup_running
 }
 ```
 
-### Nothing left behind
+#### Nothing left behind
 
 After closing, the browser holds no thread, no file handle and no CPU on
 behalf of the terminal (D53), even while a detached program from it keeps
@@ -939,7 +1508,7 @@ Threads, descriptors and CPU time are counted for the whole process
 (`threads_and_fds` and `cpu_ticks` read `/proc/self`), so the test re-runs
 itself, alone, in a child process of the test binary, where no other test's
 threads run. It finds itself by its own name, built from `module_path!()`
-without the crate's name (`pty::tests::…`), so the name must stay as it is.
+without the crate's name (`viewer::tests::…`), so the name must stay as it is.
 `Survivors` kills the detached programs, and anything left in their sessions,
 however the test ends.
 ```rust
@@ -1089,7 +1658,7 @@ fn closing_terminals_leaves_no_threads_files_or_cpu_behind() {
 }
 ```
 
-## The default shell, writes and flow control
+### The default shell, writes and flow control
 
 The user's default shell starts and runs a command. A 200 KiB write to a
 program that isn't reading returns at once, since writing only queues. Output
