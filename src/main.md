@@ -651,27 +651,30 @@ impl Browser {
 }
 ```
 
-A resize arranges the views for the window's new size, and logs that size
-with the bounds the bar and the selected row's left (or only) view actually
-got, for the tests.
+A resize arranges the views for the window's new size. For the tests, it
+also logs that size with the bounds the bar and the selected row's left (or
+only) view actually got; that is worked out only when logging is on, so a
+plain build, where it never is, does none of it.
 
 ```rust
 impl Browser {
     fn resized(&mut self, physical: PhysicalSize<u32>) {
-        let logical: LogicalSize<u32> = physical.to_logical(self.window.scale_factor());
         self.arrange();
-        let left = self
-            .shown()
-            .first()
-            .and_then(|id| self.running.get(id))
-            .and_then(|r| applied_bounds(&self.window, r.view()));
-        testlog::event!(
-            "layout",
-            {
-                "width": logical.width, "height": logical.height,
-                "bar": applied_bounds(&self.window, &self.bar), "content": left,
-            },
-        );
+        if testlog::enabled() {
+            let logical: LogicalSize<u32> = physical.to_logical(self.window.scale_factor());
+            let left = self
+                .shown()
+                .first()
+                .and_then(|id| self.running.get(id))
+                .and_then(|r| applied_bounds(&self.window, r.view()));
+            testlog::write(
+                "layout",
+                serde_json::json!({
+                    "width": logical.width, "height": logical.height,
+                    "bar": applied_bounds(&self.window, &self.bar), "content": left,
+                }),
+            );
+        }
     }
 }
 ```
