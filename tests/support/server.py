@@ -380,7 +380,8 @@ else ask();
 # every form of local address, over HTTPS (so mixed-content blocking, WebKit's,
 # can't be what refuses them), and the same kinds to a public server as the
 # positive control. Paths: /sub/<kind>-<host> and /sub/ctl-<kind>. Then an
-# image and a WebSocket to a public site over plain HTTP, which are refused.
+# image and a WebSocket to a public site, and an image, a WebSocket and a
+# fetch to localhost, over plain HTTP, which are refused.
 LOCAL_TARGETS = [("localhost", 8443), ("127.0.0.1", 8443), ("192.168.77.1", 8443), ("nas", 8443),
                  ("printer.local", 8443), ("router.lan", 8443), ("svc.internal", 8443), ("box.home.arpa", 8443)]
 REQUEST_KINDS = ["img", "script", "fetch", "iframe", "wss"]
@@ -403,7 +404,10 @@ PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + 
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
     + ['<img src="http://public.test:8080/sub/http-from-public">',
-       '<script>try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}</script>'])
+       '<script>try { new WebSocket("ws://public.test:8080/sub/ws-from-public"); } catch (e) {}</script>',
+       '<img src="http://localhost:8080/sub/http-local-from-public">',
+       '<script>try { new WebSocket("ws://localhost:8080/sub/ws-local-from-public"); } catch (e) {}</script>',
+       '<script>fetch("http://localhost:8080/sub/fetch-local-from-public").catch(() => {});</script>'])
 
 
 def pdf_bytes():

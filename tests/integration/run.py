@@ -553,8 +553,13 @@ def scenario_local_network_guard():
             reached = [k for k in REQUEST_KINDS if f"/sub/{k}-{host}" in p]
             check(f"a public page's own requests ({', '.join(REQUEST_KINDS)}) never reach {host}",
                   reached == [], reached)
-        for refused in ["/sub/http-from-public", "/sub/ws-from-public"]:
-            check(f"a public page's plain-HTTP request to a public site never reaches it: {refused}", refused not in p, p)
+        # With no block rules, only the image to localhost gets through: WebKit's
+        # mixed-content blocking stops the others too (seen when the rules were
+        # removed for a check), so for them these checks hold even without the guard.
+        for refused in ["/sub/http-from-public", "/sub/ws-from-public", "/sub/http-local-from-public",
+                        "/sub/ws-local-from-public", "/sub/fetch-local-from-public"]:
+            check(f"a public page's plain-HTTP request (to a public site, or localhost) never reaches it: {refused}",
+                  refused not in p, p)
 
         reset_server_log()
         run_browser("http://localhost:8080/local-to-lan", ms=5000)
