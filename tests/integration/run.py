@@ -134,31 +134,67 @@ def events(log):
 RETRIES = []
 
 
-def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, _retry=True):
-    """Runs the browser to completion and returns its event log path.
-
-    If GTK can't connect to the virtual display at start-up (a flake of the
-    test display, before any browser code runs), the run is retried once and
-    the retry is reported."""
+def launch(extra, binary=None, data_dir=None, ms=60000, cwd=None, err=None):
+    """Starts the browser (BIN, or `binary`) under dbus-run-session in its own
+    session, with a clean environment, its test log and data folder, an exit
+    time of `ms` (60 s by default, so a run stopped from outside can't end
+    by itself first) and `extra`; its stderr goes to `err` if given. Returns
+    (the process, the test log's path)."""
     log = WORK / f"events-{time.time_ns()}.log"
     env = clean_env({
         "UB_TEST_LOG": str(log),
         "UB_DATA_DIR": str(data_dir or (WORK / f"data-{time.time_ns()}")),
         "UB_EXIT_AFTER_MS": str(ms),
-        **({"UB_START_URL": start_url} if start_url else {}),
-        **(extra or {}),
+        **extra,
     })
+    proc = subprocess.Popen(["dbus-run-session", "--", str(binary or BIN)], env=env, cwd=cwd or str(WORK),
+                            stdout=subprocess.DEVNULL, stderr=open(err, "w") if err else subprocess.DEVNULL,
+                            start_new_session=True)
+    return proc, log
+
+
+def stop(proc, first=15):
+    """Ends a launch that is still running (`first`, SIGTERM by default, to
+    its session, then SIGKILL), and waits for its window to go. A scenario
+    whose check reads the files after a signal of its own passes 9, so the
+    browser can't save on the way out."""
+    if proc.poll() is None:
+        os.killpg(proc.pid, first)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 9)
+            proc.wait(timeout=10)
+    for _ in range(50):
+        if not xdo("search", "--name", "Untitled Browser"):
+            break
+        time.sleep(0.1)
+
+
+def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, stop_after=False, _retry=True):
+    """Runs the browser to completion and returns its event log path.
+
+    With `stop_after`, the run is ended as soon as `during` returns, by
+    SIGTERM to the browser's process (a quit, as the signals scenario
+    checks: it saves and logs "quit", not "exit"), rather than at `ms`.
+
+    If GTK can't connect to the virtual display at start-up (a flake of the
+    test display, before any browser code runs), the run is retried once and
+    the retry is reported."""
     err = WORK / f"stderr-{time.time_ns()}.log"
-    proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=cwd or str(WORK),
-                            stdout=subprocess.DEVNULL, stderr=open(err, "w"))
+    proc, log = launch({**({"UB_START_URL": start_url} if start_url else {}), **(extra or {})},
+                       data_dir=data_dir, ms=ms, cwd=cwd, err=err)
     if during:
         during()
+        pid = browser_pid(proc.pid, timeout=1) if stop_after and proc.poll() is None else None
+        if pid:
+            os.kill(pid, 15)
     code = proc.wait(timeout=ms / 1000 + 30)
     ev = events(log)
     if code != 0 and _retry and GTK_FLAKE in err.read_text(errors="replace"):
         RETRIES.append(start_url)
         time.sleep(1)
-        return run_browser(start_url, ms, data_dir, extra, during, cwd, _retry=False)
+        return run_browser(start_url, ms, data_dir, extra, during, cwd, stop_after, _retry=False)
     if code != 0 or not any(e["event"] == "content-rules-installed" for e in ev):
         panic = [l for l in err.read_text(errors="replace").splitlines() if "panicked" in l or "RUST_BACKTRACE" in l]
         ART.mkdir(parents=True, exist_ok=True)
@@ -2228,15 +2264,9 @@ def scenario_signals():
         sig = getattr(sigmod, name)
         data = WORK / f"signal-{name}-{time.time_ns()}"
         f = data / "navigator.toml"
-        log = WORK / f"events-{time.time_ns()}.log"
-        env = clean_env({
-            "UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
-            # A far exit time, so the run can't end by itself during the check.
-            "UB_EXIT_AFTER_MS": "60000",
-            **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"})),
-        })
-        proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        proc, log = launch({"UB_TEST_SHELL": BASH,
+                            **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}))},
+                           data_dir=data)
         seen = {"pid": None, "title": False, "file_before": "", "code": None, "secs": None, "gone": False}
         try:
             seen["pid"] = pid = browser_pid(proc.pid)
@@ -2258,13 +2288,7 @@ def scenario_signals():
                 st = proc_state(pid)
                 seen["gone"] = st is None or st == "Z"
         finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, 9)
-                proc.wait(timeout=10)
-            for _ in range(50):
-                if not xdo("search", "--name", "Untitled Browser"):
-                    break
-                time.sleep(0.1)
+            stop(proc, 9)
         final = f.read_text() if f.exists() else ""
         # Controls: the browser's process was found; the page's title reached
         # the browser; before the signal the file held the page but not its
@@ -2309,12 +2333,8 @@ def signal_during_startup(delay, _retry=True):
     retried once and the retry reported. Any other non-zero exit is kept."""
     import signal as sigmod
     data = WORK / f"sig-start-{time.time_ns()}"
-    log = WORK / f"events-{time.time_ns()}.log"
-    env = clean_env({"UB_TEST_LOG": str(log), "UB_DATA_DIR": str(data), "UB_TEST_SHELL": BASH,
-                     "UB_EXIT_AFTER_MS": "60000"})
     err = WORK / f"stderr-{time.time_ns()}.log"
-    proc = subprocess.Popen(["dbus-run-session", "--", str(BIN)], env=env, cwd=str(WORK),
-                            stdout=subprocess.DEVNULL, stderr=open(err, "w"), start_new_session=True)
+    proc, log = launch({"UB_TEST_SHELL": BASH}, data_dir=data, err=err)
     seen = {"pid": None, "caught_at_send": None, "sent_after": None, "code": None, "secs": None}
     try:
         want, end = os.path.realpath(BIN), time.time() + 10
@@ -2346,13 +2366,7 @@ def signal_during_startup(delay, _retry=True):
             except subprocess.TimeoutExpired:
                 pass
     finally:
-        if proc.poll() is None:
-            os.killpg(proc.pid, 9)
-            proc.wait(timeout=10)
-        for _ in range(50):
-            if not xdo("search", "--name", "Untitled Browser"):
-                break
-            time.sleep(0.1)
+        stop(proc, 9)
     stderr = err.read_text(errors="replace") if err.exists() else ""
     if seen["code"] not in (0, None) and _retry and GTK_FLAKE in stderr:
         RETRIES.append(f"signal at startup ({delay})")
