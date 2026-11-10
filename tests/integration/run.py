@@ -8,8 +8,10 @@ browser logged (UB_TEST_LOG). Requires root, Xvfb, xdotool, ImageMagick
 tests/support/setup-linux.sh.
 
 Usage: tests/integration/run.py [scenario ...]   (default: all)
-Exits non-zero if any check fails. Screenshots go to $UB_ARTIFACTS
-(default /tmp/ub-artifacts). Callers need no lock: run it as it is, as many
+Exits non-zero if any check fails. Screenshots and crash logs go to the
+run's own artifacts folder, which the run prints: kept (moved to
+/tmp/ub-artifacts/<run>) if a check failed, removed if all passed. Set
+$UB_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
 times at once as wanted, alongside builds and `cargo test`.
 
 The browser's test hooks (UB_TEST_SCRIPT, UB_EXIT_AFTER_MS and the rest) are
@@ -22,10 +24,10 @@ also builds and copies the T1 spike's drag source
 scenario drags text from. The M5 scenarios (upload, clipboard,
 permissions) also need xclip.
 
-Runs are isolated, so two can't collide. The builds come first, outside any
-lock of ours (Cargo locks its target folder), and the scenarios run the
-copies, so another build can't change them mid-run. Then the run waits for
-one of two slots (SLOTS: two at most, as the machine has two cores and some
+Runs are isolated, so two can't collide. The builds come first, each run's
+builds and copies under one build lock (BUILD_LOCK), so a run copies the
+binaries it built, and the scenarios run the copies, so another build can't
+change them mid-run. Then the run waits for one of two slots (SLOTS: two at most, as the machine has two cores and some
 scenarios have timing windows) and moves into its own network and mount
 namespaces: its own loopback with its own test server on 8080 and 8443, its
 own /etc/hosts holding the test hosts' line (public.test, other.test and a
@@ -65,11 +67,9 @@ BUILT_BIN = TARGET / "debug" / "untitled-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
 BUILT_DRAG_SOURCE = TARGET / "debug" / "examples" / "spike_pane_drag"
 CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
-ART = Path(os.environ.get("UB_ARTIFACTS", "/tmp/ub-artifacts"))
 DISPLAY = None  # set by start_display()
-# The two run slots. The first is the lock callers used to wrap whole runs
-# in, so a run of an older run.py under `flock` still counts as one of two.
-SLOTS = [Path("/home/claude/.ub-integration.lock.2"), Path("/home/claude/.ub-integration.lock")]
+SLOTS = [Path("/home/claude/.ub-integration.slot1"), Path("/home/claude/.ub-integration.slot2")]
+BUILD_LOCK = Path("/home/claude/.ub-integration.build")
 LONG_HOST = "accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789abcdef.public.test"
 HOSTS_LINE = f"127.0.0.1 public.test other.test {LONG_HOST}\n"
 
@@ -79,6 +79,7 @@ SERVER_LOG = WORK / "server.log"
 BIN = WORK / "untitled-browser"
 PLAIN_BIN = WORK / "untitled-browser-plain"
 DRAG_SOURCE = WORK / "spike_pane_drag"
+ART = Path(os.environ.get("UB_ARTIFACTS", WORK / "artifacts"))
 results = []
 
 
@@ -5120,28 +5121,24 @@ SCENARIOS = {
 }
 
 
-def build():
-    """Builds the plain binary and copies it to PLAIN_BIN, then builds the
-    test-hooks binary and copies it to BIN. If the test-hooks build fails,
-    that is a failed check, and the scenarios run the plain binary left in
-    the target folder (whose hooks, if it still has them, let them run).
-    Cargo locks its target folder for each build, and the run keeps its own
-    copies, so builds need no lock of ours: except that, until every caller
-    runs this run.py, a run of an older one (which runs the target folder's
-    binary throughout, under SLOTS[1]) must not have it rebuilt, so builds
-    wait for that lock (shared) unless this run holds it."""
-    guard = None
-    if HELD.get("slot") != SLOTS[1]:
-        guard = open(SLOTS[1], "a")
-        fcntl.flock(guard, fcntl.LOCK_SH)
-    try:
-        plain = subprocess.run(["cargo", "build", "--bin", "untitled-browser"], cwd=ROOT,
+def build(src=ROOT):
+    """Builds the plain binary (in `src`, a checkout) and copies it to
+    PLAIN_BIN, then builds the test-hooks binary and copies it to BIN. If
+    the test-hooks build fails, that is a failed check, and the scenarios
+    run the plain binary left in the target folder (whose hooks, if it still
+    has them, let them run). The builds and copies hold BUILD_LOCK, so no
+    other run's build lands in the target folder between a build and its
+    copy."""
+    env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
+    with open(BUILD_LOCK, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        plain = subprocess.run(["cargo", "build", "--bin", "untitled-browser"], cwd=src, env=env,
                                capture_output=True, text=True)
         check("the plain binary builds", plain.returncode == 0, plain.stderr[-2000:])
         if plain.returncode == 0:
             shutil.copy2(BUILT_BIN, PLAIN_BIN)
         hooks = subprocess.run(["cargo", "build", "--bin", "untitled-browser", "--features", TEST_HOOKS_FEATURE],
-                               cwd=ROOT, capture_output=True, text=True)
+                               cwd=src, env=env, capture_output=True, text=True)
         check(f"the test-hooks binary builds (cargo build --features {TEST_HOOKS_FEATURE})", hooks.returncode == 0,
               hooks.stderr[-600:])
         HOOKS_BUILT["ok"] = hooks.returncode == 0
@@ -5150,7 +5147,7 @@ def build():
         # tests/test_hooks.rs in the test-hooks build: it holds every hook, so the
         # plain build's search for them (in `cargo test`) can't pass vacuously.
         t = subprocess.run(["cargo", "test", "--features", TEST_HOOKS_FEATURE, "--test", "test_hooks"],
-                           cwd=ROOT, capture_output=True, text=True)
+                           cwd=src, env=env, capture_output=True, text=True)
         check(f"the test-hooks build holds every hook (cargo test --features {TEST_HOOKS_FEATURE} --test test_hooks)",
               t.returncode == 0, (t.stdout + t.stderr)[-1500:])
         if hooks.returncode != 0:
@@ -5158,14 +5155,11 @@ def build():
             print("     (running the scenarios with the plain binary)")
         # The outside-drops scenario's drag source: the T1 spike, as a second
         # program.
-        source = subprocess.run(["cargo", "build", "--example", DRAG_SOURCE.name], cwd=ROOT,
+        source = subprocess.run(["cargo", "build", "--example", DRAG_SOURCE.name], cwd=src, env=env,
                                 capture_output=True, text=True)
         check("the drag source (T1 spike) builds", source.returncode == 0, source.stderr[-600:])
         if source.returncode == 0:
             shutil.copy2(BUILT_DRAG_SOURCE, DRAG_SOURCE)
-    finally:
-        if guard:
-            guard.close()
 
 
 HOOKS_BUILT = {"ok": False}
@@ -5227,7 +5221,11 @@ def start_display():
     xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1400x900x24"], pass_fds=(w,),
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.close(w)
-    DISPLAY = ":" + os.read(r, 16).decode().strip()
+    number = os.read(r, 16).decode().strip()
+    if not number:
+        print(f"FAIL Xvfb could not start (exit {xvfb.wait()}): no display, so no scenario can run")
+        sys.exit(1)
+    DISPLAY = ":" + number
     xvfb.displayfd = r  # left open: Xvfb exits if the pipe's reader goes
     XENV["DISPLAY"] = X_ENV["DISPLAY"] = DISPLAY
     return xvfb
@@ -5244,10 +5242,24 @@ def start_server():
     return server
 
 
+def keep_artifacts(keep):
+    """Where the run's artifacts are left: ART if the caller chose it, else
+    moved out of the run folder if `keep`, else nowhere (removed)."""
+    if "UB_ARTIFACTS" in os.environ:
+        return ART
+    if keep and ART.exists():
+        dest = Path("/tmp/ub-artifacts") / WORK.name
+        dest.parent.mkdir(exist_ok=True)
+        shutil.move(ART, dest)
+        return dest
+    return "none kept (all checks passed)" if not keep else "none written"
+
+
 def main():
     names = sys.argv[1:] or list(SCENARIOS)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so the run folder is removed
     procs = []
+    print(f"Run folder {WORK}, artifacts in {ART} while it runs")
     try:
         build()
         take_slot()
@@ -5259,8 +5271,9 @@ def main():
     finally:
         for p in procs:
             p.terminate()
+        failed = [r for r in results if not r[1]]
+        print(f"\nArtifacts: {keep_artifacts(bool(failed) or sys.exc_info()[0] is not None)}")
         shutil.rmtree(WORK, ignore_errors=True)
-    failed = [r for r in results if not r[1]]
     if RETRIES:
         print(f"\nRetried after a display start-up failure: {RETRIES}")
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
