@@ -835,11 +835,6 @@ def pane_pages(detail):
     return [p for r in detail.get("rows", []) for p in [r.get("left"), r.get("right")] if p]
 
 
-def pane_titles(ev):
-    """Every page title the pane was sent, in order."""
-    return [p.get("title") for e in ev if e["event"] == "pane" for p in pane_pages(e["detail"])]
-
-
 def scenario_chrome_lock():
     """D7: the chrome view refuses to leave its bundled page."""
     reset_server_log()
