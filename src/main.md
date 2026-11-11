@@ -616,7 +616,7 @@ impl Browser {
     fn handle_pane(&mut self, message: PaneMessage) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if !matches!(message, PaneMessage::Ready {}) {
-            self.ui.clear_pane_notice();
+            self.ui.set_pane_notice(String::new());
             let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         }
         let changed = match message {

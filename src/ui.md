@@ -1231,8 +1231,8 @@ bar's state are computed with:
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
-pane and says whether it is now open; `set_pane_notice` and
-`clear_pane_notice` keep and drop the pane's notice; and `forget_bar`
+pane and says whether it is now open; `set_pane_notice` sets the pane's
+notice, or drops it when given an empty one; and `forget_bar`
 forgets the last state sent, when the bar's page has just loaded and has
 to be sent its state whatever it is.
 
@@ -1262,10 +1262,6 @@ impl Ui {
 
     pub fn set_pane_notice(&mut self, notice: String) {
         self.pane_notice = notice;
-    }
-
-    pub fn clear_pane_notice(&mut self) {
-        self.pane_notice.clear();
     }
 
     pub fn forget_bar(&mut self) {
