@@ -72,7 +72,7 @@ use untitled::ui::{ChromeMessage, PaneMessage};
 use untitled::ui::Rect;
 use untitled::ui::ViewNavigator;
 use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
-use untitled::ui::{Kind, Side, Typed};
+use untitled::ui::{Kind, Side};
 use untitled::{ui, viewer};
 use wrapper::{AppEvent, ViewEvent};
 ```
@@ -567,7 +567,7 @@ impl Browser {
         if self.refused_for_user(&url) {
             return;
         }
-        let (Typed::Navigated { page } | Typed::NewRow { page }) = self.ui.rows.typed(&url);
+        let page = self.ui.rows.typed(&url);
         if matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
         } else {

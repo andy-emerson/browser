@@ -257,23 +257,13 @@ impl Navigator {
 
 ### New and a typed URL
 
-`typed` says which page a typed URL went to, so main knows which view to
-load it in: the focused page, or a new page in a new row.
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Typed {
-    Navigated { page: String },
-    NewRow { page: String },
-}
-```
-
 New adds a terminal row. A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
 place stay, and with an empty title until the engine reports one; `half`
 picks the page, as in `focused_page`. With nothing selected it adds a page
 row. Both add a single row the same way (`push`): at the end, at the top
-level, selected and focused, and return its page's id. The page's id is
+level, selected and focused, and return its page's id. `typed` returns the id of
+the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
 ```rust
@@ -282,14 +272,12 @@ impl Navigator {
         self.push(Kind::Terminal, "")
     }
 
-    pub fn typed(&mut self, url: &str) -> Typed {
-        let Some((i, side)) = self.focus_at() else {
-            return Typed::NewRow { page: self.push(Kind::Page, url) };
-        };
+    pub fn typed(&mut self, url: &str) -> String {
+        let Some((i, side)) = self.focus_at() else { return self.push(Kind::Page, url) };
         let r = &mut self.rows[i];
         let p = half(side, &mut r.left, r.right.as_mut());
         *p = Page { id: p.id.clone(), title: String::new(), url: url.to_string(), kind: Kind::Page };
-        Typed::Navigated { page: p.id.clone() }
+        p.id.clone()
     }
 
     fn push(&mut self, kind: Kind, url: &str) -> String {

@@ -382,7 +382,7 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     let mut n = sample();
     assert!(n.select("r1"));
     let mut want = sample_rows();
-    assert_eq!(n.typed("https://a.example/"), Typed::Navigated { page: "p1".to_string() });
+    assert_eq!(n.typed("https://a.example/"), "p1");
     let r1 = &n.rows()[0];
     assert_eq!(r1.left.kind, Kind::Page);
     assert_eq!(r1.left.url, "https://a.example/");
@@ -397,7 +397,7 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
     // In a pair, the focused half is the one navigated.
     assert!(n.select("r2"));
     n.click(Side::Right);
-    assert_eq!(n.typed("https://b.example/"), Typed::Navigated { page: "e2".to_string() });
+    assert_eq!(n.typed("https://b.example/"), "e2");
     let r2 = get(&n, "r2");
     assert_eq!(r2.left, page("e1", Kind::Page));
     let mut e2 = page("e2", Kind::Page);
@@ -420,9 +420,7 @@ or doesn't select the new one.
 #[test]
 fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     let mut n = sample();
-    let Typed::NewRow { page: id } = n.typed("https://c.example/") else {
-        panic!("expected a new row");
-    };
+    let id = n.typed("https://c.example/");
     assert_eq!(n.rows().len(), 5);
     assert_eq!(&n.rows()[..4], sample_rows().as_slice());
     let last = &n.rows()[4];
@@ -435,7 +433,7 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     assert_eq!(focused(&n), Some(id));
 
     let mut empty = Navigator::new();
-    assert!(matches!(empty.typed("https://d.example/"), Typed::NewRow { .. }));
+    empty.typed("https://d.example/");
     assert_eq!(empty.rows().len(), 1);
 }
 ```
@@ -755,9 +753,7 @@ fn new_ids_never_repeat_present_ones() {
         assert!(n.close(&id));
         let pages: HashSet<String> = all_page_ids(&n).into_iter().collect();
         let rows: HashSet<String> = row_ids(&n).into_iter().collect();
-        let Typed::NewRow { page: id } = n.typed("https://e.example/") else {
-            panic!("expected a new row");
-        };
+        let id = n.typed("https://e.example/");
         assert!(!pages.contains(&id), "typed page reused {id}");
         assert!(!rows.contains(n.selected().unwrap()));
         assert_ids_unique(&n);
@@ -992,20 +988,20 @@ the URL.
 ```rust
 fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool) {
     let was = before.focused.clone();
-    match (n.typed("https://r.example/"), was) {
-        (Typed::Navigated { page }, Some(f)) => {
+    let page = n.typed("https://r.example/");
+    match was {
+        Some(f) => {
             assert_eq!(page, f, "step {step}");
             assert_eq!(n.focused_page().unwrap().title, "", "step {step}");
             assert_eq!(n.selected(), before.selected.as_deref(), "step {step}");
             assert_eq!(n.rows().len(), before.rows.len(), "step {step}");
         }
-        (Typed::NewRow { page }, None) => {
+        None => {
             let last = n.rows().last().unwrap();
             assert_eq!(last.left.id, page, "step {step}");
             assert_eq!(last.folder, "", "step {step}");
             assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
         }
-        (t, was) => panic!("step {step}: typed gave {t:?} with focus {was:?}"),
     }
     assert_eq!(n.focused_page().unwrap().url, "https://r.example/", "step {step}");
     (true, true)
@@ -3230,7 +3226,7 @@ fn ids_made_after_loading_are_new() {
             fresh(&n, r, &mut seen);
             let focused = n.focused_page().unwrap().id.clone();
             assert!(n.close(&focused));
-            let Typed::NewRow { page } = n.typed("https://e.example/") else { panic!("expected a new row") };
+            let page = n.typed("https://e.example/");
             fresh(&n, page, &mut seen);
             let r = n.selected().unwrap().to_string();
             fresh(&n, r, &mut seen);
@@ -3420,9 +3416,9 @@ fn every_change_to_the_rows_changes_what_is_written() {
     let text = fresh().to_toml();
     let cases: [(&str, fn(&mut Navigator) -> bool); 10] = [
         ("new", |n| !n.new_terminal().is_empty()),
-        ("typed, nothing selected", |n| matches!(n.typed("https://t.example/"), Typed::NewRow { .. })),
-        ("typed over a page", |n| n.select("e6") && matches!(n.typed("https://t.example/"), Typed::Navigated { .. })),
-        ("typed over a terminal", |n| n.select("e1") && matches!(n.typed("https://t.example/"), Typed::Navigated { .. })),
+        ("typed, nothing selected", |n| !n.typed("https://t.example/").is_empty()),
+        ("typed over a page", |n| n.select("e6") && !n.typed("https://t.example/").is_empty()),
+        ("typed over a terminal", |n| n.select("e1") && !n.typed("https://t.example/").is_empty()),
         ("move", |n| n.move_row("e1", 1)),
         ("pair left", |n| n.pair("e4", "e6", Side::Left)),
         ("pair right", |n| n.pair("e5", "e6", Side::Right)),
