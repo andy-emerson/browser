@@ -69,8 +69,8 @@ use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::WebView;
 
-use untitled::ui::{ChromeMessage, ChromeState, PaneMessage, PanePage, PaneRow, PaneState, TerminalMessage};
-use untitled::ui::{Content, Rect};
+use untitled::ui::{ChromeMessage, PaneMessage, TerminalMessage};
+use untitled::ui::Rect;
 use untitled::ui::ViewNavigator;
 use untitled::viewer::{Ended, Pty};
 use untitled::ui::{Kind, Side, Typed};
@@ -182,21 +182,14 @@ the view that replaced it.
 - the window, the platform container the views are placed in, and the
   compiled content rules;
 - the event loop proxy, which every view and shell is given to send events;
-- the bar and pane views, and whether the pane is open;
-- the divider between a pair's pages, `ratio`, the split it was dragged to,
-  and `split_of`, the pair that split belongs to: the selected row's id
-  followed by its shown pages' ids, left first. The split is not part of
-  the navigator, and is never saved (D39);
-- `rows`, the navigator, and `running`, the running view of each page that
-  has one, by page id;
+- the bar and pane views, and the divider between a pair's pages;
+- `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
+  state, the divider's split and what the bar was last sent;
+- `running`, the running view of each page that has one, by page id;
 - `full_screen`, the page that is full screen, if one is (D20), and
   `may_full_screen`, the one page that may go full screen now: the shown,
   focused page, kept by `arrange`. It is shared with each page's
   full-screen watch, which asks it when the page requests full screen;
-- `pane_notice`, a notice for the pane (a damaged navigator file, or a save
-  that failed), kept until the user acts in the pane;
-- `last_bar`, the last state sent to the bar, so an unchanged state isn't
-  sent again;
 - `next_gen`, the generation the next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
   "Saving the navigator".
@@ -209,16 +202,11 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     bar: WebView,
     pane: WebView,
-    pane_open: bool,
     divider: wrapper::Divider,
-    ratio: f64,
-    split_of: Vec<String>,
-    rows: ui::Navigator,
+    ui: ui::Ui,
     running: HashMap<String, Running>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
-    pane_notice: String,
-    last_bar: String,
     next_gen: u64,
     file: ui::NavigatorFile,
 }
@@ -289,37 +277,14 @@ struct PageView {
 }
 ```
 
-`shown_url` is the address the bar shows for the page: the committed page,
-or the engine's current URL when that has the same origin as the committed
-one, which is a page changing its own address with `history.pushState`. The
-engine's URL is not used while the engine says a load is under way
-(`wrapper::is_loading`), so a URL still loading,
-or one that was refused, is never shown as if it were the page. Before
-anything commits, the engine's URL is shown, except for `about:blank`, which
-shows as an empty address.
+`shown_url` is the address the bar shows for the page
+(`ViewNavigator::shown`), from the engine's current URL and whether the
+engine says a load is under way (`wrapper::is_loading`).
 
 ```rust
 impl PageView {
     fn shown_url(&self) -> String {
-        let engine = self.view.url().unwrap_or_default();
-        let committed = self.nav.borrow().committed().map(str::to_string);
-        match committed {
-            None => {
-                if engine == "about:blank" {
-                    String::new()
-                } else {
-                    engine
-                }
-            }
-            Some(c) => {
-                let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
-                if !wrapper::is_loading(&self.view) && origin(&engine).is_some() && origin(&engine) == origin(&c) {
-                    engine
-                } else {
-                    c
-                }
-            }
-        }
+        self.nav.borrow().shown(&self.view.url().unwrap_or_default(), wrapper::is_loading(&self.view))
     }
 }
 ```
@@ -399,16 +364,11 @@ impl Browser {
             proxy,
             bar,
             pane,
-            pane_open: !notice.is_empty(),
             divider,
-            ratio: 0.5,
-            split_of: Vec::new(),
-            rows,
+            ui: ui::Ui::new(rows, notice),
             running: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
-            pane_notice: notice,
-            last_bar: String::new(),
             next_gen: 1,
             file,
         };
@@ -543,6 +503,8 @@ impl Browser {
         if testlog::enabled() {
             let logical: LogicalSize<u32> = physical.to_logical(self.window.scale_factor());
             let left = self
+                .ui
+                .rows
                 .shown()
                 .first()
                 .and_then(|id| self.running.get(id))
@@ -588,7 +550,7 @@ impl Browser {
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
             ChromeMessage::Ready => {
-                self.last_bar.clear();
+                self.ui.last_bar = None;
                 self.push_bar("");
             }
             ChromeMessage::TogglePane => self.toggle_pane(),
@@ -601,10 +563,10 @@ impl Browser {
     }
 
     fn toggle_pane(&mut self) {
-        self.pane_open = !self.pane_open;
+        self.ui.pane_open = !self.ui.pane_open;
         self.arrange();
         self.push_bar("");
-        if self.pane_open {
+        if self.ui.pane_open {
             self.push_pane();
         }
     }
@@ -629,7 +591,7 @@ impl Browser {
         if self.refused_for_user(&url) {
             return;
         }
-        let (Typed::Navigated { page } | Typed::NewRow { page }) = self.rows.typed(&url);
+        let (Typed::Navigated { page } | Typed::NewRow { page }) = self.ui.rows.typed(&url);
         if matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
         } else {
@@ -687,7 +649,7 @@ impl Browser {
     fn handle_pane(&mut self, message: PaneMessage) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if !matches!(message, PaneMessage::Ready) {
-            self.pane_notice.clear();
+            self.ui.pane_notice.clear();
             let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         }
         let changed = match message {
@@ -695,15 +657,15 @@ impl Browser {
                 self.push_pane();
                 return;
             }
-            PaneMessage::Select { row } => self.rows.select(&row),
+            PaneMessage::Select { row } => self.ui.rows.select(&row),
             PaneMessage::New => {
-                self.rows.new_terminal();
+                self.ui.rows.new_terminal();
                 true
             }
-            PaneMessage::Move { row, to } => self.rows.move_row(&row, to),
-            PaneMessage::Pair { page, row, side } => self.rows.pair(&page, &row, side),
-            PaneMessage::Unpair { row } => self.rows.unpair(&row),
-            PaneMessage::Close { page } => self.rows.close(&page),
+            PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
+            PaneMessage::Pair { page, row, side } => self.ui.rows.pair(&page, &row, side),
+            PaneMessage::Unpair { row } => self.ui.rows.unpair(&row),
+            PaneMessage::Close { page } => self.ui.rows.close(&page),
         };
         if changed {
             self.apply();
@@ -739,7 +701,7 @@ impl Browser {
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Title(title) => {
-                if self.rows.set_title(id, &title) {
+                if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
                 }
             }
@@ -763,19 +725,19 @@ an error, the bar says so.
 impl Browser {
     fn clicked(&mut self, id: &str) {
         testlog::event!("view-clicked", { "page": id });
-        let side = match self.shown().iter().position(|s| s == id) {
+        let side = match self.ui.rows.shown().iter().position(|s| s == id) {
             Some(0) => Side::Left,
             Some(_) => Side::Right,
             None => return,
         };
-        self.rows.click(side);
+        self.ui.rows.click(side);
         self.arrange();
         self.push_bar("");
     }
 
     fn shell_ended(&mut self, id: &str, how: Ended) {
         testlog::event!("shell-exited", { "entry": id, "how": format!("{how:?}") });
-        self.rows.close(id);
+        self.ui.rows.close(id);
         self.apply();
         if let Some(notice) = how.notice() {
             self.push_bar(&notice);
@@ -812,7 +774,7 @@ impl Browser {
     }
 
     fn committed(&mut self, id: &str, user: bool, url: &str) {
-        let changed = self.rows.set_url(id, url);
+        let changed = self.ui.rows.set_url(id, url);
         if user {
             self.save();
         }
@@ -838,7 +800,7 @@ impl Browser {
     fn record_url(&mut self, id: &str) -> bool {
         let Some(Running::Page(p)) = self.running.get(id) else { return false };
         let url = p.shown_url();
-        !url.is_empty() && self.rows.set_url(id, &url)
+        !url.is_empty() && self.ui.rows.set_url(id, &url)
     }
 }
 ```
@@ -937,12 +899,12 @@ on Linux, where the main window is the full-screen one, so does the window.
 ```rust
 impl Browser {
     fn apply(&mut self) {
-        let gone: Vec<String> = self.running.keys().filter(|id| self.rows.page(id).is_none()).cloned().collect();
+        let gone: Vec<String> = self.running.keys().filter(|id| self.ui.rows.page(id).is_none()).cloned().collect();
         for id in gone {
             self.stop(&id);
         }
         let mut failed = false;
-        for id in self.shown() {
+        for id in self.ui.rows.shown() {
             if !self.running.contains_key(&id) && !self.open(&id) {
                 failed = true;
             }
@@ -975,7 +937,7 @@ be built.
 ```rust
 impl Browser {
     fn open(&mut self, id: &str) -> bool {
-        let Some(page) = self.rows.page(id).cloned() else { return false };
+        let Some(page) = self.ui.rows.page(id).cloned() else { return false };
         let gen = self.next_gen;
         self.next_gen += 1;
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
@@ -1185,9 +1147,8 @@ impl Browser {
 
 ## Arranging the views
 
-`shown` is what is on screen: the pages of the selected row, left first,
-none, one or two. Arranging, routing a click to a side and dragging the
-divider all go by it, so they agree on what the user sees. `focused` names
+What is on screen is the navigator's `shown`: the pages of the selected
+row, left first, none, one or two. `focused` names
 the page the user's keys and the bar's buttons act on. The navigator
 decides which page that is; this file only asks it. `focused_view` is the
 focused page's running web page view, if the focused page is a web page
@@ -1195,14 +1156,8 @@ with one.
 
 ```rust
 impl Browser {
-    fn shown(&self) -> Vec<String> {
-        let selected = self.rows.selected();
-        let row = self.rows.rows().iter().find(|r| Some(r.id.as_str()) == selected);
-        row.map_or(Vec::new(), |r| r.pages().map(|p| p.id.clone()).collect())
-    }
-
     fn focused(&self) -> Option<String> {
-        self.rows.focused_page().map(|p| p.id.clone())
+        self.ui.rows.focused_page().map(|p| p.id.clone())
     }
 
     fn focused_view(&self) -> Option<&PageView> {
@@ -1215,7 +1170,7 @@ impl Browser {
 ```
 
 `arrange` places every view, for the window's current size, whether the
-pane is open, and the selected row: the layout first (`layout`), then the
+pane is open, and the selected row: the layout first (`ui::Ui::layout`), then the
 bar and the pane, then every page's view. Then the focus (D38): the
 focused page is the only one that may go full screen (`may_full_screen`,
 D20); in a pair, the other page is dimmed (D56), and otherwise nothing is;
@@ -1230,12 +1185,13 @@ that page's view is left alone (`place_pages`).
 ```rust
 impl Browser {
     fn arrange(&mut self) {
-        let shown = self.shown();
+        let shown = self.ui.rows.shown();
         if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p) && !wrapper::FULL_SCREEN_OWN_WINDOW) {
             self.arrange_full_screen(&page);
             return;
         }
-        let a = self.layout(&shown);
+        let (w, h) = size(&self.window);
+        let a = self.ui.layout(w, h);
         self.place_bar_and_pane(&a);
         let places = [a.left, a.right];
         let focus = self.focused();
@@ -1247,7 +1203,7 @@ impl Browser {
         testlog::event!(
             "arrange",
             {
-                "pane": self.pane_open, "selected": self.rows.selected(), "shown": shown, "focus": focus,
+                "pane": self.ui.pane_open, "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
                 "dimmed": dimmed, "running": self.running.keys().collect::<Vec<_>>(),
                 "area": rect_json(Some(a.area)), "left": rect_json(a.left), "right": rect_json(a.right),
             },
@@ -1256,32 +1212,6 @@ impl Browser {
             running.focus();
             testlog::event!("focus", { "page": page, "dimmed": dimmed });
         }
-    }
-}
-```
-
-The layout (`ui::arrange`) has the bar, the pane if open, and the selected
-row's page, full width, or its two pages side by side at `ratio`, with the
-divider between them (D37, D39). The split starts at 50/50, and goes back
-to it whenever what is shown changes: the selected row, or its pages or
-their order. So selecting another row and this one again resets it, as
-does a pair formed again in the same row, or a restart.
-
-```rust
-impl Browser {
-    fn layout(&mut self, shown: &[String]) -> ui::Arrangement {
-        let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.iter().cloned()).collect();
-        if split_of != self.split_of {
-            self.ratio = 0.5;
-            self.split_of = split_of;
-        }
-        let content = match shown.len() {
-            0 => Content::None,
-            1 => Content::Single,
-            _ => Content::Split { ratio: self.ratio },
-        };
-        let (w, h) = size(&self.window);
-        ui::arrange(w, h, self.pane_open, content)
     }
 }
 ```
@@ -1349,22 +1279,15 @@ fn rect_json(r: Option<Rect>) -> serde_json::Value {
 
 ### Dragging the divider
 
-Each motion of a drag moves the split so the divider is centred on the
-pointer, as far as both pages keep their minimum width (`ui::ratio_at`),
-and the views are arranged again, which logs `arrange`. A motion that
-leaves the ratio as it was arranges nothing. The split is not saved, so
-nothing is written (D39).
+Each motion of a drag moves the split (`ui::Ui::drag_divider`), and if it
+moved, the views are arranged again, which logs `arrange`. The split is not
+saved, so nothing is written (D39).
 
 ```rust
 impl Browser {
     fn drag_divider(&mut self, x: f64) {
-        if self.shown().len() != 2 {
-            return;
-        }
         let (w, _) = size(&self.window);
-        let ratio = ui::ratio_at(w, self.pane_open, x);
-        if ratio != self.ratio {
-            self.ratio = ratio;
+        if self.ui.drag_divider(w, x) {
             self.arrange();
         }
     }
@@ -1457,29 +1380,24 @@ impl Browser {
 
 ## Telling the bar and the pane
 
-`push_bar` sends the bar its state, with a notice. A state that is the same
-as the last one sent, with no notice, isn't sent again. A notice is always
-sent, so the same notice twice still shows. The bar's state (`bar_state`,
-a `ui::ChromeState`) is the focused page's address, split for display by
-`untitled::ui::display`, whether it is loading, whether back and forward
-are possible, the notice, whether the pane is open, and whether the
-focused page is a terminal. Two states are for when there is no address
-to show:
-
-- `empty_page`: the focused page is an empty new page. It has no address,
-  isn't loading, and was never asked for one. The bar then opens its
-  address field, ready for typing.
-- `nothing_shown`: no row is selected, the empty view (D54). The bar then
-  shows a hint instead of an address.
+`push_bar` sends the bar its state (`ui::Ui::bar`), with a notice, unless
+the UI says it is unchanged. What the UI reads of the focused page's view
+(`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
+is loading, and whether back and forward are possible; and from its running
+view, whether it was asked for an address.
 
 ```rust
 impl Browser {
     fn push_bar(&mut self, notice: &str) {
-        let state = self.bar_state(notice);
+        let page = self.focused_view().map(|p| ui::BarPage {
+            url: p.shown_url(),
+            loading: wrapper::is_loading(&p.view),
+            requested: p.requested,
+            can_go_back: p.view.can_go_back().unwrap_or(false),
+            can_go_forward: p.view.can_go_forward().unwrap_or(false),
+        });
+        let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
         let Ok(json) = serde_json::to_string(&state) else { return };
-        if notice.is_empty() && json == self.last_bar {
-            return;
-        }
         testlog::event!(
             "address",
             {
@@ -1487,82 +1405,21 @@ impl Browser {
                 "loading": state.loading,
             },
         );
-        self.last_bar = json.clone();
         let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.update({json});"));
-    }
-
-    fn bar_state(&self, notice: &str) -> ChromeState {
-        let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
-        let nothing_shown = self.rows.selected().is_none();
-        let (url, loading, requested, back, forward) = match self.focused_view() {
-            Some(p) => (
-                p.shown_url(),
-                wrapper::is_loading(&p.view),
-                p.requested,
-                p.view.can_go_back().unwrap_or(false),
-                p.view.can_go_forward().unwrap_or(false),
-            ),
-            None => (String::new(), false, false, false, false),
-        };
-        let d = ui::display(&url);
-        ChromeState {
-            empty_page: !terminal && !nothing_shown && url.is_empty() && !loading && !requested,
-            url,
-            before: d.before,
-            domain: d.domain,
-            after: d.after,
-            loading,
-            can_go_back: back,
-            can_go_forward: forward,
-            notice: notice.to_string(),
-            pane_open: self.pane_open,
-            terminal,
-            nothing_shown,
-        }
     }
 }
 ```
 
-`push_pane` sends the pane its state (`ui::PaneState`): every row, with its
-folder, whether it is selected, and its pages; and the pane's notice. Each
-page in the pane (`pane_page`) has its title, a detail line (the page's
-host, "Empty" for a page with no host, or "Terminal") and whether it has a
-running view.
+`push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
+pages have a running view.
 
 ```rust
 impl Browser {
     fn push_pane(&self) {
-        let rows = self
-            .rows
-            .rows()
-            .iter()
-            .map(|r| PaneRow {
-                id: r.id.clone(),
-                folder: r.folder.clone(),
-                selected: Some(r.id.as_str()) == self.rows.selected(),
-                left: self.pane_page(&r.left),
-                right: r.right.as_ref().map(|p| self.pane_page(p)),
-            })
-            .collect();
-        let state = PaneState { rows, notice: self.pane_notice.clone() };
+        let state = self.ui.pane(|id| self.running.contains_key(id));
         testlog::event!("pane", state);
         if let Ok(json) = serde_json::to_string(&state) {
             let _ = self.pane.evaluate_script(&format!("window.ub && window.ub.update({json});"));
-        }
-    }
-
-    fn pane_page(&self, p: &ui::Page) -> PanePage {
-        PanePage {
-            id: p.id.clone(),
-            title: p.title.clone(),
-            detail: match p.kind {
-                Kind::Terminal => "Terminal".to_string(),
-                Kind::Page => url::Url::parse(&p.url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_string))
-                    .unwrap_or_else(|| "Empty".to_string()),
-            },
-            running: self.running.contains_key(&p.id),
         }
     }
 }
@@ -1582,14 +1439,14 @@ failure of a run in the pane.
 ```rust
 impl Browser {
     fn save(&mut self) {
-        match self.file.save(&self.rows) {
+        match self.file.save(&self.ui.rows) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("navigator-saved", {}),
             ui::Saved::Failed { error, notice } => {
                 eprintln!("navigator couldn't be saved: {error}");
                 testlog::event!("navigator-save-failed", { "error": error.to_string() });
                 if let Some(notice) = notice {
-                    self.pane_notice = notice;
+                    self.ui.pane_notice = notice;
                     self.push_pane();
                 }
             }

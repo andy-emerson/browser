@@ -126,20 +126,8 @@ pub enum Reason {
 }
 ```
 
-Each reason has a sentence for the bar, which shows it as the notice.
-
-```rust
-impl Reason {
-    pub fn notice(self) -> &'static str {
-        match self {
-            Reason::Unparseable => "Not a valid address",
-            Reason::Credentials => "Refused: address contains a username or password",
-            Reason::Script => "Refused: a typed address can't run a script",
-            Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
-        }
-    }
-}
-```
+Each reason's sentence for the bar is the UI's (`Reason::notice`, in
+`ui.md`).
 
 ### Which hosts are local
 

@@ -24,7 +24,9 @@ what it means:
    terminal are parsed into a closed set before main acts on them
    (`parse`, `parse_pane`, `parse_terminal`).
 5. **The state sent back** to the bar and the pane is what they display
-   (`ChromeState`, `PaneState`).
+   (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
+   the user controls (the pane, the divider's split, the pane's notice) and
+   computes the layout and that state from it.
 6. **The user's navigation** is marked on each content view
    (`ViewNavigator`), so that main saves the navigator when a navigation the
    user started commits (D58).
@@ -195,9 +197,10 @@ impl Navigator {
 }
 ```
 
-What is shown: the rows in order, the selected row, the focused page, and
-a page by id. Main reads these to build the pane's state and to place the
-views.
+What is shown: the rows in order, the selected row, the focused page, a
+page by id, and `shown`, the ids of the pages on screen: the selected row's,
+left first, none, one or two. Arranging, routing a click to a side and
+dragging the divider all go by `shown`, so they agree on what the user sees.
 
 ```rust
 impl Navigator {
@@ -217,6 +220,11 @@ impl Navigator {
 
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.rows.iter().flat_map(Row::pages).find(|p| p.id == id)
+    }
+
+    pub fn shown(&self) -> Vec<String> {
+        let row = self.selected().and_then(|s| self.index(s));
+        row.map_or(Vec::new(), |i| self.rows[i].pages().map(|p| p.id.clone()).collect())
     }
 }
 ```
@@ -1300,9 +1308,9 @@ pub struct PaneRow {
 }
 ```
 
-A page has its id, its title, a `detail` line (the page's host, or
-"Terminal" for a terminal; main uses "Empty" for a page with no host yet),
-and whether it is running, which the pane shows as a dot.
+A page has its id, its title, a `detail` line (the page's host, "Empty"
+for a page with no host yet, or "Terminal" for a terminal), and whether it
+is running, which the pane shows as a dot.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1311,6 +1319,191 @@ pub struct PanePage {
     pub title: String,
     pub detail: String,
     pub running: bool,
+}
+```
+
+A refused navigation's reason (`viewer::Reason`) becomes the bar's notice
+as a sentence for the user.
+
+```rust
+impl crate::viewer::Reason {
+    pub fn notice(self) -> &'static str {
+        use crate::viewer::Reason;
+        match self {
+            Reason::Unparseable => "Not a valid address",
+            Reason::Credentials => "Refused: address contains a username or password",
+            Reason::Script => "Refused: a typed address can't run a script",
+            Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
+        }
+    }
+}
+```
+
+## The UI's state
+
+`Ui` is what the UI holds for main between events: the rows, whether the
+pane is open, the pane's notice (a damaged navigator file, or a save that
+failed), kept until the user acts in the pane, and what the layout and the
+bar's state are computed with:
+
+- `ratio`, the split a pair's divider was dragged to, and `split_of`, the
+  pair that split belongs to: the selected row's id followed by its shown
+  pages' ids, left first. The split is not part of the navigator, and is
+  never saved (D39);
+- `last_bar`, the last state sent to the bar, so an unchanged state isn't
+  sent again. Main forgets it (sets it to `None`) when the bar's page has
+  just loaded and has to be sent its state whatever it is.
+
+A `Ui` starts from the navigator as read, with the notice reading it left;
+if there is one, the pane opens so that the user sees it.
+
+```rust
+pub struct Ui {
+    pub rows: Navigator,
+    pub pane_open: bool,
+    pub pane_notice: String,
+    ratio: f64,
+    split_of: Vec<String>,
+    pub last_bar: Option<ChromeState>,
+}
+
+impl Ui {
+    pub fn new(rows: Navigator, notice: String) -> Ui {
+        Ui { rows, pane_open: !notice.is_empty(), pane_notice: notice, ratio: 0.5, split_of: Vec::new(), last_bar: None }
+    }
+}
+```
+
+`layout` is the arrangement (`arrange`) for a window of this size: the bar,
+the pane if open, and the selected row's page, full width, or its two pages
+side by side at `ratio`, with the divider between them (D37, D39). The
+split starts at 50/50, and goes back to it whenever what is shown changes:
+the selected row, or its pages or their order. So selecting another row and
+this one again resets it, as does a pair formed again in the same row, or a
+restart.
+
+Each motion of a drag of the divider (`drag_divider`) moves the split so
+the divider is centred on the pointer, as far as both pages keep their
+minimum width (`ratio_at`), and says whether the split moved, so that main
+arranges the views again. Without a pair on screen nothing moves.
+
+```rust
+impl Ui {
+    pub fn layout(&mut self, window_width: u32, window_height: u32) -> Arrangement {
+        let shown = self.rows.shown();
+        let split_of: Vec<String> = self.rows.selected().map(str::to_string).into_iter().chain(shown.iter().cloned()).collect();
+        if split_of != self.split_of {
+            self.ratio = 0.5;
+            self.split_of = split_of;
+        }
+        let content = match shown.len() {
+            0 => Content::None,
+            1 => Content::Single,
+            _ => Content::Split { ratio: self.ratio },
+        };
+        arrange(window_width, window_height, self.pane_open, content)
+    }
+
+    pub fn drag_divider(&mut self, window_width: u32, x: f64) -> bool {
+        if self.rows.shown().len() != 2 {
+            return false;
+        }
+        let ratio = ratio_at(window_width, self.pane_open, x);
+        let moved = ratio != self.ratio;
+        self.ratio = ratio;
+        moved
+    }
+}
+```
+
+What main reads of the focused page's view for the bar: the address to
+show (`ViewNavigator::shown`), whether it is loading, whether it was ever
+asked for an address, and whether back and forward are possible. With no
+web page focused, it is the default: nothing.
+
+```rust
+#[derive(Default)]
+pub struct BarPage {
+    pub url: String,
+    pub loading: bool,
+    pub requested: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+```
+
+`bar` and `pane` are the state the bar and the pane are sent. `bar` is the
+bar's state, with a notice, or `None` when it is the same as the last one
+sent and has no notice, so it isn't sent again. A notice is always sent, so
+the same notice twice still shows. The address is split for display by
+`display`. Two states are for when there is no address to show:
+
+- `empty_page`: the focused page is an empty new page. It has no address,
+  isn't loading, and was never asked for one. The bar then opens its
+  address field, ready for typing.
+- `nothing_shown`: no row is selected, the empty view (D54). The bar then
+  shows a hint instead of an address.
+
+`pane` is the pane's state: every row, with its folder, whether it is
+selected, and its pages; and the pane's notice. Each page has its title, a
+detail line (the page's host, "Empty" for a page with no host, or
+"Terminal") and whether it has a running view, which only main knows
+(`running`).
+
+```rust
+impl Ui {
+    pub fn bar(&mut self, page: BarPage, notice: &str) -> Option<ChromeState> {
+        let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
+        let nothing_shown = self.rows.selected().is_none();
+        let d = display(&page.url);
+        let state = ChromeState {
+            empty_page: !terminal && !nothing_shown && page.url.is_empty() && !page.loading && !page.requested,
+            url: page.url,
+            before: d.before,
+            domain: d.domain,
+            after: d.after,
+            loading: page.loading,
+            can_go_back: page.can_go_back,
+            can_go_forward: page.can_go_forward,
+            notice: notice.to_string(),
+            pane_open: self.pane_open,
+            terminal,
+            nothing_shown,
+        };
+        if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
+            return None;
+        }
+        self.last_bar = Some(state.clone());
+        Some(state)
+    }
+
+    pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
+        let page = |p: &Page| PanePage {
+            id: p.id.clone(),
+            title: p.title.clone(),
+            detail: match p.kind {
+                Kind::Terminal => "Terminal".to_string(),
+                Kind::Page => Url::parse(&p.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| "Empty".to_string()),
+            },
+            running: running(&p.id),
+        };
+        let rows = self
+            .rows
+            .rows()
+            .iter()
+            .map(|r| PaneRow {
+                id: r.id.clone(),
+                folder: r.folder.clone(),
+                selected: Some(r.id.as_str()) == self.rows.selected(),
+                left: page(&r.left),
+                right: r.right.as_ref().map(page),
+            })
+            .collect();
+        PaneState { rows, notice: self.pane_notice.clone() }
+    }
 }
 ```
 
@@ -1324,8 +1517,8 @@ two things the browser needs to know about a view:
 
 - **The committed page**: the document actually showing. The address field
   shows it (D8), so a URL still loading, or one that was refused, is never
-  shown as if it were the page (`shown_url` in `main.md`). It is updated
-  from inside the engine's commit callback.
+  shown as if it were the page (`shown`, below). It is updated from inside
+  the engine's commit callback.
 - **The mark of a navigation the user started**: an address typed, back,
   forward or reload, or a saved page selected. When the next load commits,
   the mark says the commit is most likely the user's, and main saves the
@@ -1375,6 +1568,31 @@ impl ViewNavigator {
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
+    }
+}
+```
+
+`shown` is the address the bar shows for the page, given the engine's
+current URL and whether the engine says a load is under way: the committed
+page, or the engine's URL when that has the same origin as the committed
+one, which is a page changing its own address with `history.pushState`.
+The engine's URL is not used while a load is under way, so a URL still
+loading, or one that was refused, is never shown as if it were the page.
+Before anything commits, the engine's URL is shown, except for
+`about:blank`, which shows as an empty address.
+
+```rust
+impl ViewNavigator {
+    pub fn shown(&self, engine: &str, loading: bool) -> String {
+        let Some(c) = &self.committed else {
+            return if engine == "about:blank" { String::new() } else { engine.to_string() };
+        };
+        let origin = |u: &str| Url::parse(u).ok().map(|u| u.origin());
+        if !loading && origin(engine).is_some() && origin(engine) == origin(c) {
+            engine.to_string()
+        } else {
+            c.clone()
+        }
     }
 }
 ```
