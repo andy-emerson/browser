@@ -91,8 +91,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   const rowOf = new WeakMap();
 
   // A drag in progress, started in this page: a row by its grip, or a page by
-  // its pill. Drags from anywhere else never reach the page (the drag guard);
-  // a drop with nothing started here is ignored all the same. While it lasts
+  // its pill. Drags from anywhere else never reach the page on Linux (the
+  // drag guard; not on macOS); a drop with nothing started here is ignored
+  // all the same. While it lasts
   // the rows aren't redrawn, because WebKit loses a drag whose element is
   // removed: the latest state waits in `pending` until the drag ends. So
   // where a drop goes is worked out from `latest`, the newest state, by id.
@@ -185,7 +186,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // A row dropped on the top half of a row goes above it, on the bottom half
   // below it. A page dropped on a single-page row other than its own pairs
   // into it, on the side of the row's pill it lands on. Either stays within
-  // its folder, as the navigator does.
+  // its folder: pairing as the navigator requires (G15), and moving by this
+  // page's own choice.
   function target(e) {
     const el = drag && e.target instanceof Element ? e.target.closest(".row") : null;
     const over = el && rowOf.get(el);
