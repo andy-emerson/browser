@@ -531,9 +531,9 @@ impl Browser {
             }
             ChromeMessage::TogglePane {} => self.toggle_pane(),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
-            ChromeMessage::Back {} => self.go(true),
-            ChromeMessage::Forward {} => self.go(false),
-            ChromeMessage::Reload {} => self.reload(),
+            ChromeMessage::Back {} => self.user_load(WebView::go_back),
+            ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
+            ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
         }
     }
@@ -578,10 +578,10 @@ impl Browser {
 }
 ```
 
-Back, forward and reload are the user's own actions, so each is marked in
-the page's navigator before the view acts: `go` goes back (or forward),
-and the reloaded page's commit saves the navigator like any other
-navigation the user started (D58). `stop_load` clears the user's mark and
+Back, forward and reload are the user's own actions, so `user_load` marks
+each in the page's navigator before the view makes the call it is given,
+and the commit saves the navigator like any other navigation the user
+started (D58). `stop_load` clears the user's mark and
 stops the load in the engine. The engine reports the page loading until
 the stopped load has finished, as for any load: until then it may still
 give the stopped address as its URL, which `shown_url` would otherwise
@@ -589,16 +589,10 @@ take for the page's own change (D8).
 
 ```rust
 impl Browser {
-    fn go(&self, back: bool) {
+    fn user_load(&self, load: fn(&WebView) -> wry::Result<()>) {
         let Some(page) = self.focused_view() else { return };
         page.nav.borrow_mut().user_started();
-        let _ = if back { page.view.go_back() } else { page.view.go_forward() };
-    }
-
-    fn reload(&self) {
-        let Some(page) = self.focused_view() else { return };
-        page.nav.borrow_mut().user_started();
-        let _ = page.view.reload();
+        let _ = load(&page.view);
     }
 
     fn stop_load(&self) {
