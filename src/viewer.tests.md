@@ -1,7 +1,7 @@
 # Viewer: tests
 
 The tests of the viewer part (`viewer.md`), in the order of its sections:
-pages first, then the terminal. They are the body of the `tests` module
+pages first, then the terminal; the session's tests come last. They are the body of the `tests` module
 inside `viewer`, so `super::*` is the viewer module.
 
 ```rust
