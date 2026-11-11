@@ -62,9 +62,9 @@ the epoch), and writes `{"event": …, "detail": …, "t": …}` as one line.
 If logging is off it does nothing. Write errors are ignored, for the same
 reason as above.
 
-Most callers go through the `event!` macro below; a caller whose detail
-itself, as `main.rs` does when the window is resized.
-itself, as `main.rs` does when it refuses an address the user asked for.
+Most callers go through the `event!` macro below; a caller that works out
+its detail only when `enabled()` says logging is on calls `write` itself, as
+`main.rs` does when the window is resized.
 
 `write` gets the file as `&'static File` and writes through the shared reference
 (`std::io::Write` is implemented for `&File`), so no lock or `mut` static
