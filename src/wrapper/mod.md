@@ -347,16 +347,11 @@ include the file. That file's own comments say how it reaches the
 terminal from outside the page.
 
 ```rust
-#[cfg(feature = "test-hooks")]
 fn terminal_test_hooks() -> &'static str {
-    include_str!("../../assets/terminal/test-hooks.js")
-}
-```
-
-```rust
-#[cfg(not(feature = "test-hooks"))]
-fn terminal_test_hooks() -> &'static str {
-    ""
+    #[cfg(feature = "test-hooks")]
+    return include_str!("../../assets/terminal/test-hooks.js");
+    #[cfg(not(feature = "test-hooks"))]
+    return "";
 }
 ```
 

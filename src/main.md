@@ -1389,12 +1389,12 @@ What the browser did is reported through `testlog`.
 The hooks are built only with the Cargo feature `test-hooks`, which the
 integration tests build with. A plain build has none of them: it doesn't
 read their variables (their names aren't in the binary at all), runs no
-script, never exits by itself, and never wakes on a clock. So each hook the
-rest of this file calls is a pair of items: the hook itself, under
-`#[cfg(feature = "test-hooks")]`, and a stand-in for the plain build, under
-`#[cfg(not(feature = "test-hooks"))]`, that does nothing. The callers are the
-same in both builds. (The data folder's variable, `UB_DATA_DIR`, is not a
-hook: it is read in normal use too.)
+script, never exits by itself, and never wakes on a clock. So `Hooks` has a
+plain stand-in that does nothing, and each other hook the rest of this file
+calls is one function whose statements under
+`#[cfg(feature = "test-hooks")]` are left out of a plain build, where it
+does nothing. The callers are the same in both builds. (The data folder's
+variable, `UB_DATA_DIR`, is not a hook: it is read in normal use too.)
 
 ### The hooks at start and on the clock
 
@@ -1625,21 +1625,15 @@ fn drive_terminal(browser: &Browser, target: &str, text: &str) {
 ### The test shell
 
 When `UB_TEST_SHELL` names a program, every terminal runs it instead of the
-user's shell, split on spaces into its arguments.
+user's shell, split on spaces into its arguments. Without the hook, every
+terminal runs the user's shell.
 
 ```rust
-#[cfg(feature = "test-hooks")]
 fn test_shell() -> Option<String> {
-    std::env::var("UB_TEST_SHELL").ok()
-}
-```
-
-Without the hook, every terminal runs the user's shell.
-
-```rust
-#[cfg(not(feature = "test-hooks"))]
-fn test_shell() -> Option<String> {
-    None
+    #[cfg(feature = "test-hooks")]
+    return std::env::var("UB_TEST_SHELL").ok();
+    #[cfg(not(feature = "test-hooks"))]
+    return None;
 }
 ```
 
@@ -1647,22 +1641,17 @@ fn test_shell() -> Option<String> {
 
 When `UB_TEST_CHROME_NAV` names a URL, `chrome_nav` tells one of our own
 views (the bar, the pane, or a terminal as it is built) to load it, which
-the view must refuse (D7).
+the view must refuse (D7). Without the hook, nothing is loaded.
 
 ```rust
-#[cfg(feature = "test-hooks")]
 fn chrome_nav(view: &WebView) {
+    #[cfg(feature = "test-hooks")]
     if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
         let _ = view.load_url(&url);
     }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = view;
 }
-```
-
-Without the hook, nothing is loaded.
-
-```rust
-#[cfg(not(feature = "test-hooks"))]
-fn chrome_nav(_view: &WebView) {}
 ```
 
 ### Fake capture devices
@@ -1671,22 +1660,17 @@ When `UB_TEST_MOCK_CAPTURE` is `1`, each content view is given the
 engine's fake camera and microphone as it is built
 (`wrapper::mock_capture`; only on Linux), so the tests can check that a
 page asking for a device that exists is refused, rather than failing for
-want of one.
+want of one. Without the hook, content views get no fake devices.
 
 ```rust
-#[cfg(feature = "test-hooks")]
 fn mock_capture(view: &WebView) {
+    #[cfg(feature = "test-hooks")]
     if std::env::var("UB_TEST_MOCK_CAPTURE").as_deref() == Ok("1") {
         wrapper::mock_capture(view);
     }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = view;
 }
-```
-
-Without the hook, content views get no fake devices.
-
-```rust
-#[cfg(not(feature = "test-hooks"))]
-fn mock_capture(_view: &WebView) {}
 ```
 
 ### The cookie probe
@@ -1694,26 +1678,21 @@ fn mock_capture(_view: &WebView) {}
 When `UB_TEST_COOKIE_PROBE` names a URL, each finished page load logs the
 names of the cookies the page's view, the bar and the pane would send to it.
 The bar must never see a page's cookies (D28), and this lets the tests check
-that it doesn't.
+that it doesn't. Without the hook, nothing is probed.
 
 ```rust
-#[cfg(feature = "test-hooks")]
 fn probe_cookies(browser: &Browser, id: &str) {
-    let Ok(url) = std::env::var("UB_TEST_COOKIE_PROBE") else { return };
-    let names = |v: &WebView| -> Vec<String> {
-        v.cookies_for_url(&url).map(|c| c.iter().map(|c| c.name().to_string()).collect()).unwrap_or_default()
-    };
-    let Some(running) = browser.running.get(id) else { return };
-    testlog::event!(
-        "cookie-probe",
-        { "content": names(running.view()), "chrome": names(&browser.bar), "pane": names(&browser.pane) },
-    );
+    #[cfg(feature = "test-hooks")]
+    if let (Ok(url), Some(running)) = (std::env::var("UB_TEST_COOKIE_PROBE"), browser.running.get(id)) {
+        let names = |v: &WebView| -> Vec<String> {
+            v.cookies_for_url(&url).map(|c| c.iter().map(|c| c.name().to_string()).collect()).unwrap_or_default()
+        };
+        testlog::event!(
+            "cookie-probe",
+            { "content": names(running.view()), "chrome": names(&browser.bar), "pane": names(&browser.pane) },
+        );
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = (browser, id);
 }
-```
-
-Without the hook, nothing is probed.
-
-```rust
-#[cfg(not(feature = "test-hooks"))]
-fn probe_cookies(_browser: &Browser, _id: &str) {}
 ```
