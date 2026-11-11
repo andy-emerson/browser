@@ -73,7 +73,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false };
-  // Shown when no entry is (D53). Provisional, pending the owner's choice.
+  // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New in the menu";
 
   const overflows = () => display.scrollWidth > display.clientWidth;
@@ -83,7 +83,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // before it from its start, so a long look-alike subdomain is cut where it
   // meets the real domain's left, and the domain stays in view (D35).
   function fit() {
-    // A terminal is shown: an address typed here opens a new page (D33).
+    // A terminal is focused: an address typed here replaces it with a web page (D42).
     const hint = state.terminal ? "Type an address to open a page" : state.nothingShown ? NOTHING_SHOWN_HINT : "";
     before.textContent = hint || state.before;
     domain.textContent = hint ? "" : state.domain;
@@ -136,7 +136,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   window.ub = {
     // The user acted elsewhere (in the side pane): the notice goes.
     clearNotice() { notice.hidden = true; },
-    // The engine's state.
+    // The bar's state (`ui::ChromeState`).
     update(next) {
       state = next;
       render();
