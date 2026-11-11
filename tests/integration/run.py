@@ -352,6 +352,10 @@ def scenario_top_level_navigation():
             path = urlsplit(target).path
             ok = ran and path in p and commits(log, same)
             seen = (p, commits(log, same))
+            own = [e["detail"]["user"] for e in events(log) if e["event"] == "page-load"
+                   and e["detail"]["started"] is True and same(e["detail"]["url"])]
+            check(f"page navigation: {proves}: its commit isn't taken for one the user started",
+                  ran and bool(own) and not any(own), own)
         elif outcome == "refused":
             ok = ran and not any(x.startswith("/nav-target") for x in p) and not commits(log, same)
             seen = (p, commits(log, same))
@@ -789,6 +793,11 @@ def scenario_address_field():
           ran is not None and ran["path"].endswith("at=%2Fload-push%2Freplaced"), ran)
     check("load-time replaceState: it happened while the page was still loading",
           ran is not None and t_done is not None and ran["t"] < t_done, (ran and ran["t"], t_done))
+    i_done = next((i for i, e in enumerate(ev) if e["event"] == "page-load" and not e["detail"]["started"]
+                   and "/load-push" in e["detail"]["url"]), None)
+    shown_early = [e["detail"]["url"] for e in ev[:i_done] if e["event"] == "address"] if i_done is not None else []
+    check("load-time replaceState: the address field shows the replaced address only once the load finishes",
+          bool(shown_early) and not any(u.endswith("/replaced") for u in shown_early), shown_early)
     check("load-time replaceState: the address field ends on the replaced address",
           final == "https://public.test:8443/load-push/replaced", final)
     check("load-time replaceState: a page is saved", len(saved) == 1, saved)
@@ -1600,6 +1609,10 @@ def scenario_pane_and_navigator():
     # Positive control: the closed shell's exit did happen, and was dropped.
     check("the closed shell's exit arrives and is dropped as stale", any(k.startswith("e1#") for k in stale), stale)
     check("the closed shell's exit is not handled", exited == [], exited)
+    t_close = next(iter(pane_message_times(ev, "Close")), None)
+    early = [e["detail"]["key"] for e in ev if e["event"] == "stale-event" and t_close is not None and e["t"] < t_close]
+    check("only a dropped view's events are stale: none before the close", t_close is not None and early == [],
+          (t_close, early))
 
 
 def file_stat(f):
@@ -2253,7 +2266,7 @@ def scenario_test_hooks():
 #   page-load      {entry, started, user, url}
 #   navigation     {entry, url, user, redirect, form, decision}
 #   new-window-refused, download-refused {entry, url}
-#   main-load-started {entry, url}; main-load-failed {entry}
+#   main-load-failed {entry}
 #   screen {entry, text}; paste {entry, accepted, ...}
 #   address        {url, domain, notice, terminal}   for the focused page
 #   layout         {width, height, bar, content}     content: the applied
@@ -5026,7 +5039,9 @@ def scenario_permissions():
     before any grant). getUserMedia for each then fails with NotAllowedError
     and never resolves with a stream. Without the devices it fails before
     any permission request (OverconstrainedError), so the control is what
-    makes the claim evidence.
+    makes the claim evidence. The devices' control and claims are checked
+    only on Linux: on macOS the hook does nothing, and the Mac check tries
+    the real devices by hand.
 
     No prompt window: the display's top-level window list (xdotool), sampled
     from before the page asks through each run, only ever holds the
@@ -5067,10 +5082,11 @@ def scenario_permissions():
               "notif-denied" in got, got)
         check(f"{label}: geolocation fails with code 1 (permission denied)",
               "geo-err-1" in got and "geo-granted" not in got, got)
-        for kind in ["videoinput", "audioinput"]:
+        # The fake devices exist only on Linux (UB_TEST_MOCK_CAPTURE).
+        for kind in ["videoinput", "audioinput"] if sys.platform == "linux" else []:
             check(f"{label}: control: the page sees a fake {kind} device",
                   any(g.startswith(f"devices-{kind}-") and g != f"devices-{kind}-0" for g in got), got)
-        for what, name in [("cam", "camera"), ("mic", "microphone")]:
+        for what, name in [("cam", "camera"), ("mic", "microphone")] if sys.platform == "linux" else []:
             check(f"{label}: the {name} is refused (NotAllowedError, no stream)",
                   f"{what}-err-NotAllowedError" in got and f"{what}-granted" not in got, got)
         print(f"     (reported, not checked) what the page saw: {got}")

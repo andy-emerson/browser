@@ -115,6 +115,19 @@ fn garbage_is_refused() {
 }
 ```
 
+Each reason has its own sentence for the bar, and the sentence says why.
+This fails if a reason's sentence is lost, or swapped with another's.
+
+```rust
+#[test]
+fn each_reason_has_its_sentence() {
+    assert_eq!(Reason::Unparseable.notice(), "Not a valid address");
+    assert_eq!(Reason::Credentials.notice(), "Refused: address contains a username or password");
+    assert_eq!(Reason::Script.notice(), "Refused: a typed address can't run a script");
+    assert_eq!(Reason::PlainHttp.notice(), "Refused: plain HTTP is only allowed on your local network");
+}
+```
+
 What WebKit refuses by itself is left to it (D20), and a typed `file:` URL
 opens: the check allows these, so that no code here repeats WebKit. This
 fails if a refusal of WebKit's is added back here.
@@ -723,6 +736,29 @@ fn shell_exit_is_reported_after_its_output() {
     .unwrap();
     assert!(collect(&rx, "bye").contains("bye"));
     assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok());
+}
+```
+
+A clean exit gives no notice, and every other end gives its own one-line
+sentence: a line break in a signal's description or an error message
+becomes a space. This fails if a clean exit gets a notice, another end gets
+none or the wrong sentence, or a control character is kept.
+
+```rust
+#[test]
+fn each_way_a_shell_ends_has_its_notice() {
+    assert_eq!(Ended::Exited(0).notice(), None);
+    let notice = |e: Ended| e.notice().unwrap_or_default();
+    assert_eq!(notice(Ended::Exited(3)), "The shell ended with an error (exit status 3).");
+    assert_eq!(notice(Ended::Signal("Hangup".into())), "The shell ended with an error (signal: Hangup).");
+    assert_eq!(
+        notice(Ended::CouldntStart("no such\nfile".into())),
+        "The shell ended with an error: it couldn't start (no such file)."
+    );
+    assert_eq!(
+        notice(Ended::Unknown("gone".into())),
+        "The shell ended with an error (its status couldn't be read: gone)."
+    );
 }
 ```
 

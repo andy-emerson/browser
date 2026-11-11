@@ -56,7 +56,7 @@ const FORBIDDEN: &[&str] = &[
 /// are installed on the view. So every function a checked body calls, by
 /// name or as a method, that its own file defines is checked too, and so on
 /// from there. Moving code into a helper in the same file can't hide it.
-/// Calls into other modules (`viewer::check`, `crate::reason_text`) are not
+/// Calls into other modules (`viewer::check`, `viewer::Reason::notice`) are not
 /// followed: those are shared with the rest of the browser.
 #[test]
 fn content_view_has_no_message_handler() {
