@@ -1724,19 +1724,15 @@ aside, saving is off, so the file is never written over.
 impl NavigatorFile {
     pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Option<SetAside>) {
         let path = dir.join("navigator.toml");
-        let mut file = NavigatorFile { dir: Some(dir.to_path_buf()), saved: None, failure_reported: false };
+        let file = |saved, saving: bool| NavigatorFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
         let why = match std::fs::read_to_string(&path).map(|text| Navigator::from_toml(&text)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file, Navigator::new(), None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Navigator::new(), None),
             Err(e) => e.to_string(),
             Ok(Err(damaged)) => damaged.0,
-            Ok(Ok(rows)) => {
-                file.saved = Some(rows.to_toml());
-                return (file, rows, None);
-            }
+            Ok(Ok(rows)) => return (file(Some(rows.to_toml()), true), rows, None),
         };
         let aside = set_aside(dir, &path, &why);
-        file.dir = file.dir.filter(|_| aside.saving);
-        (file, Navigator::new(), Some(aside))
+        (file(None, aside.saving), Navigator::new(), Some(aside))
     }
 }
 
