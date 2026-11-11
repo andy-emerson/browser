@@ -3166,7 +3166,7 @@ def scenario_focused_history():
           "/h-b2" in fetched and not any(p.startswith("/h-a") for p in fetched), fetched)
 
 
-PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (ui::compute)
+PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (ui::arrange)
 
 
 def pane_items(ev, label):

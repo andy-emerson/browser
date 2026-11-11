@@ -63,7 +63,7 @@ If logging is off it does nothing. Write errors are ignored, for the same
 reason as above.
 
 Most callers go through the `event!` macro below; a caller whose detail
-takes some work to assemble can instead check `enabled()` and call `write`
+itself, as `main.rs` does when the window is resized.
 itself, as `main.rs` does when it refuses an address the user asked for.
 
 `write` gets the file as `&'static File` and writes through the shared reference
