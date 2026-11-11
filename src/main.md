@@ -665,9 +665,7 @@ impl Browser {
             ViewEvent::PageLoad { started, user, url } => self.page_load(id, started, user, &url),
             ViewEvent::UrlChanged => {
                 self.push_bar("");
-                if self.record_url(id) {
-                    self.push_pane();
-                }
+                self.record_url(id);
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Title(title) => {
@@ -754,23 +752,24 @@ impl Browser {
     }
 
     fn finished(&mut self, id: &str) {
-        if self.record_url(id) {
-            self.push_pane();
-        }
+        self.record_url(id);
         probe_cookies(self, id);
     }
 }
 ```
 
 `record_url` records a web page's shown address (`shown_url`) in its page,
-and returns whether that changed it; a terminal has no address of its own.
+and shows the pane the change, if it changed it; a terminal has no address
+of its own.
 
 ```rust
 impl Browser {
-    fn record_url(&mut self, id: &str) -> bool {
-        let Some(Running::Page(p)) = self.running.get(id) else { return false };
+    fn record_url(&mut self, id: &str) {
+        let Some(Running::Page(p)) = self.running.get(id) else { return };
         let url = p.shown_url();
-        !url.is_empty() && self.ui.rows.set_url(id, &url)
+        if !url.is_empty() && self.ui.rows.set_url(id, &url) {
+            self.push_pane();
+        }
     }
 }
 ```
