@@ -1111,7 +1111,7 @@ impl Browser {
     fn arrange(&mut self) {
         let shown = self.ui.rows.shown();
         if let Some(page) = self.full_screen.clone().filter(|p| shown.contains(p) && !wrapper::FULL_SCREEN_OWN_WINDOW) {
-            self.arrange_full_screen(&page);
+            self.arrange_full_screen(page);
             return;
         }
         let (w, h) = size(&self.window);
@@ -1226,7 +1226,8 @@ the views"). On Linux it stays in the main window, and while it is full
 screen it has the whole window and nothing else of the browser's is on
 screen: the bar, the pane, the divider and the dimming are hidden, and
 every other view, the other page of a pair included, is moved off the
-window as hidden pages are. The page keeps the keyboard and stays the one page that may be full screen.
+window as hidden pages are (`place_pages`, with the page as the only one
+shown and the whole window as its place). The page keeps the keyboard and stays the one page that may be full screen.
 Leaving full screen arranges the views as before (`arrange`), since nothing
 about the layout was changed but where the views were put: the pane's
 state, the selected row and the split are as they were.
@@ -1242,24 +1243,17 @@ request arrives, in case one comes before the engine has the new setting.
 
 ```rust
 impl Browser {
-    fn arrange_full_screen(&mut self, page: &str) {
+    fn arrange_full_screen(&mut self, page: String) {
         let (w, h) = size(&self.window);
         let whole = Rect { x: 0, y: 0, width: w, height: h };
         let _ = self.bar.set_visible(false);
         let _ = self.pane.set_visible(false);
         self.divider.place(None);
         self.container.dim(None);
-        for (id, running) in &self.running {
-            if id == page {
-                wrapper::set_bounds(running.view(), whole);
-            } else {
-                wrapper::set_bounds_offscreen(running.view(), whole);
-            }
-            self.container.set_focusable(running.view(), id == page);
-        }
-        self.allow_full_screen(Some(page.to_string()));
+        self.place_pages(&[page.clone()], [Some(whole), None], whole, Some(&page));
+        self.allow_full_screen(Some(page.clone()));
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
-        if let Some(running) = self.running.get(page) {
+        if let Some(running) = self.running.get(&page) {
             running.focus();
         }
     }
