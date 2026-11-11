@@ -1318,7 +1318,7 @@ impl Browser {
         testlog::event!(
             "address",
             {
-                "url": state.url, "domain": state.domain, "notice": notice, "terminal": state.terminal,
+                "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
                 "loading": state.loading,
             },
         );

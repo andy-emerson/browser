@@ -687,7 +687,7 @@ must show the engine's URL as it is, so splitting it may only add emphasis,
 never change, drop or reorder text.
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Display {
     pub before: String,
     pub domain: String,
@@ -1125,9 +1125,10 @@ they are only `Serialize`.
 The bar's state uses camelCase names (`canGoBack`), the names the bar's
 page reads (`assets/chrome/index.html`).
 
-- `url` is the URL the engine reports, in full. `before`, `domain` and
-  `after` are the same URL split for display, so the bar can set the domain
-  apart from the rest (D35; the split is made by `display`).
+- `url` is the URL the engine reports, in full. `display` is the same URL
+  split for display, so the bar can set the domain apart from the rest
+  (D35; the split is made by `display`). Its `before`, `domain` and `after`
+  are sent as fields of the bar's state itself.
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
 - `notice` is a short message, such as why a navigation was refused, or
   empty for none.
@@ -1144,9 +1145,8 @@ page reads (`assets/chrome/index.html`).
 #[serde(rename_all = "camelCase")]
 pub struct ChromeState {
     pub url: String,
-    pub before: String,
-    pub domain: String,
-    pub after: String,
+    #[serde(flatten)]
+    pub display: Display,
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
@@ -1355,13 +1355,10 @@ impl Ui {
     pub fn bar(&mut self, page: BarPage, notice: &str) -> Option<ChromeState> {
         let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = self.rows.selected().is_none();
-        let d = display(&page.url);
         let state = ChromeState {
             empty_page: !terminal && !nothing_shown && page.url.is_empty() && !page.loading && !page.requested,
+            display: display(&page.url),
             url: page.url,
-            before: d.before,
-            domain: d.domain,
-            after: d.after,
             loading: page.loading,
             can_go_back: page.can_go_back,
             can_go_forward: page.can_go_forward,
