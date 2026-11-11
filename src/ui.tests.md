@@ -1087,8 +1087,8 @@ fn step_unpair(n: &mut Navigator, rng: &mut Lcg, before: &Snapshot, rows: &[Stri
 `set_url` and `set_title` record what a page reports. Each returns whether
 the page changed, and `saves` checks every call against the saved text: a
 call reports a change exactly when `to_toml` then writes different text. So
-every test below also fails if a setter's result disagrees with what main
-would have to save.
+every test below also fails if a setter's result disagrees with whether
+the saved text changed.
 
 ```rust
 fn saves(n: &mut Navigator, set: impl FnOnce(&mut Navigator) -> bool) -> bool {
