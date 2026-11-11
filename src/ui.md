@@ -474,7 +474,7 @@ pub const MAX_URL: usize = 8 * 1024;
 ```
 
 Both setters return whether anything changed, which main uses to know the
-rows need saving. An unknown id is no change. A URL over the limit is
+pane needs its state again. An unknown id is no change. A URL over the limit is
 refused whole, not cut, and the page keeps its old one. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
 changed only once, and one that is empty after trimming is ignored. Both
@@ -792,8 +792,9 @@ never enters here.
 ### Rectangles
 
 A rectangle is a position and a size. Unsigned integers are enough: every
-view sits inside the window, so nothing is ever placed at a negative
-coordinate, and a size can't be negative.
+rectangle the layout gives lies inside the window; the wrapper's off-screen
+position for hidden pages is worked out separately, so a `Rect` never needs
+a negative coordinate, and a size can't be negative.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1405,7 +1406,8 @@ impl Ui {
 Each content view has a `ViewNavigator` (not to be confused with the rows the
 user sees, `Navigator`), shared by main and the view's engine callbacks in
 the wrapper (`wrapper/mod.md`). It judges nothing: every navigation is
-checked by `viewer::check` alone, the same whoever started it (D20). It keeps
+checked by `viewer::check` alone, the same whoever started it, except that
+a typed `javascript:` URL is refused (D20). It keeps
 two things the browser needs to know about a view:
 
 - **The committed page**: the document actually showing. The address field
