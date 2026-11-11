@@ -1286,25 +1286,50 @@ bar's state are computed with:
   pages' ids, left first. The split is not part of the navigator, and is
   never saved (D39);
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
-  sent again. Main forgets it (sets it to `None`) when the bar's page has
-  just loaded and has to be sent its state whatever it is.
+  sent again.
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
-if there is one, the pane opens so that the user sees it.
+if there is one, the pane opens so that the user sees it. Main changes the
+fields only through the methods below: `toggle_pane` opens or closes the
+pane and says whether it is now open; `set_pane_notice` and
+`clear_pane_notice` keep and drop the pane's notice; and `forget_bar`
+forgets the last state sent, when the bar's page has just loaded and has
+to be sent its state whatever it is.
 
 ```rust
 pub struct Ui {
     pub rows: Navigator,
-    pub pane_open: bool,
-    pub pane_notice: String,
+    pane_open: bool,
+    pane_notice: String,
     ratio: f64,
     split_of: Vec<String>,
-    pub last_bar: Option<ChromeState>,
+    last_bar: Option<ChromeState>,
 }
 
 impl Ui {
     pub fn new(rows: Navigator, notice: String) -> Ui {
         Ui { rows, pane_open: !notice.is_empty(), pane_notice: notice, ratio: 0.5, split_of: Vec::new(), last_bar: None }
+    }
+
+    pub fn pane_open(&self) -> bool {
+        self.pane_open
+    }
+
+    pub fn toggle_pane(&mut self) -> bool {
+        self.pane_open = !self.pane_open;
+        self.pane_open
+    }
+
+    pub fn set_pane_notice(&mut self, notice: String) {
+        self.pane_notice = notice;
+    }
+
+    pub fn clear_pane_notice(&mut self) {
+        self.pane_notice.clear();
+    }
+
+    pub fn forget_bar(&mut self) {
+        self.last_bar = None;
     }
 }
 ```

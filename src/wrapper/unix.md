@@ -27,7 +27,6 @@ as a terminal.
 
 The handles read and write the master as a file, and wait on it and on the
 socket by their raw descriptors. `Arc` and `MasterPty` are the viewer's too.
-`AsRawFd` is visible to the viewer, whose tests use it.
 
 ```rust
 #[cfg(unix)]
@@ -39,7 +38,7 @@ use std::fs::File;
 #[cfg(unix)]
 use std::io::{Error, ErrorKind, Read, Write};
 #[cfg(unix)]
-pub(super) use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 

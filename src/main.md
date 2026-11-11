@@ -526,7 +526,7 @@ impl Browser {
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
             ChromeMessage::Ready => {
-                self.ui.last_bar = None;
+                self.ui.forget_bar();
                 self.push_bar("");
             }
             ChromeMessage::TogglePane => self.toggle_pane(),
@@ -539,10 +539,10 @@ impl Browser {
     }
 
     fn toggle_pane(&mut self) {
-        self.ui.pane_open = !self.ui.pane_open;
+        let open = self.ui.toggle_pane();
         self.arrange();
         self.push_bar("");
-        if self.ui.pane_open {
+        if open {
             self.push_pane();
         }
     }
@@ -625,7 +625,7 @@ impl Browser {
     fn handle_pane(&mut self, message: PaneMessage) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
         if !matches!(message, PaneMessage::Ready) {
-            self.ui.pane_notice.clear();
+            self.ui.clear_pane_notice();
             let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         }
         let changed = match message {
@@ -1133,7 +1133,7 @@ impl Browser {
         testlog::event!(
             "arrange",
             {
-                "pane": self.ui.pane_open, "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
+                "pane": self.ui.pane_open(), "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
                 "dimmed": dimmed, "running": self.running.keys().collect::<Vec<_>>(),
                 "area": rect_json(Some(a.area)), "left": rect_json(a.left), "right": rect_json(a.right),
             },
@@ -1376,7 +1376,7 @@ impl Browser {
                 eprintln!("navigator couldn't be saved: {error}");
                 testlog::event!("navigator-save-failed", { "error": error.to_string() });
                 if let Some(notice) = notice {
-                    self.ui.pane_notice = notice;
+                    self.ui.set_pane_notice(notice);
                     self.push_pane();
                 }
             }

@@ -2035,7 +2035,7 @@ use Linux's own descriptors and errors, so they are Linux's alone.
 
 ```rust
 #[cfg(target_os = "linux")]
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 ```
 
 `handles_on` opens the handles on a terminal's master whose descriptor now
