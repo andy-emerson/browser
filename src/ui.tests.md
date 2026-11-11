@@ -1611,9 +1611,9 @@ any space.
 #[test]
 fn bar_spans_the_top_and_content_fills_the_rest() {
     for (w, h) in [(1200, 800), (1920, 1080), (800, 600)] {
-        let l = compute(w, h, false);
+        let l = arrange(w, h, false, Content::None);
         assert_eq!(l.bar, Rect { x: 0, y: 0, width: w, height: BAR_HEIGHT });
-        assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: w, height: h - BAR_HEIGHT });
+        assert_eq!(l.area, Rect { x: 0, y: BAR_HEIGHT, width: w, height: h - BAR_HEIGHT });
         assert_eq!(l.pane, None);
     }
 }
@@ -1629,9 +1629,9 @@ the pane, or the bar narrows.
 ```rust
 #[test]
 fn the_open_pane_sits_left_of_the_content() {
-    let l = compute(1200, 800, true);
+    let l = arrange(1200, 800, true, Content::None);
     assert_eq!(l.pane, Some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: 800 - BAR_HEIGHT }));
-    assert_eq!(l.content, Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT });
+    assert_eq!(l.area, Rect { x: PANE_WIDTH, y: BAR_HEIGHT, width: 1200 - PANE_WIDTH, height: 800 - BAR_HEIGHT });
     assert_eq!(l.bar.width, 1200);
 }
 ```
@@ -1645,9 +1645,9 @@ This is the test that fails if `PANE_WIDTH` grows too close to `MIN_WIDTH`.
 ```rust
 #[test]
 fn the_pane_leaves_room_at_the_minimum_width() {
-    let l = compute(MIN_WIDTH, MIN_HEIGHT, true);
-    assert!(l.content.width >= 200);
-    assert_eq!(l.pane.unwrap().width + l.content.width, MIN_WIDTH);
+    let l = arrange(MIN_WIDTH, MIN_HEIGHT, true, Content::None);
+    assert!(l.area.width >= 200);
+    assert_eq!(l.pane.unwrap().width + l.area.width, MIN_WIDTH);
 }
 ```
 
@@ -1657,9 +1657,9 @@ shows. This fails if the clamp is off by one.
 ```rust
 #[test]
 fn the_minimum_size_lays_out_exactly() {
-    let l = compute(MIN_WIDTH, MIN_HEIGHT, false);
+    let l = arrange(MIN_WIDTH, MIN_HEIGHT, false, Content::None);
     assert_eq!(l.bar, Rect { x: 0, y: 0, width: MIN_WIDTH, height: BAR_HEIGHT });
-    assert_eq!(l.content, Rect { x: 0, y: BAR_HEIGHT, width: MIN_WIDTH, height: MIN_HEIGHT - BAR_HEIGHT });
+    assert_eq!(l.area, Rect { x: 0, y: BAR_HEIGHT, width: MIN_WIDTH, height: MIN_HEIGHT - BAR_HEIGHT });
 }
 ```
 
@@ -1671,11 +1671,11 @@ build.
 ```rust
 #[test]
 fn tiny_windows_are_clamped_to_the_minimum() {
-    let l = compute(10, 10, false);
+    let l = arrange(10, 10, false, Content::None);
     assert_eq!(l.bar.width, MIN_WIDTH);
-    assert_eq!(l.content.height, MIN_HEIGHT - BAR_HEIGHT);
-    let l = compute(0, 0, false);
-    assert!(l.content.height > 0 && l.content.width > 0);
+    assert_eq!(l.area.height, MIN_HEIGHT - BAR_HEIGHT);
+    let l = arrange(0, 0, false, Content::None);
+    assert!(l.area.height > 0 && l.area.width > 0);
 }
 ```
 
@@ -1760,19 +1760,19 @@ const RATIOS: [f64; 10] = [0.5, 0.0, 1.0, -0.25, 1.75, 0.1, 0.37, 0.63, 0.9, 1.0
 
 #### Around the content
 
-Whatever the row holds, the bar, the pane and the area are those of
-`compute`: arranging a row changes nothing outside the content area. This
-fails if `arrange` lays out the bar or the pane differently from `compute`.
+Whatever the row holds, the bar, the pane and the area are those of an
+empty row: arranging a row changes nothing outside the content area. This
+fails if what the row holds moves the bar, the pane or the area.
 
 ```rust
 #[test]
-fn arranging_keeps_the_bar_pane_and_area_of_compute() {
+fn arranging_keeps_the_bar_pane_and_area_whatever_the_row() {
     for (w, h) in [(1200, 800), (MIN_WIDTH, MIN_HEIGHT), (2560, 1440), (0, 0)] {
         for pane_open in [false, true] {
-            let l = compute(w, h, pane_open);
+            let l = arrange(w, h, pane_open, Content::None);
             for content in [Content::None, Content::Single, Content::Split { ratio: 0.5 }, Content::Split { ratio: 0.8 }] {
                 let a = arrange(w, h, pane_open, content);
-                assert_eq!((a.bar, a.pane, a.area), (l.bar, l.pane, l.content), "{content:?}");
+                assert_eq!((a.bar, a.pane, a.area), (l.bar, l.pane, l.area), "{content:?}");
             }
         }
     }
@@ -1856,7 +1856,7 @@ fn a_nan_ratio_still_lays_out() {
 
 Windows below the minimum, down to zero by zero, are split at the minimum
 size like any other layout, without panicking. This fails if `arrange`
-stops going through `compute`'s clamp.
+stops clamping the window to the minimum.
 
 ```rust
 #[test]
@@ -1911,7 +1911,7 @@ fails if `ratio_at` and `arrange` disagree on where the middle is.
 #[test]
 fn dragging_to_the_middle_is_fifty_fifty() {
     for (w, pane_open) in [(1200, false), (1200, true), (1921, false), (1921, true)] {
-        let area = compute(w, 800, pane_open).content;
+        let area = arrange(w, 800, pane_open, Content::None).area;
         let middle = area.x as f64 + area.width as f64 / 2.0;
         let a = split(w, 800, pane_open, ratio_at(w, pane_open, middle));
         assert!(a.left.unwrap().width.abs_diff(a.right.unwrap().width) <= 1, "{a:?}");
@@ -1928,7 +1928,7 @@ there is no range, and `ratio_at` returns 0.5.
 
 ```rust
 fn ratio_range(w: u32, pane_open: bool) -> Option<(f64, f64)> {
-    let avail = available(compute(w, MIN_HEIGHT, pane_open).content);
+    let avail = available(arrange(w, MIN_HEIGHT, pane_open, Content::None).area);
     (avail >= 2 * MIN_PAGE_WIDTH).then(|| {
         let (min, avail) = (MIN_PAGE_WIDTH as f64, avail as f64);
         (min / avail, (avail - min) / avail)
@@ -1963,7 +1963,7 @@ the next drag.
 fn dragging_past_the_ends_gives_the_ends_of_the_range() {
     for pane_open in [false, true] {
         let (lo, hi) = ratio_range(1200, pane_open).unwrap();
-        let avail = available(compute(1200, 800, pane_open).content);
+        let avail = available(arrange(1200, 800, pane_open, Content::None).area);
         for x in [-1e9, -1e300, f64::NEG_INFINITY, -1.0, 0.0] {
             let ratio = ratio_at(1200, pane_open, x);
             assert!((ratio - lo).abs() < 1e-9, "x {x}: ratio {ratio}, want {lo}");
@@ -2005,7 +2005,7 @@ fn every_drag_centres_the_divider_once_clamped() {
     let half = DIVIDER_WIDTH as f64 / 2.0;
     for pane_open in [false, true] {
         for w in [700, 1000, 1200, 1679, 2560] {
-            let area = compute(w, 800, pane_open).content;
+            let area = arrange(w, 800, pane_open, Content::None).area;
             assert!(available(area) >= 2 * MIN_PAGE_WIDTH);
             let lo = area.x as f64 + MIN_PAGE_WIDTH as f64 + half;
             let hi = (area.x + area.width) as f64 - MIN_PAGE_WIDTH as f64 - half;
@@ -2105,7 +2105,7 @@ where they aren't.
 fn single_and_none_hold_at_every_width() {
     for pane_open in [false, true] {
         for w in 300..=3000 {
-            let area = compute(w, 800, pane_open).content;
+            let area = arrange(w, 800, pane_open, Content::None).area;
             let a = arrange(w, 800, pane_open, Content::Single);
             assert_eq!((a.left, a.divider, a.right), (Some(area), None, None));
             let a = arrange(w, 800, pane_open, Content::None);
@@ -2130,7 +2130,7 @@ fn very_wide_windows_still_tile() {
         .chain([u32::MAX - 1, u32::MAX]);
     for w in widths {
         for pane_open in [false, true] {
-            let area = compute(w, 800, pane_open).content;
+            let area = arrange(w, 800, pane_open, Content::None).area;
             assert_eq!(arrange(w, 800, pane_open, Content::Single).left, Some(area));
             for ratio in RATIOS.into_iter().chain([f64::NAN]) {
                 let a = split(w, 800, pane_open, ratio);

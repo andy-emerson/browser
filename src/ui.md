@@ -838,11 +838,17 @@ pub enum Content {
 }
 ```
 
-An arrangement is a rectangle for every view on screen. `bar` and `pane` are
-as in `Layout`, below, and `area` is `Layout`'s `content`: the whole content
-area, where the empty view shows when nothing is selected. `left`, `divider`
-and `right` are the views placed in it: `left` alone for a single page, all
-three for a split, and none for no row.
+An arrangement is a rectangle for every view on screen:
+
+- `bar`: the navigation bar, a trusted view.
+- `pane`: the menu pane, or `None` when it is closed. A closed pane takes no
+  space and leaves no edge or strip on screen (D14), so there is no
+  rectangle to give it; main hides the pane's view instead.
+- `area`: the whole content area, where the empty view shows when nothing
+  is selected.
+- `left`, `divider` and `right`: the views placed in the area, `left` alone
+  for a single page, all three for a split, and none for no row. Pages not
+  shown are not laid out here; main moves them off the window.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -856,52 +862,13 @@ pub struct Arrangement {
 }
 ```
 
-`arrange` is what main calls. It takes the bar, the pane and the content
-area from `compute`, then places the views in the area: a single page fills
-it, and a split is divided by `split_area`.
-
-```rust
-pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
-    let l = compute(window_width, window_height, pane_open);
-    let area = l.content;
-    let (left, divider, right) = match content {
-        Content::None => (None, None, None),
-        Content::Single => (Some(area), None, None),
-        Content::Split { ratio } => {
-            let (left, divider, right) = split_area(area, ratio);
-            (Some(left), Some(divider), Some(right))
-        }
-    };
-    Arrangement { bar: l.bar, pane: l.pane, area, left, divider, right }
-}
-```
-
-### The bar, the pane and the content area
-
-A layout holds the rectangles around the content:
-
-- `bar`: the navigation bar, a trusted view.
-- `pane`: the menu pane, or `None` when it is closed. A closed pane takes no
-  space and leaves no edge or strip on screen (D14), so there is no
-  rectangle to give it; main hides the pane's view instead.
-- `content`: the content area, which `arrange` divides among the selected
-  row's pages. Pages not shown are not laid out here; main moves them off
-  the window.
-
-```rust
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Layout {
-    pub bar: Rect,
-    pub pane: Option<Rect>,
-    pub content: Rect,
-}
-```
-
-The bar spans the full width at the top. Everything below the bar is split
-between the pane, if open, and the content, which takes all that remains.
-So the views never overlap, and together they cover the window exactly:
-the bar's height plus the content's height is the window's height, and the
-pane's width plus the content's width is the window's width.
+`arrange` is what main calls. The bar spans the full width at the top.
+Everything below the bar is split between the pane, if open, and the
+content area, which takes all that remains. So the views never overlap, and
+together they cover the window exactly: the bar's height plus the area's
+height is the window's height, and the pane's width plus the area's width
+is the window's width. Then the views are placed in the area: a single page
+fills it, and a split is divided by `split_area`.
 
 A window smaller than the minimum is laid out as if it were the minimum. The
 views then extend past the window's edge and are clipped, which is better
@@ -912,18 +879,27 @@ being larger than the fixed sizes it is reduced by: `MIN_HEIGHT` must exceed
 for a usable page (220 pixels at the minimum width).
 
 ```rust
-pub fn compute(window_width: u32, window_height: u32, pane_open: bool) -> Layout {
+pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
     let width = window_width.max(MIN_WIDTH);
     let height = window_height.max(MIN_HEIGHT);
     let below = height - BAR_HEIGHT;
     let pane_width = if pane_open { PANE_WIDTH } else { 0 };
-    Layout {
-        bar: Rect { x: 0, y: 0, width, height: BAR_HEIGHT },
-        pane: pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below }),
-        content: Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width, height: below },
-    }
+    let area = Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width, height: below };
+    let (left, divider, right) = match content {
+        Content::None => (None, None, None),
+        Content::Single => (Some(area), None, None),
+        Content::Split { ratio } => {
+            let (left, divider, right) = split_area(area, ratio);
+            (Some(left), Some(divider), Some(right))
+        }
+    };
+    let bar = Rect { x: 0, y: 0, width, height: BAR_HEIGHT };
+    let pane = pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below });
+    Arrangement { bar, pane, area, left, divider, right }
 }
 ```
+
+### The bar, the pane and the content area
 
 The navigation bar runs across the top of the window at a fixed height. This
 number must agree with the height the bar's own page gives itself (the `nav`
@@ -944,7 +920,7 @@ pub const PANE_WIDTH: u32 = 260;
 
 The layout is designed for windows no smaller than 480 by 320. Main gives
 the window this as its minimum size, so in normal use the layout never sees
-a smaller one; `compute` still guards against it.
+a smaller one; `arrange` still guards against it.
 
 ```rust
 pub const MIN_WIDTH: u32 = 480;
@@ -996,12 +972,12 @@ the ratio. That share is clamped to the range the minimum widths allow here,
 from a minimum left page to a minimum right page, so the ratio kept is the
 one on screen; an infinite or huge x gives an end of the range. An area too
 narrow for two minimum pages has no range and is split equally whatever the
-ratio, so it gets 0.5, as does a NaN x. The height plays no part, so any is
-passed to `compute`.
+ratio, so it gets 0.5, as does a NaN x. The height and the content play no
+part, so any are passed to `arrange`.
 
 ```rust
 pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
-    let area = compute(window_width, 0, pane_open).content;
+    let area = arrange(window_width, 0, pane_open, Content::None).area;
     let available = area.width - DIVIDER_WIDTH;
     if available < 2 * MIN_PAGE_WIDTH || x.is_nan() {
         return 0.5;
