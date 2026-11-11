@@ -350,7 +350,7 @@ fn hold_focus(window: &Window) -> Focused {
 
 ## Refusing drags from outside
 
-A trusted view takes no drop that started outside it (D7, D45, B15). GTK
+A trusted view takes no drop that started outside it (D7, D45). GTK
 emits `drag-motion` and `drag-drop` to the handlers connected here before
 WebKit's own, and one that returns `true` ends the signal, so WebKit, and
 the page, never see such a drag. The source is told nothing was dropped.
@@ -454,7 +454,7 @@ iteration of the GLib main context, which sleeps until some event source
 is ready and dispatches it. The callback is delivered by such an iteration,
 so the loop ends on the turn after it. There is no time limit: WebKit
 always calls back, with the filter or an error, and the browser can't show
-web content before then anyway (D10, D26). The state is kept in an `Rc`,
+web content before then anyway (D57, D60). The state is kept in an `Rc`,
 and WebKit is given its address; since the wait ends only once the callback
 has run, nothing can write to it after it is freed. The wait stays in this
 function's body, where `tests/no_timers.rs` reads it.
