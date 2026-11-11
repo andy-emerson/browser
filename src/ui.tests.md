@@ -2163,11 +2163,11 @@ variant's name or shape changes from what the bar's page sends.
 ```rust
 #[test]
 fn accepts_each_known_message() {
-    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
-    assert_eq!(parse(r#"{"type":"back"}"#), Some(ChromeMessage::Back));
-    assert_eq!(parse(r#"{"type":"forward"}"#), Some(ChromeMessage::Forward));
-    assert_eq!(parse(r#"{"type":"reload"}"#), Some(ChromeMessage::Reload));
-    assert_eq!(parse(r#"{"type":"stop"}"#), Some(ChromeMessage::Stop));
+    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready {}));
+    assert_eq!(parse(r#"{"type":"back"}"#), Some(ChromeMessage::Back {}));
+    assert_eq!(parse(r#"{"type":"forward"}"#), Some(ChromeMessage::Forward {}));
+    assert_eq!(parse(r#"{"type":"reload"}"#), Some(ChromeMessage::Reload {}));
+    assert_eq!(parse(r#"{"type":"stop"}"#), Some(ChromeMessage::Stop {}));
     assert_eq!(
         parse(r#"{"type":"navigate","input":"example.com"}"#),
         Some(ChromeMessage::Navigate { input: "example.com".into() })
@@ -2188,8 +2188,8 @@ fn drops_malformed_json() {
 ```
 
 Unknown types, extra fields (on a variant with fields and on one without),
-and a missing `type` are dropped. This fails if `deny_unknown_fields` or
-`no_fields` is removed.
+and a missing `type` are dropped. This fails if `deny_unknown_fields` is removed, or a variant
+without fields is written without braces.
 
 ```rust
 #[test]
@@ -2228,7 +2228,7 @@ fn drops_oversized_input() {
     assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit }));
     let full = format!("{:<1$}", r#"{"type":"back"}"#, MAX_MESSAGE_BYTES);
     assert_eq!(full.len(), MAX_MESSAGE_BYTES);
-    assert_eq!(parse(&full), Some(ChromeMessage::Back));
+    assert_eq!(parse(&full), Some(ChromeMessage::Back {}));
     // Valid apart from its size: only the size check can drop it.
     let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));
     assert_eq!(serde_json::from_str::<serde_json::Value>(&huge).is_ok(), true);
@@ -2249,9 +2249,9 @@ longer parses.
 ```rust
 #[test]
 fn each_pane_message_parses() {
-    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready));
+    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready {}));
     assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
-    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New));
+    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New {}));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":0}"#), Some(PaneMessage::Move { row: "e4".into(), to: 0 }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e4","to":7}"#), Some(PaneMessage::Move { row: "e4".into(), to: 7 }));
     assert_eq!(
@@ -2346,8 +2346,8 @@ fn a_bad_place_is_refused() {
 
 A message with a field its variant doesn't have is refused, the field-less
 `ready` and `new` included, and so is one missing a field it needs. This
-fails if `deny_unknown_fields` or `no_fields` is removed from the pane's
-messages.
+fails if `deny_unknown_fields` is removed from the pane's messages, or
+`ready` or `new` is written without braces.
 
 ```rust
 #[test]
@@ -2458,7 +2458,7 @@ For the bar, this fails if `parse_within`'s shape check is removed.
 #[test]
 fn bar_drops_messages_that_are_not_objects_with_a_string_type() {
     // Positive control: the object forms of the same messages parse.
-    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready));
+    assert_eq!(parse(r#"{"type":"ready"}"#), Some(ChromeMessage::Ready {}));
     assert_eq!(parse(r#"{"type":"navigate","input":"example.com"}"#), Some(ChromeMessage::Navigate { input: "example.com".into() }));
     for raw in [r#"["ready"]"#, r#"["back"]"#, r#"["toggle-pane"]"#, r#"["navigate","example.com"]"#] {
         assert_eq!(parse(raw), None, "array form must be dropped: {raw}");
@@ -2475,8 +2475,8 @@ The same for the pane.
 #[test]
 fn pane_drops_messages_that_are_not_objects_with_a_string_type() {
     // Positive control: the object forms of the same messages parse.
-    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready));
-    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New));
+    assert_eq!(parse_pane(r#"{"type":"ready"}"#), Some(PaneMessage::Ready {}));
+    assert_eq!(parse_pane(r#"{"type":"new"}"#), Some(PaneMessage::New {}));
     assert_eq!(parse_pane(r#"{"type":"select","row":"e2"}"#), Some(PaneMessage::Select { row: "e2".into() }));
     assert_eq!(parse_pane(r#"{"type":"close","page":"e1"}"#), Some(PaneMessage::Close { page: "e1".into() }));
     assert_eq!(parse_pane(r#"{"type":"move","row":"e2","to":0}"#), Some(PaneMessage::Move { row: "e2".into(), to: 0 }));
@@ -2507,7 +2507,7 @@ The same for a terminal.
 #[test]
 fn terminal_drops_messages_that_are_not_objects_with_a_string_type() {
     // Positive control: the object forms of the same messages parse.
-    assert_eq!(parse_terminal(r#"{"type":"ready"}"#), Some(TerminalMessage::Ready));
+    assert_eq!(parse_terminal(r#"{"type":"ready"}"#), Some(TerminalMessage::Ready {}));
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
     assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\n"}"#), Some(TerminalMessage::Input { data: "ls\n".into() }));
     assert_eq!(parse_terminal(r#"{"type":"paste","data":"x"}"#), Some(TerminalMessage::Paste { data: "x".into() }));

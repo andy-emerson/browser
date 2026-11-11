@@ -31,7 +31,6 @@ const FORBIDDEN: &[&str] = &[
     "parse_pane",
     "parse_terminal",
     "parse_within",
-    "no_fields",
     "ChromeMessage",
     "PaneMessage",
     "TerminalMessage",

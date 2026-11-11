@@ -1038,8 +1038,10 @@ from another: the bar can't send a pane message, and a terminal can't
 navigate. All of them are read the same way. A message is a JSON object whose
 `type` field names the variant in kebab case (`toggle-pane`, `new`), with
 the variant's fields beside it. `deny_unknown_fields` drops a message with
-any field the variant doesn't have, and every variant without fields is
-read through `no_fields` (below) to do the same.
+any field the variant doesn't have. It covers only variants written with
+braces, so a variant without fields is written `Back {}`, not `Back`:
+a unit variant would accept `{"type":"back","extra":1}` and ignore the
+extra field.
 
 The navigation bar may say it has loaded and wants the current state
 (`ready`), ask for back, forward, reload or stop, open or close the menu
@@ -1051,18 +1053,12 @@ yet a URL; turning it into one is `normalize_input`'s job.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ChromeMessage {
-    #[serde(deserialize_with = "no_fields")]
-    Ready,
-    #[serde(deserialize_with = "no_fields")]
-    Back,
-    #[serde(deserialize_with = "no_fields")]
-    Forward,
-    #[serde(deserialize_with = "no_fields")]
-    Reload,
-    #[serde(deserialize_with = "no_fields")]
-    Stop,
-    #[serde(deserialize_with = "no_fields")]
-    TogglePane,
+    Ready {},
+    Back {},
+    Forward {},
+    Reload {},
+    Stop {},
+    TogglePane {},
     Navigate { input: String },
 }
 ```
@@ -1077,11 +1073,9 @@ it names a row or a page is the navigator's to say.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum PaneMessage {
-    #[serde(deserialize_with = "no_fields")]
-    Ready,
+    Ready {},
     Select { row: String },
-    #[serde(deserialize_with = "no_fields")]
-    New,
+    New {},
     Move { row: String, to: usize },
     Pair { page: String, row: String, side: Side },
     Unpair { row: String },
@@ -1125,7 +1119,7 @@ carry a path or other text into Rust as an id.
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
     let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     let ids: &[&String] = match &message {
-        PaneMessage::Ready | PaneMessage::New => &[],
+        PaneMessage::Ready {} | PaneMessage::New {} => &[],
         PaneMessage::Select { row } | PaneMessage::Move { row, .. } | PaneMessage::Unpair { row } => &[row],
         PaneMessage::Pair { page, row, .. } => &[page, row],
         PaneMessage::Close { page } => &[page],
@@ -1157,22 +1151,6 @@ pub(crate) fn parse_within<T: serde::de::DeserializeOwned>(raw: &str, max: usize
         return None;
     }
     serde_json::from_str(raw).ok()
-}
-```
-
-serde's `deny_unknown_fields` on an internally tagged enum covers only the
-variants that have fields. A unit variant such as `Ready` would otherwise
-accept `{"type":"back","extra":1}` and ignore the extra field. So every
-unit variant above is read through `no_fields`, which accepts only an
-object with nothing in it besides `type` (serde has already taken `type`
-out).
-
-```rust
-pub(crate) fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct NoFields {}
-    NoFields::deserialize(d).map(|_| ())
 }
 ```
 

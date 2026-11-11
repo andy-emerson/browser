@@ -454,8 +454,7 @@ doesn't fit `u16` or `u32` and the message is dropped.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum TerminalMessage {
-    #[serde(deserialize_with = "crate::ui::no_fields")]
-    Ready,
+    Ready {},
     Input { data: String },
     Resize { cols: u16, rows: u16 },
     Paste { data: String },
@@ -734,7 +733,7 @@ impl Terminal {
     pub fn message(&mut self, message: TerminalMessage, focused: bool) -> Vec<ToPage> {
         let pty = self.pty.as_ref();
         match message {
-            TerminalMessage::Ready => {
+            TerminalMessage::Ready {} => {
                 let held = self.pending.take().filter(|p| !p.is_empty()).map(ToPage::Write);
                 return held.into_iter().chain(focused.then_some(ToPage::Focus)).collect();
             }

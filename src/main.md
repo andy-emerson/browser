@@ -525,16 +525,16 @@ impl Browser {
     fn handle_chrome(&mut self, message: ChromeMessage) {
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
-            ChromeMessage::Ready => {
+            ChromeMessage::Ready {} => {
                 self.ui.forget_bar();
                 self.push_bar("");
             }
-            ChromeMessage::TogglePane => self.toggle_pane(),
+            ChromeMessage::TogglePane {} => self.toggle_pane(),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
-            ChromeMessage::Back => self.go(true),
-            ChromeMessage::Forward => self.go(false),
-            ChromeMessage::Reload => self.reload(),
-            ChromeMessage::Stop => self.stop_load(),
+            ChromeMessage::Back {} => self.go(true),
+            ChromeMessage::Forward {} => self.go(false),
+            ChromeMessage::Reload {} => self.reload(),
+            ChromeMessage::Stop {} => self.stop_load(),
         }
     }
 
@@ -624,17 +624,17 @@ was validated by the UI (`ui.md`) like every other.
 impl Browser {
     fn handle_pane(&mut self, message: PaneMessage) {
         testlog::event!("pane-message", { "message": format!("{message:?}") });
-        if !matches!(message, PaneMessage::Ready) {
+        if !matches!(message, PaneMessage::Ready {}) {
             self.ui.clear_pane_notice();
             let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         }
         let changed = match message {
-            PaneMessage::Ready => {
+            PaneMessage::Ready {} => {
                 self.push_pane();
                 return;
             }
             PaneMessage::Select { row } => self.ui.rows.select(&row),
-            PaneMessage::New => {
+            PaneMessage::New {} => {
                 self.ui.rows.new_terminal();
                 true
             }

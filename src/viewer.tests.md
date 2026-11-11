@@ -2344,9 +2344,9 @@ fn a_session_holds_output_until_its_page_is_ready() {
     let mut t = Terminal::new(None);
     assert!(t.output(b"ab".to_vec()).is_none());
     assert!(t.output(b"c".to_vec()).is_none());
-    assert_eq!(scripts(t.message(TerminalMessage::Ready, true)), ["window.ub.write('YWJj');", "window.ub && window.ub.focus();"]);
+    assert_eq!(scripts(t.message(TerminalMessage::Ready {}, true)), ["window.ub.write('YWJj');", "window.ub && window.ub.focus();"]);
     assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.ub.write('ZA==');"));
-    assert!(Terminal::new(None).message(TerminalMessage::Ready, false).is_empty());
+    assert!(Terminal::new(None).message(TerminalMessage::Ready {}, false).is_empty());
 }
 ```
 
