@@ -83,32 +83,23 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // before it from its start, so a long look-alike subdomain is cut where it
   // meets the real domain's left, and the domain stays in view (D35).
   function fit() {
-    if (state.terminal) {
-      // A terminal is shown: an address typed here opens a new page (D33).
-      before.textContent = "Type an address to open a page";
-      domain.textContent = "";
-      after.textContent = "";
-      return;
-    }
-    if (state.nothingShown) {
-      before.textContent = NOTHING_SHOWN_HINT;
-      domain.textContent = "";
-      after.textContent = "";
-      return;
-    }
-    before.textContent = state.before;
-    domain.textContent = state.domain;
-    after.textContent = state.after;
-    if (display.hidden || !overflows()) return;
+    // A terminal is shown: an address typed here opens a new page (D33).
+    const hint = state.terminal ? "Type an address to open a page" : state.nothingShown ? NOTHING_SHOWN_HINT : "";
+    before.textContent = hint || state.before;
+    domain.textContent = hint ? "" : state.domain;
+    after.textContent = hint ? "" : state.after;
+    if (hint || display.hidden || !overflows()) return;
+    // `text` kept to `n` characters, cut from its start or its end.
+    const kept = (text, n, fromStart) =>
+      n === text.length ? text : fromStart ? "…" + text.slice(text.length - n) : text.slice(0, n) + "…";
     const cut = (el, text, fromStart) => {
       let lo = 0, hi = text.length;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
-        el.textContent = fromStart ? "…" + text.slice(text.length - mid) : text.slice(0, mid) + "…";
+        el.textContent = kept(text, mid, fromStart);
         if (overflows()) hi = mid; else lo = mid + 1;
       }
-      const keep = Math.max(0, lo - 1);
-      el.textContent = keep === text.length ? text : (fromStart ? "…" + text.slice(text.length - keep) : text.slice(0, keep) + "…");
+      el.textContent = kept(text, Math.max(0, lo - 1), fromStart);
     };
     cut(after, state.after, false);
     if (overflows()) cut(before, state.before, true);
