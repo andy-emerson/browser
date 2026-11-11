@@ -234,14 +234,13 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   function draw(state) {
     latest = state;
     list.replaceChildren();
-    const folders = [];
     const byFolder = new Map();
     for (const r of state.rows) {
-      if (!byFolder.has(r.folder)) { byFolder.set(r.folder, []); folders.push(r.folder); }
+      if (!byFolder.has(r.folder)) byFolder.set(r.folder, []);
       byFolder.get(r.folder).push(r);
     }
     // Top-level rows first, then each folder in the order it first appears.
-    folders.sort((a, b) => (a === "" ? -1 : b === "" ? 1 : 0));
+    const folders = [...byFolder.keys()].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : 0));
     for (const folder of folders) {
       if (folder !== "") {
         const h = document.createElement("div");
@@ -258,12 +257,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // Called by Rust with the navigator. Only displayed, never trusted back.
   window.ub = {
     update(state) {
-      if (drag) {
-        pending = state;
-        latest = state;
-      } else {
-        draw(state);
-      }
+      if (drag) pending = latest = state;
+      else draw(state);
     },
   };
 
