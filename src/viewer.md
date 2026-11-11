@@ -802,8 +802,7 @@ ignores hangup, or that the user detached, keeps running. Closing never
 types anything into the terminal and signals nothing.
 
 ```rust
-use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
 ```

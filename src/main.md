@@ -68,11 +68,8 @@ use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::WebView;
 
-use untitled::ui::{ChromeMessage, PaneMessage};
-use untitled::ui::Rect;
-use untitled::ui::ViewNavigator;
+use untitled::ui::{ChromeMessage, Kind, PaneMessage, Rect, Side, ViewNavigator};
 use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
-use untitled::ui::{Kind, Side};
 use untitled::{ui, viewer};
 use wrapper::{AppEvent, ViewEvent};
 ```
