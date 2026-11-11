@@ -868,6 +868,8 @@ shell started on the terminal's other side. The browser's own handle on that
 side is closed straight away. Only the shell and its programs then hold the
 terminal open, so it hangs up once they have all closed it. Then the three
 threads start.
+portable-pty's errors are `anyhow` errors, which become `std::io::Error`s
+carrying the same message.
 
 ```rust
 impl Pty {
@@ -878,10 +880,10 @@ impl Pty {
         on_output: impl Fn(Vec<u8>) + Send + 'static,
         on_exit: impl FnOnce(Ended) + Send + 'static,
     ) -> std::io::Result<Pty> {
-        let pair = native_pty_system().openpty(size(cols, rows)).map_err(to_io)?;
+        let pair = native_pty_system().openpty(size(cols, rows)).map_err(std::io::Error::other)?;
         let cmd = shell_command(program);
         let (reader, writer, closing) = open_pty_handles(&*pair.master)?;
-        let child = pair.slave.spawn_command(cmd).map_err(to_io)?;
+        let child = pair.slave.spawn_command(cmd).map_err(std::io::Error::other)?;
         drop(pair.slave);
         start_waiter(child, on_exit);
         let flow: Flow = Arc::new((Mutex::new((0, false)), Condvar::new()));
@@ -1055,16 +1057,7 @@ impl Drop for Pty {
 }
 ```
 
-#### Two small helpers
-
-portable-pty reports errors as `anyhow` errors, which `to_io` turns into
-`std::io::Error`s carrying the same message.
-
-```rust
-fn to_io(e: impl std::fmt::Display) -> std::io::Error {
-    std::io::Error::other(e.to_string())
-}
-```
+#### A small helper
 
 `size` builds a portable-pty size from columns and rows; the pixel size is
 unused, so it is 0.
