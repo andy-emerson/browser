@@ -20,9 +20,9 @@ what it means:
    what the selected row holds into a rectangle for each view
    (`arrange`), and turns a drag of the divider into the split's new ratio
    (`ratio_at`).
-4. **The messages** from the navigation bar, the menu pane and each
-   terminal are parsed into a closed set before main acts on them
-   (`parse`, `parse_pane`, `parse_terminal`).
+4. **The messages** from the navigation bar and the menu pane are parsed
+   into a closed set before main acts on them (`parse`, `parse_pane`). A
+   terminal's messages are the viewer's (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
    the user controls (the pane, the divider's split, the pane's notice) and
@@ -1016,8 +1016,10 @@ pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
 
 The browser's own interface is made of web views: the navigation bar, the
 menu pane, and each terminal. These trusted views talk to Rust by posting
-JSON strings. This section defines the messages each view may send and how
-they are parsed; the state sent back to them is the next section.
+JSON strings. This section defines the messages the bar and the pane may
+send and how they are parsed, and the first step every view's parser
+takes, the terminal's included (`viewer.md`); the state sent back to them
+is the next section.
 
 The rule it implements is D7: every message from a trusted view is parsed
 into a closed set before Rust acts on it. A message is either one of the
@@ -1033,7 +1035,7 @@ nothing here is reachable from a website. (That is checked by
 
 Each view has its own enum, so a message one view may send is not accepted
 from another: the bar can't send a pane message, and a terminal can't
-navigate. All three are read the same way. A message is a JSON object whose
+navigate. All of them are read the same way. A message is a JSON object whose
 `type` field names the variant in kebab case (`toggle-pane`, `new`), with
 the variant's fields beside it. `deny_unknown_fields` drops a message with
 any field the variant doesn't have, and every variant without fields is
@@ -1087,57 +1089,15 @@ pub enum PaneMessage {
 }
 ```
 
-A terminal view may say it is ready, and send:
-
-- `input`: keystrokes, written to the shell as they are;
-- `resize`: its new size in columns and rows;
-- `paste`: text the user pasted, which is checked by the viewer part
-  (`viewer.md`) before it reaches the shell, and refused if it fails;
-- `ack`: how many bytes of output the view has drawn. The shell's output is
-  paused while too much of it is sent but not yet drawn (`viewer.md`), and
-  these acknowledgements let it continue.
-
-Only pastes are checked; keystrokes go to the shell unchecked. The field
-types do part of the checking: a negative or fractional size or byte count
-doesn't fit `u16` or `u32` and the message is dropped.
-
-```rust
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum TerminalMessage {
-    #[serde(deserialize_with = "no_fields")]
-    Ready,
-    Input { data: String },
-    Resize { cols: u16, rows: u16 },
-    Paste { data: String },
-    Ack { bytes: u32 },
-}
-```
-
 ### Parsing
 
 Every message has a size limit, checked before it is parsed, so a view can't
 make Rust parse an arbitrarily large string. Messages from the navigation
-bar and the menu pane are at most 16 KiB.
+bar and the menu pane are at most 16 KiB; a terminal's limits are the
+viewer's.
 
 ```rust
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
-```
-
-A terminal sends two kinds of text, with separate limits. Typed text
-(keystrokes) is at most 64 KiB.
-
-```rust
-pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
-```
-
-Pasted text is at most 1 MiB. The paste limit is also given to the terminal
-page itself (`wrapper::build_terminal` puts it in
-`window.ubLimits.maxPaste`), so the page knows the largest paste Rust will
-take.
-
-```rust
-pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 ```
 
 Each view has its own parser, which reads the message with `parse_within`
@@ -1174,31 +1134,6 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
 }
 ```
 
-A terminal's messages are sized differently, because the limits on typed and
-pasted text are limits on the text, not on its JSON. In JSON one byte of
-text can take six bytes (`\u0001`), so the whole message may be up to six
-times the largest paste, plus 1 KiB for the rest of the object; a paste at
-the limit then parses even if every character in it is escaped. Once the
-message is parsed, the limits are applied to what it holds:
-
-- typed text at most `MAX_TERMINAL_INPUT_BYTES`, and a paste at most
-  `MAX_PASTE_BYTES`, measured as UTF-8 after unescaping;
-- an acknowledgement of at most `MAX_PASTE_BYTES`;
-- a size of 1 to 1000 columns and 1 to 500 rows.
-
-```rust
-pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
-    let message: TerminalMessage = parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
-    match &message {
-        TerminalMessage::Input { data } if data.len() > MAX_TERMINAL_INPUT_BYTES => None,
-        TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
-        TerminalMessage::Ack { bytes } if *bytes as usize > MAX_PASTE_BYTES => None,
-        TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
-        _ => Some(message),
-    }
-}
-```
-
 `parse_within` is the common first step for every view. It reads a message
 no larger than `max` bytes, or returns `None` to drop it, in three steps:
 
@@ -1213,7 +1148,7 @@ no larger than `max` bytes, or returns `None` to drop it, in three steps:
    those rejections.
 
 ```rust
-fn parse_within<T: serde::de::DeserializeOwned>(raw: &str, max: usize) -> Option<T> {
+pub(crate) fn parse_within<T: serde::de::DeserializeOwned>(raw: &str, max: usize) -> Option<T> {
     if raw.len() > max {
         return None;
     }
@@ -1233,7 +1168,7 @@ object with nothing in it besides `type` (serde has already taken `type`
 out).
 
 ```rust
-fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+pub(crate) fn no_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct NoFields {}

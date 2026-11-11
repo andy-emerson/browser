@@ -62,17 +62,16 @@ use std::rc::Rc;
 #[cfg(feature = "test-hooks")]
 use std::time::Instant;
 
-use base64::Engine as _;
 use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::WebView;
 
-use untitled::ui::{ChromeMessage, PaneMessage, TerminalMessage};
+use untitled::ui::{ChromeMessage, PaneMessage};
 use untitled::ui::Rect;
 use untitled::ui::ViewNavigator;
-use untitled::viewer::{Ended, Pty};
+use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
 use untitled::ui::{Kind, Side, Typed};
 use untitled::{ui, viewer};
 use wrapper::{AppEvent, ViewEvent};
@@ -226,8 +225,9 @@ enum Running {
 Most of the browser doesn't care which kind a view is: routing an event
 needs its generation (see "Events"), placing it needs its web view, and
 focusing it needs both kinds handled alike. `focus` gives the view the
-keyboard; a terminal's page is also told to focus the terminal inside it,
-since the page having the keyboard doesn't put it in the terminal.
+keyboard; a terminal's page is also told to focus the terminal inside it
+(`ToPage::Focus`), since the page having the keyboard doesn't put it in the
+terminal.
 
 ```rust
 impl Running {
@@ -248,7 +248,7 @@ impl Running {
     fn focus(&self) {
         let _ = self.view().focus();
         if let Running::Terminal(t) = self {
-            t.focus_terminal();
+            let _ = t.view.evaluate_script(&ToPage::Focus.script());
         }
     }
 }
@@ -289,40 +289,16 @@ impl PageView {
 }
 ```
 
-A terminal's running view holds its generation, the web view, and the
-shell. `pty` is `None` if the shell couldn't start; the terminal closes when
-the `PtyExited` event sent for that (see "Opening a page's view") arrives.
-
-The terminal's page can't be written to until it has loaded and said it is
-ready, so shell output is held in `pending` until then, and `pending` is
-`None` once the page is ready. This needs no limit of its own: the shell
-pauses once `viewer::MAX_IN_FLIGHT` bytes are unacknowledged by the page, which
-bounds what can pile up.
+A terminal's running view holds its generation, the web view, and its
+session (`viewer::Terminal`), which holds the shell. A shell that couldn't
+start closes its terminal when the `PtyExited` event sent for that (see
+"Opening a page's view") arrives.
 
 ```rust
 struct TerminalView {
     gen: u64,
     view: WebView,
-    pty: Option<Pty>,
-    pending: Option<Vec<u8>>,
-}
-```
-
-Output reaches the page as base64 text passed to the page's `window.ub.write`;
-base64 has no character that could end the script's string, whatever bytes
-the shell writes. `focus_terminal` tells the page to give the keyboard to
-the terminal inside it.
-
-```rust
-impl TerminalView {
-    fn write(&self, bytes: &[u8]) {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let _ = self.view.evaluate_script(&format!("window.ub.write('{b64}');"));
-    }
-
-    fn focus_terminal(&self) {
-        let _ = self.view.evaluate_script("window.ub && window.ub.focus();");
-    }
+    session: viewer::Terminal,
 }
 ```
 
@@ -807,76 +783,30 @@ impl Browser {
 
 ### Terminal messages
 
-When a terminal's page is ready, the output held for it is written, and it
-takes the keyboard if it is focused. Keystrokes go to the shell, as do
-resizes and acknowledgements of the output the page has written. A paste
-is checked first (`TerminalView::paste`). Shell output (`handle_output`) is
-held until the page is ready, and written straight to the page after that.
+A terminal's messages and its shell's output go to its session
+(`viewer::Terminal`), and the page is shown what the session returns, as
+the page's own calls (`ToPage::script`). A
+paste the session accepted or refused is logged for the tests.
 
 ```rust
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
         let focused = self.focused().as_deref() == Some(id);
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
-        match message {
-            TerminalMessage::Ready => {
-                if let Some(pending) = t.pending.take().filter(|p| !p.is_empty()) {
-                    t.write(&pending);
-                }
-                if focused {
-                    t.focus_terminal();
-                }
+        for to in t.session.message(message, focused) {
+            match &to {
+                ToPage::PasteAccepted { bytes } => testlog::event!("paste", { "entry": id, "accepted": true, "bytes": bytes }),
+                ToPage::PasteRefused(r) => testlog::event!("paste", { "entry": id, "accepted": false, "why": r.message() }),
+                _ => {}
             }
-            TerminalMessage::Input { data } => {
-                if let Some(pty) = &t.pty {
-                    let _ = pty.write(data.as_bytes());
-                }
-            }
-            TerminalMessage::Resize { cols, rows } => {
-                if let Some(pty) = &t.pty {
-                    pty.resize(cols, rows);
-                }
-            }
-            TerminalMessage::Ack { bytes } => {
-                if let Some(pty) = &t.pty {
-                    pty.ack(bytes as usize);
-                }
-            }
-            TerminalMessage::Paste { data } => t.paste(id, &data),
+            let _ = t.view.evaluate_script(&to.script());
         }
     }
 
     fn handle_output(&mut self, id: &str, bytes: Vec<u8>) {
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
-        match &mut t.pending {
-            Some(pending) => pending.extend(bytes),
-            None => t.write(&bytes),
-        }
-    }
-}
-```
-
-A paste is checked by the paste guard (`untitled::viewer::check_paste`)
-before it reaches the shell. An accepted paste is written to the shell and
-the page told so; a refused one is not written, and the page shows why.
-
-```rust
-impl TerminalView {
-    fn paste(&self, id: &str, data: &str) {
-        match viewer::check_paste(data) {
-            Ok(()) => {
-                testlog::event!("paste", { "entry": id, "accepted": true, "bytes": data.len() });
-                if let Some(pty) = &self.pty {
-                    let _ = pty.write(data.as_bytes());
-                }
-                let _ = self.view.evaluate_script("window.ub.pasteAccepted();");
-            }
-            Err(refusal) => {
-                testlog::event!("paste", { "entry": id, "accepted": false, "why": refusal.message() });
-                if let Ok(json) = serde_json::to_string(&refusal.message()) {
-                    let _ = self.view.evaluate_script(&format!("window.ub.notice({json});"));
-                }
-            }
+        if let Some(to) = t.session.output(bytes) {
+            let _ = t.view.evaluate_script(&to.script());
         }
     }
 }
@@ -1043,8 +973,8 @@ impl Browser {
 
 ### A terminal
 
-A terminal gets a terminal view and a shell. Its output is held until the
-page is ready (see "Running views"). The shell (`spawn_shell`) is the
+A terminal gets a terminal view and a shell, in a session
+(`viewer::Terminal`), which holds its output until the page is ready. The shell (`spawn_shell`) is the
 user's own, unless a test hook names another program (`test_shell`, under
 "Test hooks"), which the integration tests use to run a known shell or a
 test program. It starts at 80 by 24, which is also xterm.js's own size
@@ -1068,7 +998,7 @@ impl Browser {
         chrome_nav(&view);
         let pty = spawn_shell(id, to);
         self.running
-            .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, pty, pending: Some(Vec::new()) }));
+            .insert(id.to_string(), Running::Terminal(TerminalView { gen, view, session: viewer::Terminal::new(pty) }));
         testlog::event!("entry-opened", { "entry": id, "kind": "terminal" });
         true
     }

@@ -8,8 +8,9 @@ halves.
   engine doesn't give: the check every navigation passes, typed or not, and
   the local-network guard's content rules, which WebKit enforces on a page's
   own requests.
-- **The terminal** is ours: the paste guard at its door, and the user's
-  shell in a pseudo-terminal.
+- **The terminal** is ours: its page's messages, the paste guard at its
+  door, the session between the page and the shell, and the user's shell in
+  a pseudo-terminal.
 
 Everything here is plain Rust with no view or window, so it is tested
 directly; the tests are in `viewer.tests.md`, in the same order.
@@ -427,7 +428,82 @@ const LOCAL_NETWORK: &[&str] = &[
 
 A terminal entry runs a real shell (D11), and two things stand between it
 and the browser: the paste guard, which decides whether pasted text may
-reach the shell at all, and the pseudo-terminal the shell runs in.
+reach the shell at all, and the pseudo-terminal the shell runs in. The
+terminal's page talks to the session (below) through its messages.
+
+### The terminal's messages
+
+A terminal view's messages are read as the bar's and the pane's are
+(`ui.md`, "The messages from the trusted views"): a closed set, each a JSON
+object whose `type` names it, with nothing unknown, malformed or oversized
+accepted (D7). A terminal view may say it is ready, and send:
+
+- `input`: keystrokes, written to the shell as they are;
+- `resize`: its new size in columns and rows;
+- `paste`: text the user pasted, which is checked by the paste guard
+  (below) before it reaches the shell, and refused if it fails;
+- `ack`: how many bytes of output the view has drawn. The shell's output is
+  paused while too much of it is sent but not yet drawn (below), and
+  these acknowledgements let it continue.
+
+Only pastes are checked; keystrokes go to the shell unchecked. The field
+types do part of the checking: a negative or fractional size or byte count
+doesn't fit `u16` or `u32` and the message is dropped.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum TerminalMessage {
+    #[serde(deserialize_with = "crate::ui::no_fields")]
+    Ready,
+    Input { data: String },
+    Resize { cols: u16, rows: u16 },
+    Paste { data: String },
+    Ack { bytes: u32 },
+}
+```
+
+A terminal sends two kinds of text, with separate limits. Typed text
+(keystrokes) is at most 64 KiB.
+
+```rust
+pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
+```
+
+Pasted text is at most 1 MiB. The paste limit is also given to the terminal
+page itself (`wrapper::build_terminal` puts it in
+`window.ubLimits.maxPaste`), so the page knows the largest paste Rust will
+take.
+
+```rust
+pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
+```
+
+A terminal's messages are sized differently from the bar's and the pane's
+(`ui::parse_within` reads them all), because the limits on typed and
+pasted text are limits on the text, not on its JSON. In JSON one byte of
+text can take six bytes (`\u0001`), so the whole message may be up to six
+times the largest paste, plus 1 KiB for the rest of the object; a paste at
+the limit then parses even if every character in it is escaped. Once the
+message is parsed, the limits are applied to what it holds:
+
+- typed text at most `MAX_TERMINAL_INPUT_BYTES`, and a paste at most
+  `MAX_PASTE_BYTES`, measured as UTF-8 after unescaping;
+- an acknowledgement of at most `MAX_PASTE_BYTES`;
+- a size of 1 to 1000 columns and 1 to 500 rows.
+
+```rust
+pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
+    let message: TerminalMessage = crate::ui::parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
+    match &message {
+        TerminalMessage::Input { data } if data.len() > MAX_TERMINAL_INPUT_BYTES => None,
+        TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Ack { bytes } if *bytes as usize > MAX_PASTE_BYTES => None,
+        TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
+        _ => Some(message),
+    }
+}
+```
 
 ### The paste guard
 
@@ -435,8 +511,9 @@ Pasting into a shell is a common way to be tricked: text copied from a web
 page can hold more than it shows, and a shell runs whatever reaches it. The
 paste guard decides whether a paste may reach the shell at all (D36). The
 terminal view sends a paste to Rust as its own message
-(`TerminalMessage::Paste` in `ui.md`), separately from keystrokes, and
-`main.md` asks `check_paste` about it before writing anything to the shell.
+(`TerminalMessage::Paste`, above), separately from keystrokes, and the
+session (below) asks `check_paste` about it before writing anything to the
+shell.
 
 The rules are:
 
@@ -506,8 +583,8 @@ pub enum Refusal {
 }
 ```
 
-Each refusal has a message for the user, which `main.md` shows as a notice in
-the terminal view. The messages for characters name the character by its code
+Each refusal has a message for the user, which the terminal view shows as a
+notice. The messages for characters name the character by its code
 point (`U+001B`), since by definition the user can't see it.
 
 ```rust
@@ -589,15 +666,126 @@ fn is_hidden(c: char) -> bool {
 }
 ```
 
+### The session
+
+A terminal's session stands between its page and its shell: what the page
+sends goes to the shell, and what the shell writes goes to the page. Main
+holds one for each running terminal, with its view, and shows the page
+whatever the session returns (`ToPage`). `pty` is `None` if the shell
+couldn't start.
+
+The terminal's page can't be written to until it has loaded and said it is
+ready, so shell output is held in `pending` until then, and `pending` is
+`None` once the page is ready. This needs no limit of its own: the shell
+pauses once `MAX_IN_FLIGHT` bytes are unacknowledged by the page, which
+bounds what can pile up.
+
+```rust
+pub struct Terminal {
+    pty: Option<Pty>,
+    pending: Option<Vec<u8>>,
+}
+```
+
+What the session tells the page: output to write, to give the keyboard to
+the terminal inside it, or that a paste was accepted or refused. `script`
+is each as the page's own call: output goes as base64 text to
+`window.ub.write`, since base64 has no character that could end the
+script's string, whatever bytes the shell writes; a refusal's message goes
+as a JSON string to `window.ub.notice`.
+
+```rust
+use base64::Engine as _;
+
+pub enum ToPage {
+    Write(Vec<u8>),
+    Focus,
+    PasteAccepted { bytes: usize },
+    PasteRefused(Refusal),
+}
+
+impl ToPage {
+    pub fn script(&self) -> String {
+        match self {
+            ToPage::Write(bytes) => format!("window.ub.write('{}');", base64::engine::general_purpose::STANDARD.encode(bytes)),
+            ToPage::Focus => "window.ub && window.ub.focus();".to_string(),
+            ToPage::PasteAccepted { .. } => "window.ub.pasteAccepted();".to_string(),
+            ToPage::PasteRefused(refusal) => format!("window.ub.notice({});", Value::from(refusal.message())),
+        }
+    }
+}
+```
+
+A session starts holding output for its page. When the page is ready
+(`message`), the output held for it is written, and it takes the keyboard
+if it is focused. Keystrokes go to the shell, as do resizes and
+acknowledgements of the output the page has written. A paste is checked by
+the paste guard first: an accepted paste is written to the shell and the
+page told so; a refused one is not written, and the page shows why. Shell
+output (`output`) is held until the page is ready, and written straight to
+the page after that.
+
+```rust
+impl Terminal {
+    pub fn new(pty: Option<Pty>) -> Terminal {
+        Terminal { pty, pending: Some(Vec::new()) }
+    }
+
+    pub fn message(&mut self, message: TerminalMessage, focused: bool) -> Vec<ToPage> {
+        let pty = self.pty.as_ref();
+        match message {
+            TerminalMessage::Ready => {
+                let held = self.pending.take().filter(|p| !p.is_empty()).map(ToPage::Write);
+                return held.into_iter().chain(focused.then_some(ToPage::Focus)).collect();
+            }
+            TerminalMessage::Input { data } => {
+                if let Some(pty) = pty {
+                    let _ = pty.write(data.as_bytes());
+                }
+            }
+            TerminalMessage::Resize { cols, rows } => {
+                if let Some(pty) = pty {
+                    pty.resize(cols, rows);
+                }
+            }
+            TerminalMessage::Ack { bytes } => {
+                if let Some(pty) = pty {
+                    pty.ack(bytes as usize);
+                }
+            }
+            TerminalMessage::Paste { data } => match check_paste(&data) {
+                Ok(()) => {
+                    if let Some(pty) = pty {
+                        let _ = pty.write(data.as_bytes());
+                    }
+                    return vec![ToPage::PasteAccepted { bytes: data.len() }];
+                }
+                Err(refusal) => return vec![ToPage::PasteRefused(refusal)],
+            },
+        }
+        Vec::new()
+    }
+
+    pub fn output(&mut self, bytes: Vec<u8>) -> Option<ToPage> {
+        match &mut self.pending {
+            Some(pending) => {
+                pending.extend(bytes);
+                None
+            }
+            None => Some(ToPage::Write(bytes)),
+        }
+    }
+}
+```
+
 ### The shell in its pseudo-terminal
 
 A terminal entry runs a shell in a pseudo-terminal (D11). This code starts
 the shell, carries its output to the browser and the user's input to it, and
 closes the terminal when the entry stops. It uses portable-pty to open the
 pseudo-terminal and start the shell, and handles the terminal's master side
-itself. `main.md` owns one `Pty` per running terminal entry, forwards its
-output to the terminal view, and passes the view's keystrokes, size changes
-and acknowledgements back.
+itself. Each session (above) owns one `Pty`, and main forwards its output to
+the session and on to the terminal view.
 
 Each terminal has three threads of its own, so that nothing the shell does
 can block the browser's thread, which only queues input, resizes and

@@ -203,8 +203,8 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use untitled::ui::{ChromeMessage, PaneMessage, TerminalMessage, ViewNavigator};
-use untitled::viewer::Ended;
+use untitled::ui::{ChromeMessage, PaneMessage, ViewNavigator};
+use untitled::viewer::{Ended, TerminalMessage};
 use untitled::{ui, viewer};
 ```
 
@@ -319,16 +319,16 @@ on it are reported like a content view's.
 
 The terminal page is told the paste size limit by its setup script, which
 defines a frozen `window.ubLimits` before the page runs. The page then
-refuses an oversized paste itself, with the same limit `ui.md` holds the
-messages to (`ui::MAX_PASTE_BYTES`), so the two can't disagree.
+refuses an oversized paste itself, with the same limit the viewer holds the
+messages to (`viewer::MAX_PASTE_BYTES`), so the two can't disagree.
 
 ```rust
 pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
-    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", ui::MAX_PASTE_BYTES);
+    let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let me = to.clone();
     let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), move |raw| {
-        ui::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
+        viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
     report_clicks(&view, to);
     Ok(view)

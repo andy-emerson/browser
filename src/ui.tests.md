@@ -7,6 +7,7 @@ navigation, and the file. They are the body of the `tests` module inside
 
 ```rust
 use super::*;
+use crate::viewer::{parse_terminal, TerminalMessage, MAX_PASTE_BYTES, MAX_TERMINAL_INPUT_BYTES};
 ```
 
 Several tests compare sets of ids.

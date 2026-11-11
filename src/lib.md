@@ -29,11 +29,11 @@ so each declaration names its generated file.
 ## The modules
 
 - `ui`: the UI part (`ui.md`): the address field's text, the navigator's
-  rows and their file, the layout, the messages from the bar, the pane and
-  the terminals, and the mark of a navigation the user started.
+  rows and their file, the layout, the messages from the bar and the pane,
+  the state sent to them, and the mark of a navigation the user started.
 - `viewer`: the viewer part (`viewer.md`): the request policy, the
-  local-network guard's content rules, the paste check, and the shell in
-  its pseudo-terminal.
+  local-network guard's content rules, the terminal's messages, the paste
+  check, the terminal's session, and the shell in its pseudo-terminal.
 
 ```rust
 #[path = "../tangled/ui.rs"]
