@@ -814,7 +814,9 @@ Then the views are arranged, the navigator saved, and the bar and the pane
 told what changed. So every user action is saved at once. Dropping a
 page's view destroys it; dropping a terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
-on Linux, where the main window is the full-screen one, so does the window.
+the main window is taken out of full screen on every platform; on Linux
+that is the window the page made full screen (on macOS it may be one the
+user chose, B30).
 
 ```rust
 impl Browser {
@@ -1143,9 +1145,11 @@ selected row's pages in their places, left then right. Every other running
 view is moved off the window to the left rather than hidden: WebKit
 throttles a hidden page until it all but stops, and hidden pages must keep
 running (D30). A position left of the window doesn't make GTK's container
-ask for a larger window. Every view but the focused page's is made unable
-to take the keyboard, so Tab can't take it out of that page, to another
-page or to the bar or the pane (`Container::set_focusable`).
+ask for a larger window. Every page's view but the focused one is made
+unable to take the keyboard (`Container::set_focusable`), so Tab can't move
+it to another page; the window's focus handler keeps it from moving to the
+bar or the pane (`wrapper/linux.md`, 'Keeping the focus'). On macOS neither
+is done (B31).
 
 ```rust
 impl Browser {
