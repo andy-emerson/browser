@@ -359,23 +359,15 @@ fn terminal_test_hooks() -> &'static str {
 
 Bundled pages are served from the origin `app://localhost`: the `app`
 scheme, which only trusted views register, on the host `localhost`. The host
-and the origin are macros rather than constants because `concat!` only
+and the origin are one macro rather than constants, because `concat!` only
 accepts literals, and the terminal's Content-Security-Policy below is built
-from the origin at compile time.
-
-```rust
-macro_rules! host {
-    () => {
-        "localhost"
-    };
-}
-```
+from the origin at compile time: `origin!()` is the origin, and
+`origin!(host)` its host.
 
 ```rust
 macro_rules! origin {
-    () => {
-        concat!("app://", host!())
-    };
+    () => { concat!("app://", origin!(host)) };
+    (host) => { "localhost" };
 }
 ```
 
@@ -399,7 +391,7 @@ without one.
 
 ```rust
 fn serve(request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let ours = request.uri().host() == Some(host!());
+    let ours = request.uri().host() == Some(origin!(host));
     let (status, body, kind, csp) = match bundled(request.uri().path()).filter(|_| ours) {
         Some((body, kind, csp)) => (200, body, kind, csp),
         None => (404, &b"not found"[..], "text/plain", "default-src 'none'"),
