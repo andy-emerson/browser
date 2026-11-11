@@ -40,7 +40,11 @@ using WebView2 would be a third file here offering the same items, so that
 no shared code has to change. There is no Windows branch yet, so the browser
 itself doesn't compile for Windows. This module is declared in `main.rs`,
 not in the library (`lib.rs`), which is what lets the shared library be
-compiled for Windows as a check.
+compiled for Windows as a check. One file in this folder is not part of this
+module: `unix.md`, the terminal's master side, is platform code the
+library's viewer is built on, so it is compiled into the library as
+`viewer::unix` (`viewer.md` declares it), not into the binary; the library
+can't depend on the binary, and so its tests run as unit tests.
 
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and

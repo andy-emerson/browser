@@ -10,7 +10,10 @@ Everything here is plain Rust with unit tests. `main.md` and the wrapper
 library's tests run without a display or a web engine, and the library
 doesn't depend on any one platform: `wrapper` is declared in the binary,
 not here, which is what lets the library be compiled for Windows as a check
-(see `wrapper/mod.md`).
+(see `wrapper/mod.md`). One file of the wrapper's folder is the exception:
+`wrapper/unix.md`, the terminal's master side, is compiled into this
+library, as part of `viewer`, because the viewer's `Pty` is built on it and
+the library can't depend on the binary.
 
 ## The crate root
 

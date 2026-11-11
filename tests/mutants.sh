@@ -1,8 +1,8 @@
 #!/bin/sh
 # Mutation testing. Usage:
 #   tests/mutants.sh [--integration "SCENARIO..."] [--in-diff BASE-REV] [CARGO-MUTANTS-ARGS...]
-# By default it mutates the library (ui, viewer) and runs its unit tests.
-# --integration mutates main and the Linux wrapper instead, and each
+# By default it mutates the library (ui, viewer with wrapper/unix) and runs
+# its unit tests. --integration mutates main and the Linux wrapper instead, and each
 # mutant's test is tests/integration/run.py SCENARIO... (failing on any
 # FAIL), through tests/support/mutants-integration.rs. --in-diff keeps only
 # code changed since BASE-REV (as in `git diff BASE-REV`).
@@ -29,7 +29,7 @@ rm -rf "$copy/src"
 sed -i 's#\.\./tangled/##' "$copy/tangled/lib.rs" "$copy/tangled/main.rs"
 
 if [ "${1:-}" = --integration ]; then
-  files="-f tangled/main.rs -f tangled/wrapper/*.rs -e tangled/wrapper/macos.rs" tests=--test=mutants_integration
+  files="-f tangled/main.rs -f tangled/wrapper/*.rs -e tangled/wrapper/macos.rs -e tangled/wrapper/unix.rs" tests=--test=mutants_integration
   # What run.py builds and runs, and the test target that runs it.
   cp -r "$repo/assets" "$repo/tests" "$repo/examples" "$copy/"
   printf '[[test]]\nname = "mutants_integration"\npath = "tests/support/mutants-integration.rs"\nharness = false\n%s\n' \
@@ -42,8 +42,9 @@ name = "spike_pane_drag"' >> "$copy/Cargo.toml"
   export MUTANTS_TEST_CMD="$lock python3 tests/integration/run.py $2"
   shift 2
 else
-  # Only the library: no binary to build for each mutant.
-  files="-f tangled/ui.rs -f tangled/viewer.rs" tests=--lib
+  # Only the library: no binary to build for each mutant. wrapper/unix.rs is
+  # the viewer's, compiled into the library.
+  files="-f tangled/ui.rs -f tangled/viewer.rs -f tangled/wrapper/unix.rs" tests=--lib
   sed -i '/^\[\[bin\]\]/,/^$/d' "$copy/Cargo.toml"
 fi
 if [ "${1:-}" = --in-diff ]; then
