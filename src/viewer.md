@@ -13,7 +13,8 @@ halves.
   a pseudo-terminal.
 
 Everything here is plain Rust with no view or window, so it is tested
-directly; the tests are in `viewer.tests.md`, in the same order.
+directly; the tests are in `viewer.tests.md`, in the same order, except
+that the session's tests come last.
 
 ## Pages: what the browser itself refuses
 
@@ -95,10 +96,9 @@ pub fn check(target: &str, typed: bool) -> Decision {
 }
 ```
 
-Both callers act on the same answer, so a typed address and a page's
-navigation can't be judged by different rules: a refused navigation doesn't
-go ahead, typed or not, and either way the refusal's reason becomes the
-notice in the bar.
+Both callers act on the same answer: a refused navigation doesn't go ahead,
+typed or not, and either way the refusal's reason becomes the notice in the
+bar.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,8 +194,7 @@ const LOCAL_SUFFIXES: &[&str] = &[".localhost", ".local", ".internal", ".lan", "
 `is_loopback` recognises the usual names of the local machine itself: the
 name `localhost`, the IPv4 address `127.0.0.1`, and the IPv6 loopback
 `[::1]` or its IPv4-mapped form `[::ffff:127.0.0.1]`. `ui.md` uses it to
-give a typed local app's address `http://` instead of `https://`, since
-local apps mostly serve plain HTTP.
+accept a loopback name, such as `localhost`, typed alone as an address.
 
 It is deliberately narrower than "the local machine": only `127.0.0.1`, not
 the rest of `127.0.0.0/8`, and only the name `localhost`, not names under it
@@ -770,9 +769,9 @@ impl Terminal {
 
 ### The shell in its pseudo-terminal
 
-A terminal entry runs a shell in a pseudo-terminal (D11). This code starts
+A terminal row runs a shell in a pseudo-terminal (D11). This code starts
 the shell, carries its output to the browser and the user's input to it, and
-closes the terminal when the entry stops. It uses portable-pty to open the
+closes the terminal when the row stops. It uses portable-pty to open the
 pseudo-terminal and start the shell, and handles the terminal's master side
 itself. Each session (above) owns one `Pty`, and main forwards its output to
 the session and on to the terminal view.
@@ -853,7 +852,7 @@ it, since output and the end come from different threads.
 
 Everything that can fail is done before the shell starts, so a failed
 `spawn` leaves no shell behind: the reader's and writer's handles are made
-first (`open_pty_handles`, at the end of this document), and only then is the
+first (`open_pty_handles`, in `wrapper/unix.md`), and only then is the
 shell started on the terminal's other side. The browser's own handle on that
 side is closed straight away. Only the shell and its programs then hold the
 terminal open, so it hangs up once they have all closed it. Then the three
@@ -1077,7 +1076,7 @@ pub enum Ended {
 }
 ```
 
-When a shell ends, its terminal entry ends with it (D53), and `main.md`
+When a shell ends, its terminal row ends with it (D53), and `main.md`
 shows `notice` in the navigation bar. A clean exit gives no notice; any
 other end gives a one-line sentence saying it was an error, and why. Signal
 descriptions and error messages come from outside this code, so any control
