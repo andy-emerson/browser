@@ -1,8 +1,8 @@
 # UI: tests
 
 The tests of the UI part (`ui.md`), in the order of its sections: the
-navigator, the address field, the layout, the messages, the user's
-navigation, and the file. They are the body of the `tests` module inside
+navigator, the address field, the layout, the messages, the UI's state,
+the user's navigation, and the file. They are the body of the `tests` module inside
 `ui`, so `super::*` is the UI module, private items included.
 
 ```rust
@@ -205,6 +205,24 @@ fn selection_is_one_row_or_none() {
     assert_eq!(n.selected(), Some("r3"));
     assert!(!n.select("r9"));
     assert_eq!(n.selected(), Some("r3"));
+}
+```
+
+### What is shown
+
+`shown` is the selected row's pages, left first: nothing with nothing
+selected, one page for a single row, two for a pair. This fails if `shown`
+gives anything else.
+
+```rust
+#[test]
+fn shown_is_the_selected_rows_pages() {
+    let mut n = sample();
+    assert!(n.shown().is_empty());
+    n.select("r3");
+    assert_eq!(n.shown(), ["e3"]);
+    n.select("r2");
+    assert_eq!(n.shown(), ["e1", "e2"]);
 }
 ```
 
@@ -2588,6 +2606,145 @@ fn terminal_drops_messages_that_are_not_objects_with_a_string_type() {
 }
 ```
 
+## The UI's state
+
+These tests check `Ui`: the split the layout keeps and resets, the
+divider's drag, and the state sent to the bar and the pane. Each starts
+from the navigator's sample, with the pane closed.
+
+```rust
+fn sample_ui() -> Ui {
+    Ui::new(sample(), String::new())
+}
+```
+
+### The layout and the divider
+
+With nothing selected there are no views; a single row has one and no
+divider; a pair has both, split 50/50. This fails if the layout arranges a
+row of none or one page as a split.
+
+```rust
+#[test]
+fn the_layout_arranges_what_is_shown() {
+    let mut ui = sample_ui();
+    let a = ui.layout(1200, 800);
+    assert_eq!((a.left, a.divider, a.right), (None, None, None));
+    ui.rows.select("r3");
+    let a = ui.layout(1200, 800);
+    assert_eq!((a.left, a.divider, a.right), (Some(a.area), None, None));
+    ui.rows.select("r2");
+    assert_eq!(ui.layout(1200, 800), split(1200, 800, false, 0.5));
+}
+```
+
+A drag of a pair's divider moves the split, and says so; the same position
+again moves nothing. Without a pair shown, a drag moves nothing. The split
+is kept while the pair stays shown, and goes back to 50/50 once another row
+was selected in between. This fails if a drag reports wrongly, the split
+isn't kept, or it isn't reset.
+
+```rust
+#[test]
+fn the_divider_moves_the_split_until_what_is_shown_changes() {
+    let mut ui = sample_ui();
+    ui.rows.select("r3");
+    assert!(!ui.drag_divider(1200, 400.0), "a single row has no divider");
+    ui.rows.select("r2");
+    let half = ui.layout(1200, 800);
+    assert!(ui.drag_divider(1200, 400.0));
+    assert!(!ui.drag_divider(1200, 400.0), "the same position");
+    let dragged = ui.layout(1200, 800);
+    assert_eq!(dragged, split(1200, 800, false, ratio_at(1200, false, 400.0)));
+    assert_ne!(dragged, half);
+    assert_eq!(ui.layout(1200, 800), dragged, "kept while the pair is shown");
+    ui.rows.select("r3");
+    ui.layout(1200, 800);
+    ui.rows.select("r2");
+    assert_eq!(ui.layout(1200, 800), half, "reset after another row");
+}
+```
+
+### The bar's state
+
+`bar_of` is the bar's state with `selected` selected (or nothing) and the
+page as given, from a fresh `Ui`, so nothing was sent before.
+
+```rust
+fn bar_of(selected: Option<&str>, page: BarPage) -> ChromeState {
+    let mut ui = sample_ui();
+    if let Some(r) = selected {
+        assert!(ui.rows.select(r));
+    }
+    ui.bar(page, "").expect("the first state is sent")
+}
+```
+
+The empty page is a focused web page with no address, not loading and
+never asked for one; each of those taken away in turn, or a terminal, or
+nothing selected, is not the empty page. `terminal` and `nothing_shown`
+say which. This fails if any one condition is dropped or inverted.
+
+```rust
+#[test]
+fn the_empty_page_is_a_web_page_with_no_address_yet() {
+    let s = bar_of(Some("r4"), BarPage::default());
+    assert!(s.empty_page && !s.terminal && !s.nothing_shown, "{s:?}");
+    let s = bar_of(Some("r1"), BarPage::default());
+    assert!(!s.empty_page && s.terminal && !s.nothing_shown, "{s:?}");
+    let s = bar_of(None, BarPage::default());
+    assert!(!s.empty_page && !s.terminal && s.nothing_shown, "{s:?}");
+    let pages = [
+        BarPage { url: "https://a.example/".into(), ..BarPage::default() },
+        BarPage { loading: true, ..BarPage::default() },
+        BarPage { requested: true, ..BarPage::default() },
+    ];
+    for page in pages {
+        assert!(!bar_of(Some("r4"), page).empty_page);
+    }
+}
+```
+
+A state the same as the last one sent isn't sent again, unless it has a
+notice: a notice is always sent. A changed state is sent. This fails if an
+unchanged state is sent, or a new one or a notice isn't.
+
+```rust
+#[test]
+fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
+    let mut ui = sample_ui();
+    assert!(ui.bar(BarPage::default(), "").is_some(), "the first");
+    assert!(ui.bar(BarPage::default(), "").is_none(), "the same again");
+    assert_eq!(ui.bar(BarPage::default(), "n").map(|s| s.notice), Some("n".to_string()));
+    assert!(ui.bar(BarPage::default(), "n").is_some(), "the same notice again");
+    ui.pane_open = true;
+    assert!(ui.bar(BarPage::default(), "").is_some_and(|s| s.pane_open), "changed");
+}
+```
+
+### The pane's state
+
+The pane is sent every row, with the selected one marked, each page with
+its detail line and whether it runs, and the notice. This fails if a row is
+marked wrongly or the state is not the rows.
+
+```rust
+#[test]
+fn the_pane_is_sent_the_rows_and_the_notice() {
+    let mut ui = Ui::new(sample(), "a notice".to_string());
+    ui.rows.select("r2");
+    let s = ui.pane(|id| id == "e2");
+    assert_eq!(s.notice, "a notice");
+    let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
+    assert_eq!(rows, [("r1", false), ("r2", true), ("r3", false), ("r4", false)]);
+    let pane_page = |id: &str, detail: &str, running| PanePage { id: id.into(), title: id.into(), detail: detail.into(), running };
+    assert_eq!(s.rows[0].left, pane_page("p1", "Terminal", false));
+    assert_eq!(s.rows[1].left, pane_page("e1", "e1.example", false));
+    assert_eq!(s.rows[1].right, Some(pane_page("e2", "e2.example", true)));
+    assert_eq!(s.rows[1].folder, "Local");
+}
+```
+
 ## The user's navigation
 
 These tests play the engine's part: they mark the user's navigations,
@@ -2639,14 +2796,34 @@ fn cancel_clears_the_mark() {
 }
 ```
 
+The bar shows the engine's URL before anything commits, but `about:blank`
+as nothing. After a commit it shows the engine's URL only when that has the
+committed page's origin and no load is under way; otherwise the committed
+page. This fails if any of those conditions is dropped or inverted.
+
+```rust
+#[test]
+fn the_address_shown_is_the_committed_page_or_its_own_change() {
+    let mut n = ViewNavigator::default();
+    assert_eq!(n.shown("about:blank", false), "");
+    assert_eq!(n.shown("https://a.example/", true), "https://a.example/");
+    n.commit("https://a.example/x");
+    assert_eq!(n.shown("https://a.example/y", false), "https://a.example/y", "the page's own change");
+    assert_eq!(n.shown("https://a.example/y", true), "https://a.example/x", "while a load is under way");
+    assert_eq!(n.shown("https://b.example/", false), "https://a.example/x", "another origin");
+}
+```
+
 ## The file
 
 These tests check `navigator.toml` version 2 (D44): the rows survive the
 file, nothing else is written, a version-1 file is converted, a damaged file
 is reported, ids made after loading are new, and the file's text changes
-exactly when the rows do. Keeping a damaged file aside, and writing only
-when the text changed, are main's part, checked by the integration
-scenarios `navigator-writes`, `relaunch-rows` and `out-of-range-ids`.
+exactly when the rows do. Last, `NavigatorFile` reads and saves the file in
+a temporary folder: keeping a damaged file aside, writing only when the
+text changed, and a failed save. The integration scenarios
+`navigator-writes`, `relaunch-rows` and `out-of-range-ids` check the same
+through main.
 
 ### Fixtures
 
@@ -3349,5 +3526,117 @@ fn the_text_changes_exactly_when_the_rows_do() {
     }
     // The sequence exercises both outcomes.
     assert!(changed > 300 && changed < 2700, "{changed}");
+}
+```
+
+### Reading and saving the file
+
+`folder` makes an empty folder of its own for a test, under the system's
+temporary folder; `nav_text` reads the navigator file in a folder.
+
+```rust
+fn folder(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ub-navigator-file-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+```
+
+```rust
+fn nav_text(dir: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(dir.join("navigator.toml"))
+}
+```
+
+No file is an empty navigator, with nothing set aside, and the first save
+writes it; saving the same rows again writes nothing. A file that reads is
+the navigator it holds, and saving those rows writes nothing either. This
+fails if a missing file is taken as damaged, a save reports a write it
+didn't make, or unchanged rows are written.
+
+```rust
+#[test]
+fn the_file_is_written_only_when_the_rows_change() {
+    let dir = folder("none");
+    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    assert!(aside.is_none() && rows.rows().is_empty());
+    let n = file_sample();
+    assert!(matches!(file.save(&n), Saved::Written));
+    assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
+    assert!(matches!(file.save(&n), Saved::Unchanged));
+
+    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    assert!(aside.is_none());
+    assert_eq!(rows.rows(), n.rows());
+    assert!(matches!(file.save(&rows), Saved::Unchanged));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A file that can't be read (here a folder in its place) is set aside, not
+lost: it is renamed with a timestamp, the navigator starts empty, the
+notice names where it was kept, and saving goes on. This fails if a read
+error other than a missing file is taken as no file.
+
+```rust
+#[test]
+fn an_unreadable_file_is_set_aside() {
+    let dir = folder("unreadable");
+    std::fs::create_dir(dir.join("navigator.toml")).unwrap();
+    let (mut file, rows, aside) = NavigatorFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(rows.rows().is_empty() && aside.saving);
+    assert!(aside.kept.is_dir() && !dir.join("navigator.toml").exists());
+    assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
+    assert!(matches!(file.save(&file_sample()), Saved::Written));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A file that can't be read and can't be moved aside turns saving off, so it
+is never written over. Here the data folder is a file, so the navigator's
+file in it can be neither read nor renamed; then the file is replaced by a
+folder, where a save could be written, and none is. This fails if saving
+stays on.
+
+```rust
+#[test]
+fn a_file_that_cannot_be_moved_aside_turns_saving_off() {
+    let base = folder("unmovable");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut file, _, aside) = NavigatorFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    assert!(matches!(file.save(&file_sample()), Saved::Unchanged));
+    assert!(nav_text(&dir).is_err(), "nothing written");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+A save that fails (B25) reports the failure, with a notice the first time
+only, and keeps the change unsaved, so the next save tries again and writes
+it. The write fails because a file stands where the data folder would be
+made. This fails if a failed write is reported as written, the notice is
+given every time or never, or a failure is taken as saved.
+
+```rust
+#[test]
+fn a_failed_save_is_reported_once_and_tried_again() {
+    let base = folder("failing");
+    let dir = base.join("data");
+    let (mut file, _, aside) = NavigatorFile::read(&dir);
+    assert!(aside.is_none());
+    std::fs::write(&dir, "").unwrap();
+    let n = file_sample();
+    assert!(matches!(file.save(&n), Saved::Failed { notice: Some(_), .. }), "the first failure");
+    assert!(matches!(file.save(&n), Saved::Failed { notice: None, .. }), "reported once");
+    std::fs::remove_file(&dir).unwrap();
+    assert!(matches!(file.save(&n), Saved::Written));
+    assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
+    std::fs::remove_dir_all(&base).unwrap();
 }
 ```

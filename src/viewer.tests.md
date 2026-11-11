@@ -2242,3 +2242,26 @@ fn another_write_error_is_returned() {
     assert_eq!(error.raw_os_error(), Some(libc::EBADF));
 }
 ```
+
+## The terminal's session: tests
+
+A session holds the shell's output until its page is ready; then the
+output held is written, as one write, and the keyboard given to the page if
+it is focused. After that, output is written straight away. Each is sent
+as the page's own call, with the output as base64. A page that is ready
+with nothing held, and isn't focused, is sent nothing. This fails if output
+is lost, held after the page is ready, an empty write is sent, or a call is
+not the page's.
+
+```rust
+#[test]
+fn a_session_holds_output_until_its_page_is_ready() {
+    let scripts = |v: Vec<ToPage>| v.iter().map(ToPage::script).collect::<Vec<_>>();
+    let mut t = Terminal::new(None);
+    assert!(t.output(b"ab".to_vec()).is_none());
+    assert!(t.output(b"c".to_vec()).is_none());
+    assert_eq!(scripts(t.message(TerminalMessage::Ready, true)), ["window.ub.write('YWJj');", "window.ub && window.ub.focus();"]);
+    assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.ub.write('ZA==');"));
+    assert!(Terminal::new(None).message(TerminalMessage::Ready, false).is_empty());
+}
+```
