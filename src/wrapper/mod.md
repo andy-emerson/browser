@@ -39,9 +39,9 @@ WKWebView. Windows is designed for but not built (D49): a Windows module
 using WebView2 would be a third file here offering the same items, so that
 no shared code has to change. There is no Windows branch yet, so the browser
 itself doesn't compile for Windows. This module is declared in `main.rs`,
-not in the library (`lib.rs`), which is what lets the shared library be
-compiled for Windows as a check. One file in this folder is not part of this
-module: `unix.md`, the terminal's master side, is platform code the
+not in the library (`lib.rs`). The library still holds Unix-only code (the
+terminal's master side, `unix.md`), so neither crate compiles for Windows
+yet. One file in this folder is not part of this module: `unix.md`, the terminal's master side, is platform code the
 library's viewer is built on, so it is compiled into the library as
 `viewer::unix` (`viewer.md` declares it), not into the binary; the library
 can't depend on the binary, and so its tests run as unit tests.
@@ -51,7 +51,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
-`allow_full_screen`, `FullScreenWatch`, `install_url_watch` and
+`allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
+`install_url_watch` and
 `UrlWatch`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`). Where a platform can't do
@@ -163,8 +164,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   pane and the terminals. They load only pages bundled into the browser,
   served from the browser's own `app` scheme with a strict
   Content-Security-Policy. Each gets a message bridge to Rust, and every
-  message it sends is validated (by `ui.md`) and dropped if it isn't
-  valid. They never navigate away from that page, refuse
+  message it sends is validated (by `ui.md` for the bar and the pane, by
+  `viewer.md` for a terminal) and dropped if it isn't valid. They never navigate away from that page, refuse
   drags from outside (D45), open no windows, have no developer tools, and
   keep no data on disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
@@ -487,8 +488,8 @@ pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCel
 ```
 
 A new window is refused, the event loop is told so that the bar can say
-why, and the refusal is logged. A pop-up stays refused until the pop-up
-banner arrives (D12, milestone M7).
+why, and the refusal is logged. A pop-up stays refused until allowed
+pop-ups arrive (D12, G2: the view in M4, the banner in M5).
 
 ```rust
 fn refuse_new_window(to: &ViewSender) -> impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static {
@@ -502,7 +503,7 @@ fn refuse_new_window(to: &ViewSender) -> impl Fn(String, NewWindowFeatures) -> N
 ```
 
 A download is refused the same way, until open decision G9 settles where
-downloads go (milestone M5).
+downloads go (milestone M4).
 
 ```rust
 fn refuse_download(to: &ViewSender) -> impl Fn(String, &mut PathBuf) -> bool + 'static {
