@@ -115,19 +115,6 @@ fn garbage_is_refused() {
 }
 ```
 
-Each reason has its own sentence for the bar, and the sentence says why.
-This fails if a reason's sentence is lost, or swapped with another's.
-
-```rust
-#[test]
-fn each_reason_has_its_sentence() {
-    assert_eq!(Reason::Unparseable.notice(), "Not a valid address");
-    assert_eq!(Reason::Credentials.notice(), "Refused: address contains a username or password");
-    assert_eq!(Reason::Script.notice(), "Refused: a typed address can't run a script");
-    assert_eq!(Reason::PlainHttp.notice(), "Refused: plain HTTP is only allowed on your local network");
-}
-```
-
 What WebKit refuses by itself is left to it (D20), and a typed `file:` URL
 opens: the check allows these, so that no code here repeats WebKit. This
 fails if a refusal of WebKit's is added back here.
@@ -513,6 +500,103 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 ```
 
 ## The terminal: tests
+
+### The messages
+
+A terminal's messages parse, and sizes, extra fields, negative numbers and
+other views' messages are dropped. Pastes may be larger than keystrokes,
+and escapes in a paste don't count against its size. Typed text of exactly
+64 KiB is kept. This fails if the terminal's limits are mixed up, or
+measured on the JSON rather than the text, or the typed limit is anything
+but 64 KiB.
+
+```rust
+#[test]
+fn terminal_messages_are_a_closed_set_with_limits() {
+    assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\r"}"#), Some(TerminalMessage::Input { data: "ls\r".into() }));
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":0,"rows":24}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
+    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+    assert_eq!(parse_terminal(&big), None);
+    let typed = "a".repeat(64 * 1024);
+    let raw = format!(r#"{{"type":"input","data":"{typed}"}}"#);
+    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }));
+    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
+    assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
+    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
+    assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
+    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
+    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
+    assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
+}
+```
+
+A large paste is accepted. This fails if the paste limit is set too low
+for ordinary use.
+
+```rust
+#[test]
+fn a_large_paste_is_accepted() {
+    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(200 * 1024));
+    assert!(parse_terminal(&paste).is_some());
+}
+```
+
+A paste of exactly the limit parses, even with every character escaped, and
+one byte over is dropped. This fails if the message limit in
+`parse_terminal` is smaller than six times the paste limit, or the paste
+limit is off by one.
+
+```rust
+#[test]
+fn the_largest_paste_parses_even_with_every_character_escaped() {
+    let at_limit = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES));
+    assert!(parse_terminal(&at_limit).is_some(), "a paste of exactly the limit");
+    let over = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(parse_terminal(&over), None, "a paste over the limit");
+    // Six bytes of JSON for each byte of text.
+    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+    assert!(escaped.len() > 6 * MAX_PASTE_BYTES);
+    assert!(parse_terminal(&escaped).is_some());
+}
+```
+
+A terminal message far larger than any paste could be is dropped by its
+size alone, though it is valid JSON. This fails if `parse_within` stops
+checking the size before parsing.
+
+```rust
+#[test]
+fn oversized_terminal_messages_are_dropped_before_parsing() {
+    // Valid JSON with a tiny payload, but far larger than any message may be.
+    let huge = format!(r#"{{"type":"ack","bytes":1}}{}"#, " ".repeat(7 * MAX_PASTE_BYTES));
+    assert!(serde_json::from_str::<serde_json::Value>(&huge).is_ok());
+    assert_eq!(parse_terminal(&huge), None);
+}
+```
+
+Acknowledgements and terminal sizes are accepted up to their limits and
+dropped past them. This fails if a bound in `parse_terminal` is off by one
+or dropped.
+
+```rust
+#[test]
+fn acknowledgements_and_sizes_are_bounded() {
+    let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
+    assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
+    assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
+    let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
+    assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
+    assert_eq!(resize(1001, 24), None);
+    assert_eq!(resize(80, 501), None);
+    assert_eq!(resize(80, 0), None);
+    assert_eq!(resize(1001, 501), None);
+}
+```
 
 ### The paste guard
 
@@ -2263,5 +2347,46 @@ fn a_session_holds_output_until_its_page_is_ready() {
     assert_eq!(scripts(t.message(TerminalMessage::Ready, true)), ["window.ub.write('YWJj');", "window.ub && window.ub.focus();"]);
     assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.ub.write('ZA==');"));
     assert!(Terminal::new(None).message(TerminalMessage::Ready, false).is_empty());
+}
+```
+
+The page's other messages go to the shell. The shell here reads a line,
+echoes it, reports its size, and then writes twice `MAX_IN_FLIGHT` bytes
+and `end`. A paste with a line break is refused, the page told why, and
+none of it reaches the shell; an accepted paste reaches it, and the page is
+told so; typed input reaches it after the paste; a resize reaches it; and
+output that stopped for want of acknowledgement comes again once the page
+acknowledges it. This fails if any message is dropped on its way to the
+shell, a refused paste is written, or the page isn't told the outcome.
+
+```rust
+#[test]
+fn a_session_carries_the_pages_messages_to_the_shell() {
+    let script = format!("read line; echo \"got:$line\"; stty size; head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let mut t = Terminal::new(Some(pty));
+    let mut send = |m| t.message(m, true).iter().map(ToPage::script).collect::<Vec<_>>();
+    let why = check_paste("a\nb").unwrap_err().message();
+    assert_eq!(send(TerminalMessage::Paste { data: "a\nb".into() }), [format!("window.ub.notice({});", Value::from(why))]);
+    assert!(send(TerminalMessage::Resize { cols: 101, rows: 37 }).is_empty());
+    assert_eq!(send(TerminalMessage::Paste { data: "pasted ".into() }), ["window.ub.pasteAccepted();"]);
+    assert!(send(TerminalMessage::Input { data: "typed\r".into() }).is_empty());
+    let mut out = collect(&rx, "37 101");
+    assert!(out.contains("got:pasted typed") && out.contains("37 101"), "{out}");
+    // Read until the output stops, acknowledging what came at each stop, until `end`.
+    let (mut unacked, mut stops) = (out.len(), 0);
+    while !out.ends_with("end") && stops < 10 {
+        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+            unacked += chunk.len();
+            out.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        if !out.ends_with("end") {
+            stops += 1;
+            assert!(send(TerminalMessage::Ack { bytes: unacked as u32 }).is_empty());
+            unacked = 0;
+        }
+    }
+    assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
 }
 ```

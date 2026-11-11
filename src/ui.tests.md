@@ -1,13 +1,14 @@
 # UI: tests
 
 The tests of the UI part (`ui.md`), in the order of its sections: the
-navigator, the address field, the layout, the messages, the UI's state,
-the user's navigation, and the file. They are the body of the `tests` module inside
-`ui`, so `super::*` is the UI module, private items included.
+navigator, the address field, the layout, the messages, the state sent to
+the views, the UI's state, the user's navigation, and the file. They are
+the body of the `tests` module inside `ui`, so `super::*` is the UI module,
+private items included.
 
 ```rust
 use super::*;
-use crate::viewer::{parse_terminal, TerminalMessage, MAX_PASTE_BYTES, MAX_TERMINAL_INPUT_BYTES};
+use crate::viewer::{parse_terminal, TerminalMessage};
 ```
 
 Several tests compare sets of ids.
@@ -2409,104 +2410,18 @@ fn old_and_other_messages_are_refused() {
 }
 ```
 
-### A terminal
+### Realistic sizes
 
-A terminal's messages parse, and sizes, extra fields, negative numbers and
-other views' messages are dropped. Pastes may be larger than keystrokes,
-and escapes in a paste don't count against its size. Typed text of exactly
-64 KiB is kept. This fails if the terminal's limits are mixed up, or
-measured on the JSON rather than the text, or the typed limit is anything
-but 64 KiB.
-
-```rust
-#[test]
-fn terminal_messages_are_a_closed_set_with_limits() {
-    assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\r"}"#), Some(TerminalMessage::Input { data: "ls\r".into() }));
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":0,"rows":24}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
-    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert_eq!(parse_terminal(&big), None);
-    let typed = "a".repeat(64 * 1024);
-    let raw = format!(r#"{{"type":"input","data":"{typed}"}}"#);
-    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }));
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
-    assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
-    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
-    assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
-    assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
-}
-```
-
-Realistic sizes are accepted: a long address, a large paste. This fails if
-a limit is set too low for ordinary use.
+A long but ordinary address is accepted. This fails if the bar's limit is
+set too low for ordinary use. A large paste is the viewer's
+(`viewer.tests.md`).
 
 ```rust
 #[test]
 fn realistic_sizes_are_accepted() {
-    // A long but ordinary address, and a large paste.
     let url = format!("https://example.com/?q={}", "a".repeat(4000));
     let raw = format!(r#"{{"type":"navigate","input":"{url}"}}"#);
     assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: url }));
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(200 * 1024));
-    assert!(parse_terminal(&paste).is_some());
-}
-```
-
-A paste of exactly the limit parses, even with every character escaped, and
-one byte over is dropped. This fails if the message limit in
-`parse_terminal` is smaller than six times the paste limit, or the paste
-limit is off by one.
-
-```rust
-#[test]
-fn the_largest_paste_parses_even_with_every_character_escaped() {
-    let at_limit = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES));
-    assert!(parse_terminal(&at_limit).is_some(), "a paste of exactly the limit");
-    let over = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
-    assert_eq!(parse_terminal(&over), None, "a paste over the limit");
-    // Six bytes of JSON for each byte of text.
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
-    assert!(escaped.len() > 6 * MAX_PASTE_BYTES);
-    assert!(parse_terminal(&escaped).is_some());
-}
-```
-
-A terminal message far larger than any paste could be is dropped by its
-size alone, though it is valid JSON. This fails if `parse_within` stops
-checking the size before parsing.
-
-```rust
-#[test]
-fn oversized_terminal_messages_are_dropped_before_parsing() {
-    // Valid JSON with a tiny payload, but far larger than any message may be.
-    let huge = format!(r#"{{"type":"ack","bytes":1}}{}"#, " ".repeat(7 * MAX_PASTE_BYTES));
-    assert!(serde_json::from_str::<serde_json::Value>(&huge).is_ok());
-    assert_eq!(parse_terminal(&huge), None);
-}
-```
-
-Acknowledgements and terminal sizes are accepted up to their limits and
-dropped past them. This fails if a bound in `parse_terminal` is off by one
-or dropped.
-
-```rust
-#[test]
-fn acknowledgements_and_sizes_are_bounded() {
-    let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
-    assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
-    assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
-    let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
-    assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
-    assert_eq!(resize(1001, 24), None);
-    assert_eq!(resize(80, 501), None);
-    assert_eq!(resize(80, 0), None);
-    assert_eq!(resize(1001, 501), None);
 }
 ```
 
@@ -2603,6 +2518,22 @@ fn terminal_drops_messages_that_are_not_objects_with_a_string_type() {
     for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {
         assert_eq!(parse_terminal(raw), None, "{raw}");
     }
+}
+```
+
+## The state sent to the views
+
+Each reason has its own sentence for the bar, and the sentence says why.
+This fails if a reason's sentence is lost, or swapped with another's.
+
+```rust
+#[test]
+fn each_reason_has_its_sentence() {
+    use crate::viewer::Reason;
+    assert_eq!(Reason::Unparseable.notice(), "Not a valid address");
+    assert_eq!(Reason::Credentials.notice(), "Refused: address contains a username or password");
+    assert_eq!(Reason::Script.notice(), "Refused: a typed address can't run a script");
+    assert_eq!(Reason::PlainHttp.notice(), "Refused: plain HTTP is only allowed on your local network");
 }
 ```
 
@@ -2725,23 +2656,28 @@ fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
 ### The pane's state
 
 The pane is sent every row, with the selected one marked, each page with
-its detail line and whether it runs, and the notice. This fails if a row is
-marked wrongly or the state is not the rows.
+its detail line and whether it runs, and the notice. A web page with no
+address yet, added to the sample as `r5`, has the detail "Empty". This
+fails if a row is marked wrongly, a detail line is wrong, or the state is
+not the rows.
 
 ```rust
 #[test]
 fn the_pane_is_sent_the_rows_and_the_notice() {
-    let mut ui = Ui::new(sample(), "a notice".to_string());
+    let mut rows = sample_rows();
+    rows.push(row("r5", "", Page { url: String::new(), ..page("p3", Kind::Page) }, None));
+    let mut ui = Ui::new(Navigator::from_rows(rows), "a notice".to_string());
     ui.rows.select("r2");
     let s = ui.pane(|id| id == "e2");
     assert_eq!(s.notice, "a notice");
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
-    assert_eq!(rows, [("r1", false), ("r2", true), ("r3", false), ("r4", false)]);
+    assert_eq!(rows, [("r1", false), ("r2", true), ("r3", false), ("r4", false), ("r5", false)]);
     let pane_page = |id: &str, detail: &str, running| PanePage { id: id.into(), title: id.into(), detail: detail.into(), running };
     assert_eq!(s.rows[0].left, pane_page("p1", "Terminal", false));
     assert_eq!(s.rows[1].left, pane_page("e1", "e1.example", false));
     assert_eq!(s.rows[1].right, Some(pane_page("e2", "e2.example", true)));
     assert_eq!(s.rows[1].folder, "Local");
+    assert_eq!(s.rows[4].left, pane_page("p3", "Empty", false));
 }
 ```
 
