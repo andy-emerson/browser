@@ -2455,6 +2455,53 @@ def scenario_focus_keys():
           and not any("tab-escaped" in p for p in paths()), from_bar or bar_msgs)
 
 
+def scenario_pane_select_keys():
+    """D38: a row selected by a real click in the pane gives its page the
+    keyboard, so keys typed next reach the page and not the pane the click
+    was in. The page already runs (selected once and then hidden), so it
+    gets the keyboard from the selection, not from its view being made.
+    Controls: both pages loaded, the click reached the pane and selected the
+    row, and the other page gets none of the keys."""
+    reset_server_log()
+    data = WORK / f"pane-keys-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=P", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/keys?name=Q", "page"), None)])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+
+    def drive():
+        wid = window_id()
+        seen["loaded"] = bool(wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12))
+        if not wid or not seen["loaded"]:
+            return
+        time.sleep(1.0)
+        seen["click"] = time.time()
+        xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
+        time.sleep(1.0)
+        seen["typed"] = time.time()
+        xdo("type", "--delay", "60", "abc")
+        time.sleep(1.5)
+        seen["end"] = time.time()
+    log = run_browser(None, ms=16000, data_dir=data, during=drive, stop_after=True, extra=script(
+        (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
+        (1500, "pane", {"type": "select", "row": "e4"})))
+    ev = events(log)
+    srv = server_log()
+    a, b = seen.get("typed"), seen.get("end")
+
+    def keys(name):
+        return [e["path"].rsplit("k=", 1)[-1] for e in srv
+                if e["path"].startswith(f"/key?name={name}&") and a is not None and b is not None and a <= e["t"] < b]
+    t = seen.get("click")
+    selects = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t is not None and e["t"] > t
+               and e["detail"]["message"].startswith("Select")]
+    check("pane select keys: control: both pages loaded", seen.get("loaded"), seen)
+    check("pane select keys: control: the click in the pane selected row e2", any('"e2"' in m for m in selects), selects)
+    check("pane select keys: control: the other page gets none of the keys", keys("Q") == [], keys("Q"))
+    check("after a running page's row is selected by a click in the pane, typed keys reach the page",
+          keys("P") == ["a", "b", "c"], keys("P"))
+
+
 def scenario_hidden_timer():
     """T8, D41: a hidden page keeps running, and closing it stops it. A page
     whose timer changes its title every 300 ms (and reports each change) is
@@ -5131,6 +5178,7 @@ SCENARIOS = {
     "chrome-lock": scenario_chrome_lock,
     "ui": scenario_ui,
     "focus-keys": scenario_focus_keys,
+    "pane-select-keys": scenario_pane_select_keys,
     "hidden-timer": scenario_hidden_timer,
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,
