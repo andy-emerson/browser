@@ -592,13 +592,13 @@ pub fn allow_full_screen(view: &WebView, on: bool) {
 
 What `main.rs` hears of full screen is a `FullScreen` (`wrapper/mod.md`).
 The handlers live as long as the view, so, as with `UrlWatch`, the
-`FullScreenWatch` returned holds nothing; on macOS it holds an observer.
+`FullScreenWatch` returned is nothing, `()`; on macOS it holds an observer.
 `FULL_SCREEN_OWN_WINDOW` tells `main.rs` that the page stays in the main
 window, which goes full screen with it, so `main.rs` lays the window out
 for it (`arrange_full_screen`).
 
 ```rust
-pub struct FullScreenWatch;
+pub type FullScreenWatch = ();
 pub const FULL_SCREEN_OWN_WINDOW: bool = false;
 ```
 
@@ -643,7 +643,6 @@ impl Container {
             on(FullScreen::Left);
             false
         });
-        FullScreenWatch
     }
 }
 ```
@@ -695,17 +694,16 @@ pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlW
             None
         });
     }
-    UrlWatch
 }
 ```
 
 The handlers live as long as the view itself, so there is nothing to keep
-or to undo. `UrlWatch` exists so that both platforms return the same type:
-on macOS the watch is an object that must be kept alive and dropped with
-the view.
+or to undo: the watch is `()`. `UrlWatch` exists so that both platforms
+return the same type: on macOS the watch is an object that must be kept
+alive and dropped with the view.
 
 ```rust
-pub struct UrlWatch;
+pub type UrlWatch = ();
 ```
 
 `is_loading` is the engine's own answer to whether a view is loading:
