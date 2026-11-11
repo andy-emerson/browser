@@ -29,7 +29,8 @@ what it means:
    (`ViewNavigator`), so that main saves the navigator when a navigation the
    user started commits (D58).
 7. **The file** is `navigator.toml`, which the rows are saved in and read
-   back from (`to_toml`, `from_toml`).
+   back from (`to_toml`, `from_toml`), and which `NavigatorFile` reads at
+   launch, sets aside when damaged, and writes when the rows change.
 
 The sections below follow that order.
 
@@ -1390,8 +1391,8 @@ A version-1 file (D31), from before M3, is read as one row per entry, the
 entry becoming the row's left page, with the entry's folder as the row's.
 Each converted row gets a fresh id. Nothing writes version 1 any more.
 
-A file that can't be used is `Damaged`, with what is wrong. This section only
-reports it; main keeps the file aside (D31).
+A file that can't be used is `Damaged`, with what is wrong; `NavigatorFile`,
+below, keeps it aside (D31).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1560,5 +1561,151 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
         return Err(Damaged(format!("id e{} leaves no room for new ids", n.next - 1)));
     }
     Ok(n)
+}
+```
+
+### Reading and saving the file
+
+`NavigatorFile` is the file on disk, in the data folder main names. It
+holds the folder, or `None` when saving is off for this run (a damaged file
+that couldn't be moved aside, so it is never written over); `saved`, the
+navigator as the file last held it, read at launch or written since, so an
+unchanged navigator is never rewritten; and whether a failed save has been
+reported yet. The library has no test log, so what happened is returned,
+and main logs it.
+
+```rust
+use std::path::{Path, PathBuf};
+
+pub struct NavigatorFile {
+    dir: Option<PathBuf>,
+    saved: Option<String>,
+    failure_reported: bool,
+}
+```
+
+A damaged file that was set aside: where it was kept, whether saving is
+still on, and the notice for the pane.
+
+```rust
+pub struct SetAside {
+    pub kept: PathBuf,
+    pub saving: bool,
+    pub notice: String,
+}
+```
+
+`read` reads the navigator from `navigator.toml` (`from_toml`, which also
+reads version 1). No file is an empty navigator, and nothing saved yet. A
+file that can't be read, or can't be parsed, is damaged, and `set_aside`
+keeps it aside, not lost (D31): it is renamed with a timestamp, the
+navigator starts empty, and the pane says so. If it can't even be moved
+aside, saving is off, so the file is never written over.
+
+```rust
+impl NavigatorFile {
+    pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Option<SetAside>) {
+        let path = dir.join("navigator.toml");
+        let mut file = NavigatorFile { dir: Some(dir.to_path_buf()), saved: None, failure_reported: false };
+        let why = match std::fs::read_to_string(&path).map(|text| Navigator::from_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file, Navigator::new(), None),
+            Err(e) => e.to_string(),
+            Ok(Err(damaged)) => damaged.0,
+            Ok(Ok(rows)) => {
+                file.saved = Some(rows.to_toml());
+                return (file, rows, None);
+            }
+        };
+        let aside = set_aside(dir, &path, &why);
+        file.dir = file.dir.filter(|_| aside.saving);
+        (file, Navigator::new(), Some(aside))
+    }
+}
+
+fn set_aside(dir: &Path, path: &Path, why: &str) -> SetAside {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let kept_name = format!("navigator.toml.damaged-{stamp}");
+    let kept = dir.join(&kept_name);
+    let (notice, saving) = match std::fs::rename(path, &kept) {
+        Ok(()) => (
+            format!("Your saved navigator couldn't be read ({why}). It was kept as {kept_name}, and the navigator starts empty."),
+            true,
+        ),
+        Err(e) => (
+            format!(
+                "Your saved navigator couldn't be read ({why}) or moved aside ({e}). \
+                 The navigator starts empty, and changes won't be saved until the browser restarts."
+            ),
+            false,
+        ),
+    };
+    SetAside { kept, saving, notice }
+}
+```
+
+What a save did: nothing (saving is off, or the rows are as the file holds
+them), wrote the file, or failed. A failure carries the error and, the
+first time in a run, the notice for the pane.
+
+```rust
+pub enum Saved {
+    Unchanged,
+    Written,
+    Failed { error: std::io::Error, notice: Option<String> },
+}
+```
+
+`save` writes the rows only when they changed: what it would write is
+compared with `saved`. A write that fails leaves the change unsaved in
+memory, and the next save tries again.
+
+```rust
+impl NavigatorFile {
+    pub fn save(&mut self, rows: &Navigator) -> Saved {
+        let Some(dir) = &self.dir else { return Saved::Unchanged };
+        let text = rows.to_toml();
+        if self.saved.as_ref() == Some(&text) {
+            return Saved::Unchanged;
+        }
+        match write_navigator(dir, &text) {
+            Ok(()) => {
+                self.saved = Some(text);
+                Saved::Written
+            }
+            Err(error) => {
+                let notice = (!self.failure_reported).then(|| format!("The navigator couldn't be saved ({error})."));
+                self.failure_reported = true;
+                Saved::Failed { error, notice }
+            }
+        }
+    }
+}
+```
+
+The file is written whole to a temporary file beside it, then renamed over
+the old file (`replace_file`), so a crash leaves the old file or the new
+one, never part of one. A temporary file left by a failed write is removed.
+The temporary file is synced before the rename, so its contents are on the
+disk before it is renamed into place. The folder is not synced, so this
+says nothing about whether the rename itself survives a crash.
+
+```rust
+fn write_navigator(dir: &Path, text: &str) -> std::io::Result<()> {
+    let path = dir.join("navigator.toml");
+    let tmp = dir.join(format!("navigator.toml.tmp-{}", std::process::id()));
+    let written = replace_file(dir, &tmp, &path, text);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let mut f = std::fs::File::create(tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(tmp, path)
 }
 ```

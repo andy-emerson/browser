@@ -182,7 +182,6 @@ the view that replaced it.
 - the window, the platform container the views are placed in, and the
   compiled content rules;
 - the event loop proxy, which every view and shell is given to send events;
-- `data`, the data folder;
 - the bar and pane views, and whether the pane is open;
 - the divider between a pair's pages, `ratio`, the split it was dragged to,
   and `split_of`, the pair that split belongs to: the selected row's id
@@ -199,11 +198,8 @@ the view that replaced it.
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
 - `next_gen`, the generation the next view gets;
-- the saving state, described under "Saving the navigator": `saved` (the
-  navigator as the file last held it, read at launch or written since, so
-  an unchanged navigator is never rewritten), `no_save` (the navigator file
-  couldn't be moved aside, so it isn't written over) and
-  `save_failure_reported`.
+- `file`, the navigator's file (`ui::NavigatorFile`), described under
+  "Saving the navigator".
 
 ```rust
 struct Browser {
@@ -211,7 +207,6 @@ struct Browser {
     container: wrapper::Container,
     rules: wrapper::ContentRules,
     proxy: EventLoopProxy<AppEvent>,
-    data: PathBuf,
     bar: WebView,
     pane: WebView,
     pane_open: bool,
@@ -225,9 +220,7 @@ struct Browser {
     pane_notice: String,
     last_bar: String,
     next_gen: u64,
-    saved: Option<String>,
-    no_save: bool,
-    save_failure_reported: bool,
+    file: ui::NavigatorFile,
 }
 ```
 
@@ -373,7 +366,7 @@ impl TerminalView {
 `launch` gets everything the browser needs before it shows anything, in
 this order: the container for the views, the data folder with the old
 site-data folder deleted, the content rules, and the navigator from its
-file. Then it builds the bar, the pane and the divider, which sends each
+file (`ui::NavigatorFile::read`), logging a damaged file set aside. Then it builds the bar, the pane and the divider, which sends each
 motion of a drag to the event loop. Generations start at 1.
 
 At launch nothing is selected and nothing runs: the empty view (D54). If
@@ -388,7 +381,11 @@ impl Browser {
         let data = data_dir();
         delete_old_site_data(&data);
         let rules = content_rules(&data);
-        let saved = SavedNavigator::read(&data);
+        let (file, rows, aside) = ui::NavigatorFile::read(&data);
+        if let Some(a) = &aside {
+            testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
+        }
+        let notice = aside.map_or(String::new(), |a| a.notice);
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let drag = proxy.clone();
@@ -400,23 +397,20 @@ impl Browser {
             container,
             rules,
             proxy,
-            data,
             bar,
             pane,
-            pane_open: !saved.notice.is_empty(),
+            pane_open: !notice.is_empty(),
             divider,
             ratio: 0.5,
             split_of: Vec::new(),
-            rows: saved.rows,
+            rows,
             running: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
-            pane_notice: saved.notice,
+            pane_notice: notice,
             last_bar: String::new(),
             next_gen: 1,
-            saved: saved.text,
-            no_save: saved.no_save,
-            save_failure_reported: false,
+            file,
         };
         browser.arrange();
         browser
@@ -479,77 +473,6 @@ fn content_rules(data: &Path) -> wrapper::ContentRules {
             testlog::event!("content-rules-failed", { "error": e });
             std::process::exit(2);
         }
-    }
-}
-```
-
-### Reading the navigator
-
-What reading the navigator's file gives the browser: the navigator; its
-text as the navigator would write it, if a file was read, so an unchanged
-navigator is never rewritten; a notice for the pane, empty if all went
-well; and whether saving is turned off for this run.
-
-```rust
-struct SavedNavigator {
-    rows: ui::Navigator,
-    text: Option<String>,
-    notice: String,
-    no_save: bool,
-}
-```
-
-`read` reads the navigator from `navigator.toml` (`ui::Navigator::from_toml`,
-which also reads version 1). No file is an empty navigator. A file that
-can't be read, or can't be parsed, is damaged, and `damaged` keeps it aside,
-not lost (D31): it is renamed with a timestamp, the navigator starts empty,
-and the pane says so. If it can't even be moved aside, the navigator is
-never saved this run, so the file is never written over.
-
-```rust
-impl SavedNavigator {
-    fn read(data: &Path) -> SavedNavigator {
-        let path = data.join("navigator.toml");
-        let read = match std::fs::read_to_string(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((ui::Navigator::new(), None)),
-            Err(e) => Err(e.to_string()),
-            Ok(text) => ui::Navigator::from_toml(&text)
-                .map(|rows| {
-                    let saved = rows.to_toml();
-                    (rows, Some(saved))
-                })
-                .map_err(|damaged| damaged.0),
-        };
-        match read {
-            Ok((rows, text)) => SavedNavigator { rows, text, notice: String::new(), no_save: false },
-            Err(why) => SavedNavigator::damaged(data, &path, &why),
-        }
-    }
-
-    fn damaged(data: &Path, path: &Path, why: &str) -> SavedNavigator {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let kept = data.join(format!("navigator.toml.damaged-{stamp}"));
-        let kept_name = kept.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let (notice, no_save) = match std::fs::rename(path, &kept) {
-            Ok(()) => (
-                format!(
-                    "Your saved navigator couldn't be read ({why}). It was kept as {kept_name}, and the navigator starts empty."
-                ),
-                false,
-            ),
-            Err(e) => (
-                format!(
-                    "Your saved navigator couldn't be read ({why}) or moved aside ({e}). \
-                     The navigator starts empty, and changes won't be saved until the browser restarts."
-                ),
-                true,
-            ),
-        };
-        testlog::event!("navigator-damaged", { "kept": kept, "saving": !no_save });
-        SavedNavigator { rows: ui::Navigator::new(), text: None, notice, no_save }
     }
 }
 ```
@@ -1647,76 +1570,31 @@ impl Browser {
 
 ## Saving the navigator
 
-The navigator is saved to `navigator.toml` in the data folder, and the
-browser uses no timer to save it (D58). `save` writes the rows only when
-they changed: what it would write is compared with `saved`, what the file
-last held, and an unchanged navigator is never rewritten. It is called
-right after each of the user's actions (`apply`), when a navigation the
-user started commits, at quit and on a termination signal. A change a page
-makes by itself (its address, its title) only changes the rows in memory,
-so it is written with the next save. Nothing is written while `no_save` is
-set. A write that fails is reported in the pane (`save_failed`), once per
-run, and the change stays unsaved in memory; the next save tries again.
+The navigator is saved to its file (`ui::NavigatorFile::save`), and the
+browser uses no timer to save it (D58). `save` is called right after each of
+the user's actions (`apply`), when a navigation the user started commits, at
+quit and on a termination signal. A change a page makes by itself (its
+address, its title) only changes the rows in memory, so it is written with
+the next save. An unchanged navigator is never rewritten. A write that
+fails is reported on standard error and in the test log, and the first
+failure of a run in the pane.
 
 ```rust
 impl Browser {
     fn save(&mut self) {
-        if self.no_save {
-            return;
-        }
-        let text = self.rows.to_toml();
-        if self.saved.as_ref() == Some(&text) {
-            return;
-        }
-        match write_navigator(&self.data, &text) {
-            Ok(()) => {
-                self.saved = Some(text);
-                testlog::event!("navigator-saved", {});
+        match self.file.save(&self.rows) {
+            ui::Saved::Unchanged => {}
+            ui::Saved::Written => testlog::event!("navigator-saved", {}),
+            ui::Saved::Failed { error, notice } => {
+                eprintln!("navigator couldn't be saved: {error}");
+                testlog::event!("navigator-save-failed", { "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.pane_notice = notice;
+                    self.push_pane();
+                }
             }
-            Err(e) => self.save_failed(e),
         }
     }
-
-    fn save_failed(&mut self, e: std::io::Error) {
-        eprintln!("navigator couldn't be saved: {e}");
-        testlog::event!("navigator-save-failed", { "error": e.to_string() });
-        if !self.save_failure_reported {
-            self.save_failure_reported = true;
-            self.pane_notice = format!("The navigator couldn't be saved ({e}).");
-            self.push_pane();
-        }
-    }
-}
-```
-
-The file is written whole to a temporary file beside it, then renamed over
-the old file (`replace_file`), so a crash leaves the old file or the new
-one, never part of one. A temporary file left by a failed write is removed.
-
-```rust
-fn write_navigator(data: &Path, text: &str) -> std::io::Result<()> {
-    let path = data.join("navigator.toml");
-    let tmp = data.join(format!("navigator.toml.tmp-{}", std::process::id()));
-    let written = replace_file(data, &tmp, &path, text);
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
-}
-```
-
-The temporary file is synced before the rename, so its contents are on the
-disk before it is renamed into place. The folder is not synced, so this
-says nothing about whether the rename itself survives a crash.
-
-```rust
-fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    std::fs::create_dir_all(dir)?;
-    let mut f = std::fs::File::create(tmp)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(tmp, path)
 }
 ```
 
