@@ -87,10 +87,12 @@ the loop until the browser ends.
 Termination signals (SIGTERM, SIGINT, SIGHUP) are caught first of all
 (`wrapper::catch_termination`), so that from the first line of `main` a
 signal no longer ends the process outright. (One that arrives before
-`main`, while the program is still being loaded, still does.) As soon as
+`main`, while the program is still being loaded, still does. On macOS a
+signal in the instant before the system registers its signal sources is
+ignored instead; see `wrapper/macos.md` and D58.) As soon as
 the loop's proxy exists, a signal is made to send `AppEvent::Quit` through
 it (`Termination::on`), with no timer or polling (see `wrapper/linux.md`).
-A signal that came before that, or comes during the rest of startup (while
+Any other signal that came before that, or comes during the rest of startup (while
 the content rules compile, say), is not lost. A signal whose GLib source is
 ready before the content rules' wait finishes iterating the main context
 has its `Quit` sent there, and it waits in the loop's queue. Otherwise its
