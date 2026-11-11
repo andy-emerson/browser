@@ -720,9 +720,10 @@ A session starts holding output for its page. When the page is ready
 if it is focused. Keystrokes go to the shell, as do resizes and
 acknowledgements of the output the page has written. A paste is checked by
 the paste guard first: an accepted paste is written to the shell and the
-page told so; a refused one is not written, and the page shows why. Shell
-output (`output`) is held until the page is ready, and written straight to
-the page after that.
+page told so; a refused one is not written, and the page shows why. A
+session whose shell couldn't start has nothing to send keystrokes, resizes
+or acknowledgements to, and drops them. Shell output (`output`) is held
+until the page is ready, and written straight to the page after that.
 
 ```rust
 impl Terminal {
@@ -731,28 +732,12 @@ impl Terminal {
     }
 
     pub fn message(&mut self, message: TerminalMessage, focused: bool) -> Vec<ToPage> {
-        let pty = self.pty.as_ref();
-        match message {
-            TerminalMessage::Ready {} => {
+        match (message, self.pty.as_ref()) {
+            (TerminalMessage::Ready {}, _) => {
                 let held = self.pending.take().filter(|p| !p.is_empty()).map(ToPage::Write);
                 return held.into_iter().chain(focused.then_some(ToPage::Focus)).collect();
             }
-            TerminalMessage::Input { data } => {
-                if let Some(pty) = pty {
-                    let _ = pty.write(data.as_bytes());
-                }
-            }
-            TerminalMessage::Resize { cols, rows } => {
-                if let Some(pty) = pty {
-                    pty.resize(cols, rows);
-                }
-            }
-            TerminalMessage::Ack { bytes } => {
-                if let Some(pty) = pty {
-                    pty.ack(bytes as usize);
-                }
-            }
-            TerminalMessage::Paste { data } => match check_paste(&data) {
+            (TerminalMessage::Paste { data }, pty) => match check_paste(&data) {
                 Ok(()) => {
                     if let Some(pty) = pty {
                         let _ = pty.write(data.as_bytes());
@@ -761,6 +746,12 @@ impl Terminal {
                 }
                 Err(refusal) => return vec![ToPage::PasteRefused(refusal)],
             },
+            (_, None) => {}
+            (TerminalMessage::Input { data }, Some(pty)) => {
+                let _ = pty.write(data.as_bytes());
+            }
+            (TerminalMessage::Resize { cols, rows }, Some(pty)) => pty.resize(cols, rows),
+            (TerminalMessage::Ack { bytes }, Some(pty)) => pty.ack(bytes as usize),
         }
         Vec::new()
     }
