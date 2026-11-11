@@ -587,13 +587,14 @@ fn typed_authority(input: &str) -> &str {
 
 Whether the text starts with a scheme. Text with a colon and an `@` may
 start with a scheme (`mailto:a@b.c`) or with a username and password
-(`user:pass@host`). It is read as starting with credentials, and so as
-having no scheme, when both of these hold:
+(`user:pass@host`). Text without a colon has no scheme. Text with one is
+read as starting with credentials, and so as having no scheme, when both of
+these hold:
 
 - its typed authority has an `@`; and
-- it has a colon, and the text before the first colon is not one of the
-  schemes known to take an `@` after it (`AT_SCHEMES`), and the text after
-  that colon doesn't start with `//`.
+- the text before the first colon is not one of the schemes known to take
+  an `@` after it (`AT_SCHEMES`), and the text after that colon doesn't
+  start with `//`.
 
 `user@example.com:8080` passes this test too, which is harmless: it has no
 scheme either.
@@ -607,17 +608,14 @@ scheme.
 ```rust
 fn has_scheme(input: &str) -> bool {
     const AT_SCHEMES: &[&str] = &["mailto", "sms", "tel", "xmpp", "data", "javascript", "about", "blob", "file"];
+    let Some((s, rest)) = input.split_once(':') else { return false };
     let credentials_first = typed_authority(input).contains('@')
-        && input.split_once(':').map_or(false, |(s, rest)| {
-            !rest.starts_with("//") && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str())
-        });
+        && !rest.starts_with("//")
+        && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str());
     !credentials_first
-        && input.split_once(':').map_or(false, |(s, rest)| {
-            !s.is_empty()
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-                && s.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
-                && !rest.chars().next().map_or(false, |c| c.is_ascii_digit())
-        })
+        && s.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        && !rest.chars().next().map_or(false, |c| c.is_ascii_digit())
 }
 ```
 
