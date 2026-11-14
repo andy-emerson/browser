@@ -935,7 +935,9 @@ hangup is in it. `ignores_hangup` reads the ignored-signal mask.
 ```rust
 fn hangup_in_mask(pid: i32, mask: &str) -> bool {
     let f = ps_fields(pid, &format!("{mask}=")).expect("running");
-    u64::from_str_radix(&f[0], 16).unwrap() & 1 << (libc::SIGHUP - 1) != 0
+    let hex = f[0].trim_start_matches("0x");
+    let bits = u64::from_str_radix(hex, 16).unwrap_or_else(|e| panic!("ps {mask}= gave {:?}: {e}", f[0]));
+    bits & 1 << (libc::SIGHUP - 1) != 0
 }
 
 fn ignores_hangup(pid: i32) -> bool {
@@ -1330,11 +1332,13 @@ terminal's session.
 fn dropping_signals_nothing_outside_the_session() {
     let (pty, rx, shell) = interactive_shell();
     // A program that leaves the session (setsid) and records any hangup
-    // or termination signal it gets.
+    // or termination signal it gets. macOS has no `setsid` command, so
+    // perl does it, forking first as the command does, since a job is its
+    // group's leader and a leader can't start a session.
     let record = std::env::temp_dir().join(format!("pty-test-signals-{}-{}", std::process::id(), shell));
     let _ = std::fs::remove_file(&record);
     let cmd = format!(
-        "setsid sh -c 'trap \"echo HUP >> {r}\" HUP; trap \"echo TERM >> {r}\" TERM; \
+        "perl -MPOSIX -e 'fork and exit; POSIX::setsid() > 0 or die; exec @ARGV' sh -c 'trap \"echo HUP >> {r}\" HUP; trap \"echo TERM >> {r}\" TERM; \
              printf \"OS%s=%s;END%s\\n\" -PID $$ X; while :; do sleep 0.1; done' &\n",
         r = record.display()
     );
