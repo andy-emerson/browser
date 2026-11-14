@@ -840,7 +840,7 @@ impl Lcg {
     }
 
     fn side(&mut self) -> Side {
-        if self.next() % 2 == 0 { Side::Left } else { Side::Right }
+        if self.next().is_multiple_of(2) { Side::Left } else { Side::Right }
     }
 }
 ```
@@ -901,7 +901,7 @@ its own rule, and check the result and the invariants.
 ```rust
 #[test]
 fn random_operations_keep_the_invariants() {
-    let mut rng = Lcg(0x5eed_0f_a11_7e575);
+    let mut rng = Lcg(0x005e_ed0f_a117_e575);
     let mut n = sample();
     check_invariants(&n, 0);
     for step in 1..=5000 {
@@ -2227,7 +2227,7 @@ fn drops_oversized_input() {
     assert_eq!(parse(&full), Some(ChromeMessage::Back {}));
     // Valid apart from its size: only the size check can drop it.
     let huge = format!(r#"{{"type":"back"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES));
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&huge).is_ok(), true);
+    assert!(serde_json::from_str::<serde_json::Value>(&huge).is_ok());
     assert_eq!(parse(&huge), None);
 }
 ```
@@ -3203,11 +3203,12 @@ set from some of the ids only, such as the pages'.
 #[test]
 fn ids_made_after_loading_are_new() {
     let sparse = format!(
-        "version = 2\n{}{}{}{}",
+        "version = 2\n{}{}{}{}{}",
         row_toml("e40"),
         page_toml("row.left", "e999999", "page"),
         page_toml("row.right", "e7", "page"),
-        format!("{}{}", row_toml("e123456"), page_toml("row.left", "e3", "terminal")),
+        row_toml("e123456"),
+        page_toml("row.left", "e3", "terminal"),
     );
     for text in [file_sample().to_toml(), VERSION_1.to_string(), sparse] {
         let mut n = Navigator::from_toml(&text).unwrap();
@@ -3414,7 +3415,8 @@ written, so main would never save it.
 fn every_change_to_the_rows_changes_what_is_written() {
     let fresh = || Navigator::from_toml(&file_sample().to_toml()).unwrap();
     let text = fresh().to_toml();
-    let cases: [(&str, fn(&mut Navigator) -> bool); 10] = [
+    type Change = fn(&mut Navigator) -> bool;
+    let cases: [(&str, Change); 10] = [
         ("new", |n| !n.new_terminal().is_empty()),
         ("typed, nothing selected", |n| !n.typed("https://t.example/").is_empty()),
         ("typed over a page", |n| n.select("e6") && !n.typed("https://t.example/").is_empty()),

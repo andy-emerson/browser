@@ -38,7 +38,7 @@ fn refuse(t: &str, typed: bool, r: Reason) {
 
 ```rust
 fn local(u: &str) -> bool {
-    Url::parse(u).unwrap().host().map_or(false, |h| is_local_network(&h))
+    Url::parse(u).unwrap().host().is_some_and(|h| is_local_network(&h))
 }
 ```
 
@@ -295,7 +295,7 @@ host is not local.
 
 ```rust
 fn host_is_local(url: &url::Url) -> bool {
-    url.host().map_or(false, |h| is_local_network(&h))
+    url.host().is_some_and(|h| is_local_network(&h))
 }
 ```
 
@@ -767,10 +767,10 @@ channel and ignores its end. It never acknowledges, so it suits tests whose
 output stays well under `MAX_IN_FLIGHT`.
 
 ```rust
-fn spawn(argv: &[&str]) -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>) {
+fn spawn(argv: &[&str]) -> (Pty, mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = mpsc::channel();
     let pty = Pty::spawn(Some(argv), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
-    (Arc::new(pty), rx)
+    (pty, rx)
 }
 ```
 
@@ -884,7 +884,7 @@ yet.
 
 ```rust
 fn ended(pid: i32) -> bool {
-    stat(pid).map_or(true, |s| s.0 == 'Z')
+    stat(pid).is_none_or(|s| s.0 == 'Z')
 }
 ```
 
@@ -996,7 +996,7 @@ the terminal's session. Its markers are built by `printf` from pieces, so
 the shell's echo of the command line can't match them.
 
 ```rust
-fn interactive_shell() -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>, i32) {
+fn interactive_shell() -> (Pty, mpsc::Receiver<Vec<u8>>, i32) {
     let (pty, rx) = spawn(&["/bin/bash", "--norc", "--noprofile", "-i"]);
     pty.write(b"unset HISTFILE; printf 'SH%s=%s;RDY%s\\n' -PID $$ X\n").unwrap();
     let shell = marker(&collect(&rx, "RDYX"), "SH-PID");
@@ -1063,8 +1063,7 @@ process in `must_end` has ended (at most 3 s) and at least
 the session, and each of `keeps`, so no test leaves processes behind.
 
 ```rust
-fn close(pty: Arc<Pty>, shell: i32, must_end: &[i32], keeps: &[i32]) -> Closed {
-    let pty = Arc::try_unwrap(pty).ok().expect("the only reference");
+fn close(pty: Pty, shell: i32, must_end: &[i32], keeps: &[i32]) -> Closed {
     let start = Instant::now();
     drop(pty);
     let took = start.elapsed();
@@ -1715,7 +1714,7 @@ fn foreground_job(
     line: &[u8],
     shell_ignores_hangup: bool,
     leader_alive: bool,
-) -> (Arc<Pty>, mpsc::Receiver<Vec<u8>>, i32, i32) {
+) -> (Pty, mpsc::Receiver<Vec<u8>>, i32, i32) {
     let (pty, rx, shell) = interactive_shell();
     if shell_ignores_hangup {
         pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
@@ -1738,7 +1737,7 @@ fn foreground_job(
     } else {
         assert_ne!(group, fg, "the job doesn't lead its group");
         assert!(
-            stat(group).map_or(true, |s| s.0 == 'Z' || s.2 != group),
+            stat(group).is_none_or(|s| s.0 == 'Z' || s.2 != group),
             "the group's leader has exited: {:?}",
             stat(group)
         );
@@ -1903,7 +1902,7 @@ threads and descriptors.
 ```rust
 fn baseline_after_a_warm_up() -> (usize, usize) {
     let (pty, _rx, shell) = interactive_shell();
-    drop(Arc::try_unwrap(pty).ok().unwrap());
+    drop(pty);
     let deadline = Instant::now() + Duration::from_secs(3);
     while !ended(shell) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -1942,7 +1941,6 @@ fn close_a_terminal_leaving_a_survivor(base: (usize, usize), survivors: &mut Sur
     assert_eq!(session(sv), shell);
     assert_ne!(pgrp(sv), pgrp(shell));
     assert!(ignores_hangup(sv));
-    let pty = Arc::try_unwrap(pty).ok().expect("the only reference");
     let start = Instant::now();
     drop(pty);
     let took = start.elapsed();

@@ -396,7 +396,7 @@ fn lex(code: &str) -> Vec<(Tok, usize)> {
             }
             i += 1;
             let start = i;
-            let close: Vec<char> = std::iter::once('"').chain(std::iter::repeat('#').take(hashes)).collect();
+            let close: Vec<char> = std::iter::once('"').chain(std::iter::repeat_n('#', hashes)).collect();
             while i < c.len() && !c[i..].starts_with(&close) {
                 bump!();
             }
