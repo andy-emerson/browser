@@ -32,7 +32,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{
-    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueCoding,
+    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSObjectNSKeyValueCoding,
     NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSRunLoop, NSString,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
