@@ -929,15 +929,35 @@ fn foreground_group(pid: i32) -> i32 {
 ```
 
 `hangup_in_mask` reads one of the process's signal masks, `ignored` or
-`caught`, which both systems' `ps` print in hexadecimal, and says whether
-hangup is in it. `ignores_hangup` reads the ignored-signal mask.
+`caught`, and says whether hangup is in it. On Linux `ps` prints both in
+hexadecimal. macOS's `ps` has neither, and the only source is the kernel's
+process record, `kinfo_proc`, through `sysctl`; the `libc` package doesn't
+describe that record, so this reads it by offset. The record has had the
+same layout since long before this browser: 648 bytes, the process id at
+byte 40, and the ignored and caught masks at 232 and 236. So a wrong layout
+fails rather than passes, the size and the process id are checked first.
+`ignores_hangup` reads the ignored-signal mask.
 
 ```rust
+#[cfg(target_os = "linux")]
 fn hangup_in_mask(pid: i32, mask: &str) -> bool {
     let f = ps_fields(pid, &format!("{mask}=")).expect("running");
-    let hex = f[0].trim_start_matches("0x");
-    let bits = u64::from_str_radix(hex, 16).unwrap_or_else(|e| panic!("ps {mask}= gave {:?}: {e}", f[0]));
+    let bits = u64::from_str_radix(&f[0], 16).unwrap_or_else(|e| panic!("ps {mask}= gave {:?}: {e}", f[0]));
     bits & 1 << (libc::SIGHUP - 1) != 0
+}
+
+#[cfg(target_os = "macos")]
+fn hangup_in_mask(pid: i32, mask: &str) -> bool {
+    let mut record = [0u8; 648];
+    let mut len = record.len();
+    let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let got = unsafe { libc::sysctl(name.as_mut_ptr(), 4, record.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    assert_eq!(got, 0, "sysctl(KERN_PROC_PID, {pid})");
+    assert_eq!(len, record.len(), "running, and kinfo_proc is the size this expects");
+    let word = |at: usize| u32::from_ne_bytes(record[at..at + 4].try_into().unwrap());
+    assert_eq!(word(40) as i32, pid, "kinfo_proc's process id is where this expects");
+    let at = match mask { "ignored" => 232, "caught" => 236, _ => panic!("no mask {mask}") };
+    word(at) & 1 << (libc::SIGHUP - 1) != 0
 }
 
 fn ignores_hangup(pid: i32) -> bool {
