@@ -735,8 +735,9 @@ fn messages_name_the_character() {
 ### The shell in its pseudo-terminal
 
 These tests start real shells in real pseudo-terminals. Most of them watch the
-shells and their programs from outside, through Linux's `/proc`, so they need
-Linux; one also needs root, and says plainly when it skips. `super::*` brings
+shells and their programs from outside, through calls and the `ps` program
+that Linux and macOS both have; one also needs root and Linux, and says
+plainly when it skips. `super::*` brings
 the test-only `Duration` import that `viewer.md` makes.
 
 ```rust
@@ -865,27 +866,38 @@ or waits.
 
 ##### Watching processes from outside
 
-These helpers read `/proc`. `ended` is true once a process has gone, or is a
-zombie nobody has reaped yet.
+These helpers work the same on Linux and macOS. Where both systems have a
+call, they use it; for the rest they ask `ps`, whose fields named here both
+systems' `ps` print. `ps_fields` runs `ps` for one process and returns its
+fields, or nothing once the process has gone.
 
 ```rust
-fn ended(pid: i32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(_) => true,
-        Ok(stat) => stat.rsplit(')').next().map_or(false, |rest| rest.trim_start().starts_with('Z')),
-    }
+fn ps_fields(pid: i32, fields: &str) -> Option<Vec<String>> {
+    let out = std::process::Command::new("ps").args(["-o", fields, "-p", &pid.to_string()]).output().unwrap();
+    let f: Vec<String> = String::from_utf8_lossy(&out.stdout).split_whitespace().map(String::from).collect();
+    (!f.is_empty()).then_some(f)
 }
 ```
 
-`stat` reads the fields after the command name in `/proc/PID/stat`: state,
-parent, process group, session, and the terminal's foreground group.
+`ended` is true once a process has gone, or is a zombie nobody has reaped
+yet.
+
+```rust
+fn ended(pid: i32) -> bool {
+    stat(pid).map_or(true, |s| s.0 == 'Z')
+}
+```
+
+`stat` gives a process's state, parent, process group, session, and the
+terminal's foreground group. The session comes from `getsid`, since macOS's
+`ps` has no session id; it is -1 when the system won't say (a zombie, on
+macOS).
 
 ```rust
 fn stat(pid: i32) -> Option<(char, i32, i32, i32, i32)> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let f: Vec<&str> = s.rsplit_once(')')?.1.split_whitespace().collect();
+    let f = ps_fields(pid, "stat=,ppid=,pgid=,tpgid=")?;
     let n = |i: usize| f.get(i).and_then(|v| v.parse().ok());
-    Some((f.first()?.chars().next()?, n(1)?, n(2)?, n(3)?, n(5)?))
+    Some((f[0].chars().next()?, n(1)?, n(2)?, unsafe { libc::getsid(pid) }, n(3)?))
 }
 ```
 
@@ -916,13 +928,18 @@ fn foreground_group(pid: i32) -> i32 {
 }
 ```
 
-`ignores_hangup` reads the process's ignored-signal mask.
+`hangup_in_mask` reads one of the process's signal masks, `ignored` or
+`caught`, which both systems' `ps` print in hexadecimal, and says whether
+hangup is in it. `ignores_hangup` reads the ignored-signal mask.
 
 ```rust
+fn hangup_in_mask(pid: i32, mask: &str) -> bool {
+    let f = ps_fields(pid, &format!("{mask}=")).expect("running");
+    u64::from_str_radix(&f[0], 16).unwrap() & 1 << (libc::SIGHUP - 1) != 0
+}
+
 fn ignores_hangup(pid: i32) -> bool {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("running");
-    let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:")).expect("SigIgn");
-    u64::from_str_radix(mask.trim(), 16).unwrap() & 1 << (libc::SIGHUP - 1) != 0
+    hangup_in_mask(pid, "ignored")
 }
 ```
 
@@ -930,15 +947,13 @@ fn ignores_hangup(pid: i32) -> bool {
 
 ```rust
 fn in_session(sid: i32) -> Vec<i32> {
-    let mut pids = Vec::new();
-    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-        if let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) {
-            if matches!(stat(pid), Some((state, _, _, s, _)) if s == sid && state != 'Z') {
-                pids.push(pid);
-            }
-        }
-    }
-    pids
+    let out = std::process::Command::new("ps").args(["-A", "-o", "pid=,stat="]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let live = text.lines().filter_map(|l| {
+        let (pid, state) = l.trim().split_once(char::is_whitespace)?;
+        (!state.trim_start().starts_with('Z')).then(|| pid.parse::<i32>().ok()).flatten()
+    });
+    live.filter(|&pid| unsafe { libc::getsid(pid) } == sid).collect()
 }
 ```
 
@@ -1384,8 +1399,8 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
     // foreground group has gone, the terminal still reports that group's
     // ID, and an unrelated process may later hold it as its PID, session
     // and group. Closing the terminal must not signal it.
-    if unsafe { libc::geteuid() } != 0 {
-        eprintln!("\n*** SKIPPED dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id: not root, so the PID can't be chosen (needs /proc/sys/kernel/ns_last_pid). NOTHING WAS CHECKED. ***\n");
+    if !cfg!(target_os = "linux") || unsafe { libc::geteuid() } != 0 {
+        eprintln!("\n*** SKIPPED dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id: not root on Linux, so the PID can't be chosen (needs /proc/sys/kernel/ns_last_pid). NOTHING WAS CHECKED. ***\n");
         return;
     }
     let (pty, rx, shell) = interactive_shell();
@@ -1556,9 +1571,7 @@ fn check_the_unrelated_program(pty: &Pty, pid: i32, group: i32, shell: i32, rec:
 
 ```rust
 fn catches_hangup(pid: i32) -> bool {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).expect("running");
-    let mask = status.lines().find_map(|l| l.strip_prefix("SigCgt:")).expect("SigCgt");
-    u64::from_str_radix(mask.trim(), 16).unwrap() & 1 << (libc::SIGHUP - 1) != 0
+    hangup_in_mask(pid, "caught")
 }
 ```
 
@@ -1820,18 +1833,17 @@ fn closing_terminals_leaves_no_threads_files_or_cpu_behind() {
     // Idle CPU, with every survivor still running.
     std::thread::sleep(Duration::from_millis(300));
     let alive: Vec<i32> = survivors.0.iter().map(|s| s.0).filter(|&p| !ended(p)).collect();
-    let (ticks, idle) = cpu_ticks_while_idle();
-    let per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64;
+    let (cpu, idle) = cpu_while_idle();
     let failed: Vec<String> = records.iter().map(|r| wait_for_text(r, &["write-failed"], 2)).collect();
     drop(survivors);
     for r in &records {
         let _ = std::fs::remove_file(r);
     }
     let last = *after_each.last().unwrap();
-    eprintln!("baseline (threads, fds) {base:?}; after each close {after_each:?}; idle CPU {ticks}/{per_sec} s over {idle:?}");
+    eprintln!("baseline (threads, fds) {base:?}; after each close {after_each:?}; idle CPU {cpu:?} over {idle:?}");
     // Control: the survivors kept running (they were detached).
     assert_eq!(alive.len(), CYCLES, "control: every survivor still runs at the measurement");
-    let problems = resource_problems(base, last, &after_each, &failed, ticks, per_sec, idle);
+    let problems = resource_problems(base, last, &after_each, &failed, cpu, idle);
     assert!(problems.is_empty(), "{}", problems.join("; "));
 }
 ```
@@ -1929,15 +1941,15 @@ fn close_a_terminal_leaving_a_survivor(base: (usize, usize), survivors: &mut Sur
 }
 ```
 
-`cpu_ticks_while_idle` measures the process's CPU ticks over 1.5 s, and
-how long the measurement took.
+`cpu_while_idle` measures the process's CPU time over 1.5 s, and how long
+the measurement took.
 
 ```rust
-fn cpu_ticks_while_idle() -> (u64, Duration) {
-    let t0 = cpu_ticks();
+fn cpu_while_idle() -> (Duration, Duration) {
+    let t0 = cpu_time();
     let w0 = Instant::now();
     std::thread::sleep(Duration::from_millis(1500));
-    (cpu_ticks() - t0, w0.elapsed())
+    (cpu_time() - t0, w0.elapsed())
 }
 ```
 
@@ -1952,8 +1964,7 @@ fn resource_problems(
     last: (usize, usize),
     after_each: &[(usize, usize)],
     failed: &[String],
-    ticks: u64,
-    per_sec: u64,
+    cpu: Duration,
     idle: Duration,
 ) -> Vec<String> {
     let mut problems = Vec::new();
@@ -1976,29 +1987,52 @@ fn resource_problems(
         problems.push(format!("{still_writing} of {CYCLES} survivors' writes to the closed terminal still succeed"));
     }
     // At most 0.1 s of CPU in 1.5 s while nothing is open.
-    if ticks * 10 > per_sec {
-        problems.push(format!("the process used {ticks}/{per_sec} s of CPU in {idle:?} with no terminal open"));
+    if cpu > Duration::from_millis(100) {
+        problems.push(format!("the process used {cpu:?} of CPU in {idle:?} with no terminal open"));
     }
     problems
 }
 ```
 
-`threads_and_fds` counts this process's threads and open descriptors.
+`threads_and_fds` counts this process's threads and open descriptors. This
+is the one place the two systems differ: Linux lists them under `/proc`, and
+macOS reports them through `proc_pidinfo`.
 
 ```rust
+#[cfg(target_os = "linux")]
 fn threads_and_fds() -> (usize, usize) {
     let count = |d| std::fs::read_dir(d).map_or(0, |r| r.count());
     (count("/proc/self/task"), count("/proc/self/fd"))
 }
+
+#[cfg(target_os = "macos")]
+fn threads_and_fds() -> (usize, usize) {
+    let pid = std::process::id() as i32;
+    let mut task: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&mut task as *mut libc::proc_taskinfo).cast(), size) };
+    assert_eq!(got, size, "proc_pidinfo(PROC_PIDTASKINFO)");
+    // With no buffer, PROC_PIDLISTFDS returns the size the list needs, which
+    // may allow for more than are open; a second call fills it and returns
+    // the bytes used.
+    let need = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    assert!(need > 0, "proc_pidinfo(PROC_PIDLISTFDS) size");
+    let each = std::mem::size_of::<libc::proc_fdinfo>();
+    let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity(need as usize / each);
+    let used = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), need) };
+    assert!(used > 0, "proc_pidinfo(PROC_PIDLISTFDS)");
+    (task.pti_threadnum as usize, used as usize / each)
+}
 ```
 
-`cpu_ticks` reads this process's user and system CPU time, in clock ticks.
+`cpu_time` is this process's user and system CPU time, from `getrusage`.
 
 ```rust
-fn cpu_ticks() -> u64 {
-    let s = std::fs::read_to_string("/proc/self/stat").unwrap();
-    let f: Vec<&str> = s.rsplit_once(')').unwrap().1.split_whitespace().collect();
-    f[11].parse::<u64>().unwrap() + f[12].parse::<u64>().unwrap()
+fn cpu_time() -> Duration {
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);
+    let time = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
+    time(usage.ru_utime) + time(usage.ru_stime)
 }
 ```
 
