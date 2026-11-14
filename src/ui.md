@@ -180,6 +180,8 @@ other forms can't collide with it.
 
 ```rust
 impl Navigator {
+    // Not `Default`: nothing uses one, and a derived one would start ids at 0.
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Navigator::from_rows(Vec::new())
     }
@@ -613,9 +615,9 @@ fn has_scheme(input: &str) -> bool {
         && !rest.starts_with("//")
         && !AT_SCHEMES.contains(&s.to_ascii_lowercase().as_str());
     !credentials_first
-        && s.chars().next().map_or(false, |c| c.is_ascii_alphabetic())
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-        && !rest.chars().next().map_or(false, |c| c.is_ascii_digit())
+        && !rest.chars().next().is_some_and(|c| c.is_ascii_digit())
 }
 ```
 

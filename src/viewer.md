@@ -175,7 +175,7 @@ pub fn is_local_network(host: &Host<&str>) -> bool {
             ip.is_unspecified()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link local
-                || ip.to_ipv4_mapped().map_or(false, |v4| is_local_network(&Host::Ipv4(v4)))
+                || ip.to_ipv4_mapped().is_some_and(|v4| is_local_network(&Host::Ipv4(v4)))
         }
     }
 }
@@ -206,7 +206,7 @@ pub fn is_loopback(host: &Host<&str>) -> bool {
     match host {
         Host::Domain(d) => domain_key(d) == "localhost",
         Host::Ipv4(ip) => ip.octets() == [127, 0, 0, 1],
-        Host::Ipv6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().map_or(false, |v4| v4.octets() == [127, 0, 0, 1]),
+        Host::Ipv6(ip) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.octets() == [127, 0, 0, 1]),
     }
 }
 ```

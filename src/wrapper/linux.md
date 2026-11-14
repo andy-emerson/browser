@@ -547,7 +547,7 @@ pub fn harden_content_view(view: &WebView) {
     unsafe {
         let instance: *mut gtk::glib::gobject_ffi::GObject = webview.as_ptr() as *mut _;
         let signal = gtk::glib::gobject_ffi::g_signal_lookup(
-            b"close\0".as_ptr() as *const _,
+            c"close".as_ptr(),
             webkit2gtk_sys::webkit_web_view_get_type(),
         );
         gtk::glib::gobject_ffi::g_signal_handlers_disconnect_matched(

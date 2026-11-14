@@ -444,10 +444,8 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
-            Event::UserEvent(AppEvent::View { key, event }) => {
-                if self.is_current(&key) {
-                    self.handle_view(&key.page, event);
-                }
+            Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
+                self.handle_view(&key.page, event);
             }
             _ => {}
         }
@@ -899,15 +897,13 @@ impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
         let Some(view) = self.content_view(id, to, &nav) else { return false };
-        let watch = url_watch(&view, to);
-        let full_screen = self.full_screen_watch(&view, id, to);
         let running = PageView {
+            _watch: url_watch(&view, to),
+            _full_screen: self.full_screen_watch(&view, id, to),
             gen,
             view,
             nav,
             requested: false,
-            _watch: watch,
-            _full_screen: full_screen,
         };
         self.running.insert(id.to_string(), Running::Page(running));
         testlog::event!("entry-opened", { "entry": id, "kind": "page" });
@@ -1250,7 +1246,7 @@ impl Browser {
         let _ = self.pane.set_visible(false);
         self.divider.place(None);
         self.container.dim(None);
-        self.place_pages(&[page.clone()], [Some(whole), None], whole, Some(&page));
+        self.place_pages(std::slice::from_ref(&page), [Some(whole), None], whole, Some(&page));
         self.allow_full_screen(Some(page.clone()));
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
         if let Some(running) = self.running.get(&page) {
