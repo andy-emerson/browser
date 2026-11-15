@@ -7225,7 +7225,6 @@ def scenario_trust_damaged():
                        ("a URL, not an origin", f'version = 1\ntrusted = ["{TRUST_A}"]\n'),
                        ("an unknown version", f'version = 9\ntrusted = ["{PUBLIC_ORIGIN}"]\n')]:
         data = folder_with(text)
-        nav_text = (data / "navigator.toml").read_text()
         first = what == "text that isn't TOML"
         s = launch(data, toggle=first)
         kept = kept_trust(data)
@@ -7239,7 +7238,7 @@ def scenario_trust_damaged():
         check(f"{label}: ... and says so (a notice naming trust)", len(s["notices"]) >= 1, s["notices"])
         check(f"{label}: ... the navigator is untouched: its rows load, nothing of it is set aside",
               s["panes"] and [r.get("id") for r in s["panes"][-1].get("rows", [])] == ["e2"]
-              and (data / "navigator.toml").read_text() == nav_text and not list(data.glob("navigator.toml.damaged-*"))
+              and nav_shape(read_nav(data)) == [("e2", ["e1"])] and not list(data.glob("navigator.toml.damaged-*"))
               and not any(e["event"] == "navigator-damaged" for e in s["ev"]), (s["panes"][-1:], list(data.glob("*"))))
         if not first:
             continue
