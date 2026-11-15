@@ -2087,18 +2087,28 @@ def scenario_page_changes_wait_for_the_user():
           [p.get("title") for p in nav_pages(parse_nav(final))] == [LATE], final)
 
 
-def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=()):
+def css_colour(page, name):
+    """The first value the stylesheet of `page` (a file under assets/) gives
+    the custom property `name`, as window_pixels gives a colour; its first
+    is the light theme's, which the test display uses."""
+    m = re.search(rf"{name}:\s*#([0-9a-fA-F]{{6}})", (ROOT / "assets" / page).read_text())
+    return "rgb({},{},{})".format(*(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4))) if m else None
+
+
+def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(), page="chrome/index.html"):
     """Runs the browser, triggers a notice (`trigger`, a script step, after
     the steps in `setup`, if any), and
     reads the display's colour at `point` (window coordinates, inside the
     notice's padding): before the notice (the last reading, taken at each
-    redraw, before the notice is logged), once it shows (the first redraw
-    that changes the point), `hold` s after it with no action, and once
+    redraw, before the notice is logged), once it shows (the point shows
+    the notice's background, as its page's stylesheet, `page`, gives it),
+    `hold` s after it with no action, and once
     the point changes again after `action` (a function of the window id), a
     user action in the view. `notice_seen(event)` says which logged event
     is the notice. Returns what was observed."""
     seen = {"before": None, "shown": None, "held": None, "after": None, "t_before": None, "t_notice": None}
     before_logs = set(WORK.glob("events-*.log"))
+    notice_colour = css_colour(page, "--notice-bg")
 
     def drive():
         wid = window_id()
@@ -2118,8 +2128,12 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=())
         earlier = [r for r in readings if r[0] < t and r[1]]
         if earlier:
             seen["t_before"], seen["before"] = earlier[-1]
-        seen["shown"] = shows(lambda: window_pixels(wid, [point]), lambda v: v and v != seen["before"],
-                              f"the {label} notice on screen")
+        # The notice is on screen once the point shows its background, the
+        # colour its page's stylesheet gives it (the bar's page may still be
+        # drawing itself when the notice is logged, so any change from the
+        # reading before isn't yet the notice).
+        seen["shown"] = shows(lambda: window_pixels(wid, [point]), lambda v: v == [notice_colour],
+                              f"the {label} notice on screen ({notice_colour})")
         screenshot(f"notice-{label}-shown")
         # The subject, not a wait: the notice must still show `hold` s after
         # it was given, with no user action.
@@ -2182,7 +2196,7 @@ def scenario_notices():
     term = notice_pixel_run(
         "terminal", TERMINAL_NOTICE_POINT, (2000, "paste", "echo one\necho two"),
         lambda e: e["event"] == "paste" and e["detail"]["accepted"] is False,
-        type_key, hold=7.0, setup=[NEW])
+        type_key, hold=7.0, setup=[NEW], page="terminal/terminal.html")
     check_run("terminal (refused paste)", term, 7.0)
 
     # The bar's notice also goes with a user action in the side pane: a
