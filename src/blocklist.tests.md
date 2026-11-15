@@ -130,6 +130,98 @@ fn the_filters_beside_a_filter_with_no_scheme_still_convert() {
 }
 ```
 
+## Filters that can match nothing
+
+A filter can contradict itself: `$third-party,~third-party` applies to
+neither party, and negating every type a request can have leaves it none.
+Brave's engine never matches such a filter, but its converter writes a rule
+for it, and in WebKit's rules an empty `load-type` or `resource-type` means
+every one, so the rule blocks every load its pattern matches. Ours skips
+them (D119), a known difference from Brave. (A filter left with no scheme,
+above, is the third kind.)
+
+This fails if any of these converts to any rule.
+
+```rust
+#[test]
+fn a_filter_that_can_match_nothing_is_skipped() {
+    let filters = [
+        "||x^$third-party,~third-party",
+        "||x^$1p,3p",
+        "@@||x^$first-party,~first-party",
+        "||x^$~image,~media,~object,~other,~ping,~script,~stylesheet,~subdocument,~websocket,~xhr,~font",
+    ];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+A filter that names only the top-level document still matches something,
+so it isn't one of these: it converts as Brave's does, with an empty type
+list. This fails if the skip above catches it too.
+
+```rust
+#[test]
+fn a_document_filter_still_converts() {
+    same_as_brave(
+        &["||ads.example^$document"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":[]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+## Site names WebKit can't read
+
+WebKit compiles a rule set all or nothing, so one rule it refuses switches
+off all blocking. It reads each `if-domain` and `unless-domain` name as part
+of a regular expression: it refuses an empty name, and escapes only
+`\ { } [ . ? * $` before compiling, so `^`, `|`, `(`, `)` and `+` in a name
+are regular-expression syntax (WebKitGTK 2.52.6,
+`ContentExtensionParser.cpp`, `getDomainList`). Ours skips a filter with
+such a site name (D120), a known difference from Brave, which writes it
+and makes WebKit refuse the whole set. These are the lines a reviewer found
+WebKitGTK refusing, and the same characters in other places.
+
+This fails if any of them converts to any rule.
+
+```rust
+#[test]
+fn a_filter_with_a_site_name_webkit_cant_read_is_skipped() {
+    let filters = [
+        "a^b.com##.ad",
+        "(x.com##.ad",
+        "esports.|gg##.ad",
+        "||x^$domain=a^b",
+        "||x^$domain=(a",
+        "~,##.ad",
+        "x.com,a)b.com##.ad",
+        "a+b.com##.ad",
+        "||x^$domain=~a^b.com",
+        "||x^$domain=a(b)c.com",
+    ];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+Characters WebKit escapes, or reads as themselves, are kept, so this fails
+if the check refuses more than it must: `a]b.com` (a lone `]` is literal)
+and `a_b.com` convert as Brave's do.
+
+```rust
+#[test]
+fn site_names_webkit_reads_as_written_still_convert() {
+    same_as_brave(
+        &["a]b.com##.ad"],
+        r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["a]b.com"]}}]"#,
+    );
+    same_as_brave(
+        &["||x^$domain=a_b.com"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*a_b.com"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
 ## Filters, one at a time
 
 Each filter here is converted on its own and compared with what Brave's
