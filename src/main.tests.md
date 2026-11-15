@@ -23,9 +23,8 @@ The registry they test, as main is to define it:
   check once, in the order they were registered, each given the context and
   the trigger.
 
-What a check registered after an announcement gets for that announcement
-(nothing, or a run of its own) is not decided (WHY.md says nothing), so no
-test pins it.
+Registering is not a trigger (D115): a check registered after an
+announcement is not run for it, only at the next one.
 
 ```rust
 use super::*;
@@ -163,6 +162,28 @@ fn a_check_keeps_its_own_state_between_announcements() {
     lifecycle.announce(&mut seen, Trigger::Wake);
     lifecycle.announce(&mut seen, Trigger::Wake);
     assert_eq!(seen, vec![1, 2, 3]);
+}
+```
+
+## Registering is not a trigger
+
+A check registered after launch was announced is not run for that launch,
+neither when it registers nor at any later announcement; it runs first at
+the next trigger, a wake, alongside the checks registered before it (D115).
+Here check 0 is registered before launch and check 1 after it. Fails if
+registering runs the new check (a `(1, Launch)` right after launch), or if
+a later announcement makes up for the launch it missed.
+
+```rust
+#[test]
+fn a_check_registered_after_launch_runs_first_at_the_next_trigger() {
+    let mut lifecycle = registry(&[0]);
+    let mut record = Record::new();
+    lifecycle.announce(&mut record, Trigger::Launch);
+    lifecycle.register(recording(1));
+    assert_eq!(record, vec![(0, Trigger::Launch)], "registering ran a check");
+    lifecycle.announce(&mut record, Trigger::Wake);
+    assert_eq!(record, vec![(0, Trigger::Launch), (0, Trigger::Wake), (1, Trigger::Wake)]);
 }
 ```
 

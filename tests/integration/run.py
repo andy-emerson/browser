@@ -6751,10 +6751,10 @@ def scenario_permissions():
 # New test hooks (test-hooks builds only; tests/test_hooks.rs lists the name):
 #   UB_TEST_LIFECYCLE  a comma-separated list of names, e.g. "first,second".
 #            For each name, in the list's order, a test check is registered
-#            with the triggers before launch is announced (so before any
-#            feature registered after launch; in M4 no feature registers
-#            until T11). Each time a test check runs it logs `lifecycle`
-#            (below). Unset or empty: no test check. A plain build doesn't
+#            with the triggers before launch is announced, so that launch
+#            runs it: registering is not a trigger (D115). In M4 no feature
+#            registers until T11. Each time a test check runs it logs
+#            `lifecycle` (below). Unset or empty: no test check. A plain build doesn't
 #            read it (its name isn't in the binary).
 #   step "wake"  a script or live step, ["wake", null] (the message is
 #            ignored): announces a wake exactly as the system's wake does,
@@ -6772,7 +6772,11 @@ def scenario_permissions():
 #            PrepareForSleep on the system bus, the subscription's match
 #            rule already in place at the bus (the browser has had a reply
 #            from the bus after adding it), so a signal sent after this
-#            event reaches it. Logged once per launch.
+#            event reaches it. Logged once per launch, and not at all when
+#            there is no system bus: the browser then runs on with wake
+#            checks off, launch checks still run (the Human, 2026-11-15).
+#            Whether it also logs why is the code writer's choice; no
+#            scenario reads it.
 #
 # The system bus is the one gio uses: DBUS_SYSTEM_BUS_ADDRESS if set (gio's
 # own reading of the standard variable, not a test hook), else
@@ -6835,6 +6839,11 @@ def scenario_lifecycle():
           w2 is not None and lifecycle_runs(ev, w2) == WAKE_PAIR, lifecycle_runs(ev, w2))
     check("lifecycle: launch is announced once in all", lifecycle_runs(ev).count(("launch", "first")) == 1,
           lifecycle_runs(ev))
+    # The harness has no system bus: the browser runs on with wake checks
+    # off (the Human, 2026-11-15), so it says nothing reaches it from logind.
+    # It runs on is shown by the checks above and the exit below.
+    check("lifecycle: with no system bus, the browser doesn't claim logind's wake",
+          not [e for e in ev if e["event"] == "wake-source"], [e["detail"] for e in ev if e["event"] == "wake-source"])
     check("lifecycle: control: the run ended by its exit step", any(e["event"] == "exit" for e in ev), [])
 
     # Control: the `lifecycle` events come from the hook's checks.
