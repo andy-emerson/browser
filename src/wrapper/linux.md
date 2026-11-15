@@ -110,9 +110,14 @@ fn new_dim(fixed: &gtk::Fixed) -> gtk::Box {
 
 `dim` lays the box over a rectangle, or hides it. A `Fixed` draws its
 children in the order they were put, so the box is put again, last, above
-any view built since. The box is shown before it is sized: sized while
-hidden, it was seen to keep an old, wider size that made the window grow,
-and showing it first fixed that. Why GTK did so is not confirmed.
+any view built since. The box is shown before it is sized, because GTK
+doesn't pass on a size request changed while a widget is hidden: the
+`Fixed` keeps the hidden box's old request, and when the box is shown at
+its new place with that old, wider size, the `Fixed` needs more room than
+the window has and the window grows. Checked with a small GTK program
+(2026-11-14): sized while hidden, the box kept its old 900-pixel width and
+the window grew from 1,200 to 1,800 pixels; shown first, or sized and then
+asked to resize again, it took its new width and the window stayed.
 
 ```rust
 impl Container {
