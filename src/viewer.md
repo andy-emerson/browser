@@ -423,6 +423,20 @@ const LOCAL_NETWORK: &[&str] = &[
 ];
 ```
 
+### The block lists' content rules
+
+Ads and trackers are blocked on untrusted pages by WebKit's content rules
+too, written from EasyList and EasyPrivacy (D102, D103, D107). Turning a
+list into rules is `blocklist` (`blocklist.md`), a converter taken from
+Brave's adblock-rust (D110). It is a module of its own, in a file of its
+own, because it is under Brave's licence, the MPL, which applies file by
+file.
+
+```rust
+#[path = "blocklist.rs"]
+pub mod blocklist;
+```
+
 ## The terminal
 
 A terminal entry runs a real shell (D11), and two things stand between it

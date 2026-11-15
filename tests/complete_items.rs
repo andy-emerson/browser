@@ -27,6 +27,8 @@ use tangle::tangle_file;
 /// (D62, D63). The test also fails if a source exists that isn't listed, so a
 /// new file can't escape the rule.
 const ENFORCED: &[&str] = &[
+    "src/blocklist.md",
+    "src/blocklist.tests.md",
     "src/lib.md",
     "src/main.md",
     "src/testlog.md",

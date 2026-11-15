@@ -1,0 +1,317 @@
+# Block lists: tests
+
+The tests of the block-list converter (`blocklist.md`). They are the body of
+the `tests` module inside `blocklist`, so `super::*` is the converter. Unlike
+`blocklist.md`, this file is ours, not Brave's: it holds no code taken from
+adblock-rust, only filters and the rules Brave's converter writes for them.
+
+```rust
+use super::*;
+use serde_json::Value;
+```
+
+## Comparing with Brave's rules
+
+What Brave's converter writes is the reference: the converter was taken from
+adblock-rust 0.13.5 so that it would write the same rules. The expected rules
+below were written by that crate (built with its default features off and
+`content-blocking` on, as the earlier probe of T7 ran it), converting each
+filter on its own.
+
+Brave keeps each rule's resource types in a `HashSet`, so the order of its
+`resource-type` array changes from run to run; ours are kept sorted.
+`normalized` sorts every `resource-type` array, so the comparison ignores
+that order and nothing else. The order of the rules themselves is compared:
+WebKit applies rules in order, so it is part of what they mean.
+
+```rust
+fn normalized(v: Value) -> Value {
+    match v {
+        Value::Array(a) => Value::Array(a.into_iter().map(normalized).collect()),
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, x)| match (k.as_str(), x) {
+                    ("resource-type", Value::Array(mut types)) => {
+                        types.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                        (k, Value::Array(types))
+                    }
+                    (_, x) => (k, normalized(x)),
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+```
+
+`ours` converts some lists with our converter and gives its rules as JSON.
+It also checks that our own `resource-type` arrays are already sorted, so
+that the same lists always give the same JSON, byte for byte.
+
+```rust
+fn ours(lists: &[&str]) -> Value {
+    let v = serde_json::to_value(convert(lists)).expect("rules serialize");
+    assert_eq!(v, normalized(v.clone()), "our resource-type arrays are sorted, for {lists:?}");
+    v
+}
+```
+
+`same_as_brave` fails, naming the filters, if ours aren't the rules Brave
+writes for them (`brave`, as JSON).
+
+```rust
+fn same_as_brave(lists: &[&str], brave: &str) {
+    let brave = normalized(serde_json::from_str(brave).expect("the reference is JSON"));
+    assert_eq!(ours(lists), brave, "rules for {lists:?}");
+}
+```
+
+## The crash Brave's converter has
+
+Brave's converter panics on a `$domain=` value that isn't ASCII and that
+IDNA can't turn into a domain (`content_blocking.rs:477` unwraps the
+result). One such line in a downloaded list would crash the conversion,
+and with it the browser. Ours must skip that one filter and go on. The line
+here is the one that showed the crash: its domain holds U+FFFD, the
+replacement character, which IDNA refuses.
+
+This fails if the conversion panics, or if the filter is converted to any
+rule at all, the first-party document exception included: that exception
+is added only when some network filter converts.
+
+```rust
+#[test]
+fn a_domain_that_isnt_a_domain_skips_its_filter() {
+    let rules = convert(&["||ads.example^$domain=a\u{FFFD}.com"]);
+    assert!(rules.is_empty(), "the filter is skipped: {rules:?}");
+}
+```
+
+The skip is of that one filter only. A good filter beside it converts as it
+does alone, so this fails if the bad line stops the rest of its list from
+converting.
+
+```rust
+#[test]
+fn the_filters_beside_it_still_convert() {
+    let with_bad = ours(&["||ads.example^$domain=a\u{FFFD}.com\n||ads.example^\nnews.example##.ad"]);
+    assert_eq!(with_bad, ours(&["||ads.example^\nnews.example##.ad"]));
+    assert_eq!(with_bad.as_array().map(Vec::len), Some(3), "two rules and the document exception: {with_bad}");
+}
+```
+
+## Filters, one at a time
+
+Each filter here is converted on its own and compared with what Brave's
+0.13.5 writes for it. They cover the kinds of filter in EasyList and
+EasyPrivacy, and the kinds the converter skips:
+
+- **Blocking** filters: a domain anchor (`||`), a path, a start anchor
+  (`|`), an end anchor, wildcards and separators (`*`, `^`), and capitals.
+- **Exceptions** (`@@`), which become `ignore-previous-rules`.
+- **Party:** `$third-party`, `$~third-party` and `$1p`, `$3p`.
+- **Domains:** `$domain=` with one or more domains, negated ones, both kinds
+  together (which WebKit can't express, so skipped), a Unicode domain
+  (written as punycode), an empty one, a repeated option, a malformed one
+  Brave passes through unchanged (`a..b`), and a regular expression
+  (skipped).
+- **Types:** `$script`, `$image`, `$stylesheet`, `$font`, `$media`, `$xhr`,
+  negated types (which split into a rule for the other types and a
+  third-party document rule), `$subdocument` and `$frame`, `$document`
+  (which Brave writes with an empty type list), `$all`, and the types WebKit
+  has no name for (`$websocket`, `$object`, `$ping`, `$popup`; skipped).
+- **Regular-expression filters** (`/.../`), which are skipped, as Brave
+  built without its full-regex feature skips them.
+- **Options Brave doesn't convert:** `$redirect`, `$csp`, `$removeparam`,
+  `$generichide`, `$to`, `$elemhide`, `$badfilter` on its own; and
+  `$important` and `$method`, which convert as if absent.
+- **Element hiding** (`##`): generic and per site, several sites, negated
+  sites, exceptions (`#@#`), a Unicode site, a site IDNA refuses (dropped,
+  so the rule becomes generic, as Brave does), several selectors, a
+  selector that isn't ASCII (skipped), and the extended `#?#` syntax.
+- **Cosmetic filters Brave doesn't convert:** entities (`google.*`),
+  scriptlets (`+js`), actions (`:style`, `:remove()`), HTML filtering
+  (`##^`).
+
+Each fails if our rules for that filter differ from Brave's in anything but
+the order of a `resource-type` array.
+
+```rust
+const ONE_AT_A_TIME: &[(&str, &str)] = &[
+    (r#"||ads.example.com^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\.com"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example.com/banner/*.gif"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\.com/banner/.*\\.gif"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"/banner/ad-"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/banner/ad-"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"&ad_type="#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"&ad_type="}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|https://track.example/"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https://track\\.example/"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|http://ads.example/pixel|"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http://ads\\.example/pixel$"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"@@||ads.example.com/allowed^"#, r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\.com/allowed"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"@@||cdn.example^$script,domain=news.example"#, r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?cdn\\.example","if-domain":["*news.example"],"resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||tracker.example^$third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?tracker\\.example","load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||tracker.example^$~third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?tracker\\.example","load-type":["first-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||tracker.example^$1p"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?tracker\\.example","load-type":["first-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=news.example|blog.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*news.example","*blog.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=~news.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","unless-domain":["*news.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=news.example|~blog.example"#, r#"[]"#),
+    (r#"||ads.example^$domain=Bücher.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*xn--bcher-kva.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||bücher.example^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?xn--bcher-kva\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example/script.js$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/script\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example/pic$image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/pic","resource-type":["image"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"-ad-manager/$~stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"-ad-manager/","resource-type":["font","image","media","raw","script"]}},{"action":{"type":"block"},"trigger":{"url-filter":"-ad-manager/","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"&subaffid=%$subdocument,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"&subaffid=%","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$xmlhttprequest,font,media,stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["font","media","raw","style-sheet"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$websocket"#, r#"[]"#),
+    (r#"||ads.example^$object"#, r#"[]"#),
+    (r#"||ads.example^$ping"#, r#"[]"#),
+    (r#"||ads.example^$popup"#, r#"[]"#),
+    (r#"||ads.example^$document"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":[]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$all"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$important"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$redirect=noopjs"#, r#"[]"#),
+    (r#"||ads.example^$csp=script-src 'none'"#, r#"[]"#),
+    (r#"||ads.example^$removeparam=utm_source"#, r#"[]"#),
+    (r#"||ads.example^$generichide"#, r#"[]"#),
+    (r#"@@||news.example^$generichide"#, r#"[]"#),
+    (r#"||ads.example^$to=cdn.example"#, r#"[]"#),
+    (r#"||ads.example^$method=post"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"/^https?:\/\/[a-z]+\.example\/ad/"#, r#"[]"#),
+    (r#"/banner[0-9]+\.gif/$image"#, r#"[]"#),
+    (r#"/ad-*.js^$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad-.*\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^*/track?"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\^.*/track\\?"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"ws://ads.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"ws://ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=/news\.example/"#, r#"[]"#),
+    (r#"##.ad-banner"#, r#"[{"action":{"type":"css-display-none","selector":".ad-banner"},"trigger":{"url-filter":".*"}}]"#),
+    (r#"###ad-top"#, r##"[{"action":{"type":"css-display-none","selector":"#ad-top"},"trigger":{"url-filter":".*"}}]"##),
+    (r#"##div[id^="ad-"]"#, r#"[{"action":{"type":"css-display-none","selector":"div[id^=\"ad-\"]"},"trigger":{"url-filter":".*"}}]"#),
+    (r#"news.example##.sidebar-ad"#, r#"[{"action":{"type":"css-display-none","selector":".sidebar-ad"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
+    (r#"news.example,blog.example##.promo"#, r#"[{"action":{"type":"css-display-none","selector":".promo"},"trigger":{"url-filter":".*","if-domain":["news.example","blog.example"]}}]"#),
+    (r#"~news.example##.sponsored"#, r#"[{"action":{"type":"css-display-none","selector":".sponsored"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}}]"#),
+    (r#"news.example#@#.ad-banner"#, r#"[{"action":{"type":"css-display-none","selector":".ad-banner"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}}]"#),
+    (r#"bücher.example##.ad"#, r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["xn--bcher-kva.example"]}}]"#),
+    (r#"google.*##.ad"#, r#"[]"#),
+    (r#"news.example##+js(set-constant, ads, false)"#, r#"[]"#),
+    (r#"news.example##.ad:style(display: none)"#, r#"[]"#),
+    (r#"news.example##.ad:remove()"#, r#"[]"#),
+    (r#"news.example#?#.ad:-abp-has(.sponsor)"#, r#"[{"action":{"type":"css-display-none","selector":".ad:-abp-has(.sponsor)"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
+    (r#"news.example##.ad:has-text(Sponsored)"#, r#"[{"action":{"type":"css-display-none","selector":".ad:has-text(Sponsored)"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
+    (r#"news.example##^script:has-text(ad)"#, r#"[]"#),
+    (r#"||ads.example^$badfilter"#, r#"[]"#),
+    (r#"||a.example^$domain=x.example,domain=y.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?a\\.example","if-domain":["*x.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||a.example^$domain="#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?a\\.example","if-domain":["*"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=a..b"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*a..b"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"xn--zz.example##.ad"#, r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}}]"#),
+    (r#"@@||ads.example^$document"#, r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":[]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|ws://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|http://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|https://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|http*://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"*$third-party,domain=example.com"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","if-domain":["*example.com"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||example.com^$script,third-party,domain=~a.example|~b.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com","unless-domain":["*a.example","*b.example"],"resource-type":["script"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"example.com##.ad,.ads"#, r#"[{"action":{"type":"css-display-none","selector":".ad,.ads"},"trigger":{"url-filter":".*","if-domain":["example.com"]}}]"#),
+    (r#"##.ünicode"#, r#"[]"#),
+    (r#"@@||example.com^$elemhide"#, r#"[]"#),
+    (r#"||example.com^$3p,image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com","resource-type":["image"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||Example.COM/Path^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com/path"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"-banner-$~script,~image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"-banner-","resource-type":["font","media","raw","style-sheet"]}},{"action":{"type":"block"},"trigger":{"url-filter":"-banner-","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example/$script,subdocument"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["script"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$frame,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+];
+```
+
+```rust
+#[test]
+fn each_kind_of_filter_converts_as_brave_does() {
+    for (filter, brave) in ONE_AT_A_TIME {
+        same_as_brave(&[filter], brave);
+    }
+}
+```
+
+## Filters together
+
+Some of what the converter does is about a list as a whole. Each of these
+lists was converted by Brave's 0.13.5 as one list.
+
+A `$badfilter` cancels the filter it repeats, and itself: this fails if
+`||ads.example^` survives, or if `||other.example^` is lost with it.
+
+```rust
+#[test]
+fn a_badfilter_cancels_its_filter() {
+    same_as_brave(
+        &["||ads.example^\n||ads.example^$badfilter\n||other.example^"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?other\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+The order: blocking network rules first, in list order, then element
+hiding, then every `ignore-previous-rules` rule, so that an exception undoes
+the blocks before it, then the first-party document exception. This fails
+if any rule is out of that order.
+
+```rust
+#[test]
+fn exceptions_come_after_the_rules_they_undo() {
+    same_as_brave(
+        &["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?b\\.example","resource-type":["image"]}},{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}},{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/ok"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+The first-party document exception is added only when a network filter
+converts. A list of element hiding alone has none, so this fails if it is
+added anyway.
+
+```rust
+#[test]
+fn element_hiding_alone_has_no_document_exception() {
+    same_as_brave(
+        &["##.only-cosmetic\nnews.example##.x"],
+        r#"[{"action":{"type":"css-display-none","selector":".only-cosmetic"},"trigger":{"url-filter":".*"}},{"action":{"type":"css-display-none","selector":".x"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#,
+    );
+}
+```
+
+## The current lists
+
+The whole of today's EasyList and EasyPrivacy must convert to the same rules
+as Brave's 0.13.5 writes for them, in the same order. The two lists and
+Brave's rules for them are about 17 MB, too big to commit, so this test is
+ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
+lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.
+Each list is converted on its own, as the reference was.
+
+This fails if the folder is missing (naming the script), or if any rule of
+either list differs, naming the first one that does. It also fails if a
+list converts to few rules, so a fixture that isn't really a list can't
+pass.
+
+```rust
+#[test]
+#[ignore = "needs the lists and Brave's rules in tests/blocklists/: run tests/blocklists.sh"]
+fn the_current_lists_convert_as_brave_does() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/blocklists");
+    for name in ["easylist", "easyprivacy"] {
+        let read = |ext: &str| {
+            std::fs::read_to_string(dir.join(format!("{name}.{ext}")))
+                .unwrap_or_else(|e| panic!("{name}.{ext} in {}: {e}; run tests/blocklists.sh", dir.display()))
+        };
+        let list = read("txt");
+        let brave: Vec<Value> = match normalized(serde_json::from_str(&read("json")).expect("Brave's rules are JSON")) {
+            Value::Array(a) => a,
+            other => panic!("Brave's rules for {name} aren't a list: {other}"),
+        };
+        let ours = match ours(&[&list]) {
+            Value::Array(a) => a,
+            other => panic!("our rules for {name} aren't a list: {other}"),
+        };
+        assert!(brave.len() > 10_000, "{name}: only {} rules in the reference", brave.len());
+        if let Some(i) = (0..ours.len().max(brave.len())).find(|&i| ours.get(i) != brave.get(i)) {
+            panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
+                   ours.get(i), brave.get(i), ours.len(), brave.len());
+        }
+        println!("{name}: {} rules, the same as Brave's", ours.len());
+    }
+}
+```
