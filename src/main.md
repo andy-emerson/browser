@@ -211,7 +211,10 @@ once the loop has ended, when there is no one left to tell.
   full-screen watch, which asks it when the page requests full screen;
 - `next_gen`, the generation the next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
-  "Saving the navigator".
+  "Saving the navigator";
+- `trust`, the sites the user has trusted (`ui::Trust`, D106), and
+  `trust_file`, the file they are kept in (`ui::TrustFile`), described
+  under "Trust".
 
 ```rust
 struct Browser {
@@ -228,6 +231,8 @@ struct Browser {
     may_full_screen: Rc<RefCell<Option<String>>>,
     next_gen: u64,
     file: ui::NavigatorFile,
+    trust: ui::Trust,
+    trust_file: ui::TrustFile,
 }
 ```
 
@@ -328,12 +333,14 @@ struct TerminalView {
 `launch` gets everything the browser needs before it shows anything, in
 this order: the container for the views, the data folder with the old
 site-data folder deleted, the content rules, and the navigator from its
-file (`ui::NavigatorFile::read`), logging a damaged file set aside. Then it builds the bar, the pane and the divider, which sends each
-motion of a drag to the event loop. Generations start at 1.
+file (`ui::NavigatorFile::read`) and the trusted sites from theirs
+(`ui::TrustFile::read`), logging a damaged file of either set aside. Then
+it builds the bar, the pane and the divider, which sends each motion of a
+drag to the event loop. Generations start at 1.
 
 At launch nothing is selected and nothing runs: the empty view (D54). If
-reading the navigator left a notice, the pane opens so that the user sees
-it. The views are placed; the bar and the pane are sent their state when
+reading either file left a notice, the pane opens so that the user sees
+it, both notices together if both did. The views are placed; the bar and the pane are sent their state when
 their pages say they are ready.
 
 ```rust
@@ -347,7 +354,12 @@ impl Browser {
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
-        let notice = aside.map_or(String::new(), |a| a.notice);
+        let (trust_file, trust, trust_aside) = ui::TrustFile::read(&data);
+        if let Some(a) = &trust_aside {
+            testlog::event!("trust-damaged", { "kept": a.kept, "saving": a.saving });
+        }
+        let notices: Vec<String> = [aside, trust_aside].into_iter().flatten().map(|a| a.notice).collect();
+        let notice = notices.join(" ");
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let drag = proxy.clone();
@@ -368,6 +380,8 @@ impl Browser {
             may_full_screen: Rc::default(),
             next_gen: 1,
             file,
+            trust,
+            trust_file,
         };
         browser.arrange();
         browser
@@ -542,7 +556,8 @@ the same as the last one sent. An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
 `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. A pane
-that opens is sent its state.
+that opens is sent its state. The shield's toggle goes to `toggle_trust`
+(see "Trust").
 
 ```rust
 impl Browser {
@@ -559,6 +574,7 @@ impl Browser {
             ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
+            ChromeMessage::ToggleTrust {} => self.toggle_trust(),
         }
     }
 
@@ -1346,19 +1362,27 @@ impl Browser {
 `push_bar` sends the bar its state (`ui::Ui::bar`), with a notice, unless
 the UI says it is unchanged. What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
-is loading, and whether back and forward are possible; and from its running
-view, whether it was asked for an address. The state reaches the bar's page
-as a script (`update_bar`, below).
+is loading, and whether back and forward are possible; from its running
+view, whether it was asked for an address; and from the trusted sites,
+whether that address's origin is trusted, for the shield (`None` for an
+address with no origin to trust: no shield). The state reaches the bar's
+page as a script (`update_bar`, below). The test log's `address` event
+gives the shield as `trust`: `"trusted"`, `"untrusted"`, or `null` for
+none.
 
 ```rust
 impl Browser {
     fn push_bar(&mut self, notice: &str) {
-        let page = self.focused_view().map(|p| ui::BarPage {
-            url: p.shown_url(),
-            loading: wrapper::is_loading(&p.view),
-            requested: p.requested,
-            can_go_back: p.view.can_go_back().unwrap_or(false),
-            can_go_forward: p.view.can_go_forward().unwrap_or(false),
+        let page = self.focused_view().map(|p| {
+            let url = p.shown_url();
+            ui::BarPage {
+                trusted: ui::Trust::origin_of(&url).map(|_| self.trust.is_trusted(&url)),
+                url,
+                loading: wrapper::is_loading(&p.view),
+                requested: p.requested,
+                can_go_back: p.view.can_go_back().unwrap_or(false),
+                can_go_forward: p.view.can_go_forward().unwrap_or(false),
+            }
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
         let Ok(json) = serde_json::to_string(&state) else { return };
@@ -1368,6 +1392,7 @@ impl Browser {
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
                 "loading": state.loading, "seq": seq,
+                "trust": state.trusted.map(|t| if t { "trusted" } else { "untrusted" }),
             },
         );
         update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"), seq);
@@ -1432,7 +1457,9 @@ quit and on a termination signal. A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
 the next save. An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
-failure of a run in the pane.
+failure of a run in the pane. Each save also saves the trusted sites
+(`save_trust`, under "Trust"), which writes nothing unless a toggle's save
+failed, so that one is tried again, at quit too.
 
 ```rust
 impl Browser {
@@ -1443,6 +1470,52 @@ impl Browser {
             ui::Saved::Failed { error, notice } => {
                 eprintln!("navigator couldn't be saved: {error}");
                 testlog::event!("navigator-save-failed", { "error": error.to_string() });
+                if let Some(notice) = notice {
+                    self.ui.set_pane_notice(notice);
+                    self.push_pane();
+                }
+            }
+        }
+        self.save_trust();
+    }
+}
+```
+
+## Trust
+
+The shield beside the address field shows whether the focused page's site
+is trusted, and its click sends `toggle-trust` (D106). The message names no
+site (D111): `toggle_trust` toggles the origin of the address the bar shows
+for the focused page (`shown_url`), so the shield always toggles what it
+shows. With no web page focused (the empty view, a terminal) or an address
+with no origin to trust, there is no shield and the toggle does nothing.
+A toggle is logged with the origin and its new state, saved at once, and
+shown on the shield. In M4 that is all it changes: nothing is reloaded.
+
+```rust
+impl Browser {
+    fn toggle_trust(&mut self) {
+        let Some(url) = self.focused_view().map(PageView::shown_url) else { return };
+        let Some(trusted) = self.trust.toggle(&url) else { return };
+        testlog::event!("trust-changed", { "origin": ui::Trust::origin_of(&url), "trusted": trusted });
+        self.save_trust();
+        self.push_bar("");
+    }
+}
+```
+
+`save_trust` writes the trusted sites to their file (`ui::TrustFile::save`)
+when they changed, and reports a failure as the navigator's save does.
+
+```rust
+impl Browser {
+    fn save_trust(&mut self) {
+        match self.trust_file.save(&self.trust) {
+            ui::Saved::Unchanged => {}
+            ui::Saved::Written => testlog::event!("trust-saved", {}),
+            ui::Saved::Failed { error, notice } => {
+                eprintln!("trusted sites couldn't be saved: {error}");
+                testlog::event!("trust-save-failed", { "error": error.to_string() });
                 if let Some(notice) = notice {
                     self.ui.set_pane_notice(notice);
                     self.push_pane();
@@ -1613,7 +1686,8 @@ Each message is sent as raw text through the same validation a real view's
 message goes through. The targets are:
 
 - `bar` and `pane`: a message as if from the bar or the pane.
-- `pane-rects`: logs where the pane's elements are (`log_pane_rects`).
+- `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
+  are (`log_rects`).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 
@@ -1634,7 +1708,8 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
                 browser.handle_pane(m);
             }
         }
-        "pane-rects" => log_pane_rects(browser, message.as_str().unwrap_or("").to_string()),
+        "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string()),
+        "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         _ => {}
     }
@@ -1690,23 +1765,24 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 }
 ```
 
-`pane-rects` logs where the pane's elements are, with the message as a
-label the tests can wait for. A script of the browser's own, not the pane
-page's, lists each element with a `data-ub` attribute: the attribute, its
+`log_rects` logs where a trusted view's elements are (the pane's for
+`pane-rects`, the bar's for `bar-rects`, the event named as the step), with
+the message as a label the tests can wait for. A script of the browser's
+own, not the view's page's, lists each element with a `data-ub` attribute: the attribute, its
 rectangle as `[x, y, width, height]`, and whether it can be seen (it has a
 size, and neither it nor what holds it is hidden or fully transparent).
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn log_pane_rects(browser: &Browser, label: String) {
+fn log_rects(view: &WebView, event: &'static str, label: String) {
     const RECTS: &str = "[...document.querySelectorAll('[data-ub]')].map((el) => { \
         const r = el.getBoundingClientRect(); \
         const seen = r.width > 0 && r.height > 0 \
             && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
         return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; })";
-    let _ = browser.pane.evaluate_script_with_callback(RECTS, move |json| {
+    let _ = view.evaluate_script_with_callback(RECTS, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        testlog::event!("pane-rects", { "label": label, "items": items });
+        testlog::event!(event, { "label": label, "items": items });
     });
 }
 ```

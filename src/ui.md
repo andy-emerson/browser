@@ -33,6 +33,9 @@ what it means:
 7. **The file** is `navigator.toml`, which the rows are saved in and read
    back from (`to_toml`, `from_toml`), and which `NavigatorFile` reads at
    launch, sets aside when damaged, and writes when the rows change.
+8. **Trust** is the set of sites the user has trusted (D106), by origin,
+   which the bar's shield shows and toggles for the focused page, kept in
+   `trust.toml` beside the navigator's file (`Trust`, `TrustFile`, D111).
 
 The sections below follow that order.
 
@@ -1012,9 +1015,13 @@ extra field.
 
 The navigation bar may say it has loaded and wants the current state
 (`ready`), ask for back, forward, reload or stop, open or close the menu
-pane (`toggle-pane`), or ask to navigate to what the user typed
-(`navigate`, with the typed text as `input`). What the user typed is not
-yet a URL; turning it into one is `normalize_input`'s job.
+pane (`toggle-pane`), ask to navigate to what the user typed
+(`navigate`, with the typed text as `input`), or toggle whether the focused
+page's site is trusted (`toggle-trust`, from the shield). What the user
+typed is not yet a URL; turning it into one is `normalize_input`'s job.
+`toggle-trust` names no site (D111): which origin it toggles is the focused
+page's, which Rust knows, so the bar can't be made to trust a site the user
+isn't looking at.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1027,6 +1034,7 @@ pub enum ChromeMessage {
     Stop {},
     TogglePane {},
     Navigate { input: String },
+    ToggleTrust {},
 }
 ```
 
@@ -1144,6 +1152,10 @@ page reads (`assets/chrome/index.html`).
   address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
+- `trusted` is whether the focused page's site is trusted (D106), which the
+  shield beside the address field shows, or `null` for no shield: only an
+  `http` or `https` page has an origin to trust (D111), so the empty view, a
+  terminal and a page with no such address have none.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1160,6 +1172,7 @@ pub struct ChromeState {
     pub terminal: bool,
     pub empty_page: bool,
     pub nothing_shown: bool,
+    pub trusted: Option<bool>,
 }
 ```
 
@@ -1320,8 +1333,9 @@ impl Ui {
 
 What main reads of the focused page's view for the bar: the address to
 show (`ViewNavigator::shown`), whether it is loading, whether it was ever
-asked for an address, and whether back and forward are possible. With no
-web page focused, it is the default: nothing.
+asked for an address, whether back and forward are possible, and whether
+the address's site is trusted (`None` when it has no origin to trust). With
+no web page focused, it is the default: nothing, and no shield.
 
 ```rust
 #[derive(Default)]
@@ -1331,6 +1345,7 @@ pub struct BarPage {
     pub requested: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub trusted: Option<bool>,
 }
 ```
 
@@ -1369,6 +1384,7 @@ impl Ui {
             pane_open: self.pane_open,
             terminal,
             nothing_shown,
+            trusted: page.trusted,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -1686,19 +1702,29 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
 
 ### Reading and saving the file
 
-`NavigatorFile` is the file on disk, in the data folder main names. It
-holds the folder, or `None` when saving is off for this run (a damaged file
-that couldn't be moved aside, so it is never written over); `saved`, the
-navigator as the file last held it, read at launch or written since, so an
-unchanged navigator is never rewritten; and whether a failed save has been
-reported yet. The library has no test log, so what happened is returned,
-and main logs it.
+`NavigatorFile` is the file on disk, in the data folder main names: a
+`StoredFile` named `navigator.toml`, which holds what reading and saving a
+file of the browser's own takes, the trust file's included (below). The
+library has no test log, so what happened is returned, and main logs it.
 
 ```rust
 use std::path::{Path, PathBuf};
 
-pub struct NavigatorFile {
+pub struct NavigatorFile(StoredFile);
+```
+
+A `StoredFile` holds the folder, or `None` when saving is off for this run
+(a damaged file that couldn't be moved aside, so it is never written over);
+the file's name; what it holds, as the start of a sentence for a notice
+("The navigator"); `saved`, the text as the file last held it, read at
+launch or written since, so an unchanged file is never rewritten; and
+whether a failed save has been reported yet.
+
+```rust
+struct StoredFile {
     dir: Option<PathBuf>,
+    name: &'static str,
+    what: &'static str,
     saved: Option<String>,
     failure_reported: bool,
 }
@@ -1725,32 +1751,49 @@ aside, saving is off, so the file is never written over.
 ```rust
 impl NavigatorFile {
     pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Option<SetAside>) {
-        let path = dir.join("navigator.toml");
-        let file = |saved, saving: bool| NavigatorFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
-        let why = match std::fs::read_to_string(&path).map(|text| Navigator::from_toml(&text)) {
+        let file = |saved, saving| {
+            NavigatorFile(StoredFile::new(dir, saving, "navigator.toml", "The navigator", saved))
+        };
+        let why = match std::fs::read_to_string(dir.join("navigator.toml")).map(|text| Navigator::from_toml(&text)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Navigator::new(), None),
             Err(e) => e.to_string(),
             Ok(Err(damaged)) => damaged.0,
             Ok(Ok(rows)) => return (file(Some(rows.to_toml()), true), rows, None),
         };
-        let aside = set_aside(dir, &path, &why);
+        let aside = set_aside(dir, "navigator.toml", &why, "Your saved navigator", "the navigator starts empty");
         (file(None, aside.saving), Navigator::new(), Some(aside))
     }
 }
+```
 
-fn set_aside(dir: &Path, path: &Path, why: &str) -> SetAside {
+`StoredFile::new` is a file in `dir`, or with saving off, none, holding
+`saved` as far as is known.
+
+```rust
+impl StoredFile {
+    fn new(dir: &Path, saving: bool, name: &'static str, what: &'static str, saved: Option<String>) -> StoredFile {
+        StoredFile { dir: saving.then(|| dir.to_path_buf()), name, what, saved, failure_reported: false }
+    }
+}
+```
+
+`set_aside` renames a damaged file `<name>.damaged-<stamp>`, and gives the
+notice for it: that `what` couldn't be read and why, where it was kept,
+and what the browser does instead (`instead`). When the rename fails,
+saving goes off, and the notice says that it couldn't be moved aside
+either.
+
+```rust
+fn set_aside(dir: &Path, name: &str, why: &str, what: &str, instead: &str) -> SetAside {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let kept_name = format!("navigator.toml.damaged-{stamp}");
+    let kept_name = format!("{name}.damaged-{stamp}");
     let kept = dir.join(&kept_name);
-    let (notice, saving) = match std::fs::rename(path, &kept) {
-        Ok(()) => (
-            format!("Your saved navigator couldn't be read ({why}). It was kept as {kept_name}, and the navigator starts empty."),
-            true,
-        ),
+    let (notice, saving) = match std::fs::rename(dir.join(name), &kept) {
+        Ok(()) => (format!("{what} couldn't be read ({why}). The file was kept as {kept_name}, and {instead}."), true),
         Err(e) => (
             format!(
-                "Your saved navigator couldn't be read ({why}) or moved aside ({e}). \
-                 The navigator starts empty, and changes won't be saved until the browser restarts."
+                "{what} couldn't be read ({why}) or moved aside ({e}): \
+                 {instead}, and changes won't be saved until the browser restarts."
             ),
             false,
         ),
@@ -1759,8 +1802,8 @@ fn set_aside(dir: &Path, path: &Path, why: &str) -> SetAside {
 }
 ```
 
-What a save did: nothing (saving is off, or the rows are as the file holds
-them), wrote the file, or failed. A failure carries the error and, the
+What a save did: nothing (saving is off, or the text is as the file holds
+it), wrote the file, or failed. A failure carries the error and, the
 first time in a run, the notice for the pane.
 
 ```rust
@@ -1771,25 +1814,34 @@ pub enum Saved {
 }
 ```
 
-`save` writes the rows only when they changed: what it would write is
-compared with `saved`. A write that fails leaves the change unsaved in
-memory, and the next save tries again.
+`save` writes the rows only when they changed (`StoredFile::save`).
 
 ```rust
 impl NavigatorFile {
     pub fn save(&mut self, rows: &Navigator) -> Saved {
+        self.0.save(rows.to_toml())
+    }
+}
+```
+
+`StoredFile::save` writes the text only when it changed: it is compared
+with `saved`. A write that fails leaves the change unsaved in memory, and
+the next save tries again.
+
+```rust
+impl StoredFile {
+    fn save(&mut self, text: String) -> Saved {
         let Some(dir) = &self.dir else { return Saved::Unchanged };
-        let text = rows.to_toml();
         if self.saved.as_ref() == Some(&text) {
             return Saved::Unchanged;
         }
-        match write_navigator(dir, &text) {
+        match write_file(dir, self.name, &text) {
             Ok(()) => {
                 self.saved = Some(text);
                 Saved::Written
             }
             Err(error) => {
-                let notice = (!self.failure_reported).then(|| format!("The navigator couldn't be saved ({error})."));
+                let notice = (!self.failure_reported).then(|| format!("{} couldn't be saved ({error}).", self.what));
                 self.failure_reported = true;
                 Saved::Failed { error, notice }
             }
@@ -1806,9 +1858,9 @@ disk before it is renamed into place. The folder is not synced, so this
 says nothing about whether the rename itself survives a crash.
 
 ```rust
-fn write_navigator(dir: &Path, text: &str) -> std::io::Result<()> {
-    let path = dir.join("navigator.toml");
-    let tmp = dir.join(format!("navigator.toml.tmp-{}", std::process::id()));
+fn write_file(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let path = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
     let written = replace_file(dir, &tmp, &path, text);
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -1823,5 +1875,185 @@ fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Res
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     std::fs::rename(tmp, path)
+}
+```
+
+## Trust
+
+Every site is untrusted, level 3, until the user trusts it, which moves it
+to level 2 (D106); our own interface is level 1, and nothing here can put
+anything there. `Trust` is the set of sites the user has trusted, kept by
+origin: the scheme, host and port, so trusting a page trusts every page of
+its site, and nothing else, not the same host on another port or scheme,
+not a subdomain. Local apps are no exception: each is trusted only when the
+user toggles it, by name and by address being two origins. In M4, being
+trusted changes nothing but the shield; what reads it (the blocking, D107)
+asks `is_trusted`.
+
+An origin is kept as the URL standard writes it
+(`Origin::ascii_serialization`: lower case, the host in punycode, the
+scheme's default port left out), so two spellings of one origin are one
+key. A set keeps them sorted, so the file written depends only on which
+origins are trusted, not the order they were toggled in, and an unchanged
+trust is never rewritten.
+
+```rust
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trust {
+    trusted: std::collections::BTreeSet<String>,
+}
+```
+
+`origin_of` is the origin a page's URL is trusted by. Only `http` and
+`https` URLs have one (D111); anything else (a local file, a blank or data
+page, a script URL, text that isn't a URL) has none, and so no shield.
+
+```rust
+impl Trust {
+    pub fn new() -> Trust {
+        Trust::default()
+    }
+
+    pub fn origin_of(url: &str) -> Option<String> {
+        let url = Url::parse(url).ok()?;
+        matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+    }
+}
+```
+
+`is_trusted` says whether a URL's origin is trusted; a URL with none never
+is. `toggle` moves the URL's origin from untrusted to trusted or back, and
+returns its new state, or `None`, changing nothing, for a URL with no
+origin.
+
+```rust
+impl Trust {
+    pub fn is_trusted(&self, url: &str) -> bool {
+        Trust::origin_of(url).is_some_and(|o| self.trusted.contains(&o))
+    }
+
+    pub fn toggle(&mut self, url: &str) -> Option<bool> {
+        let origin = Trust::origin_of(url)?;
+        if self.trusted.remove(&origin) {
+            return Some(false);
+        }
+        self.trusted.insert(origin);
+        Some(true)
+    }
+}
+```
+
+### The trust file
+
+`trust.toml` is `version = 1`, then `trusted`, the list of origins, each
+as `origin_of` writes it (D111). `trusted` may be left out, and is then
+empty; any other key is refused.
+
+```rust
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustToml {
+    version: i64,
+    #[serde(default)]
+    trusted: Vec<String>,
+}
+```
+
+The version written, and the only one read.
+
+```rust
+pub const TRUST_VERSION: i64 = 1;
+```
+
+`to_toml` writes the version and the origins, sorted. The data is a number
+and strings, so the `expect` treats a failure as a bug.
+
+```rust
+impl Trust {
+    pub fn to_toml(&self) -> String {
+        let file = TrustToml { version: TRUST_VERSION, trusted: self.trusted.iter().cloned().collect() };
+        toml::to_string(&file).expect("trust serializes")
+    }
+}
+```
+
+`from_toml` reads the file whole or not at all: text that isn't TOML of
+that shape, another version, or an entry that isn't an origin
+(`tidy_origin`) makes it `Damaged`, and `TrustFile` sets it aside (D31).
+Entries written another way, or repeated, become one origin each.
+
+```rust
+impl Trust {
+    pub fn from_toml(text: &str) -> Result<Trust, Damaged> {
+        let file: TrustToml = toml::from_str(text).map_err(damaged)?;
+        if file.version != TRUST_VERSION {
+            return Err(Damaged(format!("unknown trust file version {}", file.version)));
+        }
+        let trusted = file.trusted.iter().map(|e| tidy_origin(e)).collect::<Result<_, _>>()?;
+        Ok(Trust { trusted })
+    }
+}
+```
+
+`tidy_origin` reads an entry as an origin (D111). One written another way
+(capitals, a trailing `/`, the scheme's default port, a Unicode host) is
+clearly meant as that origin, so it is tidied quietly into the standard
+form, which the next save writes. An entry that is more than an origin (a
+path other than `/`, a query or fragment, even an empty one, a user name or
+password), or not one at all (not `http` or `https`, not a URL), is not
+guessed at: it is damage.
+
+```rust
+fn tidy_origin(entry: &str) -> Result<String, Damaged> {
+    let not = |why: &str| Damaged(format!("{entry:?} in trusted isn't an origin ({why})"));
+    let url = Url::parse(entry).map_err(|e| not(&e.to_string()))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(not("not http or https"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(not("it has a user name or password"));
+    }
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err(not("it has a path, query or fragment"));
+    }
+    Ok(url.origin().ascii_serialization())
+}
+```
+
+### Reading and saving the trust file
+
+`TrustFile` is `trust.toml` in the data folder, read and saved as the
+navigator's file is (D31), as a `StoredFile` of its own.
+
+```rust
+pub struct TrustFile(StoredFile);
+```
+
+`read` reads the trust from `trust.toml`. No file trusts nothing, which is
+the default, so nothing is written until the user trusts a site (D111):
+the empty trust counts as saved. A file that reads is saved as its tidy
+text, so reading an untidy file writes nothing, and the next change writes
+it whole and tidy. A file that can't be read, or is damaged, is set aside
+as the navigator's is, nothing is trusted, and the pane says so.
+
+```rust
+impl TrustFile {
+    pub fn read(dir: &Path) -> (TrustFile, Trust, Option<SetAside>) {
+        let file = |saved: &Trust, saving| {
+            TrustFile(StoredFile::new(dir, saving, "trust.toml", "Your trusted sites", Some(saved.to_toml())))
+        };
+        let why = match std::fs::read_to_string(dir.join("trust.toml")).map(|text| Trust::from_toml(&text)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(&Trust::new(), true), Trust::new(), None),
+            Err(e) => e.to_string(),
+            Ok(Err(damaged)) => damaged.0,
+            Ok(Ok(trust)) => return (file(&trust, true), trust, None),
+        };
+        let aside = set_aside(dir, "trust.toml", &why, "Your trusted sites", "no site is trusted");
+        (file(&Trust::new(), aside.saving), Trust::new(), Some(aside))
+    }
+
+    pub fn save(&mut self, trust: &Trust) -> Saved {
+        self.0.save(trust.to_toml())
+    }
 }
 ```

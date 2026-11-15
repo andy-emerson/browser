@@ -25,6 +25,11 @@ button { width: 34px; height: 34px; display: flex; align-items: center; justify-
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.35; cursor: default; }
 #menu[aria-expanded="true"] { background: var(--hover); }
+/* The shield (D106): an outline when the site is untrusted, filled with a
+   tick when the user has trusted it. Only for http and https pages. */
+#shield .tick { display: none; }
+#shield[aria-pressed="true"] .outline { fill: currentColor; }
+#shield[aria-pressed="true"] .tick { display: inline; stroke: var(--bg); }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .field { position: relative; flex: 1; min-width: 0; height: 32px; margin-left: 4px; }
 #display, #input { position: absolute; inset: 0; width: 100%; height: 100%; border: 1px solid var(--field-line);
@@ -58,6 +63,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <svg id="reload-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
     <svg id="stop-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M6 6l12 12M18 6L6 18"/></svg>
   </button>
+  <button id="shield" type="button" aria-label="Trust this site" aria-pressed="false" data-ub="shield untrusted" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path class="tick" d="M9 12l2 2 4-4"/></svg>
+  </button>
   <div class="field">
     <div id="display" role="button" tabindex="0" aria-label="Address"><span class="muted"></span><span class="domain"></span><span class="tail"></span></div>
     <input id="input" type="text" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off" hidden>
@@ -72,7 +80,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const display = $("display"), input = $("input"), notice = $("notice");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false };
+    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: null };
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New in the menu";
 
@@ -118,6 +126,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // one did nothing, so Stop never showed. The attribute itself is set.
     $("reload-icon").toggleAttribute("hidden", state.loading);
     $("stop-icon").toggleAttribute("hidden", !state.loading);
+    // The shield: none when the page has no site to trust (null).
+    const shield = $("shield"), trusted = state.trusted === true;
+    shield.hidden = state.trusted !== true && state.trusted !== false;
+    shield.setAttribute("aria-pressed", String(trusted));
+    shield.setAttribute("aria-label", trusted ? "Trusted site: click to untrust" : "Trust this site");
+    shield.title = trusted ? "Trusted: click to untrust this site" : "Not trusted: click to trust this site";
+    shield.dataset.ub = trusted ? "shield trusted" : "shield untrusted";
   }
 
   function activate() {
@@ -164,6 +179,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));
+  // Names no site: Rust toggles the focused page's (D111).
+  $("shield").addEventListener("click", () => send({ type: "toggle-trust" }));
   display.addEventListener("click", activate);
   display.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });
   input.addEventListener("keydown", (e) => {
