@@ -6765,9 +6765,14 @@ def scenario_permissions():
 #            a test check ran: `trigger` "launch" or "wake", `check` its
 #            name from UB_TEST_LIFECYCLE. Logged by the check itself, so its
 #            order in the log is the order the checks ran.
-#   wake-source {source}
+#   wake-source {source, owner}
 #            the system's wake reaches the browser from now on: `source`
-#            "logind" (Linux) or "nsworkspace" (macOS). On Linux it is
+#            "logind" (Linux) or "nsworkspace" (macOS). `owner` says
+#            whether anything sends it at that moment: on Linux whether
+#            org.freedesktop.login1 has an owner on the bus then (the
+#            subscription still follows whoever owns it later); on macOS
+#            always true, the system posting the notification itself.
+#            On Linux it is
 #            logged once the browser is subscribed to logind's
 #            PrepareForSleep on the system bus, the subscription's match
 #            rule already in place at the bus (the browser has had a reply
@@ -6776,7 +6781,8 @@ def scenario_permissions():
 #            there is no system bus: the browser then runs on with wake
 #            checks off, launch checks still run (the Human, 2026-11-15).
 #            Whether it also logs why is the code writer's choice; no
-#            scenario reads it.
+#            scenario reads it. Losing the system bus later doesn't end the
+#            browser either: wake checks stop, the browser runs on.
 #
 # The system bus is the one gio uses: DBUS_SYSTEM_BUS_ADDRESS if set (gio's
 # own reading of the standard variable, not a test hook), else
@@ -6963,7 +6969,8 @@ def scenario_logind_wake():
         bus.wait()
     ev = events(log)
     sources = [e["detail"] for e in ev if e["event"] == "wake-source"]
-    check("logind wake: the browser says it listens to logind, once", sources == [{"source": "logind"}], sources)
+    check("logind wake: the browser says it listens to logind, once, and that logind's name has an owner",
+          sources == [{"source": "logind", "owner": True}], sources)
     imp, wake = times.get("impostor"), times.get("wake")
     check("logind wake: control: at launch each check runs once for launch",
           lifecycle_runs(ev, None, imp) == LAUNCH_PAIR, lifecycle_runs(ev, None, imp))
@@ -6972,6 +6979,45 @@ def scenario_logind_wake():
     check("logind wake: logind's PrepareForSleep(false) runs each registered check once, in order, for wake",
           wake is not None and lifecycle_runs(ev, wake) == WAKE_PAIR, lifecycle_runs(ev, wake))
     check("logind wake: control: the run ended by its exit step", any(e["event"] == "exit" for e in ev), [])
+
+    # The bus goes away while the browser runs: it runs on (wake checks
+    # off, launch's run unaffected), and ends only by its own exit step. No
+    # fake logind this time, so the browser says nothing owns logind's name.
+    bus, address = private_bus()
+    check("logind wake: control: the second private bus is listening", address.startswith("unix:"), address)
+    if not address:
+        bus.kill()
+        return
+
+    def lose_bus(st):
+        if not logged(is_event("wake-source", source="logind"), "the browser subscribed on the second bus"):
+            return
+        lifecycle_ran("launch", "second")
+        bus.kill()
+        bus.wait()
+        times["lost"] = time.time()
+        watch_on(times["lost"], 3.0)  # the bus's loss doesn't end the browser (a span of quiet)
+        times["wake-after"] = st.send("wake")
+        lifecycle_ran("wake", "second", after=times["wake-after"])  # the browser still runs its loop and checks
+    try:
+        log = steps_run(None, lose_bus, extra={"UB_TEST_LIFECYCLE": LIFECYCLE_CHECKS, "DBUS_SYSTEM_BUS_ADDRESS": address})
+    finally:
+        if bus.poll() is None:
+            bus.kill()
+            bus.wait()
+    ev = events(log)
+    sources = [e["detail"] for e in ev if e["event"] == "wake-source"]
+    check("logind wake: with nothing owning logind's name, the browser says so",
+          sources == [{"source": "logind", "owner": False}], sources)
+    lost = times.get("lost")
+    check("logind wake: losing the bus: launch's run is unaffected",
+          lost is not None and lifecycle_runs(ev, None, lost) == LAUNCH_PAIR, lifecycle_runs(ev, None, lost))
+    check("logind wake: losing the bus doesn't quit the browser", not [e for e in ev if e["event"] == "quit"],
+          [e["t"] for e in ev if e["event"] == "quit"])
+    check("logind wake: after losing the bus, the browser runs on: a wake step runs each check once",
+          times.get("wake-after") is not None and lifecycle_runs(ev, times["wake-after"]) == WAKE_PAIR,
+          lifecycle_runs(ev, times.get("wake-after")))
+    check("logind wake: after losing the bus, the run ended by its own exit step", any(e["event"] == "exit" for e in ev), [])
 
 
 SCENARIOS = {
