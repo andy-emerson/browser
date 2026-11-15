@@ -447,6 +447,13 @@ def commits(log, pred):
             if e["event"] == "page-load" and e["detail"]["started"] is True and pred(e["detail"]["url"])]
 
 
+def until(cond, what):
+    """A drive for steps_run: the run ends (its exit step) once `cond()`
+    holds, read again as the run folder changes (the test log and the
+    server's log are written there)."""
+    return lambda st: wait_until(cond, what, alive=CURRENT.get("proc"))
+
+
 def app_launch_handler():
     """A stand-in mail app: XDG folders in which `mailto:` opens a script
     that appends the URL to a marker file. Returns (extra env, marker)."""
@@ -497,11 +504,22 @@ def scenario_top_level_navigation():
     ]
     for target, proves, outcome in cases:
         reset_server_log()
-        log = run_browser(f"https://public.test:8443/nav?{'post=1&' if outcome == 'post' else ''}to=" + quote(target, safe=""), ms=4000,
-                          extra=env if outcome == "app" else None)
+        start = f"https://public.test:8443/nav?{'post=1&' if outcome == 'post' else ''}to=" + quote(target, safe="")
+        extra = env if outcome == "app" else None
+        same = lambda u: u.rstrip("/") == target.rstrip("/")
+        if outcome in ("opens", "post"):
+            # The run ends once the target page has committed.
+            log = steps_run(start, until(lambda: commits(CURRENT["log"], same), "the target page to commit"), extra=extra)
+        elif outcome == "js":
+            log = steps_run(start, until(lambda: "/report/page-js-ran" in paths(), "the javascript: URL's report"),
+                            extra=extra)
+        else:
+            # Kept timed: these cases check that something never happens
+            # (no request, no commit, no app), and no event marks that it
+            # never will; the exit time bounds the observation.
+            log = run_browser(start, ms=4000, extra=extra)
         p = paths()
         ran = "/report/nav-ran" in p
-        same = lambda u: u.rstrip("/") == target.rstrip("/")
         if outcome == "post":
             posts = [e["path"] for e in server_log() if e.get("method") == "POST"]
             ok = ran and "/nav-target-post" in posts and commits(log, same)
@@ -547,16 +565,20 @@ def scenario_redirects_and_frames():
     reset_server_log()
     from urllib.parse import quote
     callback = "http://localhost:8080/callback?code=abc123"
-    log = run_browser("https://public.test:8443/redirect?to=" + quote(callback, safe=""), ms=4000)
+    log = steps_run("https://public.test:8443/redirect?to=" + quote(callback, safe=""),
+                    until(lambda: commits(CURRENT["log"], lambda u: u == callback), "the callback page to commit"))
     p = paths()
     check("the public page answering with the redirect was reached", any(x.startswith("/redirect?") for x in p), p)
     check("a public site's redirect to a local sign-in callback reaches it (D20)", "/callback?code=abc123" in p, p)
     check("the local callback page opens (the engine commits it)",
           commits(log, lambda u: u == callback) != [], commits(log, lambda u: True))
     reset_server_log()
-    run_browser("http://localhost:8080/redirect?to=" + quote("http://localhost:8080/redirected-within", safe=""), ms=4000)
+    steps_run("http://localhost:8080/redirect?to=" + quote("http://localhost:8080/redirected-within", safe=""),
+              until(lambda: "/redirected-within" in paths(), "the redirect's target to be asked for"))
     check("a local app may redirect within itself", "/redirected-within" in paths(), paths())
     reset_server_log()
+    # Kept timed: the check that the local frame is never asked for has no
+    # event to end on; the exit time bounds it.
     log = run_browser("https://public.test:8443/frames", ms=4000)
     p = paths()
     ev = [e["detail"] for e in events(log) if e["event"] == "navigation"]
@@ -595,6 +617,8 @@ def scenario_popups_and_fullscreen():
     check("the page saw the pop-up refused", "/report/popup-refused" in p, p)
     # Without a click: left to WebKit's own pop-up blocking (D20).
     reset_server_log()
+    # Kept timed: that the pop-up never loads has no event to end on; the
+    # exit time bounds the observation.
     run_browser("https://public.test:8443/popup-noclick", ms=4000)
     p = paths()
     check("control: the page that opens a pop-up without a click ran", any(x.startswith("/report/popup-noclick-") for x in p), p)
@@ -759,6 +783,8 @@ def scenario_local_network_guard():
     with LocalNetwork() as lan:
         lan.controls()
         reset_server_log()
+        # Kept timed: these checks are mostly that requests never arrive,
+        # and no event marks that they never will; the exit time bounds it.
         run_browser("https://public.test:8443/public-to-local", ms=6000)
         p = paths()
         check("control: the public page loaded", "/public-to-local" in p, p)
@@ -779,7 +805,12 @@ def scenario_local_network_guard():
                   refused not in p, p)
 
         reset_server_log()
-        run_browser("http://localhost:8080/local-to-lan", ms=5000)
+        want = ["/local-to-lan", "/sub/local-own-lan-ctl", "/sub/public-https-from-local-lan", "/sub/lan-img-from-local",
+                "/sub/lan-fetch-from-local", "/sub/lan-https-from-local", "/sub/ws-local-own", "/sub/frame-local-own",
+                "/sub/http-from-local"]
+        # Every check here is of a request that arrives: the run ends once all have.
+        steps_run("http://localhost:8080/local-to-lan", until(lambda: all(w in paths() for w in want),
+                                                              "the local app's requests"))
         p = paths()
         check("control: the local app loaded and reached itself",
               "/local-to-lan" in p and "/sub/local-own-lan-ctl" in p, p)
@@ -942,7 +973,11 @@ def scenario_address_field():
     the browser's own polling runs while idle (nothing else wakes it)."""
     reset_server_log()
     data = WORK / f"idle-push-{time.time_ns()}"
-    log = run_browser("https://public.test:8443/idle-push", ms=10000, data_dir=data)
+    # The page's own timers push the address (the subject); the run ends
+    # once the field shows the last of them.
+    log = steps_run("https://public.test:8443/idle-push", until(
+        lambda: any(e["event"] == "address" and e["detail"]["url"].endswith("/idle-push/pushed#h2")
+                    for e in events(CURRENT["log"])), "the field to show the hash change"), data_dir=data)
     ev = events(log)
     addr = [e["detail"] for e in ev if e["event"] == "address"]
     nav = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
@@ -972,7 +1007,16 @@ def scenario_address_field():
     # page must hold the address it ends on, the one the address field shows.
     reset_server_log()
     data = WORK / f"load-push-{time.time_ns()}"
-    log = run_browser("https://public.test:8443/load-push", ms=7000, data_dir=data)
+    # The run ends once the load has finished and the field shows the
+    # replaced address after it.
+    def replaced_shown():
+        ev = events(CURRENT["log"])
+        i = next((i for i, e in enumerate(ev) if e["event"] == "page-load" and not e["detail"]["started"]
+                  and "/load-push" in e["detail"]["url"]), None)
+        return i is not None and any(e["event"] == "address" and e["detail"]["url"].endswith("/load-push/replaced")
+                                     for e in ev[i:])
+    log = steps_run("https://public.test:8443/load-push", until(replaced_shown, "the field to show the replaced address"),
+                    data_dir=data)
     ev = events(log)
     srv = server_log()
     ran = next((e for e in srv if e["path"].startswith("/report/load-push-ran")), None)
@@ -1143,7 +1187,7 @@ def scenario_ui():
                "the views laid out at 900 x 600")
         screenshot("ui-5-resized")
 
-    log = run_browser(None, ms=20000, during=drive, stop_after=True)
+    log = run_browser(None, during=drive, stop_after=True)
     ev = events(log)
     p = paths()
     check("window found", out.get("wid"), out)
@@ -1237,6 +1281,9 @@ def scenario_attacks():
     reset_server_log()
     cwd = WORK / "cwd-download"
     cwd.mkdir()
+    # Kept timed: that no file is ever written has no event to end on (a
+    # refusal logged while WebKit still wrote would be missed if the run
+    # ended at the refusal); the exit time bounds the observation.
     log = run_browser("https://public.test:8443/download", ms=4000, cwd=str(cwd))
     written = [f for f in WORK.rglob("evil*.desktop")]
     check("the download was asked for (server reached)", "/download" in paths(), paths())
@@ -1266,10 +1313,14 @@ def scenario_bridge_and_stores():
     """D7 and D28 in the shipped browser itself: no bridge in content views;
     the chrome view never sees the content view's cookies."""
     reset_server_log()
-    run_browser("https://public.test:8443/bridge-probe", ms=4000)
+    steps_run("https://public.test:8443/bridge-probe",
+              until(lambda: any(x.startswith("/report/bridge-") for x in paths()), "the page's bridge report"))
     reports = [x for x in paths() if x.startswith("/report/bridge-")]
     check("a page sees no message bridge", reports == ["/report/bridge-undefined-undefined-undefined-undefined"], reports)
     reset_server_log()
+    # Kept timed: that nothing is written outside the data folder has no
+    # event to end on (WebKit may write its stores some time after a
+    # change); the exit time bounds the observation.
     log = run_browser("http://localhost:8080/cookie-set", ms=4000, extra={"UB_TEST_COOKIE_PROBE": "http://localhost:8080/"})
     probes = [e["detail"] for e in events(log) if e["event"] == "cookie-probe"]
     last = probes[-1] if probes else {}
@@ -1308,6 +1359,8 @@ def scenario_navigation_state():
     # A public page's script runs as soon as it commits, after a local app
     # sent the view there: its own requests are judged as the public page's.
     reset_server_log()
+    # Kept timed: the claim is that requests never arrive; no event marks
+    # that they never will, so the exit time bounds the observation.
     run_browser("http://localhost:8080/link-to-public-js", ms=5000)
     p = paths()
     check("the public page committed", "/js-to-local" in p, p)
@@ -1316,7 +1369,8 @@ def scenario_navigation_state():
           "/PWNED-js" not in p and "/PWNED-js-img" not in p, p)
     # A local app with srcdoc and public frames can still follow its own links.
     reset_server_log()
-    run_browser("http://localhost:8080/local-with-frames", ms=5000)
+    steps_run("http://localhost:8080/local-with-frames",
+              until(lambda: "/local-own-next" in paths(), "the local app's own link to be followed"))
     p = paths()
     check("a local app with frames follows its own link", "/local-own-next" in p, p)
     # The address stays on the committed page while a same-origin load is slow.
@@ -2125,6 +2179,9 @@ def scenario_navigator_writes():
         wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=clicked["right"])
         clicked["left"] = time.time()
         xdo("mousemove", "--window", wid, "300", "400", "click", "1")
+    # Kept timed (the browser's script and exit time): the quiet spans between
+    # the steps are what the checks observe (no write while nothing changes),
+    # and only a clock makes a span of quiet.
     log = run_browser(None, ms=ms, data_dir=data, during=drive, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}),  # e1 in e2
@@ -2284,6 +2341,9 @@ def scenario_page_changes_wait_for_the_user():
     ms = 10000
     states = FileStates(f)
     polls = states.polls
+    # Kept timed (the browser's script and exit time): the quiet spans between
+    # the steps are what the checks observe (no write while nothing changes),
+    # and only a clock makes a span of quiet.
     log = run_browser(None, ms=ms, data_dir=data, during=states.start, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}),  # e1 in e2; the
@@ -2326,6 +2386,8 @@ def scenario_page_changes_wait_for_the_user():
     ms = 6500
     states = FileStates(f)
     polls = states.polls
+    # Kept timed: the span from the page's last title change to the exit is
+    # the quiet the check observes (nothing written until the quit).
     log = run_browser(None, ms=ms, data_dir=data, during=states.start, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}))})
@@ -2547,6 +2609,9 @@ def scenario_user_navigation_saves():
     states = FileStates(f)
     polls = states.polls
     reset_server_log()
+    # Kept timed (the browser's script and exit time): the quiet spans between
+    # the steps are what the checks observe (no write while nothing changes),
+    # and only a clock makes a span of quiet.
     log = run_browser(None, ms=ms, data_dir=data, during=states.start, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/commit-first"}),   # e1 in e2
@@ -5991,7 +6056,7 @@ def scenario_upload():
     cfg = WORK / f"gsettings-{time.time_ns()}"
     (cfg / "glib-2.0" / "settings").mkdir(parents=True)
     (cfg / "glib-2.0" / "settings" / "keyfile").write_text("[org/gtk/settings/file-chooser]\nstartup-mode='cwd'\n")
-    run_browser("https://public.test:8443/upload", ms=16000, during=drive, stop_after=True,
+    run_browser("https://public.test:8443/upload", during=drive, stop_after=True,
                 extra={"GSETTINGS_BACKEND": "keyfile", "XDG_CONFIG_HOME": str(cfg)})
     got = reports("upload")
     check("upload: control: the click on the file input reached the page",
@@ -6045,7 +6110,7 @@ def clip_run(label, ops, when, clip):
             if any(q.get("op") in ("write", "exec") and q.get("r") in ("ok", "true") for _, q in reports("clip-result")):
                 wait_until(lambda: XCONN.clipboard_owner() not in (0, owner), "the clipboard's new owner", x=True)
         seen["after"] = clip.read()
-    run_browser(f"https://public.test:8443/clip?do={ops}&when={when}", ms=9000, during=drive, stop_after=True)
+    run_browser(f"https://public.test:8443/clip?do={ops}&when={when}", during=drive, stop_after=True)
     clip.stop()
     results_ = [q for p, q in reports("clip-result")]
     ran = [q for p, q in reports("clip-ran")]
@@ -6199,7 +6264,7 @@ def scenario_permissions():
             seen["through"] = bool(wait_until(sample, "the page to report every request's outcome", x=True,
                                               alive=CURRENT.get("proc")))
             sample()
-        run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive, stop_after=True,
+        run_browser(f"https://public.test:8443/perm?when={when}", during=drive, stop_after=True,
                     extra={"UB_TEST_MOCK_CAPTURE": "1"})
         got = [p[len("/report/perm-"):] for p, _ in reports("perm-")]
         label = f"permissions (asked on {'a click' if when == 'click' else 'load'})"
