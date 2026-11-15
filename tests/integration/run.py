@@ -3184,11 +3184,27 @@ def scenario_hidden_timer():
     write_rows(data, [("e2", ("e1", "http://localhost:8080/title-timer", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/download-page", "page"), None),
                       ("e6", ("e5", "http://localhost:8080/timer", "page"), None)])
-    log = run_browser(None, ms=8500, data_dir=data, extra={
-        **script((300, "pane", {"type": "select", "row": "e6"}),
-                 (600, "pane", {"type": "select", "row": "e2"}),
-                 (3000, "pane", {"type": "select", "row": "e4"}),
-                 (6000, "pane", {"type": "close", "page": "e5"}))})
+    def reports(prefix, n, after, what):
+        # The pages' own timers are the subject here; the steps wait for
+        # their reports rather than for fixed times.
+        return wait_until(lambda: len([e for e in server_log() if e["path"].startswith(prefix) and e["t"] >= after]) >= n,
+                          what, alive=CURRENT.get("proc"))
+
+    def drive(st):
+        shown = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (shown and reports("/tick?n=", 3, shown["t"], "3 timer reports from e1 shown")):
+            return
+        hidden = handled(st, "pane", {"type": "select", "row": "e4"})
+        if not (hidden and reports("/tick?n=", 10, hidden["t"] + 0.5, "10 timer reports from e1 hidden")
+                and reports("/tick?timer=", 5, shown["t"] + 0.5, "5 timer reports from e5 hidden")):
+            return
+        closed = handled(st, "pane", {"type": "close", "page": "e5"})
+        # The window in which e5 must stay silent: seven of e1's reports
+        # (about 2 s) after the close.
+        if closed:
+            reports("/tick?n=", 7, closed["t"], "7 more timer reports from e1 after the close")
+
+    log = steps_run(None, with_setup([("pane", {"type": "select", "row": "e6"})], drive), data_dir=data)
     ev = events(log)
     sel = pane_message_times(ev, "Select")
     t_show, t_hide = (sel[1:] + [None, None])[:2]
@@ -3243,8 +3259,15 @@ def scenario_page_stores():
     data = WORK / f"stores-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/store-set", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
-    run_browser(None, ms=5500, data_dir=data, extra=script(
-        (300, "pane", {"type": "select", "row": "e2"}), (3000, "pane", {"type": "select", "row": "e4"})))
+    def store_report(at):
+        return wait_until(lambda: any(r.get("at") == at for r in store_reports()), f"the store report {at}",
+                          alive=CURRENT.get("proc"))
+
+    def first(st):
+        if handled(st, "pane", {"type": "select", "row": "e2"}) and store_report("same") \
+                and handled(st, "pane", {"type": "select", "row": "e4"}):
+            store_report("other")
+    steps_run(None, first, data_dir=data)
     home1 = LAST_HOME["path"]
     reps = {r.get("at"): r for r in store_reports()}
     same, other = reps.get("same"), reps.get("other")
@@ -3266,7 +3289,8 @@ def scenario_page_stores():
     write_rows(data, [("e2", ("e1", "http://localhost:8080/store-check?after-restart", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/store-check?other", "page"), None)])
     reset_server_log()
-    run_browser(None, ms=4000, data_dir=data, extra=script((300, "pane", {"type": "select", "row": "e2"})))
+    steps_run(None, lambda st: handled(st, "pane", {"type": "select", "row": "e2"}) and store_report("after-restart"),
+              data_dir=data)
     home2 = LAST_HOME["path"]
     after = {r.get("at"): r for r in store_reports()}.get("after-restart")
     cookie = [e["cookie"] for e in server_log() if e["path"] == "/store-check?after-restart"]
@@ -4882,13 +4906,20 @@ def scenario_relaunch_rows():
                       ("e4", ("e3", "http://localhost:8080/t12-b", "page"), None),
                       ("e6", ("e5", "", "terminal"), None),
                       ("e8", ("e7", "http://localhost:8080/t12-c", "page"), None)])
-    log = run_browser(None, ms=5500, data_dir=data, extra={
-        "UB_TEST_SHELL": shell_end(pid1, end_fifo()),
-        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "left"}),
-                 (600, "pane", {"type": "pair", "page": "e7", "row": "e6", "side": "right"}),
-                 (900, "pane", {"type": "move", "row": "e6", "to": 0}),
-                 (1200, "pane", {"type": "select", "row": "e6"}),
-                 (2700, "pane", {"type": "select", "row": "e2"}))})
+    def run1(st):
+        # e6 (the terminal e5 and the page e7) runs once its shell has
+        # written its PID file; then e2 is selected, and the run ends once
+        # that is arranged.
+        if not wait_until(lambda: pid1.exists(), "run 1's shell to start", alive=CURRENT.get("proc")):
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if sel:
+            logged(lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2", "e2 arranged", after=sel["t"])
+    log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "left"}),
+                                      ("pane", {"type": "pair", "page": "e7", "row": "e6", "side": "right"}),
+                                      ("pane", {"type": "move", "row": "e6", "to": 0}),
+                                      ("pane", {"type": "select", "row": "e6"})], run1),
+                    data_dir=data, extra={"UB_TEST_SHELL": shell_end(pid1, end_fifo())})
     ev1 = events(log)
     want = [("e6", ["e5", "e7"]), ("e2", ["e3", "e1"])]
     nav1 = read_nav(data)
@@ -4906,6 +4937,9 @@ def scenario_relaunch_rows():
         return [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("left") or {}).get("title"),
                  (r.get("right") or {}).get("id"), (r.get("right") or {}).get("title")) for r in detail.get("rows", [])]
     reset_server_log()
+    # Kept timed: this run checks that nothing happens (no view, request,
+    # shell or write), and no event marks that nothing more will; the exit
+    # time bounds the observation.
     log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": shell_end(pid2, end_fifo())})
     ev2 = events(log)
     p2 = [e["detail"] for e in ev2 if e["event"] == "pane"]
@@ -4924,8 +4958,11 @@ def scenario_relaunch_rows():
     check("the relaunch doesn't rewrite navigator.toml", stat1 and file_stat(f) == stat1 and f.read_text() == text1,
           (stat1, file_stat(f)))
     # Control: the sides are the sides on screen, and selecting starts them.
-    log = run_browser(None, ms=4000, data_dir=data, extra={
-        "UB_TEST_SHELL": shell_end(pid2, end_fifo()), **script((800, "pane", {"type": "select", "row": "e6"}))})
+    def run3(st):
+        if handled(st, "pane", {"type": "select", "row": "e6"}):
+            wait_until(lambda: "/t12-c" in paths() and pid2.exists(), "e7 to be asked for and the shell to start",
+                       alive=CURRENT.get("proc"))
+    log = steps_run(None, run3, data_dir=data, extra={"UB_TEST_SHELL": shell_end(pid2, end_fifo())})
     a3 = arranges(events(log))
     check("relaunch rows: control: selecting e6 after a relaunch shows e5 on the left and e7 on the right",
           any(a["shown"] == ["e5", "e7"] and isinstance(a["left"], list) and isinstance(a["right"], list)
@@ -4948,11 +4985,22 @@ def scenario_close_last():
     data = WORK / f"close-last-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/t12-x", "page"), None),
                       ("e4", ("e3", "http://localhost:8080/t12-y", "page"), None)])
-    log = run_browser(None, ms=6500, data_dir=data, extra=script(
-        (300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-        (600, "pane", {"type": "select", "row": "e2"}),
-        (3000, "pane", {"type": "close", "page": "e3"}),
-        (4500, "pane", {"type": "close", "page": "e1"})))
+    def drive(st):
+        # Each close once what it follows has been seen: both pages asked
+        # for, then the first close arranged; the run ends once the second
+        # close has stopped its view and the bar has been told.
+        if not wait_until(lambda: "/t12-x" in paths() and "/t12-y" in paths(), "both pages to be asked for",
+                          alive=CURRENT.get("proc")):
+            return
+        c1 = handled(st, "pane", {"type": "close", "page": "e3"})
+        if not (c1 and logged(lambda e: e["event"] == "arrange", "the arrangement after the first close", after=c1["t"])):
+            return
+        c2 = handled(st, "pane", {"type": "close", "page": "e1"})
+        if c2:
+            logged(is_event("entry-stopped", entry="e1"), "e1's view stopped", after=c2["t"])
+            logged(lambda e: e["event"] == "address", "the bar's state after the last close", after=c2["t"])
+    log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                                      ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     ev = events(log)
     closes = [e["t"] for e in ev if is_pane_msg("Close")(e)]
     t1, t2 = (closes + [None, None])[:2]
@@ -5013,6 +5061,14 @@ def plant_site_data(data):
     return sd
 
 
+def until_pane(**kw):
+    """A run that ends (its exit step) once the pane has been told its rows
+    (a `pane` event, sent when the pane's page is ready): everything the
+    browser does at launch (the old site-data folder deleted, the content
+    rules compiled, the navigator read) is done by then."""
+    return steps_run(None, lambda st: logged(lambda e: e["event"] == "pane", "the pane told its rows"), **kw)
+
+
 def scenario_old_site_data():
     """D65: at launch, a `site-data` folder left in the data folder by M2
     builds is deleted, and nothing else is touched: navigator.toml, the
@@ -5024,7 +5080,7 @@ def scenario_old_site_data():
                       ("e4", ("e3", "", "terminal"), None)])
     # A first launch with no site-data folder: it works as before, and makes
     # the compiled content rules, which the second launch must leave alone.
-    log = run_browser(None, ms=3000, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = until_pane(data_dir=data, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
     panes = [e["detail"] for e in ev if e["event"] == "pane"]
     check("old site data: a launch without the folder runs to its exit", any(e["event"] == "exit" for e in ev), [])
@@ -5052,7 +5108,7 @@ def scenario_old_site_data():
     outside_before = tree(outside)
     nav_stat = file_stat(data / "navigator.toml")
     check("old site data: control: the planted folder holds files", len(list(sd.rglob("*"))) >= 6, list(sd.rglob("*")))
-    log = run_browser(None, ms=3000, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = until_pane(data_dir=data, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
     panes = [e["detail"] for e in ev if e["event"] == "pane"]
     check("old site data: control: the launch runs to its exit and loads the saved rows",
@@ -5075,7 +5131,7 @@ def scenario_old_site_data():
     target.mkdir()
     (target / "precious").write_text("keep")
     (data2 / "site-data").symlink_to(target)
-    log = run_browser(None, ms=2500, data_dir=data2, extra={"UB_TEST_SHELL": BASH})
+    log = until_pane(data_dir=data2, extra={"UB_TEST_SHELL": BASH})
     check("old site data: control: the launch with a linked site-data runs to its exit",
           any(e["event"] == "exit" for e in events(log)), [])
     check("a site-data link's target outside the data folder is kept",
@@ -5090,7 +5146,7 @@ def scenario_out_of_range_ids():
     nothing. Control: a file just below the edge loads. This is also the
     end-to-end check of damaged-file handling in general."""
     def launch(data):
-        log = run_browser(None, ms=3000, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+        log = until_pane(data_dir=data, extra={"UB_TEST_SHELL": BASH})
         ev = events(log)
         return ev, [e["detail"] for e in ev if e["event"] == "pane"]
 
