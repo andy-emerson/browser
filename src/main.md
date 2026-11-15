@@ -98,6 +98,12 @@ is done. Startup then finishes as usual, so quitting saves whatever there
 is to save by then and exits with status 0, as at any other time; nothing
 is quit half-built.
 
+Once the signals are caught, the test log says so (`termination-caught`;
+only a test-hooks build logs, see `testlog.md`). The integration tests
+send a signal during startup a given time after this event: it is the
+first moment a signal can no longer end the process outright, and nothing
+else reports it.
+
 The browser uses no timer: everything it does is driven by an event, so the
 loop sleeps until the next one (`ControlFlow::Wait`). Only the test hooks
 work on a clock, and each pass of the loop first gives them their turn
@@ -116,6 +122,7 @@ after the views and shells have gone.
 ```rust
 fn main() {
     let termination = wrapper::catch_termination();
+    testlog::event!("termination-caught", {});
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let quit = proxy.clone();
@@ -461,6 +468,8 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
+            #[cfg(feature = "test-hooks")]
+            Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
                 self.handle_view(&key.page, event);
             }
@@ -794,11 +803,28 @@ impl Browser {
 A terminal's messages and its shell's output go to its session
 (`viewer::Terminal`), and the page is shown what the session returns, as
 the page's own calls (`ToPage::script`). A
-paste the session accepted or refused is logged for the tests.
+paste the session accepted or refused is logged for the tests, and so is
+the page saying it is ready (`terminal-ready`): from then on it takes
+input and draws the shell's output, and nothing else tells the tests so.
+Typed input is logged too (`terminal-input`): the page sends it once it
+has handled the key, so the tests know the page has seen it. So is each
+acknowledgement of output drawn (`terminal-drawn`): the page sends one
+once it has written the shell's output into its screen, after which a
+`screen` step reads it. And so is each new size the page reports
+(`terminal-resize`), which the shell is told next.
 
 ```rust
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
+        match message {
+            TerminalMessage::Ready {} => testlog::event!("terminal-ready", { "entry": id }),
+            TerminalMessage::Input { .. } => testlog::event!("terminal-input", { "entry": id }),
+            TerminalMessage::Ack { bytes } => testlog::event!("terminal-drawn", { "entry": id, "bytes": bytes }),
+            TerminalMessage::Resize { cols, rows } => {
+                testlog::event!("terminal-resize", { "entry": id, "cols": cols, "rows": rows });
+            }
+            _ => {}
+        }
         let focused = self.focused().as_deref() == Some(id);
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
         for to in t.session.message(message, focused) {
@@ -1321,7 +1347,8 @@ impl Browser {
 the UI says it is unchanged. What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
 is loading, and whether back and forward are possible; and from its running
-view, whether it was asked for an address.
+view, whether it was asked for an address. The state reaches the bar's page
+as a script (`update_bar`, below).
 
 ```rust
 impl Browser {
@@ -1335,15 +1362,49 @@ impl Browser {
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
         let Ok(json) = serde_json::to_string(&state) else { return };
+        let seq = bar_seq();
         testlog::event!(
             "address",
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
-                "loading": state.loading,
+                "loading": state.loading, "seq": seq,
             },
         );
-        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.update({json});"));
+        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"), seq);
     }
+}
+```
+
+The bar's page runs the script some time after it is sent, and until then
+it still has its old state: a click on Back, say, may find it disabled.
+So the tests are told when the page has run each state: in a test-hooks
+build each state sent is numbered (`bar_seq`, 1 and up; the `address`
+event carries the number), and with logging on the script is sent with a
+callback, which logs `bar-updated` with the same number once the page has
+run it. A test waits for the `bar-updated` of the very state it read.
+Otherwise the script is sent as it is. A plain build only ever does that,
+and its `bar_seq` is always 0 and read by nothing.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn bar_seq() -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn bar_seq() -> u64 {
+    0
+}
+
+fn update_bar(bar: &WebView, script: &str, seq: u64) {
+    #[cfg(feature = "test-hooks")]
+    if testlog::enabled() {
+        let _ = bar.evaluate_script_with_callback(script, move |_| testlog::event!("bar-updated", { "seq": seq }));
+        return;
+    }
+    let _ = seq;
+    let _ = bar.evaluate_script(script);
 }
 ```
 
@@ -1432,6 +1493,8 @@ that act at start:
   to load it too, when it is built.
 - `UB_EXIT_AFTER_MS`: the browser exits this many milliseconds after start,
   saving first, so a test run ends by itself.
+- `UB_TEST_STEPS`: a FIFO the tests send live steps through, each run as
+  it arrives (`listen_for_steps`, under "Live steps").
 
 `pass` is called at the start of every pass of the event loop, and says how
 the loop is to wait next. It runs the script's steps that are due. Once the
@@ -1451,6 +1514,7 @@ impl Hooks {
         }
         chrome_nav(&browser.bar);
         chrome_nav(&browser.pane);
+        listen_for_steps(browser.proxy.clone());
         let exit_at = std::env::var("UB_EXIT_AFTER_MS")
             .ok()
             .and_then(|ms| ms.parse::<u64>().ok())
@@ -1574,6 +1638,55 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         _ => {}
     }
+}
+```
+
+### Live steps
+
+A step at a fixed time suits a test whose subject is time; most tests
+only need a step to come after something has happened (a terminal is
+ready, a page has loaded). So the tests may also send steps as they go:
+when `UB_TEST_STEPS` names a FIFO, a thread reads it, one JSON
+`[target, message]` per line, and sends each step to the event loop as an
+`AppEvent::Step`, which runs it as soon as the loop gets to it: no timer,
+just the line arriving. The tests send a step once they have seen in the
+test log what it must follow. A line that isn't a valid step (not UTF-8,
+not JSON, or not a target and a message) is ignored, and the thread ends at
+the end of the FIFO's input, or at a read error.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn listen_for_steps(proxy: EventLoopProxy<AppEvent>) {
+    let Ok(path) = std::env::var("UB_TEST_STEPS") else { return };
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let Ok(fifo) = std::fs::File::open(path) else { return };
+        for line in std::io::BufReader::new(fifo).split(b'\n').map_while(Result::ok) {
+            if let Ok((target, message)) = serde_json::from_slice::<(String, serde_json::Value)>(&line) {
+                if proxy.send_event(AppEvent::Step(target, message)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+```
+
+A live step has the script's targets, and one more: `exit` ends the
+browser as the exit time does, saving first and logging `exit`, so a run
+the tests drive ends when they have seen what they need, and is logged as
+the timed exit is. It returns whether the browser is to end.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value) -> bool {
+    if target == "exit" {
+        browser.save();
+        testlog::event!("exit", {});
+        return true;
+    }
+    run_script_step(browser, target, message);
+    false
 }
 ```
 

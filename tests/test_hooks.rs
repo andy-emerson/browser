@@ -23,6 +23,7 @@ const HOOKS: &[&str] = &[
     "UB_TEST_MOCK_CAPTURE",
     "UB_START_URL",
     "UB_EXIT_AFTER_MS",
+    "UB_TEST_STEPS",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

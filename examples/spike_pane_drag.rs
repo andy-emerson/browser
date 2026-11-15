@@ -9,7 +9,9 @@
 //! 400x400; its first item, 40px tall from the top, drags the text
 //! `outside-text`. When a drag from it ends, the page reports it through the
 //! IPC handler, which prints `IPC source {"ev":"source-dragend",...}` with the
-//! drop effect, so the tests can see whether a drop happened.
+//! drop effect, so the tests can see whether a drop happened. Its page also
+//! reports when its script has run (`source-loaded`), so the tests drag
+//! from it only once it can be dragged from.
 //!
 //! Environment: `SPIKE_SECONDS` (default 30) is how long the process runs.
 
@@ -42,6 +44,7 @@ document.getElementById("s-file").addEventListener("dragstart", (e) => {
   e.dataTransfer.setData("text/plain", "file:///etc/hostname");
 });
 document.addEventListener("dragend", (e) => window.ipc.postMessage(JSON.stringify({ ev: "source-dragend", id: e.target.id, dropEffect: e.dataTransfer.dropEffect })));
+window.ipc.postMessage(JSON.stringify({ ev: "source-loaded" }));
 </script></body></html>"#;
 
 fn main() {
