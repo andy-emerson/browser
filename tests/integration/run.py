@@ -6930,8 +6930,10 @@ def scenario_downloads():
     raw or encoded) is saved inside the folder under a clean name. A
     running download can be cancelled (Linux: cancel only, D101). After a
     relaunch the list is empty (kept in memory only), and nothing the
-    data folder holds names a download; the files stay. Pause and resume
-    are macOS-only and in the manual check."""
+    data folder holds names a download; the files stay. With no Downloads
+    folder set, or one set that doesn't exist, a download goes to a newly
+    created $HOME/Downloads (D112). Pause and resume are macOS-only and in
+    the manual check."""
     reset_server_log()
     DL_SEEN.clear()
     home, folder = downloads_home()
@@ -7110,6 +7112,38 @@ def scenario_downloads():
              and str(folder).encode() in f.read_bytes()]
     check(f"{label}: nothing in the data folder names a download (the list is kept in memory only)",
           data.exists() and named == [], named)
+
+    # 9. No Downloads folder (D112): with no XDG setting for it, or one
+    # naming a folder that doesn't exist, the browser creates ~/Downloads
+    # and saves there, never in the working folder (wry's fallback) or in
+    # the missing folder.
+    for case, setting in [("no XDG setting", None), ("the XDG setting names a missing folder", "Missing")]:
+        fhome = WORK / f"dl-nohome-{time.time_ns()}"
+        (fhome / ".config").mkdir(parents=True)
+        if setting:
+            (fhome / ".config" / "user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="$HOME/{setting}"\n')
+        fcwd = WORK / f"dl-nocwd-{time.time_ns()}"
+        fcwd.mkdir()
+        DL_SEEN.clear()
+        got = {}
+
+        def fallback(st):
+            if window_id() and bar_ready():
+                got["item"] = download(st, dl_url("file", "fallback.txt", 1500, "Z"), f"{case}: a download",
+                                       end=("finished", "failed", "cancelled"))
+        steps_run(None, fallback, cwd=str(fcwd), extra={"HOME": str(fhome)})
+        it = got.get("item") or {}
+        made = fhome / "Downloads"
+        check(f"{label}: {case}: the download is listed finished, saved in a new $HOME/Downloads",
+              it.get("state") == "finished" and it.get("path") and Path(it["path"]) == made / "fallback.txt", it)
+        check(f"{label}: {case}: $HOME/Downloads was created and holds the file whole",
+              file_text(made / "fallback.txt") == dl_body("Z", 1500),
+              sorted(x.name for x in made.iterdir()) if made.is_dir() else None)
+        check(f"{label}: {case}: nothing is written to the working folder", list(fcwd.iterdir()) == [],
+              list(fcwd.iterdir()))
+        if setting:
+            check(f"{label}: {case}: the missing folder is not created", not (fhome / setting).exists(),
+                  (fhome / setting).exists())
 
 
 SCENARIOS = {
