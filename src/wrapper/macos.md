@@ -255,7 +255,7 @@ pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<Cont
     let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or("no content rule list store")?;
     let identifier = NSString::from_str("untitled-request-policy");
     let source = NSString::from_str(rules_json);
-    let result: Rc<RefCell<Option<Result<Retained<WKContentRuleList>, String>>>> = Rc::new(RefCell::new(None));
+    let result = Rc::new(RefCell::new(None));
     let block: RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> = {
         let result = result.clone();
         RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {

@@ -3,8 +3,9 @@
 //! wait on an event look the same when both are quick), so it is checked in
 //! the source: every product source, that is every Markdown source in
 //! `src/` but the `.tests.md` files (`src/wrapper/macos.md` included), and
-//! every bundled page in `assets/` but the vendored third-party code and the
-//! terminal's test hook, holds no form of waiting on a clock.
+//! every file of `assets/` that the browser builds in (the `include_bytes!`
+//! list in `src/wrapper/mod.md`) but the vendored third-party code, holds no
+//! form of waiting on a clock.
 //!
 //! Rust is read as `syn` parses it, so comments are left out, and without
 //! its top-level items under `#[cfg(feature = "test-hooks")]` or
@@ -112,8 +113,10 @@ fn page_of(rel: &str) -> String {
 }
 
 /// Every product source, by path from the package root: the Markdown in
-/// `src/` but the tests, and the pages in `assets/` but the vendored code
-/// and the terminal's test hook.
+/// `src/` but the tests, and the files the browser builds in from `assets/`
+/// (read from `src/wrapper/mod.md`'s `include_bytes!` list, so a file in the
+/// folder that isn't shipped, such as macOS's `.DS_Store`, is never read)
+/// but the vendored code.
 fn product_sources() -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
@@ -128,13 +131,11 @@ fn product_sources() -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut all = Vec::new();
     walk(root, Path::new("src"), &mut all);
-    walk(root, Path::new("assets"), &mut all);
+    let built_in = regex::Regex::new(r#"include_bytes!\("\.\./\.\./(assets/[^"]+)"\)"#).unwrap();
+    all.extend(built_in.captures_iter(&page_of("src/wrapper/mod.md")).map(|c| c[1].to_string()));
     let mut ours: Vec<String> = all
         .into_iter()
-        .filter(|p| {
-            (p.starts_with("src/") && p.ends_with(".md") && !p.ends_with(".tests.md"))
-                || (p.starts_with("assets/") && !p.contains("/vendor/") && p != "assets/terminal/test-hooks.js")
-        })
+        .filter(|p| (p.starts_with("src/") && p.ends_with(".md") && !p.ends_with(".tests.md")) || (p.starts_with("assets/") && !p.contains("/vendor/")))
         .collect();
     ours.sort();
     ours
@@ -158,7 +159,7 @@ fn the_timer_search_finds_each_form_and_leaves_out_what_isnt_shipped() {
 #[test]
 fn the_shipped_browser_waits_without_a_clock() {
     let sources = product_sources();
-    for want in ["src/main.md", "src/ui.md", "src/viewer.md", "src/wrapper/linux.md", "assets/chrome/index.html",
+    for want in ["src/main.md", "src/ui.md", "src/viewer.md", "src/wrapper/linux.md", "assets/chrome/index.html", "assets/chrome/pane.html",
                  "assets/terminal/terminal.html"] {
         assert!(sources.iter().any(|s| s == want), "control: {want} is among the product sources: {sources:?}");
     }
