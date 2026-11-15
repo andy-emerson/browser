@@ -541,6 +541,20 @@ define_class!(
 );
 ```
 
+`current_url` is the view's address as WebKit has it, or empty before its
+first page has committed, when WKWebView has none. It reads WKWebView's
+own `URL` rather than wry's `url()`, which panics on a view with no
+address (wry 0.57.1, `url_from_webview`); that panic quit the browser in
+the first macOS check whenever the bar asked before a new page's first
+commit.
+
+```rust
+pub fn current_url(view: &WebView) -> String {
+    let url = unsafe { view.webview().URL() };
+    url.and_then(|url| url.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
+}
+```
+
 `is_loading` is the engine's own answer to whether a view is loading.
 Unchecked on a Mac.
 

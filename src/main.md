@@ -275,13 +275,14 @@ struct PageView {
 ```
 
 `shown_url` is the address the bar shows for the page
-(`ViewNavigator::shown`), from the engine's current URL and whether the
+(`ViewNavigator::shown`), from the engine's current URL
+(`wrapper::current_url`, empty before the first commit) and whether the
 engine says a load is under way (`wrapper::is_loading`).
 
 ```rust
 impl PageView {
     fn shown_url(&self) -> String {
-        self.nav.borrow().shown(&self.view.url().unwrap_or_default(), wrapper::is_loading(&self.view))
+        self.nav.borrow().shown(&wrapper::current_url(&self.view), wrapper::is_loading(&self.view))
     }
 }
 ```

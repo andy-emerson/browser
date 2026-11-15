@@ -706,6 +706,16 @@ alive and dropped with the view.
 pub type UrlWatch = ();
 ```
 
+`current_url` is the view's address, or empty before it has one. wry's
+`url()` gives that on Linux; on macOS it panics instead, so the macOS file
+reads WebKit itself.
+
+```rust
+pub fn current_url(view: &WebView) -> String {
+    view.url().unwrap_or_default()
+}
+```
+
 `is_loading` is the engine's own answer to whether a view is loading:
 from the start of a load until it has finished or failed. `main.rs` asks
 it whenever it shows the page.
