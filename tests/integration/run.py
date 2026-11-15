@@ -3269,7 +3269,7 @@ def scenario_test_hooks():
 # logging "exit").
 #
 # M4 T9: test-log events and steps (trust, D106), written before the code;
-# a proposal for the Human, with the file's shape (src/ui.tests.md, "Trust"):
+# approved by the Human as D111, with the file's shape (src/ui.tests.md, "Trust"):
 #   address  gains trust: "trusted" or "untrusted" for the focused page's
 #            origin, when the bar shows a shield for it (an http or https
 #            page); null when it shows none: the empty view, a terminal, a
@@ -3294,7 +3294,9 @@ def scenario_test_hooks():
 #            "shield untrusted"; with no shield, no visible element's
 #            data-ub starts with "shield ".
 #   trust.toml  beside navigator.toml: `version = 1`, then `trusted`, a
-#            list of origins as `trust-changed` writes them. Written when
+#            list of origins as `trust-changed` writes them; an origin
+#            written another way, or repeated, is tidied quietly (D111);
+#            an entry that isn't an origin makes the file damaged. Written when
 #            a toggle changes it; never at launch, so a fresh profile has
 #            none until the first toggle.
 
@@ -6772,8 +6774,8 @@ def scenario_permissions():
 
 # ------------------------------------------------------------- M4, T9: trust
 #
-# Written before the code (M4 T9, D106, D107). The shape these scenarios
-# expect is a proposal for the Human, set out in src/ui.tests.md ("Trust")
+# Written before the code (M4 T9, D106, D107, D111). The shape these
+# scenarios expect is set out in src/ui.tests.md ("Trust")
 # and in "M4 T9: test-log events and steps" above: the address event's
 # `trust`, the bar's `toggle-trust` message, the `bar-rects` step, the
 # shield's `data-ub`, the trust-changed, trust-saved and trust-damaged
@@ -7159,7 +7161,9 @@ def scenario_trust_damaged():
     trusted and says so once; the navigator is untouched. Saving goes on:
     a toggle then writes a new trust.toml, and the next launch says nothing
     and reads it. Control: a hand-written file of the proposed shape is
-    read (its origin is trusted) and nothing is set aside. Which texts are
+    read (its origin is trusted) and nothing is set aside; an untidy file
+    (D111: an origin written another way, or repeated) is read quietly and
+    left as written by a run that toggles nothing. Which texts are
     damaged is ui.tests.md's damaged_trust_files_are_reported; here three,
     end to end."""
     label = "trust damaged"
@@ -7201,6 +7205,21 @@ def scenario_trust_damaged():
           s.get("e1"))
     check(f"{label}: control: ... nothing is set aside or reported",
           kept_trust(data) == [] and s["damaged"] == [] and s["notices"] == [], (kept_trust(data), s["damaged"], s["notices"]))
+
+    # D111: an origin written another way (capitals, a trailing slash, the
+    # default port, repeated) is tidied quietly: read as that origin, not
+    # set aside, no notice, and reading alone writes nothing.
+    untidy = f'version = 1\ntrusted = ["HTTPS://Public.TEST:8443/", "{PUBLIC_ORIGIN}", "http://LOCALHOST:80/"]\n'
+    data = folder_with(untidy)
+    stat = file_stat(data / "trust.toml")
+    s = launch(data)
+    check(f"{label}: an untidy trust.toml is read as the origins it names: e1 is trusted", tr(s.get("e1")) == "trusted",
+          s.get("e1"))
+    check(f"{label}: ... it isn't damaged: nothing set aside, logged or said",
+          kept_trust(data) == [] and s["damaged"] == [] and s["notices"] == [], (kept_trust(data), s["damaged"], s["notices"]))
+    check(f"{label}: ... and a run that toggles nothing leaves it as written",
+          file_stat(data / "trust.toml") == stat and (data / "trust.toml").read_text() == untidy,
+          (data / "trust.toml").read_text() if (data / "trust.toml").exists() else None)
 
     for what, text in [("text that isn't TOML", "not toml at all [\n"),
                        ("a URL, not an origin", f'version = 1\ntrusted = ["{TRUST_A}"]\n'),

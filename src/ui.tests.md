@@ -3584,8 +3584,7 @@ fn a_failed_save_is_reported_once_and_tried_again() {
 These tests check the trust store (D106): which sites the user has moved
 from level 3 (untrusted, the default) to level 2 (trusted), kept by origin
 and saved in its own file, `trust.toml`, beside `navigator.toml`. They are
-written before the code (M4, T9), against this proposed shape, which the
-Human is to confirm, since a file format outlives the change:
+written before the code (M4, T9), against the shape D111 sets:
 
 - `Trust` is the set of trusted origins. `Trust::new()` trusts nothing.
   `Trust::origin_of(url)` is the origin a page's URL is trusted by: its
@@ -3598,17 +3597,24 @@ Human is to confirm, since a file format outlives the change:
   trusted or back and returns the new state, or `None`, changing nothing,
   for a URL with no origin.
 - The file: `version = 1`, then `trusted`, a list of origins as strings,
-  each exactly as `origin_of` writes it; `trusted` may be left out, and is
-  then empty. `to_toml` writes it; the text depends only on which origins
-  are trusted, not on the order they were toggled in. `from_toml` reads it
-  and refuses, as `Damaged`, anything else: text that isn't TOML, another
-  version, an unknown key, an entry that isn't a string, an entry not
-  written exactly as `origin_of` would write it, and a repeated entry.
+  each as `origin_of` writes it; `trusted` may be left out, and is then
+  empty. `to_toml` writes it; the text depends only on which origins are
+  trusted, not on the order they were toggled in. `from_toml` reads it.
+  An entry that is an origin written another way (capitals, a trailing
+  `/`, the scheme's default port, a Unicode host) or repeated is tidied
+  quietly into the standard form: read as that origin, not damaged, and
+  written tidy by the next save (D111). Refused as `Damaged`: text that
+  isn't TOML, another version, an unknown key, an entry that isn't a
+  string, and an entry that isn't an origin at all: not `http` or `https`,
+  not a URL, or a URL with more than an origin (a path other than `/`, a
+  query, a fragment, a user name or password).
 - `TrustFile` reads and saves the file as `NavigatorFile` does the
   navigator's (D31): `read(dir)` gives the file, the trust, and a
   `SetAside` when a damaged file was renamed `trust.toml.damaged-<stamp>`
-  beside the new one; `save(&trust)` gives `Saved`, and writes only when
-  the text changed.
+  beside the new one; reading alone writes nothing, an untidy file
+  included. `save(&trust)` gives `Saved`, and writes only when the text
+  changed. Whether a save of an unchanged trust rewrites an untidy file is
+  left open; a save after a change writes the whole file tidy.
 - The bar's toggle message is `{"type":"toggle-trust"}`, with no fields:
   the bar never names the origin; Rust toggles the focused page's.
 
@@ -3824,13 +3830,13 @@ fn a_hand_written_trust_file_reads() {
 
 Each of these is reported as damaged, with a reason: text that isn't TOML;
 no, an unknown or a mistyped version; an unknown key; `trusted` that isn't
-a list, or holds something other than strings, or tables; an entry that
-isn't an origin written as `origin_of` writes it (a path, a trailing
-slash, capitals, a default port, a user name, no scheme, a scheme other
-than `http` and `https`, an empty string, a host in Unicode); and a
-repeated origin. A damaged file is set aside whole, as D31 does, rather
-than half read. This fails if any of these is read as trust, or refused
-with no reason.
+a list, or holds something other than strings, or tables; and an entry
+that isn't an origin at all (D111): a path other than `/`, a query, a
+fragment, a user name or password, no scheme, a scheme other than `http`
+and `https`, an opaque origin, an empty string, text that isn't a URL. A
+damaged file is set aside whole, as D31 does, rather than half read. An
+origin written another way is not damaged; that is the next test's. This
+fails if any of these is read as trust, or refused with no reason.
 
 ```rust
 #[test]
@@ -3850,17 +3856,20 @@ fn damaged_trust_files_are_reported() {
         ("an entry as a number", list("1")),
         ("an entry as a table", "version = 1\n[[trusted]]\norigin = \"https://site.example\"\n".into()),
         ("a path", list("\"https://site.example/a\"")),
-        ("a trailing slash", list("\"https://site.example/\"")),
-        ("capitals", list("\"https://Site.example\"")),
-        ("a default port", list("\"https://site.example:443\"")),
         ("a user name", list("\"https://user@site.example\"")),
+        ("a password", list("\"https://user:pw@site.example\"")),
+        ("a path and a slash", list("\"https://site.example/a/\"")),
+        ("a query", list("\"https://site.example/?q=1\"")),
+        ("an empty query", list("\"https://site.example?\"")),
+        ("a fragment", list("\"https://site.example/#top\"")),
+        ("a path on a local app", list("\"http://localhost:5173/app\"")),
+        ("not a URL", list("\"https://\"")),
+        ("a data URL", list("\"data:text/html,hi\"")),
         ("no scheme", list("\"site.example\"")),
         ("a file URL", list("\"file:///tmp\"")),
         ("a blank page", list("\"about:blank\"")),
         ("an opaque origin", list("\"null\"")),
         ("an empty entry", list("\"\"")),
-        ("a Unicode host", list("\"https://bücher.example\"")),
-        ("a repeated origin", list("\"https://site.example\", \"https://site.example\"")),
     ];
     for (what, text) in cases {
         match Trust::from_toml(&text) {
@@ -3868,6 +3877,83 @@ fn damaged_trust_files_are_reported() {
             Ok(t) => panic!("{what} was read as trust (site trusted: {}) from\n{text}", t.is_trusted(SITE)),
         }
     }
+}
+```
+
+### An origin written another way is tidied quietly (D111)
+
+Each of these entries is an origin written another way, and reads as that
+origin, with no damage: capitals in the scheme or the host, a trailing
+`/`, the scheme's default port, both together, and a Unicode host, which
+is read as its punycode. A repeated origin, written the same way or
+another way, is one origin. What `to_toml` then writes is the standard
+form only. This fails if any of them is refused as damaged, read as an
+origin other than its own, or written back as it was.
+
+```rust
+#[test]
+fn an_origin_written_another_way_is_tidied() {
+    let cases = [
+        ("\"HTTPS://Site.EXAMPLE\"", "https://site.example"),
+        ("\"https://site.example/\"", "https://site.example"),
+        ("\"https://site.example:443\"", "https://site.example"),
+        ("\"http://site.example:80/\"", "http://site.example"),
+        ("\"https://Site.example:443/\"", "https://site.example"),
+        ("\"https://site.example:8443/\"", "https://site.example:8443"),
+        ("\"http://LOCALHOST:5173/\"", "http://localhost:5173"),
+        ("\"https://bücher.example\"", "https://xn--bcher-kva.example"),
+        ("\"https://site.example\", \"https://site.example\"", "https://site.example"),
+        ("\"https://site.example\", \"HTTPS://site.example:443/\"", "https://site.example"),
+    ];
+    for (entries, origin) in cases {
+        let text = format!("version = 1\ntrusted = [{entries}]\n");
+        let t = Trust::from_toml(&text).unwrap_or_else(|e| panic!("{entries} refused as {e:?}"));
+        assert!(t.is_trusted(&format!("{origin}/any/page")), "{entries} is not read as {origin}");
+        assert_eq!(trusted_list(&t.to_toml()), (1, vec![origin.to_string()]), "{entries}");
+    }
+}
+```
+
+A tidied file keeps the origins written the standard way beside the
+others, and trusts nothing it didn't name: the same host on another port
+or scheme stays untrusted. This fails if tidying widens what is trusted.
+
+```rust
+#[test]
+fn tidying_trusts_no_more_than_the_file_names() {
+    let t = Trust::from_toml("version = 1\ntrusted = [\"https://Site.example/\", \"http://localhost:5173\"]\n").unwrap();
+    assert!(t.is_trusted(SITE) && t.is_trusted(LOCAL_APP));
+    for other in ["http://site.example/", "https://site.example:8443/", "https://www.site.example/", LOCAL_IP] {
+        assert!(!t.is_trusted(other), "{other}");
+    }
+    let want = vec!["http://localhost:5173".to_string(), "https://site.example".into()];
+    assert_eq!(trusted_list(&t.to_toml()), (1, want));
+}
+```
+
+Reading an untidy file writes nothing, sets nothing aside and says
+nothing; it is the trust it names. The next save, after a toggle, writes
+the whole file in the standard form, the untouched entries tidied too.
+This fails if reading rewrites the file, an untidy file is set aside, or
+a save keeps an entry as it was written.
+
+```rust
+#[test]
+fn an_untidy_trust_file_is_read_quietly_and_saved_tidy() {
+    let dir = folder("trust-untidy");
+    let untidy = "version = 1\ntrusted = [\"HTTPS://Site.example:443/\", \"https://site.example\", \"http://LOCALHOST:5173/\"]\n";
+    std::fs::write(dir.join("trust.toml"), untidy).unwrap();
+    let (mut file, mut trust, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none(), "an untidy file is not damaged");
+    assert!(kept_aside(&dir).is_empty());
+    assert!(trust.is_trusted(SITE) && trust.is_trusted(LOCAL_APP));
+    assert_eq!(trust_text(&dir).unwrap(), untidy, "reading alone writes nothing");
+    assert_eq!(trust.toggle("https://other.example/"), Some(true));
+    assert!(matches!(file.save(&trust), Saved::Written));
+    let want = vec!["http://localhost:5173".to_string(), "https://other.example".into(), "https://site.example".into()];
+    assert_eq!(trusted_list(&trust_text(&dir).unwrap()), (1, want));
+    assert_eq!(trust_text(&dir).unwrap(), trust.to_toml());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 ```
 
