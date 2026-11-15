@@ -1857,23 +1857,28 @@ def scenario_attacks():
     check("the download request was refused", any(e["event"] == "download-refused" for e in events(log)), [])
     check("no downloaded file was written", written == [], written)
 
-    # 3. window.close() can't destroy the content view.
+    # 3. window.close() can't destroy a content view behind the browser's
+    # back (wry's own answer). Changed by D113: the page now goes, as if the
+    # user had closed it, and the browser goes on working.
     reset_server_log()
+    seen = {}
 
     def after_close(st):
         wid = window_id()
-        # Once the browser has dealt with the page's window.close(): the page
-        # sets its title after the close, and the browser tells the pane.
-        if wid and bar_ready() and logged(lambda e: e["event"] == "pane" and any(
-                p.get("id") == "e1" and p.get("title") == "close-called" for p in pane_pages(e["detail"])),
-                "the browser to have the page's title set after its window.close()"):
+        # Once the browser has dealt with the page's window.close(): it
+        # drops the page's view, its row gone with it.
+        seen["stopped"] = wid and bar_ready() and logged(is_event("entry-stopped", entry="e1"),
+                                                        "the browser to drop the page after its window.close()")
+        if seen["stopped"]:
             t = time.time()
             type_and_wait(wid, "localhost:8080/after-close")
-            # The page the address opened finished loading in the view: a
-            # view the close had destroyed couldn't load it.
+            # The page the address opened finished loading in a view: the
+            # browser still opens and loads pages.
             finished("http://localhost:8080/after-close", after=t)
     steps_run("https://public.test:8443/closer", after_close)
-    check("the view still works after the page calls window.close()", "/after-close" in paths(), paths())
+    check("D113: a page that calls window.close() goes (its view dropped by the browser)",
+          bool(seen.get("stopped")), seen)
+    check("... and the browser still works after it: an address typed then loads", "/after-close" in paths(), paths())
 
 
 def scenario_bridge_and_stores():
