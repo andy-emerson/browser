@@ -21,7 +21,9 @@ scenario, which checks that it ignores the hooks), then builds the binary
 with the feature, which every scenario runs, and copies it there too. It
 also builds and copies the T1 spike's drag source
 (examples/spike_pane_drag.rs), a second program the outside-drops
-scenario drags text from. The M5 scenarios (upload, clipboard,
+scenario drags text from, and the drop receiver
+(examples/drop_receiver.rs), a second program the drag-out scenario
+drags onto. The M5 scenarios (upload, clipboard,
 permissions) also need xclip.
 
 Runs are isolated, so two can't collide. The builds come first, each run's
@@ -97,6 +99,7 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 BUILT_BIN = TARGET / "debug" / "untitled-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
 BUILT_DRAG_SOURCE = TARGET / "debug" / "examples" / "spike_pane_drag"
+BUILT_DROP_RECEIVER = TARGET / "debug" / "examples" / "drop_receiver"
 CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
 DISPLAY = None  # set by start_display()
 SLOTS = [Path("/home/claude/.ub-integration.slot1"), Path("/home/claude/.ub-integration.slot2")]
@@ -110,6 +113,7 @@ SERVER_LOG = WORK / "server.log"
 BIN = WORK / "untitled-browser"
 PLAIN_BIN = WORK / "untitled-browser-plain"
 DRAG_SOURCE = WORK / "spike_pane_drag"
+DROP_RECEIVER = WORK / "drop_receiver"
 ART = Path(os.environ.get("UB_ARTIFACTS", WORK / "artifacts"))
 results = []
 
@@ -3994,6 +3998,82 @@ def scenario_outside_drops():
           f"the terminal's drags {round(seen['drags'][5][3] - seen['start'], 1) if len(seen['drags']) > 5 else None} s")
 
 
+def scenario_drag_out():
+    """M4 T6, D99: dragging out of a page follows the engine, with no code
+    of ours. Text the page has selected, a link and an image are each
+    dragged by a real pointer drag from a page in the browser onto another
+    program, examples/drop_receiver.rs: plain GTK, taking drops only from
+    other programs. The receiver prints what each drop carried; the page
+    reports each drag's start and end, with the drop effect WebKit gives it.
+    Controls: each drag began and ended (its icon shown, then gone), and
+    started on the item meant."""
+    if not DROP_RECEIVER.exists():
+        check("drag out: control: the drop receiver (examples/drop_receiver) was built", False, DROP_RECEIVER)
+        return
+    reset_server_log()
+    out = WORK / f"drop-receiver-{time.time_ns()}.log"
+    seen = {"drags": []}
+
+    def drops():
+        lines = out.read_text(errors="replace").splitlines() if out.exists() else []
+        return [json.loads(ln[len("DROP "):]) for ln in lines if ln.startswith("DROP ")]
+
+    def drive():
+        wid = window_id()
+        if not wid or not wait_server(lambda p: p == "/report/dragout-ready", "the drag-out page's image") \
+                or not logged(loaded("e1"), "the drag-out page to load"):
+            return
+        rec = subprocess.Popen(["dbus-run-session", "--", str(DROP_RECEIVER)], env=clean_env({"RECEIVER_SECONDS": "60"}),
+                               cwd=str(WORK), stdout=open(out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            rid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "^drop-receiver$").split(),
+                             "the drop receiver's window", x=True, pids=[rec.pid])
+            bo, ro = window_origin(wid), rid and window_origin(rid[0])
+            seen["origins"] = (bo, ro)
+            if not bo or not ro:
+                return
+            # The page's items (page coordinates, below the 44 px bar; the
+            # pane is closed), each pressed inside it; the receiver's middle.
+            items = {"t": (60, 60), "l": (60, 190), "i": (80, 340)}
+            target = (ro[0] + 200, ro[1] + 200)
+            for item, (x, y) in items.items():
+                t0 = time.time()
+                n = len(drops())
+                ok = drag(bo[0] + x, bo[1] + 44 + y, *target)
+                got = ok and wait_until(lambda: len(drops()) > n, f"the receiver to report the drop of {item}")
+                end = ok and wait_server(lambda p: p.startswith("/report/dragout-end"), f"the page's end of {item}",
+                                         after=t0)
+                seen["drags"].append((item, bool(ok), bool(got), bool(end)))
+            screenshot("drag-out")
+        finally:
+            if rec.poll() is None:
+                os.killpg(rec.pid, 15)
+                if wait_proc(rec, "the drop receiver, after SIGTERM", 10) is None:
+                    os.killpg(rec.pid, 9)
+                    wait_proc(rec, "the drop receiver, after SIGKILL", 10)
+    run_browser("https://public.test:8443/drag-out", during=drive, stop_after=True)
+    got = drops()
+    starts = [q.get("id") for _, q in reports("dragout-start")]
+    ends = [(q.get("id"), q.get("effect")) for _, q in reports("dragout-end")]
+    check("drag out: control: the three drags (text, link, image) each began and ended, and each drop and "
+          "its end reached the receiver and the page", seen["drags"] == [(i, True, True, True) for i in "tli"], seen)
+    check("drag out: control: the page saw each drag start, on the item meant (the text, the link, the image)",
+          starts == ["t", "l", "i"], starts)
+    by = dict(zip("tli", got)) if len(got) == 3 else {}
+    t, l, i = by.get("t", {}), by.get("l", {}), by.get("i", {})
+    check("drag out: selected text dragged from a page reaches another program as that text",
+          t.get("target") in ("UTF8_STRING", "text/plain;charset=utf-8", "text/plain")
+          and t.get("text") == "dragged-out-text", got)
+    check("drag out: a link dragged from a page reaches another program as its address (a URI list)",
+          l.get("target") == "text/uri-list"
+          and "https://example.invalid/dragged-out-link" in l.get("text", "").split(), got)
+    check("drag out: an image dragged from a page reaches another program as a PNG image",
+          i.get("target") == "image/png" and i.get("png") is True and i.get("length", 0) > 0, got)
+    check("drag out: the page is told each drop happened (a drop effect other than none)",
+          [e for _, e in ends] != [] and len(ends) == 3 and all(e not in (None, "none") for _, e in ends), ends)
+    print(f"     (reported, not checked) the targets each drag offered: {[d.get('offered') for d in got]}")
+
+
 # The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop
 # while a page loads), each 34 px wide, 4 px apart, from x 8.
 BAR_BUTTONS = {"back": (63, 22), "forward": (101, 22), "reload": (139, 22), "stop": (139, 22)}
@@ -6782,6 +6862,7 @@ SCENARIOS = {
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,
     "outside-drops": scenario_outside_drops,
+    "drag-out": scenario_drag_out,
     "bar-buttons": scenario_bar_buttons,
     "focused-page": scenario_focused_page,
     "focused-history": scenario_focused_history,
@@ -6832,6 +6913,12 @@ def build(src=ROOT):
         check("the drag source (T1 spike) builds", source.returncode == 0, source.stderr[-600:])
         if source.returncode == 0:
             shutil.copy2(BUILT_DRAG_SOURCE, DRAG_SOURCE)
+        # The drag-out scenario's drop target, a plain GTK program.
+        receiver = subprocess.run(["cargo", "build", "--example", DROP_RECEIVER.name], cwd=src, env=env,
+                                  capture_output=True, text=True)
+        check("the drop receiver (examples/drop_receiver) builds", receiver.returncode == 0, receiver.stderr[-600:])
+        if receiver.returncode == 0:
+            shutil.copy2(BUILT_DROP_RECEIVER, DROP_RECEIVER)
 
 
 HOOKS_BUILT = {"ok": False}
