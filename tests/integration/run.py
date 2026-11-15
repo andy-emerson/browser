@@ -293,12 +293,17 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
 
     With `stop_after`, the run is ended as soon as `during` returns, by
     SIGTERM to the browser's process (a quit, as the signals scenario
-    checks: it saves and logs "quit", not "exit"), rather than at `ms`.
+    checks: it saves and logs "quit", not "exit"), rather than at `ms`. The
+    browser's own exit time is then only a backstop, so it is made at
+    least 60 s: the drive's waits decide when the run ends, and a slow
+    machine (another run building alongside) can't run it out first.
 
     There is no retry: GTK once failed now and then to open the display at
     start-up, which was the X server resetting itself as its last client
     left (start_display runs Xvfb with -noreset, see there)."""
     err = WORK / f"stderr-{time.time_ns()}.log"
+    if stop_after:
+        ms = max(ms, 60000)
     proc, log = launch({**({"UB_START_URL": start_url} if start_url else {}), **(extra or {})},
                        data_dir=data_dir, ms=ms, cwd=cwd, err=err)
     if during:
@@ -5504,6 +5509,7 @@ def scenario_upload():
             label = [(w - 75 + i, h - 30 + j) for i in range(0, 50, 2) for j in range(0, 12, 2)]
             wait_until(lambda: min((sum(p) / 3 for p in XCONN.rgb(c, label) if p), default=255) < 80,
                        "the file chooser's Open button enabled", x=True)
+        screenshot("upload-chooser")
         xdo("key", "Return")
         wait_server(lambda p: p.startswith("/report/upload?") or p == "/report/upload-none", "the page's report of the file")
         wait_until(lambda: "Select File" not in visible_windows(), "the file chooser to close", x=True)
