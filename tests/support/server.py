@@ -12,6 +12,9 @@ It listens on 127.0.0.1, or on the address in UB_TEST_BIND: the
 local-network scenario runs a second copy on a local-network address
 (192.168.77.1), with a certificate for that address and its test names, and
 both copies append to the same log.
+
+It prints "ready" once it is listening on every port, so the harness waits
+for that line rather than for a time.
 """
 import json
 import os
@@ -163,8 +166,12 @@ fetch('http://localhost:8080/sub/local-own-lan-ctl').catch(() => {});
 try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
 </script>
 <iframe src="http://localhost:8080/sub/frame-local-own"></iframe>""",
+    # Calls window.close() 300 ms after it loads, then reports that it did.
     "/closer": """<!doctype html><title>closer</title><script>
-addEventListener('load', () => setTimeout(() => window.close(), 300));</script>""",
+addEventListener('load', () => setTimeout(() => {
+  window.close();
+  new Image().src = 'https://public.test:8443/report/close-called';
+}, 300));</script>""",
     "/bridge-probe": """<!doctype html><title>bridge probe</title><script>
 const kinds = [typeof window.ipc, typeof (window.webkit && window.webkit.messageHandlers),
   typeof window.chrome_ipc, typeof window.__TAURI__].join('-');
@@ -472,6 +479,8 @@ def make_handler(port):
             path = self.path.split("?")[0]
             if path == "/slow":
                 import time as _t
+                # The subject, not a wait: /slow is a response that takes 2 s,
+                # for the scenarios that act while a page is still loading.
                 _t.sleep(2)
             if path == "/download":
                 body = b"[Desktop Entry]\nType=Application\nExec=true\n"
@@ -571,19 +580,21 @@ def make_handler(port):
     return Handler
 
 
-def serve(port, tls):
+def server(port, tls):
+    """A server bound and listening on `port` (the constructor binds and
+    listens), not yet serving."""
     httpd = ThreadingHTTPServer((BIND, port), make_handler(port))
     if tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(CERT, KEY)
         httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
-    httpd.serve_forever()
+    return httpd
 
 
-threads = [threading.Thread(target=serve, args=(8080, False), daemon=True)]
-if CERT:
-    threads.append(threading.Thread(target=serve, args=(8443, True), daemon=True))
+servers = [server(8080, False)] + ([server(8443, True)] if CERT else [])
+threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
 for t in threads:
     t.start()
+print("ready", flush=True)
 for t in threads:
     t.join()

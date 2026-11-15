@@ -62,6 +62,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests" / "support"))
+import waiting  # noqa: E402  (tests/support/waiting.py)
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 BUILT_BIN = TARGET / "debug" / "untitled-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
@@ -88,6 +90,71 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail and not ok else ""))
 
 
+# ------------------------------------------------------------ waiting
+#
+# The harness waits only on events (tests/support/waiting.py): a file
+# written (inotify), a process ending (its pidfd), the X server reporting a
+# window or a redraw, a process's output. Each wait has a deadline, WAIT
+# seconds unless a wait names its own, but the deadline only ends a wait
+# that has already failed: it is reported as a failed check naming what was
+# waited for, and the caller goes on to its own checks, which then fail
+# too. A wait whose condition comes true ends at once. Nothing is paced by
+# a clock, and no deadline decides that anything passed.
+
+WAIT = 30
+XCONN = None  # the run's X connection (waiting.X), set by start_display()
+
+
+def wait_until(cond, what, timeout=WAIT, files=(), pids=(), x=False, sources=(), alive=None):
+    """Waits for `cond()` to be true and returns its value. It is checked
+    first, then again each time one of the sources reports something:
+    `files` (paths of files or folders, through inotify; by default the
+    run folder WORK, where the browsers' test logs and the server's log
+    are written), `pids` (processes, by their end), `x` (the X server's
+    window and drawing reports) and any other `sources`. With `alive` (a
+    process), the wait also ends, failed, if that process ends first. If
+    `timeout` seconds pass first, a failed check says what was waited for,
+    and None is returned."""
+    watches = waiting.Files(*(files or [WORK]))
+    ends = [waiting.Exit(p) for p in pids if p]
+    xs = [XCONN] if x and XCONN else []
+    end = waiting.Exit(alive.pid) if alive else None
+    if xs:
+        XCONN.drain()
+    gone = []
+
+    def done():
+        v = cond()
+        if not v and end and end.ended():
+            gone.append(True)
+            return True
+        return v
+    try:
+        v = waiting.wait(done, timeout, [watches, *ends, *xs, *sources, *([end] if end else [])])
+    finally:
+        watches.close()
+        for e in ends + ([end] if end else []):
+            e.close()
+    if gone:
+        check(f"waited for {what}", False, "the browser ended first")
+        return None
+    if not v:
+        check(f"waited for {what}", False, f"not seen within {timeout} s")
+    return v
+
+
+def wait_proc(proc, what, timeout=WAIT):
+    """Waits for the process `proc` (a Popen) to end, through its pidfd, and
+    returns its exit status; None, with a failed check, if it is still
+    running after `timeout` seconds."""
+    with waiting.Exit(proc.pid) as e:
+        ended = waiting.wait(e.ended, timeout, [e])
+    if not ended:
+        check(f"waited for {what} to end", False, f"still running after {timeout} s")
+        return None
+    return proc.wait()
+
+
 LAST_HOME = {}
 
 
@@ -110,9 +177,13 @@ def clean_env(extra):
 
 
 def server_log():
+    """The server's log: one entry per request. A last line without its
+    newline is one being written, and is left out (a wait is woken again
+    when it is finished)."""
     if not SERVER_LOG.exists():
         return []
-    return [json.loads(l) for l in SERVER_LOG.read_text().splitlines() if l.strip()]
+    lines = SERVER_LOG.read_text().split("\n")[:-1]
+    return [json.loads(l) for l in lines if l.strip()]
 
 
 def paths():
@@ -134,18 +205,26 @@ class Fields(dict):
 MISSING = "<missing>"
 
 
+_EVENTS = {}  # log path -> (its stat when read, its events)
+
+
 def events(log):
     """The events in `log`, a file the browser may still be writing. A last
-    line without its newline is one being written: the read is retried a
-    few times for it to be finished, and if it still isn't, that line alone
-    is left out. Every complete line must be JSON: a bad one still raises."""
-    if not log.exists():
+    line without its newline is one being written, and is left out: a wait
+    for an event is woken again when the browser finishes writing it, and a
+    read after the browser has ended sees the file whole. Every complete
+    line must be JSON: a bad one still raises. The parse is kept while the
+    file is unchanged (same inode, size and modification time), so a wait
+    woken by some other file reads nothing again."""
+    try:
+        st = os.stat(log)
+    except FileNotFoundError:
         return []
-    for attempt in range(5):
-        text = log.read_text()
-        if not text or text.endswith("\n"):
-            break
-        time.sleep(0.02)
+    key = (st.st_ino, st.st_size, st.st_mtime_ns)
+    kept = _EVENTS.get(str(log))
+    if kept and kept[0] == key:
+        return list(kept[1])
+    text = Path(log).read_text()
     lines = text.split("\n")
     if not text.endswith("\n"):
         lines = lines[:-1]  # the unfinished last line
@@ -153,10 +232,8 @@ def events(log):
     for e in ev:
         if isinstance(e.get("detail"), dict):
             e["detail"] = Fields(e["detail"])
-    return ev
-
-
-RETRIES = []
+    _EVENTS[str(log)] = (key, ev)
+    return list(ev)
 
 
 def launch(extra, binary=None, data_dir=None, ms=60000, cwd=None, err=None):
@@ -176,7 +253,11 @@ def launch(extra, binary=None, data_dir=None, ms=60000, cwd=None, err=None):
     proc = subprocess.Popen(["dbus-run-session", "--", str(binary or BIN)], env=env, cwd=cwd or str(WORK),
                             stdout=subprocess.DEVNULL, stderr=open(err, "w") if err else subprocess.DEVNULL,
                             start_new_session=True)
+    CURRENT.update(log=log, proc=proc)
     return proc, log
+
+
+CURRENT = {}  # the latest launch: its test log and its process
 
 
 def stop(proc, first=15):
@@ -186,41 +267,41 @@ def stop(proc, first=15):
     browser can't save on the way out."""
     if proc.poll() is None:
         os.killpg(proc.pid, first)
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
+        if wait_proc(proc, "the browser, after its signal", 10) is None:
             os.killpg(proc.pid, 9)
-            proc.wait(timeout=10)
-    for _ in range(50):
-        if not xdo("search", "--name", "Untitled Browser"):
-            break
-        time.sleep(0.1)
+            wait_proc(proc, "the browser, after SIGKILL", 10)
+    no_window()
 
 
-def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, stop_after=False, _retry=True):
+def no_window():
+    """Waits for the X server to have no window named Untitled Browser: a
+    browser that has ended has its windows destroyed once the X server sees
+    its connection close, which it reports."""
+    wait_until(lambda: not xdo("search", "--name", "Untitled Browser"), "the browser's window to go", x=True)
+
+
+def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, stop_after=False):
     """Runs the browser to completion and returns its event log path.
 
     With `stop_after`, the run is ended as soon as `during` returns, by
     SIGTERM to the browser's process (a quit, as the signals scenario
     checks: it saves and logs "quit", not "exit"), rather than at `ms`.
 
-    If GTK can't connect to the virtual display at start-up (a flake of the
-    test display, before any browser code runs), the run is retried once and
-    the retry is reported."""
+    There is no retry: GTK once failed now and then to open the display at
+    start-up, which was the X server resetting itself as its last client
+    left (start_display runs Xvfb with -noreset, see there)."""
     err = WORK / f"stderr-{time.time_ns()}.log"
     proc, log = launch({**({"UB_START_URL": start_url} if start_url else {}), **(extra or {})},
                        data_dir=data_dir, ms=ms, cwd=cwd, err=err)
     if during:
         during()
-        pid = browser_pid(proc.pid, timeout=1) if stop_after and proc.poll() is None else None
+        pid = browser_pid(proc.pid) if stop_after and proc.poll() is None else None
         if pid:
             os.kill(pid, 15)
-    code = proc.wait(timeout=ms / 1000 + 30)
+    code = wait_proc(proc, f"the browser ({start_url})", ms / 1000 + WAIT)
+    if code is None:
+        stop(proc, 9)
     ev = events(log)
-    if code != 0 and _retry and GTK_FLAKE in err.read_text(errors="replace"):
-        RETRIES.append(start_url)
-        time.sleep(1)
-        return run_browser(start_url, ms, data_dir, extra, during, cwd, stop_after, _retry=False)
     if code != 0 or not any(e["event"] == "content-rules-installed" for e in ev):
         panic = [l for l in err.read_text(errors="replace").splitlines() if "panicked" in l or "RUST_BACKTRACE" in l]
         ART.mkdir(parents=True, exist_ok=True)
@@ -235,12 +316,13 @@ def xdo(*args):
 
 
 def window_id():
-    for _ in range(50):
-        wid = xdo("search", "--name", "Untitled Browser")
-        if wid:
-            return wid.split()[0]
-        time.sleep(0.1)
-    return None
+    """The browser's window, once the X server shows one named Untitled
+    Browser (mapped and viewable, so it takes the pointer and the keys):
+    checked each time the X server reports a top-level window created,
+    mapped or changed. None, with a failed check, if none comes."""
+    found = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "Untitled Browser").split(),
+                       "the browser's window on screen", x=True, alive=CURRENT.get("proc"))
+    return found[0] if found else None
 
 
 def screenshot(name):
@@ -251,15 +333,10 @@ def screenshot(name):
 
 def window_pixels(wid, points):
     """The colours at `points` (window coordinates) as the display shows
-    them now: an observation from outside the browser."""
-    ART.mkdir(parents=True, exist_ok=True)
-    shot = WORK / f"px-{time.time_ns()}.png"
-    env = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
-    subprocess.run(["import", "-window", str(wid), str(shot)], env=env, capture_output=True)
-    fmt = " ".join(f"%[pixel:p{{{x},{y}}}]" for x, y in points)
-    out = subprocess.run(["convert", str(shot), "-format", fmt, "info:"], env=env,
-                         capture_output=True, text=True).stdout.split()
-    return out if len(out) == len(points) else None
+    them now, as text: an observation from outside the browser (read from
+    the X server, as a screenshot is). None if any can't be read."""
+    out = XCONN.rgb(wid, points) if wid else [None]
+    return None if None in out else [f"rgb({r},{g},{b})" for r, g, b in out]
 
 
 # ---------------------------------------------------------------- scenarios
@@ -318,7 +395,9 @@ def scenario_top_level_navigation():
     # Control for the mailto case: the stand-in app really opens mailto: here.
     subprocess.run(["gio", "open", "mailto:control@example.com"], capture_output=True,
                    env={"PATH": "/usr/bin:/bin", "HOME": str(WORK), **env}, timeout=10)
-    time.sleep(0.5)
+    # gio open returns once it has started the app; the app writes the marker.
+    wait_until(lambda: marker.exists() and "mailto:control@example.com" in marker.read_text(),
+               "the stand-in mail app's marker", files=[marker.parent])
     check("control: the stand-in mail app opens mailto: in this environment (gio open)",
           marker.exists() and "mailto:control@example.com" in marker.read_text(),
           marker.read_text() if marker.exists() else "no marker")
@@ -406,11 +485,13 @@ def scenario_redirects_and_frames():
     check("a public page can't frame a local app", "/sub/frame-local-from-public" not in p, p)
 
 
-def click_content_after(delay):
+def click_content_after_load():
+    """A drive that clicks the middle of the content view once its page
+    (e1, the start address) has loaded."""
     def drive():
         wid = window_id()
-        time.sleep(delay)
-        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        if wid and logged(loaded("e1"), "the start page to load"):
+            xdo("mousemove", "--window", wid, "600", "400", "click", "1")
     return drive
 
 
@@ -419,7 +500,7 @@ def scenario_popups_and_fullscreen():
     click. D20: page full screen is allowed when asked on a click (the
     window and leaving it are checked by the `fullscreen` scenario)."""
     reset_server_log()
-    log = run_browser("https://public.test:8443/popup", ms=5000, during=click_content_after(2.5))
+    log = run_browser("https://public.test:8443/popup", ms=5000, during=click_content_after_load())
     p = paths()
     check("pop-up asked on a click reaches the browser's handler and is refused",
           any(e["event"] == "new-window-refused" for e in events(log)), p)
@@ -432,7 +513,7 @@ def scenario_popups_and_fullscreen():
     check("control: the page that opens a pop-up without a click ran", any(x.startswith("/report/popup-noclick-") for x in p), p)
     check("a pop-up without a click never loads (left to WebKit, D20)", "/popup-target-noclick" not in p, p)
     reset_server_log()
-    run_browser("https://public.test:8443/fullscreen", ms=5000, during=click_content_after(2.5))
+    run_browser("https://public.test:8443/fullscreen", ms=5000, during=click_content_after_load())
     p = paths()
     check("page full screen is granted (asked on a click)", "/report/fullscreen-granted" in p, p)
 
@@ -522,11 +603,8 @@ class LocalNetwork:
         subprocess.run(["openssl", "x509", "-req", "-in", d / "lan.csr", "-CA", CERT_DIR / "ca.crt",
                         "-CAkey", CERT_DIR / "ca.key", "-CAcreateserial", "-CAserial", d / "ca.srl",
                         "-days", "2", "-extfile", d / "ext.cnf", "-out", d / "lan.crt"], capture_output=True)
-        self.server = subprocess.Popen([sys.executable, str(ROOT / "tests/support/server.py"), str(SERVER_LOG),
-                                        str(d / "lan.crt"), str(d / "lan.key")],
-                                       env={**os.environ, "UB_TEST_BIND": LAN_IP},
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1)
+        self.server = server_process(d / "lan.crt", d / "lan.key", env={**os.environ, "UB_TEST_BIND": LAN_IP})
+        check("control: the local-network test server started", self.server is not None)
         return self
 
     def controls(self):
@@ -543,7 +621,7 @@ class LocalNetwork:
     def __exit__(self, *exc):
         if self.server:
             self.server.terminate()
-            self.server.wait(timeout=5)
+            wait_proc(self.server, "the local-network test server")
         if self.hosts_added:
             hosts = Path("/etc/hosts")
             hosts.write_text("".join(l for l in hosts.read_text().splitlines(True) if HOSTS_MARK not in l))
@@ -552,17 +630,33 @@ class LocalNetwork:
         return False
 
 
-def run_typing(addresses, ms, start=None, pause=2.0):
+def run_typing(addresses, ms, start=None):
     """Runs the browser and types each address into the address field in
-    turn, `pause` seconds apart (the first after the window is up). Returns
-    the event log."""
+    turn (the first once the bar is ready, each next once the browser has
+    opened or refused the one before). Returns the event log."""
     def drive():
         wid = window_id()
-        time.sleep(2.0)
+        if not (wid and bar_ready()):
+            return
         for a in addresses:
-            type_address(wid, a)
-            time.sleep(pause)
+            type_and_wait(wid, a)
     return run_browser(start, ms=ms, during=drive)
+
+
+def type_and_wait(wid, text):
+    """Types `text` into the address field with Return, and waits for the
+    browser to have dealt with it: the bar's message reached it, and then a
+    notice (refused, or not an address) or a page load that finished or
+    failed. Returns the bar's message event, or None."""
+    t = time.time()
+    type_address(wid, text)
+    msg = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"].startswith("Navigate")
+                 and text in e["detail"]["message"], f"the typed {text!r} to reach the browser", after=t)
+    if msg:
+        logged(lambda e: (e["event"] == "address" and e["detail"]["notice"])
+               or (e["event"] == "page-load" and not e["detail"]["started"]) or e["event"] == "main-load-failed",
+               f"the browser to open or refuse the typed {text!r}", after=msg["t"])
+    return msg
 
 
 def scenario_local_network_guard():
@@ -664,7 +758,7 @@ def scenario_plain_http():
         ]:
             reset_server_log()
             log = run_browser("https://public.test:8443/link?to=" + quote(target, safe=""), ms=5000,
-                              during=click_content_after(2.5))
+                              during=click_content_after_load())
             p = paths()
             check(f"control: the link page loaded and the click landed ({path})", "/report/link-clicked" in p, p)
             opened = path in p and commits(log, lambda u: u == target) != []
@@ -710,7 +804,8 @@ def scenario_pdf():
     from urllib.parse import quote
     pdf = "https://public.test:8443/doc.pdf"
     for key, start, action in [
-        # (run, start URL, what the user does after 2 s)
+        # (run, start URL, what the user does once the start page has loaded
+        # or, with none, the bar is ready)
         ("control-red-page", "https://public.test:8443/red", None),
         ("typed", None, lambda wid: type_address(wid, pdf)),
         ("linked", "https://public.test:8443/link?to=" + quote("/doc.pdf", safe=""),
@@ -721,12 +816,14 @@ def scenario_pdf():
 
         def drive():
             wid = window_id()
-            time.sleep(2.0)
+            if not (wid and (logged(loaded("e1"), "the start page to load") if start else bar_ready())):
+                return
             if action:
                 action(wid)
-            time.sleep(4.0)
+            # Until the red page shows, read again at each redraw.
+            want = 0.9 if key == "control-red-page" else 0.5
+            out["red"] = shows(lambda: red_share(wid), lambda v: v >= want, f"pdf {key}: the red page on screen")
             screenshot(f"pdf-{key}")
-            out["red"] = red_share(wid)
         run_browser(start, ms=9000, during=drive)
         p = paths()
         if key == "control-red-page":
@@ -894,42 +991,46 @@ def scenario_ui():
     def drive():
         wid = window_id()
         out["wid"] = wid
-        time.sleep(2.5)
+        if not (wid and bar_ready()):
+            return
         screenshot("ui-1-start")
         # Type an address (type_address clicks the field first: the launch
         # shows the empty view, D54, and the field may not have the keyboard).
-        type_address(wid, "localhost:8080/typed-one")
-        time.sleep(1.5)
-        type_address(wid, "localhost:8080/typed-two")
-        time.sleep(1.5)
+        one, two = "http://localhost:8080/typed-one", "http://localhost:8080/typed-two"
+        type_and_wait(wid, "localhost:8080/typed-one")
+        type_and_wait(wid, "localhost:8080/typed-two")
         screenshot("ui-2-typed")
+
+        def press(x, name, url):
+            # A button of the bar; then its message, and the load it starts.
+            t = time.time()
+            xdo("mousemove", "--window", wid, x, "22", "click", "1")
+            if logged(is_event("chrome-message", message=name), f"the bar's {name}", after=t):
+                finished(url, after=t)
         # Back (the second button; the first is the menu).
-        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
-        time.sleep(1.5)
+        press("62", "Back", one)
         screenshot("ui-3-back")
         # Forward (the third button).
-        xdo("mousemove", "--window", wid, "100", "22", "click", "1")
-        time.sleep(1.5)
+        press("100", "Forward", two)
         # A public page, then back to the local app (the user's own action).
-        type_address(wid, "public.test:8443/public-page")
-        time.sleep(1.5)
-        xdo("mousemove", "--window", wid, "62", "22", "click", "1")
-        time.sleep(1.5)
+        type_and_wait(wid, "public.test:8443/public-page")
+        press("62", "Back", two)
         # Not an address.
-        type_address(wid, "hello")
-        time.sleep(0.8)
+        type_and_wait(wid, "hello")
         screenshot("ui-4-notice")
         # Activating the field shows the whole URL as editable text: End,
-        # then a suffix, then Return sends the URL with the suffix.
+        # then a suffix, then Return sends the URL with the suffix. The keys
+        # reach the bar after the click, in order, so the field is active.
+        t = time.time()
         xdo("mousemove", "--window", wid, "400", "22", "click", "1")
-        time.sleep(0.4)
         xdo("key", "End")
         xdo("type", "--delay", "20", "?edited")
         xdo("key", "Return")
-        time.sleep(1.5)
+        finished(two + "?edited", after=t)
         # Resize.
         xdo("windowsize", wid, "900", "600")
-        time.sleep(1.5)
+        logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 900 and e["detail"]["height"] == 600,
+               "the views laid out at 900 x 600")
         screenshot("ui-5-resized")
 
     log = run_browser(None, ms=20000, during=drive, stop_after=True)
@@ -962,8 +1063,11 @@ def scenario_ui():
 
 
 def type_address(wid, text):
+    """Clicks the address field and types `text`, then Return. No wait is
+    needed between them: the X server delivers the click and the keys to
+    the bar's view in order, and its page activates the field on the click
+    before it handles the keys."""
     xdo("mousemove", "--window", wid, "400", "22", "click", "1")
-    time.sleep(0.4)
     xdo("type", "--delay", "15", text)
     xdo("key", "Return")
 
@@ -977,12 +1081,15 @@ def scenario_attacks():
 
     def type_js():
         wid = window_id()
-        time.sleep(2.0)
-        type_address(wid, "javascript:fetch('https://other.test:8443/JSRAN')")
-        time.sleep(1.0)
+        if not (wid and bar_ready() and logged(loaded("e1"), "the start page to load")):
+            return
+        js = "javascript:fetch('https://other.test:8443/JSRAN')"
+        t = time.time()
+        type_address(wid, js)
+        logged(lambda e: e["event"] == "chrome-message" and "JSRAN" in e["detail"]["message"],
+               "the typed javascript: address to reach the browser", after=t)
         # Positive control: the address field took typed input just after.
-        type_address(wid, "other.test:8443/after-js")
-        time.sleep(1.0)
+        type_and_wait(wid, "other.test:8443/after-js")
     run_browser("https://public.test:8443/download-page", ms=6500, during=type_js)
     check("a typed javascript: address doesn't run", "/JSRAN" not in paths(), paths())
     check("an address typed after it loads (the field was working)", "/after-js" in paths(), paths())
@@ -1002,9 +1109,9 @@ def scenario_attacks():
 
     def after_close():
         wid = window_id()
-        time.sleep(2.5)
-        type_address(wid, "localhost:8080/after-close")
-        time.sleep(1.5)
+        # The page reports once it has called window.close().
+        if wid and bar_ready() and wait_server(lambda p: p == "/report/close-called", "the page's window.close()"):
+            type_and_wait(wid, "localhost:8080/after-close")
     run_browser("https://public.test:8443/closer", ms=6000, during=after_close)
     check("the view still works after the page calls window.close()", "/after-close" in paths(), paths())
 
@@ -1037,9 +1144,12 @@ def scenario_long_domain():
 
     def shoot():
         wid = window_id()
-        time.sleep(3)
+        if not (wid and logged(loaded("e1"), "the long host's page to load")):
+            return
+        t = time.time()
         xdo("windowsize", wid, "640", "480")
-        time.sleep(1.5)
+        logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 640, "the views laid out at 640 wide",
+               after=t)
         screenshot("long-domain")
     log = run_browser(f"https://{long_host}:8443/x", ms=4000, during=shoot)
     addr = [e["detail"] for e in events(log) if e["event"] == "address" and e["detail"]["url"]]
@@ -1067,9 +1177,9 @@ def scenario_navigation_state():
     reset_server_log()
 
     def watch():
-        window_id()
-        time.sleep(2.0)
-        screenshot("slow-same-origin")
+        # A screenshot while the slow page is asked for and not yet answered.
+        if window_id() and wait_server(lambda p: p == "/slow", "the slow page to be asked for"):
+            screenshot("slow-same-origin")
     log = run_browser("https://public.test:8443/slow-same-origin", ms=6000, during=watch)
     ev = events(log)
     loads = [e for e in ev if e["event"] in ("page-load", "address")]
@@ -1138,9 +1248,11 @@ def scenario_terminal():
 
     # Resizing reaches the shell.
     def resize():
+        # Once the first size has been read off the screen (2.2 s), before
+        # the second stty (4 s).
         wid = window_id()
-        time.sleep(2.5)
-        xdo("windowsize", wid, "900", "600")
+        if wid and logged(lambda e: e["event"] == "screen", "the first screen"):
+            xdo("windowsize", wid, "900", "600")
     log = run_browser(None, ms=6000, extra={
         "UB_TEST_SHELL": BASH,
         **script(NEW, (1800, "type", "stty size\r"), (2200, "screen", ""),
@@ -1206,34 +1318,24 @@ def close_terminal_run():
     before = set(WORK.glob("events-*.log"))
 
     def watch():
-        start = time.time()
-        log = None
-        while time.time() - start < 4.2:
-            new = sorted(set(WORK.glob("events-*.log")) - before)
-            log = new[-1] if new else None
-            if log:
-                for e in events(log):
-                    if e["event"] == "screen" and "SH-PID=" in e["detail"]["text"]:
-                        t = e["detail"]["text"]
-                        seen["pid"] = int(re.search(r"SH-PID=(\d+);RDYX", t).group(1))
-                if seen["pid"]:
-                    break
-            time.sleep(0.1)
-        pid = seen["pid"]
+        hit = wait_for(before, lambda e: e["event"] == "screen" and "SH-PID=" in e["detail"]["text"],
+                       "the shell's PID on its screen")
+        m = re.search(r"SH-PID=(\d+);RDYX", hit["detail"]["text"]) if hit else None
+        pid = seen["pid"] = int(m.group(1)) if m else None
         if not pid:
             return
-        # The file once the select (3.8 s) is handled, before the end (4.6 s).
-        while time.time() - start < 6.0 and not any(
-                e["event"] == "pane-message" and e["detail"]["message"].startswith("Select") for e in events(log)):
-            time.sleep(0.05)
+        log = latest_log(before)
+        # The file once the select (3.8 s) is handled, before the close (4.6 s).
+        wait_for(before, is_pane_msg("Select"), "the select")
         f = data / "navigator.toml"
         seen["nav_before"] = f.read_text() if f.exists() else ""
         state = proc_state(pid)
         seen["proc"].append(("before", state))
         seen["alive_before"] = state is not None and state != "Z"
-        # The close is at 4.6 s; look 1.9 s after it, before the
-        # browser quits at 8 s.
-        time.sleep(max(0, start + 6.5 - time.time()))
+        # Once the close is handled, the shell's end, seen by its pidfd,
+        # while the browser still runs (it quits at 8 s).
+        if wait_for(before, is_pane_msg("Close"), "the close"):
+            wait_until(lambda: proc_state(pid) in (None, "Z"), "the closed terminal's shell to end", pids=[pid])
         state = proc_state(pid)
         seen["proc"].append(("after", state))
         seen["gone_after"] = state is None or state == "Z"
@@ -1269,32 +1371,72 @@ ERROR_NOTICE = re.compile(r"error|status|signal|exit code|exited with|couldn.t s
 NOT_AN_ADDRESS = "Not an address"
 
 
-def shell_end_run(label, shell, pidfile=None):
-    """One terminal, made by New at start, whose shell ends by itself. The
-    steps after the end observe: the focused terminal's text (5.5 s), a bar
+def end_fifo():
+    """A FIFO for a shell-end.sh shell to wait on: it ends when end_shell
+    writes a line to it, and runs until its terminal ends it if nothing
+    does."""
+    f = WORK / f"end-{time.time_ns()}"
+    os.mkfifo(f)
+    return f
+
+
+def shell_end(pidfile, fifo, how="status 0"):
+    """UB_TEST_SHELL for a shell-end.sh shell (tests/support/shell-end.sh)."""
+    return f"/bin/sh {SHELL_END} {pidfile} {fifo} {how}"
+
+
+def shell_pid(pidfile):
+    """Waits for a shell-end.sh shell to write its PID file; returns the PID."""
+    text = wait_until(lambda: pidfile.exists() and pidfile.read_text().strip(), "the shell's PID file",
+                      files=[pidfile.parent], alive=CURRENT.get("proc"))
+    return int(text) if text else None
+
+
+def end_shell(fifo, pid):
+    """Tells the shell-end.sh shell waiting on `fifo` to end (a line on the
+    FIFO), and waits for its process `pid` to end (its pidfd). The FIFO is
+    held open, read and write, until then, so the line is kept even if the
+    shell opens the FIFO only after it is written. Returns whether it
+    ended."""
+    fd = os.open(fifo, os.O_RDWR)
+    try:
+        os.write(fd, b"end\n")
+        return bool(wait_until(lambda: proc_state(pid) in (None, "Z"), "the shell to end", pids=[pid]))
+    finally:
+        os.close(fd)
+
+
+def shell_end_run(label, shell, pidfile=None, fifo=None):
+    """One terminal, made by New at start, whose shell ends by itself. A
+    shell-end.sh shell (with `pidfile` and `fifo`) is told to end once its
+    terminal has been seen showing it running (the screen step at 2.2 s).
+    The steps after that observe: the focused terminal's text (5.5 s), a bar
     notice that has nothing to do with the shell (typing a non-address,
     5.7 s: a control that bar notices are seen at all), then the pane's
     second New (6.2 s: a control that the browser still handles messages).
     Returns what was observed; `pre` is the events before the second New."""
     data = WORK / f"end-{time.time_ns()}"
     seen = {"pid": None, "proc": [], "alive_before": False, "gone_after": False}
+    before = set(WORK.glob("events-*.log"))
 
     def watch():
+        # The shell-end.sh shell's PID, read and checked as soon as it is
+        # written; it is ended once its terminal has shown it running.
         start = time.time()
-        # The shell-end.sh shell starts at about 1 s and ends 3 s later; its
-        # PID is read and checked as soon as it is written.
-        while pidfile and not seen["pid"] and time.time() - start < 3.5:
-            if pidfile.exists() and pidfile.read_text().strip():
-                seen["pid"] = int(pidfile.read_text().strip())
-            time.sleep(0.05)
-        if seen["pid"]:
-            s = proc_state(seen["pid"])
-            seen["proc"].append(("before", round(time.time() - start, 1), s))
-            seen["alive_before"] = s is not None and s != "Z"
-            time.sleep(max(0, start + 6.0 - time.time()))
-            s = proc_state(seen["pid"])
-            seen["proc"].append(("after", round(time.time() - start, 1), s))
-            seen["gone_after"] = s is None or s == "Z"
+        if not pidfile:
+            return
+        seen["pid"] = pid = shell_pid(pidfile)
+        if not pid:
+            return
+        s = proc_state(pid)
+        seen["proc"].append(("before", round(time.time() - start, 1), s))
+        seen["alive_before"] = s is not None and s != "Z"
+        wait_for(before, lambda e: e["event"] == "screen" and "SHELL-END-RUNNING" in e["detail"]["text"],
+                 "the terminal to show the shell running")
+        end_shell(fifo, pid)
+        s = proc_state(pid)
+        seen["proc"].append(("after", round(time.time() - start, 1), s))
+        seen["gone_after"] = s is None or s == "Z"
     log = run_browser(None, ms=8000, data_dir=data, during=watch, extra={
         "UB_TEST_SHELL": shell,
         **script(NEW,
@@ -1345,13 +1487,13 @@ def scenario_shell_end():
     for label, args, error in [("exit 3 after running", "status 3", True),
                                ("killed by a signal", "signal KILL", True),
                                ("exit 0 after running", "status 0", False)]:
-        pf = WORK / f"pid-{time.time_ns()}"
-        cases.append((label, f"/bin/sh {SHELL_END} {pf} 3 {args}", error, pf))
-    cases += [("/bin/false at once", "/bin/false", True, None),
-              ("a shell that can't start", "/nonexistent/shell", True, None),
-              ("/bin/true at once", "/bin/true", False, None)]
-    for label, shell, error, pf in cases:
-        r = shell_end_run(label, shell, pf)
+        pf, fifo = WORK / f"pid-{time.time_ns()}", end_fifo()
+        cases.append((label, shell_end(pf, fifo, args), error, pf, fifo))
+    cases += [("/bin/false at once", "/bin/false", True, None, None),
+              ("a shell that can't start", "/nonexistent/shell", True, None, None),
+              ("/bin/true at once", "/bin/true", False, None, None)]
+    for label, shell, error, pf, fifo in cases:
+        r = shell_end_run(label, shell, pf, fifo)
         # Controls: the shell ended (as the browser saw it), and while it ran
         # it was a real process the terminal showed; bar notices are seen in
         # this run; the browser ran to its scheduled exit.
@@ -1407,12 +1549,18 @@ def scenario_address_after_last_terminal():
     t0 = time.time()
 
     def type_after_end():
+        # Typed once the shell has ended and the empty view is arranged.
         seen["wid"] = wid = window_id()
-        time.sleep(max(0, t0 + 3.5 - time.time()))
+        ended = logged(lambda e: e["event"] in ("shell-exited", "shell-failed") and e["detail"]["entry"] == "e1",
+                       "the terminal's shell to end")
+        if not (wid and ended and bar_ready()
+                and logged(lambda e: e["event"] == "arrange" and e["detail"]["selected"] is None
+                           and e["detail"]["running"] == [], "the empty view", after=ended["t"])):
+            return
         seen["typed_at"] = round(time.time() - t0, 1)
-        if wid:
-            type_address(wid, "localhost:8080/after-last-terminal")
-        time.sleep(2.0)
+        t = time.time()
+        type_address(wid, "localhost:8080/after-last-terminal")
+        wait_server(lambda p: p == "/after-last-terminal", "the typed address to be asked for", after=t)
     data = WORK / f"last-term-{time.time_ns()}"
     log = run_browser(None, ms=7500, data_dir=data, during=type_after_end,
                       extra={"UB_TEST_SHELL": "/bin/true", **script(NEW)})
@@ -1489,16 +1637,22 @@ def scenario_paste():
     seeded = {}
 
     def real_pastes():
+        # Each paste once the terminal is ready and the click has focused
+        # it; the next text is seeded once the guard has had the last (the
+        # browser has read the clipboard). Enter reaches the shell after the
+        # paste, in order, through the same terminal page.
         wid = window_id()
-        time.sleep(2.0)
+        if not (wid and logged(is_event("terminal-ready", entry="e1"), "the terminal to be ready")):
+            return
         for label, text in [("two lines", "echo one-$((5+5))\necho two"), ("one line", "echo real-$((2+3))")]:
             seeded[label] = clip.seed(text)
+            t = time.time()
             xdo("mousemove", "--window", wid, "600", "400", "click", "1")
-            time.sleep(0.3)
+            if not logged(is_event("focus", page="e1"), "the click to focus the terminal", after=t):
+                return
             xdo("key", "ctrl+shift+v")
-            time.sleep(0.8)
+            logged(lambda e: e["event"] == "paste", f"the {label} paste to reach the guard", after=t)
             xdo("type", "--delay", "20", "\n")
-            time.sleep(0.8)
     try:
         log = run_browser(None, ms=9000, during=real_pastes, extra={
             "UB_TEST_SHELL": BASH, **script(NEW, (8000, "screen", ""))})
@@ -1522,9 +1676,12 @@ def scenario_paste():
     import hashlib
     big = "#\tcafé\t" + "x" * (100 * 1024) + "\tend"
     want = big.encode()
+    # The program counts what it reads until a Ctrl-D (EOT, which a paste
+    # can't hold), typed after the paste: it reaches the shell after the
+    # paste, in order, so the count ends with the paste, however it is cut up.
     log = run_browser(None, ms=7000, extra={
         "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}",
-        **script(NEW, (2000, "paste", big), (6000, "screen", ""))})
+        **script(NEW, (2000, "paste", big), (2500, "type", "\u0004"), (6000, "screen", ""))})
     sc = screens(log)
     pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
     check("a 100 KB paste is accepted", pastes and pastes[0]["accepted"] is True, pastes)
@@ -1549,24 +1706,34 @@ def scenario_pane_and_navigator():
     px = {}
 
     def clicks():
+        # Each reading of the display once the browser has logged the
+        # change, and then at each redraw until it shows what the check
+        # looks for (the check itself reads that last reading).
         wid = window_id()
-        time.sleep(2.5)
+        if not (wid and logged(is_event("terminal-ready", entry="e1"), "the first terminal to be ready")):
+            return
+        px["before"] = shows(lambda: window_pixels(wid, PANE_POINTS), content_fills,
+                             "the content to fill the window, the pane closed")
         screenshot("m2-pane-closed")
-        px["before"] = window_pixels(wid, PANE_POINTS)
+        t = time.time()
         xdo("mousemove", "--window", wid, "25", "22", "click", "1")
-        time.sleep(1.0)
+        logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True, "the pane to open", after=t)
+        b = px["before"] or [None, None]
+        px["open"] = shows(lambda: window_pixels(wid, PANE_POINTS),
+                           lambda v: bool(v) and all(o != x for o, x in zip(v[:2], b[:2])), "the open pane on screen")
         screenshot("m2-pane-open")
-        px["open"] = window_pixels(wid, PANE_POINTS)
-        time.sleep(1.5)  # the second New, at 4.0 s
+        logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e3"], "the second New's terminal")
         screenshot("m2-new-terminal")
+        t = time.time()
         xdo("mousemove", "--window", wid, "25", "22", "click", "1")
-        time.sleep(1.0)
-        px["after"] = window_pixels(wid, PANE_POINTS)
-    log = run_browser(None, ms=9000, data_dir=data, during=clicks, extra={
-        "UB_TEST_SHELL": BASH, **script(NEW, (4000, "pane", {"type": "new"}))})
+        logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is False, "the pane to close", after=t)
+        px["after"] = shows(lambda: window_pixels(wid, PANE_POINTS), content_fills,
+                            "the content to fill the window again")
     def content_fills(shot):
         # The pane's area shows exactly what the content area shows.
         return bool(shot) and shot[0] == shot[2] and shot[1] == shot[2]
+    log = run_browser(None, ms=9000, data_dir=data, during=clicks, extra={
+        "UB_TEST_SHELL": BASH, **script(NEW, (4000, "pane", {"type": "new"}))})
     check("on screen, the content fills the window before the pane opens", content_fills(px.get("before")), px)
     check("on screen, the open pane covers its area", px.get("open") and px.get("before")
           and all(o != b for o, b in zip(px["open"][:2], px["before"][:2])), px)
@@ -1643,26 +1810,31 @@ def scenario_navigator_writes():
     data = WORK / f"writes-{time.time_ns()}"
     f = data / "navigator.toml"
     ms = 12500
-    polls = []  # (wall time, stat, text), taken while the browser runs
+    states = FileStates(f)  # (wall time, stat, text) while the browser runs
+    polls = states.polls
     clicked = {}
     before = set(WORK.glob("events-*.log"))
 
     def drive():
-        # Polls the file; once the third select is handled, clicks the right
-        # view of the selected pair, then its left view: real clicks, which
+        # Records the file's states; once the third select is handled and
+        # its views arranged, clicks the right view of the selected pair,
+        # then (once it has the focus) its left view: real clicks, which
         # move the focus (D38) and change nothing in the file.
+        states.start()
         wid = window_id()
-
-        def click_once():
-            log = latest_log(before) if wid and "right" not in clicked else None
-            if log and len(pane_message_times(events(log), "Select")) >= 3:
-                time.sleep(0.4)
-                clicked["right"] = time.time()
-                xdo("mousemove", "--window", wid, "900", "400", "click", "1")
-                time.sleep(0.5)
-                clicked["left"] = time.time()
-                xdo("mousemove", "--window", wid, "300", "400", "click", "1")
-        poll_file(f, time.time() + ms / 1000 + 3, polls, click_once)
+        def third_select():
+            log = latest_log(before)
+            ts = pane_message_times(events(log), "Select") if log else []
+            return ts[2] if len(ts) >= 3 else None
+        third = wait_until(third_select, "the third select", alive=CURRENT.get("proc"))
+        if not (wid and third and wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2",
+                                           "the third select's views", after=third)):
+            return
+        clicked["right"] = time.time()
+        xdo("mousemove", "--window", wid, "900", "400", "click", "1")
+        wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=clicked["right"])
+        clicked["left"] = time.time()
+        xdo("mousemove", "--window", wid, "300", "400", "click", "1")
     log = run_browser(None, ms=ms, data_dir=data, during=drive, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/download-page"}),  # e1 in e2
@@ -1677,6 +1849,7 @@ def scenario_navigator_writes():
                  (9000, "pane", {"type": "unpair", "row": "e2"}),     # e2 = e1, then e7 = e3
                  (10000, "pane", {"type": "move", "row": "e6", "to": 0}),
                  (11000, "pane", {"type": "close", "page": "e5"}))})  # e6 goes
+    states.join()
     final = file_stat(f)
     ev = events(log)
 
@@ -1686,20 +1859,15 @@ def scenario_navigator_writes():
     t_select = first("Select")
 
     def changes(a, b):
-        """Rewrites seen between wall times a and b: stat changes from the
-        last poll before a."""
-        before = [s for t, s, _ in polls if t < a]
-        inside = [s for t, s, _ in polls if a <= t < b]
-        if not before or not inside:
+        """Rewrites between wall times a and b: the changes of stat among the
+        states the file was in (`held`), None if none was recorded by a."""
+        states = [s for _, s, _ in held(polls, a, b)]
+        if not any(t <= a for t, _, _ in polls):
             return None
-        seen, n = before[-1], 0
-        for s in inside:
-            if s != seen:
-                n, seen = n + 1, s
-        return n
+        return sum(1 for x, y in zip(states, states[1:]) if x != y)
 
     def shape_at(t):
-        """The rows the file held at wall time t (the last poll before it)."""
+        """The rows the file held at wall time t (the last record before it)."""
         texts = [x for tt, _, x in polls if tt < t]
         return nav_shape(parse_nav(texts[-1])) if texts else None
 
@@ -1710,7 +1878,7 @@ def scenario_navigator_writes():
               and t_pair < t_select < t_unpair < t_move < t_close)
     check("writes: control: pair, selects, unpair, move and close arrived in order",
           ok, (t_pair, t_select, t_unpair, t_move, t_close))
-    check("writes: control: the file existed and was polled through the run",
+    check("writes: control: the file existed and its states were recorded through the run",
           ok and polls and polls[0][0] < t_pair and polls[-1][0] > t_close + 1.0
           and all(s is not None for t, s, _ in polls if t > t_pair), (len(polls),))
     check("writes: control: the file was quiet for 1 s before the selects (a settled baseline)",
@@ -1749,19 +1917,62 @@ def scenario_navigator_writes():
           and pages[0].get("url") == "http://localhost:8080/download-page", pages)
 
 
-def poll_file(f, until, polls, each=None):
-    """Appends (wall time, stat, text) for `f` every 50 ms until `until`,
-    calling `each`, if given, after each poll."""
-    while time.time() < until:
-        st = file_stat(f)
+class FileStates:
+    """The states of the file `f` (navigator.toml) while the latest launch
+    runs, recorded in `polls` as (wall time, stat, text): once at the start,
+    then each time the kernel reports a change in its folder (the browser
+    writes a new file and renames it over the old one), and once more when
+    the browser's process ends. A thread records, so the scenario can act
+    meanwhile; `start` is called from the run's `during`, `join` after the
+    run. Between two records the file was as the first of them says, so
+    `held` gives every state it was in over a stretch of time."""
+
+    def __init__(self, f):
+        import threading
+        self.f, self.polls = f, []
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def record(self):
+        st = file_stat(self.f)
         try:
-            text = f.read_text() if st else ""
+            text = self.f.read_text() if st else ""
         except FileNotFoundError:
             text = ""
-        polls.append((time.time(), st, text))
-        if each:
-            each()
-        time.sleep(0.05)
+        self.polls.append((time.time(), st, text))
+
+    def start(self):
+        self.proc = CURRENT["proc"]
+        self.f.parent.mkdir(parents=True, exist_ok=True)  # the data folder, which the browser makes too
+        self.watch = waiting.Files(self.f.parent)
+        self.record()
+        self.thread.start()
+
+    def run(self):
+        def step():
+            # Runs after every report: the process's end stops the recording.
+            if end.ended():
+                return True
+            self.record()
+            return False
+        with waiting.Exit(self.proc.pid) as end:
+            self.ended = waiting.wait(step, 3600, [self.watch, end])
+        self.record()
+        self.watch.close()
+
+    def join(self):
+        self.thread.join(timeout=WAIT)
+        check("the file's states were recorded until the browser ended",
+              not self.thread.is_alive() and getattr(self, "ended", False))
+
+
+def held(polls, a, b):
+    """The (time, stat, text) states a file recorded by FileStates was in
+    during [a, b): the one it was in at a (the last record before it) and
+    each recorded after a and before b. Empty if a or b is None."""
+    if a is None or b is None:
+        return []
+    before = [p for p in polls if p[0] <= a]
+    return before[-1:] + [p for p in polls if a < p[0] < b]
 
 
 def scenario_page_changes_wait_for_the_user():
@@ -1781,12 +1992,14 @@ def scenario_page_changes_wait_for_the_user():
     data = WORK / f"late-title-{time.time_ns()}"
     f = data / "navigator.toml"
     ms = 10000
-    polls = []
-    log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
+    states = FileStates(f)
+    polls = states.polls
+    log = run_browser(None, ms=ms, data_dir=data, during=states.start, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}),  # e1 in e2; the
                  # page changes its title 20 times, 1.0 s to 1.5 s after it loads
                  (7500, "pane", {"type": "new"}))})                                     # e3 in e4: a user action
+    states.join()
     ev = events(log)
     t_typed = t_of(ev, lambda e: e["event"] == "chrome-message" and "late-title" in e["detail"]["message"])
     t_title = title_seen(ev)
@@ -1798,21 +2011,21 @@ def scenario_page_changes_wait_for_the_user():
     # polls cover the run.
     check("late title: the typed address, the page's title and the user's New happened in order, 3 s apart",
           ok and t_typed < t_title and t_title + 3.0 < t_new, (t_typed, t_title, t_new))
-    after_typed = [txt for t, st, txt in polls if ok and t_typed < t < t_typed + 0.5]
+    after_typed = [txt for t, st, txt in held(polls, t_typed, t_typed + 0.5)] if ok else []
     check("late title: the typed address is written at once (within 0.5 s)",
           any("localhost:8080/late-title" in x for x in after_typed), after_typed[-1:])
-    check("late title: the file was polled through the run",
+    check("late title: the file's states were recorded through the run",
           ok and polls and polls[0][0] < t_typed and polls[-1][0] > t_new + 1.0, len(polls))
     # The claim: nothing is written from shortly after the typed address
     # until the user's next action, though the page set its title (and its
     # first title) in between; then the action writes the new title.
-    quiet = [(t, st, txt) for t, st, txt in polls if ok and t_typed + 0.5 <= t < t_new]
+    quiet = held(polls, t_typed + 0.5, t_new) if ok else []
     stats = {st for t, st, txt in quiet}
     check("a page's own title change is not written while the user does nothing (3 s and more)",
-          ok and quiet and len(stats) == 1, f"{len(stats)} different file states in {len(quiet)} polls")
+          ok and quiet and len(stats) == 1, f"{len(stats)} different file states in {len(quiet)} records")
     check("a page's own title change is not in the file before the user's next action",
           ok and quiet and all(LATE not in txt for t, st, txt in quiet), [txt for t, st, txt in quiet][-1:])
-    after_new = [txt for t, st, txt in polls if ok and t_new <= t < t_new + 1.0]
+    after_new = [txt for t, st, txt in held(polls, t_new, t_new + 1.0)] if ok else []
     check("the user's next action writes the page's last title, of its 20 changes (within 1 s)",
           after_new and [p.get("title") for p in nav_pages(parse_nav(after_new[-1])) if p.get("id") == "e1"] == [LATE],
           after_new[-1:])
@@ -1821,18 +2034,20 @@ def scenario_page_changes_wait_for_the_user():
     data = WORK / f"late-title-quit-{time.time_ns()}"
     f = data / "navigator.toml"
     ms = 6500
-    polls = []
-    log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
+    states = FileStates(f)
+    polls = states.polls
+    log = run_browser(None, ms=ms, data_dir=data, during=states.start, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}))})
+    states.join()
     ev = events(log)
     t_title = title_seen(ev)
     t_exit = t_of(ev, lambda e: e["event"] == "exit")
     final = f.read_text() if f.exists() else ""
     check("late title at quit: the page's title reached the browser, 3 s before quit",
           t_title and t_exit and t_title + 3.0 < t_exit, (t_title, t_exit))
-    before_exit = [txt for t, st, txt in polls if t_title and t_exit and t_title < t < t_exit - 0.2]
-    check("late title at quit: the file existed and was polled before quit", bool(before_exit) and all(before_exit), len(before_exit))
+    before_exit = [txt for t, st, txt in held(polls, t_title, t_exit - 0.2 if t_exit else None)]
+    check("late title at quit: the file existed and was recorded before quit", bool(before_exit) and all(before_exit), len(before_exit))
     check("late title at quit: not in the file while the browser ran",
           bool(before_exit) and all(LATE not in x for x in before_exit), before_exit[-1:])
     check("quitting writes the page's last title, of its 20 changes",
@@ -1843,8 +2058,10 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=())
     """Runs the browser, triggers a notice (`trigger`, a script step, after
     the steps in `setup`, if any), and
     reads the display's colour at `point` (window coordinates, inside the
-    notice's padding): before the notice, 1 s after it, `hold` s after it
-    with no action, and 1 s after `action` (a function of the window id), a
+    notice's padding): before the notice (the last reading, taken at each
+    redraw, before the notice is logged), once it shows (the first redraw
+    that changes the point), `hold` s after it with no action, and once
+    the point changes again after `action` (a function of the window id), a
     user action in the view. `notice_seen(event)` says which logged event
     is the notice. Returns what was observed."""
     seen = {"before": None, "shown": None, "held": None, "after": None, "t_before": None, "t_notice": None}
@@ -1853,33 +2070,33 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=())
     def drive():
         wid = window_id()
         seen["wid"] = wid
-        start = time.time()
-        log = None
-        while time.time() - start < 15 and seen["t_notice"] is None:
-            new = sorted(set(WORK.glob("events-*.log")) - before_logs)
-            log = new[-1] if new else None
-            evs = events(log) if log else []
-            if seen["before"] is None and any(e["event"] == "content-rules-installed" for e in evs):
-                time.sleep(1.0)
-                seen["t_before"] = time.time()
-                seen["before"] = window_pixels(wid, [point])
-            hit = next((e for e in evs if notice_seen(e)), None)
-            if hit:
-                seen["t_notice"] = hit["t"]
-            time.sleep(0.05)
-        t = seen["t_notice"]
-        if t is None or not wid:
+        if not wid:
             return
-        time.sleep(max(0, t + 1.0 - time.time()))
-        seen["shown"] = window_pixels(wid, [point])
+        readings = []
+
+        def notice_logged():
+            readings.append((time.time(), window_pixels(wid, [point])))
+            log = latest_log(before_logs)
+            return next((e for e in events(log) if notice_seen(e)), None) if log else None
+        hit = wait_until(notice_logged, f"the {label} notice to be logged", x=True, alive=CURRENT.get("proc"))
+        if not hit:
+            return
+        t = seen["t_notice"] = hit["t"]
+        earlier = [r for r in readings if r[0] < t and r[1]]
+        if earlier:
+            seen["t_before"], seen["before"] = earlier[-1]
+        seen["shown"] = shows(lambda: window_pixels(wid, [point]), lambda v: v and v != seen["before"],
+                              f"the {label} notice on screen")
         screenshot(f"notice-{label}-shown")
+        # The subject, not a wait: the notice must still show `hold` s after
+        # it was given, with no user action.
         time.sleep(max(0, t + hold - time.time()))
         seen["held"] = window_pixels(wid, [point])
         seen["t_held"] = round(time.time() - t, 1)
         screenshot(f"notice-{label}-held")
         action(wid)
-        time.sleep(1.0)
-        seen["after"] = window_pixels(wid, [point])
+        seen["after"] = shows(lambda: window_pixels(wid, [point]), lambda v: v and v != seen["shown"],
+                              f"the {label} notice to go after the action")
         screenshot(f"notice-{label}-after-action")
 
     log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, stop_after=True, extra={"UB_TEST_SHELL": BASH, **script(*setup, trigger)})
@@ -1973,9 +2190,10 @@ def scenario_user_navigation_saves():
     f = data / "navigator.toml"
     FIRST, SECOND = "http://localhost:8080/commit-first", "http://localhost:8080/commit-second"
     ms = 13000
-    polls = []
+    states = FileStates(f)
+    polls = states.polls
     reset_server_log()
-    log = run_browser(None, ms=ms, data_dir=data, during=lambda: poll_file(f, time.time() + ms / 1000 + 3, polls), extra={
+    log = run_browser(None, ms=ms, data_dir=data, during=states.start, extra={
         "UB_TEST_SHELL": BASH,
         **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/commit-first"}),   # e1 in e2
                  (4000, "bar", {"type": "navigate", "input": "localhost:8080/commit-second"}),  # on e1, focused
@@ -1983,6 +2201,7 @@ def scenario_user_navigation_saves():
                  (7000, "pane", {"type": "new"}),  # e3 in e4: a user action that saves
                  (8000, "pane", {"type": "select", "row": "e2"}),
                  (9500, "bar", {"type": "back"}))})
+    states.join()
     ev = events(log)
 
     def t_of(pred):
@@ -1999,7 +2218,7 @@ def scenario_user_navigation_saves():
     t_commit1 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
                      and e["detail"]["url"] == FIRST and t_back is not None and e["t"] > t_back)
     t_exit = t_of(lambda e: e["event"] == "exit")
-    at = lambda a, b: [page_url(txt) for t, st, txt in polls if a is not None and b is not None and a <= t < b]
+    at = lambda a, b: [page_url(txt) for t, st, txt in held(polls, a, b)]
 
     # Typed on the page already shown. Controls: the timeline happened (the
     # typed address committed with 2 s and more of quiet before the next
@@ -2036,29 +2255,44 @@ def scenario_user_navigation_saves():
           okb and FIRST in after_back, after_back[-1:])
 
 
-def browser_pid(launcher_pid, timeout=10):
+def descendants(pid):
+    """The processes under `pid`, from /proc's lists of children."""
+    todo, seen = [pid], []
+    while todo:
+        p = todo.pop()
+        seen.append(p)
+        try:
+            for t in Path(f"/proc/{p}/task").iterdir():
+                todo += [int(c) for c in (t / "children").read_text().split()]
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    return seen[1:]
+
+
+def browser_pid(launcher_pid, timeout=WAIT):
     """The browser's own process under `launcher_pid` (dbus-run-session):
-    the descendant whose executable is BIN."""
+    the descendant whose executable is BIN. /proc is read when the kernel
+    reports BIN opened (its exec) and whenever the run folder changes (the
+    browser's first event creates its test log), so a process that has
+    already started is found at once. None if the launcher ends first (the
+    browser has ended), or, with a failed check, after `timeout` seconds."""
     want = os.path.realpath(BIN)
-    end = time.time() + timeout
-    while time.time() < end:
-        todo, seen = [launcher_pid], []
-        while todo:
-            p = todo.pop()
-            seen.append(p)
-            try:
-                for t in Path(f"/proc/{p}/task").iterdir():
-                    todo += [int(c) for c in (t / "children").read_text().split()]
-            except (FileNotFoundError, ProcessLookupError):
-                pass
-        for p in seen[1:]:
+    gone = waiting.Exit(launcher_pid)
+
+    def found():
+        for p in descendants(launcher_pid):
             try:
                 if os.path.realpath(f"/proc/{p}/exe") == want:
                     return p
             except OSError:
                 pass
-        time.sleep(0.1)
-    return None
+        return "gone" if gone.ended() else None
+    try:
+        with waiting.Files(BIN, mask=waiting.IN_OPEN) as execs:
+            pid = wait_until(found, "the browser's process", timeout, sources=[execs, gone])
+    finally:
+        gone.close()
+    return pid if isinstance(pid, int) else None
 
 
 def scenario_signals():
@@ -2079,21 +2313,18 @@ def scenario_signals():
         seen = {"pid": None, "title": False, "file_before": "", "code": None, "secs": None, "gone": False}
         try:
             seen["pid"] = pid = browser_pid(proc.pid)
-            end = time.time() + 15
-            while time.time() < end and not seen["title"]:
-                seen["title"] = any(e["event"] == "pane" and any(x.get("title") == LATE for x in pane_pages(e["detail"]))
-                                    for e in events(log))
-                time.sleep(0.1)
-            time.sleep(0.5)
+            seen["title"] = bool(wait_until(
+                lambda: any(e["event"] == "pane" and any(x.get("title") == LATE for x in pane_pages(e["detail"]))
+                            for e in events(log)), "the page's title to reach the browser"))
             seen["file_before"] = f.read_text() if f.exists() else ""
             if pid:
                 t0 = time.time()
                 os.kill(pid, sig)
-                try:
-                    seen["code"] = proc.wait(timeout=5)
-                    seen["secs"] = round(time.time() - t0, 2)
-                except subprocess.TimeoutExpired:
-                    pass
+                code = wait_proc(proc, f"the browser, after {name}")
+                if code is not None:
+                    seen["code"], secs = code, round(time.time() - t0, 2)
+                    seen["secs"] = secs if secs <= 5 else None
+                    seen["took"] = secs
                 st = proc_state(pid)
                 seen["gone"] = st is None or st == "Z"
         finally:
@@ -2108,7 +2339,7 @@ def scenario_signals():
               "localhost:8080/late-title" in seen["file_before"] and LATE not in seen["file_before"],
               seen["file_before"])
         check(f"{name}: the browser exits within 5 s", seen["secs"] is not None and seen["gone"],
-              (seen["secs"], seen["gone"]))
+              (seen.get("took"), seen["gone"]))
         check(f"{name}: it exits cleanly (status 0)", seen["code"] == 0, seen["code"])
         check(f"{name}: the file holds the page's new title after it", LATE in final, final)
 
@@ -2126,77 +2357,69 @@ def sigterm_caught(pid):
     return None
 
 
-GTK_FLAKE = "Failed to initialize gtk backend"
-
-
-def signal_during_startup(delay, _retry=True):
+def signal_during_startup(delay):
     """Launches the browser with a fresh data folder and sends its process
     SIGTERM. With `delay` a number, the signal is sent that many seconds
-    after /proc first shows the process catching SIGTERM (the first line of
-    main has run); with `delay` None, as soon as the browser's process is
-    seen, before it catches it. Returns what was observed.
-
-    The browser's stderr is kept. If it exits non-zero because GTK couldn't
-    connect to the virtual display (the display's start-up flake, before
-    any browser code runs, which `run_browser` also retries), the run is
-    retried once and the retry reported. Any other non-zero exit is kept."""
+    after the browser logs `termination-caught` (the first line of main has
+    run, and the signals are caught); with `delay` None, as soon as the
+    browser's process exists, before it catches them: when the kernel
+    reports BIN opened for its exec, to the launcher's child that is not
+    dbus-daemon (the one doing the exec). Returns what was observed. The
+    browser's stderr is kept if it exits non-zero."""
     import signal as sigmod
     data = WORK / f"sig-start-{time.time_ns()}"
     err = WORK / f"stderr-{time.time_ns()}.log"
-    proc, log = launch({"UB_TEST_SHELL": BASH}, data_dir=data, err=err)
     seen = {"pid": None, "caught_at_send": None, "sent_after": None, "code": None, "secs": None}
+    execs = waiting.Files(BIN, mask=waiting.IN_OPEN)
+    proc, log = launch({"UB_TEST_SHELL": BASH}, data_dir=data, err=err)
     try:
-        want, end = os.path.realpath(BIN), time.time() + 10
-        while time.time() < end and not seen["pid"]:
-            for p in Path("/proc").iterdir():
-                if p.name.isdigit():
+        if delay is None:
+            def app_child():
+                for p in descendants(proc.pid):
                     try:
-                        if os.path.realpath(p / "exe") == want and os.getsid(int(p.name)) == proc.pid:
-                            seen["pid"] = int(p.name)
-                            break
+                        if os.path.basename(os.path.realpath(f"/proc/{p}/exe")) != "dbus-daemon":
+                            return p
                     except OSError:
                         pass
-            if not seen["pid"]:
-                time.sleep(0.001)
-        pid = seen["pid"]
-        if pid and delay is not None:
-            while time.time() < end and sigterm_caught(pid) is False:
-                time.sleep(0.001)
-            t_caught = time.time()
-            time.sleep(max(0, t_caught + delay - time.time()))
-            seen["sent_after"] = round(time.time() - t_caught, 3)
+                return None
+            seen["pid"] = pid = wait_until(lambda: execs.reports and app_child(), "the browser's exec",
+                                           sources=[execs])
+        else:
+            caught = wait_until(lambda: next((e for e in events(log) if e["event"] == "termination-caught"), None),
+                                "the browser to catch termination signals (termination-caught)", pids=[proc.pid])
+            seen["pid"] = pid = browser_pid(proc.pid) if caught else None
+            if pid:
+                # The subject, not a wait: the signal is sent this long after
+                # the signals are caught, at each of several moments of startup.
+                time.sleep(max(0, caught["t"] + delay - time.time()))
+                seen["sent_after"] = round(time.time() - caught["t"], 3)
         if pid:
             seen["caught_at_send"] = sigterm_caught(pid)
             os.kill(pid, sigmod.SIGTERM)
             t0 = time.time()
-            try:
-                seen["code"] = proc.wait(timeout=10)
-                seen["secs"] = round(time.time() - t0, 2)
-            except subprocess.TimeoutExpired:
-                pass
+            seen["code"] = wait_proc(proc, "the browser, after SIGTERM")
+            seen["secs"] = round(time.time() - t0, 2) if seen["code"] is not None else None
     finally:
+        execs.close()
         stop(proc, 9)
     stderr = err.read_text(errors="replace") if err.exists() else ""
-    if seen["code"] not in (0, None) and _retry and GTK_FLAKE in stderr:
-        RETRIES.append(f"signal at startup ({delay})")
-        time.sleep(1)
-        return signal_during_startup(delay, _retry=False)
     if seen["code"] != 0:
         ART.mkdir(parents=True, exist_ok=True)
         shutil.copy(err, ART / f"signal-startup-{time.time_ns()}.log")
     ev = [e["event"] for e in events(log)]
     seen["stage"] = "rules installed" if "content-rules-installed" in ev else "before the rules were installed"
     seen["saved"] = (data / "navigator.toml").exists()
-    seen["stderr"] = [l for l in stderr.splitlines() if "panicked" in l or GTK_FLAKE in l][:2]
+    seen["stderr"] = [l for l in stderr.splitlines() if "panicked" in l][:2]
     return seen
 
 
 def scenario_signal_at_startup():
     """A termination signal during startup still exits cleanly: with a
     fresh data folder, SIGTERM is sent to the browser's process 0, 0.05, 0.1
-    and 0.2 s after /proc first shows it catching SIGTERM (so the first line
-    of main has run; before that, while its libraries load, no code of the
-    browser's can catch it), and its exit status must be 0 each time.
+    and 0.2 s after it logs that it catches termination signals (so the
+    first line of main has run; before that, while its libraries load, no
+    code of the browser's can catch it), and its exit status must be 0 each
+    time.
     Whether the file was written is reported, not checked (early on there
     may be nothing to save yet). A signal sent before the handler exists is
     run once as a reported control: it may end with 143."""
@@ -2222,10 +2445,7 @@ def scenario_test_hooks():
     # Control: the test-hooks binary, with the same environment, exits by
     # itself and writes its log.
     proc, log = launch({"UB_TEST_SHELL": BASH}, ms=500)
-    try:
-        code = proc.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        code = None
+    code = wait_proc(proc, "the test-hooks browser, which exits by itself")
     stop(proc)
     check("test hooks: control: the test-hooks binary exits by itself and writes its log",
           code == 0 and log.exists(), (code, log.exists()))
@@ -2236,6 +2456,8 @@ def scenario_test_hooks():
     proc, log = launch({"UB_TEST_SHELL": BASH}, binary=PLAIN_BIN, ms=500)
     try:
         wid = window_id()
+        # The subject, not a wait: the plain binary must still be running
+        # 4 s on, well past the 500 ms the hook would have ended it at.
         time.sleep(4.0)
         running = proc.poll() is None
     finally:
@@ -2339,21 +2561,73 @@ def scenario_test_hooks():
 L_PAIR, R_PAIR = (300, 400), (900, 400)  # inside each half of a pair, pane closed, 1200 wide
 
 
-def wait_for(before, pred, timeout):
+def wait_for(before, pred, what, timeout=WAIT, after=None):
     """Waits for the run started after `before` to log an event matching
-    `pred`; returns that event, or None."""
-    end = time.time() + timeout
-    while time.time() < end:
+    `pred` (at or after time `after`, if given); returns that event, or
+    None with a failed check naming `what`. The log is read again each time
+    the run folder changes, which includes each line the browser writes."""
+    def hit():
         log = latest_log(before)
-        hit = next((e for e in events(log) if pred(e)), None) if log else None
-        if hit:
-            return hit
-        time.sleep(0.05)
-    return None
+        return next((e for e in events(log) if pred(e) and (after is None or e["t"] >= after)), None) if log else None
+    return wait_until(hit, what, timeout, alive=CURRENT.get("proc"))
+
+
+def logged(pred, what, after=None, timeout=WAIT):
+    """wait_for on the latest launch's test log."""
+    def hit():
+        log = CURRENT.get("log")
+        return next((e for e in events(log) if pred(e) and (after is None or e["t"] >= after)), None) if log else None
+    return wait_until(hit, what, timeout, alive=CURRENT.get("proc"))
+
+
+def is_event(name, **detail):
+    """A predicate: an event named `name` whose detail has these values."""
+    return lambda e: e["event"] == name and all(e["detail"][k] == v for k, v in detail.items())
+
+
+def bar_ready():
+    """Waits for the bar's page to say it is ready (it then takes clicks and
+    keys, and is sent its state)."""
+    return logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Ready", "the bar to be ready")
+
+
+def finished(url, after=None):
+    """Waits for a page load of `url` to finish (page-load, not started)."""
+    return logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == url,
+                  f"{url} to finish loading", after)
+
+
+def shows(sample, ok, what, timeout=WAIT):
+    """Waits for the screen to show what `ok(sample())` says, reading it
+    again after each drawing the X server reports. Returns the last sample
+    (whether or not it came true, a failed check if not), so the caller's
+    own check reads what the screen showed."""
+    last = {}
+
+    def good():
+        last["v"] = sample()
+        return ok(last["v"])
+    wait_until(good, what, timeout, x=True, alive=CURRENT.get("proc"))
+    return last.get("v")
 
 
 def loaded(page):
     return lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == page
+
+
+def keys_reported(name, want, after):
+    """Waits for the /keys page `name` to have reported every key in `want`
+    (as many times as listed; others may come too) since time `after`. Its
+    reports are separate fetches, which may reach the server out of order,
+    so the wait is for all of them, not for the last typed."""
+    from collections import Counter
+    from urllib.parse import parse_qs, urlsplit
+
+    def all_in():
+        got = Counter(parse_qs(urlsplit(e["path"]).query).get("k", [""])[0] for e in server_log()
+                      if e["path"].startswith(f"/key?name={name}&") and e["t"] >= after)
+        return not (Counter(want) - got)
+    return wait_until(all_in, f"page {name} to report the keys {''.join(want)!r}", alive=CURRENT.get("proc"))
 
 
 TAB_MARKER = "localhost:8080/tab-escaped"   # typed after the Tabs
@@ -2379,32 +2653,35 @@ def scenario_focus_keys():
     before = set(WORK.glob("events-*.log"))
 
     def drive():
+        # Keys are typed once the click has moved the focus (the browser's
+        # focus event), and the next step waits for the page to report the
+        # last key typed: keys reach a view in the order they are typed.
         wid = window_id()
-        ok = wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)
+        ok = wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")
         seen["loaded"] = bool(ok)
-        if not wid or not ok:
+        if not wid or not ok or not bar_ready():
             return
-        time.sleep(1.0)
+
         seen["right"] = time.time()
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-        time.sleep(0.5)
+        wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=seen["right"])
         xdo("type", "--delay", "60", "abc")
-        time.sleep(1.0)
+        keys_reported("R", ["a", "b", "c"], seen["right"])
         seen["left"] = time.time()
         xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
-        time.sleep(0.5)
+        wait_for(before, is_event("focus", page="e1"), "the click to focus e1", after=seen["left"])
         xdo("type", "--delay", "60", "p")
-        time.sleep(0.5)
         for _ in range(6):
             xdo("key", "Tab")
-            time.sleep(0.15)
         xdo("type", "--delay", "60", TAB_MARKER)
         xdo("key", "Return")
-        time.sleep(1.5)
+        keys_reported("L", ["p"] + list(TAB_MARKER) + ["Enter"], seen["left"])
         seen["end"] = time.time()
         # Control: the same text typed into the address field reaches the bar.
+        t = time.time()
         type_address(wid, BAR_MARKER)
-        time.sleep(1.5)
+        wait_server(lambda p: p.endswith(BAR_MARKER.split("/", 1)[1]), "the address typed into the field to load",
+                    after=t)
     log = run_browser(None, ms=16000, data_dir=data, during=drive, stop_after=True, extra={
         **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
                  (600, "pane", {"type": "select", "row": "e2"}))})
@@ -2470,17 +2747,21 @@ def scenario_pane_select_keys():
     before = set(WORK.glob("events-*.log"))
 
     def drive():
+        # The keys are typed once the click's select has given e1 the focus,
+        # and the run ends once page P reports the last of them.
         wid = window_id()
-        seen["loaded"] = bool(wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12))
+        seen["loaded"] = bool(wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load"))
         if not wid or not seen["loaded"]:
             return
-        time.sleep(1.0)
+        # The pane's state after the second scripted select (e4) is drawn.
+        if not wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4", "row e4 shown"):
+            return
         seen["click"] = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
-        time.sleep(1.0)
+        wait_for(before, is_event("focus", page="e1"), "the click's select to focus e1", after=seen["click"])
         seen["typed"] = time.time()
         xdo("type", "--delay", "60", "abc")
-        time.sleep(1.5)
+        keys_reported("P", ["a", "b", "c"], seen["typed"])
         seen["end"] = time.time()
     log = run_browser(None, ms=16000, data_dir=data, during=drive, stop_after=True, extra=script(
         (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
@@ -2644,6 +2925,12 @@ def scenario_dimming():
                       ("e6", ("e5", "http://localhost:8080/bright?n=S", "page"), None)])
     LEFT, RIGHT = (50, 100, 550, 750), (650, 100, 1150, 750)  # inside each half, window coordinates
     seen = {}
+
+    def bright(v):
+        return v is not None and v >= 200
+
+    def dim(v, than):
+        return v is not None and than is not None and v <= 0.75 * than
     before = set(WORK.glob("events-*.log"))
 
     def shoot(name):
@@ -2651,34 +2938,34 @@ def scenario_dimming():
         shot = ART / f"dim-{name}.png"
         subprocess.run(["import", "-window", seen["wid"], str(shot)], env={"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"},
                        capture_output=True)
-        seen[name] = (region_brightness(shot, LEFT), region_brightness(shot, RIGHT))
+        return (region_brightness(shot, LEFT), region_brightness(shot, RIGHT))
 
     def drive():
+        # Each screenshot once the browser has logged the focus it shows,
+        # then again at each redraw until the halves read as the check
+        # expects (the check reads the last one).
         seen["wid"] = wid = window_id()
-        ok = wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)
-        if not wid or not ok:
+        ok = wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")
+        if not wid or not ok or not wait_for(before, is_event("focus", page="e1", dimmed="e3"), "e1 focused, e3 dimmed"):
             return
-        time.sleep(1.0)
-        shoot("left-focused")
+        seen["left-focused"] = shows(lambda: shoot("left-focused"), lambda v: bright(v[0]) and dim(v[1], v[0]),
+                                     "the left page bright and the right dimmed")
+        t = time.time()
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-        time.sleep(1.0)
-        shoot("right-focused")
-        if wait_for(before, lambda e: e["event"] == "pane-message" and '"e6"' in e["detail"]["message"], 10):
-            wait_for(before, loaded("e5"), 8)
-            time.sleep(1.0)
-            shoot("single")
+        wait_for(before, is_event("focus", page="e3", dimmed="e1"), "the click to focus e3, e1 dimmed", after=t)
+        seen["right-focused"] = shows(lambda: shoot("right-focused"), lambda v: bright(v[1]) and dim(v[0], v[1]),
+                                      "the right page bright and the left dimmed")
+        if wait_for(before, lambda e: e["event"] == "pane-message" and '"e6"' in e["detail"]["message"], "the select of e6"):
+            wait_for(before, loaded("e5"), "e5 to load")
+            wait_for(before, is_event("focus", page="e5"), "e5 focused")
+            seen["single"] = shows(lambda: shoot("single"), lambda v: bright(v[0]) and bright(v[1]),
+                                   "the single page bright")
     log = run_browser(None, ms=12000, data_dir=data, during=drive, stop_after=True, extra={
         **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
                  (600, "pane", {"type": "select", "row": "e2"}),
                  (8000, "pane", {"type": "select", "row": "e6"}))})
     ev = events(log)
     lf, rf, single = seen.get("left-focused"), seen.get("right-focused"), seen.get("single")
-
-    def bright(v):
-        return v is not None and v >= 200
-
-    def dim(v, than):
-        return v is not None and than is not None and v <= 0.75 * than
 
     focus = [(e["detail"]["page"], e["detail"]["dimmed"]) for e in ev if e["event"] == "focus"]
     check("dimming: control: the screenshots were taken", lf and rf and single, seen)
@@ -3552,18 +3839,9 @@ def scenario_pane_ui_refresh():
 
 
 def rgb_at(wid, points):
-    """The (r, g, b) at each of `points` (window coordinates), from one
-    screenshot of the window, or None for a point that couldn't be read."""
-    env = {"DISPLAY": DISPLAY, "PATH": "/usr/bin:/bin"}
-    shot = WORK / f"rgb-{time.time_ns()}.png"
-    subprocess.run(["import", "-window", str(wid), str(shot)], env=env, capture_output=True)
-    out = []
-    for x, y in points:
-        s = subprocess.run(["convert", str(shot), "-crop", f"1x1+{x}+{y}", "+repage", "-format",
-                            "%[fx:int(255*r)] %[fx:int(255*g)] %[fx:int(255*b)]", "info:"],
-                           env=env, capture_output=True, text=True).stdout.split()
-        out.append(tuple(int(v) for v in s) if len(s) == 3 else None)
-    return out
+    """The (r, g, b) at each of `points` (window coordinates), read from the
+    X server as a screenshot is, or None for a point that couldn't be read."""
+    return XCONN.rgb(wid, points) if wid else [None] * len(points)
 
 
 def hue(rgb):
@@ -4829,14 +5107,13 @@ def reports(prefix):
     return out
 
 
-def wait_server(pred, timeout):
-    """Waits for a request in the server's log whose path matches `pred`."""
-    end = time.time() + timeout
-    while time.time() < end:
-        if any(pred(p) for p in paths()):
-            return True
-        time.sleep(0.1)
-    return False
+def wait_server(pred, what, timeout=WAIT, after=None):
+    """Waits for a request in the server's log (at or after time `after`, if
+    given) whose path matches `pred`, and returns its entry; None, with a
+    failed check naming `what`, if none comes. The log is read again each
+    time the run folder changes, the server's log included."""
+    return wait_until(lambda: next((e for e in server_log() if pred(e["path"]) and (after is None or e["t"] >= after)),
+                                   None), what, timeout, alive=CURRENT.get("proc"))
 
 
 def visible_windows():
@@ -4858,20 +5135,19 @@ class Clipboard:
         self.owner = None
 
     def seed(self, text):
-        """Seeds the clipboard, retrying (up to 5 times) until a read gives
-        the text back; returns whether it did."""
-        for _ in range(5):
-            self.stop()
-            self.owner = subprocess.Popen(["xclip", "-selection", "clipboard", "-quiet", "-i"], env=XENV,
-                                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                          stderr=subprocess.DEVNULL)
-            self.owner.stdin.write(text.encode())
-            self.owner.stdin.close()
-            time.sleep(0.3)
-            if self.read() == text:
-                return True
-            time.sleep(0.5)
-        return False
+        """Seeds the clipboard: xclip is given the text and, once the X
+        server reports the clipboard's owner changed to another window
+        (XFixes), a read must give the text back; returns whether it did."""
+        self.stop()
+        old = XCONN.clipboard_owner()
+        self.owner = subprocess.Popen(["xclip", "-selection", "clipboard", "-quiet", "-i"], env=XENV,
+                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+        self.owner.stdin.write(text.encode())
+        self.owner.stdin.close()
+        owned = wait_until(lambda: XCONN.clipboard_owner() not in (0, old), "xclip to own the clipboard",
+                           x=True, pids=[self.owner.pid])
+        return bool(owned) and self.read() == text
 
     def read(self):
         try:
@@ -4884,7 +5160,7 @@ class Clipboard:
     def stop(self):
         if self.owner and self.owner.poll() is None:
             self.owner.terminate()
-            self.owner.wait(timeout=5)
+            wait_proc(self.owner, "xclip")
         self.owner = None
 
 
@@ -5242,17 +5518,32 @@ HELD = {}
 def take_slot():
     """Waits for one of the two SLOTS and holds it until the process ends:
     two runs at most, as the machine has two cores and some scenarios have
-    timing windows."""
-    while True:
-        for path in SLOTS:
-            f = open(path, "a")
+    timing windows. Both slot files are kept open while it waits, and each
+    is tried again when the kernel reports one closed: a run holding a slot
+    keeps its file open until it ends, and the close at its end is the
+    report. (Its own tries close nothing, so they report nothing.) Runs
+    queue here for as long as the runs before them take, so the deadline
+    is long: 12 hours, after which the run fails."""
+    files = [open(path, "a") for path in SLOTS]
+
+    def free():
+        for path, f in zip(SLOTS, files):
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                HELD.update(slot=path, file=f)
-                return
+                return path, f
             except BlockingIOError:
-                f.close()
-        time.sleep(1)
+                pass
+        return None
+    with waiting.Files(*SLOTS, mask=waiting.IN_CLOSE_WRITE | 0x10) as closes:  # 0x10: IN_CLOSE_NOWRITE
+        got = waiting.wait(free, 12 * 3600, [closes])
+    if not got:
+        print("FAIL waited 12 hours for a slot (another run held both)")
+        sys.exit(1)
+    path, f = got
+    for other in files:
+        if other is not f:
+            other.close()
+    HELD.update(slot=path, file=f)
 
 
 def isolate():
@@ -5289,10 +5580,18 @@ def isolate():
 def start_display():
     """Starts the run's own Xvfb on a display number it picks as free, and
     sets DISPLAY to it. Returns the Xvfb process."""
-    global DISPLAY
+    global DISPLAY, XCONN
     r, w = os.pipe()
-    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1400x900x24"], pass_fds=(w,),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # -noreset: by default an X server resets itself each time its last
+    # client leaves, and a client that connects during the reset has its
+    # connection accepted and then closed (ECONNRESET, before the server's
+    # reply to the connection setup), so XOpenDisplay fails. Between two
+    # launches the browser and xdotool are often the last client, so GTK
+    # sometimes couldn't open the display at a launch ("Failed to initialize
+    # gtk backend"). Seen under load: about 3 in 100 XOpenDisplay calls fail
+    # while other clients connect and leave, none with -noreset.
+    xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1400x900x24", "-noreset"],
+                            pass_fds=(w,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.close(w)
     number = os.read(r, 16).decode().strip()
     if not number:
@@ -5301,15 +5600,24 @@ def start_display():
     DISPLAY = ":" + number
     xvfb.displayfd = r  # left open: Xvfb exits if the pipe's reader goes
     XENV["DISPLAY"] = X_ENV["DISPLAY"] = DISPLAY
+    XCONN = waiting.X(DISPLAY)
     return xvfb
 
 
-def start_server():
+def server_process(cert, key, env=None):
+    """Starts tests/support/server.py with `cert` and `key` and waits for it
+    to say it is listening ("ready" on its output). Returns the process, or
+    None if it ended first."""
     server = subprocess.Popen([sys.executable, str(ROOT / "tests/support/server.py"), str(SERVER_LOG),
-                               str(CERT_DIR / "srv.crt"), str(CERT_DIR / "srv.key")],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1)
-    if server.poll() is not None:
+                               str(cert), str(key)], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True)
+    ready = server.stdout.readline().strip() == "ready"  # a line, or the end of its output
+    return server if ready else None
+
+
+def start_server():
+    server = server_process(CERT_DIR / "srv.crt", CERT_DIR / "srv.key")
+    if not server:
         print("FAIL the test server could not start")
         sys.exit(1)
     return server
@@ -5347,8 +5655,6 @@ def main():
         failed = [r for r in results if not r[1]]
         print(f"\nArtifacts: {keep_artifacts(bool(failed) or sys.exc_info()[0] is not None)}")
         shutil.rmtree(WORK, ignore_errors=True)
-    if RETRIES:
-        print(f"\nRetried after a display start-up failure: {RETRIES}")
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     sys.exit(1 if failed else 0)
 

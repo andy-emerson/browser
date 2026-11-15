@@ -98,6 +98,12 @@ is done. Startup then finishes as usual, so quitting saves whatever there
 is to save by then and exits with status 0, as at any other time; nothing
 is quit half-built.
 
+Once the signals are caught, the test log says so (`termination-caught`;
+only a test-hooks build logs, see `testlog.md`). The integration tests
+send a signal during startup a given time after this event: it is the
+first moment a signal can no longer end the process outright, and nothing
+else reports it.
+
 The browser uses no timer: everything it does is driven by an event, so the
 loop sleeps until the next one (`ControlFlow::Wait`). Only the test hooks
 work on a clock, and each pass of the loop first gives them their turn
@@ -116,6 +122,7 @@ after the views and shells have gone.
 ```rust
 fn main() {
     let termination = wrapper::catch_termination();
+    testlog::event!("termination-caught", {});
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let quit = proxy.clone();
@@ -794,11 +801,16 @@ impl Browser {
 A terminal's messages and its shell's output go to its session
 (`viewer::Terminal`), and the page is shown what the session returns, as
 the page's own calls (`ToPage::script`). A
-paste the session accepted or refused is logged for the tests.
+paste the session accepted or refused is logged for the tests, and so is
+the page saying it is ready (`terminal-ready`): from then on it takes
+input and draws the shell's output, and nothing else tells the tests so.
 
 ```rust
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
+        if matches!(message, TerminalMessage::Ready {}) {
+            testlog::event!("terminal-ready", { "entry": id });
+        }
         let focused = self.focused().as_deref() == Some(id);
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
         for to in t.session.message(message, focused) {

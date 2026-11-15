@@ -1,0 +1,262 @@
+"""Waiting on events, for tests/integration/run.py.
+
+The harness never waits on a clock for something to be ready. Each wait
+names a condition and the sources that can change it, blocks until one of
+them reports something (select(2) on their file descriptors), and then
+checks the condition again. The sources are what the system already
+reports:
+
+- `Files`: inotify on files and folders. A browser's test log, the test
+  server's log, navigator.toml, a PID file and a marker file are all files
+  some process writes; the kernel reports each write, create and rename.
+- `Exit`: a process's pidfd (pidfd_open(2)), which becomes readable when
+  the process ends. It works for any process, not only our children.
+- `X`: one connection to the run's X server. Its root window reports every
+  top-level window created, mapped, unmapped or destroyed
+  (SubstructureNotify), and the Damage extension reports every drawing on
+  the screen, so a wait for something to show is woken by each redraw.
+- `Pipe`: the read end of a process's output, which is readable when the
+  process writes or ends.
+
+A wait still has a deadline, but the deadline only ends a wait whose
+condition never came true: `wait` returns None, and the caller reports a
+failed check naming what it waited for. A condition that comes true ends
+the wait at once, however early.
+
+Only the Python standard library is used: inotify and Xlib (libX11,
+libXdamage, already on the system for Xvfb and GTK) through ctypes.
+"""
+import ctypes
+import os
+import select
+import time
+from ctypes import POINTER, byref, c_char_p, c_int, c_long, c_uint, c_ulong, c_void_p
+
+_libc = ctypes.CDLL(None, use_errno=True)
+
+IN_MODIFY, IN_ATTRIB, IN_CLOSE_WRITE, IN_OPEN = 0x2, 0x4, 0x8, 0x20
+IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x40, 0x80, 0x100, 0x200
+CHANGES = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+
+
+class Files:
+    """inotify on `paths` (files or folders; a folder reports changes to the
+    files directly in it). `mask` picks the kinds of change; the default is
+    every change to a file's contents or name."""
+
+    def __init__(self, *paths, mask=CHANGES):
+        self.reports = 0  # how many reads found reports: grows with each change seen
+        self.fd = _libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1")
+        for p in paths:
+            if _libc.inotify_add_watch(self.fd, os.fsencode(str(p)), mask) < 0:
+                err = ctypes.get_errno()
+                os.close(self.fd)
+                raise OSError(err, f"inotify_add_watch {p}")
+
+    def fileno(self):
+        return self.fd
+
+    def drain(self):
+        try:
+            while os.read(self.fd, 65536):
+                self.reports += 1
+        except BlockingIOError:
+            pass
+        return True
+
+    def close(self):
+        os.close(self.fd)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Exit:
+    """A process's end, through its pidfd. A process already gone counts as
+    ended."""
+
+    def __init__(self, pid):
+        try:
+            self.fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            self.fd = None
+
+    def ended(self):
+        if self.fd is None:
+            return True
+        return bool(select.select([self.fd], [], [], 0)[0])
+
+    def fileno(self):
+        return self.fd
+
+    def drain(self):
+        return False  # stays readable once ended: wait no longer selects on it
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Pipe:
+    """The read end of a process's output. Everything read is kept in
+    `text`; at the end of the output, `done` is set."""
+
+    def __init__(self, f):
+        self.f, self.text, self.done = f, "", False
+        os.set_blocking(f.fileno(), False)
+
+    def fileno(self):
+        return self.f.fileno()
+
+    def drain(self):
+        try:
+            while True:
+                b = os.read(self.f.fileno(), 65536)
+                if not b:
+                    self.done = True
+                    return False
+                self.text += b.decode(errors="replace")
+        except BlockingIOError:
+            return True
+
+
+def wait(cond, timeout, sources):
+    """Checks `cond()`; while it is false, blocks until one of `sources` has
+    something to report, drains it, and checks again. Returns cond's value
+    once true, or None if `timeout` seconds pass first. A source that has
+    ended (drain returns False) is not waited on again."""
+    deadline = time.monotonic() + timeout
+    live = [s for s in sources if s.fileno() is not None]
+    while True:
+        v = cond()
+        if v:
+            return v
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        ready, _, _ = select.select(live, [], [], left)
+        for s in ready:
+            if not s.drain():
+                live.remove(s)
+
+
+# ---------------------------------------------------------------- X
+
+class _XImage(ctypes.Structure):
+    _fields_ = [("width", c_int), ("height", c_int), ("xoffset", c_int), ("format", c_int),
+                ("data", c_void_p), ("byte_order", c_int), ("bitmap_unit", c_int), ("bitmap_bit_order", c_int),
+                ("bitmap_pad", c_int), ("depth", c_int), ("bytes_per_line", c_int), ("bits_per_pixel", c_int),
+                ("red_mask", c_ulong), ("green_mask", c_ulong), ("blue_mask", c_ulong), ("obdata", c_void_p),
+                ("create_image", c_void_p), ("destroy_image", ctypes.CFUNCTYPE(c_int, c_void_p)),
+                ("get_pixel", ctypes.CFUNCTYPE(c_ulong, c_void_p, c_int, c_int))]
+
+
+class _XEvent(ctypes.Union):
+    _fields_ = [("type", c_int), ("pad", c_long * 24)]
+
+
+_ERROR_HANDLER = ctypes.CFUNCTYPE(c_int, c_void_p, c_void_p)(lambda d, e: 0)
+SUBSTRUCTURE_NOTIFY = 1 << 19
+DAMAGE_REPORT_NON_EMPTY = 3
+
+
+class X:
+    """One connection to the display `name`, watching the root window: its
+    top-level windows (created, mapped, unmapped, destroyed), through the
+    Damage extension every drawing on the screen, and through the XFixes
+    extension every change of the CLIPBOARD selection's owner. Any of these
+    wakes a wait that has this connection among its sources. It also reads
+    pixels (`rgb`), from the same screen contents a screenshot reads, and
+    the clipboard's owner (`clipboard_owner`)."""
+
+    def __init__(self, name):
+        x = self.x = ctypes.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = c_void_p, [c_char_p]
+        x.XDefaultRootWindow.restype, x.XDefaultRootWindow.argtypes = c_ulong, [c_void_p]
+        x.XSelectInput.argtypes = [c_void_p, c_ulong, c_long]
+        x.XConnectionNumber.argtypes = [c_void_p]
+        x.XPending.argtypes = [c_void_p]
+        x.XNextEvent.argtypes = [c_void_p, c_void_p]
+        x.XFlush.argtypes = [c_void_p]
+        x.XSync.argtypes = [c_void_p, c_int]
+        x.XGetImage.restype = POINTER(_XImage)
+        x.XGetImage.argtypes = [c_void_p, c_ulong, c_int, c_int, c_uint, c_uint, c_ulong, c_int]
+        x.XSetErrorHandler(_ERROR_HANDLER)
+        d = self.d = x.XOpenDisplay(name.encode())
+        if not d:
+            raise OSError(f"cannot open display {name}")
+        self.root = x.XDefaultRootWindow(d)
+        x.XSelectInput(d, self.root, SUBSTRUCTURE_NOTIFY)
+        dmg = self.dmg = ctypes.CDLL("libXdamage.so.1")
+        dmg.XDamageQueryExtension.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
+        dmg.XDamageCreate.restype, dmg.XDamageCreate.argtypes = c_ulong, [c_void_p, c_ulong, c_int]
+        dmg.XDamageSubtract.argtypes = [c_void_p, c_ulong, c_ulong, c_ulong]
+        ev, err = c_int(), c_int()
+        if not dmg.XDamageQueryExtension(d, byref(ev), byref(err)):
+            raise OSError("no Damage extension on the display")
+        self.damage_event = ev.value  # XDamageNotify is the extension's first event
+        self.damage = dmg.XDamageCreate(d, self.root, DAMAGE_REPORT_NON_EMPTY)
+        x.XInternAtom.restype, x.XInternAtom.argtypes = c_ulong, [c_void_p, c_char_p, c_int]
+        x.XGetSelectionOwner.restype, x.XGetSelectionOwner.argtypes = c_ulong, [c_void_p, c_ulong]
+        self.clipboard = x.XInternAtom(d, b"CLIPBOARD", 0)
+        fx = ctypes.CDLL("libXfixes.so.3")
+        fx.XFixesQueryExtension.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
+        fx.XFixesQueryVersion.argtypes = [c_void_p, POINTER(c_int), POINTER(c_int)]
+        fx.XFixesSelectSelectionInput.argtypes = [c_void_p, c_ulong, c_ulong, c_ulong]
+        if not fx.XFixesQueryExtension(d, byref(ev), byref(err)):
+            raise OSError("no XFixes extension on the display")
+        major, minor = c_int(5), c_int(0)
+        fx.XFixesQueryVersion(d, byref(major), byref(minor))
+        fx.XFixesSelectSelectionInput(d, self.root, self.clipboard, 7)  # owner set, window destroyed, client gone
+        x.XSync(d, 0)
+        self.events = 0  # how many events it has seen: a count that grows with each report
+
+    def fileno(self):
+        return self.x.XConnectionNumber(self.d)
+
+    def drain(self):
+        """Takes every event the connection has. Each damage report is
+        acknowledged (subtracted), so the next drawing reports again."""
+        ev = _XEvent()
+        while self.x.XPending(self.d):
+            self.x.XNextEvent(self.d, byref(ev))
+            self.events += 1
+            if ev.type == self.damage_event:
+                self.dmg.XDamageSubtract(self.d, self.damage, 0, 0)
+        self.x.XFlush(self.d)
+        return True
+
+    def clipboard_owner(self):
+        """The window that owns the CLIPBOARD selection now (0 for none)."""
+        return self.x.XGetSelectionOwner(self.d, self.clipboard)
+
+    def rgb(self, wid, points):
+        """The (r, g, b) at each of `points` (window coordinates) in window
+        `wid` as the screen shows it now, or None for a point that can't be
+        read (outside the window, or the window gone)."""
+        out = []
+        for px, py in points:
+            img = self.x.XGetImage(self.d, int(wid), int(px), int(py), 1, 1, 0xFFFFFFFF, 2)  # ZPixmap
+            if not img:
+                out.append(None)
+                continue
+            i = img.contents
+            p = i.get_pixel(img, 0, 0)
+
+            def part(mask):
+                return (p & mask) >> ((mask & -mask).bit_length() - 1) if mask else 0
+            out.append((part(i.red_mask), part(i.green_mask), part(i.blue_mask)))
+            i.destroy_image(img)
+        return out
