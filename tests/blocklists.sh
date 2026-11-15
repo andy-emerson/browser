@@ -14,6 +14,8 @@
 # is tried offline first, so a machine that has the crates cached needs no
 # network.
 set -euf
+# A failing cargo test fails the pipe below it.
+set -o pipefail 2>/dev/null || true
 [ $# -eq 2 ] || { echo "usage: $0 EASYLIST.txt EASYPRIVACY.txt" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/.." && pwd)
 dir=$repo/tests/blocklists
@@ -57,4 +59,9 @@ for name in easylist easyprivacy; do
   "$work/target/release/brave-reference" < "$dir/$name.txt" > "$dir/$name.json"
 done
 unset CARGO_TARGET_DIR
-cd "$repo" && cargo test --lib blocklist::tests::the_current_lists -- --ignored --nocapture
+# By its exact name, and only if exactly that one test ran: a renamed test
+# would otherwise run nothing and pass.
+cd "$repo"
+cargo test --lib viewer::blocklist::tests::the_current_lists_convert_as_brave_does -- --ignored --exact --nocapture \
+  | tee "$work/test.log"
+grep -q '^test result: ok\. 1 passed; 0 failed' "$work/test.log" || { echo "the full-list test didn't run exactly once" >&2; exit 1; }

@@ -100,6 +100,36 @@ fn the_filters_beside_it_still_convert() {
 }
 ```
 
+## A filter left with no scheme
+
+A second crash, found in review, which Brave's converter has too.
+`|ws://` sets the WebSocket bit, which is both a scheme and a content type,
+and clears HTTP and HTTPS; `$~websocket` then clears the WebSocket bit as a
+type, leaving the filter no scheme at all. Brave's `url_filter` reaches its
+`unreachable!` there. Such a filter matches nothing, so ours must skip it.
+
+This fails if any of these lines panics, or converts to any rule.
+
+```rust
+#[test]
+fn a_filter_with_no_scheme_is_skipped_not_a_panic() {
+    for filter in ["|ws://$~websocket", "|ws://*$~websocket", "@@|ws://$~websocket", "|ws://$~websocket,image"] {
+        let rules = convert(&[filter]);
+        assert!(rules.is_empty(), "{filter} is skipped: {rules:?}");
+    }
+}
+```
+
+The filters beside one still convert, so this fails if the skip stops its
+list.
+
+```rust
+#[test]
+fn the_filters_beside_a_filter_with_no_scheme_still_convert() {
+    assert_eq!(ours(&["|ws://$~websocket\n||ads.example^"]), ours(&["||ads.example^"]));
+}
+```
+
 ## Filters, one at a time
 
 Each filter here is converted on its own and compared with what Brave's
@@ -240,6 +270,30 @@ fn a_badfilter_cancels_its_filter() {
     same_as_brave(
         &["||ads.example^\n||ads.example^$badfilter\n||other.example^"],
         r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?other\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+Here ours differs from Brave's on purpose. Brave's identity is a hash fed
+the allowed `$domain=` sites and then the negated ones, with nothing
+between, so a filter for `a.com` and one for everywhere but `a.com` hash
+the same, and a `$badfilter` of either cancels both. Brave's 0.13.5
+converts each of these two lists to no rules at all. Ours compares the
+parts, so a `$badfilter` cancels only the filter it really repeats, and the
+first filter of each list survives, with the rules Brave writes for it
+alone. This fails if the identity starts confusing allowed and negated
+sites. Whether to keep this difference is the Human's to rule.
+
+```rust
+#[test]
+fn a_badfilter_for_negated_sites_doesnt_cancel_allowed_ones() {
+    same_as_brave(
+        &["||x^$domain=a.com\n||x^$domain=~a.com,badfilter"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*a.com"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+    same_as_brave(
+        &["||x^$domain=b.com|a.com\n||x^$domain=a.com|~b.com,badfilter"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*b.com","*a.com"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
     );
 }
 ```
