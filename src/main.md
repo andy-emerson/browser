@@ -1647,8 +1647,9 @@ when `UB_TEST_STEPS` names a FIFO, a thread reads it, one JSON
 `[target, message]` per line, and sends each step to the event loop as an
 `AppEvent::Step`, which runs it as soon as the loop gets to it: no timer,
 just the line arriving. The tests send a step once they have seen in the
-test log what it must follow. A line that isn't a valid step is ignored,
-and the thread ends at the end of the FIFO's input.
+test log what it must follow. A line that isn't a valid step (not UTF-8,
+not JSON, or not a target and a message) is ignored, and the thread ends at
+the end of the FIFO's input, or at a read error.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -1657,8 +1658,8 @@ fn listen_for_steps(proxy: EventLoopProxy<AppEvent>) {
     std::thread::spawn(move || {
         use std::io::BufRead;
         let Ok(fifo) = std::fs::File::open(path) else { return };
-        for line in std::io::BufReader::new(fifo).lines().map_while(Result::ok) {
-            if let Ok((target, message)) = serde_json::from_str::<(String, serde_json::Value)>(&line) {
+        for line in std::io::BufReader::new(fifo).split(b'\n').map_while(Result::ok) {
+            if let Ok((target, message)) = serde_json::from_slice::<(String, serde_json::Value)>(&line) {
                 if proxy.send_event(AppEvent::Step(target, message)).is_err() {
                     return;
                 }
