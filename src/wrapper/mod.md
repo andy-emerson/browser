@@ -110,7 +110,9 @@ page's view or shell carries its view key (under "View keys").
 Besides the views' own, two events come from outside them: `Divider`, sent on every
 motion of a drag of the divider, with the pointer's x in the window; and
 `Quit`, sent when the operating system asks the browser to end (a
-termination signal; see "The program" in `main.md`).
+termination signal; see "The program" in `main.md`). A test-hooks build
+has one more, `Step`: a step of the tests' live script (`main.md`, "Live
+steps"), a target and its message; a plain build has no such event.
 
 ```rust
 #[derive(Debug)]
@@ -120,6 +122,8 @@ pub enum AppEvent {
     View { key: ViewKey, event: ViewEvent },
     Divider(f64),
     Quit,
+    #[cfg(feature = "test-hooks")]
+    Step(String, serde_json::Value),
 }
 ```
 

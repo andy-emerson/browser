@@ -253,12 +253,14 @@ def events(log):
     return list(ev)
 
 
-def launch(extra, binary=None, data_dir=None, ms=60000, cwd=None, err=None):
+def launch(extra, binary=None, data_dir=None, ms=None, cwd=None, err=None):
     """Starts the browser (BIN, or `binary`) under dbus-run-session in its own
-    session, with a clean environment, its test log and data folder, an exit
-    time of `ms` (60 s by default, so a run stopped from outside can't end
-    by itself first) and `extra`; its stderr goes to `err` if given. Returns
-    (the process, the test log's path)."""
+    session, with a clean environment, its test log and data folder, and
+    `extra`; its stderr goes to `err` if given. With `ms`, the browser exits
+    by itself that many milliseconds after start (UB_EXIT_AFTER_MS); with
+    None (the default) it has no exit time, and is ended from outside (a
+    live `exit` step, a signal). Returns (the process, the test log's
+    path)."""
     log = WORK / f"events-{time.time_ns()}.log"
     env = clean_env({
         "UB_TEST_LOG": str(log),
@@ -275,6 +277,34 @@ def launch(extra, binary=None, data_dir=None, ms=60000, cwd=None, err=None):
 
 
 CURRENT = {}  # the latest launch: its test log and its process
+
+
+class Steps:
+    """The browser's live steps (UB_TEST_STEPS, main.md "Live steps"): a
+    FIFO the harness writes one step to, `[target, message]`, whenever what
+    the step must follow has been seen. The harness holds the FIFO open for
+    reading and writing, so neither its writes nor the browser's open wait
+    for the other end. `exit` ends the browser as its exit time would
+    (saving, logging "exit")."""
+
+    def __init__(self):
+        self.path = WORK / f"steps-{time.time_ns()}"
+        os.mkfifo(self.path)
+        self.fd = os.open(self.path, os.O_RDWR)
+
+    def env(self):
+        return {"UB_TEST_STEPS": str(self.path)}
+
+    def send(self, target, message=None):
+        """Sends a step; returns the time it was sent."""
+        t = time.time()
+        os.write(self.fd, (json.dumps([target, message]) + "\n").encode())
+        return t
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
 
 
 def stop(proc, first=15):
@@ -297,7 +327,7 @@ def no_window():
     wait_until(lambda: not xdo("search", "--name", "Untitled Browser"), "the browser's window to go", x=True)
 
 
-def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, stop_after=False):
+def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, stop_after=False, steps=None):
     """Runs the browser to completion and returns its event log path.
 
     With `stop_after`, the run is ended as soon as `during` returns, by
@@ -312,18 +342,28 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
     a slow machine that time can run out, a race this harness can't close
     (the exit time is the browser's own clock).
 
+    With `steps` (a Steps), the browser takes live steps from it and has
+    no exit time either: once `during` returns, it is sent `exit`, and the
+    run ends as a timed one does (saving, logging "exit"), but when the
+    drive has seen what it needs rather than at a time. `during` may send
+    `exit` itself first.
+
     If `during` raises, the browser is killed before the error goes on.
 
     There is no retry: GTK once failed now and then to open the display at
     start-up, which was the X server resetting itself as its last client
     left (start_display runs Xvfb with -noreset, see there)."""
     err = WORK / f"stderr-{time.time_ns()}.log"
-    proc, log = launch({**({"UB_START_URL": start_url} if start_url else {}), **(extra or {})},
-                       data_dir=data_dir, ms=None if stop_after else ms, cwd=cwd, err=err)
+    proc, log = launch({**({"UB_START_URL": start_url} if start_url else {}), **(steps.env() if steps else {}),
+                        **(extra or {})}, data_dir=data_dir, ms=None if stop_after or steps else ms, cwd=cwd, err=err)
     try:
         if during:
             during()
-        if stop_after:
+        if steps and not stop_after:
+            if proc.poll() is None:
+                steps.send("exit")
+            code = wait_proc(proc, f"the browser after its exit step ({start_url})")
+        elif stop_after:
             pid = browser_pid(proc.pid) if proc.poll() is None else None
             if pid:
                 os.kill(pid, 15)
@@ -333,6 +373,9 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
     except BaseException:
         stop(proc, 9)
         raise
+    finally:
+        if steps:
+            steps.close()
     if code is None:
         stop(proc, 9)
     ev = events(log)
@@ -1287,6 +1330,44 @@ def pane_message_times(ev, name):
     return [e["t"] for e in ev if e["event"] == "pane-message" and e["detail"]["message"].split(" ")[0] == name]
 
 
+def steps_run(start_url, drive, **kw):
+    """run_browser with live steps (Steps): `drive(steps)` sends them as it
+    sees what each must follow, and the run ends with an `exit` step once
+    it returns."""
+    st = Steps()
+    return run_browser(start_url, during=lambda: drive(st), steps=st, **kw)
+
+
+def new_terminal(st, entry="e1"):
+    """Sends New (the pane's) and waits for the terminal's page to be ready."""
+    t = st.send("pane", {"type": "new"})
+    return logged(is_event("terminal-ready", entry=entry), f"the terminal {entry} to be ready", after=t)
+
+
+def screen_until(st, ok, what):
+    """Reads the focused terminal's screen (a `screen` step) until `ok(text)`:
+    again each time the terminal's page reports more output drawn after the
+    last reading. Returns the text that satisfied it (or the last read, with
+    a failed check, if the terminal draws nothing more)."""
+    last = None
+    while True:
+        t = st.send("screen")
+        ev = logged(lambda e: e["event"] == "screen", f"the terminal's screen ({what})", after=t)
+        if not ev:
+            return last
+        last = ev["detail"]["text"]
+        if ok(last):
+            return last
+        if not logged(lambda e: e["event"] == "terminal-drawn", f"more output drawn ({what})", after=ev["t"]):
+            return last
+
+
+def drawn_since(t, entry=None):
+    """The bytes the terminal pages have reported drawn since time t."""
+    return sum(e["detail"]["bytes"] for e in events(CURRENT["log"]) if e["event"] == "terminal-drawn"
+               and e["t"] >= t and (entry is None or e["detail"]["entry"] == entry))
+
+
 BASH = "/bin/bash --norc --noprofile"
 ZSH = "/usr/bin/zsh -f"
 
@@ -1298,13 +1379,18 @@ def scenario_terminal():
     # This run leaves UB_DATA_DIR unset, so the navigator is saved in the
     # default data folder, ~/.local/share/untitled-browser (WHAT, "Own
     # files"), under the run's own scratch HOME.
-    log = run_browser(None, ms=6000, extra={
-        "UB_TEST_SHELL": BASH, "UB_DATA_DIR": None,
-        **script(NEW,
-                 (2000, "type", "echo m2-$((40+2))\r"),
-                 (3000, "screen", ""),
-                 (3500, "type", "printf '\\033[?1049h\\033[2J\\033[5;5HFULLSCREEN-UP'; sleep 2\r"),
-                 (4500, "screen", ""))})
+    # Each step once the one before shows: the command typed once the
+    # terminal is ready, its screen read until the output is there.
+    seen = {}
+
+    def m2(st):
+        if not new_terminal(st):
+            return
+        st.send("type", "echo m2-$((40+2))\r")
+        seen["first"] = screen_until(st, lambda t: "m2-42" in t.replace("echo m2-$((40+2))", ""), "the echo's output")
+        st.send("type", "printf '\\033[?1049h\\033[2J\\033[5;5HFULLSCREEN-UP'; sleep 2\r")
+        seen["full"] = screen_until(st, lambda t: "FULLSCREEN-UP" in t, "the full-screen program")
+    log = steps_run(None, m2, extra={"UB_TEST_SHELL": BASH, "UB_DATA_DIR": None})
     ev = events(log)
     arr = arranges(ev)
     check("nothing is shown at launch (D54)", arr and arr[0]["selected"] is None and arr[0]["shown"] == [], arr[:1])
@@ -1313,40 +1399,63 @@ def scenario_terminal():
     pages = nav_pages(read_nav(data))
     check("navigator.toml (version 2) records the terminal, in the default data folder when UB_DATA_DIR is unset",
           [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "terminal")], pages)
-    sc = screens(log)
-    check("input reaches the shell and output comes back", sc and "m2-42" in sc[0], sc[:1])
-    check("full-screen programs draw (alternate screen)", len(sc) > 1 and "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
+    sc = [seen.get("first") or "", seen.get("full") or ""]
+    check("input reaches the shell and output comes back", "m2-42" in sc[0], sc[:1])
+    check("full-screen programs draw (alternate screen)", "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
 
     # Resizing reaches the shell.
-    def resize():
-        # Once the first size has been read off the screen (2.2 s), before
-        # the second stty (4 s).
+    seen = {}
+
+    def resize(st):
+        # A size read off the screen, the window resized (and the views laid
+        # out at the new size), then the size read again.
         wid = window_id()
-        if wid and logged(lambda e: e["event"] == "screen", "the first screen"):
-            xdo("windowsize", wid, "900", "600")
-    log = run_browser(None, ms=6000, extra={
-        "UB_TEST_SHELL": BASH,
-        **script(NEW, (1800, "type", "stty size\r"), (2200, "screen", ""),
-                 (4000, "type", "stty size\r"), (4500, "screen", ""))}, during=resize)
-    sc = screens(log)
+        if not (wid and new_terminal(st)):
+            return
+        st.send("type", "stty size\r")
+        seen["a"] = screen_until(st, lambda t: re.search(r"^\d+ \d+$", t, re.M), "the first size")
+        t = time.time()
+        xdo("windowsize", wid, "900", "600")
+        logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 900, "the views laid out at 900 wide", after=t)
+        logged(lambda e: e["event"] == "terminal-resize", "the terminal's new size", after=t)
+        n = len(re.findall(r"^\d+ \d+$", seen["a"] or "", re.M))
+        st.send("type", "stty size\r")
+        seen["b"] = screen_until(st, lambda t: len(re.findall(r"^\d+ \d+$", t, re.M)) > n, "the second size")
+    log = steps_run(None, resize, extra={"UB_TEST_SHELL": BASH})
+    sc = [seen.get("a") or "", seen.get("b") or ""]
     sizes = [re.findall(r"^(\d+) (\d+)$", s, re.M) for s in sc]
     check("the shell sees the window's size change",
           len(sizes) == 2 and sizes[0] and sizes[1] and sizes[0][-1] != sizes[1][-1], sizes)
 
     # The user's default shell starts when none is given.
-    log = run_browser(None, ms=4000, extra=script(NEW, (2000, "type", "echo default-$((2+2))\r"), (3000, "screen", "")))
-    sc = screens(log)
-    check("the default shell starts", sc and "default-4" in sc[-1], sc[-1:])
+    seen = {}
+
+    def default(st):
+        if new_terminal(st):
+            st.send("type", "echo default-$((2+2))\r")
+            seen["sc"] = screen_until(st, lambda t: "default-4" in t.replace("echo default-$((2+2))", ""), "the output")
+    log = steps_run(None, default)
+    sc = [seen.get("sc") or ""]
+    check("the default shell starts", "default-4" in sc[-1], sc[-1:])
 
     # A shell that can't start, or ends at once, closes its terminal and
     # says so in the bar if it was an error (D53): see scenario_shell_end.
 
     # Endless output doesn't keep the terminal from responding.
-    log = run_browser(None, ms=9000, extra={
-        "UB_TEST_SHELL": BASH,
-        **script(NEW, (2000, "type", "yes flood\r"), (5000, "type", "\u0003"), (5500, "type", "echo after-$((6*7))\r"),
-                 (8000, "screen", ""))})
-    sc = screens(log)
+    seen = {}
+
+    def flood(st):
+        # Ctrl-C once the flood has drawn 1 MiB (it was 3 s of it, timed);
+        # the echo after it read until its output shows.
+        if not new_terminal(st):
+            return
+        t = st.send("type", "yes flood\r")
+        wait_until(lambda: drawn_since(t) >= 1 << 20, "1 MiB of the flood drawn", alive=CURRENT.get("proc"))
+        st.send("type", "\u0003")
+        st.send("type", "echo after-$((6*7))\r")
+        seen["sc"] = screen_until(st, lambda t: "after-42" in t.replace("echo after-$((6*7))", ""), "the echo after Ctrl-C")
+    log = steps_run(None, flood, extra={"UB_TEST_SHELL": BASH})
+    sc = [seen.get("sc") or ""]
     check("Ctrl-C stops endless output promptly, and the shell responds", sc and "after-42" in sc[-1], sc[-1][-300:] if sc else sc)
 
     # Closing a terminal ends its shell (D53): the page is removed, and its
@@ -1388,39 +1497,45 @@ def close_terminal_run():
             "nav_before": ""}
     before = set(WORK.glob("events-*.log"))
 
-    def watch():
-        hit = wait_for(before, lambda e: e["event"] == "screen" and "SH-PID=" in e["detail"]["text"],
-                       "the shell's PID on its screen")
-        m = re.search(r"SH-PID=(\d+);RDYX", hit["detail"]["text"]) if hit else None
+    def watch(st):
+        # Each step once the one before has shown: e1's shell prints its PID
+        # (read off its screen), two more terminals, e5's shell ends (exit
+        # typed into it, the focused one), row e2 is selected again, the
+        # file is read, then e1 is closed and its shell's end awaited.
+        if not new_terminal(st):
+            return
+        st.send("type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r")
+        text = screen_until(st, lambda t: re.search(r"SH-PID=(\d+);RDYX", t), "the shell's PID")
+        m = re.search(r"SH-PID=(\d+);RDYX", text or "")
         pid = seen["pid"] = int(m.group(1)) if m else None
         if not pid:
             return
         log = latest_log(before)
-        # The file once the select (3.8 s) is handled, before the close (4.6 s).
-        wait_for(before, is_pane_msg("Select"), "the select")
+        if not (new_terminal(st, "e3") and new_terminal(st, "e5")):
+            return
+        t = st.send("type", "exit\r")
+        if not wait_for(before, is_event("entry-stopped", entry="e5"), "e5's shell to end and its page to stop", after=t):
+            return
+        t = st.send("pane", {"type": "select", "row": "e2"})
+        wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2", "row e2 selected", after=t)
         f = data / "navigator.toml"
         seen["nav_before"] = f.read_text() if f.exists() else ""
         state = proc_state(pid)
         seen["proc"].append(("before", state))
         seen["alive_before"] = state is not None and state != "Z"
         # Once the close is handled, the shell's end, seen by its pidfd,
-        # while the browser still runs (it quits at 8 s).
-        if wait_for(before, is_pane_msg("Close"), "the close"):
+        # while the browser still runs.
+        t = st.send("pane", {"type": "close", "page": "e1"})
+        if wait_for(before, is_pane_msg("Close"), "the close", after=t):
             wait_until(lambda: proc_state(pid) in (None, "Z"), "the closed terminal's shell to end", pids=[pid])
         state = proc_state(pid)
         seen["proc"].append(("after", state))
         seen["gone_after"] = state is None or state == "Z"
         seen["browser_running"] = log is not None and not any(e["event"] == "exit" for e in events(log))
-    log = run_browser(None, ms=8000, data_dir=data, during=watch, extra={
-        "UB_TEST_SHELL": BASH,
-        **script(NEW,
-                 (2000, "type", "printf 'SH%s=%s;RDY%s\\n' -PID $$ X\r"),
-                 (2600, "screen", ""),
-                 (2800, "pane", {"type": "new"}),
-                 (3000, "pane", {"type": "new"}),
-                 (3400, "type", "exit\r"),
-                 (3800, "pane", {"type": "select", "row": "e2"}),
-                 (4600, "pane", {"type": "close", "page": "e1"}))})
+        # What the close did to the views, before the exit.
+        wait_for(before, is_event("entry-stopped", entry="e1"), "e1 to stop", after=t)
+        wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] is None, "the empty view", after=t)
+    log = steps_run(None, watch, data_dir=data, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
     arr = arranges(ev)
     f = data / "navigator.toml"
@@ -1478,44 +1593,55 @@ def end_shell(fifo, pid):
 
 
 def shell_end_run(label, shell, pidfile=None, fifo=None):
-    """One terminal, made by New at start, whose shell ends by itself. A
+    """One terminal, made by New, whose shell ends by itself. A
     shell-end.sh shell (with `pidfile` and `fifo`) is told to end once its
-    terminal has been seen showing it running (the screen step at 2.2 s).
-    The steps after that observe: the focused terminal's text (5.5 s), a bar
-    notice that has nothing to do with the shell (typing a non-address,
-    5.7 s: a control that bar notices are seen at all), then the pane's
-    second New (6.2 s: a control that the browser still handles messages).
-    Returns what was observed; `pre` is the events before the second New."""
+    terminal has been seen showing it running. The steps after the end
+    observe, each once the one before has been handled: the focused
+    terminal's text (a screen step, which a terminal that has gone doesn't
+    answer), a bar notice that has nothing to do with the shell (typing a
+    non-address: a control that bar notices are seen at all), then the
+    pane's second New (a control that the browser still handles messages),
+    and once its terminal has started (and, for a shell that ends at once,
+    ended too), a last screen step. Returns what was observed; `pre` is the
+    events before the second New."""
     data = WORK / f"end-{time.time_ns()}"
     seen = {"pid": None, "proc": [], "alive_before": False, "gone_after": False}
     before = set(WORK.glob("events-*.log"))
 
-    def watch():
-        # The shell-end.sh shell's PID, read and checked as soon as it is
-        # written; it is ended once its terminal has shown it running.
+    def watch(st):
         start = time.time()
-        if not pidfile:
+        t = st.send("pane", {"type": "new"})
+        if not wait_for(before, is_event("entry-opened", entry="e1"), "New's terminal", after=t):
             return
-        seen["pid"] = pid = shell_pid(pidfile)
-        if not pid:
+        if pidfile:
+            # The shell-end.sh shell's PID, read and checked as soon as it is
+            # written; it is ended once its terminal has shown it running.
+            seen["pid"] = pid = shell_pid(pidfile)
+            if not pid:
+                return
+            s = proc_state(pid)
+            seen["proc"].append(("before", round(time.time() - start, 1), s))
+            seen["alive_before"] = s is not None and s != "Z"
+            wait_for(before, is_event("terminal-ready", entry="e1"), "the terminal to be ready")
+            seen["running_screen"] = screen_until(st, lambda text: "SHELL-END-RUNNING" in text,
+                                                  "the terminal to show the shell running")
+            end_shell(fifo, pid)
+            s = proc_state(pid)
+            seen["proc"].append(("after", round(time.time() - start, 1), s))
+            seen["gone_after"] = s is None or s == "Z"
+        if not wait_for(before, is_event("entry-stopped", entry="e1"), "the terminal to close"):
             return
-        s = proc_state(pid)
-        seen["proc"].append(("before", round(time.time() - start, 1), s))
-        seen["alive_before"] = s is not None and s != "Z"
-        wait_for(before, lambda e: e["event"] == "screen" and "SHELL-END-RUNNING" in e["detail"]["text"],
-                 "the terminal to show the shell running")
-        end_shell(fifo, pid)
-        s = proc_state(pid)
-        seen["proc"].append(("after", round(time.time() - start, 1), s))
-        seen["gone_after"] = s is None or s == "Z"
-    log = run_browser(None, ms=8000, data_dir=data, during=watch, extra={
-        "UB_TEST_SHELL": shell,
-        **script(NEW,
-                 (2200, "screen", ""),
-                 (5500, "screen", ""),
-                 (5700, "bar", {"type": "navigate", "input": "hello"}),
-                 (6200, "pane", {"type": "new"}),
-                 (7200, "screen", ""))})
+        st.send("screen")  # no terminal is focused now: nothing answers
+        t = st.send("bar", {"type": "navigate", "input": "hello"})
+        wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"].startswith(NOT_AN_ADDRESS),
+                 "the bar's notice", after=t)
+        t = st.send("pane", {"type": "new"})
+        if not wait_for(before, is_event("entry-opened", entry="e3"), "the second New's terminal", after=t):
+            return
+        if not pidfile:  # its shell ends at once too
+            wait_for(before, is_event("entry-stopped", entry="e3"), "the second terminal to close", after=t)
+        st.send("screen")
+    log = steps_run(None, watch, data_dir=data, extra={"UB_TEST_SHELL": shell})
     ev = events(log)
     news = [i for i, e in enumerate(ev) if e["event"] == "pane-message" and e["detail"]["message"] == "New"]
     i_new = news[1] if len(news) > 1 else None
@@ -1531,7 +1657,8 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         "ended": i_end is not None,
         "stopped": [e["detail"]["entry"] for e in pre if e["event"] == "entry-stopped"],
         "last_arrange": arr[-1] if arr else None,
-        "early_screen": [e["detail"]["text"] for e in pre if e["event"] == "screen"][:1],
+        # The screen read until it showed the shell running (screen_until).
+        "early_screen": [seen.get("running_screen")] if seen.get("running_screen") else [],
         "dead_screens": [e["detail"]["text"][-120:] for e in after_end
                          if e["event"] == "screen" and e["detail"]["entry"] == "e1"],
         "shell_notices": [n for n in notices if not n.startswith(NOT_AN_ADDRESS)],
@@ -1576,7 +1703,7 @@ def scenario_shell_end():
                   r["pid"] is not None and r["alive_before"], r["proc"])
         check(f"control ({label}): a bar notice (a typed non-address) is seen after the end",
               r["control_notice"], r["shell_notices"])
-        check(f"control ({label}): the browser ran to its scheduled exit", r["ran_to_exit"], [])
+        check(f"control ({label}): the browser ran to its exit (the harness's exit step)", r["ran_to_exit"], [])
         # Claim 1: it closes as the close button does: the page is removed
         # (D41), and as its row was the selected one, the empty view shows.
         la = r["last_arrange"]
@@ -1600,7 +1727,7 @@ def scenario_shell_end():
         # Claim 3: no automatic replacement. Before the second New, only the
         # first New's terminal was made; the second makes exactly one more
         # (whose shell ends the same way, and isn't replaced either).
-        check(f"{label}: no terminal is made automatically (only the first New's, through 6.2 s)",
+        check(f"{label}: no terminal is made automatically (only the first New's, until the second New)",
               r["opened_pre"] == ["e1"], r["opened_pre"])
         check(f"control ({label}): the pane's second New is handled afterwards and makes one terminal",
               r["new_handled"] and r["opened_post"][:1] == ["e3"], r["opened_post"])
