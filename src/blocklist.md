@@ -81,8 +81,21 @@ What we changed, and why:
   likewise `$domain=b.com|a.com` and `$domain=a.com|~b.com`, when the hashes
   sort that way). Ours compares the parts, so a `$badfilter` cancels only
   the filter it repeats. This changes which rules some lists give; today's
-  EasyList and EasyPrivacy give the same rules either way. Whether to keep
-  it is open (the Human's ruling).
+  EasyList and EasyPrivacy give the same rules either way (D117).
+- **Filters that can match nothing are skipped** (D119). A filter for
+  neither party (`$third-party,~third-party`), or with every type a request
+  can have negated, never matches in Brave's engine, but Brave's converter
+  writes a rule for it with an empty `load-type` or `resource-type`, which
+  in WebKit means every one: a rule blocking every load its pattern
+  matches. Here such a filter is unconvertible (`NoParty`, `NoRequestType`),
+  as is one with no scheme. `can_match` below has the check.
+- **Filters with a site name WebKit can't read are skipped** (D120). WebKit
+  compiles a rule set all or nothing, and reads each `if-domain` and
+  `unless-domain` name as part of a regular expression (see
+  `webkit_reads_site_name`). Brave writes names such as `a^b.com`,
+  `esports.|gg`, `(x.com` and an empty one (from `~,##.ad`), and one such
+  line makes WebKit refuse the whole set, switching blocking off. Here that
+  filter is unconvertible (`SiteNameWebKitCantRead`).
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -1630,8 +1643,10 @@ fn ignore_previous_fp_documents() -> CbRule {
 
 Each reason a parsed filter can't be one of WebKit's rules (Brave's
 `CbRuleCreationFailure`, less the reasons that come only from parts left
-out, plus `InvalidDomain` and `NoScheme`, the two fixed crashes). As with
-parsing, any of them skips the filter.
+out, plus `InvalidDomain` and `NoScheme`, the two fixed crashes, and the
+filters this file skips where Brave doesn't: `NoParty` and `NoRequestType`
+(D119) and `SiteNameWebKitCantRead` (D120). As with parsing, any of them
+skips the filter.
 
 ```rust
 #[derive(Debug, PartialEq)]
@@ -1654,6 +1669,59 @@ enum Unconvertible {
     InvalidDomain,
     // A filter for no scheme (`|ws://$~websocket`). Brave panicked here too.
     NoScheme,
+    // A filter for neither party (`$third-party,~third-party`), D119.
+    NoParty,
+    // A filter for no type of request (every type negated), D119.
+    NoRequestType,
+    // A site name WebKit can't read as written (`a^b.com`, an empty one),
+    // D120.
+    SiteNameWebKitCantRead,
+}
+```
+
+### What WebKit can compile, and what can match
+
+WebKit compiles a rule set all or nothing: one rule it refuses, and it
+refuses them all, which would switch blocking off. WebKitGTK 2.52.6 turns
+each `if-domain` and `unless-domain` name into a regular expression
+(`ContentExtensionParser.cpp`, `getDomainList`): it refuses an empty name
+and one that isn't lowercase ASCII, drops a leading `*` (meaning
+subdomains too), escapes `\ { } [ . ? * $`, and compiles the rest with its
+own regular-expression subset. So `^`, `|`, `(`, `)` and `+` in a name are
+read as syntax, not as the name: `^` and `|` it never accepts, and the
+others it refuses, or reads as something else (`a+b.com` matches `aab.com`),
+depending on where they are. A real site name has none of them. So a name
+is kept only if it is non-empty, lowercase ASCII and free of those five;
+checking only what fails to compile would mean rebuilding WebKit's
+regular-expression parser, and would keep names WebKit misreads. Compiled
+with WebKitGTK 2.52.6, every other printable ASCII character but capitals
+was accepted at the start, middle and end of a name, with and without the
+leading `*`.
+
+```rust
+fn webkit_reads_site_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase() && !b"^|()+".contains(&b))
+}
+```
+
+A network filter can contradict itself so that it matches no request: one
+for neither party, for no type of request, or for no scheme (D119). Brave's
+engine never matches it, but in WebKit's rules an empty party or type list
+means every one, so it would block every load its pattern matches. It is
+unconvertible. (A filter for documents only names a type, so it isn't one
+of these; it gives an empty type list, as Brave's does.)
+
+```rust
+fn can_match(v: &NetworkFilter) -> Result<(), Unconvertible> {
+    use NetworkFilterMask as M;
+    if !v.mask.intersects(M::THIRD_PARTY | M::FIRST_PARTY) {
+        return Err(Unconvertible::NoParty);
+    }
+    if !v.mask.intersects(M::FROM_ALL_TYPES) {
+        return Err(Unconvertible::NoRequestType);
+    }
+    scheme(v).map(|_| ())
 }
 ```
 
@@ -1823,6 +1891,9 @@ fn from_options(v: &NetworkFilter) -> Result<(Option<Vec<String>>, Option<Vec<St
     if any_invalid && if_domain.is_empty() && unless_domain.is_empty() {
         return Err(Unconvertible::FromNotSupported);
     }
+    if !if_domain.iter().chain(&unless_domain).all(|name| webkit_reads_site_name(name)) {
+        return Err(Unconvertible::SiteNameWebKitCantRead);
+    }
 
     let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
     Ok((non_empty(if_domain), non_empty(unless_domain)))
@@ -1872,7 +1943,8 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
 ```
 
 A network filter as rules. Options that change a response, or that have
-no WebKit rule, refuse it. An exception undoes; anything else blocks. A
+no WebKit rule, refuse it, and so does a filter that can match nothing.
+An exception undoes; anything else blocks. A
 filter for frames among other types and no party is split in two, as Brave
 splits it: a rule for the other types, and one for frames from third
 parties only, so that a page's own frames aren't blocked.
@@ -1892,6 +1964,7 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     if v.is_removeparam() {
         return Err(Unconvertible::NetworkRemoveparamUnsupported);
     }
+    can_match(v)?;
 
     let load_type = if v.mask.contains(M::THIRD_PARTY | M::FIRST_PARTY) {
         vec![]
@@ -1958,7 +2031,10 @@ any URL (Brave's `TryFrom<CosmeticFilter> for CbRule`). Its sites are read
 again from the line and written as punycode; a site IDNA refuses is
 dropped, as Brave drops it (which leaves a rule that had only such sites
 applying everywhere). Entities and AdGuard's regular expressions can't be
-WebKit sites, so a filter with only those is refused. An exception
+WebKit sites, so a filter with only those is refused, and so is a filter
+with a site name WebKit can't read (D120). A selector WebKit can't parse
+needs no check here: WebKit skips that one rule and keeps the rest
+(`ContentExtensionParser.cpp`, `loadAction`). An exception
 (`#@#`) becomes the same hiding rule with its sites in `unless-domain`:
 hidden everywhere except there.
 
@@ -1988,6 +2064,9 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
 
     if any_unsupported && hostnames_vec.is_empty() && not_hostnames_vec.is_empty() {
         return Err(Unconvertible::CosmeticEntitiesUnsupported);
+    }
+    if !hostnames_vec.iter().chain(&not_hostnames_vec).all(|name| webkit_reads_site_name(name)) {
+        return Err(Unconvertible::SiteNameWebKitCantRead);
     }
 
     let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
