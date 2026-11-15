@@ -731,6 +731,15 @@ pub fn load_url(view: &WebView, url: &str) -> wry::Result<()> {
 }
 ```
 
+`in_own_full_screen_window` is always no on Linux: WebKitGTK makes the
+main window full screen and never moves a view out of it (D66).
+
+```rust
+pub fn in_own_full_screen_window(_view: &WebView) -> bool {
+    false
+}
+```
+
 `is_loading` is the engine's own answer to whether a view is loading:
 from the start of a load until it has finished or failed. `main.rs` asks
 it whenever it shows the page.

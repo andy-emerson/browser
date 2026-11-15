@@ -52,6 +52,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
+`in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and

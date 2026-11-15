@@ -365,6 +365,27 @@ ends, doesn't disturb where WebKit puts the view back.
 pub const FULL_SCREEN_OWN_WINDOW: bool = true;
 ```
 
+`in_own_full_screen_window` is WebKit's answer, at the moment it is asked,
+to whether it holds a view for full screen: entering, in, or leaving it.
+`main.rs` asks it before placing or focusing a view, rather than going by
+the last `FullScreen` event it handled, because events arrive through the
+event loop's queue and can be out of date by then. In the first macOS
+check a page left full screen and at once asked to go back in; by the time
+`main.rs` handled the `Left`, WebKit had already taken the view out of the
+window again, and placing it made wry's `set_bounds` panic. Before macOS
+13, where there is no `fullscreenState`, it says no.
+
+```rust
+pub fn in_own_full_screen_window(view: &WebView) -> bool {
+    let webview = view.webview();
+    if !webview.respondsToSelector(sel!(fullscreenState)) {
+        return false;
+    }
+    let state: isize = unsafe { msg_send![&*webview, fullscreenState] };
+    state != 0
+}
+```
+
 ```rust
 pub struct FullScreenWatch {
     observer: Retained<UrlObserver>,

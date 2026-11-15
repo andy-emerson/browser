@@ -483,8 +483,8 @@ A resize arranges the views for the window's new size. For the tests, it
 also logs that size with the bounds the bar and the selected row's left (or
 only) view actually got; that is worked out only when logging is on, so a
 plain build, where it never is, does none of it. A page in a full-screen
-window of WebKit's own (`FULL_SCREEN_OWN_WINDOW`) has no bounds in this
-window, so none are logged for it.
+window of WebKit's own (`wrapper::in_own_full_screen_window`) has no bounds
+in this window, so none are logged for it.
 
 ```rust
 impl Browser {
@@ -497,8 +497,8 @@ impl Browser {
                 .rows
                 .shown()
                 .first()
-                .filter(|id| !(wrapper::FULL_SCREEN_OWN_WINDOW && self.full_screen.as_ref() == Some(*id)))
                 .and_then(|id| self.running.get(id))
+                .filter(|r| !wrapper::in_own_full_screen_window(r.view()))
                 .and_then(|r| applied_bounds(&self.window, r.view()));
             testlog::write(
                 "layout",
@@ -1117,8 +1117,10 @@ and the focused page is given the keyboard.
 While a page of the selected row is full screen in the main window (on
 Linux), the views are arranged for that instead (`arrange_full_screen`,
 under "Full screen"). Where the engine moves it to a window of its own (on
-macOS, `wrapper::FULL_SCREEN_OWN_WINDOW`), the layout stays as it is and
-that page's view is left alone (`place_pages`).
+macOS, `wrapper::FULL_SCREEN_OWN_WINDOW`), the layout stays as it is, and
+a view the engine holds at that moment (`wrapper::in_own_full_screen_window`)
+is neither placed nor focused: WebKit's answer now, not the last event
+handled, which may be out of date.
 
 ```rust
 impl Browser {
@@ -1146,7 +1148,8 @@ impl Browser {
                 "area": rect_json(Some(a.area)), "left": rect_json(a.left), "right": rect_json(a.right),
             },
         );
-        if let Some((page, running)) = focus.and_then(|f| self.running.get(&f).map(|r| (f, r))) {
+        let focused = focus.and_then(|f| self.running.get(&f).map(|r| (f, r)));
+        if let Some((page, running)) = focused.filter(|(_, r)| !wrapper::in_own_full_screen_window(r.view())) {
             running.focus();
             testlog::event!("focus", { "page": page, "dimmed": dimmed });
         }
@@ -1186,7 +1189,7 @@ impl Browser {
 
     fn place_pages(&self, shown: &[String], places: [Option<Rect>; 2], area: Rect, focus: Option<&String>) {
         for (id, running) in &self.running {
-            if wrapper::FULL_SCREEN_OWN_WINDOW && self.full_screen.as_ref() == Some(id) {
+            if wrapper::in_own_full_screen_window(running.view()) {
                 continue;
             }
             match shown.iter().position(|s| s == id).and_then(|i| places[i]) {
