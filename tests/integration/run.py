@@ -2993,10 +2993,11 @@ def window_origin(wid):
 DRAG_START = 45
 
 
-def press_and_begin(x, y, path):
+def press_and_begin(x, y, path, start=DRAG_START):
     """Presses button 1 at screen point (x, y) and moves along `path` (a list
-    of points); once the pointer is DRAG_START past the press along x or y
-    (a drag shorter than that is never waited for), waits for the
+    of points); once the pointer is `start` px past the press along x or y
+    (DRAG_START, or less for an element WebKit drags sooner than a link; a
+    drag shorter than that is never waited for), waits for the
     drag to begin: its source shows the drag's icon, a top-level window the
     X server reports mapped. The rest of the path is moved along after
     that, so the drag sees it (events reach the source in order). Returns
@@ -3009,7 +3010,7 @@ def press_and_begin(x, y, path):
     began = None
     for px, py in path:
         xdo("mousemove", str(px), str(py))
-        if began is None and max(abs(px - x), abs(py - y)) > DRAG_START:
+        if began is None and max(abs(px - x), abs(py - y)) > start:
             began = wait_until(lambda: any(k == "mapped" for _, k, _ in XCONN.windows[since:]),
                                "the drag to begin (its icon shown)", x=True)
             if not began:
@@ -3031,13 +3032,17 @@ def release_and_end(since):
     return bool(wait_until(ended, "the drag to end (its icon gone)", x=True))
 
 
-def drag(x1, y1, x2, y2):
+def drag(x1, y1, x2, y2, start=DRAG_START):
     """A real pointer drag on the screen, in 20 steps, as spike T1 made: the
-    press, the moves (waiting for the drag to begin), a last move of one
-    pixel (so the drag sees a motion at its end), and the release, waiting
-    for the drag to end. Returns whether it began and ended."""
+    press, the moves (waiting for the drag to begin, see press_and_begin),
+    a last move of one pixel (so the drag sees a motion at its end), and
+    the release, waiting for the drag to end. Returns whether it began and
+    ended."""
     path = [(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20) for i in range(1, 21)] + [(x2, y2 + 1)]
-    return release_and_end(press_and_begin(x1, y1, path))
+    return release_and_end(press_and_begin(x1, y1, path, start))
+
+
+PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not links: WebKit drags them past 3 px
 
 
 def scenario_outside_drops():
@@ -3205,12 +3210,17 @@ def scenario_bar_buttons():
     before = set(WORK.glob("events-*.log"))
 
     def drive():
+        # The click once the bar has been told the slow page is loading (its
+        # button is then Stop): the bar's page has its state before the click
+        # reaches it, as the browser sends the state before it handles the
+        # click.
         wid = window_id()
-        if wid and wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"], 15):
-            time.sleep(0.5)
+        msg = wid and wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"],
+                               "the slow page to be typed")
+        if msg and wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is True,
+                            "the bar to show the slow page loading", after=msg["t"]):
             seen["t_action"] = time.time()
             xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS["stop"]), "click", "1")
-            time.sleep(0.3)
             xdo("mousemove", "--window", wid, "600", "500")  # off the button, so a hover doesn't linger
     ev = events(run_browser(None, ms=11000, during=drive, extra=script(*steps)))
     t_msg = next((e["t"] for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == "Stop"), None)
@@ -3262,35 +3272,72 @@ def is_bar_msg(text):
 
 
 class ProcWatch:
-    """Polls a shell's PID file and the PID's state every 50 ms, in a
-    thread, so a scenario can ask what the state was at a given time."""
+    """Watches a shell's PID file and the process it names, in a thread, so
+    a scenario can ask whether the shell was alive at a given time: its
+    state is recorded when the kernel reports the PID file written, and
+    again when its pidfd reports the process ended. `states` holds (time,
+    state letter or None)."""
 
     def __init__(self, pidfile):
         import threading
-        self.pidfile, self.pid, self.states, self.stop = pidfile, None, [], False
+        self.pidfile, self.pid, self.states = pidfile, None, []
+        self.stop_r, self.stop_w = os.pipe()
+        self.files = waiting.Files(pidfile.parent)
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
     def run(self):
-        while not self.stop:
-            if self.pid is None and self.pidfile.exists() and self.pidfile.read_text().strip():
-                self.pid = int(self.pidfile.read_text().strip())
-            if self.pid:
-                self.states.append((time.time(), proc_state(self.pid)))
-            time.sleep(0.05)
+        class Stop:  # the pipe `done` writes to
+            def fileno(s):
+                return self.stop_r
+
+            def drain(s):
+                return False
+        stop = Stop()
+
+        def pid_written():
+            if select_ready(self.stop_r):
+                return "stop"
+            text = self.pidfile.read_text().strip() if self.pidfile.exists() else ""
+            return int(text) if text else None
+        got = waiting.wait(pid_written, 3600, [self.files, stop])
+        if not isinstance(got, int):
+            return
+        self.pid = got
+        self.states.append((time.time(), proc_state(got)))
+        with waiting.Exit(got) as end:
+            waiting.wait(lambda: end.ended() or select_ready(self.stop_r), 3600, [end, stop])
+            if end.ended():
+                self.states.append((time.time(), proc_state(got)))
 
     def at(self, t):
-        """Whether the shell was alive at time t: True, False, or None (no sample)."""
+        """Whether the shell was alive at time t: True, False, or None (not
+        yet seen)."""
         before = [s for tt, s in self.states if t is not None and tt <= t]
         if not before:
             return None
         return before[-1] is not None and before[-1] != "Z"
 
+    def ended(self):
+        """Waits for the shell's process to end (the PID file written first)."""
+        pid = self.pid or shell_pid(self.pidfile)
+        return pid and wait_until(lambda: proc_state(pid) in (None, "Z"), "the shell to end", pids=[pid])
+
     def done(self):
-        self.stop = True
-        self.thread.join(timeout=2)
+        os.write(self.stop_w, b"x")
+        self.thread.join(timeout=WAIT)
+        self.files.close()
+        os.close(self.stop_r)
+        os.close(self.stop_w)
         if self.pid and proc_state(self.pid) not in (None, "Z"):
             os.kill(self.pid, 9)  # leave no stray process if the browser didn't end it
+
+
+def select_ready(fd):
+    """Whether the file descriptor `fd` has something to read now (a check,
+    not a wait)."""
+    import select
+    return bool(select.select([fd], [], [], 0)[0])
 
 
 T9_LEFT, T9_RIGHT = "http://localhost:8080/t9-left", "http://localhost:8080/t9-right"
@@ -3304,7 +3351,7 @@ def focused_page_run(kind):
     another address is typed. Returns what was observed."""
     reset_server_log()
     data = WORK / f"t9-{kind}-{time.time_ns()}"
-    pidfile = WORK / f"t9-pid-{time.time_ns()}"
+    pidfile, fifo = WORK / f"t9-pid-{time.time_ns()}", end_fifo()  # nothing ends it but its terminal
     right = ("e3", T9_RIGHT, "page") if kind == "web" else ("e3", "", "terminal")
     write_rows(data, [("e2", ("e1", T9_LEFT, "page"), None), ("e4", right, None)])
     steps = [(300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
@@ -3314,27 +3361,34 @@ def focused_page_run(kind):
     watch = ProcWatch(pidfile) if kind == "terminal" else None
 
     def drive():
+        # Each step once the browser has logged the one before: the pair
+        # shown, each click's focus, each typed address's load. Over the
+        # terminal, the typed address must end its shell, which is waited
+        # for, so the quit at the end can't be what ended it.
         wid = window_id()
-        right_ready = (lambda: wait_for(before, loaded("e3"), 12)) if kind == "web" else \
-            (lambda: wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] == "e3", 12))
-        ok = wait_for(before, loaded("e1"), 12) and right_ready()
+        right_ready = (lambda: wait_for(before, loaded("e3"), "e3 to load")) if kind == "web" else \
+            (lambda: wait_for(before, is_event("terminal-ready", entry="e3"), "the terminal e3 to be ready"))
+        ok = wait_for(before, loaded("e1"), "e1 to load") and right_ready() and bar_ready() \
+            and wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"],
+                         "the pair e1 | e3 shown")
         seen["ready"] = bool(ok)
         if not wid or not ok:
             return
-        time.sleep(1.5)
+        t = time.time()
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-        time.sleep(1.5)
+        wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=t)
         screenshot(f"t9-{kind}-right-focused")
-        type_address(wid, T9_TYPED_R.split("//")[1])
-        time.sleep(2.5)
+        type_and_wait(wid, T9_TYPED_R.split("//")[1])
+        if watch:
+            watch.ended()
+        t = time.time()
         xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
-        time.sleep(1.5)
-        type_address(wid, T9_TYPED_L.split("//")[1])
-        time.sleep(2.0)
+        wait_for(before, is_event("focus", page="e1"), "the click to focus e1", after=t)
+        type_and_wait(wid, T9_TYPED_L.split("//")[1])
         screenshot(f"t9-{kind}-end")
     try:
         log = run_browser(None, ms=15000, data_dir=data, during=drive, stop_after=True, extra={
-            "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pidfile} 30 status 0", **script(*steps)})
+            "UB_TEST_SHELL": shell_end(pidfile, fifo), **script(*steps)})
     finally:
         if watch:
             watch.done()
@@ -3437,25 +3491,35 @@ def focused_history_run():
     seen = {}
 
     def drive():
+        # Each press once the one before has loaded its page; the first once
+        # the pair is shown and the bar has been sent e3's state (its
+        # buttons enabled as e3's history allows: the bar's page has that
+        # state before the click reaches it).
         wid = window_id()
         if not wid:
             return
-        hit = wait_for(before, is_pane_msg("Pair"), 15) and wait_for(before, loaded("e1"), 5)
+        pair = wait_for(before, is_pane_msg("Pair"), "the pair") and wait_for(before, loaded("e1"), "e1 to load")
+        hit = pair and wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == H_B2,
+                                "the bar to show e3's page", after=pair["t"])
         seen["ready"] = bool(hit)
         if not hit:
             return
-        time.sleep(1.5)
-        for button in ["back", "forward", "reload"]:
+
+        def press(button, name, url):
+            t = time.time()
             xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS[button]), "click", "1")
-            time.sleep(0.3)
             xdo("mousemove", "--window", wid, "600", "500")
-            time.sleep(1.7)
+            if wait_for(before, is_event("chrome-message", message=name), f"the bar's {name}", after=t):
+                wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                         and e["detail"]["url"] == url, f"{url} to load after {name}", after=t)
+        press("back", "Back", H_B1)
+        press("forward", "Forward", H_B2)
+        press("reload", "Reload", H_B2)
+        t = time.time()
         xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
-        time.sleep(1.5)
-        xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS["back"]), "click", "1")
-        time.sleep(0.3)
-        xdo("mousemove", "--window", wid, "600", "500")
-        time.sleep(1.5)
+        wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == H_A2,
+                 "the click to focus e1, and the bar to show its page", after=t)
+        press("back", "Back", H_A1)
     log = run_browser(None, ms=18000, data_dir=data, during=drive, stop_after=True, extra=script(*steps))
     return events(log), seen
 
@@ -3595,15 +3659,16 @@ def scenario_pane_ui():
             return pane_point(seen["rects"], bo, label, ub, fx, fy)
 
         def click(p, name):
+            # The next step waits for the pane's next answer (pane-rects),
+            # which comes after the click has been handled.
             if p:
                 seen["acts"].append((name, time.time()))
                 xdo("mousemove", *map(str, p), "click", "1")
-                time.sleep(0.3)
 
         def drag_from(src, dst, name):
             if src and dst:
                 seen["acts"].append((name, time.time()))
-                drag(*src, *dst)
+                drag(*src, *dst, start=PANE_DRAG_START)
 
         if not rects("start"):
             return
@@ -3767,18 +3832,18 @@ def scenario_pane_ui_refresh():
             return pane_point(seen["rects"], bo, label, ub, fx, fy)
 
         def press(p):
-            xdo("mousemove", *map(str, p))
-            time.sleep(0.3)
-            xdo("mousedown", "1")
-            time.sleep(0.2)
-            for i in range(1, 6):  # start the drag: a few small moves down
-                xdo("mousemove", str(p[0]), str(p[1] + 4 * i))
-                time.sleep(0.05)
+            # Start the drag with a few small moves down, and wait for it to
+            # begin; the moves after it reach the drag in order.
+            return press_and_begin(*p, [(p[0], p[1] + 4 * i) for i in range(1, 6)], PANE_DRAG_START)
 
         def glide(p, q, steps=10):
             for i in range(1, steps + 1):
                 xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
-                time.sleep(0.05)
+
+        def redraws(n, after):
+            # The pane redraws when it is sent a new state (the title timer).
+            wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
+                       f"{n} redraws of the pane", alive=CURRENT.get("proc"))
 
         # A.
         if not rects("a"):
@@ -3787,20 +3852,19 @@ def scenario_pane_ui_refresh():
         if not g:
             return
         seen["t"]["a"] = time.time()
-        press(g)
+        since = press(g)
         mid = at("a", "row e4", 0.5, 0.5)
         if mid:
             glide((g[0], g[1] + 20), mid)
         # Hold (over row e4) through the scripted move, then find e2 where it now is.
-        wait_for(before, is_pane_msg('Move { row: "e2"'), 6)
+        wait_for(before, is_pane_msg('Move { row: "e2"'), "the scripted move of e2")
         rects("a-held")
         dst = at("a-held", "row e2", 0.5, 0.8)
         if dst and mid:
             glide(mid, dst)
-            time.sleep(0.6)  # over e2's lower half, through two redraws
+            redraws(2, time.time())  # over e2's lower half, through two redraws
         seen["t"]["a-drop"] = time.time()
-        xdo("mouseup", "1")
-        time.sleep(0.8)
+        release_and_end(since)
         rects("a-after")
         screenshot("t10-refresh-a")
         # B.
@@ -3810,16 +3874,14 @@ def scenario_pane_ui_refresh():
         if not (g and over):
             return
         seen["t"]["b"] = time.time()
-        press(g)
+        since = press(g)
         glide((g[0], g[1] + 20), over)
         rects("b-held")
         screenshot("t10-refresh-b-held")
         off = (bo[0] + 700, bo[1] + 500)
         glide(over, off)
-        time.sleep(0.4)
         seen["t"]["b-release"] = time.time()
-        xdo("mouseup", "1")
-        time.sleep(0.8)
+        release_and_end(since)
         rects("b-after")
         screenshot("t10-refresh-b-after")
         # C.
@@ -3827,7 +3889,7 @@ def scenario_pane_ui_refresh():
         g, dst = at("c", "grip e4"), at("c", "row e8", 0.5, 0.2)
         if g and dst:
             seen["t"]["c"] = time.time()
-            drag(*g, *dst)
+            drag(*g, *dst, start=PANE_DRAG_START)
         rects("c-after")
         seen["t"]["end"] = time.time()
 
@@ -3906,26 +3968,57 @@ DIVIDER_WIDTH, MIN_PAGE_WIDTH = 6, 200  # ui.md
 WIN_W, WIN_H = 1200, 800                # the window main.md opens
 
 
-def pointer_drag(xs, y, record):
+def split_at(x):
+    """Where a drag of the divider to window x puts the left page's width:
+    the divider centred on the pointer, no page narrower than MIN_PAGE_WIDTH."""
+    return max(MIN_PAGE_WIDTH, min(WIN_W - DIVIDER_WIDTH - MIN_PAGE_WIDTH, x - DIVIDER_WIDTH // 2))
+
+
+def split_now():
+    """The left page's width in the latest launch's last arrange of a pair."""
+    arr = [a for a in arranges(events(CURRENT["log"])) if len(a["shown"]) == 2 and isinstance(a["left"], list)]
+    return arr[-1]["left"][2] if arr else None
+
+
+def pointer_drag(xs, y, record, follows=True):
     """A real drag with the mouse held: presses at window x xs[0], moves to
     each of xs[1:] in turn, and releases. Window coordinates are made screen
     coordinates by the caller (`record["origin"]`). Appends (time, x) for
-    each position reached, and returns (time pressed, time released)."""
+    each position reached, and returns (time pressed, time released).
+
+    With `follows` (a drag of the divider), each move that should move the
+    split waits for the browser to log the views arranged there, so every
+    position is a motion of its own (motions sent faster are merged); a
+    move to where the split already is waits for nothing (the browser
+    arranges only when the split moves). Without it, nothing is waited for:
+    the caller makes sure the drag was handled (`input_handled`)."""
     ox, oy = record["origin"]
     xdo("mousemove", str(ox + xs[0]), str(oy + y))
-    time.sleep(0.3)
     t_down = time.time()
     xdo("mousedown", "1")
-    time.sleep(0.2)
     for x in xs[1:]:
+        t = time.time()
         xdo("mousemove", str(ox + x), str(oy + y))
         record["moves"].append((time.time(), x))
-        time.sleep(0.15)
-    time.sleep(0.3)
+        if follows and split_at(x) != split_now():
+            logged(lambda e: e["event"] == "arrange" and len(e["detail"]["shown"]) == 2
+                   and isinstance(e["detail"]["left"], list) and e["detail"]["left"][2] == split_at(x),
+                   f"the split to follow the pointer to x {x}", after=t)
     t_up = time.time()
     xdo("mouseup", "1")
-    time.sleep(0.8)
     return t_down, t_up
+
+
+def input_handled(wid, page="e3", at=R_PAIR):
+    """Makes sure the browser has handled every pointer event sent so far:
+    a click on page `page` (the right page of a pair, at `at`) is logged
+    when the browser handles it, and it handles the X server's events in
+    order. The click moves the focus to that page and arranges the views
+    again, the split unchanged. Returns the time it was sent."""
+    t = time.time()
+    xdo("mousemove", "--window", wid, *map(str, at), "click", "1")
+    logged(is_event("view-clicked", page=page), f"the click on {page}", after=t)
+    return t
 
 
 def scenario_divider():
@@ -3952,40 +4045,48 @@ def scenario_divider():
     available = WIN_W - DIVIDER_WIDTH
 
     def drive():
+        # Each move of a drag waits for the split to follow it (pointer_drag);
+        # each reading of the screen waits for it to show the pages as the
+        # check expects, read again at each redraw.
         wid = window_id()
-        ok = wid and wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)
-        if not ok:
+        ok = wid and wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")
+        arr = ok and wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
+                              and isinstance(e["detail"]["left"], list), "the pair e1 | e3 shown")
+        if not arr:
             return
-        time.sleep(1.5)
         seen["origin"] = window_origin(wid)
         if not seen["origin"]:
             return
-        arr = [a for a in arranges(events(latest_log(before))) if a["shown"] == ["e1", "e3"]]
-        left = arr[-1]["left"] if arr else None
+        left = arr["detail"]["left"]
         if not (isinstance(left, list) and len(left) == 4):
             return
         x0 = left[0] + left[2] + DIVIDER_WIDTH // 2  # the divider's centre
+
+        def screen(points, hues):
+            return shows(lambda: rgb_at(wid, points), lambda v: [hue(c) for c in v] == hues,
+                         f"the screen to show {hues} at {points}")
         seen["file_before"] = (file_stat(f), f.read_text() if f.exists() else "")
-        seen["rgb_before"] = rgb_at(wid, [(700, y), (500, y)])
+        seen["rgb_before"] = screen([(700, y), (500, y)], ["blue", "red"])
         screenshot("divider-start")
         # 1. Right, from the divider into the right page, 20 px at a time.
         seen["drags"]["right"] = pointer_drag([x0 + 20 * i for i in range(11)], y, seen)
-        seen["rgb_after_right"] = rgb_at(wid, [(700, y), (850, y)])
+        seen["rgb_after_right"] = screen([(700, y), (850, y)], ["red", "blue"])
         screenshot("divider-right")
         # 2. Past the right minimum, then all the way back past the left one.
         x1 = x0 + 200
         seen["drags"]["clamp"] = pointer_drag([x1] + list(range(x1 + 50, 1151, 50)) + list(range(1050, 49, -100)), y, seen)
-        seen["rgb_after_clamp"] = rgb_at(wid, [(150, y), (250, y)])
+        seen["rgb_after_clamp"] = screen([(150, y), (250, y)], ["red", "blue"])
         # 3. From the left minimum to x 500.
         x2 = MIN_PAGE_WIDTH + DIVIDER_WIDTH // 2
         seen["drags"]["back"] = pointer_drag([x2] + list(range(x2 + 50, 501, 50)) + [500], y, seen)
         screenshot("divider-500")
         # Control: a click on the right page (focus moves; the views are placed again).
-        seen["t_click"] = time.time()
-        xdo("mousemove", "--window", wid, "900", str(y), "click", "1")
-        time.sleep(1.0)
-        # A drag that starts on the left page, not the divider.
-        seen["drags"]["page"] = pointer_drag([300, 350, 400, 450], y, {"origin": seen["origin"], "moves": []})
+        seen["t_click"] = input_handled(wid, at=(900, y))
+        # A drag that starts on the left page, not the divider; then a click
+        # handled after it, so any motion of the split it caused is logged.
+        seen["drags"]["page"] = pointer_drag([300, 350, 400, 450], y, {"origin": seen["origin"], "moves": []},
+                                             follows=False)
+        seen["t_after_page"] = input_handled(wid, at=(900, y))
         seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
         seen["t_done"] = time.time()
 
@@ -4014,17 +4115,26 @@ def scenario_divider():
           set(drags) == {"right", "clamp", "back", "page"} and seen.get("t_done") is not None
           and t_sel6 is not None and seen["t_done"] < t_sel6, (sorted(drags), seen.get("t_done"), t_sel6))
     # The claim: the views follow the pointer during the drag.
+    # What the browser logged for a drag is read up to the next action (each
+    # drag waits for the split to follow it, so nothing of it comes later),
+    # and at most 0.5 s (0.7 s) after its release.
+    nexts = {"right": "clamp", "clamp": "back", "back": None}
+
+    def until(name, slack):
+        t_up = drags[name][1]
+        nxt = drags[nexts[name]][0] if nexts.get(name) in drags else seen.get("t_click")
+        return min(t_up + slack, nxt) if nxt else t_up + slack
     for name in ["right", "clamp", "back"]:
         if name not in drags:
             check(f"divider: the {name} drag follows the pointer", False, "not made")
             continue
         t_down, t_up = drags[name]
         moves = [(t, x) for t, x in seen["moves"] if t_down <= t <= t_up]
-        during = {a["left"][2] for t, a in pair if t_down <= t <= t_up + 0.5 and isinstance(a["left"], list)}
+        during = {a["left"][2] for t, a in pair if t_down <= t <= until(name, 0.5) and isinstance(a["left"], list)}
         hit = [x for t, x in moves if expect(x) in during]
         check(f"divider: the {name} drag follows the pointer (the left page's width tracks each position)",
               moves and len(hit) >= 0.8 * len(moves), (len(hit), len(moves), sorted(during)[:20]))
-        final = width_at(t_up + 0.7)
+        final = width_at(until(name, 0.7))
         check(f"divider: after the {name} drag, the left page ends where the pointer let go",
               moves and final == expect(moves[-1][1]), (final, moves[-1:] and expect(moves[-1][1])))
     # The right page takes the rest, beside the divider, in every arrange of the pair.
@@ -4059,9 +4169,12 @@ def scenario_divider():
           [a["left"] for a in click_arr][:3])
     if "page" in drags:
         t_down, t_up = drags["page"]
-        moved = {a["left"][2] for t, a in pair if t_down <= t <= t_up + 0.5 and isinstance(a["left"], list)}
+        # Up to the click handled after it (seen["t_after_page"]), and its arrange.
+        moved = {a["left"][2] for t, a in pair if t_down <= t <= (seen.get("t_done") or t_up + 0.5)
+                 and isinstance(a["left"], list)}
+        end = seen.get("t_done") or t_up + 0.7
         check("divider: a drag that starts on a page, not the divider, moves nothing",
-              width_at(t_up + 0.7) == expect(500) and moved <= {expect(500)}, (moved, width_at(t_up + 0.7)))
+              width_at(end) == expect(500) and moved <= {expect(500)}, (moved, width_at(end)))
     # The reset.
     t_sel2 = first_time(ev, is_pane_msg('Select { row: "e2"'), t_sel6)
     other = [a for t, a in timed if t_sel6 and t >= t_sel6 and (t_sel2 is None or t < t_sel2)]
@@ -4093,9 +4206,10 @@ def pair_widths(ev, a, b=None, shown=("e1", "e3")):
 def divider_start(before):
     """Waits for the red | blue pair; returns (window id, origin, divider x) or None."""
     wid = window_id()
-    if not (wid and wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)):
+    if not (wid and wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")
+            and wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
+                         and isinstance(e["detail"]["left"], list), "the pair e1 | e3 shown")):
         return None
-    time.sleep(1.0)
     return wid, window_origin(wid), divider_x(before)
 
 
@@ -4127,13 +4241,20 @@ def divider_buttons():
             return
         wid, o, d = got
 
-        def mv(x):
+        def mv(x, follows=False):
+            # With `follows`, a move that should move the split waits for it.
+            t = time.time()
             xdo("mousemove", str(o[0] + x), str(o[1] + y))
-            time.sleep(0.2)
+            if follows and split_at(x) != split_now():
+                logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
+                       and e["detail"]["left"][2] == split_at(x), f"the split to follow the pointer to x {x}", after=t)
 
         def btn(*a):
             xdo(*a)
-            time.sleep(0.25)
+        # Where the split must not move, nothing reports that it didn't: a
+        # click on the right page is handled after every event before it,
+        # in order, so once it is logged, anything those events did is too
+        # (input_handled). Its arrange leaves the split as it was.
         # 1. Button 3 alone.
         mv(d)
         seen["b3"] = time.time()
@@ -4142,7 +4263,7 @@ def divider_buttons():
             mv(x)
         btn("mouseup", "3")
         mv(d - 140)
-        time.sleep(0.5)
+        input_handled(wid)
         seen["b3-end"] = time.time()
         btn("key", "Escape")
         # 2. Button 1, moved; then 3; then 1 released; moved with 3 held, then with none.
@@ -4150,7 +4271,7 @@ def divider_buttons():
         mv(d)
         seen["b13"] = time.time()
         btn("mousedown", "1")
-        mv(d + 40)
+        mv(d + 40, follows=True)
         btn("mousedown", "3")
         btn("mouseup", "1")
         seen["b13-up1"], seen["b13-at"] = time.time(), d + 40
@@ -4159,7 +4280,7 @@ def divider_buttons():
         btn("mouseup", "3")
         for x in (d + 140, d + 160):
             mv(x)
-        time.sleep(0.5)
+        input_handled(wid)
         seen["b13-end"] = time.time()
         btn("key", "Escape")
         # 3. Control: button 1 alone.
@@ -4168,12 +4289,11 @@ def divider_buttons():
         seen["b1"] = time.time()
         btn("mousedown", "1")
         for x in (d + 40, d + 80, d + 100):
-            mv(x)
+            mv(x, follows=True)
         btn("mouseup", "1")
-        time.sleep(0.6)
         seen["b1-end"], seen["b1-to"] = time.time(), d + 100
         mv(d + 200)  # moved on with no button: the split stays
-        time.sleep(0.5)
+        input_handled(wid)
         seen["end"] = time.time()
 
     log = run_browser(None, ms=16000, data_dir=data, during=drive, extra=script(
@@ -4229,11 +4349,12 @@ def divider_repair():
         wid, seen["origin"], d = got
         seen["drags"].append(pointer_drag(list(range(d, 801, 40)) + [800], y, seen))
         pairs = lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("Pair")  # noqa: E731
-        # The second pair (the first is the script's at 300 ms), then drag again.
-        end = time.time() + 12
-        while time.time() < end and len([e for e in events(latest_log(before)) if pairs(e)]) < 2:
-            time.sleep(0.05)
-        time.sleep(1.0)
+        # The second pair (the first is the script's at 300 ms) shown, then drag again.
+        second = wait_until(lambda: (lambda p: p[1] if len(p) >= 2 else None)(
+            [e for e in events(latest_log(before)) if pairs(e)]), "the second pair", alive=CURRENT.get("proc"))
+        if not (second and wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"],
+                                    "the pair shown again", after=second["t"])):
+            return
         d = divider_x(before)
         if d:
             seen["drags"].append(pointer_drag(list(range(d, 901, 40)) + [900], y, seen))
@@ -4285,7 +4406,7 @@ def scenario_relaunch_rows():
                       ("e6", ("e5", "", "terminal"), None),
                       ("e8", ("e7", "http://localhost:8080/t12-c", "page"), None)])
     log = run_browser(None, ms=5500, data_dir=data, extra={
-        "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pid1} 30 status 0",
+        "UB_TEST_SHELL": shell_end(pid1, end_fifo()),
         **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "left"}),
                  (600, "pane", {"type": "pair", "page": "e7", "row": "e6", "side": "right"}),
                  (900, "pane", {"type": "move", "row": "e6", "to": 0}),
@@ -4308,7 +4429,7 @@ def scenario_relaunch_rows():
         return [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("left") or {}).get("title"),
                  (r.get("right") or {}).get("id"), (r.get("right") or {}).get("title")) for r in detail.get("rows", [])]
     reset_server_log()
-    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pid2} 30 status 0"})
+    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": shell_end(pid2, end_fifo())})
     ev2 = events(log)
     p2 = [e["detail"] for e in ev2 if e["event"] == "pane"]
     a2 = arranges(ev2)
@@ -4327,7 +4448,7 @@ def scenario_relaunch_rows():
           (stat1, file_stat(f)))
     # Control: the sides are the sides on screen, and selecting starts them.
     log = run_browser(None, ms=4000, data_dir=data, extra={
-        "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pid2} 30 status 0", **script((800, "pane", {"type": "select", "row": "e6"}))})
+        "UB_TEST_SHELL": shell_end(pid2, end_fifo()), **script((800, "pane", {"type": "select", "row": "e6"}))})
     a3 = arranges(events(log))
     check("relaunch rows: control: selecting e6 after a relaunch shows e5 on the left and e7 on the right",
           any(a["shown"] == ["e5", "e7"] and isinstance(a["left"], list) and isinstance(a["right"], list)
@@ -4666,54 +4787,81 @@ def fullscreen_run(mode):
     seen = {}
 
     def drive():
+        # Each step once the page and the X server have reported the one
+        # before (the page's own reports of its state, and the main window's
+        # geometry and _NET_WM_STATE, read again at each window change the X
+        # server reports); each screenshot once the screen shows what its
+        # check reads (read again at each redraw).
         wid = window_id()
-        if not wid:
+        if not wid or not bar_ready() or not wait_server(lambda p: p.startswith("/report/fs-state?in=0"),
+                                                         "the page's first report of its state"):
             return
         seen["main"] = int(wid)
-        time.sleep(3.0)
         xdo("mousemove", "--window", wid, "600", "400")
-        time.sleep(0.3)
         seen["wins_before"], seen["fs_before"] = top_windows(), full_screen_x(wid)
-        seen["shot_before"] = window_shot(wid, f"fs-{mode}-before")
+        seen["shot_before"] = shows(lambda: window_shot(wid, f"fs-{mode}-before"),
+                                    lambda sh: (lambda o: "page" in o and "public.test" in o)(ocr(sh)),
+                                    "the page's word and the address on screen")
         seen["ocr_before"] = ocr(seen["shot_before"])
+
+        def entered(after, what):
+            wait_server(lambda p: p.startswith("/report/fs-state?in=1"), f"the page in full screen ({what})", after=after)
+            return wait_until(lambda: full_screen_x(wid), f"the main window full screen ({what})", x=True)
+
+        def left(after, what):
+            wait_server(lambda p: p.startswith("/report/fs-state?in=0"), f"the page out of full screen ({what})",
+                        after=after)
+            return wait_until(lambda: not full_screen_x(wid) and top_windows().get(int(wid)) == seen["wins_before"].get(int(wid)),
+                              f"the main window back as before ({what})", x=True)
+
+        def back(name):
+            # The window as before: the shot read again at each redraw until
+            # it looks as before, the page's word read in it.
+            return shows(lambda: window_shot(wid, name),
+                         lambda sh: shot_difference(seen["shot_before"], sh) <= SAME_SHOT and "page" in ocr(sh),
+                         f"the main window to look as before ({name})")
         seen["t_click"] = time.time()
         xdo("click", "1")
-        time.sleep(2.0)
+        entered(seen["t_click"], "the click")
         seen["wins_during"], seen["fs_during"] = top_windows(), full_screen_x(wid)
-        seen["ocr_fs"] = ocr(window_shot(wid, f"fs-{mode}-during-window"))
+        shot = shows(lambda: window_shot(wid, f"fs-{mode}-during-window"), lambda sh: "page" in ocr(sh),
+                     "the page's word in the full-screen window")
+        seen["ocr_fs"] = ocr(shot)
         seen["ocr_during"] = root_ocr(f"fs-{mode}-during")
         seen["t_shot"] = time.time()
         if mode == "plain":
             seen["t_f"] = time.time()
             xdo("key", "f")
-            time.sleep(2.0)
+            left(seen["t_f"], "f")
             seen["wins_after_f"], seen["fs_after_f"] = top_windows(), full_screen_x(wid)
             xdo("mousemove", "--window", wid, "600", "400")
-            time.sleep(0.5)
-            seen["shot_after_f"] = window_shot(wid, "fs-plain-after-f")
+            seen["shot_after_f"] = back("fs-plain-after-f")
             seen["ocr_after_f"] = ocr(seen["shot_after_f"])
             seen["t_again"] = time.time()
             xdo("click", "1")
-            time.sleep(2.0)
+            entered(seen["t_again"], "the click after f")
             seen["fs_again"] = full_screen_x(wid)
         seen["t_leave"] = time.time()
         if mode == "exit":
-            end = time.time() + 12
-            while time.time() < end and not any(p == "/report/fs-exit" for _, p in fs_reports()):
-                time.sleep(0.1)
-            seen["t_leave"] = next((t for t, p in fs_reports() if p == "/report/fs-exit"), time.time())
+            hit = wait_server(lambda p: p == "/report/fs-exit", "the page's exitFullscreen()")
+            seen["t_leave"] = hit["t"] if hit else time.time()
         else:
             xdo("key", "Escape")
-        time.sleep(3.0)
+        if mode == "keep":
+            # The subject, not a wait: after Esc the page keeps asking to go
+            # full screen again, and must stay out of it for 3 s.
+            time.sleep(3.0)
+        else:
+            left(seen["t_leave"], "leaving")
         seen["wins_after"], seen["fs_after"] = top_windows(), full_screen_x(wid)
         xdo("mousemove", "--window", wid, "600", "400")
-        time.sleep(0.5)
-        seen["shot_after"] = window_shot(wid, f"fs-{mode}-after")
+        seen["shot_after"] = back(f"fs-{mode}-after")
         seen["ocr_after"] = ocr(seen["shot_after"])
         seen["t_click_after"] = time.time()
         if mode != "keep":
             xdo("click", "1")
-            time.sleep(1.5)
+            wait_server(lambda p: p == "/report/fs-click", "the click after leaving to reach the page",
+                        after=seen["t_click_after"])
         seen["t_end"] = time.time()
 
     reset_server_log()
@@ -4839,23 +4987,6 @@ def root_ocr(name):
     return ocr(shot)
 
 
-def run_start(before, timeout=10):
-    """The time of the first event the run started after `before` logged:
-    when the browser started, which is what its script's times count from."""
-    end = time.time() + timeout
-    while time.time() < end:
-        log = latest_log(before)
-        ev = events(log) if log else []
-        if ev:
-            return ev[0]["t"]
-        time.sleep(0.05)
-    return None
-
-
-def until(t):
-    time.sleep(max(0.0, t - time.time()))
-
-
 def late_reports(name, a=None):
     """The /fs-delayed page `name`'s reports at or after time a, as paths."""
     return [e["path"] for e in server_log() if e["path"].startswith("/report/fsd-") and f"n={name}" in e["path"]
@@ -4865,11 +4996,14 @@ def late_reports(name, a=None):
 def late_run(case):
     """A page asks for full screen 1.5 s after the user's click on it. The
     cases: `shown` (control: nothing else happens), `hidden` (the user
-    selects another row before the request), `pair-focused` (control: the
-    page is a pair's left, focused), `pair-unfocused` (the user clicks the
-    pair's other page before the request). At 7 s the top-level windows
-    and whether the main window is full screen are read, and Esc is
-    pressed. Returns what was observed."""
+    selects another row before the request, by a click on it in the pane,
+    which is open in this case), `pair-focused` (control: the page is a
+    pair's left, focused), `pair-unfocused` (the user clicks the pair's
+    other page before the request). The user's action comes once the page
+    has reported the click (its 1.5 s timer has started), and is handled
+    before the request. Once the page has reported what came of its
+    request, the top-level windows and whether the main window is full
+    screen are read, and Esc is pressed. Returns what was observed."""
     pair = case.startswith("pair")
     data = WORK / f"late-{case}-{time.time_ns()}"
     if pair:
@@ -4880,33 +5014,48 @@ def late_run(case):
                           ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None)])
     steps = [(300, "pane", {"type": "select", "row": "e2"})]
     if case == "hidden":
-        # 0.6 s after the click at 4.0 s, 0.9 s before the page's request.
-        steps.append((4600, "pane", {"type": "select", "row": "e4"}))
+        steps.append((600, "bar", {"type": "toggle-pane"}))
     seen = {}
     before = set(WORK.glob("events-*.log"))
 
     def drive():
         wid = window_id()
-        t0 = run_start(before)
-        if not (wid and t0 and wait_for(before, loaded("e1"), 12) and (not pair or wait_for(before, loaded("e3"), 12))):
+        if not (wid and wait_for(before, loaded("e1"), "e1 to load") and (not pair or wait_for(before, loaded("e3"), "e3 to load"))):
+            return
+        shown = ["e1", "e3"] if pair else ["e1"]
+        arr = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == shown
+                       and (case != "hidden" or e["detail"]["pane"] is True), "the page shown")
+        if not arr:
             return
         seen["main"] = int(wid)
-        arr = arranges(events(latest_log(before)))
-        left = arr[-1]["left"] if arr else None
-        right = arr[-1]["right"] if arr else None
+        left, right = arr["detail"]["left"], arr["detail"]["right"]
         if not isinstance(left, list):
             return
-        until(t0 + 4.0)
         seen["t_click"] = time.time()
         xdo("mousemove", "--window", wid, str(left[0] + 100), str(left[1] + 200), "click", "1")
-        if case == "pair-unfocused" and isinstance(right, list):
-            until(t0 + 4.5)
+        clicked = wait_server(lambda p: p == "/report/fsd-clicked?n=A", "the page to report the click",
+                              after=seen["t_click"])
+        if clicked and case == "hidden":
+            # Row e4, the pane's second row (as PANE_FIRST_ENTRY, one row of 40 px down).
+            seen["t_select"] = time.time()
+            xdo("mousemove", "--window", wid, PANE_FIRST_ENTRY[0], str(int(PANE_FIRST_ENTRY[1]) + 40), "click", "1")
+            wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4",
+                     "the click in the pane to select row e4", after=seen["t_select"])
+        if clicked and case == "pair-unfocused" and isinstance(right, list):
             seen["t_click_other"] = time.time()
             xdo("mousemove", "--window", wid, str(right[0] + 100), str(right[1] + 200), "click", "1")
-        until(t0 + 7.0)
+            wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=seen["t_click_other"])
+        # What came of the request, as the page reports it.
+        outcome = wait_server(lambda p: p in ("/report/fsd-granted?n=A", "/report/fsd-refused?n=A"),
+                              "the page to report what came of its request", after=seen["t_click"])
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+            wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
         seen["wins"], seen["fs"] = top_windows(), full_screen_x(wid)
+        t = time.time()
         xdo("key", "Escape")
-        time.sleep(2.0)
+        if outcome and outcome["path"] == "/report/fsd-granted?n=A":
+            wait_server(lambda p: p == "/report/fsd-state?in=0&n=A", "the page out of full screen after Esc", after=t)
+            wait_until(lambda: not full_screen_x(wid), "the main window out of full screen", x=True)
         seen["wins_after"], seen["fs_after"] = top_windows(), full_screen_x(wid)
 
     reset_server_log()
@@ -4930,7 +5079,8 @@ def scenario_fullscreen_focus():
         reps = r["reports"]
         t_click = r.get("t_click")
         print(f"     late full screen ({case}): reports {reps}")
-        print(f"     late full screen ({case}): windows at 7 s {r.get('wins')}, after Esc {r.get('wins_after')}")
+        print(f"     late full screen ({case}): windows once the request was answered {r.get('wins')}, "
+              f"after Esc {r.get('wins_after')}")
         check(f"late full screen ({case}): control: the run reached the click, and the page saw it",
               t_click is not None and "/report/fsd-clicked?n=A" in reps, reps)
         if t_click is None:
@@ -4974,37 +5124,48 @@ def scenario_fullscreen_restore():
     before = set(WORK.glob("events-*.log"))
 
     def drive():
+        # As fullscreen_run: each step once what it follows is reported.
         start = divider_start(before)
         if not start or start[2] is None:
             return
         wid, origin, x = start
         rec = {"origin": origin, "moves": []}
-        pointer_drag([x, x - 60, x - 120, x - 160], 400, rec)
-        time.sleep(1.0)
-        arr = [a for a in arranges(events(latest_log(before)))]
-        seen["before"] = arr[-1] if arr else None
+        # The pane is open, so the split isn't split_at(x): the drag is
+        # done once the browser has arranged the pair off the middle.
+        t = time.time()
+        pointer_drag([x, x - 60, x - 120, x - 160], 400, rec, follows=False)
+        moved = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
+                         and isinstance(e["detail"]["left"], list) and isinstance(e["detail"]["right"], list)
+                         and abs(e["detail"]["left"][2] - e["detail"]["right"][2]) > 40, "the split dragged", after=t)
+        seen["before"] = moved["detail"] if moved else None
         left = seen["before"]["left"] if seen["before"] else None
         if not isinstance(left, list):
             return
         main = seen["main"] = int(wid)
         point = (str(left[0] + 100), str(left[1] + 200))
         xdo("mousemove", "--window", wid, *point)
-        time.sleep(0.5)
         seen["wins_before"] = top_windows()
-        seen["shot_before"] = window_shot(wid, "fs-restore-before")
+        seen["shot_before"] = shows(lambda: window_shot(wid, "fs-restore-before"),
+                                    lambda sh: (lambda o: all(w in o for w in ("page", "public.test", "bright")))(ocr(sh)),
+                                    "the page's word, the address and the pane on screen")
         seen["ocr_before"] = ocr(seen["shot_before"])
         seen["t_click"] = time.time()
         xdo("click", "1")
-        time.sleep(2.0)
+        wait_server(lambda p: p.startswith("/report/fs-state?in=1"), "the page in full screen", after=seen["t_click"])
+        wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True)
         seen["wins"], seen["fs"] = top_windows(), full_screen_x(wid)
-        seen["ocr_during"] = ocr(window_shot(wid, "fs-restore-during"))
+        seen["ocr_during"] = ocr(shows(lambda: window_shot(wid, "fs-restore-during"), lambda sh: "page" in ocr(sh),
+                                       "the page's word in the full-screen window"))
         seen["t_esc"] = time.time()
         xdo("key", "Escape")
-        time.sleep(2.0)
+        wait_server(lambda p: p.startswith("/report/fs-state?in=0"), "the page out of full screen", after=seen["t_esc"])
+        wait_until(lambda: not full_screen_x(wid) and top_windows().get(main) == seen["wins_before"].get(main),
+                   "the main window back as before", x=True)
         seen["wins_after"], seen["fs_after"] = top_windows(), full_screen_x(wid)
         xdo("mousemove", "--window", wid, *point)
-        time.sleep(0.5)
-        seen["shot_after"] = window_shot(wid, "fs-restore-after")
+        seen["shot_after"] = shows(lambda: window_shot(wid, "fs-restore-after"),
+                                   lambda sh: shot_difference(seen["shot_before"], sh) <= SAME_SHOT and "page" in ocr(sh),
+                                   "the main window to look as before")
         seen["ocr_after"] = ocr(seen["shot_after"])
 
     reset_server_log()
@@ -5045,46 +5206,67 @@ def scenario_fullscreen_restore():
     write_rows(data, [("e2", ("e1", "https://public.test:8443/fullscreen-keys", "page"),
                        ("e3", "http://localhost:8080/bright?n=R", "page")),
                       ("e5", ("e4", "", "terminal"), None)])
-    pf = WORK / f"pid-{time.time_ns()}"
+    pf, fifo = WORK / f"pid-{time.time_ns()}", end_fifo()
     seen = {}
     before = set(WORK.glob("events-*.log"))
 
     def drive_layout():
-        wid, t0 = window_id(), run_start(before)
-        if not (wid and t0 and wait_for(before, loaded("e1"), 12) and wait_for(before, loaded("e3"), 12)):
+        # The terminal's shell is told to end once the page is full screen.
+        wid = window_id()
+        if not (wid and wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")):
             return
         main = seen["main"] = int(wid)
-        until(t0 + 3.5)
-        b = arranges(events(latest_log(before)))[-1]
-        seen["before"] = b
+        sel = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e2"
+                       and e["detail"]["shown"] == ["e1", "e3"], "the pair e1 | e3 shown")
+        if not sel:
+            return
+        b = seen["before"] = sel["detail"]
         if not isinstance(b["left"], list):
             return
+        pid = shell_pid(pf)
         xdo("mousemove", "--window", wid, str(b["left"][0] + 100), str(b["left"][1] + 200))
-        time.sleep(0.3)
         seen["wins_before"] = top_windows()
-        seen["shot_before"] = window_shot(wid, "fs-layout-before")
+        seen["shot_before"] = shows(lambda: window_shot(wid, "fs-layout-before"), lambda sh: "page" in ocr(sh),
+                                    "the pair on screen, the page's word read")
         seen["t_click"] = time.time()
         xdo("click", "1")
-        wait_for(before, lambda e: e["event"] == "shell-exited" and e["detail"]["entry"] == "e4", 8)
+        wait_server(lambda p: p.startswith("/report/fs-state?in=1"), "the page in full screen", after=seen["t_click"])
+        if wait_until(lambda: full_screen_x(wid), "the main window full screen", x=True):
+            seen["t_entered"] = time.time()
+        if pid:
+            end_shell(fifo, pid)
+        wait_for(before, lambda e: e["event"] == "shell-exited" and e["detail"]["entry"] == "e4",
+                 "the terminal's shell to end")
+        # The subject, not a wait: the page stays full screen, filling the
+        # window, for this long after the terminal ended.
         time.sleep(1.0)
         seen["wins"], seen["fs"] = top_windows(), full_screen_x(wid)
         seen["t_esc"] = time.time()
         xdo("key", "Escape")
-        time.sleep(2.5)
+        wait_server(lambda p: p.startswith("/report/fs-state?in=0"), "the page out of full screen", after=seen["t_esc"])
+        wait_until(lambda: not full_screen_x(wid) and top_windows().get(main) == seen["wins_before"].get(main),
+                   "the main window back as before", x=True)
         seen["wins_after"], seen["fs_after"] = top_windows(), full_screen_x(wid)
         xdo("mousemove", "--window", wid, str(b["left"][0] + 100), str(b["left"][1] + 200))
-        time.sleep(0.5)
-        seen["shot_after"] = window_shot(wid, "fs-layout-after")
+        w, h = seen["wins_before"][main][2:]
+        rest = (b["area"][0], 0, w - b["area"][0], h)
+        seen["shot_after"] = shows(lambda: window_shot(wid, "fs-layout-after"),
+                                   lambda sh: shot_difference(crop(seen["shot_before"], rest, "fs-layout-before-rest"),
+                                                              crop(sh, rest, "fs-layout-after-rest")) <= SAME_SHOT,
+                                   "the bar and the pair to look as before")
 
     reset_server_log()
     with fullscreen_wm():
         log = run_browser(None, ms=16000, data_dir=data, during=drive_layout, extra={
-            "UB_TEST_SHELL": f"/bin/sh {SHELL_END} {pf} 5.5 status 0",
+            "UB_TEST_SHELL": shell_end(pf, fifo),
             **script((300, "bar", {"type": "toggle-pane"}), (400, "pane", {"type": "select", "row": "e5"}),
                      (1500, "pane", {"type": "select", "row": "e2"}))})
     ev, reps = events(log), fs_reports()
     states, sizes = fs_states(reps), fs_states(reps, "fs-resize")
     t_click, t_esc, main, b = seen.get("t_click"), seen.get("t_esc"), seen.get("main"), seen.get("before")
+    # From when the main window was seen full screen (the click's change
+    # into it is over), to Esc.
+    t_entered = seen.get("t_entered")
     print(f"     layout: reports {[p for _, p in reps]}\n     layout: windows during {seen.get('wins')}, "
           f"after {seen.get('wins_after')}")
     ended = [e["t"] for e in ev if e["event"] == "shell-exited" and e["detail"]["entry"] == "e4"]
@@ -5093,10 +5275,10 @@ def scenario_fullscreen_restore():
           and any(s[1] for s in states if t_click <= s[0] < min(ended)), (ended, states))
     full = seen.get("wins", {}).get(main)
     check("layout: when the terminal ends, the page stays full screen, filling the main window",
-          t_click and seen.get("fs") and not any(not s[1] for s in states if t_click + 1.5 <= s[0] < t_esc), states)
-    off = [s for s in sizes if t_click and t_click + 1.5 <= s[0] < t_esc and s[2:] != (full or ())[2:]]
+          t_entered and seen.get("fs") and not any(not s[1] for s in states if t_entered <= s[0] < t_esc), states)
+    off = [s for s in sizes if t_entered and t_entered <= s[0] < t_esc and s[2:] != (full or ())[2:]]
     check("layout: the full-screen page sees no resize to its old place (its viewport stays the window's)",
-          t_click and full and not off, (full, off))
+          t_entered and full and not off, (full, off))
     check("layout: control: Esc left full screen", t_esc and states and not states[-1][1], states)
     panes = [e["detail"] for e in ev if e["event"] == "pane" and t_esc and e["t"] >= t_esc - 5]
     check("layout: after Esc the pane lists the pair's row and not the ended terminal's",
@@ -5235,30 +5417,27 @@ def scenario_upload():
     seen = {"chooser": None, "before": None}
 
     def drive():
-        if not window_id() or not wait_server(lambda p: p == "/upload", 10):
+        # The click once the page has loaded; the keys once the chooser is
+        # on screen and has the focus (xdotool's --sync waits for the X
+        # server to report it); the last reading once the page has reported
+        # the file and the X server no longer shows the chooser.
+        if not window_id() or not wait_server(lambda p: p == "/upload", "the upload page to be asked for") \
+                or not logged(loaded("e1"), "the upload page to load"):
             return
-        time.sleep(1.5)
         seen["before"] = visible_windows()
         click_page()
-        for _ in range(60):
-            found = xdo("search", "--onlyvisible", "--name", "^Select File$").split()
-            if found:
-                seen["chooser"] = found[0]
-                break
-            time.sleep(0.1)
-        if not seen["chooser"]:
+        found = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "^Select File$").split(),
+                           "the file chooser on screen", x=True)
+        if not found:
             return
+        seen["chooser"] = found[0]
         seen["windows"] = visible_windows()
-        time.sleep(1.0)
         xdo("windowfocus", "--sync", seen["chooser"])
-        time.sleep(0.3)
         xdo("key", "ctrl+l")
-        time.sleep(0.5)
         xdo("type", "--delay", "20", str(f))
-        time.sleep(0.5)
         xdo("key", "Return")
-        wait_server(lambda p: p.startswith("/report/upload?") or p == "/report/upload-none", 5)
-        time.sleep(0.5)
+        wait_server(lambda p: p.startswith("/report/upload?") or p == "/report/upload-none", "the page's report of the file")
+        wait_until(lambda: "Select File" not in visible_windows(), "the file chooser to close", x=True)
         seen["after"] = visible_windows()
     run_browser("https://public.test:8443/upload", ms=16000, during=drive, stop_after=True)
     got = reports("upload")
@@ -5287,16 +5466,23 @@ def clip_run(label, ops, when, clip):
     seen = {"seed": seed, "seeded": clip.seed(seed)}
 
     def drive():
-        if not window_id() or not wait_server(lambda p: p.startswith("/report/clip-ran"), 10):
+        # "Before" once the page has loaded; "after" once the page has
+        # reported every result (on load and its timer, its own click, or
+        # the real click) and, if a write succeeded, once the X server
+        # reports the clipboard has a new owner.
+        if not window_id() or not wait_server(lambda p: p.startswith("/report/clip-ran"), "the clip page's script") \
+                or not logged(loaded("e1"), "the clip page to load"):
             return
-        time.sleep(1.0)
+        owner = XCONN.clipboard_owner()
         seen["before"] = clip.read()
         if when == "click":
             click_page()
-            wait_server(lambda p: p.startswith("/report/clip-result"), 5)
-            time.sleep(1.5)
-        else:
-            time.sleep(2.5)  # past the page's 1.5 s timer
+        tags = {"click": ["click"], "load": ["load", "timer"], "synthetic": ["synthetic"]}[when]
+        want = {(t, o) for t in tags for o in ops.split(",")}
+        if wait_until(lambda: want <= {(q.get("tag"), q.get("op")) for _, q in reports("clip-result")},
+                      f"the page's results ({', '.join(tags)})", alive=CURRENT.get("proc")):
+            if any(q.get("op") in ("write", "exec") and q.get("r") in ("ok", "true") for _, q in reports("clip-result")):
+                wait_until(lambda: XCONN.clipboard_owner() not in (0, owner), "the clipboard's new owner", x=True)
         seen["after"] = clip.read()
     run_browser(f"https://public.test:8443/clip?do={ops}&when={when}", ms=9000, during=drive, stop_after=True)
     clip.stop()
@@ -5423,21 +5609,35 @@ def scenario_permissions():
     own = {"", "Untitled Browser"}
     for when in ["load", "click"]:
         reset_server_log()
-        seen = {"windows": set(), "samples": 0}
+        seen = {"windows": set(), "samples": 0, "through": False}
+
+        def outcomes():
+            got = [p[len("/report/perm-"):] for p, _ in reports("perm-")]
+            done = lambda pre: any(g.startswith(pre) for g in got)  # noqa: E731
+            return all([any(g.startswith("notif-") and not g.startswith("notif-initial-") for g in got),
+                        done("geo-"), done("mic-"), done("cam-"),
+                        done("devices-err") or done("devices-noapi")
+                        or (done("devices-audioinput-") and done("devices-videoinput-"))])
 
         def drive():
+            # The window list is read at the start and again at each window
+            # the X server reports, until the page has reported what came of
+            # every request (a prompt would be shown before its answer).
             if not window_id():
                 return
             seen["base"] = visible_windows()
             seen["windows"] |= set(seen["base"])
-            if when == "click" and wait_server(lambda p: p == "/report/perm-ran-secure-true", 10):
-                time.sleep(1.0)
+            if when == "click" and wait_server(lambda p: p == "/report/perm-ran-secure-true", "the page's script") \
+                    and logged(loaded("e1"), "the page to load"):
                 click_page()
-            end = time.time() + 10
-            while time.time() < end:
+
+            def sample():
                 seen["windows"] |= set(visible_windows())
                 seen["samples"] += 1
-                time.sleep(0.4)
+                return outcomes()
+            seen["through"] = bool(wait_until(sample, "the page to report every request's outcome", x=True,
+                                              alive=CURRENT.get("proc")))
+            sample()
         run_browser(f"https://public.test:8443/perm?when={when}", ms=14000, during=drive, stop_after=True,
                     extra={"UB_TEST_MOCK_CAPTURE": "1"})
         got = [p[len("/report/perm-"):] for p, _ in reports("perm-")]
@@ -5445,9 +5645,9 @@ def scenario_permissions():
         check(f"{label}: control: the page's script ran in a secure context", "ran-secure-true" in got, got)
         if when == "click":
             check(f"{label}: control: the click reached the page", "clicked" in got, got)
-        check(f"{label}: control: the window list was sampled through the run, and its first sample "
-              "holds only the browser's own windows",
-              seen["samples"] >= 10 and "Untitled Browser" in seen.get("base", [])
+        check(f"{label}: control: the window list was read through the run (until every request's outcome), "
+              "and its first reading holds only the browser's own windows",
+              seen["through"] and seen["samples"] >= 2 and "Untitled Browser" in seen.get("base", [])
               and set(seen.get("base", [])) <= own, seen)
         check(f'{label}: documents WebKit (private session): Notification.permission is not "granted" before the page asks',
               any(g.startswith("notif-initial-") for g in got) and "notif-initial-granted" not in got, got)
