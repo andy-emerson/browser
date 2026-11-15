@@ -4039,13 +4039,6 @@ def last_pane(ev, a, b=None):
     return hits[-1] if hits else None
 
 
-# When the scenario asks the pane where things are ("pane-rects", at these
-# times), and what it does with the answer.
-T10_STEPS = [(3000, "start"), (4500, "hover-e5"), (5500, "no-hover"), (6500, "pair-right"), (11000, "pair-left"),
-             (15500, "paired"), (17000, "unpaired"), (18500, "hover-e3"), (20000, "move"), (24500, "new"),
-             (26000, "select"), (27500, "final")]
-
-
 def scenario_pane_ui():
     """T10, D40, D41, D45: the pane's interface, used with the real mouse.
     Four single rows (e2: e1, e4: e3, e6: e5, e8: e7), e2 selected, the
@@ -4066,43 +4059,71 @@ def scenario_pane_ui():
                       ("e6", ("e5", "http://localhost:8080/t10-c", "page"), None),
                       ("e8", ("e7", "http://localhost:8080/t10-d", "page"), None)])
     seen = {"acts": [], "rects": {}}
-    before = set(WORK.glob("events-*.log"))
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
 
-    def drive():
+    def drive(st):
+        # Each step follows what it needs: an answer to the pane's last
+        # question (pane-rects), the pane's redrawing after a hover (the
+        # close button shows or hides), or, after an action, its message
+        # (pane-message) and the pane's state that follows (pane).
         wid = window_id()
-        if not wid:
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
             return
         xdo("mousemove", "--window", wid, "700", "600")  # off the pane
         bo = window_origin(wid)
 
         def rects(label):
-            return pane_rects(before, seen["rects"], label)
+            t = st.send("pane-rects", label)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
+                         f"the pane's answer {label}", after=t)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            return seen["rects"][label]
 
         def at(label, ub, fx=0.5, fy=0.5):
             return pane_point(seen["rects"], bo, label, ub, fx, fy)
 
+        def hover(where, label, ub, shown):
+            # The pane's answer `label` once the pane has redrawn after the
+            # mouse moved `where`: asked again after each later redrawing
+            # until `ub` is `shown` (or hidden), since a redrawing of the
+            # pane's last change may come first. If it never is, the pane
+            # stops redrawing and the wait fails, naming it.
+            XCONN.drain()
+            since = XCONN.drawn_count
+            xdo("mousemove", *where)
+            while drawn_after(PANE_AREA, f"the pane redrawn for {label}", since):
+                since = XCONN.drawn_count
+                got = rects(label)
+                if got is None or shown_in_pane(got, ub) == shown:
+                    return
+
+        def done(name, t):
+            msg = logged(lambda e: e["event"] == "pane-message", f"the pane's message for {name}", after=t)
+            return msg and logged(lambda e: e["event"] == "pane", f"the pane's state after {name}", after=msg["t"])
+
         def click(p, name):
-            # The next step waits for the pane's next answer (pane-rects),
-            # which comes after the click has been handled.
             if p:
-                seen["acts"].append((name, time.time()))
+                t = time.time()
+                seen["acts"].append((name, t))
                 xdo("mousemove", *map(str, p), "click", "1")
+                done(name, t)
 
         def drag_from(src, dst, name):
             if src and dst:
-                seen["acts"].append((name, time.time()))
+                t = time.time()
+                seen["acts"].append((name, t))
                 drag(*src, *dst, start=PANE_DRAG_START)
+                done(name, t)
 
         if not rects("start"):
             return
         screenshot("t10-start")
         p = at("start", "pill e5")
         if p:
-            xdo("mousemove", *map(str, p))
-        rects("hover-e5")
+            hover(list(map(str, p)), "hover-e5", "close e5", True)
         screenshot("t10-hover")
-        xdo("mousemove", "--window", wid, "700", "600")
-        rects("no-hover")
+        hover(["--window", wid, "700", "600"], "no-hover", "close e5", False)
         rects("pair-right")
         drag_from(at("pair-right", "pill e5"), at("pair-right", "row e2", 0.8), "pair-right")
         rects("pair-left")
@@ -4113,8 +4134,7 @@ def scenario_pane_ui():
         rects("unpaired")
         p = at("unpaired", "pill e3")
         if p:
-            xdo("mousemove", *map(str, p))
-        rects("hover-e3")
+            hover(list(map(str, p)), "hover-e3", "close e3", True)
         click(at("hover-e3", "close e3"), "close")
         rects("move")
         drag_from(at("move", "grip e4"), at("move", "row e2", 0.5, 0.2), "move")
@@ -4125,10 +4145,8 @@ def scenario_pane_ui():
         rects("final")
         screenshot("t10-final")
 
-    log = run_browser(None, ms=29500, data_dir=data, during=drive, extra={
-        "UB_TEST_SHELL": BASH,
-        **script((300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
-                 *[(ms, "pane-rects", label) for ms, label in T10_STEPS])})
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
+                    data_dir=data, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
     R = seen["rects"]
     start, hover, nohover, paired = R.get("start"), R.get("hover-e5"), R.get("no-hover"), R.get("paired")
@@ -4241,15 +4259,22 @@ def scenario_pane_ui_refresh():
     seen = {"rects": {}, "t": {}}
     before = set(WORK.glob("events-*.log"))
 
-    def drive():
+    def drive(st):
+        # Each question to the pane (pane-rects) and the scripted move is a
+        # live step, sent once what it must follow has been seen.
         wid = window_id()
-        if not wid:
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
             return
         xdo("mousemove", "--window", wid, "700", "600")
         bo = window_origin(wid)
 
         def rects(label):
-            return pane_rects(before, seen["rects"], label)
+            t = st.send("pane-rects", label)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
+                         f"the pane's answer {label}", after=t)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            return seen["rects"][label]
 
         def at(label, ub, fx=0.5, fy=0.5):
             return pane_point(seen["rects"], bo, label, ub, fx, fy)
@@ -4268,6 +4293,11 @@ def scenario_pane_ui_refresh():
             wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
                        f"{n} redraws of the pane", alive=CURRENT.get("proc"))
 
+        def user_msg(after, what):
+            # The pane's next message from the user's drag (not the scripted move).
+            return logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready"
+                          and not e["detail"]["message"].startswith('Move { row: "e2"'), what, after=after)
+
         # A.
         if not rects("a"):
             return
@@ -4280,14 +4310,22 @@ def scenario_pane_ui_refresh():
         if mid:
             glide((g[0], g[1] + 20), mid)
         # Hold (over row e4) through the scripted move, then find e2 where it now is.
-        wait_for(before, is_pane_msg('Move { row: "e2"'), "the scripted move of e2")
+        t = st.send("pane", {"type": "move", "row": "e2", "to": 3})
+        moved = logged(is_pane_msg('Move { row: "e2"'), "the scripted move of e2", after=t)
+        if moved:
+            logged(lambda e: e["event"] == "pane", "the pane's state after the scripted move", after=moved["t"])
         rects("a-held")
         dst = at("a-held", "row e2", 0.5, 0.8)
         if dst and mid:
             glide(mid, dst)
             redraws(2, time.time())  # over e2's lower half, through two redraws
+            redraws(3, seen["t"]["a"])  # and through three since the drag began
         seen["t"]["a-drop"] = time.time()
         release_and_end(since)
+        # After the drop's message, two redraws: a drop marker the redraws
+        # brought back would show by then.
+        user_msg(seen["t"]["a-drop"], "the message of drop A")
+        redraws(2, time.time())
         rects("a-after")
         screenshot("t10-refresh-a")
         # B.
@@ -4299,12 +4337,20 @@ def scenario_pane_ui_refresh():
         seen["t"]["b"] = time.time()
         since = press(g)
         glide((g[0], g[1] + 20), over)
-        rects("b-held")
+        # The marker shows once the pane has handled the drag over e6: asked
+        # again after each redraw until it does (if it never does, the
+        # control below fails once the wait ends).
+        t = time.time()
+        while not shown_in_pane(rects("b-held"), "drop-marker") and redraws(1, t):
+            t = time.time()
         screenshot("t10-refresh-b-held")
         off = (bo[0] + 700, bo[1] + 500)
         glide(over, off)
         seen["t"]["b-release"] = time.time()
         release_and_end(since)
+        # No message is awaited (none must come): two redraws after the
+        # drag's end, as after A.
+        redraws(2, time.time())
         rects("b-after")
         screenshot("t10-refresh-b-after")
         # C.
@@ -4313,15 +4359,13 @@ def scenario_pane_ui_refresh():
         if g and dst:
             seen["t"]["c"] = time.time()
             drag(*g, *dst, start=PANE_DRAG_START)
+            user_msg(seen["t"]["c"], "the message of drag C")
+            redraws(2, time.time())
         rects("c-after")
         seen["t"]["end"] = time.time()
 
-    log = run_browser(None, ms=24000, data_dir=data, during=drive, extra=script(
-        (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
-        (3000, "pane-rects", "a"), (5000, "pane", {"type": "move", "row": "e2", "to": 3}),
-        (5400, "pane-rects", "a-held"), (8000, "pane-rects", "a-after"),
-        (9000, "pane-rects", "b"), (11000, "pane-rects", "b-held"), (13500, "pane-rects", "b-after"),
-        (14500, "pane-rects", "c"), (19500, "pane-rects", "c-after")))
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
+                    data_dir=data)
     ev = events(log)
     R, T = seen["rects"], seen["t"]
 
