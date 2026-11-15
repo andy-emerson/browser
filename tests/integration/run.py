@@ -6987,7 +6987,7 @@ def scenario_downloads():
             out["cancelled"] = dl_latest(lambda i: i.get("id") == part.get("id") and i.get("state") == "cancelled",
                                          "the download to be cancelled")
         direct_get("https://public.test:8443/dl/release?gate=cancel")
-        wait_server(lambda e: e["path"].startswith("/dl/ended?gate=cancel"), "the cancelled response to be over")
+        wait_server(lambda p: p.startswith("/dl/ended?gate=cancel"), "the cancelled response to be over")
         out["cancel-id"] = part and part.get("id")
         DL_SEEN.add(out["cancel-id"])
         # 6. A download that fails.
