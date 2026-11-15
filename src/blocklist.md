@@ -56,7 +56,8 @@ What we changed, and why:
 - **Exact filter identities instead of hashes.** Brave finds the filter a
   `$badfilter` cancels by a 64-bit hash of its parts (seahash and FxHash,
   two more crates). Here the identity is the parts themselves, so two
-  different filters can never collide.
+  different filters can never collide; see below for where that gives a
+  different result from Brave's.
 - **Deterministic output.** Brave keeps a rule's resource types in a
   `HashSet`, so their order changes from run to run. Here they're a sorted
   set, so the same lists always give the same JSON.
@@ -67,8 +68,21 @@ What we changed, and why:
   that no filter converts to. Where Brave parsed something only for the
   conversion to refuse it (an action, a scriptlet), the parser refuses it
   instead. Where Brave unwrapped a search that can't fail, the code
-  returns an error instead. The one `unreachable!` left, in `url_filter`,
-  is for a filter with no scheme, which parsing never builds.
+  returns an error instead.
+- **A second crash** (Brave's `url_filter`, its `unreachable!("Invalid
+  scheme information")`), found in review. Parsing can leave a filter with
+  no scheme (`|ws://$~websocket`), which Brave assumed it never did. Here
+  that filter is unconvertible (`NoScheme`) and skipped; `scheme` below has
+  the fix. Nothing here uses `unreachable!`, `unwrap` or `expect`.
+- **`$badfilter` identity differs from Brave's.** Brave hashes a filter's
+  allowed `$domain=` sites and then its negated ones into one hash with
+  nothing between, so `||x^$domain=a.com` and `||x^$domain=~a.com` have
+  the same identity, and a `$badfilter` of either cancels both (and
+  likewise `$domain=b.com|a.com` and `$domain=a.com|~b.com`, when the hashes
+  sort that way). Ours compares the parts, so a `$badfilter` cancels only
+  the filter it repeats. This changes which rules some lists give; today's
+  EasyList and EasyPrivacy give the same rules either way. Whether to keep
+  it is open (the Human's ruling).
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -1616,8 +1630,8 @@ fn ignore_previous_fp_documents() -> CbRule {
 
 Each reason a parsed filter can't be one of WebKit's rules (Brave's
 `CbRuleCreationFailure`, less the reasons that come only from parts left
-out, plus `InvalidDomain`, the fixed crash). As with parsing, any of them
-skips the filter.
+out, plus `InvalidDomain` and `NoScheme`, the two fixed crashes). As with
+parsing, any of them skips the filter.
 
 ```rust
 #[derive(Debug, PartialEq)]
@@ -1638,6 +1652,8 @@ enum Unconvertible {
     FromNotSupported,
     // A `$domain=` value with no punycode form. Brave panicked here.
     InvalidDomain,
+    // A filter for no scheme (`|ws://$~websocket`). Brave panicked here too.
+    NoScheme,
 }
 ```
 
@@ -1666,27 +1682,49 @@ fn url_filter_part(part: &str) -> String {
 }
 ```
 
-The URL filter, from the pattern, the hostname, the anchors and the
-schemes. Every filter has at least one scheme's bit, so the last `else` of
-each scheme choice can't be reached.
+The schemes a filter applies to: HTTP and HTTPS, one of them, or
+WebSockets. A filter can be left with none: `|ws://` sets the WebSocket
+bit, which is both a scheme and a content type, and clears the other two,
+and `$~websocket` then clears it as a type. Such a filter matches no URL.
+Brave's `url_filter` assumed every filter had a scheme and reached
+`unreachable!` on it (found in review); here it is unconvertible, and
+skipped, for every pattern.
 
 ```rust
-fn url_filter(v: &NetworkFilter) -> String {
+#[derive(Clone, Copy)]
+enum Scheme {
+    HttpAndHttps,
+    Http,
+    Https,
+    WebSocket,
+}
+
+fn scheme(v: &NetworkFilter) -> Result<Scheme, Unconvertible> {
     use NetworkFilterMask as M;
-    let scheme = |any: &'static str, http: &'static str, https: &'static str, ws: &'static str| {
-        if v.mask.contains(M::FROM_HTTP | M::FROM_HTTPS) {
-            any
-        } else if v.mask.contains(M::FROM_HTTP) {
-            http
-        } else if v.mask.contains(M::FROM_HTTPS) {
-            https
-        } else if v.mask.contains(M::FROM_WEBSOCKET) {
-            ws
-        } else {
-            unreachable!("Invalid scheme information");
-        }
-    };
-    match (&v.filter, &v.hostname) {
+    if v.mask.contains(M::FROM_HTTP | M::FROM_HTTPS) {
+        Ok(Scheme::HttpAndHttps)
+    } else if v.mask.contains(M::FROM_HTTP) {
+        Ok(Scheme::Http)
+    } else if v.mask.contains(M::FROM_HTTPS) {
+        Ok(Scheme::Https)
+    } else if v.mask.contains(M::FROM_WEBSOCKET) {
+        Ok(Scheme::WebSocket)
+    } else {
+        Err(Unconvertible::NoScheme)
+    }
+}
+```
+
+The URL filter, from the pattern, the hostname, the anchors and the
+schemes. Only a pattern with neither a hostname nor a start anchor writes
+its scheme into the expression; a hostname's expression already matches
+any scheme.
+
+```rust
+fn url_filter(v: &NetworkFilter) -> Result<String, Unconvertible> {
+    use NetworkFilterMask as M;
+    let scheme = scheme(v)?;
+    Ok(match (&v.filter, &v.hostname) {
         (Some(part), Some(hostname)) => {
             let mut url_filter = format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(hostname));
             if v.mask.contains(M::IS_HOSTNAME_REGEX) {
@@ -1703,7 +1741,13 @@ fn url_filter(v: &NetworkFilter) -> String {
             let mut url_filter = if v.mask.contains(M::IS_LEFT_ANCHOR) {
                 format!("^{with_fixed_wildcards}")
             } else {
-                format!("{}{with_fixed_wildcards}", scheme("", "^http://.*", "^https://.*", "^wss?://.*"))
+                let scheme_part = match scheme {
+                    Scheme::HttpAndHttps => "",
+                    Scheme::Http => "^http://.*",
+                    Scheme::Https => "^https://.*",
+                    Scheme::WebSocket => "^wss?://.*",
+                };
+                format!("{scheme_part}{with_fixed_wildcards}")
             };
             if v.mask.contains(M::IS_RIGHT_ANCHOR) {
                 url_filter += "$";
@@ -1711,8 +1755,14 @@ fn url_filter(v: &NetworkFilter) -> String {
             url_filter
         }
         (None, Some(hostname)) => format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(hostname)),
-        (None, None) => scheme("^https?://", "^http://", "^https://", "^wss?://").to_string(),
-    }
+        (None, None) => match scheme {
+            Scheme::HttpAndHttps => "^https?://",
+            Scheme::Http => "^http://",
+            Scheme::Https => "^https://",
+            Scheme::WebSocket => "^wss?://",
+        }
+        .to_string(),
+    })
 }
 ```
 
@@ -1853,7 +1903,7 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         vec![]
     };
 
-    let url_filter = url_filter(v);
+    let url_filter = url_filter(v)?;
 
     if v.has_to_option {
         return Err(Unconvertible::FromNotSupported);
