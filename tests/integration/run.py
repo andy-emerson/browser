@@ -1050,7 +1050,13 @@ def scenario_chrome_lock():
     """D7: our three views (the bar, the pane, a terminal made by New) each
     refuse to leave their bundled page."""
     reset_server_log()
-    log = run_browser(None, ms=3000, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack", **script(NEW)})
+    def three_refusals(st):
+        # The exit once each of the three views has refused the navigation.
+        st.send("pane", {"type": "new"})
+        for page in ["/index.html", "/pane.html", "/terminal.html"]:
+            logged(lambda e: e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]
+                   and e["detail"].get("page") == page, f"the {page} view to refuse the navigation")
+    log = steps_run(None, three_refusals, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     ev = events(log)
     check("control: New made a terminal", any(a["shown"] == ["e1"] for a in arranges(ev)), arranges(ev)[-1:])
     check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
@@ -1746,9 +1752,10 @@ def scenario_address_after_last_terminal():
     seen = {"wid": None, "typed_at": None}
     t0 = time.time()
 
-    def type_after_end():
+    def type_after_end(st):
         # Typed once the shell has ended and the empty view is arranged.
         seen["wid"] = wid = window_id()
+        st.send("pane", {"type": "new"})
         ended = logged(lambda e: e["event"] in ("shell-exited", "shell-failed") and e["detail"]["entry"] == "e1",
                        "the terminal's shell to end")
         if not (wid and ended and bar_ready()
@@ -1760,8 +1767,7 @@ def scenario_address_after_last_terminal():
         type_address(wid, "localhost:8080/after-last-terminal")
         wait_server(lambda p: p == "/after-last-terminal", "the typed address to be asked for", after=t)
     data = WORK / f"last-term-{time.time_ns()}"
-    log = run_browser(None, ms=7500, data_dir=data, during=type_after_end,
-                      extra={"UB_TEST_SHELL": "/bin/true", **script(NEW)})
+    log = steps_run(None, type_after_end, data_dir=data, extra={"UB_TEST_SHELL": "/bin/true"})
     ev = events(log)
     i_end = next((i for i, e in enumerate(ev) if e["event"] in ("shell-exited", "shell-failed")
                   and e["detail"]["entry"] == "e1"), None)
@@ -1793,16 +1799,26 @@ def scenario_address_after_last_terminal():
 def scenario_paste():
     """D11, D36: a paste never runs anything; pastes with line breaks or
     hidden or control characters are refused; one line reaches the prompt."""
+    def prompt(st):
+        # The shell's prompt on its terminal's screen: it is reading.
+        return new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")
+
     for name, shell in [("bash", BASH), ("zsh", ZSH)]:
-        log = run_browser(None, ms=6000, extra={
-            "UB_TEST_SHELL": shell,
-            **script(NEW, (2000, "paste", "echo pasted-$((1+1))"),
-                     (3000, "screen", ""),
-                     (3500, "type", "\r"),
-                     (4500, "screen", ""))})
-        sc = screens(log)
-        before = sc[0] if sc else ""
-        after = sc[-1] if sc else ""
+        seen = {}
+
+        def one_line(st):
+            # The paste once the shell's prompt shows; "before" read once the
+            # pasted line shows; Enter; "after" read once its output shows.
+            if not prompt(st):
+                return
+            t = st.send("paste", "echo pasted-$((1+1))")
+            logged(lambda e: e["event"] == "paste", "the paste to reach the guard", after=t)
+            seen["before"] = screen_until(st, lambda t: "echo pasted-$((1+1))" in t, "the pasted line")
+            st.send("type", "\r")
+            seen["after"] = screen_until(st, lambda t: "pasted-2" in t.replace("echo pasted-$((1+1))", ""),
+                                         "the command's output")
+        log = steps_run(None, one_line, extra={"UB_TEST_SHELL": shell})
+        before, after = seen.get("before") or "", seen.get("after") or ""
         check(f"{name}: a one-line paste reaches the prompt", "echo pasted-$((1+1))" in before, before)
         check(f"{name}: it doesn't run before Enter", "pasted-2" not in before.replace("echo pasted-$((1+1))", ""), before)
         check(f"{name}: it runs after Enter", "pasted-2" in after.replace("echo pasted-$((1+1))", ""), after)
@@ -1813,14 +1829,20 @@ def scenario_paste():
         # After the paste, Enter and a marker command are typed: the marker
         # shows the shell was alive and reading, so an empty screen can't
         # pass for a refused paste, and Enter would run anything that got in.
-        log = run_browser(None, ms=5500, extra={
-            "UB_TEST_SHELL": BASH,
-            **script(NEW, (2000, "paste", text), (3000, "type", "\r"), (3300, "type", "echo alive-$((3+4))\r"),
-                     (4300, "screen", ""))})
+        seen = {}
+
+        def refused(st):
+            if not prompt(st):
+                return
+            t = st.send("paste", text)
+            logged(lambda e: e["event"] == "paste", "the paste to reach the guard", after=t)
+            st.send("type", "\r")
+            st.send("type", "echo alive-$((3+4))\r")
+            seen["last"] = screen_until(st, lambda t: "alive-7" in t.replace("echo alive-$((3+4))", ""), "the marker")
+        log = steps_run(None, refused, extra={"UB_TEST_SHELL": BASH})
         ev = events(log)
         pastes = [e["detail"] for e in ev if e["event"] == "paste"]
-        sc = screens(log)
-        last = sc[-1] if sc else ""
+        last = seen.get("last") or ""
         check(f"a paste with a {label} is refused", pastes and pastes[0]["accepted"] is False, pastes)
         check(f"the shell was alive and reading after it ({label})", "alive-7" in last, last[-300:])
         rest = last.replace("echo alive-$((3+4))", "")
@@ -1833,14 +1855,16 @@ def scenario_paste():
     # reaches the prompt. Enter is typed after each.
     clip = Clipboard()
     seeded = {}
+    seen = {}
 
-    def real_pastes():
+    def real_pastes(st):
         # Each paste once the terminal is ready and the click has focused
         # it; the next text is seeded once the guard has had the last (the
         # browser has read the clipboard). Enter reaches the shell after the
-        # paste, in order, through the same terminal page.
+        # paste, in order, through the same terminal page. The screen is
+        # read last, until the accepted paste's output shows.
         wid = window_id()
-        if not (wid and logged(is_event("terminal-ready", entry="e1"), "the terminal to be ready")):
+        if not (wid and prompt(st)):
             return
         for label, text in [("two lines", "echo one-$((5+5))\necho two"), ("one line", "echo real-$((2+3))")]:
             seeded[label] = clip.seed(text)
@@ -1851,14 +1875,14 @@ def scenario_paste():
             xdo("key", "ctrl+shift+v")
             logged(lambda e: e["event"] == "paste", f"the {label} paste to reach the guard", after=t)
             xdo("type", "--delay", "20", "\n")  # --delay: input pacing, not a wait
+        seen["last"] = screen_until(st, lambda t: "real-5" in t.replace("echo real-$((2+3))", ""),
+                                    "the accepted paste's output")
     try:
-        log = run_browser(None, ms=9000, during=real_pastes, extra={
-            "UB_TEST_SHELL": BASH, **script(NEW, (8000, "screen", ""))})
+        log = steps_run(None, real_pastes, extra={"UB_TEST_SHELL": BASH})
     finally:
         clip.stop()
     pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
-    sc = screens(log)
-    last = sc[-1] if sc else ""
+    last = seen.get("last") or ""
     check("real paste: control: the clipboard was seeded with each text", seeded == {"two lines": True, "one line": True},
           seeded)
     check("a real paste from the system clipboard reaches the terminal's guard: the two-line one refused, "
@@ -1877,10 +1901,19 @@ def scenario_paste():
     # The program counts what it reads until a Ctrl-D (EOT, which a paste
     # can't hold), typed after the paste: it reaches the shell after the
     # paste, in order, so the count ends with the paste, however it is cut up.
-    log = run_browser(None, ms=7000, extra={
-        "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}",
-        **script(NEW, (2000, "paste", big), (2500, "type", "\u0004"), (6000, "screen", ""))})
-    sc = screens(log)
+    # The paste once the program says it is reading (raw).
+    seen = {}
+
+    def big_paste(st):
+        if not (new_terminal(st) and screen_until(st, lambda t: "READY" in t, "the program to read")):
+            return
+        t = st.send("paste", big)
+        logged(lambda e: e["event"] == "paste", "the paste to reach the guard", after=t)
+        st.send("type", "\u0004")
+        seen["sc"] = screen_until(st, lambda t: "GOT " in t, "the program's count")
+    log = steps_run(None, big_paste, extra={
+        "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}"})
+    sc = [seen["sc"]] if seen.get("sc") else []
     pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
     check("a 100 KB paste is accepted", pastes and pastes[0]["accepted"] is True, pastes)
     check("and reaches the program whole, byte for byte (tabs included)",
@@ -1903,12 +1936,13 @@ def scenario_pane_and_navigator():
     PANE_POINTS = [(130, 600), (240, 400), (700, 600)]
     px = {}
 
-    def clicks():
+    def clicks(st):
         # Each reading of the display once the browser has logged the
         # change, and then at each redraw until it shows what the check
-        # looks for (the check itself reads that last reading).
+        # looks for (the check itself reads that last reading). The second
+        # New once the open pane has been read.
         wid = window_id()
-        if not (wid and logged(is_event("terminal-ready", entry="e1"), "the first terminal to be ready")):
+        if not (wid and new_terminal(st)):
             return
         px["before"] = shows(lambda: window_pixels(wid, PANE_POINTS), content_fills,
                              "the content to fill the window, the pane closed")
@@ -1920,7 +1954,8 @@ def scenario_pane_and_navigator():
         px["open"] = shows(lambda: window_pixels(wid, PANE_POINTS),
                            lambda v: bool(v) and all(o != x for o, x in zip(v[:2], b[:2])), "the open pane on screen")
         screenshot("m2-pane-open")
-        logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e3"], "the second New's terminal")
+        t = st.send("pane", {"type": "new"})
+        logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e3"], "the second New's terminal", after=t)
         screenshot("m2-new-terminal")
         t = time.time()
         xdo("mousemove", "--window", wid, "25", "22", "click", "1")
@@ -1930,8 +1965,7 @@ def scenario_pane_and_navigator():
     def content_fills(shot):
         # The pane's area shows exactly what the content area shows.
         return bool(shot) and shot[0] == shot[2] and shot[1] == shot[2]
-    log = run_browser(None, ms=9000, data_dir=data, during=clicks, extra={
-        "UB_TEST_SHELL": BASH, **script(NEW, (4000, "pane", {"type": "new"}))})
+    log = steps_run(None, clicks, data_dir=data, extra={"UB_TEST_SHELL": BASH})
     check("on screen, the content fills the window before the pane opens", content_fills(px.get("before")), px)
     check("on screen, the open pane covers its area", px.get("open") and px.get("before")
           and all(o != b for o, b in zip(px["open"][:2], px["before"][:2])), px)
@@ -1951,11 +1985,19 @@ def scenario_pane_and_navigator():
     # A refused typed address makes no page; closing the only terminal shows
     # the empty view (D54), and the old shell's last events are dropped.
     data = WORK / f"refused-{time.time_ns()}"
-    log = run_browser(None, ms=6000, data_dir=data, extra={
-        "UB_TEST_SHELL": BASH,
-        **script(NEW,
-                 (1500, "bar", {"type": "navigate", "input": "http://public.test/"}),
-                 (2500, "pane", {"type": "close", "page": "e1"}))})
+
+    def refuse_and_close(st):
+        # The address once the terminal runs, the close once it is refused,
+        # the exit once the closed shell's exit has been dropped.
+        if not new_terminal(st):
+            return
+        t = st.send("bar", {"type": "navigate", "input": "http://public.test/"})
+        logged(lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
+               "the typed address refused", after=t)
+        t = st.send("pane", {"type": "close", "page": "e1"})
+        logged(lambda e: e["event"] == "stale-event" and e["detail"]["key"].startswith("e1#"),
+               "the closed shell's exit dropped as stale", after=t)
+    log = steps_run(None, refuse_and_close, data_dir=data, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
     opened = [e["detail"] for e in ev if e["event"] == "entry-opened"]
     nav = read_nav(data)
@@ -2261,8 +2303,10 @@ def css_colour(page, name):
 
 
 def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(), page="chrome/index.html"):
-    """Runs the browser, triggers a notice (`trigger`, a script step, after
-    the steps in `setup`, if any), and
+    """Runs the browser, triggers a notice (`trigger`, a live step
+    (target, message), once the bar is ready and the steps in `setup`, if
+    any, have been done: "new" (a terminal, ready) or "pane" (the pane
+    opened)), and
     reads the display's colour at `point` (window coordinates, inside the
     notice's padding): before the notice (the last reading, taken at each
     redraw, before the notice is logged), once it shows (the point shows
@@ -2275,15 +2319,25 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
     before_logs = set(WORK.glob("events-*.log"))
     notice_colour = css_colour(page, "--notice-bg")
 
-    def drive():
+    def drive(st):
         wid = window_id()
         seen["wid"] = wid
         if not wid:
+            return
+        for step in setup:
+            if step == "new" and not new_terminal(st):
+                return
+            if step == "pane":
+                t = st.send("bar", {"type": "toggle-pane"})
+                logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True, "the pane open", after=t)
+        if not bar_ready():
             return
         readings = []
 
         def notice_logged():
             readings.append((time.time(), window_pixels(wid, [point])))
+            if len(readings) == 1:
+                st.send(*trigger)  # after the first reading, the one before it
             log = latest_log(before_logs)
             return next((e for e in events(log) if notice_seen(e)), None) if log else None
         hit = wait_until(notice_logged, f"the {label} notice to be logged", x=True, alive=CURRENT.get("proc"))
@@ -2313,7 +2367,8 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
         seen["after"] = window_pixels(wid, [point])
         screenshot(f"notice-{label}-after-action")
 
-    log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, stop_after=True, extra={"UB_TEST_SHELL": BASH, **script(*setup, trigger)})
+    st = Steps()
+    log = run_browser(None, during=lambda: drive(st), stop_after=True, steps=st, extra={"UB_TEST_SHELL": BASH})
     seen["events"] = events(log)
     return seen
 
@@ -2359,16 +2414,15 @@ def scenario_notices():
         check(f"{label}: the notice goes with the user's next action in that view",
               r["after"] and r["after"] != r["shown"], (r["shown"], r["after"]))
 
-    def click_field_drawn(wid):
-        # The click hides the bar's notice as the press arrives, before the
-        # field is activated; click_field returns once the field is drawn
-        # activated, so that drawing has the notice hidden too.
-        click_field(wid)
+    # The bar's action is a click on its field (click_field): it hides the
+    # notice as the press arrives, before the field is activated, and
+    # click_field returns once the field is drawn activated, so that drawing
+    # has the notice hidden too.
 
     bar = notice_pixel_run(
-        "bar", BAR_NOTICE_POINT, (2000, "bar", {"type": "navigate", "input": "http://public.test/"}),
+        "bar", BAR_NOTICE_POINT, ("bar", {"type": "navigate", "input": "http://public.test/"}),
         lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
-        click_field_drawn, hold=6.5)
+        click_field, hold=6.5)
     check_run("bar (refused address)", bar, 6.5)
 
     def type_key(wid):
@@ -2382,9 +2436,9 @@ def scenario_notices():
             drawn_after(TERMINAL_AREA, "the terminal drawn after the key")
 
     term = notice_pixel_run(
-        "terminal", TERMINAL_NOTICE_POINT, (2000, "paste", "echo one\necho two"),
+        "terminal", TERMINAL_NOTICE_POINT, ("paste", "echo one\necho two"),
         lambda e: e["event"] == "paste" and e["detail"]["accepted"] is False,
-        type_key, hold=7.0, setup=[NEW], page="terminal/terminal.html")
+        type_key, hold=7.0, setup=["new"], page="terminal/terminal.html")
     check_run("terminal (refused paste)", term, 7.0)
 
     # The bar's notice also goes with a user action in the side pane: a
@@ -2400,7 +2454,10 @@ def scenario_notices():
         # pane's select, then sends the bar its state: once the bar's page
         # has run that state (bar_ran) it has run the hiding too. Nothing
         # else draws the bar meanwhile, so the bar's first drawing since the
-        # click is the one that hid it, read once that is reported.
+        # click is the one that hid it, read once that is reported. (The X
+        # server reports the bar's drawings as the whole bar, 1200 x 44, so
+        # waiting for one that meets the notice's own rectangle would be the
+        # same wait.)
         XCONN.drain()
         since = XCONN.drawn_count
         t = time.time()
@@ -2411,9 +2468,9 @@ def scenario_notices():
             drawn_after(BAR_AREA, "the bar drawn after the select", since)
 
     pane = notice_pixel_run(
-        "bar-pane-click", BAR_NOTICE_POINT, (2500, "bar", {"type": "navigate", "input": "http://public.test/"}),
+        "bar-pane-click", BAR_NOTICE_POINT, ("bar", {"type": "navigate", "input": "http://public.test/"}),
         lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
-        click_pane_entry, hold=4.0, setup=[NEW, (1500, "bar", {"type": "toggle-pane"})])
+        click_pane_entry, hold=4.0, setup=["new", "pane"])
     ev = pane["events"]
     t_notice = pane["t_notice"]
     arr = arranges(ev)
