@@ -211,7 +211,10 @@ once the loop has ended, when there is no one left to tell.
   full-screen watch, which asks it when the page requests full screen;
 - `next_gen`, the generation the next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
-  "Saving the navigator".
+  "Saving the navigator";
+- `downloads`, which follows every content view's downloads and cancels
+  one (`wrapper::Downloads`); the list the bar shows of them is the UI's
+  (`ui.downloads`).
 
 ```rust
 struct Browser {
@@ -228,6 +231,7 @@ struct Browser {
     may_full_screen: Rc<RefCell<Option<String>>>,
     next_gen: u64,
     file: ui::NavigatorFile,
+    downloads: wrapper::Downloads,
 }
 ```
 
@@ -329,7 +333,8 @@ struct TerminalView {
 this order: the container for the views, the data folder with the old
 site-data folder deleted, the content rules, and the navigator from its
 file (`ui::NavigatorFile::read`), logging a damaged file set aside. Then it builds the bar, the pane and the divider, which sends each
-motion of a drag to the event loop. Generations start at 1.
+motion of a drag to the event loop, and the downloads, which send what
+the engine reports of each to the event loop. Generations start at 1.
 
 At launch nothing is selected and nothing runs: the empty view (D54). If
 reading the navigator left a notice, the pane opens so that the user sees
@@ -354,6 +359,10 @@ impl Browser {
         let divider = container.add_divider(move |x| {
             let _ = drag.send_event(AppEvent::Divider(x));
         });
+        let report = proxy.clone();
+        let downloads = wrapper::Downloads::new(move |id, event| {
+            let _ = report.send_event(AppEvent::Download { id, event });
+        });
         let mut browser = Browser {
             window,
             container,
@@ -368,6 +377,7 @@ impl Browser {
             may_full_screen: Rc::default(),
             next_gen: 1,
             file,
+            downloads,
         };
         browser.arrange();
         browser
@@ -444,8 +454,9 @@ browser ends:
 - `Quit` does the same: so a termination signal saves the navigator and
   ends the browser with status 0, as closing the window does.
 - A resize rearranges the views (`resized`).
-- Messages from the bar and the pane go to their handlers, and a motion
-  of the divider to `drag_divider`.
+- Messages from the bar and the pane go to their handlers, a motion
+  of the divider to `drag_divider`, and a download's event to the
+  downloads list (`download_changed`).
 - An event from a page's view or shell is handled for the page its key
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
@@ -468,6 +479,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
+            Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
@@ -538,11 +550,14 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent. An address typed in the bar goes to
+the same as the last one sent, and the downloads list's. An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
 `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. A pane
-that opens is sent its state.
+that opens is sent its state. The downloads list opens and closes the same
+way (`toggle_downloads`): it shows in the bar's view, which is taller while
+it is open (`ui::bar_height`). Cancelling a download names it by the id
+the list gave it (`ui::download_id`; the message was checked when parsed).
 
 ```rust
 impl Browser {
@@ -552,8 +567,11 @@ impl Browser {
             ChromeMessage::Ready {} => {
                 self.ui.forget_bar();
                 self.push_bar("");
+                self.push_downloads();
             }
             ChromeMessage::TogglePane {} => self.toggle_pane(),
+            ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
+            ChromeMessage::CancelDownload { id } => self.cancel_download(&id),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Back {} => self.user_load(WebView::go_back),
             ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
@@ -568,6 +586,33 @@ impl Browser {
         self.push_bar("");
         if open {
             self.push_pane();
+        }
+    }
+
+    fn toggle_downloads(&mut self) {
+        self.ui.downloads.toggle();
+        self.arrange();
+        self.push_downloads();
+    }
+
+    fn cancel_download(&self, id: &str) {
+        if let Some(n) = ui::download_id(id) {
+            self.downloads.cancel(n);
+        }
+    }
+}
+```
+
+A download's event (`AppEvent::Download`) changes its item in the list
+(`ui::DownloadList::apply`), and the bar is sent the list only if it
+changed. A download is not a page's: it goes on, and stays listed, after
+the page that started it is closed or navigated.
+
+```rust
+impl Browser {
+    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
+        if self.ui.downloads.apply(id, event) {
+            self.push_downloads();
         }
     }
 }
@@ -960,7 +1005,7 @@ impl Browser {
     }
 
     fn content_view(&self, id: &str, to: &wrapper::ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> Option<WebView> {
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone()) {
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1408,6 +1453,22 @@ fn update_bar(bar: &WebView, script: &str, seq: u64) {
 }
 ```
 
+`push_downloads` sends the bar the downloads list's state
+(`ui::DownloadList::state`), with whether the platform can cancel a
+download (`wrapper::CAN_CANCEL`), and logs it as `downloads`.
+
+```rust
+impl Browser {
+    fn push_downloads(&self) {
+        let state = self.ui.downloads.state(wrapper::CAN_CANCEL);
+        testlog::event!("downloads", state);
+        if let Ok(json) = serde_json::to_string(&state) {
+            let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));
+        }
+    }
+}
+```
+
 `push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
 pages have a running view.
 
@@ -1613,7 +1674,10 @@ Each message is sent as raw text through the same validation a real view's
 message goes through. The targets are:
 
 - `bar` and `pane`: a message as if from the bar or the pane.
-- `pane-rects`: logs where the pane's elements are (`log_pane_rects`).
+- `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
+  are (`log_rects`).
+- `download-cancel`: cancels a download by its id in the list, as the
+  list's own cancel control does.
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 
@@ -1634,7 +1698,9 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
                 browser.handle_pane(m);
             }
         }
-        "pane-rects" => log_pane_rects(browser, message.as_str().unwrap_or("").to_string()),
+        "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string()),
+        "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
+        "download-cancel" => browser.cancel_download(message.as_str().unwrap_or("")),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         _ => {}
     }
@@ -1690,23 +1756,24 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 }
 ```
 
-`pane-rects` logs where the pane's elements are, with the message as a
-label the tests can wait for. A script of the browser's own, not the pane
+`pane-rects` logs where the pane's elements are, and `bar-rects` the
+bar's, as the event of the same name, with the message as a
+label the tests can wait for. A script of the browser's own, not the
 page's, lists each element with a `data-ub` attribute: the attribute, its
 rectangle as `[x, y, width, height]`, and whether it can be seen (it has a
 size, and neither it nor what holds it is hidden or fully transparent).
 
 ```rust
 #[cfg(feature = "test-hooks")]
-fn log_pane_rects(browser: &Browser, label: String) {
+fn log_rects(view: &WebView, event: &'static str, label: String) {
     const RECTS: &str = "[...document.querySelectorAll('[data-ub]')].map((el) => { \
         const r = el.getBoundingClientRect(); \
         const seen = r.width > 0 && r.height > 0 \
             && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
         return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; })";
-    let _ = browser.pane.evaluate_script_with_callback(RECTS, move |json| {
+    let _ = view.evaluate_script_with_callback(RECTS, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-        testlog::event!("pane-rects", { "label": label, "items": items });
+        testlog::event!(event, { "label": label, "items": items });
     });
 }
 ```

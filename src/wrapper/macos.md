@@ -21,9 +21,9 @@ loads (`build_content`). Whether a view is loading is WKWebView's own
 `isLoading` (`is_loading`).
 
 ```rust
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -38,7 +38,7 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
-use untitled::ui::Rect;
+use untitled::ui::{DownloadEvent, DownloadState, Rect};
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
 use super::FullScreen;
@@ -118,7 +118,9 @@ impl Divider {
 ## Building a content view
 
 The builder `wrapper/mod.md` hands over already carries wry's navigation handler,
-through which every navigation is checked, so the view is only built.
+through which every navigation is checked, and wry's download hooks
+(`download_hooks`, under "Downloads"), which are all there is of downloads
+here, so the view is only built.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
 (`ui.md`, B9).
@@ -127,6 +129,7 @@ called, and a failed load leaves the user's mark until the next commit
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
+    _downloads: &Downloads,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     container.build(builder)
@@ -610,6 +613,76 @@ Unchecked on a Mac.
 ```rust
 pub fn is_loading(view: &WebView) -> bool {
     unsafe { view.webview().isLoading() }
+}
+```
+
+## Downloads
+
+Unchecked on a Mac, and not compiled where the rest is checked: written to
+mirror the Linux code with only what wry gives.
+
+A download goes where wry puts it, the system's Downloads folder (D94),
+named and numbered by wry from WebKit's suggested name, as on Linux, and
+WebKit writes the file; with no Downloads folder, it goes to `~/Downloads`
+(`in_downloads_folder`, D112). wry's macOS code keeps WebKit's `WKDownload` to
+itself: it is wry's navigation delegate that hears of it and wry's download
+delegate that follows it. So what WebKit has beyond that, its progress
+(`WKDownload.progress`), cancel, and pause and resume (cancelling with
+resume data, then `resumeDownloadFromResumeData`), can't be reached here
+without taking over wry's delegates, which this code doesn't do (D101's
+named stop). What is left is wry's two hooks: the download starting, with
+the path wry chose, which is accepted, and its end, finished or failed.
+
+wry's end hook names the download only by its address, so `Downloads`
+keeps the running downloads' addresses, by number, oldest first, and a
+download's end is taken for the oldest running one with the same address:
+two downloads of the same address at once may be told apart wrongly.
+
+```rust
+#[derive(Clone)]
+pub struct Downloads {
+    next: Rc<Cell<u64>>,
+    running: Rc<RefCell<Vec<(u64, String)>>>,
+    report: Rc<dyn Fn(u64, DownloadEvent)>,
+}
+
+impl Downloads {
+    pub fn new(report: impl Fn(u64, DownloadEvent) + 'static) -> Downloads {
+        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), report: Rc::new(report) }
+    }
+
+    pub fn cancel(&self, _id: u64) {}
+}
+
+pub const CAN_CANCEL: bool = false;
+```
+
+The hooks report a download started, with where it is saved, when wry
+asks where to save it, and finished or failed when wry says it ended.
+
+```rust
+pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) -> WebViewBuilder<'a> {
+    let start = downloads.clone();
+    let end = downloads.clone();
+    builder
+        .with_download_started_handler(move |url, path: &mut PathBuf| {
+            if !super::in_downloads_folder(path) {
+                return false;
+            }
+            let id = start.next.get();
+            start.next.set(id + 1);
+            start.running.borrow_mut().push((id, url));
+            (start.report)(id, DownloadEvent::Started);
+            (start.report)(id, DownloadEvent::Saving(path.clone()));
+            true
+        })
+        .with_download_completed_handler(move |url, _path, ok| {
+            let mut running = end.running.borrow_mut();
+            let Some(i) = running.iter().position(|(_, u)| *u == url) else { return };
+            let (id, _) = running.remove(i);
+            drop(running);
+            (end.report)(id, DownloadEvent::State(if ok { DownloadState::Finished } else { DownloadState::Failed }));
+        })
 }
 ```
 

@@ -37,6 +37,18 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #display .tail { color: var(--muted); }
 #input { outline: none; user-select: text; }
 #input:focus { border-color: #2457c5; box-shadow: 0 0 0 2px rgba(36, 87, 197, 0.25); }
+#downloads[aria-expanded="true"] { background: var(--hover); }
+/* The downloads list fills the bar's view below its buttons: the view is
+   taller while the list is open (ui.md, bar_height). */
+#list { height: calc(100% - 44px); overflow-y: auto; border-bottom: 1px solid var(--line); padding: 4px 8px; }
+#list ol { list-style: none; margin: 0; padding: 0; }
+#list li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 4px; border-bottom: 1px solid var(--line); }
+#list li:last-child { border-bottom: 0; }
+#list .what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+#list .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+#list .status { color: var(--muted); font-size: 12px; line-height: 1.2; }
+#list li button { width: auto; height: 28px; padding: 0 10px; font: inherit; font-size: 12px; }
+#list .empty { color: var(--muted); padding: 12px 4px; line-height: 1.2; }
 #notice { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); max-width: 45%;
   padding: 3px 8px; border-radius: 6px; background: var(--notice-bg); color: var(--notice-text);
   font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
@@ -63,7 +75,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <input id="input" type="text" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off" hidden>
     <div id="notice" role="status" hidden></div>
   </div>
+  <button id="downloads" type="button" data-ub="downloads" aria-label="Downloads" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+  </button>
 </nav>
+<section id="list" aria-label="Downloads" hidden>
+  <ol></ol>
+  <div class="empty" hidden>No downloads yet</div>
+</section>
 <script>
 "use strict";
 (() => {
@@ -134,8 +153,48 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     fit();
   }
 
+  // A size in bytes, for the list.
+  const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
+    : `${(n / 1048576).toFixed(1)} MB`;
+  const STATES = { finished: "Finished", failed: "Failed", cancelled: "Cancelled" };
+
+  // The downloads list (`ui::DownloadsState`), newest first. A name comes
+  // from the page that started the download, so it is only ever set as
+  // text.
+  function renderDownloads(list) {
+    $("downloads").setAttribute("aria-expanded", String(list.open));
+    $("list").hidden = !list.open;
+    const ol = $("list").querySelector("ol");
+    ol.replaceChildren(...list.items.map((item) => {
+      const li = document.createElement("li");
+      const what = document.createElement("div");
+      what.className = "what";
+      const name = document.createElement("span");
+      name.className = "name";
+      name.textContent = item.name ?? "Starting…";
+      if (item.path) name.title = item.path;
+      const status = document.createElement("span");
+      status.className = "status";
+      status.textContent = STATES[item.state]
+        ?? (item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received));
+      what.append(name, status);
+      li.append(what);
+      if (item.state === "running" && list.cancel) {
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.textContent = "Cancel";
+        cancel.addEventListener("click", () => send({ type: "cancel-download", id: item.id }));
+        li.append(cancel);
+      }
+      return li;
+    }));
+    $("list").querySelector(".empty").hidden = list.items.length > 0;
+  }
+
   // Called by Rust. Only displayed, never trusted back.
   window.ub = {
+    // The downloads list's state (`ui::DownloadsState`).
+    downloads(list) { renderDownloads(list); },
     // The user acted elsewhere (in the side pane): the notice goes.
     clearNotice() { notice.hidden = true; },
     // The bar's state (`ui::ChromeState`).
@@ -161,6 +220,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   document.addEventListener("keydown", hideNotice, true);
 
   $("menu").addEventListener("click", () => send({ type: "toggle-pane" }));
+  $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));

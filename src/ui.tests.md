@@ -3577,3 +3577,78 @@ fn a_failed_save_is_reported_once_and_tried_again() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 ```
+
+## The downloads list
+
+The list holds downloads newest first, keeps what the engine last said of
+each, and an ended download stays as it ended: events after its end, or
+for a download it never heard start, change nothing. This fails if new
+downloads go last, a late event revives an ended download (a cancelled
+download reported finished), or an unknown download is added.
+
+```rust
+#[test]
+fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
+    use std::path::PathBuf;
+    let mut list = DownloadList::default();
+    assert!(list.apply(1, DownloadEvent::Started));
+    assert!(list.apply(2, DownloadEvent::Started));
+    assert!(!list.apply(2, DownloadEvent::Started), "started once");
+    assert!(list.apply(1, DownloadEvent::Saving(PathBuf::from("/d/a.txt"))));
+    assert!(list.apply(1, DownloadEvent::Progress { received: 5, total: Some(10) }));
+    assert!(!list.apply(1, DownloadEvent::Progress { received: 5, total: Some(10) }), "unchanged");
+    assert!(list.apply(1, DownloadEvent::State(DownloadState::Cancelled)));
+    assert!(!list.apply(1, DownloadEvent::State(DownloadState::Finished)), "stays cancelled");
+    assert!(!list.apply(1, DownloadEvent::Progress { received: 10, total: Some(10) }), "no progress after the end");
+    assert!(!list.apply(9, DownloadEvent::State(DownloadState::Finished)), "never started");
+    let state = list.state(true);
+    assert_eq!(state.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["d2", "d1"]);
+    let first = &state.items[1];
+    assert_eq!((first.name.as_deref(), first.path.as_deref()), (Some("a.txt"), Some("/d/a.txt")));
+    assert_eq!((first.state, first.received, first.total), (DownloadState::Cancelled, 5, Some(10)));
+    assert!(!state.open && list.toggle() && list.state(false).open);
+}
+```
+
+A download's id in a bar message is only ever `d` and a number the list
+could have given, so `cancel-download` carries nothing else into Rust.
+This fails if the id check is loosened or dropped from `parse`.
+
+```rust
+#[test]
+fn cancel_download_takes_only_a_download_id() {
+    assert_eq!(download_id("d1"), Some(1));
+    assert_eq!(download_id("d9999999999999999999"), Some(9_999_999_999_999_999_999));
+    for bad in ["", "d", "d0", "d01", "e1", "d1x", "d-1", "D1", " d1", "d99999999999999999999"] {
+        assert_eq!(download_id(bad), None, "{bad:?}");
+    }
+    assert_eq!(parse(r#"{"type":"cancel-download","id":"d7"}"#), Some(ChromeMessage::CancelDownload { id: "d7".into() }));
+    assert_eq!(parse(r#"{"type":"cancel-download","id":"../x"}"#), None);
+    assert_eq!(parse(r#"{"type":"toggle-downloads"}"#), Some(ChromeMessage::ToggleDownloads {}));
+    assert_eq!(parse(r#"{"type":"toggle-downloads","id":"d1"}"#), None);
+}
+```
+
+While the list is open the bar's view is taller, by at most
+`DOWNLOADS_HEIGHT` and at most half of what is below the bar, and the
+pane and the pages start below it; closed, the layout is as before. This
+fails if the list's height isn't given to the bar, or can squeeze the
+pages to nothing in a short window.
+
+```rust
+#[test]
+fn the_open_downloads_list_makes_the_bar_taller() {
+    assert_eq!(bar_height(800, false), BAR_HEIGHT);
+    assert_eq!(bar_height(800, true), BAR_HEIGHT + DOWNLOADS_HEIGHT);
+    assert_eq!(bar_height(MIN_HEIGHT, true), BAR_HEIGHT + (MIN_HEIGHT - BAR_HEIGHT) / 2);
+    assert_eq!(bar_height(0, true), bar_height(MIN_HEIGHT, true));
+    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
+    let closed = ui.layout(1200, 800);
+    assert_eq!(closed, arrange(1200, 800, false, Content::None));
+    ui.downloads.toggle();
+    let open = ui.layout(1200, 800);
+    let bar = BAR_HEIGHT + DOWNLOADS_HEIGHT;
+    assert_eq!(open.bar, Rect { x: 0, y: 0, width: 1200, height: bar });
+    assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
+}
+```
