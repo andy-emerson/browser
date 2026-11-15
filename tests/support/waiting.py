@@ -1,10 +1,9 @@
 """Waiting on events, for tests/integration/run.py.
 
-The harness itself never waits on a clock for something to be ready.
-(Most runs are still paced by the browser's own clock: its scripted steps,
-UB_TEST_SCRIPT, run at fixed times, and a run without a drive of the
-harness's ends at UB_EXIT_AFTER_MS. The harness's waits are the ones this
-module serves.) Each wait names a condition and the sources that can
+The harness itself never waits on a clock for something to be ready, and
+most runs take the browser's steps live, sent when what each must follow
+has been seen (run.py's docstring lists the few runs still paced by the
+browser's own clock, and why). Each wait names a condition and the sources that can
 change it, blocks until one of them reports something (select(2) on their
 file descriptors), and then checks the condition again. The sources are
 what the system already reports:
@@ -131,14 +130,14 @@ def wait(cond, timeout, sources):
         v = cond()
         if v:
             return v
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
         held = [s for s in live if getattr(s, "pending", lambda: False)()]
         if held:
             for s in held:
                 s.drain()
             continue
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return None
         ready, _, _ = select.select(live, [], [], left)
         for s in ready:
             if not s.drain():
@@ -216,7 +215,7 @@ class X:
         fx.XFixesQueryVersion(d, byref(major), byref(minor))
         fx.XFixesSelectSelectionInput(d, self.root, self.clipboard, 7)  # owner set, window destroyed, client gone
         x.XSync(d, 0)
-        # (time, kind, window, override-redirect) for each top-level window
+        # (time, kind, window) for each top-level window
         # created, mapped, unmapped or destroyed.
         self.windows = []
         # The rectangles drawn, (x, y, width, height) on the screen: the
@@ -240,11 +239,8 @@ class X:
             self.x.XNextEvent(self.d, byref(ev))
             if ev.type in WINDOW_EVENTS:
                 words = ctypes.cast(byref(ev), POINTER(c_ulong))
-                ints = ctypes.cast(byref(ev), POINTER(c_int))
-                # .window is the sixth word; .override_redirect follows it (Map
-                # and Create events; the Create event's is further on).
-                redirect = ints[17] if ev.type == 16 else ints[12] if ev.type == 19 else 0
-                self.windows.append((time.time(), WINDOW_EVENTS[ev.type], words[5], bool(redirect)))
+                # .window is the sixth word.
+                self.windows.append((time.time(), WINDOW_EVENTS[ev.type], words[5]))
             if ev.type == self.damage_event:
                 shorts = ctypes.cast(byref(ev), POINTER(ctypes.c_short))
                 self.drawn.append((shorts[32], shorts[33], shorts[34] & 0xFFFF, shorts[35] & 0xFFFF))

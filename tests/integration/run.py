@@ -36,7 +36,7 @@ socket folder.
 
 At launch the browser shows the empty view (D54): nothing is selected and
 nothing runs. So a scenario that needs a terminal makes one first, with the
-pane's `new` (the step `NEW`), and one that types an address with nothing
+pane's `new` (new_terminal), and one that types an address with nothing
 selected gets a new page row (UB_START_URL does the same).
 
 Ids: the navigator gives a new page its id before its row, so in a run that
@@ -56,12 +56,20 @@ ends a wait that has failed. The few sleeps left are each the subject of
 their check (a notice that must still show after a while, a signal sent a
 given time after the handler exists), and say so where they are.
 
-Most runs are still paced by the browser's own clock, which the harness
-doesn't control: their scripted steps (UB_TEST_SCRIPT) run at fixed times
-after start, and a run that isn't ended by its drive (stop_after) ends at
-its exit time (UB_EXIT_AFTER_MS). A step that comes before what it needs,
-or an exit that comes before the drive has done, fails the run on a slow
-enough machine.
+Most runs take their steps live (UB_TEST_STEPS, the Steps class): the
+harness sends each step once it has seen what the step must follow, and
+ends the run with an `exit` step (or a SIGTERM, stop_after) once its drive
+has seen what the checks need. A few runs are still paced by the browser's
+own clock (UB_TEST_SCRIPT steps at fixed times, UB_EXIT_AFTER_MS), each
+because the time is what its checks observe, and each says so where it is:
+spans of quiet in which nothing must be written (navigator-writes,
+page-changes, user-navigation-saves); spans in which something must never
+happen, which no event can close (navigation's refused cases, the local
+frame in redirects-frames, the pop-up without a click, public-to-local,
+the download, the cookie run's writes, the script that runs as its page
+commits, a relaunch that must start nothing); and test-hooks, whose
+subject is the exit time itself. On a slow enough machine such a run's
+time can run out before a drive has done ("the browser ended first").
 """
 import contextlib
 import fcntl
@@ -115,8 +123,8 @@ def check(name, ok, detail=""):
 # waited for, and the caller goes on to its own checks, which then fail
 # too. A wait whose condition comes true ends at once. No wait of the
 # harness's is paced by a clock, and no deadline decides that anything
-# passed. (The browser's own scripted steps and exit time are still on its
-# clock: see the module's docstring.)
+# passed. (The few runs still paced by the browser's own clock are listed
+# in the module's docstring.)
 
 WAIT = int(os.environ.get("UB_WAIT", 30))
 XCONN = None  # the run's X connection (waiting.X), set by start_display()
@@ -273,10 +281,12 @@ def launch(extra, binary=None, data_dir=None, ms=None, cwd=None, err=None):
                             stdout=subprocess.DEVNULL, stderr=open(err, "w") if err else subprocess.DEVNULL,
                             start_new_session=True)
     CURRENT.update(log=log, proc=proc)
+    LAUNCHED.append(proc)
     return proc, log
 
 
 CURRENT = {}  # the latest launch: its test log and its process
+LAUNCHED = []  # every launch, so that none outlives the harness (see main)
 
 
 class Steps:
@@ -1228,12 +1238,28 @@ def field_focus_colour():
     return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
 
 
+# Where the address field is clicked (window coordinates): well to the right
+# of any address the scenarios type (about 530 px of text fits before it),
+# and left of where a notice can reach (it takes at most 45% of the field,
+# from its right end).
+FIELD_CLICK = (700, 22)
+
+
 def click_field(wid):
     """Clicks the address field and waits for the screen to show it
     activated: its input, focused, drawn with the focused border
-    (field_focus_colour; see type_address)."""
+    (field_focus_colour; see type_address).
+
+    An empty page opens the field by itself (the bar's `emptyPage`), so
+    the input may already be there, unfocused, before the click; the
+    border then turns as the click gives the bar the keyboard, which may
+    be before the page has handled the click itself. Keys typed then reach
+    the input first, and the click, handled after some of them, puts the
+    caret where it lands: FIELD_CLICK is to the right of any typed text,
+    so that is the end of the text, where the caret already is, wherever
+    the click falls among the keys."""
     want = [field_focus_colour()]
-    xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+    xdo("mousemove", "--window", wid, *map(str, FIELD_CLICK), "click", "1")
     shows(lambda: XCONN.rgb(wid, [FIELD_BORDER]), lambda v: v == want, "the address field activated by the click")
 
 
@@ -1399,15 +1425,6 @@ def scenario_navigation_state():
 def script(*steps):
     """UB_TEST_SCRIPT steps: (ms, target, message)."""
     return {"UB_TEST_SCRIPT": json.dumps([list(x) for x in steps])}
-
-
-def screens(log):
-    return [e["detail"]["text"] for e in events(log) if e["event"] == "screen"]
-
-
-# The launch shows nothing (D54), so a scenario that needs a terminal makes
-# one first: page e1 in row e2, selected and focused (D43).
-NEW = (0, "pane", {"type": "new"})
 
 
 def arranges(ev):
@@ -2954,7 +2971,7 @@ def scenario_test_hooks():
 #   pane     each page in rows[].left and rows[].right gains
 #            running: bool   whether the page has a running view (the dot).
 #   pane-rects {label, items}
-#            logged in answer to the script step [ms, "pane-rects", label]:
+#            logged in answer to the step ["pane-rects", label]:
 #            the pane page's elements that carry a `data-ub` attribute, each
 #            {ub, rect, visible}: `ub` the attribute's value, `rect` its
 #            getBoundingClientRect() as [x, y, width, height] in CSS pixels
@@ -2989,6 +3006,15 @@ def scenario_test_hooks():
 #            (signal-at-startup sends its signal a time after it).
 #   terminal-ready {entry}  a terminal's page said it is ready: it takes
 #            input and draws the shell's output from then on.
+#   terminal-drawn {entry, bytes}  a terminal's page has drawn `bytes` more
+#            of the shell's output.
+#   terminal-resize {entry, cols, rows}  a terminal's page reported its new
+#            size (and the shell is told it).
+#
+# Live steps (UB_TEST_STEPS, the Steps class): the same targets as the
+# script's, sent by the harness when it has seen what each must follow,
+# plus "exit", which ends the run as UB_EXIT_AFTER_MS would (saving,
+# logging "exit").
 
 L_PAIR, R_PAIR = (300, 400), (900, 400)  # inside each half of a pair, pane closed, 1200 wide
 
@@ -3208,7 +3234,7 @@ def scenario_pane_select_keys():
         seen["loaded"] = bool(wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load"))
         if not wid or not seen["loaded"]:
             return
-        # The pane's state after the second scripted select (e4) is drawn.
+        # The second select (e4), sent by the setup, is arranged.
         if not wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4", "row e4 shown"):
             return
         seen["click"] = time.time()
@@ -3475,7 +3501,7 @@ def drag_icon(since):
     since `since` (an index into XCONN.windows): the one whose
     _NET_WM_WINDOW_TYPE says it is a drag-and-drop icon, as GTK marks the
     icon of a drag it starts. None if there is none yet."""
-    for _, kind, w, _ in XCONN.windows[since:]:
+    for _, kind, w in XCONN.windows[since:]:
         if kind == "mapped":
             t = subprocess.run(["xprop", "-id", str(w), "_NET_WM_WINDOW_TYPE"], env=X_ENV,
                                capture_output=True, text=True).stdout
@@ -3518,7 +3544,7 @@ def release_and_end(began):
     since, icon = began
 
     def ended():
-        return any(k in ("unmapped", "destroyed") and w == icon for _, k, w, _ in XCONN.windows[since:])
+        return any(k in ("unmapped", "destroyed") and w == icon for _, k, w in XCONN.windows[since:])
     return bool(wait_until(ended, "the drag to end (its icon gone)", x=True))
 
 
@@ -4083,7 +4109,7 @@ PANE_AT = (0, 44)  # the pane's view in the window: at the left, below the bar (
 
 
 def pane_items(ev, label):
-    """The answer to the script step [ms, "pane-rects", label]: {ub: (rect,
+    """The answer to the step ["pane-rects", label]: {ub: (rect,
     visible)}, or None if none was logged."""
     for e in ev:
         if e["event"] == "pane-rects" and e["detail"]["label"] == label:
@@ -4091,14 +4117,6 @@ def pane_items(ev, label):
             return {i.get("ub"): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
                     if isinstance(i, dict)}
     return None
-
-
-def pane_rects(before, store, label):
-    """Waits for the run started after `before` to answer the pane-rects step
-    `label`; keeps the answer (pane_items) in `store` and returns it."""
-    hit = wait_for(before, lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label, 12)
-    store[label] = pane_items([hit], label) if hit else None
-    return store[label]
 
 
 def pane_point(store, origin, label, ub, fx=0.5, fy=0.5):
@@ -6535,6 +6553,13 @@ def main():
             print(f"== {n}")
             SCENARIOS[n]()
     finally:
+        # A browser still running (the harness itself ended, by SIGTERM or
+        # an error, during a run) is killed with its session, so it can't
+        # outlive the harness and hold the display's slot.
+        for p in LAUNCHED:
+            if p.poll() is None:
+                os.killpg(p.pid, 9)
+                p.wait()
         for p in procs:
             p.terminate()
         failed = [r for r in results if not r[1]]
