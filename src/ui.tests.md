@@ -2,7 +2,8 @@
 
 The tests of the UI part (`ui.md`), in the order of its sections: the
 navigator, the address field, the layout, the messages, the state sent to
-the views, the UI's state, the user's navigation, and the file. They are
+the views, the UI's state, the user's navigation, the file, and trust
+(written before its code, M4 T9). They are
 the body of the `tests` module inside `ui`, so `super::*` is the UI module,
 private items included.
 
@@ -3575,5 +3576,478 @@ fn a_failed_save_is_reported_once_and_tried_again() {
     assert!(matches!(file.save(&n), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
     std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+## Trust
+
+These tests check the trust store (D106): which sites the user has moved
+from level 3 (untrusted, the default) to level 2 (trusted), kept by origin
+and saved in its own file, `trust.toml`, beside `navigator.toml`. They are
+written before the code (M4, T9), against this proposed shape, which the
+Human is to confirm, since a file format outlives the change:
+
+- `Trust` is the set of trusted origins. `Trust::new()` trusts nothing.
+  `Trust::origin_of(url)` is the origin a page's URL is trusted by: its
+  scheme, host and port, in the URL standard's ASCII serialisation
+  (`Url::origin().ascii_serialization()`: lower case, the host in
+  punycode, a default port left out), for `http` and `https` URLs only;
+  `None` for anything else (`file:`, `about:`, `data:`, text that isn't a
+  URL), which then has no toggle. `is_trusted(url)` says whether a URL's
+  origin is trusted. `toggle(url)` moves the URL's origin from untrusted to
+  trusted or back and returns the new state, or `None`, changing nothing,
+  for a URL with no origin.
+- The file: `version = 1`, then `trusted`, a list of origins as strings,
+  each exactly as `origin_of` writes it; `trusted` may be left out, and is
+  then empty. `to_toml` writes it; the text depends only on which origins
+  are trusted, not on the order they were toggled in. `from_toml` reads it
+  and refuses, as `Damaged`, anything else: text that isn't TOML, another
+  version, an unknown key, an entry that isn't a string, an entry not
+  written exactly as `origin_of` would write it, and a repeated entry.
+- `TrustFile` reads and saves the file as `NavigatorFile` does the
+  navigator's (D31): `read(dir)` gives the file, the trust, and a
+  `SetAside` when a damaged file was renamed `trust.toml.damaged-<stamp>`
+  beside the new one; `save(&trust)` gives `Saved`, and writes only when
+  the text changed.
+- The bar's toggle message is `{"type":"toggle-trust"}`, with no fields:
+  the bar never names the origin; Rust toggles the focused page's.
+
+The integration scenarios `trust-focus`, `trust-relaunch` and
+`trust-damaged` check the same through main.
+
+### Fixtures
+
+The URLs the tests trust: a public site with a path, query and fragment, a
+local app on a port, and the same local app by its address.
+
+```rust
+const SITE: &str = "https://site.example/a/b?c=d#e";
+```
+
+```rust
+const LOCAL_APP: &str = "http://localhost:5173/app";
+```
+
+```rust
+const LOCAL_IP: &str = "http://127.0.0.1:5173/app";
+```
+
+`trusted_list` is what a trust file's text holds: its version and its
+`trusted` origins, sorted, read with the TOML parser itself rather than
+`from_toml`, so a test can check what was written without trusting the
+reader under test.
+
+```rust
+fn trusted_list(text: &str) -> (i64, Vec<String>) {
+    let table: toml::Table = toml::from_str(text).unwrap_or_else(|e| panic!("{e} in\n{text}"));
+    let version = table.get("version").and_then(toml::Value::as_integer).expect("a version");
+    let mut origins: Vec<String> = match table.get("trusted") {
+        None => Vec::new(),
+        Some(v) => v.as_array().expect("trusted is a list").iter().map(|o| o.as_str().expect("an origin").to_string()).collect(),
+    };
+    origins.sort();
+    (version, origins)
+}
+```
+
+### Nothing is trusted unless the user puts it there
+
+A new store trusts nothing: not a public site, and not a local app, by
+name or address, plain HTTP or not (D106: local apps are level 3 by
+default). This fails if anything is trusted by default.
+
+```rust
+#[test]
+fn nothing_is_trusted_by_default() {
+    let t = Trust::new();
+    for url in [SITE, LOCAL_APP, LOCAL_IP, "http://[::1]:8080/", "https://localhost/", "http://192.168.1.2/", "file:///tmp/a.html"] {
+        assert!(!t.is_trusted(url), "{url}");
+    }
+    assert_eq!(trusted_list(&t.to_toml()), (1, vec![]));
+}
+```
+
+### Trust is by origin
+
+A URL's origin is its scheme, host and port, written as the URL standard
+writes it: no path, query, fragment or user name; lower case; the host in
+punycode; the scheme's default port left out. This fails if the key keeps
+more than the origin, or two spellings of one origin give two keys.
+
+```rust
+#[test]
+fn the_origin_is_scheme_host_and_port() {
+    let cases = [
+        (SITE, "https://site.example"),
+        ("https://site.example", "https://site.example"),
+        ("https://site.example:443/", "https://site.example"),
+        ("HTTPS://Site.EXAMPLE/x", "https://site.example"),
+        ("https://user:secret@site.example/", "https://site.example"),
+        ("https://site.example:8443/", "https://site.example:8443"),
+        ("http://site.example/", "http://site.example"),
+        ("http://site.example:80/", "http://site.example"),
+        ("https://bücher.example/", "https://xn--bcher-kva.example"),
+        (LOCAL_APP, "http://localhost:5173"),
+        (LOCAL_IP, "http://127.0.0.1:5173"),
+        ("http://[::1]:8080/", "http://[::1]:8080"),
+    ];
+    for (url, origin) in cases {
+        assert_eq!(Trust::origin_of(url).as_deref(), Some(origin), "{url}");
+    }
+}
+```
+
+A page with no origin to trust has no key, so it gets no toggle: a local
+file, a blank or data page, a script URL, nothing, and text that isn't a
+URL. This fails if any of them can be trusted.
+
+```rust
+#[test]
+fn a_url_without_an_origin_has_none() {
+    for url in ["", "about:blank", "file:///tmp/a.html", "data:text/html,hi", "javascript:alert(1)", "not a url", "site.example"] {
+        assert_eq!(Trust::origin_of(url), None, "{url}");
+    }
+}
+```
+
+Toggling trusts the URL's whole origin, so another page of the same site
+is trusted too, and nothing else is: not the same host on another port or
+scheme, not a subdomain, not the parent domain. Toggling again, from any
+page of the site, untrusts it. Each toggle returns the new state. This
+fails if trust is kept by URL, by host alone, or by domain.
+
+```rust
+#[test]
+fn toggling_trusts_and_untrusts_the_whole_origin() {
+    let mut t = Trust::new();
+    assert_eq!(t.toggle(SITE), Some(true));
+    assert!(t.is_trusted(SITE) && t.is_trusted("https://site.example/other") && t.is_trusted("https://SITE.example:443/"));
+    for other in ["http://site.example/", "https://site.example:8443/", "https://www.site.example/", "https://example/", "https://other.example/"] {
+        assert!(!t.is_trusted(other), "{other}");
+    }
+    assert_eq!(t.toggle("https://site.example/other?x"), Some(false));
+    assert!(!t.is_trusted(SITE));
+    assert_eq!(trusted_list(&t.to_toml()), (1, vec![]));
+}
+```
+
+A local app is trusted only when the user toggles it, and then only on its
+own origin: by name and by address are two origins. This fails if trusting
+one trusts the other, or local apps share one key.
+
+```rust
+#[test]
+fn a_local_app_is_trusted_only_on_its_own_origin() {
+    let mut t = Trust::new();
+    assert_eq!(t.toggle(LOCAL_APP), Some(true));
+    assert!(t.is_trusted("http://localhost:5173/other"));
+    assert!(!t.is_trusted(LOCAL_IP) && !t.is_trusted("http://localhost:3000/") && !t.is_trusted("https://localhost:5173/"));
+}
+```
+
+A toggle of a URL with no origin changes nothing and says so. This fails
+if a page with no toggle can still change what is trusted.
+
+```rust
+#[test]
+fn a_toggle_without_an_origin_changes_nothing() {
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    let text = t.to_toml();
+    for url in ["", "about:blank", "file:///tmp/a.html", "not a url"] {
+        assert_eq!(t.toggle(url), None, "{url}");
+        assert_eq!(t.to_toml(), text, "{url}");
+    }
+}
+```
+
+### The file
+
+What is written is the version and the trusted origins, each as
+`origin_of` writes it, and it reads back to the same trust. This fails if
+the file holds URLs rather than origins, or drops or adds one.
+
+```rust
+#[test]
+fn the_trusted_origins_survive_the_file() {
+    let mut t = Trust::new();
+    for url in [SITE, LOCAL_APP, "https://site.example:8443/x"] {
+        t.toggle(url);
+    }
+    let text = t.to_toml();
+    let want = vec!["http://localhost:5173".to_string(), "https://site.example".into(), "https://site.example:8443".into()];
+    assert_eq!(trusted_list(&text), (1, want));
+    let again = Trust::from_toml(&text).unwrap_or_else(|e| panic!("{e:?} reading\n{text}"));
+    assert!(again.is_trusted(SITE) && again.is_trusted(LOCAL_APP) && again.is_trusted("https://site.example:8443/"));
+    assert!(!again.is_trusted(LOCAL_IP));
+    assert_eq!(again.to_toml(), text);
+}
+```
+
+The text depends only on which origins are trusted: toggled in another
+order, or trusted, untrusted and trusted again, it is the same. Main saves
+when the text changes, so this is what keeps an unchanged trust from being
+rewritten. This fails if the order of toggles reaches the file.
+
+```rust
+#[test]
+fn the_text_depends_only_on_what_is_trusted() {
+    let mut a = Trust::new();
+    for url in [SITE, LOCAL_APP, LOCAL_IP] {
+        a.toggle(url);
+    }
+    let mut b = Trust::new();
+    for url in [LOCAL_IP, SITE, LOCAL_APP, SITE, SITE] {
+        b.toggle(url);
+    }
+    assert_eq!(a.to_toml(), b.to_toml());
+    assert_ne!(a.to_toml(), Trust::new().to_toml());
+}
+```
+
+A file written by hand in the proposed shape reads: two origins, and a
+file of only the version, which trusts nothing. This fails if the format
+drifts from the shape above, and is the positive control for the next
+test.
+
+```rust
+#[test]
+fn a_hand_written_trust_file_reads() {
+    let t = Trust::from_toml("version = 1\ntrusted = [\"https://site.example\", \"http://localhost:5173\"]\n").unwrap();
+    assert!(t.is_trusted(SITE) && t.is_trusted(LOCAL_APP) && !t.is_trusted(LOCAL_IP));
+    let t = Trust::from_toml("version = 1\n").unwrap();
+    assert!(!t.is_trusted(SITE));
+    let t = Trust::from_toml("version = 1\ntrusted = []\n").unwrap();
+    assert!(!t.is_trusted(SITE));
+}
+```
+
+Each of these is reported as damaged, with a reason: text that isn't TOML;
+no, an unknown or a mistyped version; an unknown key; `trusted` that isn't
+a list, or holds something other than strings, or tables; an entry that
+isn't an origin written as `origin_of` writes it (a path, a trailing
+slash, capitals, a default port, a user name, no scheme, a scheme other
+than `http` and `https`, an empty string, a host in Unicode); and a
+repeated origin. A damaged file is set aside whole, as D31 does, rather
+than half read. This fails if any of these is read as trust, or refused
+with no reason.
+
+```rust
+#[test]
+fn damaged_trust_files_are_reported() {
+    let list = |entries: &str| format!("version = 1\ntrusted = [{entries}]\n");
+    let cases: Vec<(&str, String)> = vec![
+        ("not TOML", "not toml at all [".into()),
+        ("empty text", String::new()),
+        ("no version", "trusted = [\"https://site.example\"]\n".into()),
+        ("version 0", list("").replace("version = 1", "version = 0")),
+        ("version 2", list("").replace("version = 1", "version = 2")),
+        ("version -1", list("").replace("version = 1", "version = -1")),
+        ("version as text", list("").replace("version = 1", "version = \"1\"")),
+        ("unknown key", format!("{}surprise = 1\n", list(""))),
+        ("a navigator's rows", format!("{}[[row]]\nid = \"e1\"\n", list(""))),
+        ("trusted as text", "version = 1\ntrusted = \"https://site.example\"\n".into()),
+        ("an entry as a number", list("1")),
+        ("an entry as a table", "version = 1\n[[trusted]]\norigin = \"https://site.example\"\n".into()),
+        ("a path", list("\"https://site.example/a\"")),
+        ("a trailing slash", list("\"https://site.example/\"")),
+        ("capitals", list("\"https://Site.example\"")),
+        ("a default port", list("\"https://site.example:443\"")),
+        ("a user name", list("\"https://user@site.example\"")),
+        ("no scheme", list("\"site.example\"")),
+        ("a file URL", list("\"file:///tmp\"")),
+        ("a blank page", list("\"about:blank\"")),
+        ("an opaque origin", list("\"null\"")),
+        ("an empty entry", list("\"\"")),
+        ("a Unicode host", list("\"https://bücher.example\"")),
+        ("a repeated origin", list("\"https://site.example\", \"https://site.example\"")),
+    ];
+    for (what, text) in cases {
+        match Trust::from_toml(&text) {
+            Err(Damaged(why)) => assert!(!why.is_empty(), "{what}: no reason given"),
+            Ok(t) => panic!("{what} was read as trust (site trusted: {}) from\n{text}", t.is_trusted(SITE)),
+        }
+    }
+}
+```
+
+### Reading and saving the trust file
+
+`trust_text` reads the trust file in a folder; the folders are `folder`'s,
+above, each test with its own tag.
+
+```rust
+fn trust_text(dir: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(dir.join("trust.toml"))
+}
+```
+
+`kept_aside` lists the trust files set aside in a folder.
+
+```rust
+fn kept_aside(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut kept: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("trust.toml.damaged-"))
+        .collect();
+    kept.sort();
+    kept
+}
+```
+
+No file trusts nothing, with nothing set aside, and reading writes
+nothing; the first save of a change writes `trust.toml`, and saving the
+same trust again writes nothing. A file that reads is the trust it holds,
+and saving that writes nothing either. The navigator's file beside it is
+not touched. This fails if a missing file is taken as damaged, the store
+writes a file nobody changed, or writes over the navigator's.
+
+```rust
+#[test]
+fn the_trust_file_is_written_only_when_trust_changes() {
+    let dir = folder("trust-none");
+    std::fs::write(dir.join("navigator.toml"), "version = 2\n").unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none() && !trust.is_trusted(SITE) && !trust.is_trusted(LOCAL_APP));
+    assert!(trust_text(&dir).is_err(), "reading writes nothing");
+    assert!(matches!(file.save(&trust), Saved::Unchanged), "nothing trusted, nothing to write");
+    assert!(trust_text(&dir).is_err(), "an unchanged trust writes nothing");
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Written));
+    assert_eq!(trust_text(&dir).unwrap(), t.to_toml());
+    assert!(matches!(file.save(&t), Saved::Unchanged));
+
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none() && trust.is_trusted(SITE));
+    assert!(matches!(file.save(&trust), Saved::Unchanged));
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Written), "untrusting is a change too");
+    assert_eq!(trusted_list(&trust_text(&dir).unwrap()), (1, vec![]));
+    assert_eq!(std::fs::read_to_string(dir.join("navigator.toml")).unwrap(), "version = 2\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A damaged file is set aside, not lost (D31): it is renamed
+`trust.toml.damaged-<stamp>` beside the new one, unchanged; nothing is
+trusted; the notice names where it was kept; and saving goes on, so the
+next toggle writes a new `trust.toml`. The navigator's file beside it is
+not touched. This fails if a damaged file is lost, half read, written
+over, or set aside under the navigator's name.
+
+```rust
+#[test]
+fn a_damaged_trust_file_is_set_aside() {
+    let dir = folder("trust-damaged");
+    let damaged = "version = 1\ntrusted = [\"https://site.example/a\"]\n";
+    std::fs::write(dir.join("trust.toml"), damaged).unwrap();
+    std::fs::write(dir.join("navigator.toml"), "version = 2\n").unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!trust.is_trusted(SITE) && aside.saving);
+    assert_eq!(kept_aside(&dir), vec![aside.kept.clone()]);
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "kept unchanged");
+    assert!(!dir.join("trust.toml").exists());
+    assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
+    let mut t = Trust::new();
+    t.toggle(LOCAL_APP);
+    assert!(matches!(file.save(&t), Saved::Written));
+    assert_eq!(trusted_list(&trust_text(&dir).unwrap()), (1, vec!["http://localhost:5173".to_string()]));
+    assert_eq!(std::fs::read_to_string(dir.join("navigator.toml")).unwrap(), "version = 2\n");
+    assert!(!dir.read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("navigator.toml.damaged")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A file that can't be read (here a folder in its place) is set aside too.
+This fails if a read error other than a missing file is taken as no file.
+
+```rust
+#[test]
+fn an_unreadable_trust_file_is_set_aside() {
+    let dir = folder("trust-unreadable");
+    std::fs::create_dir(dir.join("trust.toml")).unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!trust.is_trusted(SITE) && aside.saving);
+    assert!(aside.kept.is_dir() && !dir.join("trust.toml").exists());
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Written));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A file that can't be read and can't be moved aside turns saving off, so it
+is never written over. As for the navigator, the data folder is a file,
+then replaced by a folder where a save could be written, and none is. This
+fails if saving stays on.
+
+```rust
+#[test]
+fn a_trust_file_that_cannot_be_moved_aside_turns_saving_off() {
+    let base = folder("trust-unmovable");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!trust.is_trusted(SITE));
+    assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Unchanged));
+    assert!(trust_text(&dir).is_err(), "nothing written");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+A save that fails reports the failure, with a notice the first time only,
+and keeps the change unsaved, so the next save tries again and writes it.
+This fails if a failed write is reported as written, the notice is given
+every time or never, or a failure is taken as saved.
+
+```rust
+#[test]
+fn a_failed_trust_save_is_reported_once_and_tried_again() {
+    let base = folder("trust-failing");
+    let dir = base.join("data");
+    let (mut file, _, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none());
+    std::fs::write(&dir, "").unwrap();
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Failed { notice: Some(_), .. }), "the first failure");
+    assert!(matches!(file.save(&t), Saved::Failed { notice: None, .. }), "reported once");
+    std::fs::remove_file(&dir).unwrap();
+    assert!(matches!(file.save(&t), Saved::Written));
+    assert_eq!(trust_text(&dir).unwrap(), t.to_toml());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+### The bar's toggle
+
+The bar's shield sends `toggle-trust`, which names nothing: which origin
+it toggles is Rust's to say, from the focused page, so the bar can't
+trust a site the user isn't looking at. A message naming an origin, a URL
+or a state is dropped. This fails if the message takes fields.
+
+```rust
+#[test]
+fn the_toggle_message_names_no_origin() {
+    assert_eq!(parse(r#"{"type":"toggle-trust"}"#), Some(ChromeMessage::ToggleTrust {}));
+    for raw in [
+        r#"{"type":"toggle-trust","origin":"https://evil.example"}"#,
+        r#"{"type":"toggle-trust","url":"https://evil.example/"}"#,
+        r#"{"type":"toggle-trust","trusted":true}"#,
+        r#"{"type":"toggle-trust","level":1}"#,
+        r#"{"type":"trust","origin":"https://evil.example"}"#,
+    ] {
+        assert_eq!(parse(raw), None, "{raw}");
+    }
 }
 ```
