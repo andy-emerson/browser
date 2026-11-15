@@ -171,6 +171,22 @@ be queued. `Browser::is_current`, below, drops any event whose key isn't the
 page's current view, so an event from a view already dropped never reaches
 the view that replaced it.
 
+## What wry's results mean here
+
+Most of wry's calls on a view return a result, but on both platforms
+(wry 0.57.1) these never return an error: loading an address, going back,
+forward and reloading, showing and hiding, focusing, running a script, and
+whether back and forward are possible. So where this file makes them, the
+result is dropped (`let _ =`) or read with a fallback that never applies:
+there is no failure to handle. wry's macOS code panics instead of
+returning an error in two places this browser reaches (a view's address
+before its first commit, and placing a view that is in no window); both
+are avoided at their cause (`wrapper::current_url`, and full screen in
+`wrapper/macos.md`). A third, loading an address `NSURL` can't parse, is
+expected never to be reached, since every address loaded is first written
+out by the `url` crate's parser; that is unchecked. Sending through the event loop's proxy fails only
+once the loop has ended, when there is no one left to tell.
+
 ## The browser's state
 
 `Browser` holds everything the event loop works on:

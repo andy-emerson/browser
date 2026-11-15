@@ -746,6 +746,8 @@ impl Terminal {
                 Err(refusal) => return vec![ToPage::PasteRefused(refusal)],
             },
             (_, None) => {}
+            // A write fails only once the terminal has closed, when input
+            // is dropped (`start_writer`).
             (TerminalMessage::Input { data }, Some(pty)) => {
                 let _ = pty.write(data.as_bytes());
             }

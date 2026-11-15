@@ -908,8 +908,10 @@ pub const PANE_WIDTH: u32 = 260;
 ```
 
 The layout is designed for windows no smaller than 480 by 320. Main gives
-the window this as its minimum size, so in normal use the layout never sees
-a smaller one; `arrange` still guards against it.
+the window this as its minimum size, but a minimum size is only a request
+to the window system (on X11 a hint a window manager may ignore), so
+`arrange` lays out any smaller window as described above rather than rely
+on it.
 
 ```rust
 pub const MIN_WIDTH: u32 = 480;

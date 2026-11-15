@@ -297,6 +297,7 @@ fn deliver(
 ) {
     match on_message(request.body()) {
         Some(event) => {
+            // Fails only once the event loop has ended; nothing to do then.
             let _ = proxy.send_event(event);
         }
         None => testlog::event!("ipc-dropped", { "page": page, "len": request.body().len() }),
@@ -603,6 +604,8 @@ impl ViewSender {
         AppEvent::View { key: self.key.clone(), event }
     }
 
+    // A proxy's send fails only once the event loop has ended, when there
+    // is no one left to tell, so its result is dropped.
     pub fn send(&self, event: ViewEvent) {
         let _ = self.proxy.send_event(self.event(event));
     }
@@ -650,7 +653,8 @@ pub fn set_bounds_offscreen(view: &WebView, r: ui::Rect) {
 `r`'s own. It sets the bounds through wry and then calls `wrapper::place`,
 which on Linux also moves the view in its GTK container, because wry's
 bounds alone don't stay put there (`wrapper/linux.md`); on macOS it does
-nothing. An error from wry's `set_bounds` is ignored.
+nothing. wry's `set_bounds` returns a result but never an error on either
+platform (wry 0.57.1), so there is nothing to handle, and it is dropped.
 
 ```rust
 fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect) {
