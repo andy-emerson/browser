@@ -746,6 +746,7 @@ def scenario_popups_and_fullscreen():
 # e2, which loads the opener.
 
 POPUP_OTHER = "https://public.test:8443/rows-second-never-loaded"
+POPUP_ROWS = [("e2", "e1", None), ("e4", "e3", None)]   # the rows before any pop-up
 
 
 def pane_shapes(ev):
@@ -813,12 +814,9 @@ def scenario_popup_signin():
     opener's cookies reach the server with its request, and it reads the
     opener's localStorage value: D46 changed, as D96 says), posts
     "signed-in" to its opener, which receives it from public.test's origin,
-    and closes itself.
-
-    Not checked, an open question for the Human: what becomes of the
-    pop-up's row when the page closes itself. WHAT.md and WHY.md (D96:
-    "may close itself"; D105: "can hand back a result and close itself")
-    say nothing of the row. The run reports what it saw."""
+    and closes itself. D113: its page goes with its window, as if the user
+    had closed it: alone in its row, the row goes (the scenario
+    `close-self` checks the same without a pop-up, and in a pair)."""
     reset_server_log()
     data = popup_rows_data("https://public.test:8443/signin-opener")
     seen = {}
@@ -832,9 +830,9 @@ def scenario_popup_signin():
             return
         wait_server(lambda p: p.startswith("/report/opener-got?"), "the opener to receive the pop-up's message", after=t)
         if wait_server(lambda p: p == "/report/signin-posted", "the pop-up to post and go on to close itself", after=t):
-            # Reported, not checked: what the row does once the page has
-            # closed itself, watched 2 s from the pop-up's last report.
-            watch_on(time.time(), 2.0)
+            # D113: its row goes once the page has closed itself.
+            logged(lambda e: e["event"] == "pane" and e["t"] >= got["t"] and pane_shape(e["detail"]) == POPUP_ROWS,
+                   "the pop-up's row to go once it closes itself", after=got["t"])
     log = steps_run(None, drive, data_dir=data)
     ev = events(log)
     t = seen.get("click") or 0
@@ -869,11 +867,16 @@ def scenario_popup_signin():
           [q for _, q in got] == [{"data": "signed-in", "origin": "https://public.test:8443"}], got)
     check("signin: the pop-up went on to close itself (its last report before window.close)",
           "/report/signin-posted" in p, p)
-    # Reported, not checked (the open question above).
-    after = [s for s in pane_shapes([e for e in ev if e["t"] >= t])]
-    stopped = [e["detail"] for e in ev if e["event"] == "entry-stopped" and e["t"] >= t]
-    print(f"     (reported, not checked) after window.close: last pane rows {after[-1:] }, "
-          f"entry-stopped {stopped}, last arrange {arranges(ev)[-1:]}")
+    # D113: the page goes with its window, as if the user had closed it.
+    after = pane_shapes([e for e in ev if e["t"] >= t])
+    check("signin: D113: once it has closed itself, its row goes (the pane lists e2 and e4 again)",
+          bool(page) and bool(after) and after[-1] == POPUP_ROWS and any(page in [x[1] for x in a] for a in after),
+          after[-1:])
+    check("signin: D113: ... and its view is dropped",
+          bool(page) and any(e["event"] == "entry-stopped" and e["detail"]["entry"] == page and e["t"] >= t for e in ev),
+          [e["detail"] for e in ev if e["event"] == "entry-stopped"])
+    check("signin: D113: ... and the opener goes on running",
+          bool(arranges(ev)) and "e1" in arranges(ev)[-1]["running"], arranges(ev)[-1:])
 
 
 def popup_waits_run(label, opener_url, target_path, report_ok):
@@ -959,6 +962,65 @@ def scenario_popup_waits():
                     "&target=_blank", "/opener-check?name=blank", "/report/link-clicked")
     popup_waits_run("window.open noopener", "https://public.test:8443/open-noopener",
                     "/opener-check?name=noopener", "/report/noopener-open-null")
+
+
+def close_self_run(label, rows, want_rows, closer, other):
+    """D113: a page that closes itself (/close-self, window.close() once it
+    has reported) goes with its window, as if the user had closed it. The
+    run selects e2 from the saved `rows`; `closer` is the closing page's
+    id, `other` the id of a page that must go on running, or None; once the
+    page has closed itself, the pane must list `want_rows`."""
+    reset_server_log()
+    data = WORK / f"close-self-{time.time_ns()}"
+    write_rows(data, rows)
+    seen = {}
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
+            return
+        seen["t"] = sel["t"]
+        if not wait_server(lambda p: p == "/report/close-self", "the page's report before it closes itself",
+                           after=sel["t"]):
+            return
+        logged(lambda e: e["event"] == "entry-stopped" and e["detail"]["entry"] == closer,
+               f"{label}: the closing page's view to be dropped", after=sel["t"])
+        logged(lambda e: e["event"] == "pane" and pane_shape(e["detail"]) == want_rows,
+               f"{label}: the pane to list {want_rows}", after=sel["t"])
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    p = paths()
+    check(f"close-self {label} control: the page loaded and ran up to window.close()",
+          t is not None and "/report/close-self" in p, p)
+    later = [e for e in ev if t is not None and e["t"] >= t]
+    shapes = pane_shapes(later)
+    check(f"close-self {label}: D113: its part of the row goes, as if the user had closed it (the pane lists {want_rows})",
+          bool(shapes) and shapes[-1] == want_rows, shapes[-1:])
+    check(f"close-self {label}: D113: ... and its view is dropped",
+          any(e["event"] == "entry-stopped" and e["detail"]["entry"] == closer for e in later),
+          [e["detail"] for e in later if e["event"] == "entry-stopped"])
+    last = arranges(later)[-1:] or [{}]
+    if other:
+        check(f"close-self {label}: D113: ... and the other page stays, running, its row selected and unpaired",
+              other in last[0].get("running", []) and last[0].get("selected") == "e2", last)
+    else:
+        check(f"close-self {label}: D113: ... and, its row gone, nothing is selected (as a user's close of the "
+              "selected row leaves it)", last[0].get("selected") is None and closer not in last[0].get("running", []),
+              last)
+
+
+def scenario_close_self():
+    """D113: a page goes when its window goes, however it closes; here the
+    page closes itself (window.close()). Alone in its row, the row goes; in
+    a pair, the other page stays, unpaired. The sign-in window of
+    `popup-signin` is checked the same way."""
+    close_self_run("alone", [("e2", ("e1", "https://public.test:8443/close-self", "page"), None),
+                             ("e4", ("e3", POPUP_OTHER, "page"), None)],
+                   [("e4", "e3", None)], "e1", None)
+    close_self_run("in a pair", [("e2", ("e1", "https://public.test:8443/blue", "page"),
+                                  ("e3", "https://public.test:8443/close-self", "page"))],
+                   [("e2", "e1", None)], "e3", "e1")
 
 
 # Window coordinates, pane closed, 1200 wide, the bar 44 px high: the
@@ -7159,6 +7221,7 @@ SCENARIOS = {
     "popup-signin": scenario_popup_signin,
     "popup-waits": scenario_popup_waits,
     "dialogs": scenario_dialogs,
+    "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,
     "typed": scenario_typed_addresses,

@@ -192,6 +192,12 @@ fetch('/report/signin-popup?' + new URLSearchParams({ opener: has, ls: localStor
     fetch('/report/signin-posted').finally(() => window.close());
   });
 </script>""",
+    # M4 T3 (D113): a page that closes itself as it loads, once its report
+    # has been sent. It is the first page its view loads, so it may (the
+    # HTML standard's "script-closable": a history of one document).
+    "/close-self": """<!doctype html><title>close self</title><script>
+fetch('/report/close-self').finally(() => window.close());
+</script>""",
     # M4 T3 (D105): opens a new page with noopener on a click anywhere; the
     # target reports whether it has an opener (/opener-check).
     "/open-noopener": """<!doctype html><title>open noopener</title>
