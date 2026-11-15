@@ -1,6 +1,6 @@
 # Manual check
 
-One check for M1, M2, M3 and Simplify together. It's what a person runs on macOS, where nothing has been built yet, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do.
+One check for M1, M2, M3 and Simplify together, including the cleanup merged on master `ac35f08`. It's what a person runs on macOS, where nothing has been built yet, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do.
 
 Each step says what to do and what you should see. Write down every step that doesn't match, with what you saw instead. The "macOS only" section at the end lists what has never been compiled or run on a Mac, and what to look for in the steps.
 
@@ -14,7 +14,7 @@ On macOS:
 2. Install Rust from rustup.rs: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`, then open a new terminal.
 3. In the `code` folder, run `cargo build`.
 
-On Linux, run `tests/support/setup-linux.sh` once, as root, on a test machine, then `cargo build`.
+On Linux, install the build packages (`libwebkit2gtk-4.1-dev`, version 2.40 or later, and `libgtk-3-dev`), then `cargo build`. (`tests/support/setup-linux.sh` is for the automated suite on a disposable test machine: it edits the system's trusted certificates.)
 
 To quit, close the window.
 
@@ -104,9 +104,15 @@ cat > popup.html <<'EOF'
 <p><button onclick="window.open('arrived.html')">window.open</button></p>
 EOF
 cat > mic.html <<'EOF'
-<!doctype html><meta charset="utf-8"><title>Microphone</title>
-<button onclick="try{navigator.mediaDevices.getUserMedia({audio:true}).then(()=>r.textContent='GRANTED',e=>r.textContent='refused: '+e.name)}catch(e){r.textContent='no access: '+e.name}">Ask for the microphone</button>
-<b id="r">not asked</b>
+<!doctype html><meta charset="utf-8"><title>Microphone and camera</title>
+<p><button onclick="ask({audio:true},r)">Ask for the microphone</button> <b id="r">not asked</b></p>
+<p><button onclick="ask({video:true},v)">Ask for the camera</button> <b id="v">not asked</b></p>
+<script>
+function ask(what, out) {
+  try { navigator.mediaDevices.getUserMedia(what).then(() => out.textContent = 'GRANTED', e => out.textContent = 'refused: ' + e.name); }
+  catch (e) { out.textContent = 'no access: ' + e.name; }
+}
+</script>
 EOF
 cat > frame.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Frame</title>
@@ -156,7 +162,7 @@ A probe page opened as a file counts as a public page for the local-network guar
 | # | Do | Expect |
 |---|---|---|
 | 1 | Start the browser with a reset data folder. | One window: the bar at the top (menu button, back, forward, reload, address field) and nothing below it. The address field shows the hint "Type an address, or click New in the menu". The pane is closed. |
-| 2 | In another terminal, run `pgrep -l -P $(pgrep -nf target/debug/untitled-browser)`. | No shell (such as `zsh` or `bash`) is listed: nothing runs until you choose (D54). On Linux, WebKit's own processes (`WebKitWebProcess`, `WebKitNetworkProcess`) may be listed; only a shell would be wrong. |
+| 2 | In a terminal outside the browser, run `pgrep -l -P $(pgrep -nf target/debug/untitled-browser)`. (On macOS, `pgrep` leaves out its own ancestors, so run from a terminal inside the browser it finds nothing.) | No shell (such as `zsh` or `bash`) is listed: nothing runs until you choose (D54). On Linux, WebKit's own processes (`WebKitWebProcess`, `WebKitNetworkProcess`) may be listed; only a shell would be wrong. |
 | 3 | Make the window small, then large. | The bar always spans the top and nothing overlaps. The window doesn't shrink below its minimum size. |
 
 ### The bar and addresses
@@ -173,7 +179,7 @@ A probe page opened as a file counts as a public page for the local-network guar
 | 11 | Type `hello`. | Nothing loads. The notice says "Not a valid address". |
 | 12 | Click in the address field, or type a key there. Then make the notice again (step 11), open the pane, and click a row or a button in it. | Each time, the notice goes. |
 | 13 | Type `file:///etc/hosts`. | The file opens and shows as text. |
-| 14 | Type `mailto:someone@example.com`. Then type `data:text/html,<h1>hi</h1>`. | Both are allowed since Simplify (D20; the Human is to confirm). Note what happens: whether a mail app opens, and whether the data page shows "hi". |
+| 14 | Type `mailto:someone@example.com`. Then type `data:text/html,<h1>hi</h1>`. | Both open (D20): the mail app opens, if one is set up, and the data page shows "hi". |
 | 15 | Type `localhost:8000`. | The test pages' index opens over plain `http://`, with **localhost** emphasized. |
 | 16 | Type `192.168.x.x:8000` (your machine's address, without `http://`). Also type your router's address, such as `192.168.1.1`, if it has a web page. | Both open over plain `http://`. |
 | 17 | Type `http://example.com`. Then, on the test index, click "a public plain-HTTP link". | Neither opens. Both give the notice "Refused: plain HTTP is only allowed on your local network". |
@@ -221,18 +227,19 @@ A probe page opened as a file counts as a public page for the local-network guar
 | 44 | Type `file://` followed by the full path of `~/ub-test/probe.html` (for example `file:///Users/you/ub-test/probe.html`). | The image says "refused" and the fetch "failed", and the server log shows no request with `from=probe`: a public page can't reach a local server in the background. |
 | 45 | On that page, click "A link to localhost". Go back, and click "A sign-in redirect to localhost". | Both open "Arrived on localhost" as its own page. |
 | 46 | Type `localhost:8000/probe.html`. | The image loads, the fetch says "reached", and the log shows both `from=probe` requests: a local app may reach the local network. |
-| 47 | Type `https://httpbin.org/redirect-to?url=http://localhost:8000/arrived.html` (a public site redirecting to localhost, as a sign-in callback does). If httpbin.org can't be reached, type `localhost:8000/redirect?to=http://localhost:8000/arrived.html`; that checks only that a redirect is followed, and step 45 stands in for the public one. | "Arrived on localhost" opens. |
+| 47 | Type `https://httpbin.org/redirect-to?url=http://localhost:8000/arrived.html` (a public site redirecting to localhost, as a sign-in callback does). If httpbin.org can't be reached or refuses the redirect, type `localhost:8000/redirect?to=http://localhost:8000/arrived.html`; that checks only that a redirect is followed, and step 45 stands in for the public one. | "Arrived on localhost" opens. |
 
 ### Full screen
 
 | # | Do | Expect |
 |---|---|---|
-| 48 | Pair `localhost:8000/fullscreen.html` with another page, with the pane open. On the full-screen page, click Full screen. | Only that page fills the screen: no bar, pane or other page. A short notice says "Press Esc to exit full screen". |
-| 49 | Press any key other than Esc, or click in the page. | The notice goes; the page stays full screen. |
-| 50 | Click in the page's text field, then press Esc. | Full screen ends. The pane, the pair and the divider are as they were before. |
-| 51 | Tick "Try to keep Esc", click Full screen, and press Esc. | Full screen ends anyway, and stays ended. |
+| 48 | Pair `localhost:8000/fullscreen.html` with another page, with the pane open. On the full-screen page, click Full screen. | Linux: the main window goes full screen showing only that page: no bar, pane, divider or other page, and no notice. macOS: WebKit moves the page into a full-screen window of its own; the main window is left as it was. WebKit shows no notice on macOS (D87). |
+| 49 | Press a key other than Esc (on Linux, also not `f`), or click in the page. | The page stays full screen. |
+| 49a | In full screen, type `f` in the page's text field. | Linux: full screen ends (WebKitGTK's own key, D66, B34). macOS: expect the `f` to be typed and the page to stay full screen; note what happens. |
+| 50 | Click in the page's text field, then press Esc. | Full screen ends. The pane, the pair and the divider are as they were before. On macOS the main window never changed while the page was full screen. |
+| 51 | Linux only. Tick "Try to keep Esc", click Full screen, and press Esc. | Full screen ends anyway, and stays ended. (On macOS a page can't keep Esc at all, D87.) |
 | 52 | Click "Full screen in 1 second", then at once click the other page of the pair. | Nothing goes full screen: only the shown, focused page may. The page says "refused". |
-| 53 | On a video site, use the video's full-screen button. Press Esc. | The video fills the screen with the notice; Esc ends it. |
+| 53 | On a video site, use the video's full-screen button. Press Esc. | The video fills the screen, with nothing of the browser's; Esc ends it. |
 
 ### Pages
 
@@ -242,7 +249,7 @@ A probe page opened as a file counts as a public page for the local-network guar
 | 55 | Open `localhost:8000/close.html` and wait, then click its button. | The page stays. |
 | 56 | Open `localhost:8000/popup.html`. Click the link, then the button. | No window opens. Each time, the notice says "Refused: the page tried to open a new window". |
 | 57 | On the test index, click "download". | Nothing is saved. The notice says "Refused: downloads aren't available yet". |
-| 58 | Open `localhost:8000/mic.html` and click the button. Refusing permissions is planned for M5 and not built, so record what happens. | On Linux, no prompt, and the page gets no access: WebKitGTK's media stream is off by default, so expect "no access" with an error name, or nothing at all. On macOS, see "The microphone" below. |
+| 58 | Open `localhost:8000/mic.html` and click both buttons. | Linux: "refused: NotAllowedError" for each, and no prompt (the engine refuses; prompts are M6). macOS: see "The microphone and camera" below. |
 
 ### The terminal
 
@@ -275,33 +282,33 @@ A page that navigates many times a second can cancel your own navigation away fr
 
 None of this has been compiled or run on a Mac. It was written to match the Linux code, from reading. For each item, note what you saw.
 
-- **Build.** `cargo build` has no warnings, and `cargo test` passes. The shell tests in `src/viewer.tests.md` read Linux's `/proc` and are expected to fail on a Mac: note which fail. Don't run `tests/integration/run.py`; it needs Linux.
+- **Build.** `cargo build` has no warnings, and `cargo test` passes. `src/wrapper/macos.md` has never been compiled, including its full screen, its loading watch and its signal handling: note every error. The shell tests in `src/viewer.tests.md` read Linux's `/proc` and are expected to fail on a Mac: note which fail. The master-handle tests there are compiled only on Linux. Don't run `tests/integration/run.py`; it needs Linux.
 - **Content rules.** If WebKit can't compile the rules' regex groups, the browser exits at launch with "content rules failed to compile" in the terminal. If it starts, steps 44 to 47 check the rules work. WebKit keeps the compiled rules itself, not in `$UB`, so expect no `content-rules` there; a compiled rule list may appear under `~/Library/WebKit`.
 - **Typed `file:` URLs.** wry loads every URL with `loadRequest`, and WKWebView normally needs `loadFileURL` for files, so a typed `file:` URL may fail. Steps 13, 44 and 45 depend on it; if it fails, note how, and steps 44 and 45 can't be run.
 - **Local network permission.** macOS 15 asks before an app reaches devices on the local network, and may block step 16's machine address and the router. Note whether it asks, and what happens if you refuse.
 - **Several views (A1).** Every view lands in its place and resizes with the window (steps 3, 20, 24).
 - **Clicks.** A click in each half of a pair is reported for the view it landed in (step 25). The click monitor and its coordinate check are new macOS code. Look for the wrong page getting focus.
-- **Focus lock.** Not done on macOS. Tab, or a page's own `window.focus()`, may move the keys to the other view (step 26).
+- **Focus lock (B31).** Not done on macOS: `set_focusable` and the window's focus hold are Linux-only. In step 26, press Tab repeatedly in the right page: note whether the keys move to the left page, the bar or the pane. Also try a page's own `window.focus()`.
 - **Dimming.** Not done on macOS. Expect no dimming in step 25.
 - **Divider.** Not done on macOS. Expect no divider to drag in steps 28 and 29; a pair stays 50/50.
 - **Drag guard.** Not done on macOS, so drops from outside may reach the bar, the pane or a terminal (steps 19, 43). Check that drags inside the pane still work (steps 24, 31).
 - **Per-page stores (A3).** Steps 39 to 41 depend on wry giving each incognito view its own store, never written to disk. Also look in `~/Library/WebKit` and `~/Library/Caches` for site data under the browser's name.
-- **Stop (B18).** After a page has committed, Stop may stay showing until the next load (step 18).
-- **The user-navigation mark (B9).** There's no failed-load hook, so the bar shows a page loading only from its commit. Type an address that fails, such as `https://localhost:9`, and note what the bar shows. The next commit counts as yours: at most one extra save.
+- **Stop.** Stop shows from a load's start until it finishes or fails, following WebKit's own loading state (D76, step 18). Note if it stays after the page has loaded.
+- **The user-navigation mark (B9).** There's no failed-load hook, so the mark of your navigation lasts until the next commit. Type an address that fails, such as `https://localhost:9`: the bar should show Stop and then reload. Note what it shows. The next commit counts as yours: at most one extra save.
 - **Redirects in frames (B3).** macOS judges navigations without redirect information. Open `localhost:8000/frame.html` (a local page framing a public one) and click its link: it may do nothing until the page is reloaded. Note what happens.
 - **The terminal's wait (B13).** It uses `select`, limited to 1,024 file descriptors. A terminal that prints nothing, or stops taking keys, is this failing (step 59). Open many terminals and pages, and note if any terminal stops responding.
 - **`window.close()` (B13).** Nothing prevents it on macOS. Note whether the page vanishes, goes blank or crashes the browser (step 55).
 - **Pastes (A4).** The paste check runs before text reaches the shell (steps 61 to 63).
 - **Pop-ups (A6).** Step 56.
-- **Full screen.** WebKit moves the page into a full-screen window of its own.
-  - Does the notice show over it (step 48)?
+- **Full screen.** WebKit moves the page into a full-screen window of its own (D66).
+  - Does WebKit's own full-screen window appear, with the main window unchanged (step 48)?
   - Does Esc always exit, from the text field and with "Try to keep Esc" ticked (steps 50, 51)?
-  - Does the page come back to its place and size in the pair (step 50)?
-  - Is a page that isn't shown and focused refused (step 52)?
-  - On macOS 12 or earlier there's no full-screen state to follow: expect no notice and no shown-and-focused check. Note your macOS version.
+  - Does the page come back to its place and size in the pair (step 50), also after you switch to the main window and select another row while it's full screen?
+  - Is a page that isn't shown and focused refused (step 52)? This depends on preferences changed after the view is built taking effect (B33).
+  - Before macOS 13 the browser hears nothing of full screen, so there is no backstop (B33). Note your macOS version.
+  - **Closing a full-screen page (B30).** Make the main window full screen with its green button. Pair `localhost:8000/fullscreen.html` with another page and click Full screen. Switch back to the main window and close the full-screen page with its pill's close button. The main window should stay full screen; note if it leaves full screen, or anything else changes.
 - **Copy and paste.** Try ⌘C and ⌘V between a page, the address field, the terminal and other apps. wry apps may need an Edit menu for these, and the browser has no menu yet. Use right-click › Paste where ⌘V does nothing.
 - **Quitting.** With no menu, ⌘Q probably does nothing; close the window instead. Note what it does.
-- **Dropping a file onto a page.** Accepting it waits for M5. Note what happens: nothing, the file opening in the page, or anything else.
-- **The microphone (step 58).** Refusing permissions is M5 and not built. With no handler set, wry 0.57 grants the camera and microphone on macOS 12 and later, so the page may say "GRANTED", or macOS may ask for access. Record what happens, with a real microphone attached. Either outcome is likely a privacy bug: flag it.
-- **Termination signals.** Step 35 checks the save on SIGTERM.
-- **The Servette site.** Load the Human's Servette site, a static server with a strict policy (URL to come). Check that it loads and works in a single row and in a pair.
+- **Dropping a file onto a page.** Accepting it waits for M4. Note what happens: nothing, the file opening in the page, or anything else.
+- **The microphone and camera (step 58).** There's no fake-device pre-test on macOS: WKWebView has no public setting for fake devices (D75). Try both with real devices attached. With no handler set, wry 0.57 may grant them on macOS 12 and later (B21), so the page may say "GRANTED", or macOS may ask for access. Before calling a failure a bug, check System Settings › Privacy & Security › Microphone and Camera for the browser. Record what happens.
+- **Termination signals (`dispatch2`, D58, D69).** Never compiled: note any build error. Start `target/debug/untitled-browser` from a terminal, with `UB_DATA_DIR="$UB"`. Then, one run each, send SIGTERM (`kill -TERM`), SIGINT (Ctrl-C in that terminal) and SIGHUP (`kill -HUP`): each should save (step 35) and exit with status 0 (`echo $?`). Also run `target/debug/untitled-browser & kill -TERM $!` at once: it may exit 0, or keep running if the signal came in the instant before the signal sources were registered (accepted by D58); note which. In a browser terminal, run `sleep 300`, and `kill -TERM` it from outside: it ends, so the shell's programs don't inherit the ignored signal.
