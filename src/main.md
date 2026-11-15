@@ -1383,13 +1383,14 @@ Otherwise the script is sent as it is. A plain build only ever does that,
 and its `bar_seq` is always 0 and read by nothing.
 
 ```rust
+#[cfg(feature = "test-hooks")]
 fn bar_seq() -> u64 {
-    #[cfg(feature = "test-hooks")]
-    {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        return SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    }
-    #[cfg(not(feature = "test-hooks"))]
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn bar_seq() -> u64 {
     0
 }
 
