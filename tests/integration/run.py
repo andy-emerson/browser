@@ -5216,12 +5216,14 @@ def divider_buttons():
         mv(d + 200)  # moved on with no button: the split stays
         input_handled(wid)
         # The split stays to the end: 0.7 s from the release to "end"
-        # (54ff932: 0.6 s, a move, 0.5 s), then to 6.4 s from "end" and
-        # 7.95 s from the release (54ff932's largest spans to its 16 s exit).
+        # (54ff932: 0.6 s, a move, 0.5 s), then to 6.7 s from "end" and
+        # 8.25 s from the release: 54ff932's largest spans to its 16 s exit
+        # if e3 opened at the 0.3 s pair step rather than later (6.4 s and
+        # 7.95 s otherwise), so the larger is taken.
         watch_on(seen["b1-end"], 0.7)
         seen["end"] = time.time()
-        watch_on(seen["end"], 6.4)
-        watch_on(seen["b1-end"], 7.95)
+        watch_on(seen["end"], 6.7)
+        watch_on(seen["b1-end"], 8.25)
 
     log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}), ("pane", {"type": "select", "row": "e2"})], drive, takes_steps=False), data_dir=data)
     ev = events(log)
@@ -5497,12 +5499,15 @@ def plant_site_data(data):
 
 
 def started():
-    """When the latest launch was surely running its event loop: its first
-    `pane` event (the pane's page ready), logged after the browser was built
-    and its exit time, if it had one, set (Hooks::start). A watch counted
-    from here is no shorter than the same span counted, as
-    UB_EXIT_AFTER_MS was, from that moment."""
-    e = logged(lambda e: e["event"] == "pane", "the pane's page ready")
+    """When the latest launch was surely running its event loop: the pane's
+    page reporting Ready (a `pane-message` "Ready"), which arrives through
+    the event loop and so after Hooks::start set the exit time, if there
+    was one. (The first `pane` event can come earlier, from a start URL's
+    navigation inside Hooks::start.) A watch counted from here is no
+    shorter than the same span counted, as UB_EXIT_AFTER_MS was, from that
+    moment."""
+    e = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+               "the pane's page ready")
     return e["t"] if e else time.time()
 
 
