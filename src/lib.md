@@ -35,8 +35,9 @@ so each declaration names its generated file.
   rows and their file, the layout, the messages from the bar and the pane,
   the state sent to them, and the mark of a navigation the user started.
 - `viewer`: the viewer part (`viewer.md`): the request policy, the
-  local-network guard's content rules, the terminal's messages, the paste
-  check, the terminal's session, and the shell in its pseudo-terminal.
+  local-network guard's content rules, the block lists' converter
+  (`blocklist.md`), the terminal's messages, the paste check, the
+  terminal's session, and the shell in its pseudo-terminal.
 
 ```rust
 #[path = "../tangled/ui.rs"]

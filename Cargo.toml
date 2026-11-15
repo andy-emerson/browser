@@ -30,6 +30,9 @@ toml = "0.9"
 portable-pty = "0.9"
 filedescriptor = "0.8"
 base64 = "0.22"
+# The block-list converter writes domains as punycode (src/blocklist.md).
+# Already in the tree through url.
+idna = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

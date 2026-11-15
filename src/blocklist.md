@@ -1,11 +1,1965 @@
 # Block lists: EasyList and EasyPrivacy as WebKit's content rules
 
-Not written yet: this commit holds only the tests (`blocklist.tests.md`),
-written before the converter, and this stand-in, so that they compile and
-can be seen to fail.
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can
+obtain one at https://mozilla.org/MPL/2.0/.
+
+This is part of the viewer (`WHAT.md`, "The four parts"; `viewer.md`, "The
+block lists' content rules"): it turns the text of EasyList and EasyPrivacy
+into the JSON rules WebKit's content blockers read, the same format as the
+local-network guard's rules. WebKit then does the blocking (D102). `convert`
+is the whole interface: lists in, rules out, which serialize to that JSON.
+The browser fetches the lists, and compiles and applies the rules, elsewhere
+(D103, D107).
+
+## Where this comes from
+
+This file is Brave's converter, taken into our code (D110). Brave's
+`adblock` crate converts lists to Apple's content-blocking format already,
+but as a package it brings in a deprecated feature (through `itertools`),
+and one malformed list line crashes its conversion.
+
+- **Origin:** adblock-rust by Brave (https://github.com/brave/adblock-rust),
+  version 0.13.5, commit f3f72f8471a92eb3b1d50ed29f282e4e36a79b35, under the
+  MPL 2.0. Its authors, as its `Cargo.toml` names them, are Anton Lazarev
+  and Andrius Aucinas. Its source files carry no notice of their own; the
+  crate's licence file is the MPL's text.
+- **What was taken:** the conversion (`src/content_blocking.rs`), the list
+  handling it is called from (`FilterSet::into_content_blocking`,
+  `parse_filters`, `parse_filter` and `detect_filter_type` in
+  `src/lists.rs`), and as much of the filter parsers as the conversion uses:
+  `src/filters/network.rs` (`NetworkFilter::parse`, its masks, `get_id`),
+  `src/filters/abstract_network.rs` (the options) and
+  `src/filters/cosmetic.rs` (`CosmeticFilter::parse` and the hostnames
+  before its `##`). Brave's matching engine, its storage format and
+  everything else is left out.
+- **Built as Brave's crate is built without its default features**, with
+  `content-blocking` on, as the probe that showed the crash built it: CSS
+  selectors aren't validated, and full regular-expression filters (`/.../`)
+  aren't parsed. With the feature on, the conversion refuses them instead,
+  so they are skipped either way.
+
+What we changed, and why:
+
+- **The crash** (`content_blocking.rs:477`). Brave writes each `$domain=`
+  value as punycode with `idna::domain_to_ascii(..).unwrap()`, on the
+  assumption that the filter's parsing already checked it. It didn't: the
+  parser only hashes those values. So a value IDNA refuses panicked. Here
+  that one filter is unconvertible (`InvalidDomain`) and is skipped.
+  `from_options` below has the fix.
+- **No crates beyond the standard library, `serde` and `idna`.** Brave's
+  `itertools` (one `partition_map`), `regex` (escaping, finding a
+  separator, one character class), `memchr` (finding bytes), `bitflags` (the
+  masks) are replaced by standard-library code doing the same, and the
+  error messages `thiserror` wrote are dropped, since nothing reads them.
+  `idna` is the version already in our tree through `url`.
+- **Exact filter identities instead of hashes.** Brave finds the filter a
+  `$badfilter` cancels by a 64-bit hash of its parts (seahash and FxHash,
+  two more crates). Here the identity is the parts themselves, so two
+  different filters can never collide.
+- **Deterministic output.** Brave keeps a rule's resource types in a
+  `HashSet`, so their order changes from run to run. Here they're a sorted
+  set, so the same lists always give the same JSON.
+- **Only what the conversion uses.** No debug mode (the conversion needs the
+  original line, so it is always kept), no hosts-file format, no parse
+  options, no list metadata, no tokens, no redirect resources or scriptlet
+  arguments (a scriptlet is never converted), and no rule fields or types
+  that no filter converts to. Where Brave parsed something only for the
+  conversion to refuse it (an action, a scriptlet), the parser refuses it
+  instead. Where Brave unwrapped a search that can't fail, the code
+  returns an error instead. The one `unreachable!` left, in `url_filter`,
+  is for a filter with no scheme, which parsing never builds.
+- **Our layout:** the code is in literate blocks, and Brave's doc comments,
+  which the tangler refuses, are prose or plain comments.
+
+The rules are compared with Brave's in `blocklist.tests.md`: filters of each
+kind, and the whole of today's lists (`tests/blocklists.sh`).
+
+This file stays under the MPL, and so does `tangled/blocklist.rs`, its
+tangled form: the MPL applies file by file, so the rest of the browser keeps
+its own licence. That is why the converter is a module of its own.
+
+## The code
+
+The notice the MPL asks for is in the code too, so that the tangled file
+carries it. Serde writes the JSON; the rest is the standard library and
+IDNA.
 
 ```rust
-pub fn convert(_lists: &[&str]) -> Vec<serde_json::Value> {
-    unimplemented!("the converter isn't written yet")
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Taken from Brave's adblock-rust 0.13.5
+// (https://github.com/brave/adblock-rust, commit f3f72f8), and changed:
+// src/blocklist.md, "Where this comes from", says what and why.
+use serde::Serialize;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashSet};
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
+```
+
+## Converting lists
+
+`convert` parses every line of every list, in order, and converts each
+filter it can into one or more of WebKit's rules. A line that isn't a
+filter, or a filter WebKit's rules can't express, is skipped (Brave's
+`FilterSet::into_content_blocking`).
+
+A `$badfilter` filter cancels every filter that is the same apart from the
+`$badfilter`, and is never converted itself.
+
+WebKit applies the rules in order, and an `ignore-previous-rules` rule (an
+exception, `@@`) undoes only the rules before it. So every exception goes
+after every other rule: blocking network rules first, then element hiding,
+then the exceptions, each in list order.
+
+By default, a list's filters don't block the page the user goes to, only
+what it loads. WebKit's rules have no way to say that, so when any network
+filter converts, a last rule undoes every rule for a first-party document
+(`ignore_previous_fp_documents`).
+
+```rust
+pub fn convert(lists: &[&str]) -> Vec<CbRule> {
+    let mut network_filters = vec![];
+    let mut cosmetic_filters = vec![];
+    for list in lists {
+        for line in list.lines() {
+            match parse_filter(line) {
+                Some(ParsedLine::Network(f)) => network_filters.push(f),
+                Some(ParsedLine::Cosmetic(f)) => cosmetic_filters.push(f),
+                None => (),
+            }
+        }
+    }
+
+    let bad_filter_ids: HashSet<FilterId> =
+        network_filters.iter().filter(|f| f.is_badfilter()).map(NetworkFilter::get_id).collect();
+
+    let mut ignore_previous_rules = vec![];
+    let mut other_rules = vec![];
+    let mut any_network_used = false;
+
+    for filter in &network_filters {
+        if bad_filter_ids.contains(&filter.get_id()) || filter.is_badfilter() {
+            continue;
+        }
+        if let Ok(rules) = network_rules(filter) {
+            any_network_used = true;
+            for cb_rule in rules {
+                match cb_rule.action.typ {
+                    CbType::IgnorePreviousRules => ignore_previous_rules.push(cb_rule),
+                    _ => other_rules.push(cb_rule),
+                }
+            }
+        }
+    }
+
+    for filter in &cosmetic_filters {
+        if let Ok(cb_rule) = cosmetic_rule(filter) {
+            match cb_rule.action.typ {
+                CbType::IgnorePreviousRules => ignore_previous_rules.push(cb_rule),
+                _ => other_rules.push(cb_rule),
+            }
+        }
+    }
+
+    other_rules.extend(ignore_previous_rules);
+
+    if any_network_used {
+        other_rules.push(ignore_previous_fp_documents());
+    }
+
+    other_rules
+}
+```
+
+## Reading a line
+
+A line is trimmed, and an empty one skipped. Then it is a network filter
+(which requests to block), a cosmetic one (which page elements to hide), or
+neither (Brave's `parse_filter`). A filter that doesn't parse is skipped.
+
+```rust
+enum ParsedLine<'a> {
+    Network(NetworkFilter<'a>),
+    Cosmetic(CosmeticFilter<'a>),
+}
+
+fn parse_filter(line: &str) -> Option<ParsedLine<'_>> {
+    let filter = line.trim();
+
+    if filter.is_empty() {
+        return None;
+    }
+
+    match detect_filter_type(filter) {
+        FilterType::Network => NetworkFilter::parse(filter).ok().map(ParsedLine::Network),
+        FilterType::Cosmetic => CosmeticFilter::parse(filter).ok().map(ParsedLine::Cosmetic),
+        FilterType::NotSupported => None,
+    }
+}
+```
+
+Which kind a line is, is judged before it is parsed (Brave's
+`detect_filter_type`). Comments (`!`, a `#` and a space), a list's header
+(`[Adblock ...]`) and one-character lines are none. A line starting with
+`|` or `@@|` is a network filter. A line with a second `#` within four bytes
+after its first is cosmetic. AdGuard's `$$` filters are none. Anything else
+is a network filter.
+
+```rust
+#[derive(Debug, PartialEq)]
+enum FilterType {
+    Network,
+    Cosmetic,
+    NotSupported,
+}
+
+fn detect_filter_type(filter: &str) -> FilterType {
+    if filter.len() == 1
+        || filter.starts_with('!')
+        || (filter.starts_with('#') && filter[1..].starts_with(char::is_whitespace))
+        || filter.starts_with("[Adblock")
+    {
+        return FilterType::NotSupported;
+    }
+
+    if filter.starts_with('|') || filter.starts_with("@@|") {
+        return FilterType::Network;
+    }
+
+    if let Some(sharp_index) = filter.find('#') {
+        let after_sharp_index = sharp_index + 1;
+        if filter.as_bytes()[after_sharp_index..(after_sharp_index + 4).min(filter.len())].contains(&b'#') {
+            return FilterType::Cosmetic;
+        }
+    }
+
+    if filter.contains("$$") {
+        return FilterType::NotSupported;
+    }
+
+    FilterType::Network
+}
+```
+
+## Network filters
+
+A network filter is a pattern for request URLs, with options after a `$`:
+the kinds of request, first or third party, the pages it applies on, and
+so on.
+
+### The masks
+
+Brave keeps a filter's meaning as bits in two masks, with `bitflags`. Here
+each mask is a plain `u32` with the few operations the parser uses: `|`,
+`&` and `!` on whole masks, and `contains` and `set`, which mean what they
+mean in `bitflags`. (`!` also sets the bits no flag uses; every `!` here is
+`&`-ed with a mask that has none of them, so the result is the same.)
+
+```rust
+macro_rules! bit_mask {
+    ($name:ident) => {
+        impl $name {
+            fn contains(self, other: Self) -> bool {
+                self.0 & other.0 == other.0
+            }
+
+            fn set(&mut self, other: Self, on: bool) {
+                if on {
+                    self.0 |= other.0;
+                } else {
+                    self.0 &= !other.0;
+                }
+            }
+        }
+
+        impl BitOr for $name {
+            type Output = Self;
+            fn bitor(self, other: Self) -> Self {
+                Self(self.0 | other.0)
+            }
+        }
+
+        impl BitOrAssign for $name {
+            fn bitor_assign(&mut self, other: Self) {
+                self.0 |= other.0;
+            }
+        }
+
+        impl BitAnd for $name {
+            type Output = Self;
+            fn bitand(self, other: Self) -> Self {
+                Self(self.0 & other.0)
+            }
+        }
+
+        impl BitAndAssign for $name {
+            fn bitand_assign(&mut self, other: Self) {
+                self.0 &= other.0;
+            }
+        }
+
+        impl Not for $name {
+            type Output = Self;
+            fn not(self) -> Self {
+                Self(!self.0)
+            }
+        }
+    };
+}
+```
+
+The features mask holds what classifies a filter but isn't matched against
+a request: whether it cancels another (`$badfilter`), and the options that
+change a response rather than block it, which WebKit's rules can't express.
+`ALSO_BLOCK_REDIRECT` marks a `$redirect` (as opposed to `$redirect-rule`),
+which Brave's engine also blocks. Brave's bit values are kept, though only
+their equality matters here.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+struct NetworkFilterFeaturesMask(u32);
+
+impl NetworkFilterFeaturesMask {
+    const BAD_FILTER: Self = Self(1 << 0);
+    const IS_REMOVEPARAM: Self = Self(1 << 1);
+    const GENERIC_HIDE: Self = Self(1 << 2);
+    const IS_CSP: Self = Self(1 << 3);
+    const IS_REDIRECT: Self = Self(1 << 4);
+    const ALSO_BLOCK_REDIRECT: Self = Self(1 << 5);
+}
+
+bit_mask!(NetworkFilterFeaturesMask);
+```
+
+The mask holds the kinds of request a filter applies to (`FROM_*` types),
+its schemes, its party, its HTTP methods, and the kind of pattern it is.
+`FROM_NETWORK_TYPES` is every type a negated type implies; `FROM_ALL_TYPES`
+adds the top-level document, which only an explicit option, or a plain
+`||host^` filter, blocks. Brave's `IS_COMPLETE_REGEX` and `MATCH_CASE` are
+left out: without full regular expressions neither survives parsing.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct NetworkFilterMask(u32);
+
+impl NetworkFilterMask {
+    const FROM_IMAGE: Self = Self(1);
+    const FROM_MEDIA: Self = Self(1 << 1);
+    const FROM_OBJECT: Self = Self(1 << 2);
+    const FROM_OTHER: Self = Self(1 << 3);
+    const FROM_PING: Self = Self(1 << 4);
+    const FROM_SCRIPT: Self = Self(1 << 5);
+    const FROM_STYLESHEET: Self = Self(1 << 6);
+    const FROM_SUBDOCUMENT: Self = Self(1 << 7);
+    const FROM_WEBSOCKET: Self = Self(1 << 8);
+    const FROM_XMLHTTPREQUEST: Self = Self(1 << 9);
+    const FROM_FONT: Self = Self(1 << 10);
+    const FROM_HTTP: Self = Self(1 << 11);
+    const FROM_HTTPS: Self = Self(1 << 12);
+    const IS_IMPORTANT: Self = Self(1 << 13);
+    const THIRD_PARTY: Self = Self(1 << 16);
+    const FIRST_PARTY: Self = Self(1 << 17);
+    const FROM_DOCUMENT: Self = Self(1 << 29);
+
+    const IS_REGEX: Self = Self(1 << 18);
+    const IS_LEFT_ANCHOR: Self = Self(1 << 19);
+    const IS_RIGHT_ANCHOR: Self = Self(1 << 20);
+    const IS_HOSTNAME_ANCHOR: Self = Self(1 << 21);
+    const IS_EXCEPTION: Self = Self(1 << 22);
+    const IS_HOSTNAME_REGEX: Self = Self(1 << 28);
+
+    const FROM_GET: Self = Self(1 << 26);
+    const FROM_HEAD: Self = Self(1 << 27);
+    const FROM_POST: Self = Self(1 << 30);
+
+    const FROM_ANY_METHODS: Self = Self(Self::FROM_GET.0 | Self::FROM_HEAD.0 | Self::FROM_POST.0);
+
+    const FROM_NETWORK_TYPES: Self = Self(
+        Self::FROM_FONT.0
+            | Self::FROM_IMAGE.0
+            | Self::FROM_MEDIA.0
+            | Self::FROM_OBJECT.0
+            | Self::FROM_OTHER.0
+            | Self::FROM_PING.0
+            | Self::FROM_SCRIPT.0
+            | Self::FROM_STYLESHEET.0
+            | Self::FROM_SUBDOCUMENT.0
+            | Self::FROM_WEBSOCKET.0
+            | Self::FROM_XMLHTTPREQUEST.0,
+    );
+
+    const FROM_ALL_TYPES: Self = Self(Self::FROM_NETWORK_TYPES.0 | Self::FROM_DOCUMENT.0);
+
+    const NONE: Self = Self(0);
+}
+
+bit_mask!(NetworkFilterMask);
+```
+
+The main mask is also asked whether it has any bit at all, or any of
+another's, as in `bitflags`.
+
+```rust
+impl NetworkFilterMask {
+    fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+```
+
+### Why a network filter doesn't parse
+
+Each reason a network filter is refused while parsing (Brave's
+`NetworkFilterError`, less the reasons that came from the parts left out).
+They're only told apart for whoever reads the code: any of them skips the
+filter.
+
+```rust
+#[derive(Debug, PartialEq)]
+enum NetworkFilterError {
+    NegatedBadFilter,
+    NegatedImportant,
+    NegatedOptionMatchCase,
+    NegatedRedirection,
+    NegatedTag,
+    NegatedGenericHide,
+    NegatedDocument,
+    NegatedAll,
+    GenericHideWithoutException,
+    MethodWithGenerichide,
+    EmptyRedirection,
+    EmptyRemoveparam,
+    NegatedRemoveparam,
+    RemoveparamWithException,
+    RemoveparamRegexUnsupported,
+    MultipleModifierOptions,
+    UnrecognisedOption,
+    FullRegexUnsupported,
+    PunycodeError,
+    CspWithContentType,
+    MatchCaseWithoutFullRegex,
+    NoSupportedDomains,
+}
+```
+
+### The written form
+
+First the line is split into its parts as written (Brave's
+`AbstractNetworkFilter`): whether it is an exception (`@@`), its pattern
+with any anchors (`||` for a domain, `|` for the start or end of the URL),
+and its options, after the last `$`.
+
+```rust
+#[derive(Clone, Copy)]
+enum NetworkFilterLeftAnchor {
+    // `||`: the start of a domain or subdomain.
+    DoublePipe,
+    // `|`: the exact start of the URL.
+    SinglePipe,
+}
+
+#[derive(Clone, Copy)]
+enum NetworkFilterRightAnchor {
+    // `|`: the exact end of the URL.
+    SinglePipe,
+}
+
+struct NetworkFilterPattern {
+    left_anchor: Option<NetworkFilterLeftAnchor>,
+    start: usize,
+    end: usize,
+    right_anchor: Option<NetworkFilterRightAnchor>,
+}
+
+struct AbstractNetworkFilter<'a> {
+    exception: bool,
+    pattern: NetworkFilterPattern,
+    options: Option<Vec<NetworkFilterOption<'a>>>,
+}
+```
+
+The split, as Brave does it. Every index it slices at is just after an
+ASCII character it found, so every slice is on a character boundary.
+
+```rust
+impl AbstractNetworkFilter<'_> {
+    fn parse(line: &str) -> Result<AbstractNetworkFilter<'_>, NetworkFilterError> {
+        let mut filter_index_start: usize = 0;
+        let mut filter_index_end: usize = line.len();
+
+        let mut exception = false;
+        if line.starts_with("@@") {
+            filter_index_start += 2;
+            exception = true;
+        }
+
+        let mut options = None;
+        if let Some(options_index) = line.rfind('$') {
+            filter_index_end = options_index;
+            let raw_options = &line[filter_index_end + 1..];
+            options = Some(parse_filter_options(raw_options)?);
+        }
+
+        let left_anchor = if line[filter_index_start..].starts_with("||") {
+            filter_index_start += 2;
+            Some(NetworkFilterLeftAnchor::DoublePipe)
+        } else if line[filter_index_start..].starts_with('|') {
+            filter_index_start += 1;
+            Some(NetworkFilterLeftAnchor::SinglePipe)
+        } else {
+            None
+        };
+
+        let right_anchor = if filter_index_end > 0
+            && filter_index_end > filter_index_start
+            && line[..filter_index_end].ends_with('|')
+        {
+            filter_index_end -= 1;
+            Some(NetworkFilterRightAnchor::SinglePipe)
+        } else {
+            None
+        };
+
+        Ok(AbstractNetworkFilter {
+            exception,
+            pattern: NetworkFilterPattern { left_anchor, start: filter_index_start, end: filter_index_end, right_anchor },
+            options,
+        })
+    }
+}
+```
+
+### The options
+
+Each option a network filter may have (Brave's `NetworkFilterOption`). A
+`bool` is `true` for the option as written and `false` for it negated with
+`~`. A `$tag` is kept only as present: its value matters to nothing here.
+
+```rust
+#[derive(Clone, Copy)]
+enum HttpMethod {
+    Get,
+    Head,
+    Post,
+}
+
+enum NetworkFilterOption<'a> {
+    Domain(Vec<(bool, &'a str)>),
+    To,
+    Badfilter,
+    Important,
+    MatchCase,
+    ThirdParty(bool),
+    FirstParty(bool),
+    Tag,
+    Redirect(&'a str),
+    RedirectRule(&'a str),
+    Csp(Option<&'a str>),
+    Removeparam(&'a str),
+    Generichide,
+    Document,
+    Image(bool),
+    Media(bool),
+    Object(bool),
+    Other(bool),
+    Ping(bool),
+    Script(bool),
+    Stylesheet(bool),
+    Subdocument(bool),
+    XmlHttpRequest(bool),
+    Websocket(bool),
+    Font(bool),
+    All,
+    Method(Vec<(bool, HttpMethod)>),
+}
+```
+
+The content types are the options that say which kinds of request a filter
+applies to; a redirection is `$redirect` or `$redirect-rule`.
+
+```rust
+impl NetworkFilterOption<'_> {
+    fn is_content_type(&self) -> bool {
+        matches!(
+            self,
+            Self::Document
+                | Self::Image(..)
+                | Self::Media(..)
+                | Self::Object(..)
+                | Self::Other(..)
+                | Self::Ping(..)
+                | Self::Script(..)
+                | Self::Stylesheet(..)
+                | Self::Subdocument(..)
+                | Self::XmlHttpRequest(..)
+                | Self::Websocket(..)
+                | Self::Font(..)
+                | Self::All
+        )
+    }
+
+    fn is_redirection(&self) -> bool {
+        matches!(self, Self::Redirect(..) | Self::RedirectRule(..))
+    }
+}
+```
+
+The values of `$domain=` and `$to=` are domains separated by `|`, each
+possibly negated with `~`. Regular expressions (`/.../`) among them are
+dropped, and none left refuses the filter (Brave's
+`parse_pipe_delimited_domains`). The domains aren't checked here; this is
+what Brave's conversion wrongly assumed (see `from_options`).
+
+```rust
+fn parse_pipe_delimited_domains(value: &str) -> Result<Vec<(bool, &str)>, NetworkFilterError> {
+    let domains: Vec<(bool, &str)> = value
+        .split('|')
+        .map(|domain| match domain.strip_prefix('~') {
+            Some(negated_domain) => (false, negated_domain),
+            None => (true, domain),
+        })
+        .filter(|(_, d)| !(d.starts_with('/') && d.ends_with('/')))
+        .collect();
+    if domains.is_empty() {
+        return Err(NetworkFilterError::NoSupportedDomains);
+    }
+    Ok(domains)
+}
+```
+
+`$removeparam` is supported only with a plain parameter name: ASCII
+letters, digits, `_` and `-` (Brave's regular expression
+`^[a-zA-Z0-9_\-]+$`).
+
+```rust
+fn is_valid_param(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+```
+
+The options are separated by commas, each `name` or `name=value`, possibly
+negated with `~` (Brave's `parse_filter_options`). Several names are
+aliases, as in uBlock Origin. An option that is unknown, or negated where
+negation means nothing, refuses the whole filter.
+
+```rust
+fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>>, NetworkFilterError> {
+    let mut result = vec![];
+
+    for raw_option in raw_options.split(',') {
+        let negation = raw_option.starts_with('~');
+        let maybe_negated_option = raw_option.trim_start_matches('~');
+
+        let (option, value) = maybe_negated_option.split_once('=').unwrap_or((maybe_negated_option, ""));
+
+        result.push(match (option, negation) {
+            ("domain", _) | ("from", _) => NetworkFilterOption::Domain(parse_pipe_delimited_domains(value)?),
+            ("to", _) => {
+                parse_pipe_delimited_domains(value)?;
+                NetworkFilterOption::To
+            }
+            ("badfilter", true) => return Err(NetworkFilterError::NegatedBadFilter),
+            ("badfilter", false) => NetworkFilterOption::Badfilter,
+            ("important", true) => return Err(NetworkFilterError::NegatedImportant),
+            ("important", false) => NetworkFilterOption::Important,
+            ("match-case", true) => return Err(NetworkFilterError::NegatedOptionMatchCase),
+            ("match-case", false) => NetworkFilterOption::MatchCase,
+            ("third-party", negated) | ("3p", negated) => NetworkFilterOption::ThirdParty(!negated),
+            ("first-party", negated) | ("1p", negated) => NetworkFilterOption::FirstParty(!negated),
+            ("tag", true) => return Err(NetworkFilterError::NegatedTag),
+            ("tag", false) => NetworkFilterOption::Tag,
+            ("redirect", true) | ("rewrite", true) => return Err(NetworkFilterError::NegatedRedirection),
+            ("redirect", false) | ("rewrite", false) => {
+                if value.is_empty() {
+                    return Err(NetworkFilterError::EmptyRedirection);
+                }
+                NetworkFilterOption::Redirect(value)
+            }
+            ("redirect-rule", true) => return Err(NetworkFilterError::NegatedRedirection),
+            ("redirect-rule", false) => {
+                if value.is_empty() {
+                    return Err(NetworkFilterError::EmptyRedirection);
+                }
+                NetworkFilterOption::RedirectRule(value)
+            }
+            ("csp", _) => NetworkFilterOption::Csp(if !value.is_empty() { Some(value) } else { None }),
+            ("removeparam", true) => return Err(NetworkFilterError::NegatedRemoveparam),
+            ("removeparam", false) => {
+                if value.is_empty() {
+                    return Err(NetworkFilterError::EmptyRemoveparam);
+                }
+                if !is_valid_param(value) {
+                    return Err(NetworkFilterError::RemoveparamRegexUnsupported);
+                }
+                NetworkFilterOption::Removeparam(value)
+            }
+            ("generichide", true) | ("ghide", true) => return Err(NetworkFilterError::NegatedGenericHide),
+            ("generichide", false) | ("ghide", false) => NetworkFilterOption::Generichide,
+            ("document", true) | ("doc", true) => return Err(NetworkFilterError::NegatedDocument),
+            ("document", false) | ("doc", false) => NetworkFilterOption::Document,
+            ("image", negated) => NetworkFilterOption::Image(!negated),
+            ("media", negated) => NetworkFilterOption::Media(!negated),
+            ("object", negated) | ("object-subrequest", negated) => NetworkFilterOption::Object(!negated),
+            ("other", negated) => NetworkFilterOption::Other(!negated),
+            ("ping", negated) | ("beacon", negated) => NetworkFilterOption::Ping(!negated),
+            ("script", negated) => NetworkFilterOption::Script(!negated),
+            ("stylesheet", negated) | ("css", negated) => NetworkFilterOption::Stylesheet(!negated),
+            ("subdocument", negated) | ("frame", negated) => NetworkFilterOption::Subdocument(!negated),
+            ("xmlhttprequest", negated) | ("xhr", negated) => NetworkFilterOption::XmlHttpRequest(!negated),
+            ("websocket", negated) => NetworkFilterOption::Websocket(!negated),
+            ("font", negated) => NetworkFilterOption::Font(!negated),
+            ("all", true) => return Err(NetworkFilterError::NegatedAll),
+            ("all", false) => NetworkFilterOption::All,
+            ("method", true) => return Err(NetworkFilterError::UnrecognisedOption),
+            ("method", false) => NetworkFilterOption::Method(parse_methods(value)?),
+            (_, _) => return Err(NetworkFilterError::UnrecognisedOption),
+        });
+    }
+    Ok(result)
+}
+```
+
+`$method=` takes `|`-separated HTTP methods, each possibly negated. Methods
+other than GET, HEAD and POST are ignored, and none left refuses the filter.
+
+```rust
+fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterError> {
+    let methods: Vec<(bool, HttpMethod)> = value
+        .split('|')
+        .filter_map(|method| {
+            let (enabled, name) = match method.strip_prefix('~') {
+                Some(negated) => (false, negated),
+                None => (true, method),
+            };
+            if name.eq_ignore_ascii_case("get") {
+                Some((enabled, HttpMethod::Get))
+            } else if name.eq_ignore_ascii_case("head") {
+                Some((enabled, HttpMethod::Head))
+            } else if name.eq_ignore_ascii_case("post") {
+                Some((enabled, HttpMethod::Post))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if methods.is_empty() {
+        return Err(NetworkFilterError::UnrecognisedOption);
+    }
+    Ok(methods)
+}
+```
+
+A filter may have only one option that changes a response (`$csp`,
+`$redirect`, `$redirect-rule`, `$removeparam`), and `$csp` can't be limited
+to content types (Brave's `validate_options`).
+
+```rust
+fn validate_options(options: &[NetworkFilterOption<'_>]) -> Result<(), NetworkFilterError> {
+    let mut has_csp = false;
+    let mut has_content_type = false;
+    let mut modifier_options = 0;
+    for option in options {
+        if matches!(option, NetworkFilterOption::Csp(..)) {
+            has_csp = true;
+            modifier_options += 1;
+        } else if option.is_content_type() {
+            has_content_type = true;
+        } else if option.is_redirection() || matches!(option, NetworkFilterOption::Removeparam(..)) {
+            modifier_options += 1;
+        }
+    }
+    if has_csp && has_content_type {
+        return Err(NetworkFilterError::CspWithContentType);
+    }
+    if modifier_options > 1 {
+        return Err(NetworkFilterError::MultipleModifierOptions);
+    }
+    Ok(())
+}
+```
+
+### The filter
+
+A parsed network filter: its masks, the part of its pattern after any
+hostname (`filter`), the hostname of a `||` filter, written as punycode, the
+pages it applies or doesn't apply on (`$domain=`), whether it has `$to=`
+(which isn't converted), the value of its one response-changing option,
+and the line it was parsed from, which the conversion reads again.
+
+Brave keeps the domains as sorted hashes; here they are the domains
+themselves, sorted and without repeats, which compare the same way.
+
+```rust
+struct NetworkFilter<'a> {
+    mask: NetworkFilterMask,
+    features_mask: NetworkFilterFeaturesMask,
+    filter: Option<Cow<'a, str>>,
+    opt_domains: Option<Vec<&'a str>>,
+    opt_not_domains: Option<Vec<&'a str>>,
+    has_to_option: bool,
+    modifier_option: Option<&'a str>,
+    hostname: Option<Cow<'a, str>>,
+    raw_line: &'a str,
+}
+```
+
+What a filter is, apart from whether it is a `$badfilter` (Brave's
+`get_id`, which hashes the same parts). A `$badfilter` cancels the filters
+with its identity.
+
+```rust
+#[derive(PartialEq, Eq, Hash)]
+struct FilterId<'a> {
+    mask: NetworkFilterMask,
+    features_mask: NetworkFilterFeaturesMask,
+    modifier_option: Option<&'a str>,
+    opt_domains: Option<Vec<&'a str>>,
+    opt_not_domains: Option<Vec<&'a str>>,
+    filter: Option<Cow<'a, str>>,
+    hostname: Option<Cow<'a, str>>,
+}
+
+impl<'a> NetworkFilter<'a> {
+    fn get_id(&self) -> FilterId<'a> {
+        let mut features_mask = self.features_mask;
+        features_mask.set(NetworkFilterFeaturesMask::BAD_FILTER, false);
+        FilterId {
+            mask: self.mask,
+            features_mask,
+            modifier_option: self.modifier_option,
+            opt_domains: self.opt_domains.clone(),
+            opt_not_domains: self.opt_not_domains.clone(),
+            filter: self.filter.clone(),
+            hostname: self.hostname.clone(),
+        }
+    }
+}
+```
+
+`$domain=` values go to the domains a filter applies on, or, negated, to
+those it doesn't. A later `$domain=` replaces an earlier one's half only
+where it has domains of that kind, as Brave does (Brave's
+`hash_pipe_delimited_domains`).
+
+```rust
+fn sort_pipe_delimited_domains<'a>(
+    domains: Vec<(bool, &'a str)>,
+    opt_domains: &mut Option<Vec<&'a str>>,
+    opt_not_domains: &mut Option<Vec<&'a str>>,
+) {
+    let mut opt_domains_array = vec![];
+    let mut opt_not_domains_array = vec![];
+
+    for (enabled, domain) in domains {
+        if !enabled {
+            opt_not_domains_array.push(domain);
+        } else {
+            opt_domains_array.push(domain);
+        }
+    }
+
+    if !opt_domains_array.is_empty() {
+        opt_domains_array.sort_unstable();
+        opt_domains_array.dedup();
+        *opt_domains = Some(opt_domains_array);
+    }
+    if !opt_not_domains_array.is_empty() {
+        opt_not_domains_array.sort_unstable();
+        opt_not_domains_array.dedup();
+        *opt_not_domains = Some(opt_not_domains_array);
+    }
+}
+```
+
+A pattern is a "regex" in Brave's sense when it has a wildcard (`*`) or a
+separator (`^`). Patterns are lowercased, ASCII only, and the hostname of a
+`||` filter is written as punycode.
+
+```rust
+fn check_is_regex(filter: &str) -> bool {
+    filter.contains('*') || filter.contains('^')
+}
+
+fn cow_ascii_lowercase(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+fn decode_hostname(host: &[u8]) -> Result<Cow<'_, str>, NetworkFilterError> {
+    idna::domain_to_ascii_cow(host, idna::AsciiDenyList::EMPTY).map_err(|_| NetworkFilterError::PunycodeError)
+}
+```
+
+### Parsing a network filter
+
+The options become the masks, the pattern its parts, and the combinations
+that make no sense refuse the filter (Brave's `NetworkFilter::parse`, in
+three pieces here: the options, the pattern, and the rest).
+
+```rust
+impl<'a> NetworkFilter<'a> {
+    fn parse(line: &'a str) -> Result<Self, NetworkFilterError> {
+        let AbstractNetworkFilter { exception, pattern, options: written } = AbstractNetworkFilter::parse(line)?;
+        let mut options = ParsedOptions::default();
+        if exception {
+            options.mask.set(NetworkFilterMask::IS_EXCEPTION, true);
+        }
+        if let Some(written) = written {
+            validate_options(&written)?;
+            for option in written {
+                options.apply(option);
+            }
+        }
+        Self::with_pattern(line, exception, &pattern, options)
+    }
+}
+```
+
+What the options say, gathered: the mask and features mask so far, the
+content types and methods named positively and negatively, which are
+applied once all are read, the domains and the response option, and
+whether `$match-case` was given, which without full regular expressions
+refuses the filter.
+
+```rust
+struct ParsedOptions<'a> {
+    mask: NetworkFilterMask,
+    features_mask: NetworkFilterFeaturesMask,
+    cpt_mask_positive: NetworkFilterMask,
+    cpt_mask_negative: NetworkFilterMask,
+    method_mask_positive: NetworkFilterMask,
+    method_mask_negative: NetworkFilterMask,
+    opt_domains: Option<Vec<&'a str>>,
+    opt_not_domains: Option<Vec<&'a str>>,
+    has_to_option: bool,
+    match_case: bool,
+    modifier_option: Option<&'a str>,
+}
+```
+
+Before any option, a filter applies to both parties and both schemes.
+
+```rust
+impl Default for ParsedOptions<'_> {
+    fn default() -> Self {
+        ParsedOptions {
+            mask: NetworkFilterMask::THIRD_PARTY
+                | NetworkFilterMask::FIRST_PARTY
+                | NetworkFilterMask::FROM_HTTPS
+                | NetworkFilterMask::FROM_HTTP,
+            features_mask: NetworkFilterFeaturesMask::default(),
+            cpt_mask_positive: NetworkFilterMask::NONE,
+            cpt_mask_negative: NetworkFilterMask::NONE,
+            method_mask_positive: NetworkFilterMask::NONE,
+            method_mask_negative: NetworkFilterMask::NONE,
+            opt_domains: None,
+            opt_not_domains: None,
+            has_to_option: false,
+            match_case: false,
+            modifier_option: None,
+        }
+    }
+}
+```
+
+Each option, applied (the body of Brave's loop over the options). `$csp`
+also applies to documents, which filters otherwise don't block.
+
+```rust
+impl<'a> ParsedOptions<'a> {
+    fn apply(&mut self, option: NetworkFilterOption<'a>) {
+        use NetworkFilterFeaturesMask as F;
+        use NetworkFilterMask as M;
+        use NetworkFilterOption as O;
+        match option {
+            O::Domain(domains) => sort_pipe_delimited_domains(domains, &mut self.opt_domains, &mut self.opt_not_domains),
+            O::To => self.has_to_option = true,
+            O::Badfilter => self.features_mask.set(F::BAD_FILTER, true),
+            O::Important => self.mask.set(M::IS_IMPORTANT, true),
+            O::MatchCase => self.match_case = true,
+            O::ThirdParty(false) | O::FirstParty(true) => self.mask.set(M::THIRD_PARTY, false),
+            O::ThirdParty(true) | O::FirstParty(false) => self.mask.set(M::FIRST_PARTY, false),
+            O::Tag => (),
+            O::Redirect(value) => {
+                self.features_mask.set(F::IS_REDIRECT, true);
+                self.features_mask.set(F::ALSO_BLOCK_REDIRECT, true);
+                self.modifier_option = Some(value);
+            }
+            O::RedirectRule(value) => {
+                self.features_mask.set(F::IS_REDIRECT, true);
+                self.modifier_option = Some(value);
+            }
+            O::Removeparam(value) => {
+                self.features_mask.set(F::IS_REMOVEPARAM, true);
+                self.modifier_option = Some(value);
+            }
+            O::Csp(value) => {
+                self.features_mask.set(F::IS_CSP, true);
+                self.mask.set(M::FROM_DOCUMENT, true);
+                self.modifier_option = value;
+            }
+            O::Generichide => self.features_mask.set(F::GENERIC_HIDE, true),
+            O::Document => self.cpt_mask_positive.set(M::FROM_DOCUMENT, true),
+            O::Image(enabled) => self.content_type(M::FROM_IMAGE, enabled),
+            O::Media(enabled) => self.content_type(M::FROM_MEDIA, enabled),
+            O::Object(enabled) => self.content_type(M::FROM_OBJECT, enabled),
+            O::Other(enabled) => self.content_type(M::FROM_OTHER, enabled),
+            O::Ping(enabled) => self.content_type(M::FROM_PING, enabled),
+            O::Script(enabled) => self.content_type(M::FROM_SCRIPT, enabled),
+            O::Stylesheet(enabled) => self.content_type(M::FROM_STYLESHEET, enabled),
+            O::Subdocument(enabled) => self.content_type(M::FROM_SUBDOCUMENT, enabled),
+            O::XmlHttpRequest(enabled) => self.content_type(M::FROM_XMLHTTPREQUEST, enabled),
+            O::Websocket(enabled) => self.content_type(M::FROM_WEBSOCKET, enabled),
+            O::Font(enabled) => self.content_type(M::FROM_FONT, enabled),
+            O::All => self.content_type(M::FROM_ALL_TYPES, true),
+            O::Method(methods) => {
+                for (enabled, method) in methods {
+                    let bit = match method {
+                        HttpMethod::Get => M::FROM_GET,
+                        HttpMethod::Head => M::FROM_HEAD,
+                        HttpMethod::Post => M::FROM_POST,
+                    };
+                    if enabled {
+                        self.method_mask_positive.set(bit, true);
+                    } else {
+                        self.method_mask_negative.set(bit, true);
+                    }
+                }
+            }
+        }
+    }
+
+    fn content_type(&mut self, bit: NetworkFilterMask, enabled: bool) {
+        if enabled {
+            self.cpt_mask_positive.set(bit, true);
+        } else {
+            self.cpt_mask_negative.set(bit, true);
+        }
+    }
+}
+```
+
+The pattern and the rest, once the options are read. First the content
+types: a negated type implies all the others, and no positive type means
+every type a request can have, but not the top-level document. A
+`$removeparam` filter applies to documents, frames and fetches instead.
+
+Then the pattern. A `||` filter's hostname runs up to its first `/`, `*` or
+`^` (a `*` there makes the hostname itself a pattern); a lone `^` after it
+is the end of the hostname. Leading and trailing wildcards are dropped, and
+a pattern that is only a scheme becomes the scheme's bits. Full regular
+expressions are refused, as Brave without its full-regex feature refuses
+them, and so is `$match-case`, which only applies to them.
+
+```rust
+impl<'a> NetworkFilter<'a> {
+    fn with_pattern(
+        line: &'a str,
+        exception: bool,
+        written: &NetworkFilterPattern,
+        options: ParsedOptions<'a>,
+    ) -> Result<Self, NetworkFilterError> {
+        use NetworkFilterFeaturesMask as F;
+        use NetworkFilterMask as M;
+        let ParsedOptions {
+            mut mask,
+            features_mask,
+            cpt_mask_positive,
+            cpt_mask_negative,
+            method_mask_positive,
+            method_mask_negative,
+            opt_domains,
+            opt_not_domains,
+            has_to_option,
+            match_case,
+            modifier_option,
+        } = options;
+
+        mask |= cpt_mask_positive;
+
+        if !features_mask.contains(F::IS_REMOVEPARAM) && (cpt_mask_negative & M::FROM_NETWORK_TYPES) != M::NONE {
+            mask |= M::FROM_NETWORK_TYPES;
+        }
+        if (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty() {
+            if features_mask.contains(F::IS_REMOVEPARAM) {
+                mask |= M::FROM_DOCUMENT | M::FROM_SUBDOCUMENT | M::FROM_XMLHTTPREQUEST;
+            } else {
+                mask |= M::FROM_NETWORK_TYPES;
+            }
+        }
+
+        match written.left_anchor {
+            Some(NetworkFilterLeftAnchor::DoublePipe) => mask.set(M::IS_HOSTNAME_ANCHOR, true),
+            Some(NetworkFilterLeftAnchor::SinglePipe) => mask.set(M::IS_LEFT_ANCHOR, true),
+            None => (),
+        }
+
+        let mut end_url_anchor = false;
+        if let Some(NetworkFilterRightAnchor::SinglePipe) = written.right_anchor {
+            mask.set(M::IS_RIGHT_ANCHOR, true);
+            end_url_anchor = true;
+        }
+
+        let pattern = &line[written.start..written.end];
+
+        let is_regex = check_is_regex(pattern);
+        mask.set(M::IS_REGEX, is_regex);
+
+        if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 1 {
+            return Err(NetworkFilterError::FullRegexUnsupported);
+        } else if match_case {
+            return Err(NetworkFilterError::MatchCaseWithoutFullRegex);
+        }
+
+        let (mut filter_index_start, mut filter_index_end) = (0, pattern.len());
+        let mut hostname: Option<&'a str> = None;
+
+        if let Some(NetworkFilterLeftAnchor::DoublePipe) = written.left_anchor {
+            if is_regex {
+                if let Some(first_separator_start) = pattern.find(['/', '^', '*']) {
+                    if pattern[first_separator_start..].starts_with('*') {
+                        mask.set(M::IS_HOSTNAME_REGEX, true);
+                    }
+
+                    hostname = Some(&pattern[..first_separator_start]);
+                    filter_index_start = first_separator_start;
+
+                    if filter_index_end - filter_index_start == 1 && pattern[filter_index_start..].starts_with('^') {
+                        mask.set(M::IS_REGEX, false);
+                        filter_index_start = filter_index_end;
+                        mask.set(M::IS_RIGHT_ANCHOR, true);
+                    } else {
+                        mask.set(M::IS_LEFT_ANCHOR, true);
+                        mask.set(M::IS_REGEX, check_is_regex(&pattern[filter_index_start..filter_index_end]));
+                    }
+                }
+            } else if let Some(slash_index) = pattern.find('/') {
+                hostname = Some(&pattern[..slash_index]);
+                filter_index_start += slash_index;
+                mask.set(M::IS_LEFT_ANCHOR, true);
+            } else {
+                hostname = Some(pattern);
+                filter_index_start = filter_index_end;
+            }
+        }
+
+        if filter_index_end > filter_index_start && pattern.ends_with('*') {
+            filter_index_end -= 1;
+        }
+
+        if filter_index_end > filter_index_start && pattern[filter_index_start..].starts_with('*') {
+            mask.set(M::IS_LEFT_ANCHOR, false);
+            filter_index_start += 1;
+        }
+
+        if mask.contains(M::IS_LEFT_ANCHOR) {
+            let rest = &pattern[filter_index_start..];
+            let length = filter_index_end - filter_index_start;
+            let scheme = if length == 5 && rest.starts_with("ws://") {
+                Some((M::FROM_WEBSOCKET, M::FROM_HTTP | M::FROM_HTTPS))
+            } else if length == 7 && rest.starts_with("http://") {
+                Some((M::FROM_HTTP, M::FROM_HTTPS))
+            } else if length == 8 && rest.starts_with("https://") {
+                Some((M::FROM_HTTPS, M::FROM_HTTP))
+            } else if length == 8 && rest.starts_with("http*://") {
+                Some((M::FROM_HTTPS | M::FROM_HTTP, M::NONE))
+            } else {
+                None
+            };
+            if let Some((on, off)) = scheme {
+                mask.set(on, true);
+                mask.set(off, false);
+                mask.set(M::IS_LEFT_ANCHOR, false);
+                filter_index_start = filter_index_end;
+            }
+        }
+
+        let filter = if filter_index_end > filter_index_start {
+            let filter_str = &pattern[filter_index_start..filter_index_end];
+            mask.set(M::IS_REGEX, check_is_regex(filter_str));
+            Some(cow_ascii_lowercase(filter_str))
+        } else {
+            None
+        };
+
+        let hostname = hostname.map(|h| decode_hostname(h.as_bytes())).transpose()?;
+
+        if features_mask.contains(F::GENERIC_HIDE) && !exception {
+            return Err(NetworkFilterError::GenericHideWithoutException);
+        }
+
+        if features_mask.contains(F::IS_REMOVEPARAM) && exception {
+            return Err(NetworkFilterError::RemoveparamWithException);
+        }
+
+        // Brave's note: uBlock Origin blocks the document `https://example.com`
+        // itself for `||example.com`, `||example.com/`, `example.com` and
+        // `https://example.com`, by checking the URL after the match. Brave
+        // applies that only to filters of the form `||example.com^`.
+        if (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty()
+            && (cpt_mask_negative & M::FROM_ALL_TYPES).is_empty()
+            && mask.contains(M::IS_HOSTNAME_ANCHOR)
+            && mask.contains(M::IS_RIGHT_ANCHOR)
+            && !end_url_anchor
+            && !features_mask.contains(F::IS_REMOVEPARAM)
+        {
+            mask |= M::FROM_ALL_TYPES;
+        }
+
+        mask &= !cpt_mask_negative;
+
+        if !method_mask_positive.is_empty() || !method_mask_negative.is_empty() {
+            mask |= method_mask_positive;
+            if (method_mask_negative & M::FROM_ANY_METHODS) != M::NONE
+                && (method_mask_positive & M::FROM_ANY_METHODS).is_empty()
+            {
+                mask |= M::FROM_ANY_METHODS;
+            }
+            mask &= !method_mask_negative;
+        }
+
+        if features_mask.contains(F::GENERIC_HIDE) && mask.intersects(M::FROM_ANY_METHODS) {
+            return Err(NetworkFilterError::MethodWithGenerichide);
+        }
+
+        Ok(NetworkFilter {
+            mask,
+            features_mask,
+            filter,
+            opt_domains,
+            opt_not_domains,
+            has_to_option,
+            modifier_option,
+            hostname,
+            raw_line: line,
+        })
+    }
+}
+```
+
+The features the conversion asks about.
+
+```rust
+impl NetworkFilter<'_> {
+    fn is_badfilter(&self) -> bool {
+        self.features_mask.contains(NetworkFilterFeaturesMask::BAD_FILTER)
+    }
+
+    fn is_removeparam(&self) -> bool {
+        self.features_mask.contains(NetworkFilterFeaturesMask::IS_REMOVEPARAM)
+    }
+
+    fn is_generic_hide(&self) -> bool {
+        self.features_mask.contains(NetworkFilterFeaturesMask::GENERIC_HIDE)
+    }
+
+    fn is_csp(&self) -> bool {
+        self.features_mask.contains(NetworkFilterFeaturesMask::IS_CSP)
+    }
+
+    fn is_redirect(&self) -> bool {
+        self.features_mask.contains(NetworkFilterFeaturesMask::IS_REDIRECT)
+    }
+}
+```
+
+## Cosmetic filters
+
+A cosmetic filter hides page elements: `sites##selector` hides what the CSS
+selector matches on those sites (on every site if none are named), and
+`sites#@#selector` undoes that. Other cosmetic syntaxes (AdGuard's `#%#` and
+`#$#`, scriptlets `##+js(...)`, actions such as `:style(...)` and
+`:remove()`, HTML filtering `##^`) can't be WebKit rules, so they are
+refused here; Brave refuses most of them in its conversion instead, with the
+same result.
+
+A parsed cosmetic filter: whether it is an exception, the line it was
+parsed from and where its first `#` is, from which the conversion reads its
+sites again, and its selector, as written (Brave built without
+`css-validation` doesn't check it).
+
+```rust
+struct CosmeticFilter<'a> {
+    unhide: bool,
+    raw_line: &'a str,
+    sharp_index: usize,
+    selector: &'a str,
+}
+```
+
+Why a cosmetic filter doesn't parse (Brave's `CosmeticFilterError`, less
+the reasons from parts left out, plus the two Brave found only in its
+conversion: an action, and a scriptlet).
+
+```rust
+#[derive(Debug, PartialEq)]
+enum CosmeticFilterError {
+    PunycodeError,
+    InvalidActionSpecifier,
+    UnsupportedSyntax,
+    MissingSharp,
+    GenericUnhide,
+    DoubleNegation,
+    EmptyRule,
+    HtmlFilteringUnsupported,
+    LocationModifiersUnsupported,
+    ActionRulesUnsupported,
+    ScriptletInjectionsUnsupported,
+}
+```
+
+The sites before the `##` are separated by commas. Each may be negated with
+`~`; one ending in `.*` is an entity (`google.*`, every public suffix), and
+one starting with `/` is AdGuard's regular expression (Brave's
+`CosmeticFilterLocationType` and `locations_before_sharp`). The conversion
+reads them with this too.
+
+```rust
+enum CosmeticFilterLocationType {
+    Entity,
+    NotEntity,
+    Hostname,
+    NotHostname,
+    Unsupported,
+}
+
+fn locations_before_sharp(line: &str, sharp_index: usize) -> impl Iterator<Item = (CosmeticFilterLocationType, &str)> {
+    line[0..sharp_index].split(',').filter_map(|part| {
+        if part.is_empty() {
+            return None;
+        }
+        let negation = part.starts_with('~');
+        let entity = part.ends_with(".*");
+        let start = if negation { 1 } else { 0 };
+        let end = if entity { part.len() - 2 } else { part.len() };
+        let location = &part[start..end];
+        if location.starts_with('/') {
+            return Some((CosmeticFilterLocationType::Unsupported, part));
+        }
+        Some(match (negation, entity) {
+            (true, true) => (CosmeticFilterLocationType::NotEntity, location),
+            (true, false) => (CosmeticFilterLocationType::NotHostname, location),
+            (false, true) => (CosmeticFilterLocationType::Entity, location),
+            (false, false) => (CosmeticFilterLocationType::Hostname, location),
+        })
+    })
+}
+```
+
+When parsing, the sites are checked, and only whether any is negated is
+kept (Brave's `parse_before_sharp`, which kept their hashes). uBlock
+Origin's `[...]` modifiers are refused. A site that isn't ASCII must have a
+punycode form, or the filter is refused. Sites that are all AdGuard's
+regular expressions refuse it too.
+
+```rust
+fn parse_before_sharp(line: &str, sharp_index: usize) -> Result<bool, CosmeticFilterError> {
+    if line.starts_with('[') {
+        return Err(CosmeticFilterError::LocationModifiersUnsupported);
+    }
+
+    let mut any_supported = false;
+    let mut any_unsupported = false;
+    let mut any_negated = false;
+    for (location_type, location) in locations_before_sharp(line, sharp_index) {
+        if !location.is_ascii() {
+            match idna::domain_to_ascii(location) {
+                Ok(x) if !x.is_empty() => (),
+                _ => return Err(CosmeticFilterError::PunycodeError),
+            }
+        }
+        match location_type {
+            CosmeticFilterLocationType::NotEntity | CosmeticFilterLocationType::NotHostname => {
+                any_negated = true;
+                any_supported = true;
+            }
+            CosmeticFilterLocationType::Entity | CosmeticFilterLocationType::Hostname => any_supported = true,
+            CosmeticFilterLocationType::Unsupported => any_unsupported = true,
+        }
+    }
+    if any_unsupported && !any_supported {
+        return Err(CosmeticFilterError::UnsupportedSyntax);
+    }
+
+    Ok(any_negated)
+}
+```
+
+The part after the `##` is a plain selector only if it has no action:
+HTML filtering (`^`), ABP's `{ ... }` style or `remove: true`, uBlock
+Origin's `:style(...)`, `:remove-attr(...)`, `:remove-class(...)` and
+`:remove()`. Brave parsed each of these into an action, or refused it as
+malformed; its conversion refuses every action, so here they are all
+refused (Brave's `parse_after_sharp_nonscript`).
+
+```rust
+fn plain_selector(after_sharp: &str) -> Result<&str, CosmeticFilterError> {
+    if after_sharp.starts_with('^') {
+        return Err(CosmeticFilterError::HtmlFilteringUnsupported);
+    }
+    if after_sharp.ends_with('}') {
+        return Err(CosmeticFilterError::ActionRulesUnsupported);
+    }
+    for token in [":style(", ":remove-attr(", ":remove-class("] {
+        if after_sharp.contains(token) {
+            return Err(if after_sharp.ends_with(')') {
+                CosmeticFilterError::ActionRulesUnsupported
+            } else {
+                CosmeticFilterError::InvalidActionSpecifier
+            });
+        }
+    }
+    if after_sharp.ends_with(":remove()") {
+        return Err(CosmeticFilterError::ActionRulesUnsupported);
+    }
+    Ok(after_sharp)
+}
+```
+
+Parsing a cosmetic filter (Brave's `CosmeticFilter::parse`). Between the two
+`#` there may be `@` (an exception), then `?` (ABP's extended syntax, which
+without selector checking changes nothing); AdGuard's `%` and `$` are
+refused, as is anything else. A generic exception (`#@#` with no sites)
+would undo hiding everywhere, so it is refused, and so is an exception with
+negated sites, a double negation.
+
+```rust
+impl<'a> CosmeticFilter<'a> {
+    fn parse(line: &'a str) -> Result<Self, CosmeticFilterError> {
+        let Some(sharp_index) = line.find('#') else {
+            return Err(CosmeticFilterError::MissingSharp);
+        };
+        let after_sharp_index = sharp_index + 1;
+
+        let Some(second_sharp_index) = line[after_sharp_index..].find('#').map(|i| i + after_sharp_index) else {
+            return Err(CosmeticFilterError::UnsupportedSyntax);
+        };
+
+        let mut unhide = false;
+        let mut between_sharps = &line[after_sharp_index..second_sharp_index];
+        if between_sharps.starts_with('@') {
+            if sharp_index == 0 {
+                return Err(CosmeticFilterError::GenericUnhide);
+            }
+            unhide = true;
+            between_sharps = &between_sharps[1..];
+        }
+        if between_sharps.starts_with('%') || between_sharps.starts_with('$') {
+            return Err(CosmeticFilterError::UnsupportedSyntax);
+        }
+        if between_sharps.starts_with('?') {
+            between_sharps = &between_sharps[1..];
+        }
+        if !between_sharps.is_empty() {
+            return Err(CosmeticFilterError::UnsupportedSyntax);
+        }
+
+        let suffix_start_index = second_sharp_index + 1;
+
+        let any_negated = if sharp_index > 0 { parse_before_sharp(line, sharp_index)? } else { false };
+
+        let after_sharp = line[suffix_start_index..].trim();
+        if after_sharp.is_empty() {
+            return Err(CosmeticFilterError::EmptyRule);
+        }
+
+        if line.len() - suffix_start_index > 4 && line[suffix_start_index..].starts_with("+js(") && line.ends_with(')') {
+            return Err(CosmeticFilterError::ScriptletInjectionsUnsupported);
+        }
+        let selector = plain_selector(after_sharp)?;
+
+        if any_negated && unhide {
+            return Err(CosmeticFilterError::DoubleNegation);
+        }
+
+        Ok(CosmeticFilter { unhide, raw_line: line, sharp_index, selector })
+    }
+}
+```
+
+## WebKit's rules
+
+The rules in WebKit's content-blocker format, as Serde writes them (Brave's
+`CbRule` and its parts). A rule is a trigger and an action.
+
+```rust
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CbRule {
+    pub action: CbAction,
+    pub trigger: CbTrigger,
+}
+```
+
+The action: its type, and for hiding, the CSS selector of what to hide.
+
+```rust
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CbAction {
+    #[serde(rename = "type")]
+    pub typ: CbType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+}
+```
+
+The three action types a filter becomes: block the load, hide elements
+(`css-display-none`), or undo the rules before it that matched
+(`ignore-previous-rules`). WebKit has others (`block-cookies`,
+`make-https`) that no filter converts to.
+
+```rust
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CbType {
+    Block,
+    CssDisplayNone,
+    IgnorePreviousRules,
+}
+```
+
+The load types: a rule for first-party loads applies only to loads from the
+page's own scheme, domain and port; one for third-party loads only to
+loads from another domain.
+
+```rust
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CbLoadType {
+    FirstParty,
+    ThirdParty,
+}
+```
+
+The resource types a filter converts to (WebKit's `raw` is any untyped
+load, such as a fetch; a frame is a `document`). They are declared in
+alphabetical order of their names, which is the order a sorted set keeps
+them in, so every rule's `resource-type` array is sorted. WebKit's
+`svg-document` and `popup` aren't produced by any filter.
+
+```rust
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CbResourceType {
+    Document,
+    Font,
+    Image,
+    Media,
+    Raw,
+    Script,
+    StyleSheet,
+}
+```
+
+The trigger: a regular expression for the URL, the sites a rule applies or
+doesn't apply on (lowercase ASCII or punycode; a `*` first means the site
+and its subdomains), its resource types (all when absent) and its load
+types (all when empty). WebKit's other fields (`url-filter-is-case-sensitive`,
+`if-top-url`, `unless-top-url`) aren't produced by any filter.
+
+```rust
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct CbTrigger {
+    pub url_filter: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_domain: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unless_domain: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_type: Option<BTreeSet<CbResourceType>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub load_type: Vec<CbLoadType>,
+}
+```
+
+WebKit refuses a rule that isn't all ASCII.
+
+```rust
+impl CbRule {
+    fn is_ascii(&self) -> bool {
+        self.action.selector.iter().all(|s| s.is_ascii())
+            && self.trigger.url_filter.is_ascii()
+            && self.trigger.if_domain.iter().flatten().all(|d| d.is_ascii())
+            && self.trigger.unless_domain.iter().flatten().all(|d| d.is_ascii())
+    }
+}
+```
+
+The last rule when any network filter converts (see `convert`): an
+exception for every first-party document.
+
+```rust
+fn ignore_previous_fp_documents() -> CbRule {
+    CbRule {
+        trigger: CbTrigger {
+            url_filter: String::from(".*"),
+            resource_type: Some(BTreeSet::from([CbResourceType::Document])),
+            load_type: vec![CbLoadType::FirstParty],
+            ..CbTrigger::default()
+        },
+        action: CbAction { typ: CbType::IgnorePreviousRules, selector: None },
+    }
+}
+```
+
+### Why a filter isn't converted
+
+Each reason a parsed filter can't be one of WebKit's rules (Brave's
+`CbRuleCreationFailure`, less the reasons that come only from parts left
+out, plus `InvalidDomain`, the fixed crash). As with parsing, any of them
+skips the filter.
+
+```rust
+#[derive(Debug, PartialEq)]
+enum Unconvertible {
+    // WebKit's rules can't have if-domain and unless-domain together.
+    UnlessAndIfDomainTogetherUnsupported,
+    // Only content types WebKit has no name for (`$object`, `$other`,
+    // `$ping`, `$websocket`).
+    NoSupportedNetworkOptions,
+    NetworkRedirectUnsupported,
+    NetworkGenerichideUnsupported,
+    NetworkCspUnsupported,
+    NetworkRemoveparamUnsupported,
+    // Entities (`google.*`) or AdGuard's regular expressions as sites.
+    CosmeticEntitiesUnsupported,
+    RuleContainsNonAscii,
+    // `$to=`, `$from=` and `$domain=` regular expressions.
+    FromNotSupported,
+    // A `$domain=` value with no punycode form. Brave panicked here.
+    InvalidDomain,
+}
+```
+
+### Network filters as rules
+
+A network filter's pattern becomes the URL's regular expression (Brave's
+`TryFrom<NetworkFilter> for CbRuleEquivalent`). A trailing `^` is dropped,
+the expression's special characters are escaped, and `*` becomes `.*`
+(Brave did these three with regular expressions). A `||` hostname matches
+the host or any subdomain, after any scheme.
+
+```rust
+fn escape_special_chars(s: &str) -> String {
+    let mut escaped = String::with_capacity(s.len());
+    for c in s.chars() {
+        if ".+?^${}()|[]\\".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+fn url_filter_part(part: &str) -> String {
+    escape_special_chars(part.strip_suffix('^').unwrap_or(part)).replace('*', ".*")
+}
+```
+
+The URL filter, from the pattern, the hostname, the anchors and the
+schemes. Every filter has at least one scheme's bit, so the last `else` of
+each scheme choice can't be reached.
+
+```rust
+fn url_filter(v: &NetworkFilter) -> String {
+    use NetworkFilterMask as M;
+    let scheme = |any: &'static str, http: &'static str, https: &'static str, ws: &'static str| {
+        if v.mask.contains(M::FROM_HTTP | M::FROM_HTTPS) {
+            any
+        } else if v.mask.contains(M::FROM_HTTP) {
+            http
+        } else if v.mask.contains(M::FROM_HTTPS) {
+            https
+        } else if v.mask.contains(M::FROM_WEBSOCKET) {
+            ws
+        } else {
+            unreachable!("Invalid scheme information");
+        }
+    };
+    match (&v.filter, &v.hostname) {
+        (Some(part), Some(hostname)) => {
+            let mut url_filter = format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(hostname));
+            if v.mask.contains(M::IS_HOSTNAME_REGEX) {
+                url_filter += ".*";
+            }
+            url_filter += &url_filter_part(part);
+            if v.mask.contains(M::IS_RIGHT_ANCHOR) {
+                url_filter += "$";
+            }
+            url_filter
+        }
+        (Some(part), None) => {
+            let with_fixed_wildcards = url_filter_part(part);
+            let mut url_filter = if v.mask.contains(M::IS_LEFT_ANCHOR) {
+                format!("^{with_fixed_wildcards}")
+            } else {
+                format!("{}{with_fixed_wildcards}", scheme("", "^http://.*", "^https://.*", "^wss?://.*"))
+            };
+            if v.mask.contains(M::IS_RIGHT_ANCHOR) {
+                url_filter += "$";
+            }
+            url_filter
+        }
+        (None, Some(hostname)) => format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(hostname)),
+        (None, None) => scheme("^https?://", "^http://", "^https://", "^wss?://").to_string(),
+    }
+}
+```
+
+The sites of `$domain=`, read again from the line, as Brave does: the
+first `domain=` after the first `$`, up to the next comma. Negated ones go
+to `unless-domain`, the others to `if-domain`, each lowercased, as
+punycode, with `*` first for subdomains. Regular expressions are dropped,
+and a list of nothing but them refuses the filter. Both kinds together
+can't be a WebKit rule.
+
+The fix for Brave's crash is here: Brave unwrapped the punycode form,
+assuming parsing had checked the domain, and parsing doesn't. A domain with
+no punycode form makes the filter unconvertible instead.
+
+```rust
+fn from_options(v: &NetworkFilter) -> Result<(Option<Vec<String>>, Option<Vec<String>>), Unconvertible> {
+    if v.opt_domains.is_none() && v.opt_not_domains.is_none() {
+        return Ok((None, None));
+    }
+    let mut if_domain = vec![];
+    let mut unless_domain = vec![];
+
+    let Some(dollar) = v.raw_line.find('$') else {
+        return Err(Unconvertible::FromNotSupported);
+    };
+    let opts = &v.raw_line[dollar + 1..];
+    let Some(domain_start_index) = opts.find("domain=") else {
+        return Err(Unconvertible::FromNotSupported);
+    };
+    let domains_start = &opts[domain_start_index + "domain=".len()..];
+    let domains = match domains_start.find(',') {
+        Some(comma) => &domains_start[..comma],
+        None => domains_start,
+    };
+
+    let mut any_invalid = false;
+    for domain in domains.split('|') {
+        let (collection, domain) = match domain.strip_prefix('~') {
+            Some(domain_stripped) => (&mut unless_domain, domain_stripped),
+            None => (&mut if_domain, domain),
+        };
+
+        if domain.starts_with('/') {
+            any_invalid = true;
+            continue;
+        }
+
+        let lowercase = domain.to_lowercase();
+        let normalized_domain = if lowercase.is_ascii() {
+            lowercase
+        } else {
+            idna::domain_to_ascii(&lowercase).map_err(|_| Unconvertible::InvalidDomain)?
+        };
+
+        collection.push(format!("*{normalized_domain}"));
+    }
+
+    if any_invalid && if_domain.is_empty() && unless_domain.is_empty() {
+        return Err(Unconvertible::FromNotSupported);
+    }
+
+    let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
+    Ok((non_empty(if_domain), non_empty(unless_domain)))
+}
+```
+
+The resource types: none named means all of them, so the rule has no
+`resource-type`. Types WebKit has no name for are dropped, and a filter
+with only those is refused. `$document` names no type WebKit's rules have
+for it here, so it gives an empty list, as Brave's does.
+
+```rust
+fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>, Unconvertible> {
+    use NetworkFilterMask as M;
+    if v.mask.contains(M::FROM_NETWORK_TYPES) {
+        return Ok(None);
+    }
+    let mut types = BTreeSet::new();
+    let mut any_unsupported = false;
+    for (flag, target) in [
+        (M::FROM_IMAGE, Some(CbResourceType::Image)),
+        (M::FROM_MEDIA, Some(CbResourceType::Media)),
+        (M::FROM_OBJECT, None),
+        (M::FROM_OTHER, None),
+        (M::FROM_PING, None),
+        (M::FROM_SCRIPT, Some(CbResourceType::Script)),
+        (M::FROM_STYLESHEET, Some(CbResourceType::StyleSheet)),
+        (M::FROM_SUBDOCUMENT, Some(CbResourceType::Document)),
+        (M::FROM_WEBSOCKET, None),
+        (M::FROM_XMLHTTPREQUEST, Some(CbResourceType::Raw)),
+        (M::FROM_FONT, Some(CbResourceType::Font)),
+    ] {
+        if v.mask.contains(flag) {
+            match target {
+                Some(t) => {
+                    types.insert(t);
+                }
+                None => any_unsupported = true,
+            }
+        }
+    }
+    if any_unsupported && types.is_empty() {
+        return Err(Unconvertible::NoSupportedNetworkOptions);
+    }
+    Ok(Some(types))
+}
+```
+
+A network filter as rules. Options that change a response, or that have
+no WebKit rule, refuse it. An exception undoes; anything else blocks. A
+filter for frames among other types and no party is split in two, as Brave
+splits it: a rule for the other types, and one for frames from third
+parties only, so that a page's own frames aren't blocked.
+
+```rust
+fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
+    use NetworkFilterMask as M;
+    if v.is_redirect() {
+        return Err(Unconvertible::NetworkRedirectUnsupported);
+    }
+    if v.is_generic_hide() {
+        return Err(Unconvertible::NetworkGenerichideUnsupported);
+    }
+    if v.is_csp() {
+        return Err(Unconvertible::NetworkCspUnsupported);
+    }
+    if v.is_removeparam() {
+        return Err(Unconvertible::NetworkRemoveparamUnsupported);
+    }
+
+    let load_type = if v.mask.contains(M::THIRD_PARTY | M::FIRST_PARTY) {
+        vec![]
+    } else if v.mask.contains(M::THIRD_PARTY) {
+        vec![CbLoadType::ThirdParty]
+    } else if v.mask.contains(M::FIRST_PARTY) {
+        vec![CbLoadType::FirstParty]
+    } else {
+        vec![]
+    };
+
+    let url_filter = url_filter(v);
+
+    if v.has_to_option {
+        return Err(Unconvertible::FromNotSupported);
+    }
+
+    let (if_domain, unless_domain) = from_options(v)?;
+    if if_domain.is_some() && unless_domain.is_some() {
+        return Err(Unconvertible::UnlessAndIfDomainTogetherUnsupported);
+    }
+
+    let typ = if v.mask.contains(M::IS_EXCEPTION) { CbType::IgnorePreviousRules } else { CbType::Block };
+
+    let single_rule = CbRule {
+        action: CbAction { typ, selector: None },
+        trigger: CbTrigger { url_filter, if_domain, unless_domain, resource_type: resource_types(v)?, load_type },
+    };
+    if !single_rule.is_ascii() {
+        return Err(Unconvertible::RuleContainsNonAscii);
+    }
+
+    if let Some(resource_types) = &single_rule.trigger.resource_type {
+        if resource_types.len() > 1
+            && resource_types.contains(&CbResourceType::Document)
+            && single_rule.trigger.load_type.is_empty()
+        {
+            let mut non_doc_types = resource_types.clone();
+            non_doc_types.remove(&CbResourceType::Document);
+            let non_doc_rule = CbRule {
+                trigger: CbTrigger { resource_type: Some(non_doc_types), ..single_rule.trigger.clone() },
+                ..single_rule.clone()
+            };
+            let just_doc_rule = CbRule {
+                trigger: CbTrigger {
+                    resource_type: Some(BTreeSet::from([CbResourceType::Document])),
+                    load_type: vec![CbLoadType::ThirdParty],
+                    ..single_rule.trigger
+                },
+                ..single_rule
+            };
+            return Ok(vec![non_doc_rule, just_doc_rule]);
+        }
+    }
+
+    Ok(vec![single_rule])
+}
+```
+
+### Cosmetic filters as rules
+
+A cosmetic filter becomes a `css-display-none` rule for its selector, on
+any URL (Brave's `TryFrom<CosmeticFilter> for CbRule`). Its sites are read
+again from the line and written as punycode; a site IDNA refuses is
+dropped, as Brave drops it (which leaves a rule that had only such sites
+applying everywhere). Entities and AdGuard's regular expressions can't be
+WebKit sites, so a filter with only those is refused. An exception
+(`#@#`) becomes the same hiding rule with its sites in `unless-domain`:
+hidden everywhere except there.
+
+```rust
+fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
+    use CosmeticFilterLocationType as LocationType;
+
+    let mut hostnames_vec = vec![];
+    let mut not_hostnames_vec = vec![];
+    let mut any_unsupported = false;
+
+    for (location_type, location) in locations_before_sharp(v.raw_line, v.sharp_index) {
+        match location_type {
+            LocationType::Entity | LocationType::NotEntity | LocationType::Unsupported => any_unsupported = true,
+            LocationType::Hostname => {
+                if let Ok(encoded) = idna::domain_to_ascii(location) {
+                    hostnames_vec.push(encoded);
+                }
+            }
+            LocationType::NotHostname => {
+                if let Ok(encoded) = idna::domain_to_ascii(location) {
+                    not_hostnames_vec.push(encoded);
+                }
+            }
+        }
+    }
+
+    if any_unsupported && hostnames_vec.is_empty() && not_hostnames_vec.is_empty() {
+        return Err(Unconvertible::CosmeticEntitiesUnsupported);
+    }
+
+    let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
+    let hostnames_vec = non_empty(hostnames_vec);
+    let not_hostnames_vec = non_empty(not_hostnames_vec);
+
+    if hostnames_vec.is_some() && not_hostnames_vec.is_some() {
+        return Err(Unconvertible::UnlessAndIfDomainTogetherUnsupported);
+    }
+
+    let (unless_domain, if_domain) =
+        if v.unhide { (hostnames_vec, not_hostnames_vec) } else { (not_hostnames_vec, hostnames_vec) };
+
+    let rule = CbRule {
+        action: CbAction { typ: CbType::CssDisplayNone, selector: Some(v.selector.to_string()) },
+        trigger: CbTrigger { url_filter: ".*".to_string(), if_domain, unless_domain, ..Default::default() },
+    };
+
+    if !rule.is_ascii() {
+        return Err(Unconvertible::RuleContainsNonAscii);
+    }
+
+    Ok(rule)
 }
 ```
