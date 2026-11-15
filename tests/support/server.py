@@ -467,6 +467,17 @@ def pdf_bytes():
     return bytes(out)
 
 
+_gates = {}
+_gates_lock = threading.Lock()
+
+
+def download_gate(name):
+    """The event a /dl/slow response with this gate waits on, set by
+    /dl/release with the same gate."""
+    with _gates_lock:
+        return _gates.setdefault(name, threading.Event())
+
+
 def make_handler(port):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -497,6 +508,9 @@ def make_handler(port):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if path.startswith("/dl/"):
+                self._download(path)
                 return
             if path == "/doc.pdf":
                 self._send(200, "application/pdf", pdf_bytes())
@@ -565,6 +579,71 @@ def make_handler(port):
                 self._send(200, "image/png", PIXEL)
             else:
                 self._send(200, "text/html", b"<!doctype html><title>ok</title>ok")
+
+        def _download(self, path):
+            """The downloads scenario's files (M4 T2, D94, D101, D104). The
+            query names each: `name`, the file name the response suggests,
+            sent as it is (`filename="<name>"`), or, with `star=1`, in the
+            encoded form (`filename*=UTF-8''<name, percent-encoded>`), so a
+            hostile name can be sent either way; `size`, its length in
+            bytes; `fill`, the text its body repeats, so each file's content
+            tells it from the others.
+
+            /dl/file      the whole file at once.
+            /dl/slow      `first` bytes, then nothing more until the harness
+                          asks for /dl/release?gate=<gate>, then the rest: a
+                          download caught part way, for its progress and
+                          for cancelling it. When the response is over
+                          (written whole, or cut off because the browser
+                          closed the connection), the server logs
+                          /dl/ended?gate=<gate>&ok=<1|0> as if asked for it,
+                          so the harness can wait for that.
+            /dl/broken    `first` bytes of the promised `size`, then the
+                          connection is closed: a download that fails.
+            /dl/release   lets /dl/slow?gate=<gate> go on."""
+            from urllib.parse import parse_qs, quote, urlsplit
+            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
+            if path == "/dl/release":
+                download_gate(q.get("gate", "")).set()
+                self._send(200, "text/plain", b"released")
+                return
+            name = q.get("name", "file.bin")
+            size = int(q.get("size", "1000"))
+            fill = q.get("fill", "x").encode() or b"x"
+            body = (fill * (size // len(fill) + 1))[:size]
+            first = min(int(q.get("first", str(size))), size)
+            disposition = (f"attachment; filename*=UTF-8''{quote(name, safe='')}" if q.get("star") == "1"
+                           else f'attachment; filename="{name}"')
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            if path == "/dl/file":
+                self.wfile.write(body)
+                return
+            ok = True
+            try:
+                self.wfile.write(body[:first])
+                self.wfile.flush()
+                if path == "/dl/broken":
+                    self.close_connection = True
+                    return
+                # The server's own wait for the harness's release, not the
+                # browser's: its deadline only ends a run that has failed.
+                download_gate(q.get("gate", "")).wait(120)
+                self.wfile.write(body[first:])
+                self.wfile.flush()
+            except OSError:
+                ok = False
+            finally:
+                if path == "/dl/slow":
+                    import time as _time
+                    entry = {"port": port, "host": self.headers.get("Host", ""),
+                             "path": f"/dl/ended?gate={q.get('gate', '')}&ok={int(ok)}", "cookie": "",
+                             "t": _time.time()}
+                    with lock, open(LOG, "a") as f:
+                        f.write(json.dumps(entry) + "\n")
 
         def _send(self, code, ctype, body, headers=None):
             self.send_response(code)
