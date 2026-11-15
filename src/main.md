@@ -466,7 +466,9 @@ impl Browser {
 A resize arranges the views for the window's new size. For the tests, it
 also logs that size with the bounds the bar and the selected row's left (or
 only) view actually got; that is worked out only when logging is on, so a
-plain build, where it never is, does none of it.
+plain build, where it never is, does none of it. A page in a full-screen
+window of WebKit's own (`FULL_SCREEN_OWN_WINDOW`) has no bounds in this
+window, so none are logged for it.
 
 ```rust
 impl Browser {
@@ -479,6 +481,7 @@ impl Browser {
                 .rows
                 .shown()
                 .first()
+                .filter(|id| !(wrapper::FULL_SCREEN_OWN_WINDOW && self.full_screen.as_ref() == Some(*id)))
                 .and_then(|id| self.running.get(id))
                 .and_then(|r| applied_bounds(&self.window, r.view()));
             testlog::write(

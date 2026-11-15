@@ -341,7 +341,13 @@ pub fn allow_full_screen(view: &WebView, on: bool) {
 and later): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
 followed with KVO, by an observer of the same class the address watch uses
 (`UntitledUrlObserver`, below), which reports `Entered` when the state
-becomes 2 and `Left` when it becomes 0. `FullScreenWatch` keeps the
+leaves 0 (entering or full screen) and `Left` when it is back to 0. From
+the moment WebKit starts moving the page into its full-screen window until
+it has put it back, the page's view is WebKit's, and while it moves it is
+in no window at all; reporting the whole span keeps `main.rs` from placing
+it then. Placing it then is what quit the browser in the first macOS check:
+a page that left full screen and at once asked again was placed while it
+belonged to no window, and wry's `set_bounds` panics on that. `FullScreenWatch` keeps the
 observer, and removes it when dropped, as `UrlWatch` does, but only if it
 was added: removing an observer that was never added raises an exception.
 Before macOS 13 the property doesn't exist, the observer isn't added,
@@ -394,7 +400,7 @@ impl Container {
             let state: isize = unsafe { msg_send![&*webview, fullscreenState] };
             match state {
                 1 | 2 if !active.get() && !allow() => exit_full_screen(&webview),
-                2 if !active.get() => {
+                1 | 2 if !active.get() => {
                     active.set(true);
                     on(FullScreen::Entered);
                 }
