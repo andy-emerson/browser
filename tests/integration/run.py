@@ -3468,9 +3468,10 @@ def scenario_outside_drops():
         return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
                 if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
 
-    def drive():
+    def drive(st):
         seen["start"] = time.time()
         wid = window_id()
+        st.send("pane", {"type": "new"})  # e3 in e4, shown full width
         env = clean_env({"SPIKE_SECONDS": "60"})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
@@ -3527,8 +3528,7 @@ def scenario_outside_drops():
                      after=t)
             # 4. Control: onto a web page, once the script has selected it
             # and it has loaded; each drop's report reaches the server.
-            if wait_for(before, lambda e: e["event"] == "pane-message" and '"e2"' in e["detail"]["message"],
-                        "the select of e2", timeout=60) and wait_for(before, loaded("e1"), "e1 to load"):
+            if handled(st, "pane", {"type": "select", "row": "e2"}) and wait_for(before, loaded("e1"), "e1 to load"):
                 drags("page", 300, 600)
                 wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop")]) >= 3,
                            "the page to report the three drops")
@@ -3539,11 +3539,9 @@ def scenario_outside_drops():
                 if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
                     os.killpg(src.pid, 9)
                     wait_proc(src, "the drag source, after SIGKILL", 10)
-    # The select comes once the terminal's drags are over (the pane's need
-    # no shown terminal); the run is stopped once the page's drags are done.
-    log = run_browser(None, ms=57000, data_dir=data, during=drive, stop_after=True, extra={
-        "UB_TEST_SHELL": BASH,
-        **script(NEW, (34000, "pane", {"type": "select", "row": "e2"}))})
+    # The select comes once the pane's drags are over; the run is stopped
+    # once the page's drags are done.
+    log = steps_run(None, drive, data_dir=data, stop_after=True, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
     ends = []
     for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
@@ -3603,26 +3601,38 @@ def scenario_bar_buttons():
     Back, Forward and Reload by real clicks are checked by focused-history
     and ui."""
     reset_server_log()
-    steps = [(1500, "bar", {"type": "navigate", "input": "localhost:8080/bb-one"}),
-             (3500, "bar", {"type": "navigate", "input": "localhost:8080/bb-two"}),
-             (5500, "bar", {"type": "navigate", "input": "localhost:8080/slow"})]
     seen = {"t_action": None}
     before = set(WORK.glob("events-*.log"))
 
-    def drive():
+    def drive(st):
+        # bb-one, then (once loaded) bb-two, then (once loaded) the slow page.
         # The click once the bar has been told the slow page is loading (its
         # button is then Stop): the bar's page has its state before the click
         # reaches it, as the browser sends the state before it handles the
-        # click.
+        # click. The run ends once the stopped load is over (the bar is sent
+        # a state no longer loading).
         wid = window_id()
-        msg = wid and wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"],
-                               "the slow page to be typed")
+        if not (wid and bar_ready()):
+            return
+        for page in ["bb-one", "bb-two"]:
+            t = time.time()
+            if not (handled(st, "bar", {"type": "navigate", "input": f"localhost:8080/{page}"})
+                    and finished(f"http://localhost:8080/{page}", after=t)):
+                return
+        st.send("bar", {"type": "navigate", "input": "localhost:8080/slow"})
+        msg = wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"],
+                       "the slow page to be typed")
         if msg and wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is True,
                             "the bar to show the slow page loading", after=msg["t"]):
             seen["t_action"] = time.time()
             xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS["stop"]), "click", "1")
             xdo("mousemove", "--window", wid, "600", "500")  # off the button, so a hover doesn't linger
-    ev = events(run_browser(None, ms=11000, during=drive, extra=script(*steps)))
+            stop = wait_for(before, lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Stop",
+                            "the bar's Stop", after=seen["t_action"])
+            if stop:
+                wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is False,
+                         "the stopped load to be over", after=stop["t"])
+    ev = events(steps_run(None, drive))
     t_msg = next((e["t"] for e in ev if e["event"] == "chrome-message" and e["detail"]["message"] == "Stop"), None)
     after = [e for e in ev if t_msg is not None and e["t"] >= t_msg]
     addr_after = [e["detail"]["url"] for e in after if e["event"] == "address"]
@@ -3631,7 +3641,8 @@ def scenario_bar_buttons():
     check(f"{label}: control: the button was clicked once the slow load began", seen["t_action"] is not None)
     check(f"{label}: control: the bar's stop message reached the browser", t_msg is not None,
           [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"])
-    check(f"{label}: the browser doesn't crash (it runs to its scheduled exit)", any(e["event"] == "exit" for e in ev),
+    check(f"{label}: the browser doesn't crash (it runs to its exit, the harness's exit step)",
+          any(e["event"] == "exit" for e in ev),
           [e["event"] for e in ev][-5:])
     check(f"{label}: the stopped page never commits", not any(u.endswith("/slow") for u in committed), committed)
     check(f"{label}: the address never shows the stopped page", not any(u.endswith("/slow") for u in addr_after), addr_after)
@@ -3881,15 +3892,24 @@ def focused_history_run():
     reset_server_log()
     data = WORK / f"t9-history-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", H_A1, "page"), None), ("e4", ("e3", H_B1, "page"), None)])
-    steps = [(300, "pane", {"type": "select", "row": "e4"}),                  # e3: b1
-             (1800, "bar", {"type": "navigate", "input": "localhost:8080/h-b2"}),
-             (3300, "pane", {"type": "select", "row": "e2"}),                 # e1: a1
-             (4800, "bar", {"type": "navigate", "input": "localhost:8080/h-a2"}),
-             (6300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"})]  # focus e3
     before = set(WORK.glob("events-*.log"))
     seen = {}
 
-    def drive():
+    def histories(st):
+        # Each step once the page the one before loads has finished: e3 gets
+        # b1 then b2, e1 a1 then a2; then the pair (focus on e3).
+        for row, page, first, second in [("e4", "e3", H_B1, H_B2), ("e2", "e1", H_A1, H_A2)]:
+            t = time.time()
+            if not (handled(st, "pane", {"type": "select", "row": row}) and finished(first, after=0)):
+                return False
+            t = time.time()
+            if not (handled(st, "bar", {"type": "navigate", "input": second.split("//")[1]}) and finished(second, after=t)):
+                return False
+        return handled(st, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"})
+
+    def drive(st):
+        if not histories(st):
+            return
         # Each press once the one before has loaded its page; the first once
         # the pair is shown and the bar has been sent e3's state (its
         # buttons enabled as e3's history allows: the bar's page has that
@@ -3922,7 +3942,8 @@ def focused_history_run():
         xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
         wait_for(before, is_event("focus", page="e1"), "the click to focus e1", after=t)
         press("back", "Back", H_A1, H_A2)
-    log = run_browser(None, ms=18000, data_dir=data, during=drive, stop_after=True, extra=script(*steps))
+    st = Steps()
+    log = run_browser(None, during=lambda: drive(st), stop_after=True, steps=st, data_dir=data)
     return events(log), seen
 
 
