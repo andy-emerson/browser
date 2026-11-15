@@ -2653,27 +2653,30 @@ fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
 
 The pane is sent every row, with the selected one marked, each page with
 its detail line and whether it runs, and the notice. A web page with no
-address yet, added to the sample as `r5`, has the detail "Empty". This
-fails if a row is marked wrongly, a detail line is wrong, or the state is
-not the rows.
+address yet, added to the sample as `r5`, has the detail "Empty"; a local
+file, `r6`, has "Local file", not "Empty", although it has no host either
+(D90). This fails if a row is marked wrongly, a detail line is wrong, or the
+state is not the rows.
 
 ```rust
 #[test]
 fn the_pane_is_sent_the_rows_and_the_notice() {
     let mut rows = sample_rows();
     rows.push(row("r5", "", Page { url: String::new(), ..page("p3", Kind::Page) }, None));
+    rows.push(row("r6", "", Page { url: "file:///home/u/notes/index.html".into(), ..page("p4", Kind::Page) }, None));
     let mut ui = Ui::new(Navigator::from_rows(rows), "a notice".to_string());
     ui.rows.select("r2");
     let s = ui.pane(|id| id == "e2");
     assert_eq!(s.notice, "a notice");
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
-    assert_eq!(rows, [("r1", false), ("r2", true), ("r3", false), ("r4", false), ("r5", false)]);
+    assert_eq!(rows, [("r1", false), ("r2", true), ("r3", false), ("r4", false), ("r5", false), ("r6", false)]);
     let pane_page = |id: &str, detail: &str, running| PanePage { id: id.into(), title: id.into(), detail: detail.into(), running };
     assert_eq!(s.rows[0].left, pane_page("p1", "Terminal", false));
     assert_eq!(s.rows[1].left, pane_page("e1", "e1.example", false));
     assert_eq!(s.rows[1].right, Some(pane_page("e2", "e2.example", true)));
     assert_eq!(s.rows[1].folder, "Local");
     assert_eq!(s.rows[4].left, pane_page("p3", "Empty", false));
+    assert_eq!(s.rows[5].left, pane_page("p4", "Local file", false));
 }
 ```
 

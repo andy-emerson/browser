@@ -1188,8 +1188,9 @@ pub struct PaneRow {
 }
 ```
 
-A page has its id, its title, a `detail` line (the page's host, "Empty"
-for a page with no host yet, or "Terminal" for a terminal), and whether it
+A page has its id, its title, a `detail` line (the page's host, "Local
+file" for a `file:` page, "Empty" for a page with no address yet, or
+"Terminal" for a terminal), and whether it
 is running, which the pane shows as a dot.
 
 ```rust
@@ -1347,8 +1348,9 @@ the same notice twice still shows. The address is split for display by
 
 `pane` is the pane's state: every row, with its folder, whether it is
 selected, and its pages; and the pane's notice. Each page has its title, a
-detail line (the page's host, "Empty" for a page with no host, or
-"Terminal") and whether it has a running view, which only main knows
+detail line (the page's host; "Local file" for a `file:` page, which has
+no host, so that it doesn't read as a page with nothing loaded (D90);
+"Empty" for any other page with no host; or "Terminal") and whether it has a running view, which only main knows
 (`running`).
 
 ```rust
@@ -1381,10 +1383,11 @@ impl Ui {
             title: p.title.clone(),
             detail: match p.kind {
                 Kind::Terminal => "Terminal".to_string(),
-                Kind::Page => Url::parse(&p.url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_string))
-                    .unwrap_or_else(|| "Empty".to_string()),
+                Kind::Page => match Url::parse(&p.url) {
+                    Ok(u) if u.scheme() == "file" => "Local file".to_string(),
+                    Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
+                    Err(_) => "Empty".to_string(),
+                },
             },
             running: running(&p.id),
         };
