@@ -101,7 +101,7 @@ def check(name, ok, detail=""):
 # too. A wait whose condition comes true ends at once. Nothing is paced by
 # a clock, and no deadline decides that anything passed.
 
-WAIT = 30
+WAIT = int(os.environ.get("UB_WAIT", 30))
 XCONN = None  # the run's X connection (waiting.X), set by start_display()
 
 
@@ -2986,20 +2986,58 @@ def window_origin(wid):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def drag(x1, y1, x2, y2):
-    """A real pointer drag on the screen, in 20 steps, as spike T1 made."""
-    xdo("mousemove", str(x1), str(y1))
-    time.sleep(0.3)
+# How far (px, along x or along y) the pointer moves with the button down
+# before a drag has surely begun: past WebKit's largest threshold, 40 px
+# along either for a link (WebCore's LinkDragHysteresis; 3 px for text, and
+# GTK's is 8).
+DRAG_START = 45
+
+
+def press_and_begin(x, y, path):
+    """Presses button 1 at screen point (x, y) and moves along `path` (a list
+    of points); once the pointer is DRAG_START past the press along x or y
+    (a drag shorter than that is never waited for), waits for the
+    drag to begin: its source shows the drag's icon, a top-level window the
+    X server reports mapped. The rest of the path is moved along after
+    that, so the drag sees it (events reach the source in order). Returns
+    the index into XCONN.windows from the press on, or None if no drag
+    began."""
+    XCONN.drain()
+    since = len(XCONN.windows)
+    xdo("mousemove", str(x), str(y))
     xdo("mousedown", "1")
-    time.sleep(0.2)
-    for i in range(1, 21):
-        xdo("mousemove", str(x1 + (x2 - x1) * i // 20), str(y1 + (y2 - y1) * i // 20))
-        time.sleep(0.05)
-    time.sleep(0.3)
-    xdo("mousemove", str(x2), str(y2 + 1))
-    time.sleep(0.3)
+    began = None
+    for px, py in path:
+        xdo("mousemove", str(px), str(py))
+        if began is None and max(abs(px - x), abs(py - y)) > DRAG_START:
+            began = wait_until(lambda: any(k == "mapped" for _, k, _ in XCONN.windows[since:]),
+                               "the drag to begin (its icon shown)", x=True)
+            if not began:
+                return None
+    return since
+
+
+def release_and_end(since):
+    """Releases button 1, and, for a drag that began (`since` from
+    press_and_begin), waits for it to end: a window mapped since the press
+    (its icon) is unmapped or destroyed."""
     xdo("mouseup", "1")
-    time.sleep(0.8)
+    if since is None:
+        return False
+
+    def ended():
+        mapped = {w for _, k, w in XCONN.windows[since:] if k == "mapped"}
+        return any(k in ("unmapped", "destroyed") and w in mapped for _, k, w in XCONN.windows[since:])
+    return bool(wait_until(ended, "the drag to end (its icon gone)", x=True))
+
+
+def drag(x1, y1, x2, y2):
+    """A real pointer drag on the screen, in 20 steps, as spike T1 made: the
+    press, the moves (waiting for the drag to begin), a last move of one
+    pixel (so the drag sees a motion at its end), and the release, waiting
+    for the drag to end. Returns whether it began and ended."""
+    path = [(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20) for i in range(1, 21)] + [(x2, y2 + 1)]
+    return release_and_end(press_and_begin(x1, y1, path))
 
 
 def scenario_outside_drops():
@@ -3020,6 +3058,10 @@ def scenario_outside_drops():
     seen = {"drags": []}
     before = set(WORK.glob("events-*.log"))
 
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
     def drive():
         seen["start"] = time.time()
         wid = window_id()
@@ -3027,16 +3069,14 @@ def scenario_outside_drops():
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            sid = None
-            for _ in range(100):
-                found = xdo("search", "--name", "spike-source")
-                if found:
-                    sid = found.split()[0]
-                    break
-                time.sleep(0.1)
-            if not wid or not sid or not wait_for(before, lambda e: e["event"] == "entry-opened", 10):
+            # The source's window on screen and its page's script run; the
+            # terminal ready.
+            sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
+                             "the drag source's window", x=True, pids=[src.pid])
+            sid = sid[0] if sid else None
+            if not (wid and sid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")
+                    and wait_for(before, lambda e: e["event"] == "terminal-ready", "New's terminal to be ready")):
                 return
-            time.sleep(3.0)  # the terminal and the source page load
             bo, so = window_origin(wid), window_origin(sid)
             seen["origins"] = (bo, so)
             if not bo or not so:
@@ -3052,30 +3092,40 @@ def scenario_outside_drops():
                 for kind, at in items.items():
                     # A click on the source's empty part first clears any
                     # selection a drag left, which the next drag would carry
-                    # instead of its item.
+                    # instead of its item (the source gets it before the
+                    # drag's press, in order).
                     xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
-                    time.sleep(0.3)
                     t0 = time.time()
+                    n = len(source_says("source-dragend"))
                     drag(*at, *to(x, y))
+                    # The source reports the drag's end with its drop effect.
+                    wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
                     if then:
                         then()
                     seen["drags"].append((view, kind, t0, time.time()))
-            # 1. Onto the address field, then Return.
-            drags("bar", 300, 22, lambda: (xdo("key", "Return"), time.sleep(1.0)))
+            # 1. Onto the address field, then Return. (Return reaches the bar
+            # after the drop; what it would send is read from the whole run.)
+            drags("bar", 300, 22, lambda: xdo("key", "Return"))
             screenshot("drops-bar")
             # 2. Onto the terminal (New's, shown full width).
-            drags("terminal", 300, 600, lambda: time.sleep(0.5))
+            drags("terminal", 300, 600)
             # 3. Onto the open pane.
+            t = time.time()
             xdo("mousemove", "--window", wid, "25", "22", "click", "1")
-            time.sleep(1.0)
-            drags("pane", 130, 600, lambda: time.sleep(0.5))
+            if wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True, "the pane to open",
+                        after=t):
+                drags("pane", 130, 600)
+            t = time.time()
             xdo("mousemove", "--window", wid, "25", "22", "click", "1")
-            time.sleep(0.5)
-            # 4. Control: onto a web page, once the script has selected it.
-            if wait_for(before, lambda e: e["event"] == "pane-message" and '"e2"' in e["detail"]["message"], 30) \
-                    and wait_for(before, loaded("e1"), 8):
-                time.sleep(1.0)
-                drags("page", 300, 600, lambda: time.sleep(0.5))
+            wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["pane"] is False, "the pane to close",
+                     after=t)
+            # 4. Control: onto a web page, once the script has selected it
+            # and it has loaded; each drop's report reaches the server.
+            if wait_for(before, lambda e: e["event"] == "pane-message" and '"e2"' in e["detail"]["message"],
+                        "the select of e2", timeout=60) and wait_for(before, loaded("e1"), "e1 to load"):
+                drags("page", 300, 600)
+                wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop")]) >= 3,
+                           "the page to report the three drops")
             seen["end"] = round(time.time() - seen["start"], 1)
         finally:
             if src.poll() is None:

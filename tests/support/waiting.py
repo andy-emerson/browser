@@ -169,6 +169,7 @@ class _XEvent(ctypes.Union):
 
 _ERROR_HANDLER = ctypes.CFUNCTYPE(c_int, c_void_p, c_void_p)(lambda d, e: 0)
 SUBSTRUCTURE_NOTIFY = 1 << 19
+WINDOW_EVENTS = {16: "created", 17: "destroyed", 18: "unmapped", 19: "mapped"}
 DAMAGE_REPORT_NON_EMPTY = 3
 
 
@@ -222,6 +223,7 @@ class X:
         fx.XFixesSelectSelectionInput(d, self.root, self.clipboard, 7)  # owner set, window destroyed, client gone
         x.XSync(d, 0)
         self.events = 0  # how many events it has seen: a count that grows with each report
+        self.windows = []  # (time, kind, window) for each top-level window created, mapped, unmapped or destroyed
 
     def fileno(self):
         return self.x.XConnectionNumber(self.d)
@@ -233,6 +235,9 @@ class X:
         while self.x.XPending(self.d):
             self.x.XNextEvent(self.d, byref(ev))
             self.events += 1
+            if ev.type in WINDOW_EVENTS:
+                window = ctypes.cast(byref(ev), POINTER(c_ulong))[5]  # XCreateWindowEvent etc.: .window
+                self.windows.append((time.time(), WINDOW_EVENTS[ev.type], window))
             if ev.type == self.damage_event:
                 self.dmg.XDamageSubtract(self.d, self.damage, 0, 0)
         self.x.XFlush(self.d)
