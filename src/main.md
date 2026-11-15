@@ -510,9 +510,11 @@ impl<C> Lifecycle<C> {
 listening for the system's wake (`wrapper::watch_wake`: logind on Linux,
 the workspace's wake notification on macOS). A wake is sent to the event
 loop as `AppEvent::Wake`, which `main` announces; the wrapper's word that
-the wake now reaches the browser is logged for the tests (`wake-source`).
-Without a system bus on Linux, no wake ever comes: the browser runs on
-with wake checks off, and launch checks still run. The checks are
+the wake now reaches the browser is logged for the tests (`wake-source`),
+with whether anything sends it at that moment (`owner`: on Linux, whether
+logind's name has an owner). Without a system bus on Linux, or once it is
+lost, no wake comes: the browser runs on with wake checks off, and launch
+checks still run. The checks are
 registered here, before `main` announces launch, so that launch runs them.
 In M4 no feature registers yet; the test hooks' checks do
 (`register_test_checks`, under "Test checks").
@@ -526,7 +528,7 @@ fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
         move || {
             let _ = wake.send_event(AppEvent::Wake);
         },
-        |source| testlog::event!("wake-source", { "source": source }),
+        |source, owner| testlog::event!("wake-source", { "source": source, "owner": owner }),
     );
     lifecycle
 }

@@ -755,7 +755,9 @@ observer is kept for the life of the process, so it is deliberately never
 removed (`forget`).
 
 There is no bus to wait for here: once the observer is added, the wake
-reaches the browser, and `listening` is told the source, `nsworkspace`.
+reaches the browser, and `listening` is told the source, `nsworkspace`,
+and that it has a sender, always: the system posts the notification
+itself.
 
 The AppKit bindings come from `objc2-app-kit`, already in the tree through
 tao, with its `NSWorkspace` feature turned on (Cargo.toml); that feature
@@ -767,7 +769,7 @@ Unchecked on a Mac, since this file isn't built here: that it compiles
 runs each registered check once.
 
 ```rust
-pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str) + 'static) {
+pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str, bool) + 'static) {
     use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
     use objc2_foundation::{NSNotification, NSOperationQueue};
     let block: RcBlock<dyn Fn(NonNull<NSNotification>)> = RcBlock::new(move |_| woke());
@@ -781,6 +783,6 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
         )
     };
     std::mem::forget(observer);
-    listening("nsworkspace");
+    listening("nsworkspace", true);
 }
 ```

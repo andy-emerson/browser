@@ -935,14 +935,17 @@ uses: `DBUS_SYSTEM_BUS_ADDRESS` if set, otherwise
 and `woke` is never called: the browser runs on with wake checks off, and
 says why on standard error.
 
-Once subscribed, `listening` is told the source, `logind`. GDBus sends the
-bus the subscription's match rule without waiting for a reply, so
-`listening` waits for the reply to a call made after it (the bus's
-`GetId`): the bus handles a connection's messages in order, so by then the
-rule is in place, and a signal sent from then on reaches the browser. The
-call has no time limit (`i32::MAX`, GDBus's "no timeout"; D57): the bus
-always answers, or the connection closes and the reply is an error, and
-then `listening` is not told.
+Once subscribed, `listening` is told the source, `logind`, and whether
+logind's name has an owner at that moment. GDBus sends the bus the
+subscription's match rule without waiting for a reply, so `listening` waits
+for the reply to a call made after it, the bus's `NameHasOwner` for
+logind's name, which is also how it learns whether there is an owner: the
+bus handles a connection's messages in order, so by then the rule is in
+place, and a signal sent from then on reaches the browser. With no owner
+nothing sends the signal yet; the subscription still follows whoever owns
+the name later. The call has no time limit (`i32::MAX`, GDBus's "no
+timeout"; D57): the bus always answers, or the connection closes and the
+reply is an error, and then `listening` is not told.
 
 The subscription lasts as long as the connection, and GIO holds the
 system bus's connection only for as long as someone else does: once the
@@ -950,8 +953,15 @@ last reference is dropped, the connection closes, and the subscription with
 it. So the browser keeps the connection for the life of the process, and
 deliberately never releases it (`forget`).
 
+GIO's shared bus connections also end the process when the bus goes away
+(`exit-on-close`, on by default for them: GDBus raises SIGTERM, which
+`catch_termination` would turn into a quit). Losing the system bus must not
+end the browser, only its wake checks, so that is turned off before the
+connection is used. The bus's loss is then only a closed connection: no
+wake comes from it again, and the browser runs on.
+
 ```rust
-pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str) + 'static) {
+pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str, bool) + 'static) {
     gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |bus| {
         let bus = match bus {
             Ok(bus) => bus,
@@ -960,6 +970,7 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
                 return;
             }
         };
+        bus.set_exit_on_close(false);
         bus.signal_subscribe(
             Some("org.freedesktop.login1"),
             Some("org.freedesktop.login1.Manager"),
@@ -977,15 +988,15 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
-            "GetId",
-            None,
-            None,
+            "NameHasOwner",
+            Some(&("org.freedesktop.login1",).to_variant()),
+            Some(glib::VariantTy::new("(b)").unwrap()),
             gio::DBusCallFlags::NONE,
             i32::MAX,
             gio::Cancellable::NONE,
             move |reply| {
-                if reply.is_ok() {
-                    listening("logind");
+                if let Some((owner,)) = reply.ok().and_then(|r| r.get::<(bool,)>()) {
+                    listening("logind", owner);
                 }
             },
         );
