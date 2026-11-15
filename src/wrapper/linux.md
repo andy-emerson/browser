@@ -539,12 +539,14 @@ unsafe extern "C" fn on_saved(
 it loads anything. It changes one thing wry leaves as it is:
 
 - **`window.close()` can't destroy the view.** WebKit emits the view's
-  `close` signal when a page asks to close its window, and wry answers that
-  signal by destroying the view. Here every handler of the view's `close`
-  signal is disconnected, wry's included, so the request is ignored. This
-  is done through GLib's `g_signal_handlers_disconnect_matched`, matching
-  on the signal's id alone. Only handlers connected before this call are
-  removed; nothing in the browser's code connects one later.
+  `close` signal when a page asks to close its window and may (the page is
+  script-closable), and wry answers that signal by destroying the view,
+  out from under the browser. Here every handler of the view's `close`
+  signal is disconnected, wry's included. This is done through GLib's
+  `g_signal_handlers_disconnect_matched`, matching on the signal's id
+  alone. Only handlers connected before this call are removed: the one the
+  browser connects, which reports the close so that the page goes as if
+  the user had closed it (D113, `on_close` below), is connected after.
 
 ```rust
 pub fn harden_content_view(view: &WebView) {
@@ -565,6 +567,28 @@ pub fn harden_content_view(view: &WebView) {
             ptr::null_mut(),
         );
     }
+}
+```
+
+## A page closing its window
+
+A page goes when its window goes, however it closes (D113). WebKit decides
+whether a page may close its window (the HTML standard's script-closable
+rule), and emits the view's `close` signal when it may; WebKit itself then
+does nothing more, leaving the view to its owner. `on_close` reports that
+signal, and `main.rs` then closes the page as the user would, which drops
+the view. It is connected after `harden_content_view` has taken wry's
+handler off. The handler lives as long as the view, so, as with
+`UrlWatch`, the `CloseWatch` returned is nothing, `()`; on macOS it holds
+the delegate that hears the close.
+
+```rust
+pub type CloseWatch = ();
+```
+
+```rust
+pub fn on_close(view: &WebView, on: impl Fn() + 'static) -> CloseWatch {
+    view.webview().connect_close(move |_| on());
 }
 ```
 

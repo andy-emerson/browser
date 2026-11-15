@@ -283,8 +283,9 @@ A web page's running view holds:
 - `requested`, set once an address was asked for, so the page isn't an
   empty new page even before anything commits;
 - `_watch`, which reports the view's address, history and loading changes
-  for as long as it is kept, and `_full_screen`, which reports the page going full
-  screen and leaving it (D20).
+  for as long as it is kept, `_full_screen`, which reports the page going full
+  screen and leaving it (D20), and `_close`, which reports the page closing
+  its window (D113).
 
 ```rust
 struct PageView {
@@ -294,6 +295,7 @@ struct PageView {
     requested: bool,
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
+    _close: wrapper::CloseWatch,
 }
 ```
 
@@ -676,7 +678,8 @@ change of address, history or loading updates the bar, and records the
 page's address. A title
 change is recorded the same way as an address. A refusal is shown in the
 bar only if the page it came from is focused. A change of full screen goes
-to `full_screen_changed`.
+to `full_screen_changed`. A page that closed its window goes to
+`page_closed`.
 
 ```rust
 impl Browser {
@@ -692,6 +695,7 @@ impl Browser {
                 self.record_url(id);
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
+            ViewEvent::Closed => self.page_closed(id),
             ViewEvent::Title(title) => {
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
@@ -711,7 +715,11 @@ A click on one of the selected row's views focuses that side (D38), and the
 views are arranged again for it. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
-an error, the bar says so.
+an error, the bar says so. A web page that closes its window goes the same
+way (D113): alone in its row it takes the row with it, and from a pair it
+leaves the other page in the row, unpaired (`ui::Navigator::close`).
+Both close the page as the pane's close button does: the navigator's
+`close`, then `apply` (`close_page`).
 
 ```rust
 impl Browser {
@@ -729,10 +737,20 @@ impl Browser {
 
     fn shell_ended(&mut self, id: &str, how: Ended) {
         testlog::event!("shell-exited", { "entry": id, "how": format!("{how:?}") });
-        self.ui.rows.close(id);
-        self.apply();
+        self.close_page(id);
         if let Some(notice) = how.notice() {
             self.push_bar(&notice);
+        }
+    }
+
+    fn page_closed(&mut self, id: &str) {
+        testlog::event!("page-closed", { "entry": id });
+        self.close_page(id);
+    }
+
+    fn close_page(&mut self, id: &str) {
+        if self.ui.rows.close(id) {
+            self.apply();
         }
     }
 }
@@ -927,8 +945,8 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 
 ### A web page
 
-A web page gets its own `ViewNavigator`, a content view, a URL watch and a
-full-screen watch. A page that already has an address (a saved page being
+A web page gets its own `ViewNavigator`, a content view, a URL watch, a
+full-screen watch and a close watch. A page that already has an address (a saved page being
 selected, or a typed one) loads it at once, as an address the user asked
 for: selecting a saved page is the user asking for it. A typed address
 was checked before it got here (`navigate_typed`); a saved one isn't
@@ -946,6 +964,7 @@ impl Browser {
         let running = PageView {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
+            _close: close_watch(&view, to),
             gen,
             view,
             nav,
@@ -988,6 +1007,17 @@ while `may_full_screen` names it, and logs each change and sends it as
 fn url_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::UrlWatch {
     let to = to.clone();
     wrapper::install_url_watch(view, move || to.send(ViewEvent::UrlChanged))
+}
+```
+
+The close watch sends `Closed` with the view's key when the page closes its
+window (`wrapper::on_close`). It is made after the view is hardened, which
+takes off wry's own answer to a close.
+
+```rust
+fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch {
+    let to = to.clone();
+    wrapper::on_close(view, move || to.send(ViewEvent::Closed))
 }
 ```
 

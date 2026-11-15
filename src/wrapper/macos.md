@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{
     ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSObjectNSKeyValueCoding,
@@ -294,11 +294,82 @@ pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<Cont
 Nothing is needed on macOS: `harden_content_view` does nothing. wry turns
 element full screen on for every view; which page may use it is
 `allow_full_screen` (under "Full screen"). The Linux
-version stops a page's `window.close()` from destroying the view; nothing
-here does the same on macOS.
+version stops a page's `window.close()` from destroying the view; wry on
+macOS never answers it (its UI delegate has no `webViewDidClose:`), so
+nothing here needs to.
 
 ```rust
 pub fn harden_content_view(_view: &WebView) {}
+```
+
+## A page closing its window
+
+A page goes when its window goes (D113), as on Linux. WKWebView tells its
+UI delegate `webViewDidClose:` when a page closes its window and may (it
+is script-closable). The UI delegate is wry's, which doesn't implement
+that method and is needed for everything else it does (new windows,
+permissions). So `on_close` puts a small delegate of its own in front of
+wry's: it answers `webViewDidClose:` itself, and hands every other message
+on to wry's (`forwardingTargetForSelector:`). WebKit asks a delegate once,
+when it is set, which messages it answers (`respondsToSelector:`), so the
+answer is "this one, and whatever wry's answers". A view holds its UI
+delegate weakly, so `CloseWatch` holds this one, and `main.rs` keeps it
+beside the view. Unchecked on a Mac: never compiled.
+
+```rust
+pub struct CloseWatch {
+    _delegate: Retained<CloseDelegate>,
+}
+```
+
+```rust
+pub fn on_close(view: &WebView, on: impl Fn() + 'static) -> CloseWatch {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let inner: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
+    let delegate = CloseDelegate::alloc().set_ivars(CloseDelegateIvars { inner, on_close: Box::new(on) });
+    let delegate: Retained<CloseDelegate> = unsafe { msg_send![super(delegate), init] };
+    let _: () = unsafe { msg_send![&*webview, setUIDelegate: &*delegate] };
+    CloseWatch { _delegate: delegate }
+}
+```
+
+The delegate, `UntitledCloseDelegate`, holds wry's delegate (`inner`) and
+the callback.
+
+```rust
+struct CloseDelegateIvars {
+    inner: Option<Retained<AnyObject>>,
+    on_close: Box<dyn Fn()>,
+}
+```
+
+```rust
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledCloseDelegate"]
+    #[ivars = CloseDelegateIvars]
+    struct CloseDelegate;
+
+    impl CloseDelegate {
+        #[unsafe(method(webViewDidClose:))]
+        fn web_view_did_close(&self, _webview: &AnyObject) {
+            (self.ivars().on_close)();
+        }
+
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+            own || self.ivars().inner.as_ref().is_some_and(|i| unsafe { msg_send![&**i, respondsToSelector: selector] })
+        }
+
+        #[unsafe(method(forwardingTargetForSelector:))]
+        fn forwarding_target_for_selector(&self, _selector: Sel) -> *mut AnyObject {
+            self.ivars().inner.as_ref().map_or(std::ptr::null_mut(), |i| Retained::as_ptr(i) as *mut AnyObject)
+        }
+    }
+
+    unsafe impl NSObjectProtocol for CloseDelegate {}
+);
 ```
 
 ## Full screen

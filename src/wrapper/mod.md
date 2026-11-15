@@ -26,6 +26,8 @@ platform (D49). Each platform's document takes these in this order:
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view;
 - **engine settings** wry doesn't expose, which harden a content view;
+- a page **closing its window** (`window.close()`), reported so that the
+  page goes with it (D113);
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
@@ -51,6 +53,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
+`on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
@@ -142,6 +145,8 @@ What a page's view or shell reports:
   hash change).
 - `Title`: a page's title changed.
 - `FullScreen`: a page went full screen or left it (`FullScreen`, above).
+- `Closed`: the page closed its window (`window.close()`), which the
+  engine allowed (D113).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
 
@@ -155,6 +160,7 @@ pub enum ViewEvent {
     UrlChanged,
     Title(String),
     FullScreen(FullScreen),
+    Closed,
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
 }
