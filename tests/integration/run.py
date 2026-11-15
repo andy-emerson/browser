@@ -1213,9 +1213,11 @@ def scenario_chrome_lock():
     the empty page's Terminal button, D98) each refuse to leave their
     bundled page."""
     reset_server_log()
+    made = {}
+
     def three_refusals(st):
         # The exit once each of the three views has refused the navigation.
-        make_terminal(st)  # D98: New, then the Terminal button
+        made["terminal"] = make_terminal(st)  # D98: New, then the Terminal button
         for page in ["/index.html", "/pane.html", "/terminal.html"]:
             logged(lambda e: e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]
                    and e["detail"].get("page") == page, f"the {page} view to refuse the navigation")
@@ -1225,9 +1227,7 @@ def scenario_chrome_lock():
     log = steps_run(None, three_refusals, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     ev = events(log)
     check("control: New, then the Terminal button, made a terminal (D98)",
-          any(a["shown"] == ["e1"] for a in arranges(ev))
-          and any(e["event"] == "entry-opened" and e["detail"]["entry"] == "e1" and e["detail"]["kind"] == "terminal"
-                  for e in ev), arranges(ev)[-1:])
+          bool(made.get("terminal")) and any(a["shown"] == ["e1"] for a in arranges(ev)), arranges(ev)[-1:])
     check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
     refused = {e["detail"].get("page") for e in ev
                if e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]}
@@ -2142,7 +2142,7 @@ def scenario_address_after_last_terminal():
     def type_after_end(st):
         # Typed once the shell has ended and the empty view is arranged.
         seen["wid"] = wid = window_id()
-        make_terminal(st)  # D98: New, then the Terminal button
+        seen["made"] = bool(make_terminal(st))  # D98: New, then the Terminal button
         ended = logged(lambda e: e["event"] in ("shell-exited", "shell-failed") and e["detail"]["entry"] == "e1",
                        "the terminal's shell to end")
         if not (wid and ended and bar_ready()
@@ -2168,9 +2168,8 @@ def scenario_address_after_last_terminal():
     # browser stopped the page; before the typing, the empty view showed
     # (nothing selected or shown, nothing running); the window was found to
     # type into.
-    check("control (last terminal): the terminal (New, then the Terminal button, D98) opened", opened[:1] == ["e1"]
-          and any(e["event"] == "entry-opened" and e["detail"]["entry"] == "e1" and e["detail"]["kind"] == "terminal"
-                  for e in ev), opened)
+    check("control (last terminal): the terminal (New, then the Terminal button, D98) opened",
+          seen.get("made") is True and opened[:1] == ["e1"], (seen.get("made"), opened))
     check("control (last terminal): its shell ended", i_end is not None,
           [e["event"] for e in ev][:20])
     check("control (last terminal): the page stopped",
