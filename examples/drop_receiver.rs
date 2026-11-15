@@ -7,14 +7,26 @@
 //! view, so what it receives is what the system's drag and drop carried
 //! between the two programs, with no page of ours at the receiving end.
 //!
-//! The window, titled `drop-receiver`, is at (900,300), 400x400, with no
-//! decorations. It takes drops only from other programs (`OTHER_APP`). For
-//! each drop it prints one line, `DROP {...}`, with the targets the source
-//! offered, the one GTK chose (the first of ours, in the order below, that
-//! the source offers), and what it carried: the bytes as text, or, for an
-//! image, their length and whether they start as a PNG does. The drop is
-//! then finished as a success (`DestDefaults::ALL`), so the source is told
-//! the drop happened.
+//! The window, titled `drop-receiver`, is at (1210,250), 180x400, with no
+//! decorations: on the suite's 1400x900 screen, right of the browser's
+//! 1200x800 window, so with no window manager to stack them a drop on it
+//! can't land in the browser instead. It takes drops only from other
+//! programs (`OTHER_APP`).
+//!
+//! Each motion of a drag over it is answered (the drag's status: accepted,
+//! with the action the source suggests, if the source offers one of our
+//! targets), the answer flushed to the X server, and only then reported as
+//! `MOTION <x> <y>` (window coordinates). So once the harness has read such
+//! a line, the source's acceptance is already queued for it ahead of the
+//! release the harness sends next: the release can't overtake it and end
+//! the drag as refused.
+//!
+//! For each drop it prints one line, `DROP {...}`, with the targets the
+//! source offered, the one GTK chose (the first of ours, in the order
+//! below, that the source offers), and what it carried: the bytes as text,
+//! or, for an image, their length, whether they start as a PNG does, and
+//! the width and height in its header. The drop is then finished as a
+//! success (`DestDefaults::ALL`), so the source is told the drop happened.
 //!
 //! Environment: `RECEIVER_SECONDS` (default 60) is how long the process
 //! runs, so a harness that dies can't leave it behind for long.
@@ -29,8 +41,8 @@ fn main() {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("drop-receiver");
     window.set_decorated(false);
-    window.set_default_size(400, 400);
-    window.move_(900, 300);
+    window.set_default_size(180, 400);
+    window.move_(1210, 250);
     window.add(&gtk::Label::new(Some("drop here")));
     // An image first, so an image drag gives its pixels rather than its
     // address; then a URI list (a link); then text.
@@ -45,13 +57,24 @@ fn main() {
         &targets,
         gdk::DragAction::COPY | gdk::DragAction::MOVE | gdk::DragAction::LINK,
     );
+    window.connect_drag_motion(|w, ctx, x, y, time| {
+        let action = if w.drag_dest_find_target(ctx, None).is_some() { ctx.suggested_action() } else { gdk::DragAction::empty() };
+        ctx.drag_status(action, time);
+        w.display().flush();
+        println!("MOTION {x} {y}");
+        true
+    });
     window.connect_drag_data_received(|_, ctx, _, _, data, _, _| {
         let offered: Vec<String> = ctx.list_targets().iter().map(|a| a.name().to_string()).collect();
         let target = data.target().name().to_string();
         let bytes = data.data();
         let report = if target.starts_with("image/") {
+            // A PNG's header chunk (IHDR) follows its 8-byte signature and
+            // the chunk's length and type: width, then height, big-endian.
+            let png = bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 && &bytes[12..16] == b"IHDR";
+            let size = |at: usize| png.then(|| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
             serde_json::json!({ "offered": offered, "target": target, "length": bytes.len(),
-                                "png": bytes.starts_with(b"\x89PNG") })
+                                "png": png, "width": size(16), "height": size(20) })
         } else {
             serde_json::json!({ "offered": offered, "target": target,
                                 "text": String::from_utf8_lossy(&bytes) })

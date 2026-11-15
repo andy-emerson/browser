@@ -371,7 +371,9 @@ f.addEventListener('change', async () => {
     # /report/clip-clicked). when=load: they run on load (tag "load") and again
     # 1.5 s later on a timer (tag "timer"), with no click. when=synthetic: 2 s
     # after load the page's own script calls button.click() (tag "synthetic"),
-    # a click event that is not a user gesture. The page reports
+    # a click event that is not a user gesture. when=key: the ops run on the
+    # first key pressed in the page (tag "key"; the key is reported first as
+    # /report/clip-key?key=..&trusted=..), with no click. The page reports
     # that its script ran (/report/clip-ran?..) and each op's outcome as
     # /report/clip-result?tag=..&op=..&r=<ok|false|true|err:<name>|noapi>&text=..
     "/clip": """<!doctype html><title>clip</title>
@@ -418,6 +420,12 @@ else if (when === 'synthetic') {
   // user gesture. The handler's run is reported as /report/clip-synthetic-click.
   b.addEventListener('click', (e) => { report('clip-synthetic-click?trusted=' + e.isTrusted); run('synthetic'); });
   setTimeout(() => b.click(), 2000);
+}
+else if (when === 'key') {
+  document.addEventListener('keydown', (e) => {
+    report('clip-key?' + new URLSearchParams({ key: e.key, trusted: e.isTrusted }));
+    run('key');
+  }, { once: true });
 }
 else b.addEventListener('click', () => { report('clip-clicked'); run('click'); });
 </script>""",
