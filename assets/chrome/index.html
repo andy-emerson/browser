@@ -114,8 +114,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     $("forward").disabled = !state.canGoForward;
     $("reload").disabled = state.terminal || (!state.url && !state.loading);
     $("reload").setAttribute("aria-label", state.loading ? "Stop" : "Reload");
-    $("reload-icon").hidden = state.loading;
-    $("stop-icon").hidden = !state.loading;
+    // The icons are SVG elements, which have no `hidden` property: setting
+    // one did nothing, so Stop never showed. The attribute itself is set.
+    $("reload-icon").toggleAttribute("hidden", state.loading);
+    $("stop-icon").toggleAttribute("hidden", !state.loading);
   }
 
   function activate() {
