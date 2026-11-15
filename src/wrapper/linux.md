@@ -721,6 +721,16 @@ pub fn current_url(view: &WebView) -> String {
 }
 ```
 
+`load_url` loads an address the browser was asked for. WebKitGTK loads
+local files the way it loads any address, so wry's `load_url` does it all;
+macOS needs a call of its own for files (`wrapper/macos.md`).
+
+```rust
+pub fn load_url(view: &WebView, url: &str) -> wry::Result<()> {
+    view.load_url(url)
+}
+```
+
 `is_loading` is the engine's own answer to whether a view is loading:
 from the start of a load until it has finished or failed. `main.rs` asks
 it whenever it shows the page.

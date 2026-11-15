@@ -53,7 +53,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`UrlWatch`, `current_url`, `load_url`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the

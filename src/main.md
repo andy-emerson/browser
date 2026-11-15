@@ -1062,7 +1062,7 @@ impl Browser {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
         page.nav.borrow_mut().user_started();
         page.requested = true;
-        let _ = page.view.load_url(url);
+        let _ = wrapper::load_url(&page.view, url);
     }
 }
 ```
@@ -1641,7 +1641,7 @@ the view must refuse (D7). Without the hook, nothing is loaded.
 fn chrome_nav(view: &WebView) {
     #[cfg(feature = "test-hooks")]
     if let Ok(url) = std::env::var("UB_TEST_CHROME_NAV") {
-        let _ = view.load_url(&url);
+        let _ = wrapper::load_url(view, &url);
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = view;

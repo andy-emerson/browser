@@ -34,6 +34,7 @@ use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThrea
 use objc2_foundation::{
     ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSObjectNSKeyValueCoding,
     NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSRunLoop, NSString,
+    NSURL,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
@@ -558,6 +559,27 @@ commit.
 pub fn current_url(view: &WebView) -> String {
     let url = unsafe { view.webview().URL() };
     url.and_then(|url| url.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
+}
+```
+
+`load_url` loads an address the browser was asked for. wry loads every
+address with `loadRequest`, which WKWebView doesn't use for local files: a
+typed `file:` address did nothing in the first macOS check. A `file:`
+address is loaded with `loadFileURL:allowingReadAccessToURL:` instead,
+letting the page read the folder it is in and everything below it, so a
+local page shows its own images, stylesheets and scripts (the Human,
+2026-11-14). An address that isn't a local file path goes to wry.
+
+```rust
+pub fn load_url(view: &WebView, url: &str) -> wry::Result<()> {
+    let path = url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    let Some(folder) = path.as_ref().and_then(|p| p.parent()).and_then(|f| f.to_str()) else {
+        return view.load_url(url);
+    };
+    let Some(file) = NSURL::URLWithString(&NSString::from_str(url)) else { return view.load_url(url) };
+    let folder = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(folder), true);
+    unsafe { view.webview().loadFileURL_allowingReadAccessToURL(&file, &folder) };
+    Ok(())
 }
 ```
 
