@@ -423,7 +423,9 @@ def file_page():
     reports itself to a public server (/report/file-page-loaded?<its query>),
     so whether it opened is seen from outside; it also asks for three things
     on the local machine (/sub/file-to-local…), which the local-network guard
-    must refuse, since a file page counts as public (D20)."""
+    must refuse, since a file page counts as public (D20). Once its fetch has
+    settled, it reports that too (/report/file-page-fetched?<its query>), so
+    a run can end once nothing more can come of it."""
     f = WORK / "file-page.html"
     f.write_text("""<!doctype html><title>file page</title>
 <style>html, body { margin: 0; height: 100%; background: #0f0; }</style>
@@ -432,7 +434,8 @@ const tag = location.search.slice(1) || 'none';
 new Image().src = 'https://other.test:8443/report/file-page-loaded?' + tag;
 new Image().src = 'http://localhost:8080/sub/file-to-local?' + tag;
 new Image().src = 'https://localhost:8443/sub/file-to-local-https?' + tag;
-fetch('https://127.0.0.1:8443/sub/file-fetch-local?' + tag).catch(() => {});
+fetch('https://127.0.0.1:8443/sub/file-fetch-local?' + tag).catch(() => {}).finally(() =>
+  fetch('https://other.test:8443/report/file-page-fetched?' + tag, { keepalive: true }).catch(() => {}));
 </script>""")
     return "file://" + str(f)
 
@@ -562,13 +565,17 @@ def scenario_redirects_and_frames():
     check("a public page can't frame a local app", "/sub/frame-local-from-public" not in p, p)
 
 
-def click_content_after_load():
-    """A drive that clicks the middle of the content view once its page
-    (e1, the start address) has loaded."""
-    def drive():
+def click_content_after_load(then):
+    """A drive (for steps_run) that clicks the middle of the content view
+    once its page (e1, the start address) has loaded, then waits for what
+    the click must bring (`then(t)`, t the click's time), after which the
+    run ends."""
+    def drive(st):
         wid = window_id()
         if wid and logged(loaded("e1"), "the start page to load"):
+            t = time.time()
             xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+            then(t)
     return drive
 
 
@@ -577,7 +584,10 @@ def scenario_popups_and_fullscreen():
     click. D20: page full screen is allowed when asked on a click (the
     window and leaving it are checked by the `fullscreen` scenario)."""
     reset_server_log()
-    log = run_browser("https://public.test:8443/popup", ms=5000, during=click_content_after_load())
+    def refused(t):
+        logged(is_event("new-window-refused"), "the pop-up refused", after=t)
+        wait_server(lambda p: p == "/report/popup-refused", "the page to see the pop-up refused", after=t)
+    log = steps_run("https://public.test:8443/popup", click_content_after_load(refused))
     p = paths()
     check("pop-up asked on a click reaches the browser's handler and is refused",
           any(e["event"] == "new-window-refused" for e in events(log)), p)
@@ -590,7 +600,8 @@ def scenario_popups_and_fullscreen():
     check("control: the page that opens a pop-up without a click ran", any(x.startswith("/report/popup-noclick-") for x in p), p)
     check("a pop-up without a click never loads (left to WebKit, D20)", "/popup-target-noclick" not in p, p)
     reset_server_log()
-    run_browser("https://public.test:8443/fullscreen", ms=5000, during=click_content_after_load())
+    steps_run("https://public.test:8443/fullscreen", click_content_after_load(
+        lambda t: wait_server(lambda p: p == "/report/fullscreen-granted", "the page to report full screen", after=t)))
     p = paths()
     check("page full screen is granted (asked on a click)", "/report/fullscreen-granted" in p, p)
 
@@ -707,17 +718,20 @@ class LocalNetwork:
         return False
 
 
-def run_typing(addresses, ms, start=None):
+def run_typing(addresses, start=None, then=None):
     """Runs the browser and types each address into the address field in
     turn (the first once the bar is ready, each next once the browser has
-    opened or refused the one before). Returns the event log."""
-    def drive():
+    opened or refused the one before); the run ends once the last is dealt
+    with (and `then()`, if given, has returned). Returns the event log."""
+    def drive(st):
         wid = window_id()
         if not (wid and bar_ready()):
             return
         for a in addresses:
             type_and_wait(wid, a)
-    return run_browser(start, ms=ms, during=drive)
+        if then:
+            then()
+    return steps_run(start, drive)
 
 
 def type_and_wait(wid, text):
@@ -794,7 +808,7 @@ def scenario_plain_http():
         log = run_typing([f"http://{LAN_IP}:8080/typed-lan",
                           "http://nas:8080/typed-lan-name",
                           "http://public.test:8080/typed-http-public",
-                          "https://other.test:8443/typed-after-http"], ms=13000)
+                          "https://other.test:8443/typed-after-http"])
         p = paths()
         check("a typed plain-HTTP address on the local network opens (by address)",
               "/typed-lan" in p and commits(log, lambda u: u == f"http://{LAN_IP}:8080/typed-lan"), p)
@@ -811,7 +825,7 @@ def scenario_plain_http():
         log = run_typing([f"{LAN_IP}:8080/noscheme-lan-ip",
                           "nas:8080/noscheme-lan-name",
                           "printer.local:8080/noscheme-lan-local",
-                          "public.test:8443/noscheme-public"], ms=13000)
+                          "public.test:8443/noscheme-public"])
         srv = server_log()
         p = paths()
         for path, url, what in [
@@ -834,8 +848,15 @@ def scenario_plain_http():
              "a clicked plain-HTTP link to a public site is refused"),
         ]:
             reset_server_log()
-            log = run_browser("https://public.test:8443/link?to=" + quote(target, safe=""), ms=5000,
-                              during=click_content_after_load())
+            def followed(t, target=target, allowed=allowed):
+                # The click reached the page, and the browser decided on the
+                # link's navigation (and, allowed, its page loaded).
+                wait_server(lambda p: p == "/report/link-clicked", "the page to report the click", after=t)
+                logged(lambda e: e["event"] == "navigation" and e["detail"]["url"] == target,
+                       "the browser's decision on the link", after=t)
+                if allowed:
+                    finished(target, after=t)
+            log = steps_run("https://public.test:8443/link?to=" + quote(target, safe=""), click_content_after_load(followed))
             p = paths()
             check(f"control: the link page loaded and the click landed ({path})", "/report/link-clicked" in p, p)
             opened = path in p and commits(log, lambda u: u == target) != []
@@ -848,7 +869,7 @@ def scenario_typed_addresses():
     (A typed javascript: URL is in attacks.)"""
     reset_server_log()
     log = run_typing(["https://user:pass@public.test:8443/typed-creds",
-                      "https://public.test:8443/typed-after-creds"], ms=8000)
+                      "https://public.test:8443/typed-after-creds"])
     p = paths()
     check("control: the address typed after the credentials loads", "/typed-after-creds" in p, p)
     check("a typed address carrying credentials is refused (the server never sees it)",
@@ -856,7 +877,8 @@ def scenario_typed_addresses():
 
     reset_server_log()
     fpage = file_page() + "?typed"
-    log = run_typing([fpage], ms=6000)
+    log = run_typing([fpage], then=lambda: wait_server(lambda p: p == "/report/file-page-fetched?typed",
+                                                       "the file page's fetch to settle"))
     p = paths()
     check("a typed file: URL opens (the engine commits it)", commits(log, lambda u: u.startswith("file:")) != [],
           commits(log, lambda u: True))
@@ -891,7 +913,7 @@ def scenario_pdf():
         reset_server_log()
         out = {}
 
-        def drive():
+        def drive(st):
             wid = window_id()
             if not (wid and (logged(loaded("e1"), "the start page to load") if start else bar_ready())):
                 return
@@ -901,7 +923,7 @@ def scenario_pdf():
             want = 0.9 if key == "control-red-page" else 0.5
             out["red"] = shows(lambda: red_share(wid), lambda v: v >= want, f"pdf {key}: the red page on screen")
             screenshot(f"pdf-{key}")
-        run_browser(start, ms=9000, during=drive)
+        steps_run(start, drive)
         p = paths()
         if key == "control-red-page":
             check("pdf control: the red page reads as red at the sampled points",
@@ -1196,7 +1218,7 @@ def scenario_attacks():
     # 1. A typed javascript: address never runs.
     reset_server_log()
 
-    def type_js():
+    def type_js(st):
         wid = window_id()
         if not (wid and bar_ready() and logged(loaded("e1"), "the start page to load")):
             return
@@ -1207,7 +1229,7 @@ def scenario_attacks():
                "the typed javascript: address to reach the browser", after=t)
         # Positive control: the address field took typed input just after.
         type_and_wait(wid, "other.test:8443/after-js")
-    run_browser("https://public.test:8443/download-page", ms=6500, during=type_js)
+    steps_run("https://public.test:8443/download-page", type_js)
     check("a typed javascript: address doesn't run", "/JSRAN" not in paths(), paths())
     check("an address typed after it loads (the field was working)", "/after-js" in paths(), paths())
 
@@ -1224,15 +1246,19 @@ def scenario_attacks():
     # 3. window.close() can't destroy the content view.
     reset_server_log()
 
-    def after_close():
+    def after_close(st):
         wid = window_id()
         # Once the browser has dealt with the page's window.close(): the page
         # sets its title after the close, and the browser tells the pane.
         if wid and bar_ready() and logged(lambda e: e["event"] == "pane" and any(
                 p.get("id") == "e1" and p.get("title") == "close-called" for p in pane_pages(e["detail"])),
                 "the browser to have the page's title set after its window.close()"):
+            t = time.time()
             type_and_wait(wid, "localhost:8080/after-close")
-    run_browser("https://public.test:8443/closer", ms=6000, during=after_close)
+            # The page the address opened finished loading in the view: a
+            # view the close had destroyed couldn't load it.
+            finished("http://localhost:8080/after-close", after=t)
+    steps_run("https://public.test:8443/closer", after_close)
     check("the view still works after the page calls window.close()", "/after-close" in paths(), paths())
 
 
@@ -1262,7 +1288,7 @@ def scenario_long_domain():
     Judged from the screenshot long-domain.png."""
     long_host = LONG_HOST
 
-    def shoot():
+    def shoot(st):
         wid = window_id()
         if not (wid and logged(loaded("e1"), "the long host's page to load")):
             return
@@ -1271,7 +1297,7 @@ def scenario_long_domain():
         logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 640, "the views laid out at 640 wide",
                after=t)
         screenshot("long-domain")
-    log = run_browser(f"https://{long_host}:8443/x", ms=4000, during=shoot)
+    log = steps_run(f"https://{long_host}:8443/x", shoot)
     addr = [e["detail"] for e in events(log) if e["event"] == "address" and e["detail"]["url"]]
     check("the long host loaded and public.test is the emphasized domain",
           addr and addr[-1]["domain"] == "public.test", addr[-1:] if addr else [])
@@ -1296,11 +1322,14 @@ def scenario_navigation_state():
     # The address stays on the committed page while a same-origin load is slow.
     reset_server_log()
 
-    def watch():
-        # A screenshot while the slow page is asked for and not yet answered.
+    def watch(st):
+        # A screenshot while the slow page is asked for and not yet answered;
+        # the run ends once it has committed.
         if window_id() and wait_server(lambda p: p == "/slow", "the slow page to be asked for"):
             screenshot("slow-same-origin")
-    log = run_browser("https://public.test:8443/slow-same-origin", ms=6000, during=watch)
+            logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["url"].endswith("/slow"),
+                   "the slow page to commit")
+    log = steps_run("https://public.test:8443/slow-same-origin", watch)
     ev = events(log)
     loads = [e for e in ev if e["event"] in ("page-load", "address")]
     i_commit_slow = next((i for i, e in enumerate(loads) if e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["url"].endswith("/slow")), None)
@@ -1342,6 +1371,27 @@ def steps_run(start_url, drive, **kw):
     it returns."""
     st = Steps()
     return run_browser(start_url, during=lambda: drive(st), steps=st, **kw)
+
+
+def handled(st, target, message):
+    """Sends a live step for the bar or the pane and waits for the browser
+    to have handled it (its chrome-message or pane-message)."""
+    t = st.send(target, message)
+    name = {"bar": "chrome-message", "pane": "pane-message"}[target]
+    return logged(lambda e: e["event"] == name, f"the {target}'s {message.get('type')} handled", after=t)
+
+
+def with_setup(steps, drive):
+    """A drive for steps_run: sends `steps` ((target, message) for the bar
+    or the pane), each once the one before has been handled (what a timed
+    script did by its times), then runs the drive: `drive(st)` if it takes
+    the steps, else `drive()`."""
+    def run(st):
+        for target, message in steps:
+            if not handled(st, target, message):
+                return
+        drive(st) if drive.__code__.co_argcount == 1 else drive()
+    return run
 
 
 def new_terminal(st, entry="e1"):
@@ -2611,12 +2661,13 @@ def scenario_signals():
         sig = getattr(sigmod, name)
         data = WORK / f"signal-{name}-{time.time_ns()}"
         f = data / "navigator.toml"
-        proc, log = launch({"UB_TEST_SHELL": BASH,
-                            **script((1500, "bar", {"type": "navigate", "input": "localhost:8080/late-title"}))},
-                           data_dir=data)
+        live = Steps()
+        proc, log = launch({"UB_TEST_SHELL": BASH, **live.env()}, data_dir=data)
         seen = {"pid": None, "title": False, "file_before": "", "code": None, "secs": None, "gone": False}
         try:
             seen["pid"] = pid = browser_pid(proc.pid)
+            if bar_ready():
+                live.send("bar", {"type": "navigate", "input": "localhost:8080/late-title"})
             seen["title"] = bool(wait_until(
                 lambda: any(e["event"] == "pane" and any(x.get("title") == LATE for x in pane_pages(e["detail"]))
                             for e in events(log)), "the page's title to reach the browser"))
@@ -2633,6 +2684,7 @@ def scenario_signals():
                 seen["gone"] = st is None or st == "Z"
         finally:
             stop(proc, 9)
+            live.close()
         final = f.read_text() if f.exists() else ""
         # Controls: the browser's process was found; the page's title reached
         # the browser; before the signal the file held the page but not its
@@ -3022,9 +3074,7 @@ def scenario_focus_keys():
         type_address(wid, BAR_MARKER)
         wait_server(lambda p: p.endswith(BAR_MARKER.split("/", 1)[1]), "the address typed into the field to load",
                     after=t)
-    log = run_browser(None, ms=16000, data_dir=data, during=drive, stop_after=True, extra={
-        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-                 (600, "pane", {"type": "select", "row": "e2"}))})
+    log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}), ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
     srv = server_log()
 
@@ -3103,9 +3153,8 @@ def scenario_pane_select_keys():
         xdo("type", "--delay", "60", "abc")  # --delay: input pacing, not a wait
         keys_reported("P", ["a", "b", "c"], seen["typed"])
         seen["end"] = time.time()
-    log = run_browser(None, ms=16000, data_dir=data, during=drive, stop_after=True, extra=script(
-        (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"}),
-        (1500, "pane", {"type": "select", "row": "e4"})))
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"}),
+                                      ("pane", {"type": "select", "row": "e4"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
     srv = server_log()
     a, b = seen.get("typed"), seen.get("end")
@@ -3280,10 +3329,11 @@ def scenario_dimming():
                        capture_output=True)
         return (region_brightness(shot, LEFT), region_brightness(shot, RIGHT))
 
-    def drive():
+    def drive(st):
         # Each screenshot once the browser has logged the focus it shows,
         # then again at each redraw until the halves read as the check
-        # expects (the check reads the last one).
+        # expects (the check reads the last one). Row e6 is selected once
+        # the pair's shots are taken.
         seen["wid"] = wid = window_id()
         ok = wait_for(before, loaded("e1"), "e1 to load") and wait_for(before, loaded("e3"), "e3 to load")
         if not wid or not ok or not wait_for(before, is_event("focus", page="e1", dimmed="e3"), "e1 focused, e3 dimmed"):
@@ -3295,15 +3345,13 @@ def scenario_dimming():
         wait_for(before, is_event("focus", page="e3", dimmed="e1"), "the click to focus e3, e1 dimmed", after=t)
         seen["right-focused"] = shows(lambda: shoot("right-focused"), lambda v: bright(v[1]) and dim(v[0], v[1]),
                                       "the right page bright and the left dimmed")
-        if wait_for(before, lambda e: e["event"] == "pane-message" and '"e6"' in e["detail"]["message"], "the select of e6"):
+        if handled(st, "pane", {"type": "select", "row": "e6"}):
             wait_for(before, loaded("e5"), "e5 to load")
             wait_for(before, is_event("focus", page="e5"), "e5 focused")
             seen["single"] = shows(lambda: shoot("single"), lambda v: bright(v[0]) and bright(v[1]),
                                    "the single page bright")
-    log = run_browser(None, ms=12000, data_dir=data, during=drive, stop_after=True, extra={
-        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-                 (600, "pane", {"type": "select", "row": "e2"}),
-                 (8000, "pane", {"type": "select", "row": "e6"}))})
+    log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                                      ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data, stop_after=True)
     ev = events(log)
     lf, rf, single = seen.get("left-focused"), seen.get("right-focused"), seen.get("single")
 
@@ -3706,8 +3754,7 @@ def focused_page_run(kind):
     pidfile, fifo = WORK / f"t9-pid-{time.time_ns()}", end_fifo()  # nothing ends it but its terminal
     right = ("e3", T9_RIGHT, "page") if kind == "web" else ("e3", "", "terminal")
     write_rows(data, [("e2", ("e1", T9_LEFT, "page"), None), ("e4", right, None)])
-    steps = [(300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-             (600, "pane", {"type": "select", "row": "e2"})]
+    steps = [("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}), ("pane", {"type": "select", "row": "e2"})]
     seen = {}
     before = set(WORK.glob("events-*.log"))
     watch = ProcWatch(pidfile) if kind == "terminal" else None
@@ -3739,8 +3786,8 @@ def focused_page_run(kind):
         type_and_wait(wid, T9_TYPED_L.split("//")[1])
         screenshot(f"t9-{kind}-end")
     try:
-        log = run_browser(None, ms=15000, data_dir=data, during=drive, stop_after=True, extra={
-            "UB_TEST_SHELL": shell_end(pidfile, fifo), **script(*steps)})
+        log = steps_run(None, with_setup(steps, drive), data_dir=data, stop_after=True,
+                        extra={"UB_TEST_SHELL": shell_end(pidfile, fifo)})
     finally:
         if watch:
             watch.done()
@@ -4445,11 +4492,18 @@ def scenario_divider():
         seen["file_after"] = (file_stat(f), f.read_text() if f.exists() else "")
         seen["t_done"] = time.time()
 
-    log = run_browser(None, ms=26000, data_dir=data, during=drive, extra={
-        **script((300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-                 (600, "pane", {"type": "select", "row": "e2"}),
-                 (22000, "pane", {"type": "select", "row": "e6"}),
-                 (23500, "pane", {"type": "select", "row": "e2"}))})
+    def drive_and_reselect(st):
+        # The drags, then (once they are done) row e6 selected, and once it
+        # shows, row e2 again, and the run ends once the pair shows again.
+        drive()
+        if handled(st, "pane", {"type": "select", "row": "e6"}) and \
+                logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e5"], "row e6 shown"):
+            t = time.time()
+            if handled(st, "pane", {"type": "select", "row": "e2"}):
+                logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"], "the pair again",
+                       after=t)
+    log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                                      ("pane", {"type": "select", "row": "e2"})], drive_and_reselect), data_dir=data)
     ev = events(log)
     timed = [(e["t"], e["detail"]) for e in ev if e["event"] == "arrange"]
     pair = [(t, a) for t, a in timed if a["shown"] == ["e1", "e3"]]
@@ -4651,9 +4705,7 @@ def divider_buttons():
         input_handled(wid)
         seen["end"] = time.time()
 
-    log = run_browser(None, ms=16000, data_dir=data, during=drive, extra=script(
-        (300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-        (600, "pane", {"type": "select", "row": "e2"})))
+    log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}), ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     ev = events(log)
     start = (WIN_W - DIVIDER_WIDTH) // 2
 
@@ -4697,30 +4749,35 @@ def divider_repair():
     y = 400
     half = (WIN_W - DIVIDER_WIDTH) // 2
 
-    def drive():
+    def drive(st):
+        # A drag; unpair (once e1 shows alone, it is done) and pair again; a
+        # drag once the pair shows; unpair and pair with the sides swapped,
+        # the run ending once that pair shows.
         got = divider_start(before)
         if not got or not got[1] or not got[2]:
             return
         wid, seen["origin"], d = got
         seen["drags"].append(pointer_drag(list(range(d, 801, 40)) + [800], y, seen))
-        pairs = lambda e: e["event"] == "pane-message" and e["detail"]["message"].startswith("Pair")  # noqa: E731
-        # The second pair (the first is the script's at 300 ms) shown, then drag again.
-        second = wait_until(lambda: (lambda p: p[1] if len(p) >= 2 else None)(
-            [e for e in events(latest_log(before)) if pairs(e)]), "the second pair", alive=CURRENT.get("proc"))
-        if not (second and wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"],
-                                    "the pair shown again", after=second["t"])):
+
+        def regroup(side, shown):
+            t = time.time()
+            if not (handled(st, "pane", {"type": "unpair", "row": "e2"})
+                    and wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"],
+                                 "e1 shown alone", after=t)):
+                return False
+            t = time.time()
+            return handled(st, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": side}) and \
+                wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == shown,
+                         f"the pair {shown} shown", after=t)
+        if not regroup("right", ["e1", "e3"]):
             return
         d = divider_x(before)
         if d:
             seen["drags"].append(pointer_drag(list(range(d, 901, 40)) + [900], y, seen))
+        regroup("left", ["e3", "e1"])
 
-    log = run_browser(None, ms=17000, data_dir=data, during=drive, extra=script(
-        (300, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-        (600, "pane", {"type": "select", "row": "e2"}),
-        (8000, "pane", {"type": "unpair", "row": "e2"}),
-        (9000, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
-        (14000, "pane", {"type": "unpair", "row": "e2"}),
-        (15000, "pane", {"type": "pair", "page": "e3", "row": "e2", "side": "left"})))
+    log = steps_run(None, with_setup([("pane", {"type": "pair", "page": "e3", "row": "e2", "side": "right"}),
+                                      ("pane", {"type": "select", "row": "e2"})], drive), data_dir=data)
     ev = events(log)
     unpairs = [e["t"] for e in ev if is_pane_msg("Unpair")(e)]
     pairs = [e["t"] for e in ev if is_pane_msg("Pair")(e)]
@@ -5221,7 +5278,8 @@ def fullscreen_run(mode):
 
     reset_server_log()
     with fullscreen_wm():
-        run_browser(f"https://public.test:8443/fullscreen-keys?mode={mode}", ms=34000, during=drive)
+        st = Steps()
+        run_browser(f"https://public.test:8443/fullscreen-keys?mode={mode}", during=drive, steps=st)
     seen["reports"] = fs_reports()
     return seen
 
@@ -5367,9 +5425,9 @@ def late_run(case):
     else:
         write_rows(data, [("e2", ("e1", "https://public.test:8443/fs-delayed?n=A", "page"), None),
                           ("e4", ("e3", "http://localhost:8080/bright?n=R", "page"), None)])
-    steps = [(300, "pane", {"type": "select", "row": "e2"})]
+    steps = [("pane", {"type": "select", "row": "e2"})]
     if case == "hidden":
-        steps.append((600, "bar", {"type": "toggle-pane"}))
+        steps.append(("bar", {"type": "toggle-pane"}))
     seen = {}
     before = set(WORK.glob("events-*.log"))
 
@@ -5415,7 +5473,7 @@ def late_run(case):
 
     reset_server_log()
     with fullscreen_wm():
-        log = run_browser(None, ms=13000, data_dir=data, during=drive, extra=script(*steps))
+        log = steps_run(None, with_setup(steps, drive), data_dir=data)
     seen["events"] = events(log)
     seen["reports"] = late_reports("A")
     return seen
@@ -5525,8 +5583,8 @@ def scenario_fullscreen_restore():
 
     reset_server_log()
     with fullscreen_wm():
-        run_browser(None, ms=16000, data_dir=data, during=drive, extra=script(
-            (300, "bar", {"type": "toggle-pane"}), (600, "pane", {"type": "select", "row": "e2"})))
+        steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
+                  data_dir=data)
     b = seen.get("before")
     states = fs_states(fs_reports())
     t_click, t_esc, main = seen.get("t_click"), seen.get("t_esc"), seen.get("main")
@@ -5612,10 +5670,9 @@ def scenario_fullscreen_restore():
 
     reset_server_log()
     with fullscreen_wm():
-        log = run_browser(None, ms=16000, data_dir=data, during=drive_layout, extra={
-            "UB_TEST_SHELL": shell_end(pf, fifo),
-            **script((300, "bar", {"type": "toggle-pane"}), (400, "pane", {"type": "select", "row": "e5"}),
-                     (1500, "pane", {"type": "select", "row": "e2"}))})
+        log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e5"}),
+                                          ("pane", {"type": "select", "row": "e2"})], drive_layout),
+                        data_dir=data, extra={"UB_TEST_SHELL": shell_end(pf, fifo)})
     ev, reps = events(log), fs_reports()
     states, sizes = fs_states(reps), fs_states(reps, "fs-resize")
     t_click, t_esc, main, b = seen.get("t_click"), seen.get("t_esc"), seen.get("main"), seen.get("before")
