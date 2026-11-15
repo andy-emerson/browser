@@ -48,13 +48,20 @@ e2, the next page e3 in row e4, and so on. Pane messages name rows by row id
 The test-log events the scenarios read are listed under "M3: test-log
 events" below.
 
-The harness waits only on events: what the browser logs, what the test
-server is asked for, a file written, a process ending, the X server's
-reports of windows, redraws and the clipboard's owner, a process's output
+The harness's own waits are on events only: what the browser logs, what
+the test server is asked for, a file written, a process ending, the X
+server's reports of windows, redraws and the clipboard's owner
 (tests/support/waiting.py, and "waiting" below). A wait's deadline only
 ends a wait that has failed. The few sleeps left are each the subject of
 their check (a notice that must still show after a while, a signal sent a
 given time after the handler exists), and say so where they are.
+
+Most runs are still paced by the browser's own clock, which the harness
+doesn't control: their scripted steps (UB_TEST_SCRIPT) run at fixed times
+after start, and a run that isn't ended by its drive (stop_after) ends at
+its exit time (UB_EXIT_AFTER_MS). A step that comes before what it needs,
+or an exit that comes before the drive has done, fails the run on a slow
+enough machine.
 """
 import contextlib
 import fcntl
@@ -106,8 +113,10 @@ def check(name, ok, detail=""):
 # seconds unless a wait names its own, but the deadline only ends a wait
 # that has already failed: it is reported as a failed check naming what was
 # waited for, and the caller goes on to its own checks, which then fail
-# too. A wait whose condition comes true ends at once. Nothing is paced by
-# a clock, and no deadline decides that anything passed.
+# too. A wait whose condition comes true ends at once. No wait of the
+# harness's is paced by a clock, and no deadline decides that anything
+# passed. (The browser's own scripted steps and exit time are still on its
+# clock: see the module's docstring.)
 
 WAIT = int(os.environ.get("UB_WAIT", 30))
 XCONN = None  # the run's X connection (waiting.X), set by start_display()
@@ -254,7 +263,7 @@ def launch(extra, binary=None, data_dir=None, ms=60000, cwd=None, err=None):
     env = clean_env({
         "UB_TEST_LOG": str(log),
         "UB_DATA_DIR": str(data_dir or (WORK / f"data-{time.time_ns()}")),
-        "UB_EXIT_AFTER_MS": str(ms),
+        "UB_EXIT_AFTER_MS": str(ms) if ms is not None else None,
         **extra,
     })
     env = {k: v for k, v in env.items() if v is not None}  # an extra of None unsets a variable
@@ -293,25 +302,37 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
 
     With `stop_after`, the run is ended as soon as `during` returns, by
     SIGTERM to the browser's process (a quit, as the signals scenario
-    checks: it saves and logs "quit", not "exit"), rather than at `ms`. The
-    browser's own exit time is then only a backstop, so it is made at
-    least 60 s: the drive's waits decide when the run ends, and a slow
-    machine (another run building alongside) can't run it out first.
+    checks: it saves and logs "quit", not "exit"), and the browser is given
+    no exit time (UB_EXIT_AFTER_MS unset, `ms` unused): the drive's waits
+    decide when the run ends, and a slow machine (another run building
+    alongside) can't run it out first. If the quit doesn't end it within
+    WAIT seconds, it is killed (a failed check says so). Without
+    `stop_after`, the run ends at the browser's own exit time, `ms`, and a
+    drive that is still waiting then fails ("the browser ended first"): on
+    a slow machine that time can run out, a race this harness can't close
+    (the exit time is the browser's own clock).
+
+    If `during` raises, the browser is killed before the error goes on.
 
     There is no retry: GTK once failed now and then to open the display at
     start-up, which was the X server resetting itself as its last client
     left (start_display runs Xvfb with -noreset, see there)."""
     err = WORK / f"stderr-{time.time_ns()}.log"
-    if stop_after:
-        ms = max(ms, 60000)
     proc, log = launch({**({"UB_START_URL": start_url} if start_url else {}), **(extra or {})},
-                       data_dir=data_dir, ms=ms, cwd=cwd, err=err)
-    if during:
-        during()
-        pid = browser_pid(proc.pid) if stop_after and proc.poll() is None else None
-        if pid:
-            os.kill(pid, 15)
-    code = wait_proc(proc, f"the browser ({start_url})", ms / 1000 + WAIT)
+                       data_dir=data_dir, ms=None if stop_after else ms, cwd=cwd, err=err)
+    try:
+        if during:
+            during()
+        if stop_after:
+            pid = browser_pid(proc.pid) if proc.poll() is None else None
+            if pid:
+                os.kill(pid, 15)
+            code = wait_proc(proc, f"the browser after its quit ({start_url})")
+        else:
+            code = wait_proc(proc, f"the browser ({start_url})", ms / 1000 + WAIT)
+    except BaseException:
+        stop(proc, 9)
+        raise
     if code is None:
         stop(proc, 9)
     ev = events(log)
@@ -1042,7 +1063,7 @@ def scenario_ui():
         t = time.time()
         click_field(wid)
         xdo("key", "End")
-        xdo("type", "--delay", "20", "?edited")
+        xdo("type", "--delay", "20", "?edited")  # --delay: input pacing, not a wait
         xdo("key", "Return")
         finished(two + "?edited", after=t)
         # Resize.
@@ -1080,28 +1101,42 @@ def scenario_ui():
     # screenshot ui-5-resized shows where it actually is.
 
 
-FIELD_STRIP = [(x, 22) for x in range(170, 330, 2)]  # the field's left part, clear of any notice (window coordinates)
+FIELD_BORDER = (300, 6)  # a point on the address field's top border (window coordinates)
+
+
+def field_focus_colour():
+    """The colour the bar's stylesheet gives the address input's border
+    while it has the focus (`#input:focus`): the inactive field, shown as
+    text, has a grey border, focused or not."""
+    m = re.search(r"#input:focus\s*\{[^}]*border-color:\s*#([0-9a-fA-F]{6})",
+                  (ROOT / "assets" / "chrome" / "index.html").read_text())
+    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
 
 
 def click_field(wid):
     """Clicks the address field and waits for the screen to show it
-    activated (see type_address)."""
-    before = XCONN.rgb(wid, FIELD_STRIP)
+    activated: its input, focused, drawn with the focused border
+    (field_focus_colour; see type_address)."""
+    want = [field_focus_colour()]
     xdo("mousemove", "--window", wid, "400", "22", "click", "1")
-    shows(lambda: XCONN.rgb(wid, FIELD_STRIP), lambda v: v != before, "the address field activated by the click")
+    shows(lambda: XCONN.rgb(wid, [FIELD_BORDER]), lambda v: v == want, "the address field activated by the click")
+
+
+# xdotool's --delay (ms between the keys it types) paces the keystrokes as
+# a person types them; it is input, not a wait for anything to be ready.
 
 
 def type_address(wid, text):
     """Clicks the address field and types `text`, then Return. The keys are
-    typed once the screen shows the field activated by the click (its left
-    part redrawn: the address shown selected, or the empty field's hint):
+    typed once the screen shows the field activated by the click (its input
+    drawn with the focused border, click_field):
     WebKit sends a view's mouse events and its keys in separate queues, the
     mouse's waiting for the page to have handled the one before, so keys
     typed at once overtook the click whenever the bar's page was busy (seen
     after a refused address: the keys reached the inactive field, and were
     lost)."""
     click_field(wid)
-    xdo("type", "--delay", "15", text)
+    xdo("type", "--delay", "15", text)  # --delay: input pacing, not a wait
     xdo("key", "Return")
 
 
@@ -1142,8 +1177,11 @@ def scenario_attacks():
 
     def after_close():
         wid = window_id()
-        # The page reports once it has called window.close().
-        if wid and bar_ready() and wait_server(lambda p: p == "/report/close-called", "the page's window.close()"):
+        # Once the browser has dealt with the page's window.close(): the page
+        # sets its title after the close, and the browser tells the pane.
+        if wid and bar_ready() and logged(lambda e: e["event"] == "pane" and any(
+                p.get("id") == "e1" and p.get("title") == "close-called" for p in pane_pages(e["detail"])),
+                "the browser to have the page's title set after its window.close()"):
             type_and_wait(wid, "localhost:8080/after-close")
     run_browser("https://public.test:8443/closer", ms=6000, during=after_close)
     check("the view still works after the page calls window.close()", "/after-close" in paths(), paths())
@@ -1685,7 +1723,7 @@ def scenario_paste():
                 return
             xdo("key", "ctrl+shift+v")
             logged(lambda e: e["event"] == "paste", f"the {label} paste to reach the guard", after=t)
-            xdo("type", "--delay", "20", "\n")
+            xdo("type", "--delay", "20", "\n")  # --delay: input pacing, not a wait
     try:
         log = run_browser(None, ms=9000, during=real_pastes, extra={
             "UB_TEST_SHELL": BASH, **script(NEW, (8000, "screen", ""))})
@@ -2141,9 +2179,11 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
         seen["held"] = window_pixels(wid, [point])
         seen["t_held"] = round(time.time() - t, 1)
         screenshot(f"notice-{label}-held")
+        # The action returns once the screen has been drawn after its view
+        # handled it; the point is read once then, so a notice hidden by
+        # anything later (a timer) reads as still there.
         action(wid)
-        seen["after"] = shows(lambda: window_pixels(wid, [point]), lambda v: v and v != seen["shown"],
-                              f"the {label} notice to go after the action")
+        seen["after"] = window_pixels(wid, [point])
         screenshot(f"notice-{label}-after-action")
 
     log = run_browser(None, ms=int((hold + 9) * 1000), during=drive, stop_after=True, extra={"UB_TEST_SHELL": BASH, **script(*setup, trigger)})
@@ -2160,6 +2200,17 @@ BAR_NOTICE_POINT = (1180, 22)
 # 8 px, and a row is 40 px tall. T10 redraws the pane and may move it.
 PANE_FIRST_ENTRY = ("100", "125")
 TERMINAL_NOTICE_POINT = (1184, 784)
+BAR_AREA, TERMINAL_AREA = (0, 0, 1200, 44), (0, 44, 1200, 756)  # on the screen: the window is at 0, 0
+
+
+def drawn_after(area, what, since=None):
+    """Waits for the X server to report a drawing that meets `area` (x, y,
+    width, height on the screen) after the first `since` drawings (by
+    default, from now on)."""
+    if since is None:
+        XCONN.drain()
+        since = XCONN.drawn_count
+    return wait_until(lambda: XCONN.drawn_in(since, area), what, x=True, alive=CURRENT.get("proc"))
 
 
 def scenario_notices():
@@ -2181,17 +2232,27 @@ def scenario_notices():
         check(f"{label}: the notice goes with the user's next action in that view",
               r["after"] and r["after"] != r["shown"], (r["shown"], r["after"]))
 
-    def click_field(wid):
-        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+    def click_field_drawn(wid):
+        # The click hides the bar's notice as the press arrives, before the
+        # field is activated; click_field returns once the field is drawn
+        # activated, so that drawing has the notice hidden too.
+        click_field(wid)
 
     bar = notice_pixel_run(
         "bar", BAR_NOTICE_POINT, (2000, "bar", {"type": "navigate", "input": "http://public.test/"}),
         lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
-        click_field, hold=6.5)
+        click_field_drawn, hold=6.5)
     check_run("bar (refused address)", bar, 6.5)
 
     def type_key(wid):
-        xdo("key", "x")  # to the focused view: the terminal New made
+        # To the focused view, the terminal New made. Its page hides the
+        # notice as it handles the key and then sends the key on, which the
+        # browser logs (terminal-input); the next drawing in the terminal's
+        # area after that (its cursor blinks, so there is one) has it hidden.
+        t = time.time()
+        xdo("key", "x")
+        if logged(is_event("terminal-input", entry="e1"), "the terminal to handle the key", after=t):
+            drawn_after(TERMINAL_AREA, "the terminal drawn after the key")
 
     term = notice_pixel_run(
         "terminal", TERMINAL_NOTICE_POINT, (2000, "paste", "echo one\necho two"),
@@ -2208,7 +2269,19 @@ def scenario_notices():
     # bar. The click's position assumes today's pane layout
     # (PANE_FIRST_ENTRY); T10 redraws the pane.
     def click_pane_entry(wid):
+        # The browser tells the bar to hide its notice before it applies the
+        # pane's select, then sends the bar its state: once the bar's page
+        # has run that state (bar_ran) it has run the hiding too. Nothing
+        # else draws the bar meanwhile, so the bar's first drawing since the
+        # click is the one that hid it, read once that is reported.
+        XCONN.drain()
+        since = XCONN.drawn_count
+        t = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
+        sel = logged(is_pane_msg("Select"), "the pane's select", after=t)
+        sent = sel and logged(lambda e: e["event"] == "address", "the bar's state after the select", after=sel["t"])
+        if sent and bar_ran(sent):
+            drawn_after(BAR_AREA, "the bar drawn after the select", since)
 
     pane = notice_pixel_run(
         "bar-pane-click", BAR_NOTICE_POINT, (2500, "bar", {"type": "navigate", "input": "http://public.test/"}),
@@ -2606,6 +2679,10 @@ def scenario_test_hooks():
 # so on every divider motion that moves them. T9 and T12 need none either.
 #
 # Added for waiting on events rather than on a clock:
+#   terminal-input {entry}  a terminal's page sent typed input on (it has
+#            handled the key).
+#   bar-updated {seq}  the bar's page has run the state numbered `seq`
+#            (the `address` event that reported it carries the same `seq`).
 #   termination-caught {}   the first thing main does: from then on a
 #            termination signal can't end the process outright
 #            (signal-at-startup sends its signal a time after it).
@@ -2641,31 +2718,33 @@ def is_event(name, **detail):
 
 def bar_ready():
     """Waits for the bar's page to say it is ready and to have run the state
-    the browser then sends it (`bar-updated`), and for the pane's page to
-    say it is ready too: until the pane's page has loaded, its view may take
-    the keyboard from the bar. The bar then takes clicks and keys."""
+    the browser then sends it, and for the pane's page to say it is ready
+    too: until the pane's page has loaded, its view may take the keyboard
+    from the bar. The bar then takes clicks and keys."""
     ready = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Ready", "the bar to be ready")
-    return ready and bar_updated(ready["t"]) and \
+    sent = ready and logged(lambda e: e["event"] == "address", "the bar's state after Ready", after=ready["t"])
+    return sent and bar_ran(sent) and \
         logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready", "the pane to be ready")
 
 
-def bar_updated(after):
-    """Waits for the bar's page to have run a state the browser sent it at
-    or after time `after` (`bar-updated`, logged once the page has run it).
-    The page runs a state some time after it is sent; a click or keys that
-    reach it before then act on its old state (seen: a click on Back found
-    it disabled, keys typed after a refused address were lost)."""
-    return logged(is_event("bar-updated"), "the bar to run its new state", after=after)
+def bar_ran(sent):
+    """Waits for the bar's page to have run the state the `address` event
+    `sent` reports (its `bar-updated`, logged with the same number once the
+    page has run it). The page runs a state some time after it is sent; a
+    click or keys that reach it before then act on its old state (seen: a
+    click on Back found it disabled)."""
+    return logged(lambda e: e["event"] == "bar-updated" and e["detail"]["seq"] == sent["detail"]["seq"],
+                  f"the bar to run its state {sent['detail']['seq']}")
 
 
 def bar_shows(url, after=None):
     """Waits for the browser to send the bar its state for `url`, loaded
     (an `address` event: url, not loading), and for the bar's page to have
-    run it: its buttons are then as that state says (Back enabled when the
-    page can go back), for a click on them."""
+    run that very state: its buttons are then as that state says (Back
+    enabled when the page can go back), for a click on them."""
     shown = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url and e["detail"]["loading"] is False,
                    f"the bar to show {url}, loaded", after)
-    return shown and bar_updated(shown["t"])
+    return shown and bar_ran(shown)
 
 
 def finished(url, after=None):
@@ -2742,15 +2821,15 @@ def scenario_focus_keys():
         seen["right"] = time.time()
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
         wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=seen["right"])
-        xdo("type", "--delay", "60", "abc")
+        xdo("type", "--delay", "60", "abc")  # --delay: input pacing, not a wait
         keys_reported("R", ["a", "b", "c"], seen["right"])
         seen["left"] = time.time()
         xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
         wait_for(before, is_event("focus", page="e1"), "the click to focus e1", after=seen["left"])
-        xdo("type", "--delay", "60", "p")
+        xdo("type", "--delay", "60", "p")  # --delay: input pacing, not a wait
         for _ in range(6):
             xdo("key", "Tab")
-        xdo("type", "--delay", "60", TAB_MARKER)
+        xdo("type", "--delay", "60", TAB_MARKER)  # --delay: input pacing, not a wait
         xdo("key", "Return")
         keys_reported("L", ["p"] + list(TAB_MARKER) + ["Enter"], seen["left"])
         seen["end"] = time.time()
@@ -2837,7 +2916,7 @@ def scenario_pane_select_keys():
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
         wait_for(before, is_event("focus", page="e1"), "the click's select to focus e1", after=seen["click"])
         seen["typed"] = time.time()
-        xdo("type", "--delay", "60", "abc")
+        xdo("type", "--delay", "60", "abc")  # --delay: input pacing, not a wait
         keys_reported("P", ["a", "b", "c"], seen["typed"])
         seen["end"] = time.time()
     log = run_browser(None, ms=16000, data_dir=data, during=drive, stop_after=True, extra=script(
@@ -3070,42 +3149,55 @@ def window_origin(wid):
 DRAG_START = 45
 
 
+def drag_icon(since):
+    """The drag's icon among the windows the X server has reported mapped
+    since `since` (an index into XCONN.windows): the one whose
+    _NET_WM_WINDOW_TYPE says it is a drag-and-drop icon, as GTK marks the
+    icon of a drag it starts. None if there is none yet."""
+    for _, kind, w, _ in XCONN.windows[since:]:
+        if kind == "mapped":
+            t = subprocess.run(["xprop", "-id", str(w), "_NET_WM_WINDOW_TYPE"], env=X_ENV,
+                               capture_output=True, text=True).stdout
+            if "_NET_WM_WINDOW_TYPE_DND" in t:
+                return w
+    return None
+
+
 def press_and_begin(x, y, path, start=DRAG_START):
     """Presses button 1 at screen point (x, y) and moves along `path` (a list
     of points); once the pointer is `start` px past the press along x or y
     (DRAG_START, or less for an element WebKit drags sooner than a link; a
-    drag shorter than that is never waited for), waits for the
-    drag to begin: its source shows the drag's icon, a top-level window the
-    X server reports mapped. The rest of the path is moved along after
-    that, so the drag sees it (events reach the source in order). Returns
-    the index into XCONN.windows from the press on, or None if no drag
-    began."""
+    drag shorter than that is never waited for), waits for the drag to
+    begin: its source shows the drag's icon, a top-level window the X
+    server reports mapped, marked as a drag icon (drag_icon). The rest of
+    the path is moved along after that, so the drag sees it (events reach
+    the source in order). Returns (the index into XCONN.windows at the
+    press, the icon's window), or None if no drag began."""
     XCONN.drain()
     since = len(XCONN.windows)
     xdo("mousemove", str(x), str(y))
     xdo("mousedown", "1")
-    began = None
+    icon = None
     for px, py in path:
         xdo("mousemove", str(px), str(py))
-        if began is None and max(abs(px - x), abs(py - y)) > start:
-            began = wait_until(lambda: any(k == "mapped" for _, k, _ in XCONN.windows[since:]),
-                               "the drag to begin (its icon shown)", x=True)
-            if not began:
+        if icon is None and max(abs(px - x), abs(py - y)) > start:
+            icon = wait_until(lambda: drag_icon(since), "the drag to begin (its icon shown)", x=True)
+            if not icon:
                 return None
-    return since
+    return (since, icon) if icon else None
 
 
-def release_and_end(since):
-    """Releases button 1, and, for a drag that began (`since` from
-    press_and_begin), waits for it to end: a window mapped since the press
-    (its icon) is unmapped or destroyed."""
+def release_and_end(began):
+    """Releases button 1, and, for a drag that began (`began` from
+    press_and_begin), waits for it to end: its icon is unmapped or
+    destroyed."""
     xdo("mouseup", "1")
-    if since is None:
+    if began is None:
         return False
+    since, icon = began
 
     def ended():
-        mapped = {w for _, k, w in XCONN.windows[since:] if k == "mapped"}
-        return any(k in ("unmapped", "destroyed") and w in mapped for _, k, w in XCONN.windows[since:])
+        return any(k in ("unmapped", "destroyed") and w == icon for _, k, w, _ in XCONN.windows[since:])
     return bool(wait_until(ended, "the drag to end (its icon gone)", x=True))
 
 
@@ -3212,10 +3304,9 @@ def scenario_outside_drops():
         finally:
             if src.poll() is None:
                 os.killpg(src.pid, 15)
-                try:
-                    src.wait(timeout=10)
-                except subprocess.TimeoutExpired:
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
                     os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
     # The select comes once the terminal's drags are over (the pane's need
     # no shown terminal); the run is stopped once the page's drags are done.
     log = run_browser(None, ms=57000, data_dir=data, during=drive, stop_after=True, extra={
@@ -3582,9 +3673,12 @@ def focused_history_run():
         if not hit:
             return
 
+        last = {"t": hit["t"]}
+
         def press(button, name, url, shown):
-            bar_shows(shown)
-            t = time.time()
+            # Once the bar has run its state for `shown`, sent since the step before.
+            bar_shows(shown, after=last["t"])
+            t = last["t"] = time.time()
             xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS[button]), "click", "1")
             xdo("mousemove", "--window", wid, "600", "500")
             if wait_for(before, is_event("chrome-message", message=name), f"the bar's {name}", after=t):
@@ -3593,10 +3687,9 @@ def focused_history_run():
         press("back", "Back", H_B1, H_B2)
         press("forward", "Forward", H_B2, H_B1)
         press("reload", "Reload", H_B2, H_B2)
-        t = time.time()
+        t = last["t"] = time.time()
         xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
-        wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == H_A2,
-                 "the click to focus e1, and the bar to show its page", after=t)
+        wait_for(before, is_event("focus", page="e1"), "the click to focus e1", after=t)
         press("back", "Back", H_A1, H_A2)
     log = run_browser(None, ms=18000, data_dir=data, during=drive, stop_after=True, extra=script(*steps))
     return events(log), seen
@@ -5512,7 +5605,7 @@ def scenario_upload():
         seen["windows"] = visible_windows()
         xdo("windowfocus", "--sync", c)
         xdo("key", "ctrl+l")
-        xdo("type", "--delay", "20", str(f))
+        xdo("type", "--delay", "20", str(f))  # --delay: input pacing, not a wait
         # The chooser checks the typed file by itself, and its Open button
         # (and Return) works only once it has: wait for the button to be
         # drawn enabled, its label dark (disabled, it is grey), at its
@@ -5579,6 +5672,14 @@ def clip_run(label, ops, when, clip):
         want = {(t, o) for t in tags for o in ops.split(",")}
         if wait_until(lambda: want <= {(q.get("tag"), q.get("op")) for _, q in reports("clip-result")},
                       f"the page's results ({', '.join(tags)})", alive=CURRENT.get("proc")):
+            # The page sets its title once it has tried its last write; the
+            # browser's process hears of it after any write the page asked it
+            # for, so once the pane is told the title, a write that was let
+            # through has been made (refused or not, this is what the
+            # "after" reading waits for, rather than a time).
+            logged(lambda e: e["event"] == "pane" and any(p.get("title") == f"clip-done-{tags[-1]}"
+                                                          for p in pane_pages(e["detail"])),
+                   "the page's title after its last write")
             if any(q.get("op") in ("write", "exec") and q.get("r") in ("ok", "true") for _, q in reports("clip-result")):
                 wait_until(lambda: XCONN.clipboard_owner() not in (0, owner), "the clipboard's new owner", x=True)
         seen["after"] = clip.read()

@@ -1,10 +1,13 @@
 """Waiting on events, for tests/integration/run.py.
 
-The harness never waits on a clock for something to be ready. Each wait
-names a condition and the sources that can change it, blocks until one of
-them reports something (select(2) on their file descriptors), and then
-checks the condition again. The sources are what the system already
-reports:
+The harness itself never waits on a clock for something to be ready.
+(Most runs are still paced by the browser's own clock: its scripted steps,
+UB_TEST_SCRIPT, run at fixed times, and a run without a drive of the
+harness's ends at UB_EXIT_AFTER_MS. The harness's waits are the ones this
+module serves.) Each wait names a condition and the sources that can
+change it, blocks until one of them reports something (select(2) on their
+file descriptors), and then checks the condition again. The sources are
+what the system already reports:
 
 - `Files`: inotify on files and folders. A browser's test log, the test
   server's log, navigator.toml, a PID file and a marker file are all files
@@ -13,10 +16,10 @@ reports:
   the process ends. It works for any process, not only our children.
 - `X`: one connection to the run's X server. Its root window reports every
   top-level window created, mapped, unmapped or destroyed
-  (SubstructureNotify), and the Damage extension reports every drawing on
-  the screen, so a wait for something to show is woken by each redraw.
-- `Pipe`: the read end of a process's output, which is readable when the
-  process writes or ends.
+  (SubstructureNotify), the Damage extension reports every drawing on the
+  screen, with the rectangle drawn, so a wait for something to show is
+  woken by each redraw, and the XFixes extension reports each new owner of
+  the clipboard.
 
 A wait still has a deadline, but the deadline only ends a wait whose
 condition never came true: `wait` returns None, and the caller reports a
@@ -24,7 +27,8 @@ failed check naming what it waited for. A condition that comes true ends
 the wait at once, however early.
 
 Only the Python standard library is used: inotify and Xlib (libX11,
-libXdamage, already on the system for Xvfb and GTK) through ctypes.
+libXdamage, libXfixes, already on the system for Xvfb and GTK) through
+ctypes.
 """
 import ctypes
 import os
@@ -109,40 +113,29 @@ class Exit:
         self.close()
 
 
-class Pipe:
-    """The read end of a process's output. Everything read is kept in
-    `text`; at the end of the output, `done` is set."""
-
-    def __init__(self, f):
-        self.f, self.text, self.done = f, "", False
-        os.set_blocking(f.fileno(), False)
-
-    def fileno(self):
-        return self.f.fileno()
-
-    def drain(self):
-        try:
-            while True:
-                b = os.read(self.f.fileno(), 65536)
-                if not b:
-                    self.done = True
-                    return False
-                self.text += b.decode(errors="replace")
-        except BlockingIOError:
-            return True
-
-
 def wait(cond, timeout, sources):
     """Checks `cond()`; while it is false, blocks until one of `sources` has
     something to report, drains it, and checks again. Returns cond's value
     once true, or None if `timeout` seconds pass first. A source that has
-    ended (drain returns False) is not waited on again."""
+    ended (drain returns False) is not waited on again.
+
+    A source may already hold reports it has read but not handed over:
+    `cond` may talk to the X server (read pixels, ask for the clipboard's
+    owner), and Xlib then reads the events that came before the reply into
+    its own queue, where select() can't see them. So before each select,
+    a source that says it holds some (`pending`) is drained instead, and
+    the condition checked again."""
     deadline = time.monotonic() + timeout
     live = [s for s in sources if s.fileno() is not None]
     while True:
         v = cond()
         if v:
             return v
+        held = [s for s in live if getattr(s, "pending", lambda: False)()]
+        if held:
+            for s in held:
+                s.drain()
+            continue
         left = deadline - time.monotonic()
         if left <= 0:
             return None
@@ -170,7 +163,7 @@ class _XEvent(ctypes.Union):
 _ERROR_HANDLER = ctypes.CFUNCTYPE(c_int, c_void_p, c_void_p)(lambda d, e: 0)
 SUBSTRUCTURE_NOTIFY = 1 << 19
 WINDOW_EVENTS = {16: "created", 17: "destroyed", 18: "unmapped", 19: "mapped"}
-DAMAGE_REPORT_NON_EMPTY = 3
+DAMAGE_REPORT_DELTA_RECTANGLES = 1
 
 
 class X:
@@ -189,6 +182,7 @@ class X:
         x.XSelectInput.argtypes = [c_void_p, c_ulong, c_long]
         x.XConnectionNumber.argtypes = [c_void_p]
         x.XPending.argtypes = [c_void_p]
+        x.XEventsQueued.argtypes = [c_void_p, c_int]
         x.XNextEvent.argtypes = [c_void_p, c_void_p]
         x.XFlush.argtypes = [c_void_p]
         x.XSync.argtypes = [c_void_p, c_int]
@@ -208,7 +202,7 @@ class X:
         if not dmg.XDamageQueryExtension(d, byref(ev), byref(err)):
             raise OSError("no Damage extension on the display")
         self.damage_event = ev.value  # XDamageNotify is the extension's first event
-        self.damage = dmg.XDamageCreate(d, self.root, DAMAGE_REPORT_NON_EMPTY)
+        self.damage = dmg.XDamageCreate(d, self.root, DAMAGE_REPORT_DELTA_RECTANGLES)
         x.XInternAtom.restype, x.XInternAtom.argtypes = c_ulong, [c_void_p, c_char_p, c_int]
         x.XGetSelectionOwner.restype, x.XGetSelectionOwner.argtypes = c_ulong, [c_void_p, c_ulong]
         self.clipboard = x.XInternAtom(d, b"CLIPBOARD", 0)
@@ -222,26 +216,50 @@ class X:
         fx.XFixesQueryVersion(d, byref(major), byref(minor))
         fx.XFixesSelectSelectionInput(d, self.root, self.clipboard, 7)  # owner set, window destroyed, client gone
         x.XSync(d, 0)
-        self.events = 0  # how many events it has seen: a count that grows with each report
-        self.windows = []  # (time, kind, window) for each top-level window created, mapped, unmapped or destroyed
+        # (time, kind, window, override-redirect) for each top-level window
+        # created, mapped, unmapped or destroyed.
+        self.windows = []
+        # The rectangles drawn, (x, y, width, height) on the screen: the
+        # latest ones, and how many there have been in all.
+        import collections
+        self.drawn, self.drawn_count = collections.deque(maxlen=100000), 0
 
     def fileno(self):
         return self.x.XConnectionNumber(self.d)
 
+    def pending(self):
+        """Whether Xlib already holds events read from the connection."""
+        return self.x.XEventsQueued(self.d, 0) > 0  # QueuedAlready
+
     def drain(self):
         """Takes every event the connection has. Each damage report is
-        acknowledged (subtracted), so the next drawing reports again."""
+        recorded (its rectangle) and acknowledged (subtracted), so the next
+        drawing reports again."""
         ev = _XEvent()
         while self.x.XPending(self.d):
             self.x.XNextEvent(self.d, byref(ev))
-            self.events += 1
             if ev.type in WINDOW_EVENTS:
-                window = ctypes.cast(byref(ev), POINTER(c_ulong))[5]  # XCreateWindowEvent etc.: .window
-                self.windows.append((time.time(), WINDOW_EVENTS[ev.type], window))
+                words = ctypes.cast(byref(ev), POINTER(c_ulong))
+                ints = ctypes.cast(byref(ev), POINTER(c_int))
+                # .window is the sixth word; .override_redirect follows it (Map
+                # and Create events; the Create event's is further on).
+                redirect = ints[17] if ev.type == 16 else ints[12] if ev.type == 19 else 0
+                self.windows.append((time.time(), WINDOW_EVENTS[ev.type], words[5], bool(redirect)))
             if ev.type == self.damage_event:
+                shorts = ctypes.cast(byref(ev), POINTER(ctypes.c_short))
+                self.drawn.append((shorts[32], shorts[33], shorts[34] & 0xFFFF, shorts[35] & 0xFFFF))
+                self.drawn_count += 1
                 self.dmg.XDamageSubtract(self.d, self.damage, 0, 0)
         self.x.XFlush(self.d)
         return True
+
+    def drawn_in(self, since, area):
+        """Whether a rectangle drawn after the first `since` (a past
+        drawn_count) meets `area`, (x, y, width, height) on the screen."""
+        ax, ay, aw, ah = area
+        new = min(self.drawn_count - since, len(self.drawn))
+        return any(rx < ax + aw and ax < rx + w and ry < ay + ah and ay < ry + h
+                   for rx, ry, w, h in list(self.drawn)[len(self.drawn) - new:])
 
     def clipboard_owner(self):
         """The window that owns the CLIPBOARD selection now (0 for none)."""

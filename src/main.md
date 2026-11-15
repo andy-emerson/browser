@@ -804,12 +804,16 @@ the page's own calls (`ToPage::script`). A
 paste the session accepted or refused is logged for the tests, and so is
 the page saying it is ready (`terminal-ready`): from then on it takes
 input and draws the shell's output, and nothing else tells the tests so.
+Typed input is logged too (`terminal-input`): the page sends it once it
+has handled the key, so the tests know the page has seen it.
 
 ```rust
 impl Browser {
     fn handle_terminal(&mut self, id: &str, message: TerminalMessage) {
-        if matches!(message, TerminalMessage::Ready {}) {
-            testlog::event!("terminal-ready", { "entry": id });
+        match message {
+            TerminalMessage::Ready {} => testlog::event!("terminal-ready", { "entry": id }),
+            TerminalMessage::Input { .. } => testlog::event!("terminal-input", { "entry": id }),
+            _ => {}
         }
         let focused = self.focused().as_deref() == Some(id);
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
@@ -1345,32 +1349,47 @@ impl Browser {
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
         let Ok(json) = serde_json::to_string(&state) else { return };
+        let seq = bar_seq();
         testlog::event!(
             "address",
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
-                "loading": state.loading,
+                "loading": state.loading, "seq": seq,
             },
         );
-        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"));
+        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"), seq);
     }
 }
 ```
 
 The bar's page runs the script some time after it is sent, and until then
 it still has its old state: a click on Back, say, may find it disabled.
-So the tests are told when the page has run it: with logging on (a
-test-hooks build run by the tests), the script is sent with a callback,
-which logs `bar-updated` once the page has run it. Otherwise it is sent
-as it is, and a plain build only ever does that.
+So the tests are told when the page has run each state: in a test-hooks
+build each state sent is numbered (`bar_seq`, 1 and up; the `address`
+event carries the number), and with logging on the script is sent with a
+callback, which logs `bar-updated` with the same number once the page has
+run it. A test waits for the `bar-updated` of the very state it read.
+Otherwise the script is sent as it is. A plain build only ever does that,
+and its `bar_seq` is always 0 and read by nothing.
 
 ```rust
-fn update_bar(bar: &WebView, script: &str) {
+fn bar_seq() -> u64 {
+    #[cfg(feature = "test-hooks")]
+    {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        return SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    0
+}
+
+fn update_bar(bar: &WebView, script: &str, seq: u64) {
     #[cfg(feature = "test-hooks")]
     if testlog::enabled() {
-        let _ = bar.evaluate_script_with_callback(script, |_| testlog::event!("bar-updated", {}));
+        let _ = bar.evaluate_script_with_callback(script, move |_| testlog::event!("bar-updated", { "seq": seq }));
         return;
     }
+    let _ = seq;
     let _ = bar.evaluate_script(script);
 }
 ```

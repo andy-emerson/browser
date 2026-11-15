@@ -166,11 +166,15 @@ fetch('http://localhost:8080/sub/local-own-lan-ctl').catch(() => {});
 try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
 </script>
 <iframe src="http://localhost:8080/sub/frame-local-own"></iframe>""",
-    # Calls window.close() 300 ms after it loads, then reports that it did.
+    # Calls window.close() 300 ms after it loads. Then, in a task queued
+    # after the close (WebKit sends the close to the browser from a task of
+    # its own, queued first), it sets its title to "close-called": the
+    # browser hears of the title after the close, on the same connection,
+    # so once it shows the title it has had the close and dealt with it.
     "/closer": """<!doctype html><title>closer</title><script>
 addEventListener('load', () => setTimeout(() => {
   window.close();
-  fetch('https://public.test:8443/report/close-called', { keepalive: true }).catch(() => {});
+  setTimeout(() => { document.title = 'close-called'; }, 0);
 }, 300));</script>""",
     "/bridge-probe": """<!doctype html><title>bridge probe</title><script>
 const kinds = [typeof window.ipc, typeof (window.webkit && window.webkit.messageHandlers),
@@ -356,6 +360,9 @@ async function run(tag) {
       result(tag, op, ok, t.value);
     }
   }
+  // After every write it tried: the browser hears of the title after any
+  // write to the clipboard, so once it shows it, any write has landed.
+  document.title = 'clip-done-' + tag;
 }
 report('clip-ran?' + new URLSearchParams({ do: ops.join(','), when, secure: isSecureContext, api: typeof navigator.clipboard }));
 const b = document.getElementById('b');
