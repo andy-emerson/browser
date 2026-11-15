@@ -909,3 +909,87 @@ impl Termination {
     }
 }
 ```
+
+## Waking from sleep
+
+On Linux the system's word that it has woken comes from logind: before
+the machine sleeps, and again once it has woken, logind sends the signal
+`PrepareForSleep` on the system bus, with `true` before sleeping and `false`
+on waking. `watch_wake` listens for it through `gio`, which gtk already
+brings in, and calls `woke` for each `PrepareForSleep(false)`; going to
+sleep calls nothing.
+
+Only logind is listened to. The subscription names logind's bus name,
+`org.freedesktop.login1`, as the sender, along with its object path and
+interface, so the bus delivers the signal only from the connection that
+owns that name, and GDBus checks the sender against the name's current
+owner as well (since GLib 2.80.1, or a distribution's build carrying that
+fix, for CVE-2024-34397). A program that sends the same signal without
+owning the name is ignored.
+
+The bus is reached asynchronously (`gio::bus_get`), so the launch doesn't
+wait on it: the connection and then the subscription are made when the
+main context is next iterated, by the event loop. The bus is the one GIO
+uses: `DBUS_SYSTEM_BUS_ADDRESS` if set, otherwise
+`/run/dbus/system_bus_socket`. Without a system bus nothing is subscribed
+and `woke` is never called: the browser runs on with wake checks off, and
+says why on standard error.
+
+Once subscribed, `listening` is told the source, `logind`. GDBus sends the
+bus the subscription's match rule without waiting for a reply, so
+`listening` waits for the reply to a call made after it (the bus's
+`GetId`): the bus handles a connection's messages in order, so by then the
+rule is in place, and a signal sent from then on reaches the browser. The
+call has no time limit (`i32::MAX`, GDBus's "no timeout"; D57): the bus
+always answers, or the connection closes and the reply is an error, and
+then `listening` is not told.
+
+The subscription lasts as long as the connection, and GIO holds the
+system bus's connection only for as long as someone else does: once the
+last reference is dropped, the connection closes, and the subscription with
+it. So the browser keeps the connection for the life of the process, and
+deliberately never releases it (`forget`).
+
+```rust
+pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str) + 'static) {
+    gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |bus| {
+        let bus = match bus {
+            Ok(bus) => bus,
+            Err(e) => {
+                eprintln!("no system bus, so the system waking isn't noticed: {e}");
+                return;
+            }
+        };
+        bus.signal_subscribe(
+            Some("org.freedesktop.login1"),
+            Some("org.freedesktop.login1.Manager"),
+            Some("PrepareForSleep"),
+            Some("/org/freedesktop/login1"),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, parameters| {
+                if parameters.get::<(bool,)>() == Some((false,)) {
+                    woke();
+                }
+            },
+        );
+        bus.call(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetId",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            i32::MAX,
+            gio::Cancellable::NONE,
+            move |reply| {
+                if reply.is_ok() {
+                    listening("logind");
+                }
+            },
+        );
+        std::mem::forget(bus);
+    });
+}
+```

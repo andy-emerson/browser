@@ -742,3 +742,45 @@ impl Termination {
     }
 }
 ```
+
+## Waking from sleep
+
+On macOS the system's word that it has woken is the workspace's
+`NSWorkspaceDidWakeNotification`, posted on `NSWorkspace`'s own
+notification center (not the default one). `watch_wake` observes it and
+calls `woke` for each one; nothing is called on going to sleep. The
+observer is added on the main queue, so `woke` runs on the main thread;
+it is `Send` all the same, as Apple asks of an observer's block. The
+observer is kept for the life of the process, so it is deliberately never
+removed (`forget`).
+
+There is no bus to wait for here: once the observer is added, the wake
+reaches the browser, and `listening` is told the source, `nsworkspace`.
+
+The AppKit bindings come from `objc2-app-kit`, already in the tree through
+tao, with its `NSWorkspace` feature turned on (Cargo.toml); that feature
+only adds the bindings of AppKit's `NSWorkspace.h`, and neither it,
+`NSWorkspace`'s `notificationCenter`, nor the notification is deprecated.
+
+Unchecked on a Mac, since this file isn't built here: that it compiles
+(the `objc2-app-kit` 0.3 names used); and that waking a Mac from sleep
+runs each registered check once.
+
+```rust
+pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str) + 'static) {
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
+    use objc2_foundation::{NSNotification, NSOperationQueue};
+    let block: RcBlock<dyn Fn(NonNull<NSNotification>)> = RcBlock::new(move |_| woke());
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceDidWakeNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &block,
+        )
+    };
+    std::mem::forget(observer);
+    listening("nsworkspace");
+}
+```
