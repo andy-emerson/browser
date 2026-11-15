@@ -12,7 +12,7 @@
 set -eu
 DIR="${1:-./testenv}"
 apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libsoup-3.0-dev \
-  xvfb xdotool imagemagick x11-utils dbus-x11 openssl
+  xvfb xdotool imagemagick x11-utils dbus-x11 openssl python3-gi
 LONG=accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789abcdef.public.test
 mkdir -p "$DIR" && cd "$DIR"
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=Untitled Test CA" \

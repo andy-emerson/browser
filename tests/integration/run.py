@@ -6740,7 +6740,234 @@ def scenario_permissions():
               sorted(seen["windows"]))
 
 
+# ------------------------------------------- M4, T8: lifecycle triggers (D108)
+#
+# Main announces launch and waking from sleep in one place, and features
+# register checks with it (main.md; the registry's unit tests are
+# src/main.tests.md). Waking comes from the system: logind's
+# PrepareForSleep(false) on Linux, through gio; macOS's
+# NSWorkspaceDidWakeNotification (checked on the Mac, not here). No timer.
+#
+# New test hooks (test-hooks builds only; tests/test_hooks.rs lists the name):
+#   UB_TEST_LIFECYCLE  a comma-separated list of names, e.g. "first,second".
+#            For each name, in the list's order, a test check is registered
+#            with the triggers before launch is announced (so before any
+#            feature registered after launch; in M4 no feature registers
+#            until T11). Each time a test check runs it logs `lifecycle`
+#            (below). Unset or empty: no test check. A plain build doesn't
+#            read it (its name isn't in the binary).
+#   step "wake"  a script or live step, ["wake", null] (the message is
+#            ignored): announces a wake exactly as the system's wake does,
+#            through the same call, so every registered check runs once.
+#
+# New test-log events:
+#   lifecycle {trigger, check}
+#            a test check ran: `trigger` "launch" or "wake", `check` its
+#            name from UB_TEST_LIFECYCLE. Logged by the check itself, so its
+#            order in the log is the order the checks ran.
+#   wake-source {source}
+#            the system's wake reaches the browser from now on: `source`
+#            "logind" (Linux) or "nsworkspace" (macOS). On Linux it is
+#            logged once the browser is subscribed to logind's
+#            PrepareForSleep on the system bus, the subscription's match
+#            rule already in place at the bus (the browser has had a reply
+#            from the bus after adding it), so a signal sent after this
+#            event reaches it. Logged once per launch.
+#
+# The system bus is the one gio uses: DBUS_SYSTEM_BUS_ADDRESS if set (gio's
+# own reading of the standard variable, not a test hook), else
+# /run/dbus/system_bus_socket. The harness's runs have no system bus unless
+# a scenario starts one, so every other scenario checks, by running at all,
+# that a browser with no system bus still runs.
+
+LIFECYCLE_CHECKS = "first,second"
+
+
+def lifecycle_runs(ev, a=None, b=None):
+    """The test checks' runs (`lifecycle` events) logged at or after `a`
+    and before `b`, as (trigger, check), in the log's order."""
+    return [(e["detail"]["trigger"], e["detail"]["check"]) for e in ev
+            if e["event"] == "lifecycle" and (a is None or e["t"] >= a) and (b is None or e["t"] < b)]
+
+
+def lifecycle_ran(trigger, check, n=1, after=None):
+    """Waits for the test check `check` to have run for `trigger` `n` times
+    (at or after `after`); returns the last of those runs' event."""
+    def hit():
+        log = CURRENT.get("log")
+        runs = [e for e in events(log) if e["event"] == "lifecycle" and e["detail"]["trigger"] == trigger
+                and e["detail"]["check"] == check and (after is None or e["t"] >= after)] if log else []
+        return runs[n - 1] if len(runs) >= n else None
+    return wait_until(hit, f"the check {check!r} run for {trigger} ({n})", alive=CURRENT.get("proc"))
+
+
+LAUNCH_PAIR = [("launch", "first"), ("launch", "second")]
+WAKE_PAIR = [("wake", "first"), ("wake", "second")]
+
+
+def scenario_lifecycle():
+    """D108, T8: launch and a wake (faked by the `wake` step) are each
+    announced once to every registered check, in registration order. With
+    two test checks registered (UB_TEST_LIFECYCLE): at launch each runs
+    once for launch; nothing runs again while nothing happens (no timer);
+    each `wake` step runs each once more, for wake. Control: without the
+    hook, no `lifecycle` event, even after a wake step."""
+    times = {}
+
+    def drive(st):
+        t0 = started()
+        lifecycle_ran("launch", "second")
+        watch_on(t0, 3.0)  # no wake comes by itself: no timer (a span of quiet)
+        times["wake1"] = st.send("wake")
+        lifecycle_ran("wake", "second", after=times["wake1"])
+        watch_on(time.time(), 1.0)  # no second run for the one wake
+        times["wake2"] = st.send("wake")
+        lifecycle_ran("wake", "second", after=times["wake2"])
+        watch_on(time.time(), 1.0)  # no second run for the second wake
+    log = steps_run(None, drive, extra={"UB_TEST_LIFECYCLE": LIFECYCLE_CHECKS})
+    ev = events(log)
+    w1, w2 = times.get("wake1"), times.get("wake2")
+    check("lifecycle: at launch, each registered check runs once, in registration order, for launch",
+          w1 is not None and lifecycle_runs(ev, None, w1) == LAUNCH_PAIR, lifecycle_runs(ev, None, w1))
+    check("lifecycle: a wake runs each registered check once, in registration order, for wake",
+          w1 is not None and w2 is not None and lifecycle_runs(ev, w1, w2) == WAKE_PAIR, lifecycle_runs(ev, w1, w2))
+    check("lifecycle: a second wake runs each once more",
+          w2 is not None and lifecycle_runs(ev, w2) == WAKE_PAIR, lifecycle_runs(ev, w2))
+    check("lifecycle: launch is announced once in all", lifecycle_runs(ev).count(("launch", "first")) == 1,
+          lifecycle_runs(ev))
+    check("lifecycle: control: the run ended by its exit step", any(e["event"] == "exit" for e in ev), [])
+
+    # Control: the `lifecycle` events come from the hook's checks.
+    def bare(st):
+        started()
+        t = st.send("wake")
+        handled(st, "pane", {"type": "new"})  # a step sent after the wake has been handled: the wake was too
+        times["bare"] = t
+    log = steps_run(None, bare, extra={"UB_TEST_SHELL": BASH})
+    ev = events(log)
+    check("lifecycle: control: without UB_TEST_LIFECYCLE no check logs, even after a wake",
+          not lifecycle_runs(ev) and any(e["event"] == "exit" for e in ev), lifecycle_runs(ev))
+
+
+# The real Linux source, checked with a stand-in for logind: a private bus
+# the browser is given as its system bus (DBUS_SYSTEM_BUS_ADDRESS), and
+# tests/support/fake-logind.py on it, which owns org.freedesktop.login1 and
+# sends PrepareForSleep as logind does. A second copy, the impostor, sends
+# the same signal without owning the name.
+
+FAKE_LOGIND = ROOT / "tests" / "support" / "fake-logind.py"
+
+
+def gi_python():
+    """The system's Python that has PyGObject (python3-gi, setup-linux.sh),
+    which fake-logind.py needs: the harness's own Python may be another.
+    None if there is none."""
+    for py in ("/usr/bin/python3", *sorted(str(p) for p in Path("/usr/bin").glob("python3.[0-9]*")
+                                          if re.fullmatch(r"python3\.\d+", p.name))):
+        if subprocess.run([py, "-I", "-c", "import gi; gi.require_version('Gio', '2.0')"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            return py
+    return None
+
+
+class FakeLogind:
+    """fake-logind.py on `address`, driven through its standard input; its
+    status file is in WORK, so a wait on it is an inotify wait."""
+
+    def __init__(self, address, impostor=False):
+        self.status = WORK / f"logind-{'impostor-' if impostor else ''}{time.time_ns()}.txt"
+        self.proc = subprocess.Popen([gi_python(), "-I", str(FAKE_LOGIND), address, str(self.status),
+                                      *(["--impostor"] if impostor else [])],
+                                     stdin=subprocess.PIPE, text=True, start_new_session=True)
+        self.name = "the impostor" if impostor else "the fake logind"
+        self.said("ready")
+
+    def lines(self):
+        return self.status.read_text().splitlines() if self.status.exists() else []
+
+    def said(self, line, n=1):
+        return wait_until(lambda: self.lines().count(line) >= n, f"{self.name}: {line}", pids=[self.proc.pid])
+
+    def send(self, what):
+        """Sends PrepareForSleep (`what` "sleep": true; "wake": false) and
+        waits until it is on the bus; returns the time it was asked for."""
+        t = time.time()
+        n = self.lines().count(f"sent {what}") + 1
+        self.proc.stdin.write(what + "\n")
+        self.proc.stdin.flush()
+        self.said(f"sent {what}", n)
+        return t
+
+    def close(self):
+        with contextlib.suppress(BrokenPipeError):
+            self.proc.stdin.close()
+        if wait_proc(self.proc, self.name, 10) is None:
+            self.proc.kill()
+            self.proc.wait()
+
+
+def private_bus():
+    """A dbus-daemon of the run's own (the session configuration, which
+    lets any client own any name), at a socket in WORK. Returns (the
+    process, its address); it prints the address once it is listening."""
+    sock = WORK / f"system-bus-{time.time_ns()}"
+    proc = subprocess.Popen(["dbus-daemon", "--config-file=/usr/share/dbus-1/session.conf", "--nofork",
+                             f"--address=unix:path={sock}", "--print-address=1"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    return proc, proc.stdout.readline().strip()
+
+
+def scenario_logind_wake():
+    """D108, T8, Linux: logind's PrepareForSleep(false) on the system bus is
+    announced as a wake, once, to every registered check, in order; its
+    PrepareForSleep(true) (going to sleep) is not, and neither is the same
+    signal from a sender that isn't logind. The browser is given a private
+    bus as its system bus, with fake-logind.py owning logind's name."""
+    if not gi_python():
+        check("logind wake: a Python with PyGObject (python3-gi) is installed, for the fake logind", False)
+        return
+    bus, address = private_bus()
+    check("logind wake: control: the private bus is listening", address.startswith("unix:"), address)
+    if not address:
+        bus.kill()
+        return
+    logind = FakeLogind(address)
+    impostor = FakeLogind(address, impostor=True)
+    times = {}
+
+    def drive(st):
+        if not logged(is_event("wake-source", source="logind"), "the browser subscribed to logind's wake"):
+            return
+        lifecycle_ran("launch", "second")
+        times["impostor"] = impostor.send("wake")
+        times["sleep"] = logind.send("sleep")
+        watch_on(times["impostor"], 3.0)  # neither the impostor's wake nor going to sleep is a wake
+        times["wake"] = logind.send("wake")
+        lifecycle_ran("wake", "second", after=times["wake"])
+        watch_on(time.time(), 1.0)  # no second run for the one wake
+    try:
+        log = steps_run(None, drive, extra={"UB_TEST_LIFECYCLE": LIFECYCLE_CHECKS, "DBUS_SYSTEM_BUS_ADDRESS": address})
+    finally:
+        logind.close()
+        impostor.close()
+        bus.kill()
+        bus.wait()
+    ev = events(log)
+    sources = [e["detail"] for e in ev if e["event"] == "wake-source"]
+    check("logind wake: the browser says it listens to logind, once", sources == [{"source": "logind"}], sources)
+    imp, wake = times.get("impostor"), times.get("wake")
+    check("logind wake: control: at launch each check runs once for launch",
+          lifecycle_runs(ev, None, imp) == LAUNCH_PAIR, lifecycle_runs(ev, None, imp))
+    check("logind wake: neither going to sleep nor the impostor's signal is announced as a wake",
+          imp is not None and wake is not None and lifecycle_runs(ev, imp, wake) == [], lifecycle_runs(ev, imp, wake))
+    check("logind wake: logind's PrepareForSleep(false) runs each registered check once, in order, for wake",
+          wake is not None and lifecycle_runs(ev, wake) == WAKE_PAIR, lifecycle_runs(ev, wake))
+    check("logind wake: control: the run ended by its exit step", any(e["event"] == "exit" for e in ev), [])
+
+
 SCENARIOS = {
+    "lifecycle": scenario_lifecycle,
+    "logind-wake": scenario_logind_wake,
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,

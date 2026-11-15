@@ -1,0 +1,183 @@
+# Main: tests
+
+The tests of the one part of main that needs no window: the lifecycle
+triggers (D108), the one place that announces launch and waking from sleep
+to the features registered with it. Everything else in main is tested
+through the integration suite (`tests/integration/run.py`), and so is the
+triggers' wiring: the system's wake (logind on Linux) reaching the
+announcement, and the test hook that fakes one (the `lifecycle` and
+`logind-wake` scenarios). These tests are the body of the `tests` module
+inside the binary's root, so `super::*` is main, private items included.
+
+The registry they test, as main is to define it:
+
+- `Trigger`, a copyable value, `Trigger::Launch` or `Trigger::Wake`, that
+  can be compared and printed (`Clone, Copy, Debug, PartialEq, Eq`).
+- `Lifecycle<C>`, the registry, generic over the context `C` each check is
+  given when it runs (in the browser, whatever main hands its checks; here,
+  a record the tests read). `Lifecycle::new()` holds no checks.
+- `register(&mut self, check)`, where the check is any
+  `FnMut(&mut C, Trigger) + 'static`: the registry keeps it, the same one,
+  for the life of the registry.
+- `announce(&mut self, context: &mut C, trigger)` runs every registered
+  check once, in the order they were registered, each given the context and
+  the trigger.
+
+What a check registered after an announcement gets for that announcement
+(nothing, or a run of its own) is not decided (WHY.md says nothing), so no
+test pins it.
+
+```rust
+use super::*;
+```
+
+## Fixtures
+
+Each test's context is a record of which check ran for which trigger, in
+the order they ran: check `n` pushes `(n, trigger)`. Reading the record
+shows how many times each check ran, in what order, and for which trigger,
+and that each was given the context it was announced with.
+
+```rust
+type Record = Vec<(usize, Trigger)>;
+```
+
+`recording(n)` is check `n`.
+
+```rust
+fn recording(n: usize) -> impl FnMut(&mut Record, Trigger) + 'static {
+    move |record: &mut Record, trigger| record.push((n, trigger))
+}
+```
+
+`registry(ids)` is a registry with a recording check for each id, registered
+in the order given.
+
+```rust
+fn registry(ids: &[usize]) -> Lifecycle<Record> {
+    let mut lifecycle = Lifecycle::new();
+    for &n in ids {
+        lifecycle.register(recording(n));
+    }
+    lifecycle
+}
+```
+
+## Launch
+
+Announcing launch runs each registered check once, and tells it the trigger
+is launch. Fails if a check is skipped, run twice, told the wrong trigger, or
+not given the context announced with.
+
+```rust
+#[test]
+fn announcing_launch_runs_each_registered_check_once() {
+    let mut lifecycle = registry(&[0, 1, 2]);
+    let mut record = Record::new();
+    lifecycle.announce(&mut record, Trigger::Launch);
+    assert_eq!(record, vec![(0, Trigger::Launch), (1, Trigger::Launch), (2, Trigger::Launch)]);
+}
+```
+
+## Waking
+
+Announcing a wake runs each registered check once, told the trigger is a
+wake, and runs nothing for launch. Fails if a wake is passed on as a launch,
+or runs a check more or less than once.
+
+```rust
+#[test]
+fn announcing_a_wake_runs_each_registered_check_once() {
+    let mut lifecycle = registry(&[0, 1, 2]);
+    let mut record = Record::new();
+    lifecycle.announce(&mut record, Trigger::Wake);
+    assert_eq!(record, vec![(0, Trigger::Wake), (1, Trigger::Wake), (2, Trigger::Wake)]);
+}
+```
+
+Every announcement runs every check once more: launch, then two wakes, runs
+each check three times, once per announcement. Fails if the registry drops
+its checks after running them (a check run only at the first announcement),
+or runs a check again for an earlier announcement.
+
+```rust
+#[test]
+fn each_announcement_runs_each_check_once_more() {
+    let mut lifecycle = registry(&[0, 1]);
+    let mut record = Record::new();
+    lifecycle.announce(&mut record, Trigger::Launch);
+    lifecycle.announce(&mut record, Trigger::Wake);
+    lifecycle.announce(&mut record, Trigger::Wake);
+    assert_eq!(
+        record,
+        vec![
+            (0, Trigger::Launch),
+            (1, Trigger::Launch),
+            (0, Trigger::Wake),
+            (1, Trigger::Wake),
+            (0, Trigger::Wake),
+            (1, Trigger::Wake),
+        ]
+    );
+}
+```
+
+## Order
+
+Checks run in the order they were registered, not in any order of their
+own: ids registered 2, 0, 1 run 2, 0, 1, at launch and at a wake. Fails if
+the registry sorts its checks, runs them in reverse (a stack), or in an
+order that differs between triggers.
+
+```rust
+#[test]
+fn checks_run_in_registration_order() {
+    let mut lifecycle = registry(&[2, 0, 1]);
+    let mut record = Record::new();
+    lifecycle.announce(&mut record, Trigger::Launch);
+    lifecycle.announce(&mut record, Trigger::Wake);
+    let order: Vec<usize> = record.iter().map(|(n, _)| *n).collect();
+    assert_eq!(order, vec![2, 0, 1, 2, 0, 1]);
+}
+```
+
+## The same check each time
+
+The registry keeps the check it was given and runs that one each time, so a
+check's own state carries from one announcement to the next (a feature can
+remember, say, that its last try failed). Here a check counts its runs in
+its own state and records the count. Fails if the registry runs a fresh copy
+each time, which would record 1, 1, 1.
+
+```rust
+#[test]
+fn a_check_keeps_its_own_state_between_announcements() {
+    let mut lifecycle: Lifecycle<Vec<u32>> = Lifecycle::new();
+    let mut runs = 0;
+    lifecycle.register(move |seen: &mut Vec<u32>, _| {
+        runs += 1;
+        seen.push(runs);
+    });
+    let mut seen = Vec::new();
+    lifecycle.announce(&mut seen, Trigger::Launch);
+    lifecycle.announce(&mut seen, Trigger::Wake);
+    lifecycle.announce(&mut seen, Trigger::Wake);
+    assert_eq!(seen, vec![1, 2, 3]);
+}
+```
+
+## Nothing registered
+
+With no check registered, an announcement does nothing: the context is left
+as it was, and nothing panics. Fails if announcing needs at least one check.
+
+```rust
+#[test]
+fn with_nothing_registered_an_announcement_does_nothing() {
+    let mut lifecycle: Lifecycle<Record> = Lifecycle::new();
+    let mut record = vec![(9, Trigger::Launch)];
+    lifecycle.announce(&mut record, Trigger::Launch);
+    lifecycle.announce(&mut record, Trigger::Wake);
+    assert_eq!(record, vec![(9, Trigger::Launch)]);
+}
+```
