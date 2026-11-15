@@ -543,13 +543,15 @@ def make_handler(port):
                 self._send(200, "text/html", body.encode())
             elif path == "/keys":
                 # /keys?name=N: reports every key pressed in the page as
-                # /key?name=N&k=<key>. Two fields and a link, so Tab has
-                # somewhere to go inside the page.
+                # /key?name=N&n=<its number, from 1>&k=<key>. Two fields and
+                # a link, so Tab has somewhere to go inside the page. The
+                # reports are separate fetches, which can reach the server
+                # out of order; the number gives the order the page saw.
                 from urllib.parse import parse_qs, urlsplit
                 name = parse_qs(urlsplit(self.path).query).get("name", ["?"])[0]
                 body = (
                     f"<!doctype html><title>keys {name}</title><input id=a><input id=b><a href=#x>link</a><script>"
-                    f"document.addEventListener('keydown', (e) => fetch('/key?name={name}&k=' + "
+                    f"let n = 0; document.addEventListener('keydown', (e) => fetch('/key?name={name}&n=' + (++n) + '&k=' + "
                     "encodeURIComponent(e.key), { keepalive: true }));"
                     "</script>"
                 )

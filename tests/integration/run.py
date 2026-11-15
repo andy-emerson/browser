@@ -3247,6 +3247,18 @@ def loaded(page):
     return lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == page
 
 
+def key_reports(srv, name, a, b):
+    """The keys the /keys page `name` reported between times a and b (as the
+    server got them), in the order the page saw them (its numbers: the
+    reports are separate fetches, which can arrive out of order)."""
+    from urllib.parse import parse_qs, urlsplit
+    if a is None or b is None:
+        return []
+    got = [parse_qs(urlsplit(e["path"]).query) for e in srv
+           if e["path"].startswith(f"/key?name={name}&") and a <= e["t"] < b]
+    return [q.get("k", [""])[0] for q in sorted(got, key=lambda q: int(q.get("n", ["0"])[0]))]
+
+
 def keys_reported(name, want, after):
     """Waits for the /keys page `name` to have reported every key in `want`
     (as many times as listed; others may come too) since time `after`. Its
@@ -3319,9 +3331,7 @@ def scenario_focus_keys():
     srv = server_log()
 
     def keys(name, a, b):
-        from urllib.parse import parse_qs, urlsplit
-        return [parse_qs(urlsplit(e["path"]).query).get("k", [""])[0] for e in srv
-                if e["path"].startswith(f"/key?name={name}&") and a is not None and b is not None and a <= e["t"] < b]
+        return key_reports(srv, name, a, b)
     r, l, end = seen.get("right"), seen.get("left"), seen.get("end")
     arr = arranges(ev)
     # Controls: the pair was shown; both pages loaded; both clicks reached
@@ -3400,8 +3410,7 @@ def scenario_pane_select_keys():
     a, b = seen.get("typed"), seen.get("end")
 
     def keys(name):
-        return [e["path"].rsplit("k=", 1)[-1] for e in srv
-                if e["path"].startswith(f"/key?name={name}&") and a is not None and b is not None and a <= e["t"] < b]
+        return key_reports(srv, name, a, b)
     t = seen.get("click")
     selects = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t is not None and e["t"] > t
                and e["detail"]["message"].startswith("Select")]
