@@ -47,6 +47,14 @@ e2, the next page e3 in row e4, and so on. Pane messages name rows by row id
 
 The test-log events the scenarios read are listed under "M3: test-log
 events" below.
+
+The harness waits only on events: what the browser logs, what the test
+server is asked for, a file written, a process ending, the X server's
+reports of windows, redraws and the clipboard's owner, a process's output
+(tests/support/waiting.py, and "waiting" below). A wait's deadline only
+ends a wait that has failed. The few sleeps left are each the subject of
+their check (a notice that must still show after a while, a signal sent a
+given time after the handler exists), and say so where they are.
 """
 import contextlib
 import fcntl
@@ -1303,7 +1311,7 @@ def proc_state(pid):
     """The state letter of `pid` from /proc, or None if it is gone."""
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (FileNotFoundError, IndexError):
+    except (OSError, IndexError):  # gone, even while being read (ESRCH)
         return None
 
 
@@ -2557,6 +2565,13 @@ def scenario_test_hooks():
 #
 # T11 needs no new event: `arrange` is logged whenever the views are placed,
 # so on every divider motion that moves them. T9 and T12 need none either.
+#
+# Added for waiting on events rather than on a clock:
+#   termination-caught {}   the first thing main does: from then on a
+#            termination signal can't end the process outright
+#            (signal-at-startup sends its signal a time after it).
+#   terminal-ready {entry}  a terminal's page said it is ready: it takes
+#            input and draws the shell's output from then on.
 
 L_PAIR, R_PAIR = (300, 400), (900, 400)  # inside each half of a pair, pane closed, 1200 wide
 
@@ -5430,16 +5445,35 @@ def scenario_upload():
                            "the file chooser on screen", x=True)
         if not found:
             return
-        seen["chooser"] = found[0]
+        c = seen["chooser"] = found[0]
         seen["windows"] = visible_windows()
-        xdo("windowfocus", "--sync", seen["chooser"])
+        xdo("windowfocus", "--sync", c)
         xdo("key", "ctrl+l")
         xdo("type", "--delay", "20", str(f))
+        # The chooser checks the typed file by itself, and its Open button
+        # (and Return) works only once it has: wait for the button to be
+        # drawn enabled, its label dark (disabled, it is grey), at its
+        # place 24 px above the chooser's bottom, 25 to 75 px from its right.
+        m = re.search(r"Geometry: (\d+)x(\d+)", xdo("getwindowgeometry", c))
+        if m:
+            w, h = int(m.group(1)), int(m.group(2))
+            label = [(w - 75 + i, h - 30 + j) for i in range(0, 50, 2) for j in range(0, 12, 2)]
+            wait_until(lambda: min((sum(p) / 3 for p in XCONN.rgb(c, label) if p), default=255) < 80,
+                       "the file chooser's Open button enabled", x=True)
         xdo("key", "Return")
         wait_server(lambda p: p.startswith("/report/upload?") or p == "/report/upload-none", "the page's report of the file")
         wait_until(lambda: "Select File" not in visible_windows(), "the file chooser to close", x=True)
         seen["after"] = visible_windows()
-    run_browser("https://public.test:8443/upload", ms=16000, during=drive, stop_after=True)
+    # The chooser starts in the folder the browser runs in, as GTK's
+    # startup-mode 'cwd' setting says, rather than in its Recent view:
+    # switching from Recent to a folder, which Ctrl+L does, finishes later,
+    # and loses the first keys typed meanwhile, with nothing to say when it
+    # has finished.
+    cfg = WORK / f"gsettings-{time.time_ns()}"
+    (cfg / "glib-2.0" / "settings").mkdir(parents=True)
+    (cfg / "glib-2.0" / "settings" / "keyfile").write_text("[org/gtk/settings/file-chooser]\nstartup-mode='cwd'\n")
+    run_browser("https://public.test:8443/upload", ms=16000, during=drive, stop_after=True,
+                extra={"GSETTINGS_BACKEND": "keyfile", "XDG_CONFIG_HOME": str(cfg)})
     got = reports("upload")
     check("upload: control: the click on the file input reached the page",
           any(p == "/report/upload-clicked" for p, _ in got), got)
