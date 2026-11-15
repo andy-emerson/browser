@@ -1005,32 +1005,37 @@ def scenario_ui():
         # Type an address (type_address clicks the field first: the launch
         # shows the empty view, D54, and the field may not have the keyboard).
         one, two = "http://localhost:8080/typed-one", "http://localhost:8080/typed-two"
+        last = {"t": time.time()}
         type_and_wait(wid, "localhost:8080/typed-one")
+        last["t"] = time.time()
         type_and_wait(wid, "localhost:8080/typed-two")
         screenshot("ui-2-typed")
 
-        def press(x, name, url):
-            # A button of the bar; then its message, and the load it starts.
-            t = time.time()
+        def press(x, name, url, shown):
+            # A button of the bar, once the bar shows the page `shown` (since
+            # the step before); then its message, and the load it starts.
+            bar_shows(shown, after=last["t"])
+            t = last["t"] = time.time()
             xdo("mousemove", "--window", wid, x, "22", "click", "1")
             if logged(is_event("chrome-message", message=name), f"the bar's {name}", after=t):
                 finished(url, after=t)
         # Back (the second button; the first is the menu).
-        press("62", "Back", one)
+        press("62", "Back", one, two)
         screenshot("ui-3-back")
         # Forward (the third button).
-        press("100", "Forward", two)
+        press("100", "Forward", two, one)
         # A public page, then back to the local app (the user's own action).
+        last["t"] = time.time()
         type_and_wait(wid, "public.test:8443/public-page")
-        press("62", "Back", two)
+        press("62", "Back", two, "https://public.test:8443/public-page")
         # Not an address.
         type_and_wait(wid, "hello")
         screenshot("ui-4-notice")
         # Activating the field shows the whole URL as editable text: End,
-        # then a suffix, then Return sends the URL with the suffix. The keys
-        # reach the bar after the click, in order, so the field is active.
+        # then a suffix, then Return sends the URL with the suffix (the keys
+        # once the field is active, see click_field).
         t = time.time()
-        xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+        click_field(wid)
         xdo("key", "End")
         xdo("type", "--delay", "20", "?edited")
         xdo("key", "Return")
@@ -1070,12 +1075,27 @@ def scenario_ui():
     # screenshot ui-5-resized shows where it actually is.
 
 
-def type_address(wid, text):
-    """Clicks the address field and types `text`, then Return. No wait is
-    needed between them: the X server delivers the click and the keys to
-    the bar's view in order, and its page activates the field on the click
-    before it handles the keys."""
+FIELD_STRIP = [(x, 22) for x in range(170, 330, 2)]  # the field's left part, clear of any notice (window coordinates)
+
+
+def click_field(wid):
+    """Clicks the address field and waits for the screen to show it
+    activated (see type_address)."""
+    before = XCONN.rgb(wid, FIELD_STRIP)
     xdo("mousemove", "--window", wid, "400", "22", "click", "1")
+    shows(lambda: XCONN.rgb(wid, FIELD_STRIP), lambda v: v != before, "the address field activated by the click")
+
+
+def type_address(wid, text):
+    """Clicks the address field and types `text`, then Return. The keys are
+    typed once the screen shows the field activated by the click (its left
+    part redrawn: the address shown selected, or the empty field's hint):
+    WebKit sends a view's mouse events and its keys in separate queues, the
+    mouse's waiting for the page to have handled the one before, so keys
+    typed at once overtook the click whenever the bar's page was busy (seen
+    after a refused address: the keys reached the inactive field, and were
+    lost)."""
+    click_field(wid)
     xdo("type", "--delay", "15", text)
     xdo("key", "Return")
 
@@ -2601,9 +2621,32 @@ def is_event(name, **detail):
 
 
 def bar_ready():
-    """Waits for the bar's page to say it is ready (it then takes clicks and
-    keys, and is sent its state)."""
-    return logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Ready", "the bar to be ready")
+    """Waits for the bar's page to say it is ready and to have run the state
+    the browser then sends it (`bar-updated`), and for the pane's page to
+    say it is ready too: until the pane's page has loaded, its view may take
+    the keyboard from the bar. The bar then takes clicks and keys."""
+    ready = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Ready", "the bar to be ready")
+    return ready and bar_updated(ready["t"]) and \
+        logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready", "the pane to be ready")
+
+
+def bar_updated(after):
+    """Waits for the bar's page to have run a state the browser sent it at
+    or after time `after` (`bar-updated`, logged once the page has run it).
+    The page runs a state some time after it is sent; a click or keys that
+    reach it before then act on its old state (seen: a click on Back found
+    it disabled, keys typed after a refused address were lost)."""
+    return logged(is_event("bar-updated"), "the bar to run its new state", after=after)
+
+
+def bar_shows(url, after=None):
+    """Waits for the browser to send the bar its state for `url`, loaded
+    (an `address` event: url, not loading), and for the bar's page to have
+    run it: its buttons are then as that state says (Back enabled when the
+    page can go back), for a click on them."""
+    shown = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url and e["detail"]["loading"] is False,
+                   f"the bar to show {url}, loaded", after)
+    return shown and bar_updated(shown["t"])
 
 
 def finished(url, after=None):
@@ -3520,21 +3563,22 @@ def focused_history_run():
         if not hit:
             return
 
-        def press(button, name, url):
+        def press(button, name, url, shown):
+            bar_shows(shown)
             t = time.time()
             xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS[button]), "click", "1")
             xdo("mousemove", "--window", wid, "600", "500")
             if wait_for(before, is_event("chrome-message", message=name), f"the bar's {name}", after=t):
                 wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
                          and e["detail"]["url"] == url, f"{url} to load after {name}", after=t)
-        press("back", "Back", H_B1)
-        press("forward", "Forward", H_B2)
-        press("reload", "Reload", H_B2)
+        press("back", "Back", H_B1, H_B2)
+        press("forward", "Forward", H_B2, H_B1)
+        press("reload", "Reload", H_B2, H_B2)
         t = time.time()
         xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
         wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == H_A2,
                  "the click to focus e1, and the bar to show its page", after=t)
-        press("back", "Back", H_A1)
+        press("back", "Back", H_A1, H_A2)
     log = run_browser(None, ms=18000, data_dir=data, during=drive, stop_after=True, extra=script(*steps))
     return events(log), seen
 
@@ -5885,6 +5929,15 @@ def start_display():
     xvfb.displayfd = r  # left open: Xvfb exits if the pipe's reader goes
     XENV["DISPLAY"] = X_ENV["DISPLAY"] = DISPLAY
     XCONN = waiting.X(DISPLAY)
+    # The pointer and the keyboard xdotool drives are XTEST's devices. The
+    # first event from one of them switches the X server's core device to
+    # it, which a GTK program then handles; keys typed into the browser just
+    # after that first switch were lost (seen: every first launch on a new
+    # display, when nothing had moved the pointer yet). One move and one key
+    # here, before any browser runs, make the switch once; with -noreset no
+    # other device ever takes over.
+    xdo("mousemove", "0", "0")
+    xdo("key", "shift")
     return xvfb
 
 

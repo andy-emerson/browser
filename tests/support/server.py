@@ -170,7 +170,7 @@ try { new WebSocket("ws://localhost:8080/sub/ws-local-own"); } catch (e) {}
     "/closer": """<!doctype html><title>closer</title><script>
 addEventListener('load', () => setTimeout(() => {
   window.close();
-  new Image().src = 'https://public.test:8443/report/close-called';
+  fetch('https://public.test:8443/report/close-called', { keepalive: true }).catch(() => {});
 }, 300));</script>""",
     "/bridge-probe": """<!doctype html><title>bridge probe</title><script>
 const kinds = [typeof window.ipc, typeof (window.webkit && window.webkit.messageHandlers),

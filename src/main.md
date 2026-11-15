@@ -1330,7 +1330,8 @@ impl Browser {
 the UI says it is unchanged. What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
 is loading, and whether back and forward are possible; and from its running
-view, whether it was asked for an address.
+view, whether it was asked for an address. The state reaches the bar's page
+as a script (`update_bar`, below).
 
 ```rust
 impl Browser {
@@ -1351,8 +1352,26 @@ impl Browser {
                 "loading": state.loading,
             },
         );
-        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.update({json});"));
+        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"));
     }
+}
+```
+
+The bar's page runs the script some time after it is sent, and until then
+it still has its old state: a click on Back, say, may find it disabled.
+So the tests are told when the page has run it: with logging on (a
+test-hooks build run by the tests), the script is sent with a callback,
+which logs `bar-updated` once the page has run it. Otherwise it is sent
+as it is, and a plain build only ever does that.
+
+```rust
+fn update_bar(bar: &WebView, script: &str) {
+    #[cfg(feature = "test-hooks")]
+    if testlog::enabled() {
+        let _ = bar.evaluate_script_with_callback(script, |_| testlog::event!("bar-updated", {}));
+        return;
+    }
+    let _ = bar.evaluate_script(script);
 }
 ```
 
