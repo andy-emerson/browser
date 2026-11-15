@@ -1189,9 +1189,9 @@ pub struct PaneRow {
 ```
 
 A page has its id, its title, a `detail` line (the page's host, "Local
-file" for a `file:` page, "Empty" for a page with no address yet, or
-"Terminal" for a terminal), and whether it
-is running, which the pane shows as a dot.
+file" for a `file:` page, "Empty" for any other page with no host, or
+"Terminal" for a terminal), and whether it is running, which the pane
+shows as a dot.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1348,10 +1348,10 @@ the same notice twice still shows. The address is split for display by
 
 `pane` is the pane's state: every row, with its folder, whether it is
 selected, and its pages; and the pane's notice. Each page has its title, a
-detail line (the page's host; "Local file" for a `file:` page, which has
-no host, so that it doesn't read as a page with nothing loaded (D90);
-"Empty" for any other page with no host; or "Terminal") and whether it has a running view, which only main knows
-(`running`).
+detail line (the page's host; "Local file" for any `file:` page, whatever
+its host, so that it doesn't read as a page with nothing loaded (D90);
+"Empty" for any other page with no host; or "Terminal") and whether it
+has a running view, which only main knows (`running`).
 
 ```rust
 impl Ui {
