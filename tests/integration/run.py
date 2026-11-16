@@ -728,15 +728,16 @@ def scenario_popups_and_fullscreen():
 # Dialogs show over the page that asked, never as a row (as WebKit shows
 # them, D114).
 #
-# No new test-log event or hook: what the scenarios read is already logged.
-#   pane          the rows, in order, and each page's `running` (a new row
-#                 and where it sits; a waiting page is listed, not running)
-#   arrange       `selected` and `running` (the opener's row stays selected
-#                 while a waiting row waits)
-#   entry-opened  a page's view was built (a waiting page has none until
-#                 it is selected)
+# What the scenarios read from the test log (no hook of their own):
+#   pane          the rows, in order (a new row and where it sits; a row
+#                 gone once its page closes itself)
+#   arrange       `selected`, `shown` and `running` (a new row shown at
+#                 once; the opener still running, off screen)
+#   entry-opened  a page's view was built (a new page's at once, with no
+#                 select)
+#   entry-stopped a page's view was dropped (a page that closed itself)
 #   new-window-refused  the browser refused a new page (what the code
-#                 before M4 did to every pop-up)
+#                 before M4 did to every pop-up; none now)
 # and from outside the browser: the test server's log (what was asked
 # for, with which cookies and credentials, and the pages' reports), the
 # display's window list (no new window) and the screen's pixels (a dialog
@@ -949,8 +950,9 @@ def scenario_popup_blank():
     """D126: a target=_blank link, and window.open with noopener, each on a
     left click, open at once as a new row after the opener's, shown.
 
-    Not checked: a page asking for its new page to open in the background
-    (D126: that row would wait); no run here asks for one."""
+    A page can't ask for its new page in the background: neither engine
+    says so when the page is made, so every row a page opens is shown at
+    once."""
     popup_opens_run("target=_blank link",
                     "https://public.test:8443/link?to=https%3A%2F%2Fother.test%3A8443%2Fopener-check%3Fname%3Dblank"
                     "&target=_blank", "/opener-check?name=blank", "/report/link-clicked")
@@ -986,7 +988,7 @@ def open_link_in_new_window(st, opener_url):
     return t
 
 
-def scenario_popup_waits():
+def scenario_popup_menu():
     """D142: the right-click menu over a link is WebKit's own, and its "Open
     Link in New Window" makes a new row after the page's, shown and loaded
     at once (D126), as a page's new page does. The link has no target: a
@@ -7260,7 +7262,7 @@ SCENARIOS = {
     "popups": scenario_popups_and_fullscreen,
     "popup-signin": scenario_popup_signin,
     "popup-blank": scenario_popup_blank,
-    "popup-waits": scenario_popup_waits,
+    "popup-menu": scenario_popup_menu,
     "dialogs": scenario_dialogs,
     "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,
