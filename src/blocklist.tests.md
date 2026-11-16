@@ -170,6 +170,39 @@ fn a_document_filter_still_converts() {
 }
 ```
 
+## A pattern that reduces to nothing
+
+A pattern that is empty once its wildcards (`*`) and a trailing separator
+(`^`) are dropped matches any address. Brave writes it as an empty
+`url-filter`, which WebKit refuses, and with it the whole rule set. Ours
+writes "any address", `^https?://`, as it already does for a filter with no
+pattern at all (D125), a known difference from Brave; the rest of each rule
+is Brave's.
+
+This fails if any of these gives an empty `url-filter`, or anything but
+Brave's rules with "any address" in it.
+
+```rust
+#[test]
+fn a_pattern_that_reduces_to_nothing_means_any_address() {
+    for (filter, rules) in [
+        ("^$image", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","resource-type":["image"]}},FP]"#),
+        ("*^", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},FP]"#),
+        ("^*", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},FP]"#),
+        ("@@^$image", r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^https?://","resource-type":["image"]}},FP]"#),
+    ] {
+        same_as_brave(&[filter], &rules.replace("FP", FP_DOCUMENTS));
+    }
+}
+```
+
+The first-party document exception every list with a network rule ends
+with, as Brave writes it.
+
+```rust
+const FP_DOCUMENTS: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}"#;
+```
+
 ## Site names WebKit can't read
 
 WebKit compiles a rule set all or nothing, so one rule it refuses switches
