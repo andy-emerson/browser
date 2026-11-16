@@ -3655,3 +3655,22 @@ fn the_open_downloads_list_makes_the_bar_taller() {
     assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
 }
 ```
+
+A download's file name is plain only if it names a file directly in its
+folder: not empty, not `.` or `..`, and with no separator, or a NUL, in
+it. Trailing separators and `.` are what a path can carry while its
+parent still reads as the folder, so they are tried too (D123). This
+fails if any of these is let through, or a plain name refused.
+
+```rust
+#[test]
+fn a_plain_file_name_is_one_name_in_its_folder() {
+    use std::ffi::OsStr;
+    for plain in ["a.txt", "download", "download (1)", " (1)..", ".hidden", "a..b", "ub_ctl_[31m-red.txt"] {
+        assert!(plain_file_name(OsStr::new(plain)), "{plain:?}");
+    }
+    for not in ["", ".", "..", "x/", "x/.", "./x", "a/b", "/", "a\0b"] {
+        assert!(!plain_file_name(OsStr::new(not)), "{not:?}");
+    }
+}
+```

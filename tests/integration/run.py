@@ -6807,6 +6807,13 @@ def dl_url(kind, name, size=4096, fill="x", **q):
     return f"https://public.test:8443/dl/{kind}?" + urlencode({"name": name, "size": size, "fill": fill, **q})
 
 
+def dl_noise(size):
+    """The bytes the server sends for a `noise=1` download of `size` bytes
+    (server.py's noise): bytes that don't compress."""
+    import hashlib
+    return b"".join(hashlib.sha256(str(i).encode()).digest() for i in range(size // 32 + 1))[:size]
+
+
 def dl_body(fill, size):
     """The bytes the server sends for a download of `size` bytes filled with `fill`."""
     return (fill.encode() * (size // len(fill) + 1))[:size]
@@ -7000,6 +7007,15 @@ def scenario_downloads():
         # 6. A download that fails.
         out["items"]["broken"] = download(st, dl_url("broken", "broken.bin", 100000, "F", first=20000),
                                           "a download cut off", end=("failed",))
+        # 6b. Compressed downloads (D128): the promised length is of the
+        # compressed bytes, so it says nothing about the file's size. The
+        # slow download, waited for by id, is marked seen first, so that
+        # `download` waits for these.
+        DL_SEEN.add((out["items"].get("slow") or {}).get("id"))
+        out["items"]["gzip"] = download(st, dl_url("gzip", "packed.bin", 20000, noise="1"), "a gzip download, whole",
+                                        end=("finished", "failed"))
+        out["items"]["gzip-cut"] = download(st, dl_url("gzip", "packed-cut.txt", 200000, "Q", cut="1"),
+                                            "a gzip download cut off", end=("finished", "failed"))
         # 7. The button in the other states.
         handled(st, "bar", {"type": "toggle-pane"})
         button_seen(st, "the pane open", 1200, out["button"])
@@ -7053,8 +7069,8 @@ def scenario_downloads():
         for i in dl_items(d):
             if i.get("id") not in started:
                 started.append(i.get("id"))
-    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + 3}), newest first",
-          len(started) == 3 + len(hostile) + 3 and [i.get("id") for i in items] == started[::-1],
+    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + 5}), newest first",
+          len(started) == 3 + len(hostile) + 5 and [i.get("id") for i in items] == started[::-1],
           ([i.get("name") for i in items], started))
     part = out.get("part") or {}
     check(f"{label}: progress: a running download shows bytes received part way, of its total",
@@ -7105,6 +7121,16 @@ def scenario_downloads():
           file_text(folder / "cancel.bin") != dl_body("C", SLOW), (folder / "cancel.bin").exists())
     broken = out["items"].get("broken") or {}
     check(f"{label}: a download cut off is listed failed", broken.get("state") == "failed", broken)
+    gz = out["items"].get("gzip") or {}
+    check(f"{label}: a gzip download that arrived whole is listed finished, the file whole and decoded",
+          gz.get("state") == "finished" and file_text(gz.get("path")) == dl_noise(20000), gz)
+    gcut = out["items"].get("gzip-cut") or {}
+    for what, it in [("whole", gz), ("cut off", gcut)]:
+        shown = [i.get("total") for d in lists for i in dl_items(d) if it.get("id") and i.get("id") == it.get("id")]
+        check(f"{label}: a gzip download ({what}) shows no total: its promised length is of the compressed bytes",
+              it != {} and shown != [] and all(t is None for t in shown), sorted(set(map(str, shown))))
+    print(f"     (reported, not checked) a gzip download cut off ends {gcut.get('state')!r}, "
+          f"{gcut.get('received')} bytes, the file {'there' if gcut.get('path') and Path(gcut['path']).exists() else 'not there'}")
     bid = broken.get("id") or next((i.get("id") for d in lists for i in dl_items(d) if i.get("name") == "broken.bin"),
                                    None)
     shown = [i.get("state") for d in lists for i in dl_items(d) if bid and i.get("id") == bid]

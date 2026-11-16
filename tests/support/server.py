@@ -467,6 +467,13 @@ def pdf_bytes():
     return bytes(out)
 
 
+def noise(size):
+    """`size` bytes that don't compress, the same every time: SHA-256 of
+    each counter in turn."""
+    import hashlib
+    return b"".join(hashlib.sha256(str(i).encode()).digest() for i in range(size // 32 + 1))[:size]
+
+
 _gates = {}
 _gates_lock = threading.Lock()
 
@@ -600,6 +607,14 @@ def make_handler(port):
                           so the harness can wait for that.
             /dl/broken    `first` bytes of the promised `size`, then the
                           connection is closed: a download that fails.
+            /dl/gzip      the file gzip-compressed, sent with
+                          Content-Encoding: gzip and the compressed length
+                          as its Content-Length; with `cut=1`, only the
+                          first half of the compressed bytes, then the
+                          connection is closed (D128). With `noise=1` the
+                          file is `noise(size)` instead of `fill` repeated:
+                          bytes that don't compress, so the compressed
+                          length is larger than the file.
             /dl/release   lets /dl/slow?gate=<gate> go on."""
             from urllib.parse import parse_qs, quote, urlsplit
             q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
@@ -610,10 +625,26 @@ def make_handler(port):
             name = q.get("name", "file.bin")
             size = int(q.get("size", "1000"))
             fill = q.get("fill", "x").encode() or b"x"
-            body = (fill * (size // len(fill) + 1))[:size]
+            body = noise(size) if q.get("noise") == "1" else (fill * (size // len(fill) + 1))[:size]
             first = min(int(q.get("first", str(size))), size)
             disposition = (f"attachment; filename*=UTF-8''{quote(name, safe='')}" if q.get("star") == "1"
                            else f'attachment; filename="{name}"')
+            if path == "/dl/gzip":
+                import gzip
+                packed = gzip.compress(body, mtime=0)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", disposition)
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(packed)))
+                self.end_headers()
+                if q.get("cut") == "1":
+                    self.wfile.write(packed[:len(packed) // 2])
+                    self.wfile.flush()
+                    self.close_connection = True
+                else:
+                    self.wfile.write(packed)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", disposition)
