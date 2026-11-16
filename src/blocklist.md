@@ -96,7 +96,13 @@ What we changed, and why:
   `esports.|gg`, `(x.com`, `a[z-a.com` and an empty one (from `~,##.ad`),
   and one such
   line makes WebKit refuse the whole set, switching blocking off. Here that
-  filter is unconvertible (`SiteNameWebKitCantRead`).
+  filter is unconvertible (`SiteNameWebKitCantRead`), except for an
+  exception name (`~name`, which becomes `unless-domain`): that name is
+  dropped and the filter kept (D134), with no `unless-domain` if none is
+  left, since WebKit could never match the name anyway. So EasyPrivacy's
+  `||0.0.0.0^` and `||[::]^` filters convert without `~[::1]` and `~[::]`.
+  The names of a `#@#` filter aren't exceptions in this sense and still
+  refuse it.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -1872,7 +1878,11 @@ first `domain=` after the first `$`, up to the next comma. Negated ones go
 to `unless-domain`, the others to `if-domain`, each lowercased, as
 punycode, with `*` first for subdomains. Regular expressions are dropped,
 and a list of nothing but them refuses the filter. Both kinds together
-can't be a WebKit rule.
+can't be a WebKit rule. An exception WebKit can't read as a site name is
+dropped (D134): WebKit could never match it, so the rule means in WebKit
+what Brave's does, and if none is left the rule has no exceptions; an
+"only on" name WebKit can't read refuses the filter (D120), since dropping
+it would widen the filter.
 
 The fix for Brave's crash is here: Brave unwrapped the punycode form,
 assuming parsing had checked the domain, and parsing doesn't. A domain with
@@ -1924,7 +1934,8 @@ fn from_options(v: &NetworkFilter) -> Result<(Option<Vec<String>>, Option<Vec<St
     if any_invalid && if_domain.is_empty() && unless_domain.is_empty() {
         return Err(Unconvertible::FromNotSupported);
     }
-    if !if_domain.iter().chain(&unless_domain).all(|name| webkit_reads_site_name(name)) {
+    unless_domain.retain(|name| webkit_reads_site_name(name));
+    if !if_domain.iter().all(|name| webkit_reads_site_name(name)) {
         return Err(Unconvertible::SiteNameWebKitCantRead);
     }
 
@@ -2065,7 +2076,12 @@ again from the line and written as punycode; a site IDNA refuses is
 dropped, as Brave drops it (which leaves a rule that had only such sites
 applying everywhere). Entities and AdGuard's regular expressions can't be
 WebKit sites, so a filter with only those is refused, and so is a filter
-with a site name WebKit can't read (D120). A selector WebKit can't parse
+with a site name WebKit can't read (D120), except that an exception
+(`~name`) WebKit can't read is dropped instead (D134). The names of a
+`#@#` filter are not exceptions in that sense: they become `unless-domain`
+only because Brave writes "undo hiding here" as "hide everywhere except
+here", and dropping one would hide everywhere, so they refuse it. A
+selector WebKit can't parse
 needs no check here: WebKit skips that one rule and keeps the rest
 (`ContentExtensionParser.cpp`, `loadAction`). An exception
 (`#@#`) becomes the same hiding rule with its sites in `unless-domain`:
@@ -2098,7 +2114,8 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
     if any_unsupported && hostnames_vec.is_empty() && not_hostnames_vec.is_empty() {
         return Err(Unconvertible::CosmeticEntitiesUnsupported);
     }
-    if !hostnames_vec.iter().chain(&not_hostnames_vec).all(|name| webkit_reads_site_name(name)) {
+    not_hostnames_vec.retain(|name| webkit_reads_site_name(name));
+    if !hostnames_vec.iter().all(|name| webkit_reads_site_name(name)) {
         return Err(Unconvertible::SiteNameWebKitCantRead);
     }
 
