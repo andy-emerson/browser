@@ -117,6 +117,12 @@ What we changed, and why:
   (`^https?://` for HTTP and HTTPS), as a filter with no pattern already
   is; see `url_filter`. Patterns that leave anything behind keep Brave's
   expression (`|^` gives `^`, `^|` and `*^|` give `$`, `**^` gives `.*`).
+- **A separator in the middle is a separator** (D146). In a pattern, `^`
+  means any character but a letter, a digit or `_ - . %`. Brave drops a
+  trailing `^`, as here, but writes one in the middle as a literal caret,
+  `\^`, which no address has, so those filters never match (73 of
+  EasyList's rules and 306 of EasyPrivacy's today). Here it is the
+  character class `[^a-zA-Z0-9_.%-]`; see `url_filter_part`.
 - **A filter with a NUL is skipped** (D129). WebKit cuts a pattern off at
   a NUL (U+0000) and refuses the whole rule set; Brave writes the NUL into
   the rule. Here a line with a NUL anywhere is skipped; see `parse_filter`.
@@ -1762,8 +1768,14 @@ fn can_match(v: &NetworkFilter) -> Result<(), Unconvertible> {
 A network filter's pattern becomes the URL's regular expression (Brave's
 `TryFrom<NetworkFilter> for CbRuleEquivalent`). A trailing `^` is dropped,
 the expression's special characters are escaped, and `*` becomes `.*`
-(Brave did these three with regular expressions). A `||` hostname matches
-the host or any subdomain, after any scheme.
+(Brave did these three with regular expressions). A `^` anywhere else is a
+separator: any character but a letter, a digit or `_ - . %` (it can't be
+the end of the address there, since more pattern follows). Brave escaped
+it to a literal caret, which no address has, so those filters never
+matched; here it is that character class (D146), which WebKit's
+regular-expression subset accepts (an inverted class of ASCII ranges and
+characters). A `||` hostname matches the host or any subdomain, after any
+scheme.
 
 ```rust
 fn escape_special_chars(s: &str) -> String {
@@ -1777,8 +1789,11 @@ fn escape_special_chars(s: &str) -> String {
     escaped
 }
 
+const SEPARATOR: &str = "[^a-zA-Z0-9_.%-]";
+
 fn url_filter_part(part: &str) -> String {
-    escape_special_chars(part.strip_suffix('^').unwrap_or(part)).replace('*', ".*")
+    let part = part.strip_suffix('^').unwrap_or(part);
+    part.split('^').map(|piece| escape_special_chars(piece).replace('*', ".*")).collect::<Vec<_>>().join(SEPARATOR)
 }
 ```
 

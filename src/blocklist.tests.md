@@ -170,6 +170,54 @@ fn a_document_filter_still_converts() {
 }
 ```
 
+## A separator in the middle of a pattern
+
+In a filter, `^` is a separator: any character but a letter, a digit or
+`_ - . %`, or the end of the address. Brave writes a trailing `^` as
+nothing (the end of what the pattern says), and that is kept. But it writes
+a `^` in the middle as a literal caret, `\^`, which no address has, so those
+filters never match. Ours writes it as the separator it means, the
+character class `[^a-zA-Z0-9_.%-]` (D146), a known difference from Brave.
+(In the middle, a separator can't be the end of the address, since more of
+the pattern follows.)
+
+`matches` says whether the first rule a filter converts to matches an
+address, by its `url-filter` as a regular expression.
+
+```rust
+fn matches(filter: &str, address: &str) -> bool {
+    let rules = convert(&[filter]);
+    let url_filter = &rules.first().unwrap_or_else(|| panic!("{filter} converts")).trigger.url_filter;
+    regex::Regex::new(url_filter).unwrap_or_else(|e| panic!("{url_filter}: {e}")).is_match(address)
+}
+```
+
+A separator in the middle matches a `/`, and not a letter. This fails if
+`||other.test^*/ub-ads/` misses an image under `/x/ub-ads/`, or if
+`||a.com^b` matches the host `a.comb`.
+
+```rust
+#[test]
+fn a_separator_in_the_middle_matches_a_separator() {
+    assert!(matches("||other.test^*/ub-ads/", "https://other.test/x/ub-ads/a.png"));
+    assert!(matches("||a.com^b", "https://a.com/b"));
+    assert!(!matches("||a.com^b", "https://a.comb/"));
+}
+```
+
+The rest of the rule is Brave's. This fails if the separator is written
+any other way, or a trailing `^` stops being dropped.
+
+```rust
+#[test]
+fn a_separator_in_the_middle_is_a_character_class() {
+    same_as_brave(
+        &["||ads.example^*/track?^"],
+        &format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-].*/track\\?"}}}},{FP_DOCUMENTS}]"#),
+    );
+}
+```
+
 ## A pattern that reduces to nothing
 
 Some patterns made only of wildcards (`*`) and separators (`^`) come out
@@ -428,7 +476,8 @@ Each filter here is converted on its own and compared with what Brave's
 EasyPrivacy, and the kinds the converter skips:
 
 - **Blocking** filters: a domain anchor (`||`), a path, a start anchor
-  (`|`), an end anchor, wildcards and separators (`*`, `^`), and capitals.
+  (`|`), an end anchor, wildcards and trailing separators (`*`, `^`), and
+  capitals. (A separator in the middle is ours, not Brave's: see below.)
 - **Exceptions** (`@@`), which become `ignore-previous-rules`.
 - **Party:** `$third-party`, `$~third-party` and `$1p`, `$3p`.
 - **Domains:** `$domain=` with one or more domains, negated ones, both kinds
@@ -497,7 +546,6 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"/^https?:\/\/[a-z]+\.example\/ad/"#, r#"[]"#),
     (r#"/banner[0-9]+\.gif/$image"#, r#"[]"#),
     (r#"/ad-*.js^$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad-.*\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"||ads.example^*/track?"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\^.*/track\\?"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"ws://ads.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"ws://ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=/news\.example/"#, r#"[]"#),
     (r#"##.ad-banner"#, r#"[{"action":{"type":"css-display-none","selector":".ad-banner"},"trigger":{"url-filter":".*"}}]"#),
@@ -625,7 +673,10 @@ as Brave's 0.13.5 writes for them, in the same order, less the rules of
 filters with an "only on" site name WebKit can't read, which ours skips
 (D120), and with exception names WebKit can't read dropped from
 `unless-domain` (D134). `readable_by_webkit` and `trim_exceptions` do that
-to Brave's rules. Today nothing is dropped, and two rules are trimmed:
+to Brave's rules, and `brave_separators` writes each literal caret in
+Brave's expressions as the separator class ours writes (D146).
+Today nothing is dropped, 73 of EasyList's rules and 306 of EasyPrivacy's
+have a separator rewritten (`SEPARATORS`), and two rules are trimmed:
 EasyPrivacy's `||0.0.0.0^` and `||[::]^` filters (its lines 14192 and
 14193) lose `~[::1]` and `~[::]`, which WebKit reads as classes. The test
 asserts exactly which rules are dropped and which trimmed, of what
@@ -638,8 +689,9 @@ ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
 lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.
 Each list is converted on its own, as the reference was.
 
-This fails if the folder is missing (naming the script), if the rules
-dropped or trimmed from Brave's for either list aren't exactly those in
+This fails if the folder is missing (naming the script), if the number of
+rules with a separator in the middle isn't that in `SEPARATORS`, if the
+rules dropped or trimmed from Brave's for either list aren't exactly those in
 `DROPPED` and `TRIMMED` (naming both sets), or if any rule of either list
 differs, naming the first one that does. It also fails if a
 list converts to few rules, so a fixture that isn't really a list can't
@@ -650,6 +702,8 @@ of those trimmed, with the names trimmed from each.
 
 ```rust
 const DROPPED: &[(&str, &[&str])] = &[("easylist", &[]), ("easyprivacy", &[])];
+
+const SEPARATORS: &[(&str, usize)] = &[("easylist", 73), ("easyprivacy", 306)];
 
 const TRIMMED: &[(&str, &[(&str, &[&str])])] = &[
     ("easylist", &[]),
@@ -671,6 +725,40 @@ fn readable_by_webkit(rule: &Value) -> bool {
         Some(Value::Array(names)) => names.iter().all(|n| n.as_str().is_some_and(webkit_reads_site_name)),
         _ => true,
     }
+}
+```
+
+`brave_separators` rewrites each escaped caret (`\^`, read escape by
+escape, so an escaped backslash before a `^` isn't one) in a rule's
+`url-filter` as the separator class, and says whether it rewrote any.
+
+```rust
+fn brave_separators(rule: &mut Value) -> bool {
+    let Some(url_filter) = rule["trigger"]["url-filter"].as_str() else {
+        return false;
+    };
+    let mut out = String::new();
+    let mut chars = url_filter.chars();
+    let mut changed = false;
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('^') => {
+                out.push_str("[^a-zA-Z0-9_.%-]");
+                changed = true;
+            }
+            Some(next) => {
+                out.push('\\');
+                out.push(next);
+            }
+            None => out.push('\\'),
+        }
+    }
+    rule["trigger"]["url-filter"] = Value::String(out);
+    changed
 }
 ```
 
@@ -713,6 +801,9 @@ fn the_current_lists_convert_as_brave_does() {
         let expected = DROPPED.iter().find(|(n, _)| *n == name).map(|(_, d)| d.to_vec()).unwrap_or_default();
         assert_eq!(dropped, expected, "{name}: the rules dropped from Brave's as unreadable by WebKit (left) aren't the expected ones (right)");
         let mut brave = brave;
+        let separators = brave.iter_mut().map(brave_separators).filter(|&changed| changed).count();
+        let expected = SEPARATORS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c).unwrap_or(0);
+        assert_eq!(separators, expected, "{name}: the rules with a separator in the middle (left) aren't the expected number (right)");
         let trimmed: Vec<(String, Vec<String>)> = brave
             .iter_mut()
             .filter_map(|r| {
@@ -735,7 +826,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {} rules, the same as Brave's less the {} and trimmed the {} expected", ours.len(), dropped.len(), trimmed.len());
+        println!("{name}: {} rules, the same as Brave's less the {} dropped, {} with separators and {} trimmed expected",
+                 ours.len(), dropped.len(), separators, trimmed.len());
     }
 }
 ```
