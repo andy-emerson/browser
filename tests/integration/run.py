@@ -6918,7 +6918,11 @@ def wheel(wid, run, keys=False):
     animates a wheel scroll over several frames, and fires scrollend at its
     end). Returns {wheel_scrolls, measure}."""
     if keys:
-        xdo("key", "Next")
+        # Held until the page has scrolled, as a person's key press is:
+        # a key's scroll can begin after a quick release.
+        xdo("keydown", "Next")
+        anchor_report(run, "scroll")
+        xdo("keyup", "Next")
     else:
         xdo("click", "--repeat", "3", "5")
     if not anchor_report(run, "scroll") or not anchor_report(run, "scrollend") or not release(run, "measure"):
@@ -6926,10 +6930,30 @@ def wheel(wid, run, keys=False):
     return {"wheel_scrolls": len(anchor_reports(run, "scroll")), "measure": anchor_report(run, "measure")}
 
 
-def anchor_swap_run(mode="ask-swap", then=None):
+def visit_frame(wid, run):
+    """Moves the pointer into the ask-cover frame (#ff, 370..490 px in the
+    page) in two motions, each awaited in the frame's report of it, so the
+    frame has had the pointer and learned its link."""
+    y = 44 + 430
+    for x in (ANCHOR_POINT[0] - 1, ANCHOR_POINT[0]):
+        seen = len(anchor_reports(run, "fmove"))
+        xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        if not wait_until(lambda: any(num(q, "fx") == x for q in anchor_reports(run, "fmove")[seen:]),
+                          f"the frame's report of the pointer at x {x}", alive=CURRENT.get("proc")):
+            return False
+    return True
+
+
+def anchor_swap_run(mode="ask-swap", then=None, shape="", before=None, still=False, ad=False):
     """D135: one run of /anchor?mode=ask-swap (or ask-swap-frame, the link
     in an embedded frame; or ask-reopen then ask-swap, after the page
-    rewrote itself with document.open()). The pointer is moved onto the
+    rewrote itself with document.open(); with `still`, the pointer is left
+    where it is through the rewrite, and with `ad` the rewritten page has
+    the link in the button's place). With `shape`, of /anchor-<shape>.
+    With `before`, the user does something first: "key", a click (to give
+    the page the focus) and a key that scrolls nothing; "wheelup", a wheel
+    up at the page's top, which scrolls nothing. With ask-cover the pointer
+    first visits the frame below the button. The pointer is moved onto the
     button and the page's mouseover awaited, then the page swaps the button
     for a link of the same size, in the same place, under the still pointer.
     A real click there, and a real right click; then the pointer moves by
@@ -6949,12 +6973,27 @@ def anchor_swap_run(mode="ask-swap", then=None):
         if not wid or not anchor_report(run, "ready") or not logged(loaded("e1"), "the anchoring page to load"):
             return
         xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
-        if not arrive(wid, "", run):
+        if mode == "ask-cover" and not visit_frame(wid, run):
+            return
+        if not arrive(wid, shape, run):
             return
         got["over"] = anchor_report(run, "over")
-        if not got["over"] or not release(run, "act"):
+        if not got["over"]:
             return
-        if then:
+        if before == "key":
+            xdo("click", "1")
+            got["focus_click"] = anchor_report(run, "click")
+            xdo("key", "a")
+            got["keyup"] = anchor_report(run, "keyup")
+        elif before == "wheelup":
+            xdo("click", "4")
+            got["wheel"] = anchor_report(run, "wheel")
+        if not release(run, "act"):
+            return
+        if still:
+            if not anchor_report(run, "ready", after_n=1) or not release(run, "act2"):
+                return
+        elif then:
             got["over"] = reopened(run, wid)
             if not got["over"] or not release(run, "act2"):
                 return
@@ -6963,16 +7002,18 @@ def anchor_swap_run(mode="ask-swap", then=None):
         xdo("click", "3")
         xdo("mousemove", "--window", wid, "--sync", str(ANCHOR_POINT[0] + 1), str(ANCHOR_POINT[1]))
         xdo("click", "1")
-        got["click"] = anchor_report(run, "click")
+        got["click"] = anchor_report(run, "click", after_n=1 if before == "key" else 0)
         if mode == "ask-pagescroll":
             return
         got["nav"] = anchor_report(run, "nav")
         click_t = [e["t"] for e in server_log() if e["path"].startswith("/report/anc-click?")]
         nav_t = [e["t"] for e in server_log() if e["path"].startswith("/report/anc-nav?")]
         got["after_click"] = bool(click_t and nav_t and min(nav_t) >= min(click_t))
-    then_q = f"&then={then}" if then else ""
-    run_browser(f"https://public.test:8443/anchor?mode={mode}&run={run}{then_q}", during=drive, stop_after=True)
-    print(f"     (reported) swap ({mode}{' then ' + then if then else ''}): " + json.dumps(got))
+    then_q = (f"&then={then}" if then else "") + ("&ad=1" if ad else "")
+    path = "/anchor" + (f"-{shape}" if shape else "")
+    run_browser(f"https://public.test:8443{path}?mode={mode}&run={run}{then_q}", during=drive, stop_after=True)
+    print(f"     (reported) swap ({shape or 'button'} {mode}{' then ' + then if then else ''}"
+          f"{' after ' + before if before else ''}): " + json.dumps(got))
     return got
 
 
@@ -6994,11 +7035,14 @@ def still_checks(label, got):
           moved and clicked.get("act_before") == "false", clicked)
 
 
-def swap_checks(label, got, on="swap"):
+def swap_checks(label, got, on="swap", base=0):
     """The checks of an anchor_swap_run: the still click and right click
     reach nothing of the page's, follow no link and give the page no user
-    activation; after the 1 px move the click lands and follows the link."""
+    activation; after the 1 px move the click lands and follows the link.
+    `base`: the clicks the run made before the change (before="key"'s
+    focus click), which the counts include."""
     over, settled, clicked = got.get("over"), got.get("settled"), got.get("click")
+    one = str(base + 1)
     moved = clicked is not None and num(clicked, "cx") == ANCHOR_POINT[0] + 1
     check(f"click guard, {label}: control: the pointer reached the button, and the page swapped "
           "in the link in its place (same top, nothing scrolled)",
@@ -7007,8 +7051,8 @@ def swap_checks(label, got, on="swap"):
     check(f"click guard, {label}: the still click and right click reach none of the page's handlers "
           "(its first click report is the second click's, at the moved spot, and counts one click, one mousedown, "
           "one pointerdown, one mouseup, no contextmenu)",
-          moved and clicked.get("n") == "1" and clicked.get("downs") == "1" and clicked.get("pdowns") == "1"
-          and clicked.get("ups") == "1" and clicked.get("ctx") == "0", clicked)
+          moved and clicked.get("n") == one and clicked.get("downs") == one and clicked.get("pdowns") == one
+          and clicked.get("ups") == one and clicked.get("ctx") == "0", clicked)
     check(f"click guard, {label}: the still clicks give the page no user activation "
           "(none seen before the second click's mousedown)",
           moved and clicked.get("act_before") == "false", clicked)
@@ -7188,6 +7232,26 @@ def scenario_anchoring():
               and clicked.get("n") == ("2" if how == "keys" else "1"), (m, clicked))
     still_checks("the page scrolled itself under a still pointer", anchor_swap_run("ask-pagescroll"))
     swap_checks("the button wrapped in a link under a still pointer", anchor_swap_run("ask-wrap"), on="b")
+    # D140, the user's action ends when it ends: after a key that scrolls
+    # nothing, and a wheel that scrolls nothing, what the page then does
+    # under the still pointer gets no click through.
+    got = anchor_swap_run(before="key")
+    check("click guard, after a key that scrolls nothing: control: the focus click landed on the button, "
+          "and the page got the key", (got.get("focus_click") or {}).get("on") == "b" and got.get("keyup") is not None,
+          (got.get("focus_click"), got.get("keyup")))
+    swap_checks("a swap after a key that scrolls nothing", got, base=1)
+    got = anchor_swap_run(before="wheelup")
+    check("click guard, after a wheel that scrolls nothing: control: the page got the wheel, unscrolled",
+          got.get("wheel") is not None and near(num(got.get("settled") or {}, "sy"), 0), got.get("wheel"))
+    swap_checks("a swap after a wheel that scrolls nothing", got)
+    # A document that hasn't had the pointer for a while learns nothing
+    # from its next event at the same place.
+    swap_checks("a frame the pointer visited, moved over the button by CSS", anchor_swap_run("ask-cover"), on="inframe")
+    swap_checks("the page replaces the frame the pointer rests in",
+                anchor_swap_run("ask-swap-frame", shape="frame"), on="inframe")
+    swap_checks("the button wrapped in a form under a still pointer", anchor_swap_run("ask-wrap-form"), on="b")
+    swap_checks("document.open() under a never-moving pointer, with a link in the button's place",
+                anchor_swap_run("ask-reopen", then="ask-none", still=True, ad=True))
 
     got = anchor_run("ask-none")
     clicked = got.get("click")

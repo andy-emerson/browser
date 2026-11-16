@@ -459,6 +459,16 @@ else ask();
 #   ask-pagescroll (D140) the page scrolls itself by 300 px on that
 #                 release, so something else is under the still pointer;
 #   keys          as wheel, for a scroll made with the keyboard;
+#   ask-cover     (D140) at load a frame whose body is a link sits below
+#                 the button (#ff, 370..490 px); on that release CSS moves it
+#                 over the button (absolute, z-index), under the still
+#                 pointer, with no change to the layout of the rest;
+#   ask-wrap-form (D140) the button is wrapped, on that release, in a GET
+#                 form to /report/anc-nav (its input run=<run>): the button
+#                 now submits it; a submit is made by the page once the
+#                 click's report is sent;
+#   ask-reopen with ad=1: the rewritten page has a link (#swap, to
+#                 anc-nav) in the button's place;
 #   ask-grow      the banner grows from 50 px to 350 px by a CSS transition
 #                 (0.3 s), with no change to the DOM after its start;
 #                 anc-settled comes two frames after its transitionend;
@@ -491,6 +501,7 @@ else ask();
 #                 /hold/<run>-measure, with at=<the id or tag of the element
 #                 at the pointer's spot (900, 310), elementFromPoint>;
 #   anc-pmove     every mousemove the page itself gets, px=<clientX>;
+#   anc-keyup, anc-wheel: every keyup and wheel event the page gets;
 #   anc-probe     on the release of /hold/<run>-probe: what the page can see
 #                 of a script of the browser's (below), as JSON in `seen`.
 # What anc-probe holds, every field read by the page's own copies of the
@@ -599,6 +610,13 @@ const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSea
   ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
 const frames = (f) => F.raf(() => F.raf(f));
 const hold = (name) => F.fetch('/hold/' + run + '-' + name + sfx).then((r) => r.text());
+// A frame's document whose whole body is a link to anc-nav (target=_top),
+// passing its presses, clicks and moves to the page's ancFrame.
+const linkFrame = () => "<body style='margin: 0'><a href='/report/anc-nav?run=" + encodeURIComponent(run)
+  + "' target='_top' style='display: block; height: 120px; background: #f0f'>ad</a><script>"
+  + "for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu', 'click']) "
+  + "document.addEventListener(t, (e) => parent.ancFrame(e.type, e), true);"
+  + "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);</scr" + "ipt></body>";
 const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
 const change = () => {
   if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
@@ -613,23 +631,37 @@ const change = () => {
     window.ancFrame = (what, e) => {
       const r = F.gbcr.call(shown());
       if (what === 'click') follow(e, clicked(e, 'inframe', e.clientX + r.left, e.clientY + r.top));
+      else if (what === 'move') report('fmove', { fx: e.clientX + r.left });
       else count(what);
     };
     const f = document.createElement('iframe');
     f.id = 'swap';
-    f.srcdoc = "<body style='margin: 0'><a href='/report/anc-nav?run=" + encodeURIComponent(run) + "' target='_top' "
-      + "style='display: block; height: 120px; background: #f0f'>ad</a><script>"
-      + "for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu', 'click']) "
-      + "document.addEventListener(t, (e) => parent.ancFrame(e.type, e), true);</scr" + "ipt></body>";
+    f.srcdoc = linkFrame();
     btn().replaceWith(f);
   } else if (mode === 'ask-reopen') {
     F.fetch(location.href).then((r) => r.text()).then((html) => {
       window.ancAgain = true;
+      // With ad=1 the rewritten page has, in the button's place, a link of
+      // the same size (#swap, to anc-nav): the page swaps it in by
+      // rewriting itself under the still pointer.
+      if (q.get('ad')) html = html.replace('<button id="b">button</button>',
+        '<a id="swap" href="/report/anc-nav?run=' + encodeURIComponent(run) + '">ad</a>');
       document.open();
       document.write(html);
       document.close();
     });
     return;
+  } else if (mode === 'ask-cover') {
+    document.getElementById('ff').style.cssText =
+      'position: absolute; left: 0; top: 250px; width: 100%; height: 120px; border: 0; z-index: 10';
+  } else if (mode === 'ask-wrap-form') {
+    const b = btn(), f = document.createElement('form');
+    f.id = 'wrap'; f.method = 'get'; f.action = '/report/anc-nav';
+    const i = document.createElement('input');
+    i.type = 'hidden'; i.name = 'run'; i.value = run;
+    f.appendChild(i);
+    b.replaceWith(f);
+    f.appendChild(b);
   } else if (mode === 'ask-wrap') {
     const b = btn(), a = document.createElement('a');
     a.id = 'wrap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run);
@@ -650,7 +682,7 @@ const change = () => {
 const dom = () => {
   const attrs = (el) => Array.from(el.attributes, (a) => a.name + '=' + a.value).join(' ');
   return { elements: document.getElementsByTagName('*').length, html: attrs(document.documentElement),
-    body: attrs(document.body), button: attrs(btn()), sheets: document.styleSheets.length,
+    body: attrs(document.body), button: btn() ? attrs(btn()) : '', sheets: document.styleSheets.length,
     adopted: (document.adoptedStyleSheets || []).length };
 };
 const probe = () => {
@@ -694,7 +726,23 @@ if (location.pathname === '/anchor-frame') {
 }
 on(document, 'DOMContentLoaded', () => {
   built = dom();
-  on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
+  if (btn()) on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
+  if (mode === 'ask-cover') {
+    // A frame below the button, at 370..490 px in the page, whose whole
+    // body is a link (to anc-nav, target=_top); its events are counted
+    // as the swapped frame's are (ancFrame), and its moves reported.
+    window.ancFrame = (what, e) => {
+      const r = F.gbcr.call(document.getElementById('ff'));
+      if (what === 'click') follow(e, clicked(e, 'inframe', e.clientX + r.left, e.clientY + r.top));
+      else if (what === 'move') report('fmove', { fx: e.clientX + r.left, fy: e.clientY + r.top });
+      else count(what);
+    };
+    const f = document.createElement('iframe');
+    f.id = 'ff';
+    f.style.cssText = 'display: block; width: 100%; height: 120px; border: 0';
+    f.srcdoc = linkFrame();
+    document.getElementById('after').appendChild(f);
+  }
 });
 // What the page (or a frame of its, through ancFrame) has seen of presses,
 // and, at its first mousedown, whether it had seen user activation before
@@ -716,16 +764,26 @@ const clicked = (e, onWhat, cx, cy) => report('click', { on: onWhat, cx, cy, n: 
 // A click on a link is reported before the link is followed: the page
 // follows it itself once the report is sent, so the server always has the
 // report first (a navigation the engine made at once would race it).
+let lastSent = Promise.resolve();
 const follow = (e, sent) => {
+  lastSent = sent;
   const a = e.target.closest && e.target.closest('a[href]');
   if (!a) return;
   e.preventDefault();
   sent.then(() => { window.top.location.href = a.href; });
 };
+// A form is submitted the same way: once the click's report is sent.
+on(document, 'submit', (e) => {
+  e.preventDefault();
+  const f = e.target;
+  lastSent.then(() => f.submit());
+}, true);
 for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu']) on(document, t, (e) => count(e.type), true);
 on(document, 'click', (e) => follow(e, clicked(e, e.target.id || e.target.tagName, e.clientX, e.clientY)), true);
 on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
 on(window, 'mousemove', (e) => report('pmove', { px: e.clientX }), true);
+on(window, 'keyup', () => report('keyup'), true);
+on(window, 'wheel', () => report('wheel'), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
   report('ready');
