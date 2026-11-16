@@ -456,7 +456,7 @@ else ask();
 #   ask-wrap      (D140) the button is wrapped, on that release, in a link
 #                 (#wrap, to /report/anc-nav?run=<run>): the same button,
 #                 now inside a link, under the still pointer;
-#   ask-pagescroll (D140) the page scrolls itself by 300 px on that
+#   ask-pagescroll (D140) the page scrolls itself down by 300 px on that
 #                 release, so something else is under the still pointer;
 #   keys          as wheel, for a scroll made with the keyboard;
 #   ask-cover     (D140) at load a frame whose body is a link sits below
@@ -502,6 +502,9 @@ else ask();
 #                 at the pointer's spot (900, 310), elementFromPoint>;
 #   anc-pmove     every mousemove the page itself gets, px=<clientX>;
 #   anc-keyup, anc-wheel: every keyup and wheel event the page gets;
+#   (anc-pmove also has n=<scroll events so far>;) with cw=1 the page
+#   cancels every wheel turn; with wide=1 the panel page's panel is 3000 px
+#   wide inside, with overflow-x hidden;
 #   anc-probe     on the release of /hold/<run>-probe: what the page can see
 #                 of a script of the browser's (below), as JSON in `seen`.
 # What anc-probe holds, every field read by the page's own copies of the
@@ -670,7 +673,7 @@ const change = () => {
     b.replaceWith(a);
     a.appendChild(b);
   } else if (mode === 'ask-pagescroll') {
-    window.scrollTo({ top: 300, left: 0, behavior: 'instant' });
+    window.scrollBy({ top: 300, left: 0, behavior: 'instant' });
   } else if (mode === 'ask-grow') {
     const banner = document.getElementById('banner');
     banner.style.transition = 'height 0.3s linear';
@@ -729,6 +732,15 @@ if (location.pathname === '/anchor-frame') {
 on(document, 'DOMContentLoaded', () => {
   built = dom();
   if (btn()) on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
+  // wide=1 (the panel page): the panel's content is 3000 px wide and its
+  // overflow-x hidden, so a sideways wheel turn can't scroll it, though
+  // its overflow-y is auto and it has room sideways.
+  if (q.get('wide') && panel()) {
+    panel().style.overflowX = 'hidden';
+    const w = document.createElement('div');
+    w.style.cssText = 'width: 3000px; height: 1px';
+    panel().appendChild(w);
+  }
   if (mode === 'ask-cover') {
     // A frame below the button, at 370..490 px in the page, whose whole
     // body is a link (to anc-nav, target=_top); its events are counted
@@ -783,7 +795,9 @@ on(document, 'submit', (e) => {
 for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu']) on(document, t, (e) => count(e.type), true);
 on(document, 'click', (e) => follow(e, clicked(e, e.target.id || e.target.tagName, e.clientX, e.clientY)), true);
 on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
-on(window, 'mousemove', (e) => report('pmove', { px: e.clientX }), true);
+on(window, 'mousemove', (e) => report('pmove', { px: e.clientX, n: scrolls }), true);
+// cw=1: the page cancels every wheel turn (a listener that isn't passive).
+if (q.get('cw')) on(window, 'wheel', (e) => e.preventDefault(), { passive: false });
 on(window, 'keyup', () => report('keyup'), true);
 on(window, 'wheel', () => report('wheel'), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
@@ -806,11 +820,14 @@ body { height: 5000px; background: #fff; font: 16px sans-serif; }
 #b, #swap { display: block; width: 100%; height: 120px; margin: 0; border: 0; padding: 0; background: #0c0; }
 #swap { background: #f0f; }
 #panel { height: 300px; overflow: auto; }
+.stripe { height: 100px; }
 </style>
 """
 ANCHOR_TOP = """<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
-ANCHOR_REST = """<div id="after"></div>
-<p>The rest of a long page.</p></body>"""
+# The rest of the page: 40 stripes 100 px tall (#s0..#s39), so that a
+# scroll puts a different element under the pointer.
+ANCHOR_REST = ("""<div id="after"></div>
+<p>The rest of a long page.</p>""" + "".join(f'<div id="s{i}" class="stripe"></div>' for i in range(40)) + "</body>")
 ANCHOR_FRAME_DOC = ("<body style='margin: 0; height: 120px; background: #c0c'><script>"
                     "document.addEventListener('mouseover', (e) => parent.ancFrame('over', e), true);"
                     "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);"
@@ -822,6 +839,140 @@ PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="p
                           '<button id="b">button</button><div style="height: 2000px"></div></div>' + ANCHOR_REST)
 PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
                           + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
+
+
+# The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The
+# page fetches the browser's own script (/anchor-src, served from
+# assets/content/anchoring.js) and runs it, in the page's world, against a
+# stand-in window and document (each scenario a fresh copy), with stand-in
+# events: for sequences real input can't make happen (WebKit gives the page
+# no pointer motion while a wheel scroll it runs goes on). An event goes to
+# the script's capture listeners, then to the "page" (a function that may
+# cancel it), then to its other listeners, as on the window. Each
+# scenario's result is whether a press (pointerdown, mousedown, pointerup,
+# mouseup, click) on the given element went through all of it unstopped;
+# reported as anc-sim, seen=<JSON of the results by scenario>.
+PAGES["/anchor-sim"] = """<!doctype html><title>anchor sim</title><script>
+(async () => {
+const run = new URLSearchParams(location.search).get('run');
+const src = await (await fetch('/anchor-src')).text();
+class El {
+  constructor(tag, parent, style) {
+    Object.assign(this, { localName: tag, tagName: tag.toUpperCase(), parentElement: parent || null, children: [],
+      style: style || {}, scrollTop: 0, scrollLeft: 0, scrollHeight: 100, scrollWidth: 100, clientHeight: 100,
+      clientWidth: 100, top: 0, isConnected: true });
+    if (parent) parent.children.push(this);
+  }
+  closest(sel) {
+    const tags = sel.split(',').map((t) => t.trim());
+    for (let e = this; e; e = e.parentElement) if (tags.includes(e.localName)) return e;
+    return null;
+  }
+  contains(o) { for (let e = o; e; e = e.parentElement) if (e === this) return true; return false; }
+  getBoundingClientRect() { return { top: this.top, left: 0 }; }
+  get previousElementSibling() {
+    const c = this.parentElement ? this.parentElement.children : [];
+    const i = c.indexOf(this);
+    return i > 0 ? c[i - 1] : null;
+  }
+}
+class Other {}
+const env = () => {
+  const listeners = [];
+  const html = new El('html'), body = new El('body', html);
+  const win = { scrollY: 0, scrollX: 0, innerHeight: 600, innerWidth: 1200, scrollBy() {},
+    addEventListener(type, fn, o) {
+      const capture = o === true || !!(o && o.capture);
+      if (!listeners.some(([t, f, c]) => t === type && f === fn && c === capture)) listeners.push([type, fn, capture]);
+    } };
+  win.top = win;
+  let at = null;
+  const doc = { documentElement: html, body, scrollingElement: { scrollHeight: 5000, scrollWidth: 1200 },
+    createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at };
+  const style = (el) => ({ overflowY: el.style.overflowY || 'visible', overflowX: el.style.overflowX || 'visible' });
+  class Observer { observe() {} unobserve() {} }
+  new Function('window', 'document', 'getComputedStyle', 'Element', 'HTMLIFrameElement', 'HTMLFrameElement',
+    'HTMLObjectElement', 'HTMLEmbedElement', 'MutationObserver', 'ResizeObserver', src)(
+    win, doc, style, El, Other, Other, Other, Other, Observer, Observer);
+  const fire = (type, o, page) => {
+    const e = Object.assign({ type, isTrusted: true, detail: 1, screenX: 900, screenY: 354, clientX: 900, clientY: 310,
+      deltaX: 0, deltaY: 0, relatedTarget: null, defaultPrevented: false, stopped: false, target: body }, o);
+    e.preventDefault = () => { e.defaultPrevented = true; };
+    e.stopImmediatePropagation = () => { e.stopped = true; };
+    for (const [t, f, c] of listeners.slice()) if (t === type && c && !e.stopped) f(e);
+    if (page && !e.stopped) page(e);
+    for (const [t, f, c] of listeners.slice()) if (t === type && !c && !e.stopped) f(e);
+    return e;
+  };
+  const point = (el, x) => {
+    fire('mouseover', { target: el, screenX: x || 900, clientX: x || 900 });
+    fire('mousemove', { target: el, screenX: x || 900, clientX: x || 900 });
+  };
+  const press = (el, x) => !['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
+    .some((type) => fire(type, { target: el, screenX: x || 900, clientX: x || 900 }).stopped);
+  const scrolled = (el, y) => { at = el; win.scrollY = y; fire('scroll', {}); };
+  return { body, win, fire, point, press, scrolled, el: (tag, parent, st) => new El(tag, parent || body, st),
+    set at(v) { at = v; } };
+};
+const results = {};
+const scenario = (name, f) => { try { results[name] = f(); } catch (err) { results[name] = 'error: ' + err; } };
+// The user's wheel scroll from A to B; with `move`, a 1 px move during it.
+const userScroll = (s, A, B, move) => {
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  s.scrolled(A, 100);
+  if (move) s.point(A, 901);
+  s.scrolled(B, 300);
+  s.fire('scrollend', {});
+  s.point(B, move ? 901 : 900);
+};
+// The page scrolls itself, putting C under the still pointer at x.
+const pageScroll = (s, C, x) => { s.scrolled(C, 600); s.fire('scrollend', {}); s.point(C, x); };
+scenario('wheel_relearns', () => { const s = env(), A = s.el('div'), B = s.el('div'); userScroll(s, A, B); return s.press(B); });
+scenario('move_during_scroll_relearns', () => {
+  const s = env(), A = s.el('div'), B = s.el('div');
+  userScroll(s, A, B, true);
+  return s.press(B, 901);
+});
+scenario('move_during_scroll_then_key_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), B = s.el('div'), C = s.el('div');
+  userScroll(s, A, B, true);
+  s.fire('keydown', { key: 'a' });
+  s.fire('keyup', { key: 'a' });
+  pageScroll(s, C, 901);
+  return s.press(C, 901);
+});
+scenario('cancelled_wheel_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), C = s.el('div');
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 }, (e) => e.preventDefault());
+  pageScroll(s, C);
+  return s.press(C);
+});
+scenario('key_held_through_page_scroll', () => {
+  const s = env(), A = s.el('div'), C = s.el('div');
+  s.at = A; s.point(A);
+  s.fire('keydown', { key: 'a' });
+  s.scrolled(C, 300);
+  s.fire('scrollend', {});
+  s.fire('keyup', { key: 'a' });
+  s.point(C);
+  return s.press(C);
+});
+const sideways = (overflowX) => {
+  const s = env(), P = s.el('div', null, { overflowY: 'auto', overflowX }), A = s.el('div', P), B = s.el('div'), C = s.el('div');
+  P.scrollWidth = 3000; P.clientWidth = 1000;
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaX: 100 });
+  if (overflowX === 'auto') { s.scrolled(B, 0); s.fire('scrollend', {}); s.point(B); return s.press(B); }
+  pageScroll(s, C);
+  return s.press(C);
+};
+scenario('sideways_can', () => sideways('auto'));
+scenario('sideways_cannot', () => sideways('hidden'));
+fetch('/report/anc-sim?' + new URLSearchParams({ run, seen: JSON.stringify(results) }));
+})();
+</script>"""
 
 
 # The public-to-local page: every kind of request a page makes on its own, to
@@ -975,6 +1126,11 @@ def make_handler(port):
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
+            elif path == "/anchor-src":
+                # The browser's anchoring script, for /anchor-sim.
+                root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                with open(os.path.join(root, "assets", "content", "anchoring.js"), "rb") as f:
+                    self._send(200, "text/javascript", f.read())
             elif path in PAGES:
                 headers = {}
                 if path in COOKIE_SETTERS:
