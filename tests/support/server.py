@@ -23,6 +23,12 @@ waiting.py, not by polling), so a scenario decides when the browser's
 download finishes. A hold that is never released ends after HOLD_LIMIT
 seconds, so no thread outlives a failed run's checks for long.
 
+Review round 1 of T10: /lists-redirect/<set>/<name> answers 302 to the
+same list over plain HTTP (http://other.test:8080/lists/<set>/<name>), for
+the check that the browser refuses a redirect from HTTPS to HTTP;
+/no-content answers 204; and /beacon-page (below) keeps asking for a
+listed tracker while it navigates away.
+
 It prints "ready" once it is listening on every port, so the harness waits
 for that line rather than for a time.
 """
@@ -493,6 +499,30 @@ def blocklist_page(tag):
             + "\n".join(js) + "</script>")
 
 
+# M4 T10, review round 1: a page that keeps fetching a listed tracker and
+# an unlisted image (every 100 ms, numbered, the same way, with keepalive
+# so a navigation doesn't cancel them; the unlisted one is the control that
+# the page's requests went on), and 300 ms after it loads reports
+# /report/beacon-go?tag=T and follows a link (an anchor's click()) to `go`.
+# A check reads which of its requests reached the server while the view's
+# navigation was under way, and after a navigation that never commits. The
+# interval belongs to the test page, not to the browser.
+def beacon_page(tag, go):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    return ("<!doctype html><title>beacon page</title><body>beacon page<script>"
+            "let n = 0;"
+            "setInterval(() => { n++;"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
+            " }, 100);"
+            "setTimeout(() => {"
+            f" fetch({json.dumps('/report/beacon-go' + q)}, {{ keepalive: true }}).then(() => {{"
+            " const a = document.createElement('a');"
+            f" a.href = {json.dumps(go)}; document.body.appendChild(a); a.click(); }}); }}, 300);"
+            "</script>")
+
+
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
@@ -543,6 +573,21 @@ def make_handler(port):
             path = self.path.split("?")[0]
             if path.startswith("/lists/"):
                 self._list(path[len("/lists/"):])
+                return
+            if path.startswith("/lists-redirect/"):
+                self.send_response(302)
+                self.send_header("Location", "http://other.test:8080/lists/" + path[len("/lists-redirect/"):])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path == "/no-content":
+                self.send_response(204)
+                self.end_headers()
+                return
+            if path == "/beacon-page":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                self._send(200, "text/html", beacon_page(qs.get("tag", [""])[0], qs.get("go", [""])[0]).encode())
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit
