@@ -1296,7 +1296,7 @@ runs each registered check once.
 pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str, bool) + 'static) {
     use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
     use objc2_foundation::{NSNotification, NSOperationQueue};
-    let block: RcBlock<dyn Fn(NonNull<NSNotification>)> = RcBlock::new(move |_| woke());
+    let block: RcBlock<dyn Fn(NonNull<NSNotification>)> = RcBlock::new(move |_: NonNull<NSNotification>| woke());
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     let observer = unsafe {
         center.addObserverForName_object_queue_usingBlock(

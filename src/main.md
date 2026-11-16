@@ -563,10 +563,11 @@ checked"), then the test hooks' checks (`register_test_checks`, under
 fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
     let mut lifecycle = Lifecycle::new();
     lifecycle.register(|browser: &mut Browser, trigger| {
-        browser.check_lists(match trigger {
+        let name = match trigger {
             Trigger::Launch => "launch",
             Trigger::Wake => "wake",
-        });
+        };
+        browser.check_lists(name, true);
     });
     register_test_checks(&mut lifecycle);
     let wake = proxy.clone();
@@ -914,8 +915,7 @@ page's own change (see `shown_url`). A save with nothing changed writes
 nothing. An address the page changed while it loaded is shown only once
 the load finishes (see `shown_url`), so `finished` records it then. The
 cookie probe, a test hook, runs when a load finishes. Each commit is a
-page load, and glances at the block lists' expiry (D150, `check_lists`):
-nothing is asked unless a list's has passed.
+page load, and a trigger of the block lists' check (D150, `check_lists`).
 
 ```rust
 impl Browser {
@@ -923,7 +923,7 @@ impl Browser {
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
         if started {
             self.committed(id, user, url);
-            self.check_lists("page-load");
+            self.check_lists("page-load", false);
         } else {
             self.finished(id);
         }
@@ -1730,8 +1730,8 @@ set is ready (D103's known risk).
 
 The lists stay current by checking with their server (D103, D150, "When
 the lists are checked", below): at launch and on waking (the lifecycle
-triggers, D108), and with a glance at the clock at every page load, each
-list whose expiry has passed is asked about with a conditional request.
+triggers, D108), and at every page load (D150), each list that is due is
+asked about with a conditional request.
 "Not changed" restarts its expiry and changes nothing; a changed list is
 compiled with the other's text in force, and swapped in by the same path
 as the first set, so blocking never lapses.
@@ -1777,11 +1777,7 @@ field now.
 - `checks`, for each list (in `LIST_NAMES`' order), what its last good
   check left (`ListCheck`), or nothing if no text of it is in force;
 - `offset`, seconds added to the wall clock the lists' expiry is judged by
-  (`lists_now`): always 0, but in a test-hooks build ("The lists' clock");
-- `untried`, for each list, whether it has been asked about since its
-  last good check without that check being restarted (a failure, or a
-  change whose set didn't go in force): such a list waits for the next
-  trigger, and a page load's glance passes it by.
+  (`lists_now`): always 0, but in a test-hooks build ("The lists' clock").
 
 ```rust
 struct Lists {
@@ -1793,20 +1789,26 @@ struct Lists {
     loaded: Rc<RefCell<Option<Result<wrapper::ContentRules, String>>>>,
     checks: Vec<Option<ListCheck>>,
     offset: f64,
-    untried: Vec<bool>,
 }
 ```
 
 One round goes through these stages in turn, and back to `Idle` when it
 ends, however it ends. A round asked for while one is downloading or
 loading is dropped: the one under way will end with the newest lists the
-server had when it asked. A round a trigger asks for while the helper is
-still compiling ends that helper instead, and starts afresh
+server had when it asked. A round launch or a wake asks for while the
+helper is still compiling ends that helper instead, and starts afresh
 (`fetch_lists`): a helper that hangs mustn't hold up every round after
-it, and a round only starts at an event (launch, waking, a page load), so
-no timer decides when a compile has taken too long. A page load's glance
-never does this: it starts a round only when none is under way, so
-browsing while a set compiles doesn't end its compile.
+it, and a round only starts at an event, so no timer decides when a
+compile has taken too long.
+
+A page load's round doesn't end a compile under way: it is dropped, as
+one asked for while downloading is. This is the one way a page load
+differs from launch and waking, and no decision makes it; it is open for
+the Human (T11 review 1). Each way has a failure: if page loads ended a
+compile, browsing while a changed list compiles would end it at every
+page load, since the changed list stays due until its set is in force,
+so the set might never go in; if launch and waking didn't, a hung helper
+would be ended only at quit.
 
 Downloading holds each list's answer as it comes (`Answer`); compiling and
 loading hold, for each list, its new check if the round changed it, or
@@ -2021,7 +2023,6 @@ impl Lists {
             loaded: Rc::default(),
             checks,
             offset: lists_clock_start(),
-            untried: vec![false; LIST_NAMES.len()],
         }
     }
 }
@@ -2080,59 +2081,51 @@ impl Browser {
 
 ### When the lists are checked
 
-The lists register one check with the lifecycle triggers (D108,
-`start_lifecycle`), so it runs at launch and at every wake, and every
-page load glances at it too (D150, `page_load`). Each time, each list is
-judged by its own check (`list_due`):
+The lists' check runs at three triggers: launch and every wake, for which
+it is registered with the lifecycle triggers (D108, `start_lifecycle`),
+and every page load (D150, `page_load`). Every trigger runs the same
+check. Each list is judged by its own check (`list_due`):
 
 - A list whose header states an expiry ("! Expires: 4 days (update
   frequency)" in EasyList today) is due once that much time has passed
-  since its last good check, the stated value taken as it is.
+  since its last good check, the stated value taken as it is. A failed
+  check doesn't restart it, so the list stays due, and the next trigger
+  asks again.
 - A list with no readable expiry, or with no text in force (never
-  downloaded, or its folder lost), is due at every trigger: launch and
-  waking. A page load's glance doesn't ask about it, since it has no
-  expiry to compare with; otherwise it would ask at every page load.
+  downloaded, or its folder lost), is due at every trigger.
 
-At a trigger, the check logs what was due (`blocklist-update`, with the
-trigger), and a round asks about those lists, if any (`fetch_lists`). A
-glance is a look at the clock, not a trigger (D150): it does nothing
-unless a list is due and no round is under way, and it passes by a list
-whose last check failed (`untried`), which is asked about again only at
-the next launch or wake, so a failing server isn't asked at every page
-load. When it does ask, its round is logged with the name `page-load`.
-With nothing due, nothing is asked. Time passing is not a trigger (D57): a list that expires while the
-browser is idle is asked about at the next page load, wake or launch.
+The lists that are due are asked about in one round (`fetch_lists`),
+unless a round is under way (above). The check logs the trigger, the
+lists that were due, and those it asked about (`blocklist-update`):
+`asked` is empty when nothing was due, or when a round under way meant
+nothing was asked. Time passing is not a trigger (D57): a list that
+expires while the browser is idle is asked about at the next page load,
+wake or launch. `ends_compile` says whether this trigger's round may end
+a compile under way: true for launch and waking, false for a page load
+(above).
 
 ```rust
 impl Browser {
-    fn check_lists(&mut self, trigger: &'static str) {
-        let glance = trigger == "page-load";
-        if glance && !matches!(self.lists.stage, Stage::Idle) {
-            return;
-        }
+    fn check_lists(&mut self, trigger: &'static str, ends_compile: bool) {
         let now = self.lists.lists_now();
-        let due: Vec<usize> = (0..LIST_NAMES.len())
-            .filter(|&list| list_due(self.lists.checks[list].as_ref(), now, glance))
-            .filter(|&list| !(glance && self.lists.untried[list]))
-            .collect();
-        if glance && due.is_empty() {
-            return;
-        }
-        let names: Vec<&str> = due.iter().map(|&list| LIST_NAMES[list]).collect();
-        testlog::event!("blocklist-update", { "trigger": trigger, "due": names });
-        self.fetch_lists(&due);
+        let due: Vec<usize> =
+            (0..LIST_NAMES.len()).filter(|&list| list_due(self.lists.checks[list].as_ref(), now)).collect();
+        let asked = self.fetch_lists(&due, ends_compile);
+        let names = |lists: &[usize]| lists.iter().map(|&list| LIST_NAMES[list]).collect::<Vec<&str>>();
+        let asked = if asked { names(&due) } else { Vec::new() };
+        testlog::event!("blocklist-update", { "trigger": trigger, "due": names(&due), "asked": asked });
     }
 }
 ```
 
 `list_due` is the rule above, for one list's check at time `now` (seconds
-on the lists' clock); `glance` says whether it is a page load's.
+on the lists' clock).
 
 ```rust
-fn list_due(check: Option<&ListCheck>, now: f64, glance: bool) -> bool {
+fn list_due(check: Option<&ListCheck>, now: f64) -> bool {
     match check.and_then(|c| c.checked.zip(c.expires)) {
         Some((checked, expires)) => now >= checked + expires as f64,
-        None => !glance,
+        None => true,
     }
 }
 ```
@@ -2197,25 +2190,26 @@ fn lists_clock_start() -> f64 {
 `fetch_lists` starts a round that asks about the lists in `due`, each at
 once, with the validators of its text in force, if any, so a list
 already downloaded is asked about with a conditional request, and a list
-never downloaded is simply downloaded. Each list asked about is marked
-`untried` until a good check restarts its expiry. Each answer is sent to
-the event loop with the round's number. A helper still compiling is killed first,
-logged as kept (`helper-killed`), and reaped by its thread as any other.
+never downloaded is simply downloaded. Each answer is sent to the event
+loop with the round's number. With `ends_compile`, a helper still
+compiling is killed first, logged as kept (`helper-killed`), and reaped
+by its thread as any other. It returns whether it asked: not with
+nothing due, nor while a round is under way that it doesn't end.
 
 ```rust
 impl Browser {
-    fn fetch_lists(&mut self, due: &[usize]) {
+    fn fetch_lists(&mut self, due: &[usize], ends_compile: bool) -> bool {
         if due.is_empty() {
-            return;
+            return false;
         }
-        if let Stage::Compiling(helper, _) = &self.lists.stage {
+        if let (Stage::Compiling(helper, _), true) = (&self.lists.stage, ends_compile) {
             helper.kill();
             let pid = helper.pid;
             self.lists.drop_list_files();
             self.lists_kept("helper-killed", format!("the helper {pid} was still running"));
         }
         if !matches!(self.lists.stage, Stage::Idle) {
-            return;
+            return false;
         }
         self.lists.fetch += 1;
         let fetch = self.lists.fetch;
@@ -2224,13 +2218,13 @@ impl Browser {
         self.lists.stage = Stage::Downloading(answers);
         let base = list_base();
         for &list in due {
-            self.lists.untried[list] = true;
             let validators = self.lists.checks[list].as_ref().map(ListCheck::validators).unwrap_or_default();
             let proxy = self.proxy.clone();
             wrapper::fetch(&format!("{base}{}", LIST_NAMES[list]), &validators, move |result| {
                 let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Fetched { fetch, list, result }));
             });
         }
+        true
     }
 }
 ```
@@ -2257,8 +2251,8 @@ failure. A changed list is held with its new check (its validators, the
 time, and the expiry its new header states) until its set is in force;
 only then is the check kept, so a set that never goes in force leaves the
 list due, and asked about again at the next trigger. A failure leaves the
-list's check as it was, so its expiry isn't restarted, and the list
-`untried`, for the next trigger. Once every list
+list's check as it was, so its expiry isn't restarted, and the next
+trigger asks again. Once every list
 asked about has answered, the round goes on (`round_answered`).
 
 ```rust
@@ -2273,7 +2267,6 @@ impl Browser {
             Ok(wrapper::Fetched::Unchanged) => match self.lists.checks[list].as_mut() {
                 Some(check) => {
                     check.checked = Some(now);
-                    self.lists.untried[list] = false;
                     Answer::Unchanged
                 }
                 None => Answer::Failed("the server answered 304 for a list with no text in force".into()),
@@ -2612,8 +2605,7 @@ its own folder, with their checks (`keep_texts`). Then it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
 leaves one or the other), becomes the rules every page's watch gives, and
 every page's view is asked again, so each untrusted page's next request
-is blocked by it; each list it changed has had a good check, so is no
-longer `untried`. Then the set it replaced is removed from the store, with
+is blocked by it. Then the set it replaced is removed from the store, with
 its texts, and the new set is logged. If `installed.toml` couldn't be
 written, the new set is still in force for this run, and the old one
 stays in the store, with its texts, for the next launch, which the file
@@ -2633,7 +2625,6 @@ impl Browser {
                 return self.lists_kept("not-loaded", e);
             }
         };
-        let changed: Vec<bool> = checks.iter().map(Option::is_some).collect();
         let checks = self.lists.keep_texts(new.set, checks);
         let saved = save_kept(&self.lists.dir, new);
         if let Err(e) = &saved {
@@ -2642,9 +2633,6 @@ impl Browser {
         *self.lists.installed.borrow_mut() = Some(Rc::new(rules));
         let old = self.lists.kept.replace(new);
         self.lists.checks = checks;
-        for (untried, changed) in self.lists.untried.iter_mut().zip(changed) {
-            *untried &= !changed;
-        }
         self.refresh_blocking();
         if let (Ok(()), Some(old)) = (saved, old) {
             wrapper::forget_content_rules(&self.lists.dir, &set_id(old.set));
@@ -3051,7 +3039,9 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "clock" => ui::Clock::step(message.as_u64().unwrap_or(0)),
         "bar-acks" => set_bar_acks(message.as_bool().unwrap_or(true)),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
-        "blocklists-fetch" => browser.fetch_lists(&(0..LIST_NAMES.len()).collect::<Vec<_>>()),
+        "blocklists-fetch" => {
+            browser.fetch_lists(&(0..LIST_NAMES.len()).collect::<Vec<_>>(), true);
+        }
         "lists-clock" => browser.lists.offset += message.as_f64().unwrap_or(0.0),
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);

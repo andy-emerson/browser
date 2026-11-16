@@ -231,28 +231,24 @@ fn a_lists_expiry_is_read_from_its_header_as_stated() {
 }
 ```
 
-`list_due` at a trigger and at a page load's glance: a list with a stated
-expiry is due once it has passed since its last good check, at either; a
-list with no readable expiry, or no check at all (never downloaded), is
-due at every trigger and never at a glance. Fails if expiry is judged
-early or late, if a glance asks about a list with nothing to compare, or
-if a trigger skips one.
+`list_due`, the same at every trigger: a list with a stated expiry is due
+once it has passed since its last good check; a list with no readable
+expiry, or no check at all (never downloaded), is always due. Fails if
+expiry is judged early or late, or if a list with nothing to compare is
+skipped.
 
 ```rust
 #[test]
 fn a_list_is_due_once_its_stated_expiry_has_passed() {
     let day = 86_400.0;
     let check = ListCheck { checked: Some(10.0 * day), expires: Some(4 * 86_400), ..ListCheck::default() };
-    for glance in [false, true] {
-        assert!(!list_due(Some(&check), 10.0 * day, glance));
-        assert!(!list_due(Some(&check), 13.9 * day, glance));
-        assert!(list_due(Some(&check), 14.0 * day, glance));
-        assert!(list_due(Some(&check), 20.0 * day, glance));
-    }
+    assert!(!list_due(Some(&check), 10.0 * day));
+    assert!(!list_due(Some(&check), 13.9 * day));
+    assert!(list_due(Some(&check), 14.0 * day));
+    assert!(list_due(Some(&check), 20.0 * day));
     let no_expiry = ListCheck { checked: Some(10.0 * day), ..ListCheck::default() };
-    assert!(list_due(Some(&no_expiry), 10.0 * day, false));
-    assert!(!list_due(Some(&no_expiry), 99.0 * day, true));
-    assert!(list_due(None, 0.0, false));
-    assert!(!list_due(None, 0.0, true));
+    assert!(list_due(Some(&no_expiry), 10.0 * day));
+    assert!(list_due(Some(&no_expiry), 99.0 * day));
+    assert!(list_due(None, 0.0));
 }
 ```
