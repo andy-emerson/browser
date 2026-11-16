@@ -831,3 +831,212 @@ fn the_current_lists_convert_as_brave_does() {
     }
 }
 ```
+
+## What the lists lose (a measurement)
+
+D102 asks what WebKit's rules can't do with EasyList and EasyPrivacy. This
+is the converter's half of the answer: every line of a list, counted by
+what became of it, and every filter that isn't converted counted by its
+reason (the error the parser or the conversion gives, by its name in the
+code). It measures and checks nothing: it is ignored by `cargo test` and
+run by `tests/measure/blocklist-losses.sh`, which reads its output, and
+`docs/measurements-m4.md` holds the latest results. WebKit's half, the
+rules it skips while compiling, is measured by that script from the rules
+written here.
+
+`tally` is the measurement for one list, as counts by key. A line is
+empty, not a filter (a comment, a header, AdGuard's `$$`), skipped for a
+NUL (D129), or a network or cosmetic filter. A filter either doesn't parse
+(`parse`), is cancelled by a `$badfilter` or is one (`badfilter`), can't
+be a rule (`unconvertible`), or is converted. For an unrecognised option,
+the option's name is counted too, which is what the reason hides.
+
+Among the converted network filters, the parts the rules lose without
+skipping the filter are counted from the line as written (`converted,
+lost`): a type WebKit has no name for alongside ones it has (it is
+dropped); `$important` and `$method`, which have no WebKit rule and are
+ignored (an exception then undoes an important filter, and the filter
+applies to every method); a regular expression among the `$domain=` names
+(dropped); and an exception name WebKit can't read (dropped, D134). Among the converted cosmetic
+filters, the same is counted for their sites: a site IDNA refuses
+(dropped, as Brave drops it), an entity (`google.*`) beside usable sites
+(dropped), and an exception name WebKit can't read (dropped, D134).
+
+```rust
+fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    let mut add = |key: String| *counts.entry(key).or_insert(0) += 1;
+    let mut network = vec![];
+    for line in list.lines() {
+        add("lines".into());
+        let filter = line.trim();
+        if filter.is_empty() {
+            add("not a filter: empty".into());
+            continue;
+        }
+        if filter.contains('\0') {
+            add("skipped: a NUL (D129)".into());
+            continue;
+        }
+        match detect_filter_type(filter) {
+            FilterType::NotSupported => add("not a filter: comment, header or $$".into()),
+            FilterType::Network => match NetworkFilter::parse(filter) {
+                Ok(f) => network.push(f),
+                Err(e) => {
+                    if e == NetworkFilterError::UnrecognisedOption {
+                        add(format!("network: parse: UnrecognisedOption: {}", unrecognised_option(filter)));
+                    }
+                    add(format!("network: parse: {e:?}"));
+                }
+            },
+            FilterType::Cosmetic => match CosmeticFilter::parse(filter) {
+                Ok(f) => match cosmetic_rule(&f) {
+                    Ok(_) => {
+                        add("cosmetic: converted".into());
+                        for lost in cosmetic_lost_parts(&f) {
+                            add(format!("cosmetic: converted, lost: {lost}"));
+                        }
+                    }
+                    Err(e) => add(format!("cosmetic: unconvertible: {e:?}")),
+                },
+                Err(e) => add(format!("cosmetic: parse: {e:?}")),
+            },
+        }
+    }
+    let bad: HashSet<FilterId> = network.iter().filter(|f| f.is_badfilter()).map(NetworkFilter::get_id).collect();
+    for f in &network {
+        if f.is_badfilter() {
+            add("network: badfilter: the $badfilter itself".into());
+        } else if bad.contains(&f.get_id()) {
+            add("network: badfilter: cancelled".into());
+        } else {
+            match network_rules(f) {
+                Ok(_) => {
+                    add("network: converted".into());
+                    for lost in lost_parts(f.raw_line) {
+                        add(format!("network: converted, lost: {lost}"));
+                    }
+                }
+                Err(e) => add(format!("network: unconvertible: {e:?}")),
+            }
+        }
+    }
+    counts
+}
+```
+
+`unrecognised_option` names the first option of a line that the parser
+doesn't know, read as the parser reads options (after the last `$`, split
+at commas), lowercased with any `~` and value taken off.
+
+```rust
+fn unrecognised_option(line: &str) -> String {
+    let options = line.rfind('$').map_or("", |i| &line[i + 1..]);
+    options
+        .split(',')
+        .find(|o| parse_filter_options(o).err() == Some(NetworkFilterError::UnrecognisedOption))
+        .map(|o| o.trim_start_matches('~').split('=').next().unwrap_or("").to_lowercase())
+        .unwrap_or_else(|| "(none found alone)".into())
+}
+```
+
+`lost_parts` lists what a converted network filter's rules lose, from its
+options as written: a type WebKit has no name for, named positively
+alongside others (a filter with only those isn't converted); `$important`;
+`$method`; a regular expression among the `$domain=` names; an exception
+name WebKit can't read.
+
+```rust
+fn lost_parts(line: &str) -> Vec<&'static str> {
+    let options = line.rfind('$').map_or("", |i| &line[i + 1..]);
+    let mut lost = vec![];
+    for o in options.split(',') {
+        let (name, value) = o.split_once('=').unwrap_or((o, ""));
+        match name {
+            "object" | "object-subrequest" | "other" | "ping" | "beacon" | "websocket" => {
+                lost.push("a type WebKit has no name for")
+            }
+            "important" => lost.push("$important (no priority in WebKit's rules)"),
+            "method" => lost.push("$method (WebKit's rules can't name a method)"),
+            "domain" | "from" => {
+                for d in value.split('|') {
+                    let d = d.strip_prefix('~').map(|n| (true, n)).unwrap_or((false, d));
+                    if d.1.starts_with('/') {
+                        lost.push("a regular expression among the $domain= names");
+                    } else if d.0 && !webkit_reads_site_name(&format!("*{}", ascii_name(d.1))) {
+                        lost.push("an exception name WebKit can't read (D134)");
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    lost.sort_unstable();
+    lost.dedup();
+    lost
+}
+```
+
+A name as the conversion writes it before checking it: lowercased, and
+as punycode if it isn't ASCII (an IDNA refusal is left as it is, and so
+counts as unreadable).
+
+```rust
+fn ascii_name(name: &str) -> String {
+    let lower = name.to_lowercase();
+    if lower.is_ascii() { lower } else { idna::domain_to_ascii(&lower).unwrap_or(lower) }
+}
+```
+
+`cosmetic_lost_parts` lists what a converted cosmetic filter's rule loses
+from its sites, read as `cosmetic_rule` reads them.
+
+```rust
+fn cosmetic_lost_parts(f: &CosmeticFilter) -> Vec<&'static str> {
+    use CosmeticFilterLocationType as L;
+    let mut lost = vec![];
+    for (kind, name) in locations_before_sharp(f.raw_line, f.sharp_index) {
+        match kind {
+            L::Entity | L::NotEntity | L::Unsupported => lost.push("an entity or regular expression among the sites"),
+            L::Hostname => {
+                if idna::domain_to_ascii(name).is_err() {
+                    lost.push("a site IDNA refuses (the rule applies more widely)");
+                }
+            }
+            L::NotHostname => match idna::domain_to_ascii(name) {
+                Err(_) => lost.push("a site IDNA refuses (the rule applies more widely)"),
+                Ok(n) if !webkit_reads_site_name(&n) => lost.push("an exception name WebKit can't read (D134)"),
+                Ok(_) => (),
+            },
+        }
+    }
+    lost.sort_unstable();
+    lost.dedup();
+    lost
+}
+```
+
+The measurement reads the lists `tests/blocklists.sh` puts in
+`tests/blocklists/`, prints each list's counts as one line of JSON after
+`LOSSES <name> `, and writes the list's converted rules beside it
+(`<name>.rules.json`) for the compile half. It also prints the rule count,
+which must be what `convert` gives.
+
+```rust
+#[test]
+#[ignore = "a measurement: run tests/measure/blocklist-losses.sh"]
+fn what_the_current_lists_lose() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/blocklists");
+    for name in ["easylist", "easyprivacy"] {
+        let path = dir.join(format!("{name}.txt"));
+        let list = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}; run tests/measure/blocklist-losses.sh", path.display()));
+        let mut counts = tally(&list);
+        let rules = convert(&[&list]);
+        counts.insert("rules".into(), rules.len());
+        let json = serde_json::to_string(&rules).expect("rules serialize");
+        std::fs::write(dir.join(format!("{name}.rules.json")), json).expect("the rules are written");
+        println!("LOSSES {name} {}", serde_json::to_string(&counts).expect("counts serialize"));
+    }
+}
+```
