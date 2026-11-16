@@ -259,11 +259,34 @@ impl Divider {
 
 `wrapper/mod.md` hands over a content view's builder, which already carries wry's
 navigation handler (every navigation is checked there, the same on every
-platform), the downloads to follow, and `on_failed`, what to do when the
-main frame's load fails.
+platform), the downloads to follow, `opener`, given for a new page a page
+opened, and `on_failed`, what to do when the main frame's load fails.
 The view is built, then its downloads followed (`Downloads::watch`, under
-"Downloads") and given the failure hook, before it loads anything,
+"Downloads"; a new page's are its opener's, below) and given the failure
+hook, before it loads anything,
 since `main.rs` navigates it only later.
+
+A new page's view is built on its opener's (WebKitGTK's related view,
+which wry 0.57.1 needs for a view it hands back to WebKit): it shares the
+opener's web process, which keeps the page's link to its opener, and its
+site-data store (D126). It has settings of its own, as every view here
+must, since full screen is allowed by a setting, for the focused page only
+(`allow_full_screen`). WebKitGTK shares the opener's settings object only
+with a view made by `webkit_web_view_new_with_related_view`; wry 0.57.1
+makes the view with the related view and a content manager of its own,
+and no settings, and WebKit then gives it new ones. A probe built both
+ways and compared the settings objects: shared for the first, not for
+wry's. So nothing is added here.
+
+A new page's view shares its opener's WebKit context too: WebKitGTK gives
+a related view the related view's context, and wry 0.57.1 then sets no
+other (`create_webview` in its `webkitgtk/mod.rs`). The context is what
+announces downloads, and the opener's is already followed, so `watch` is
+not called again for a new page: a second call would report every
+download of that context twice. wry's download hook reaches a new page's
+downloads the same way, through the opener's context: wry registers the
+new view's own hook on a fresh context the view doesn't use. Read from
+wry's source; no scenario downloads from a new page.
 
 wry reports a load only when it commits and when it finishes, not when it
 fails (which includes a load the user stopped); then the mark of the
@@ -277,15 +300,31 @@ pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
     downloads: &Downloads,
+    opener: Option<&wry::NewWindowFeatures>,
     on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
+    let builder = match opener {
+        Some(o) => builder.with_related_view(o.opener.webview.clone()),
+        None => builder,
+    };
     let view = container.build(builder)?;
-    downloads.watch(&view);
+    if opener.is_none() {
+        downloads.watch(&view);
+    }
     view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
         on_failed();
         false
     });
     Ok(view)
+}
+```
+
+`created` is what WebKit is answered with for a new page's view: the view
+itself, as wry hands it back.
+
+```rust
+pub fn created(view: &WebView) -> wry::NewWindowResponse {
+    wry::NewWindowResponse::Create { webview: view.webview() }
 }
 ```
 
@@ -544,12 +583,14 @@ unsafe extern "C" fn on_saved(
 it loads anything. It changes one thing wry leaves as it is:
 
 - **`window.close()` can't destroy the view.** WebKit emits the view's
-  `close` signal when a page asks to close its window, and wry answers that
-  signal by destroying the view. Here every handler of the view's `close`
-  signal is disconnected, wry's included, so the request is ignored. This
-  is done through GLib's `g_signal_handlers_disconnect_matched`, matching
-  on the signal's id alone. Only handlers connected before this call are
-  removed; nothing in the browser's code connects one later.
+  `close` signal when a page asks to close its window and may (the page is
+  script-closable), and wry answers that signal by destroying the view,
+  out from under the browser. Here every handler of the view's `close`
+  signal is disconnected, wry's included. This is done through GLib's
+  `g_signal_handlers_disconnect_matched`, matching on the signal's id
+  alone. Only handlers connected before this call are removed: the one the
+  browser connects, which reports the close so that the page goes as if
+  the user had closed it (D113, `on_close` below), is connected after.
 
 ```rust
 pub fn harden_content_view(view: &WebView) {
@@ -570,6 +611,28 @@ pub fn harden_content_view(view: &WebView) {
             ptr::null_mut(),
         );
     }
+}
+```
+
+## A page closing its window
+
+A page goes when its window goes, however it closes (D113). WebKit decides
+whether a page may close its window (the HTML standard's script-closable
+rule), and emits the view's `close` signal when it may; WebKit itself then
+does nothing more, leaving the view to its owner. `on_close` reports that
+signal, and `main.rs` then closes the page as the user would, which drops
+the view. It is connected after `harden_content_view` has taken wry's
+handler off. The handler lives as long as the view, so, as with
+`UrlWatch`, the `CloseWatch` returned is nothing, `()`, as on macOS, where
+the view's own front piece hears the close.
+
+```rust
+pub type CloseWatch = ();
+```
+
+```rust
+pub fn on_close(view: &WebView, on: impl Fn() + 'static) -> CloseWatch {
+    view.webview().connect_close(move |_| on());
 }
 ```
 
@@ -805,7 +868,8 @@ pub struct Downloads {
 ```
 
 `watch` follows a content view's downloads: each view has a WebKit context
-of its own (it is incognito, D46), and the context announces every
+of its own (it is incognito, D46), but a new page, which shares its
+opener's ("Building a content view"), and the context announces every
 download it starts, from the page or from an address loaded in it.
 
 ```rust

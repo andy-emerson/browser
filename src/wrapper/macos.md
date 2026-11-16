@@ -40,7 +40,7 @@ use objc2_foundation::{NSData, NSProgress, NSProgressReporting};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
 use untitled::ui::{DownloadEvent, DownloadState, Rect};
-use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
 use super::FullScreen;
 ```
@@ -122,21 +122,60 @@ The builder `wrapper/mod.md` hands over already carries wry's navigation handler
 through which every navigation is checked, and wry's download hooks
 (`download_hooks`, under "Downloads"). The view is built, and our piece put
 in front of wry's delegates (`front_delegates`, under "In front of wry's
-delegates"), so that its downloads are followed.
+delegates"), so that its downloads are followed and a page closing its
+window is heard (`on_close`), a new page's view as well.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
 (`ui.md`, B9).
+
+A new page's view (`opener`, D126) is built on the configuration WebKit
+gave for it, as wry 0.57.1 needs for a view it hands back: it shares the
+opener's process and site-data store, which keeps the page's link to its
+opener and its logins. It must not share the opener's settings, since
+full screen is allowed for the focused page only (`allow_full_screen`).
+Unlike Linux, where wry's way of building the view gives it settings of
+its own, here the configuration WebKit gives is a copy of the opener's,
+and a configuration's copy holds the same preferences object, not a copy
+of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
+page's preferences would reach the other's. So the configuration is given
+a copy of its preferences of its own before the view is built. Unchecked
+on a Mac: that the preferences are shared without this, whether WebKit
+takes the configuration back with other preferences, and
+whether the content rules, attached again to the user content controller
+the opener shares, are taken once.
 
 ```rust
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
     downloads: &Downloads,
+    opener: Option<&wry::NewWindowFeatures>,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
+    let builder = match opener {
+        None => builder,
+        Some(o) => {
+            let configuration = o.opener.target_configuration.clone();
+            unsafe {
+                let shared: Retained<AnyObject> = msg_send![&*configuration, preferences];
+                let own: Retained<AnyObject> = msg_send![&*shared, copy];
+                let _: () = msg_send![&*configuration, setPreferences: &*own];
+            }
+            builder.with_webview_configuration(configuration)
+        }
+    };
     let view = container.build(builder)?;
     front_delegates(&view, downloads);
     Ok(view)
+}
+```
+
+`created` is what WebKit is answered with for a new page's view: the view
+itself, as wry hands it back. Unchecked on a Mac.
+
+```rust
+pub fn created(view: &WebView) -> wry::NewWindowResponse {
+    wry::NewWindowResponse::Create { webview: Retained::into_super(view.webview()) }
 }
 ```
 
@@ -301,11 +340,41 @@ pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<Cont
 Nothing is needed on macOS: `harden_content_view` does nothing. wry turns
 element full screen on for every view; which page may use it is
 `allow_full_screen` (under "Full screen"). The Linux
-version stops a page's `window.close()` from destroying the view; nothing
-here does the same on macOS.
+version stops a page's `window.close()` from destroying the view; wry on
+macOS never answers it (its UI delegate has no `webViewDidClose:`), so
+nothing here needs to.
 
 ```rust
 pub fn harden_content_view(_view: &WebView) {}
+```
+
+## A page closing its window
+
+A page goes when its window goes (D113), as on Linux. WKWebView tells its
+UI delegate `webViewDidClose:` when a page closes its window and may (it
+is script-closable). The UI delegate is wry's, which doesn't implement
+that method and is needed for everything else it does (new windows,
+permissions). The view's piece in front of wry's delegates answers it
+(`FrontDelegate`, under "In front of wry's delegates", D124), so
+`on_close` puts nothing of its own in front: it finds the view's front
+piece and gives it the callback. The front piece goes with the view, so
+`CloseWatch` holds nothing, as on Linux. Unchecked on a Mac: never
+compiled.
+
+```rust
+pub type CloseWatch = ();
+```
+
+```rust
+pub fn on_close(view: &WebView, on: impl Fn() + 'static) -> CloseWatch {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let front = unsafe {
+        objc2::ffi::objc_getAssociatedObject(Retained::as_ptr(&webview) as *const AnyObject, FRONT_KEY.as_ptr().cast())
+    } as *const FrontDelegate;
+    if let Some(front) = unsafe { front.as_ref() } {
+        *front.ivars().on_close.borrow_mut() = Some(Box::new(on));
+    }
+}
 ```
 
 ## Full screen
@@ -942,11 +1011,9 @@ some of WebKit's calls to itself. One piece of our own, `FrontDelegate`,
 sits in front of wry's delegates, answers the calls the browser needs, and
 hands every other call on to wry's. Unchecked on a Mac: never compiled.
 
-This is the same piece as T3's `CloseDelegate` (branch `m4/t3`, "A page
-closing its window"), built the same way, and the two are one when the
-branches meet: its `webViewDidClose:` and its callback move into this
-class, which already stands in front of wry's UI delegate, and `on_close`
-installs nothing of its own.
+It also answers the UI delegate's `webViewDidClose:`, a page closing its
+window (D113), with the callback `on_close` gives it ("A page closing its
+window"); until then, it does nothing with it.
 
 It is installed by `build_content`, before the view loads anything, as
 both the view's navigation delegate and its UI delegate, holding wry's
@@ -965,7 +1032,13 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
-    let ivars = FrontDelegateIvars { navigation, ui, download: RefCell::new(None), downloads: downloads.clone() };
+    let ivars = FrontDelegateIvars {
+        navigation,
+        ui,
+        download: RefCell::new(None),
+        downloads: downloads.clone(),
+        on_close: RefCell::new(None),
+    };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
     unsafe {
@@ -989,7 +1062,8 @@ static FRONT_KEY: [u8; 1] = [0];
 ```
 
 The front holds wry's two delegates, wry's download delegate once it has
-seen one, and the downloads it hands new downloads to.
+seen one, the downloads it hands new downloads to, and what to do when
+the page closes its window, once `on_close` has said.
 
 ```rust
 struct FrontDelegateIvars {
@@ -997,6 +1071,7 @@ struct FrontDelegateIvars {
     ui: Option<Retained<AnyObject>>,
     download: RefCell<Option<Retained<AnyObject>>>,
     downloads: Downloads,
+    on_close: RefCell<Option<Box<dyn Fn()>>>,
 }
 ```
 
@@ -1058,13 +1133,16 @@ fn plain_response(navigation_response: &AnyObject) -> bool {
 ```
 
 The calls answered here are WebKit telling the navigation delegate that a
-navigation became a download, from its response or from its action, and a
-download's delegate that it ended early. A new download is passed on to
+navigation became a download, from its response or from its action, a
+download's delegate that it ended early, and the UI delegate that the page
+closed its window. A new download is passed on to
 wry's first, which gives the download wry's download delegate, and then
 the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
-passes it over; wry hears of it either way.
+passes it over; wry hears of it either way. A page closing its window
+runs the callback `on_close` gave, if it has given one; wry's UI delegate
+doesn't answer that call, so it isn't passed on.
 
 ```rust
 define_class!(
@@ -1096,6 +1174,13 @@ define_class!(
             let wry = self.ivars().download.borrow().clone();
             if let Some(wry) = wry {
                 let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
+            }
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn web_view_did_close(&self, _webview: &AnyObject) {
+            if let Some(on) = &*self.ivars().on_close.borrow() {
+                on();
             }
         }
 

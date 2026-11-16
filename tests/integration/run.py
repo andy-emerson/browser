@@ -666,36 +666,522 @@ def click_content_after_load(then):
 
 
 def scenario_popups_and_fullscreen():
-    """D12 (until M7): new windows are refused, even when the page asks on a
-    click. D20: page full screen is allowed when asked on a click (the
+    """D105 (changing D96, and D12 through D109): a page that asks on a
+    click for a new page that keeps its link to it (window.open without
+    noopener) gets it; the scenario `popup-signin` checks where it opens
+    and with whose store. A pop-up asked for without a click is refused,
+    whatever its kind: left to WebKit's own pop-up blocking (D20), with no
+    new row. D20: page full screen is allowed when asked on a click (the
     window and leaving it are checked by the `fullscreen` scenario)."""
     reset_server_log()
-    def refused(t):
-        logged(is_event("new-window-refused"), "the pop-up refused", after=t)
-        wait_server(lambda p: p == "/report/popup-refused", "the page to see the pop-up refused", after=t)
-        # The target must never load: watched 2.5 s from the click (54ff932:
-        # clicked at 2.5 s or later, exit at 5 s).
-        watch_on(t, 2.5)
-    log = steps_run("https://public.test:8443/popup", click_content_after_load(refused))
+    def opened(t):
+        # Changed by D105: until M4 the pop-up was refused (D12) and the
+        # page told so (/report/popup-refused); now it opens at once.
+        wait_server(lambda p: p == "/popup-target", "the pop-up's page to be asked for", after=t)
+        wait_server(lambda p: p.startswith("/report/popup-"), "the page to report what window.open gave", after=t)
+    log = steps_run("https://public.test:8443/popup", click_content_after_load(opened))
     p = paths()
-    check("pop-up asked on a click reaches the browser's handler and is refused",
-          any(e["event"] == "new-window-refused" for e in events(log)), p)
-    check("pop-up target never loaded", "/popup-target" not in p, p)
-    check("the page saw the pop-up refused", "/report/popup-refused" in p, p)
+    check("D105: a pop-up asked on a click, keeping its opener, isn't refused",
+          not any(e["event"] == "new-window-refused" for e in events(log)),
+          [e["detail"] for e in events(log) if e["event"] == "new-window-refused"])
+    check("D105: ... its page loads at once (the server is asked for it, with no select)", "/popup-target" in p, p)
+    check("D105: ... and the page gets a window from window.open", "/report/popup-opened" in p, p)
     # Without a click: left to WebKit's own pop-up blocking (D20).
     reset_server_log()
     # Kept timed: that the pop-up never loads has no event to end on; the
     # exit time bounds the observation: 4 s from start-up, as at 54ff932
     # (unchanged).
-    run_browser("https://public.test:8443/popup-noclick", ms=4000)
+    log = run_browser("https://public.test:8443/popup-noclick", ms=4000)
     p = paths()
     check("control: the page that opens a pop-up without a click ran", any(x.startswith("/report/popup-noclick-") for x in p), p)
     check("a pop-up without a click never loads (left to WebKit, D20)", "/popup-target-noclick" not in p, p)
+    check("D105: ... and makes no row (the pane only ever lists the start page's row)",
+          one_row_only(events(log)), pane_shapes(events(log)))
+    # D105: the other kinds of new page, without a click: window.open with
+    # noopener, and the page's own click() on a target=_blank link.
+    reset_server_log()
+    # Kept timed, as the run above: 4 s from start-up.
+    log = run_browser("https://public.test:8443/popup-noclick-more", ms=4000)
+    p = paths()
+    check("D105 control: the page that opens a noopener window and clicks a target=_blank link itself, "
+          "with no click of the user's, ran both",
+          "/report/popup-noclick-noopener-null" in p and "/report/popup-noclick-blank-clicked" in p, p)
+    check("D105: without a click, window.open with noopener loads nothing",
+          "/popup-target-noclick-noopener" not in p, p)
+    check("D105: without a click, the page's own click() on a target=_blank link loads nothing",
+          "/popup-target-noclick-blank" not in p, p)
+    check("D105: ... and neither makes a row (the pane only ever lists the start page's row)",
+          one_row_only(events(log)), pane_shapes(events(log)))
     reset_server_log()
     steps_run("https://public.test:8443/fullscreen", click_content_after_load(
         lambda t: wait_server(lambda p: p == "/report/fullscreen-granted", "the page to report full screen", after=t)))
     p = paths()
     check("page full screen is granted (asked on a click)", "/report/fullscreen-granted" in p, p)
+
+
+# ------------------------------------------------------------- M4 T3: pop-ups
+#
+# D126 (changing D105, which changed D96; D46's stores; D109, no banner;
+# D114, dialogs). Only a click opens a new page. A left click does what the
+# link or the page asks: a new page (a target=_blank link, window.open with
+# or without noopener, a sign-in window) opens at once as a new row right
+# after its opener's row, shown, and a page opened by script keeps its
+# opener, sharing its store, and can post a result to it and close itself
+# (D113). The right-click menu is WebKit's own (D142): its "Open Link in
+# New Window" makes a new row, shown, as a page's new page does.
+# Dialogs show over the page that asked, never as a row (as WebKit shows
+# them, D114).
+#
+# What the scenarios read from the test log (no hook of their own):
+#   pane          the rows, in order (a new row and where it sits; a row
+#                 gone once its page closes itself)
+#   arrange       `selected`, `shown` and `running` (a new row shown at
+#                 once; the opener still running, off screen)
+#   entry-opened  a page's view was built (a new page's at once, with no
+#                 select)
+#   entry-stopped a page's view was dropped (a page that closed itself)
+#   new-window-refused  the browser refused a new page (what the code
+#                 before M4 did to every pop-up; none now)
+# and from outside the browser: the test server's log (what was asked
+# for, with which cookies and credentials, and the pages' reports), the
+# display's window list (no new window) and the screen's pixels (a dialog
+# drawn over the page that asked, and not over the other half of a pair).
+#
+# The opener's rows: each run starts from a saved navigator with two rows,
+# the opener's (e2: page e1) and another after it (e4: page e3, never
+# loaded), so "right after the opener's row" is the middle of three, not
+# merely the end. The relaunch shows the empty view (D54); the run selects
+# e2, which loads the opener.
+
+POPUP_OTHER = "https://public.test:8443/rows-second-never-loaded"
+POPUP_ROWS = [("e2", "e1", None), ("e4", "e3", None)]   # the rows before any pop-up
+
+
+def pane_shapes(ev):
+    """Every `pane` event's rows as pane_shape gives them, in order."""
+    return [pane_shape(e["detail"]) for e in ev if e["event"] == "pane"]
+
+
+def one_row_only(ev):
+    """Whether every `pane` event lists at most one row, and at least one
+    does (so the check isn't vacuous)."""
+    shapes = pane_shapes(ev)
+    return bool(shapes) and any(len(s) == 1 for s in shapes) and all(len(s) <= 1 for s in shapes)
+
+
+def popup_rows_data(opener_url):
+    """A data folder holding a navigator with the opener's row and a row
+    after it (see above)."""
+    data = WORK / f"popup-rows-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", opener_url, "page"), None),
+                      ("e4", ("e3", POPUP_OTHER, "page"), None)])
+    return data
+
+
+def new_row(ev, after=None):
+    """The first `pane` event (at or after `after`) that lists a row besides
+    e2 and e4, as (its rows' shape, the new row's id, its page's detail),
+    or None."""
+    for e in ev:
+        if e["event"] != "pane" or (after is not None and e["t"] < after):
+            continue
+        rows = e["detail"].get("rows", [])
+        extra = [r for r in rows if r.get("id") not in ("e2", "e4")]
+        if extra:
+            return pane_shape(e["detail"]), extra[0].get("id"), Fields(extra[0].get("left") or {})
+    return None
+
+
+def opened_or_refused(after):
+    """Waits for the browser to answer a new-page request made after time
+    `after`: a new row in the pane, or a refusal (new-window-refused, what
+    today's code does). Returns the event, or None with a failed check."""
+    return logged(lambda e: (e["event"] == "pane" and new_row([e]) is not None) or e["event"] == "new-window-refused",
+                  "a new row, or the new page refused", after=after)
+
+
+def select_opener_and_click(st, opener_path):
+    """Selects the opener's row (e2), waits for its page (e1) to load, and
+    clicks the middle of the content view; returns the click's time, or
+    None (failed checks say why)."""
+    sel = handled(st, "pane", {"type": "select", "row": "e2"})
+    wid = window_id()
+    if not sel or not wid or not logged(loaded("e1"), f"the opener {opener_path} to load", after=sel["t"]):
+        return None
+    t = time.time()
+    xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+    return t
+
+
+def scenario_popup_signin():
+    """D105, D126: a sign-in window. On a click, the opener (public.test, served
+    with two cookies, a value in its localStorage) opens /signin-popup on
+    its own origin with window.open, keeping its link. The new page opens at
+    once, unasked by any select, as a new row right after the opener's row;
+    it has its opener (window.opener), shares its opener's store (the
+    opener's cookies reach the server with its request, and it reads the
+    opener's localStorage value: D46 changed, as D96 says), posts
+    "signed-in" to its opener, which receives it from public.test's origin,
+    and closes itself. D113: its page goes with its window, as if the user
+    had closed it: alone in its row, the row goes (the scenario
+    `close-self` checks the same without a pop-up, and in a pair)."""
+    reset_server_log()
+    data = popup_rows_data("https://public.test:8443/signin-opener")
+    seen = {}
+
+    def drive(st):
+        t = seen["click"] = select_opener_and_click(st, "/signin-opener")
+        if t is None:
+            return
+        got = opened_or_refused(t)
+        if not got or got["event"] == "new-window-refused":
+            return
+        wait_server(lambda p: p.startswith("/report/opener-got?"), "the opener to receive the pop-up's message", after=t)
+        if wait_server(lambda p: p == "/report/signin-posted", "the pop-up to post and go on to close itself", after=t):
+            # D113: its row goes once the page has closed itself.
+            logged(lambda e: e["event"] == "pane" and e["t"] >= got["t"] and pane_shape(e["detail"]) == POPUP_ROWS,
+                   "the pop-up's row to go once it closes itself", after=got["t"])
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("click") or 0
+    p = [x["path"] for x in server_log()]
+    check("signin control: the opener loaded and the click asked for the pop-up",
+          seen.get("click") is not None and any(x.startswith("/report/signin-open-") for x in p), p)
+    check("signin: the pop-up isn't refused",
+          not any(e["event"] == "new-window-refused" for e in ev),
+          [e["detail"] for e in ev if e["event"] == "new-window-refused"])
+    check("signin: window.open gives the opener a window", "/report/signin-open-handle" in p, p)
+    row = new_row(ev, after=t)
+    check("signin: the pop-up becomes a new row, right after the opener's row (between e2 and e4)",
+          row is not None and [r for r, _, _ in row[0]] == ["e2", row[1], "e4"] and row[0][1][2] is None,
+          row and row[0])
+    page = row and row[2]["id"]
+    selects = [e for e in ev if e["event"] == "pane-message" and e["detail"]["message"].startswith("Select")
+               and e["t"] >= t]
+    req = next((x for x in server_log() if x["path"] == "/signin-popup" and x["t"] >= t), None)
+    check("signin: it opens at once: its page is asked for with no select after the click",
+          req is not None and not selects, (p, [e["detail"] for e in selects]))
+    shown_at = [a for a in arranges([e for e in ev if e["t"] >= t]) if bool(page) and a["shown"] == [page]]
+    check("signin: D126: ... and it is shown at once: its row is selected, its page on screen",
+          bool(shown_at) and shown_at[0]["selected"] == (row and row[1]), arranges(ev)[-3:])
+    check("signin: ... and its view is built and runs",
+          bool(page) and any(e["event"] == "entry-opened" and e["detail"]["entry"] == page for e in ev)
+          and any(page in a["running"] for a in arranges(ev)), (page, [e["detail"] for e in ev if e["event"] == "entry-opened"]))
+    check("signin: the pop-up has its opener (window.opener)",
+          any(x.startswith("/report/signin-popup?") and "opener=1" in x for x in p), p)
+    check("signin: D46 changed: the opener's cookies are sent with the pop-up's request (shared store)",
+          req is not None and "session=yes" in req["cookie"] and "persist=yes" in req["cookie"], req)
+    check("signin: ... and the pop-up reads the opener's localStorage value (shared store)",
+          any(x.startswith("/report/signin-popup?") and "ls=opener" in x for x in p), p)
+    got = reports("opener-got")
+    check("signin: the opener receives the pop-up's message, from the pop-up's origin",
+          [q for _, q in got] == [{"data": "signed-in", "origin": "https://public.test:8443"}], got)
+    check("signin: the pop-up went on to close itself (its last report before window.close)",
+          "/report/signin-posted" in p, p)
+    # D113: the page goes with its window, as if the user had closed it.
+    after = pane_shapes([e for e in ev if e["t"] >= t])
+    check("signin: D113: once it has closed itself, its row goes (the pane lists e2 and e4 again)",
+          bool(page) and bool(after) and after[-1] == POPUP_ROWS and any(page in [x[1] for x in a] for a in after),
+          after[-1:])
+    check("signin: D113: ... and its view is dropped",
+          bool(page) and any(e["event"] == "entry-stopped" and e["detail"]["entry"] == page and e["t"] >= t for e in ev),
+          [e["detail"] for e in ev if e["event"] == "entry-stopped"])
+    check("signin: D113: ... and the opener goes on running",
+          bool(arranges(ev)) and "e1" in arranges(ev)[-1]["running"], arranges(ev)[-1:])
+
+
+def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no_opener=True):
+    """D126: a new page asked for (`label`), by default by a left click on
+    a link or a page's handler. `ask(st)` asks for it (by default
+    select_opener_and_click) and returns its time; `report_ok`, if given,
+    is the control that the click ran the page's handler. The new page
+    opens at once as a new row right after the opener's row, and is shown:
+    its row selected, its page on screen, asked for and its view built with
+    no select. With `no_opener`, the page has no opener (browsers cut the
+    link for a target=_blank link and for noopener); otherwise whether it
+    has one is the engine's, and only reported."""
+    reset_server_log()
+    data = popup_rows_data(opener_url)
+    seen = {}
+    ask = ask or (lambda st: select_opener_and_click(st, opener_url))
+
+    def drive(st):
+        t = seen["click"] = ask(st)
+        if t is None:
+            return
+        got = opened_or_refused(t)
+        if not got or got["event"] == "new-window-refused":
+            return
+        seen["row"] = new_row([got])
+        if report_ok:
+            wait_server(lambda p: p == report_ok, "the page's report of the click", after=t)
+        wait_server(lambda p: p.startswith("/report/opener-check?"), "the new page's report", after=t)
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("click") or 0
+    srv = server_log()
+    p = [x["path"] for x in srv]
+    check(f"{label} control: the opener loaded and the request was made" + (" (its handler ran)" if report_ok else ""),
+          seen.get("click") is not None and (report_ok is None or report_ok in p), p)
+    check(f"{label}: the new page isn't refused",
+          not any(e["event"] == "new-window-refused" for e in ev),
+          [e["detail"] for e in ev if e["event"] == "new-window-refused"])
+    row = seen.get("row")
+    check(f"{label}: the new page becomes a new row, right after the opener's row (between e2 and e4)",
+          row is not None and [r for r, _, _ in row[0]] == ["e2", row[1], "e4"] and row[0][1][2] is None,
+          row and row[0])
+    page = row and row[2]["id"]
+    later = [e for e in ev if e["t"] >= t]
+    shown_at = [a for a in arranges(later) if bool(page) and a["shown"] == [page]]
+    check(f"{label}: D126: it is shown at once: its row selected, its page on screen",
+          bool(shown_at) and shown_at[0]["selected"] == (row and row[1]), arranges(later)[-3:])
+    selects = [e for e in later if e["event"] == "pane-message" and e["detail"]["message"].startswith("Select")]
+    check(f"{label}: ... it loads at once: {target_path} is asked for, with no select after the click",
+          any(x["path"] == target_path and x["t"] >= t for x in srv) and not selects,
+          (p, [e["detail"] for e in selects]))
+    check(f"{label}: ... and its view is built",
+          bool(page) and any(e["event"] == "entry-opened" and e["detail"]["entry"] == page for e in later),
+          [e["detail"] for e in later if e["event"] == "entry-opened"])
+    if no_opener:
+        check(f"{label}: the new page has no opener (its link was cut, as browsers do)",
+              any(x.startswith("/report/opener-check?") and "opener=0" in x for x in p), p)
+    else:
+        print(f"     (reported, not checked: the engine's) {label}: "
+              f"{[x for x in p if x.startswith('/report/opener-check?')]}")
+
+
+def scenario_popup_blank():
+    """D126: a target=_blank link, and window.open with noopener, each on a
+    left click, open at once as a new row after the opener's, shown.
+
+    A page can't ask for its new page in the background: neither engine
+    says so when the page is made, so every row a page opens is shown at
+    once."""
+    popup_opens_run("target=_blank link",
+                    "https://public.test:8443/link?to=https%3A%2F%2Fother.test%3A8443%2Fopener-check%3Fname%3Dblank"
+                    "&target=_blank", "/opener-check?name=blank", "/report/link-clicked")
+    popup_opens_run("window.open noopener", "https://public.test:8443/open-noopener",
+                    "/opener-check?name=noopener", "/report/noopener-open-null")
+
+
+def visible_ids():
+    """The ids of the windows the display shows now (menus included)."""
+    return set(xdo("search", "--onlyvisible", "--name", "").split())
+
+
+def open_link_in_new_window(st, opener_url):
+    """Selects the opener's row (e2), waits for its page (e1) to load, opens
+    the right-click menu over the middle of the content view (a link),
+    waits for the menu's window, and chooses WebKit's own second item over
+    a link, "Open Link in New Window" (after "Open Link"), from the
+    keyboard (Down, Down, Return). Returns the time of the right-click, or
+    None (failed checks say why)."""
+    sel = handled(st, "pane", {"type": "select", "row": "e2"})
+    wid = window_id()
+    if not sel or not wid or not logged(loaded("e1"), f"the opener {opener_url} to load", after=sel["t"]):
+        return None
+    before = visible_ids()
+    t = time.time()
+    xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+    if not wait_until(lambda: visible_ids() - before, "the right-click menu's window on screen", x=True,
+                      alive=CURRENT.get("proc")):
+        return None
+    xdo("key", "Down")
+    xdo("key", "Down")
+    xdo("key", "Return")
+    return t
+
+
+def scenario_popup_menu():
+    """D142: the right-click menu over a link is WebKit's own, and its "Open
+    Link in New Window" makes a new row after the page's, shown and loaded
+    at once (D126), as a page's new page does. The link has no target: a
+    left click would load it in the same row. Whether the new page has an
+    opener is the engine's, and only reported.
+
+    Not checked (D142, left for later with G16): a row that waits, unloaded,
+    until selected; nothing makes one now."""
+    url = "https://public.test:8443/link?to=https%3A%2F%2Fother.test%3A8443%2Fopener-check%3Fname%3Dmenu"
+    popup_opens_run("right-click, Open Link in New Window", url, "/opener-check?name=menu",
+                    ask=lambda st: open_link_in_new_window(st, url), no_opener=False)
+
+
+def close_self_run(label, rows, want_rows, closer, other):
+    """D113: a page that closes itself (/close-self, window.close() once it
+    has reported) goes with its window, as if the user had closed it. The
+    run selects e2 from the saved `rows`; `closer` is the closing page's
+    id, `other` the id of a page that must go on running, or None; once the
+    page has closed itself, the pane must list `want_rows`."""
+    reset_server_log()
+    data = WORK / f"close-self-{time.time_ns()}"
+    write_rows(data, rows)
+    seen = {}
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
+            return
+        seen["t"] = sel["t"]
+        if not wait_server(lambda p: p == "/report/close-self", "the page's report before it closes itself",
+                           after=sel["t"]):
+            return
+        logged(lambda e: e["event"] == "entry-stopped" and e["detail"]["entry"] == closer,
+               f"{label}: the closing page's view to be dropped", after=sel["t"])
+        logged(lambda e: e["event"] == "pane" and pane_shape(e["detail"]) == want_rows,
+               f"{label}: the pane to list {want_rows}", after=sel["t"])
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    p = paths()
+    check(f"close-self {label} control: the page loaded and ran up to window.close()",
+          t is not None and "/report/close-self" in p, p)
+    later = [e for e in ev if t is not None and e["t"] >= t]
+    shapes = pane_shapes(later)
+    check(f"close-self {label}: D113: its part of the row goes, as if the user had closed it (the pane lists {want_rows})",
+          bool(shapes) and shapes[-1] == want_rows, shapes[-1:])
+    check(f"close-self {label}: D113: ... and its view is dropped",
+          any(e["event"] == "entry-stopped" and e["detail"]["entry"] == closer for e in later),
+          [e["detail"] for e in later if e["event"] == "entry-stopped"])
+    last = arranges(later)[-1:] or [{}]
+    if other:
+        check(f"close-self {label}: D113: ... and the other page stays, running, its row selected and unpaired",
+              other in last[0].get("running", []) and last[0].get("selected") == "e2", last)
+    else:
+        check(f"close-self {label}: D113: ... and, its row gone, nothing is selected (as a user's close of the "
+              "selected row leaves it)", last[0].get("selected") is None and closer not in last[0].get("running", []),
+              last)
+
+
+def scenario_close_self():
+    """D113: a page goes when its window goes, however it closes; here the
+    page closes itself (window.close()). Alone in its row, the row goes; in
+    a pair, the other page stays, unpaired. The sign-in window of
+    `popup-signin` is checked the same way."""
+    close_self_run("alone", [("e2", ("e1", "https://public.test:8443/close-self", "page"), None),
+                             ("e4", ("e3", POPUP_OTHER, "page"), None)],
+                   [("e4", "e3", None)], "e1", None)
+    close_self_run("in a pair", [("e2", ("e1", "https://public.test:8443/blue", "page"),
+                                  ("e3", "https://public.test:8443/close-self", "page"))],
+                   [("e2", "e1", None)], "e3", "e1")
+
+
+# Window coordinates, pane closed, 1200 wide, the bar 44 px high: the
+# middle of each half of a pair's content views (WebKitGTK draws a dialog
+# in the middle of the view that asked), and a point near the top of the
+# right half, outside any dialog.
+DIALOG_LEFT, DIALOG_RIGHT, DIALOG_RIGHT_EDGE = (300, 420), (900, 420), (700, 120)
+BLUE, GREEN = "rgb(0,0,255)", "rgb(0,204,0)"   # server.py's /blue and /dialogs
+
+
+def dialog_run(label, right_url, ask, answer, done):
+    """D105: a dialog shows over the page that asked, never as a row. A
+    pair: /blue on the left, `right_url` on the right, the asker. A click
+    on the right half asks (`ask(wid)`, which clicks) and moves the focus
+    there, so the left half is dimmed (G18). Both pages are one colour, so
+    the dialog must be drawn over the right half (its middle unlike its
+    edge), with the left
+    half as it is once the dialog has gone (the same dimmed blue: the
+    dialog isn't over it), no new window on the display and no new row.
+    `answer()` types the answer; `done(t)` waits for the outcome (the
+    page's report, or the server's log) and returns it, or a false value
+    if it isn't the one wanted; and the dialog is then gone from the right
+    half's middle."""
+    reset_server_log()
+    data = WORK / f"dialog-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/blue", "page"), ("e3", right_url, "page"))])
+    seen = {}
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not sel or not wid or not logged(loaded("e1"), "the left page to load", after=sel["t"]) \
+                or not logged(loaded("e3"), "the asking page to load", after=sel["t"]):
+            return
+        points = [DIALOG_LEFT, DIALOG_RIGHT, DIALOG_RIGHT_EDGE]
+        seen["before"] = shows(lambda: window_pixels(wid, points),
+                               lambda v: v and v[0] == BLUE and v[1] == v[2] != BLUE, "the pair drawn")
+        if not seen["before"] or seen["before"][0] != BLUE:
+            return
+        seen["windows_before"] = visible_windows()
+        t = seen["t"] = time.time()
+        ask(wid)
+        if not logged(is_event("focus", page="e3"), "the focus on the asking page", after=t):
+            return
+        seen["during"] = shows(lambda: window_pixels(wid, points),
+                               lambda v: v and v[0] != BLUE and v[1] != v[2],
+                               f"{label}: a dialog drawn over the right half, the left half dimmed")
+        seen["windows_during"] = visible_windows()
+        screenshot(f"dialog-{label.replace(' ', '-')}")
+        if not seen["during"] or seen["during"][1] == seen["during"][2]:
+            return
+        answer()
+        seen["outcome"] = done(t)
+        seen["after"] = shows(lambda: window_pixels(wid, points),
+                              lambda v: v and v[1] == v[2], f"{label}: the dialog gone")
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("t", 0)
+    before = seen.get("before") or [None, None, None]
+    during = seen.get("during") or [None, None, None]
+    after = seen.get("after") or [None, None, None]
+    check(f"dialog {label}: control: the pair was drawn (the left half blue, the right half one colour, not blue)",
+          before[0] == BLUE and before[1] == before[2] not in (None, BLUE), before)
+    check(f"dialog {label}: it is drawn over the page that asked (the right half's middle unlike its edge)",
+          during[1] is not None and during[1] != during[2], (before, during))
+    check(f"dialog {label}: ... and not over the other page of the pair (its left half the same with and "
+          "without the dialog)", during[0] is not None and during[0] == after[0], (during, after))
+    check(f"dialog {label}: ... and not as a window (the display's window list is unchanged)",
+          seen.get("windows_before") is not None and seen.get("windows_during") == seen["windows_before"],
+          (seen.get("windows_before"), seen.get("windows_during")))
+    shapes = pane_shapes([e for e in ev if e["t"] >= t])
+    check(f"dialog {label}: ... nor as a row (the pane lists only e2: e1 | e3, and no view is built or refused)",
+          bool(seen.get("t")) and all(x == [("e2", "e1", "e3")] for x in shapes) and
+          not any(e["event"] in ("new-window-refused", "entry-opened") and e["t"] >= t for e in ev), shapes)
+    check(f"dialog {label}: the answer typed into it reaches the page", bool(seen.get("outcome")), seen.get("outcome"))
+    check(f"dialog {label}: once answered it is gone (the right half's middle like its edge again)",
+          after[1] is not None and after[1] == after[2], (during, after))
+
+
+def scenario_dialogs():
+    """D105: dialogs (alert, confirm, prompt, and the sign-in box of HTTP
+    authentication) show over the page that asked, never as a row. Each is
+    asked for on a click in the right page of a pair and answered from the
+    keyboard: alert with Return, confirm with Return (OK: true), prompt
+    with a text and Return, the sign-in box with a user name, Tab, a
+    password and Return (the server then gets the credentials and serves
+    the page).
+
+    Not run: a dialog asked for with no click (/dialogs?kind=alert&on=load).
+    D114 decided dialogs follow the engine, with or without a click, and
+    the browser adds nothing for them."""
+    def click_right(wid):
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+
+    def outcome(kind, want):
+        def done(t):
+            e = wait_server(lambda p: p.startswith(f"/report/dialog?kind={kind}&"), f"the page's {kind} outcome", after=t)
+            return e and e["path"] == f"/report/dialog?kind={kind}&r={want}" and e["path"]
+        return done
+    dialog_run("alert", "https://public.test:8443/dialogs?kind=alert", click_right,
+               lambda: xdo("key", "Return"), outcome("alert", "undefined"))
+    dialog_run("confirm", "https://public.test:8443/dialogs?kind=confirm", click_right,
+               lambda: xdo("key", "Return"), outcome("confirm", "true"))
+    dialog_run("prompt", "https://public.test:8443/dialogs?kind=prompt", click_right,
+               lambda: (xdo("type", "ub-answer"), xdo("key", "Return")), outcome("prompt", "ub-answer"))
+
+    def signed_in(t):
+        # The server's log holds the credentials the browser sent; then the
+        # page they unlock loads.
+        sent = wait_until(lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"] and x["t"] >= t),
+                                       None), "the credentials typed into the sign-in box", alive=CURRENT.get("proc"))
+        ok = sent and sent["auth"] == "Basic dWItdXNlcjp1Yi1wYXNz" and finished("https://public.test:8443/auth", after=t)
+        return ok and f"/auth with {sent['auth']}"
+
+    # The sign-in box: the right page is a link to /auth, which answers 401
+    # until given the credentials; its sign-in box asks for them.
+    dialog_run("sign-in box", "https://public.test:8443/link?to=/auth", click_right,
+               lambda: (xdo("type", "ub-user"), xdo("key", "Tab"), xdo("type", "ub-pass"), xdo("key", "Return")),
+               signed_in)
 
 
 # ------------------------------------------- requests (D9, D20, D60; B11)
@@ -1417,23 +1903,28 @@ def scenario_attacks():
           [oct(os.stat(f).st_mode) for f in written])
     check("nothing is written to the working folder", list(cwd.iterdir()) == [], list(cwd.iterdir()))
 
-    # 3. window.close() can't destroy the content view.
+    # 3. window.close() can't destroy a content view behind the browser's
+    # back (wry's own answer). Changed by D113: the page now goes, as if the
+    # user had closed it, and the browser goes on working.
     reset_server_log()
+    seen = {}
 
     def after_close(st):
         wid = window_id()
-        # Once the browser has dealt with the page's window.close(): the page
-        # sets its title after the close, and the browser tells the pane.
-        if wid and bar_ready() and logged(lambda e: e["event"] == "pane" and any(
-                p.get("id") == "e1" and p.get("title") == "close-called" for p in pane_pages(e["detail"])),
-                "the browser to have the page's title set after its window.close()"):
+        # Once the browser has dealt with the page's window.close(): it
+        # drops the page's view, its row gone with it.
+        seen["stopped"] = wid and bar_ready() and logged(is_event("entry-stopped", entry="e1"),
+                                                        "the browser to drop the page after its window.close()")
+        if seen["stopped"]:
             t = time.time()
             type_and_wait(wid, "localhost:8080/after-close")
-            # The page the address opened finished loading in the view: a
-            # view the close had destroyed couldn't load it.
+            # The page the address opened finished loading in a view: the
+            # browser still opens and loads pages.
             finished("http://localhost:8080/after-close", after=t)
     steps_run("https://public.test:8443/closer", after_close)
-    check("the view still works after the page calls window.close()", "/after-close" in paths(), paths())
+    check("D113: a page that calls window.close() goes (its view dropped by the browser)",
+          bool(seen.get("stopped")), seen)
+    check("... and the browser still works after it: an address typed then loads", "/after-close" in paths(), paths())
 
 
 def scenario_bridge_and_stores():
@@ -8459,6 +8950,11 @@ SCENARIOS = {
     "navigation": scenario_top_level_navigation,
     "redirects-frames": scenario_redirects_and_frames,
     "popups": scenario_popups_and_fullscreen,
+    "popup-signin": scenario_popup_signin,
+    "popup-blank": scenario_popup_blank,
+    "popup-menu": scenario_popup_menu,
+    "dialogs": scenario_dialogs,
+    "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,
     "typed": scenario_typed_addresses,

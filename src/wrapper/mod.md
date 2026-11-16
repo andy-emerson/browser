@@ -19,13 +19,16 @@ platform (D49). Each platform's document takes these in this order:
   sized inside it, the dimming of an unfocused view, and the divider
   between the two pages of a pair;
 - **building a content view**, with the engine's report of the main
-  frame's load where it gives one;
+  frame's load where it gives one, and a new page's view built for the
+  page that opened it (`created`);
 - which view was **clicked**, keeping the **focus** on one view, and
   refusing **drags** from outside a trusted view;
 - the **content rules**: compiling the local-network guard's
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view;
 - **engine settings** wry doesn't expose, which harden a content view;
+- a page **closing its window** (`window.close()`), reported so that the
+  page goes with it (D113);
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
@@ -54,8 +57,9 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
-(with its `place`), `build_content`, `on_click`, `guard_drags`,
+(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
+`on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
@@ -114,11 +118,13 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-Besides the views' own, four events come from outside them: `Divider`, sent on every
+Besides the views' own, five events come from outside them: `Divider`, sent on every
 motion of a drag of the divider, with the pointer's x in the window;
 `Download`, what the engine reports of a download, by the number
 `Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
 because a download outlives the page that started it;
+`Born`, sent when a page has opened a new page and its view has been built
+(`build_content_view`, below), for main to give it a row;
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); and `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -134,6 +140,7 @@ pub enum AppEvent {
     View { key: ViewKey, event: ViewEvent },
     Divider(f64),
     Download { id: u64, event: DownloadEvent },
+    Born,
     Quit,
     Wake,
     #[cfg(feature = "test-hooks")]
@@ -155,6 +162,8 @@ What a page's view or shell reports:
   hash change).
 - `Title`: a page's title changed.
 - `FullScreen`: a page went full screen or left it (`FullScreen`, above).
+- `Closed`: the page closed its window (`window.close()`), which the
+  engine allowed (D113).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
 
@@ -168,6 +177,7 @@ pub enum ViewEvent {
     UrlChanged,
     Title(String),
     FullScreen(FullScreen),
+    Closed,
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
 }
@@ -189,9 +199,9 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
-  policy (D20, `viewer.md`), pop-ups are refused, downloads go to the
-  Downloads folder (D94), and each has
-  a site-data store of its own, in memory only (D46).
+  policy (D20, `viewer.md`), downloads go to the Downloads folder (D94),
+  and each has a site-data store of its own, in memory only (D46), except
+  a new page a page opens, which shares its opener's (D126).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
 the pane and the terminals are all built through it. `tests/no_bridge.rs`
@@ -201,7 +211,7 @@ So every setting a content view's builder is given stays in the body of
 `build_content_view` itself, where that test reads it, except the download
 hooks, which differ by platform (`wrapper::download_hooks`), and which it
 reads there. The handlers' own
-work doesn't: it lives in `refuse_new_window`,
+work doesn't: it lives in `open_new_window`,
 `pass_title` and `record_page_load`, and the bridge's
 in `deliver`. The test follows the calls: it reads `build_content_view`,
 each platform's `build_content`, and every function in the same file that
@@ -471,15 +481,21 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 
 `build_content_view` builds one content view; `to` sends its events with
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
-handler.
+handler. `opener` is given for a new page a page opened (below): what the
+engine gave about its opener, which the new view is built on. `open` is
+what to do when this view's page opens a new page.
 
 The view is built incognito, which gives it a site-data store of its own,
-in memory only (D46; spike T4). It is built with no URL: nothing loads
+in memory only (D46; spike T4); a view built on its opener shares the
+opener's instead (`build_content`). It is built with no URL: nothing loads
 until `main.rs` navigates it, after it has hardened the view and attached
-the content rules, and after the hooks below are in place.
+the content rules, and after the hooks below are in place. A view built on
+its opener is the exception: the engine loads the new page in it once the
+view is handed back, after `main.rs` has hardened it and attached the
+rules (`NewWindow`, below).
 
-The builder is given, in order, the handlers below: new windows
-refused, titles passed on, page loads recorded, and every
+The builder is given, in order, the handlers below: new windows handed to
+`open`, titles passed on, page loads recorded, and every
 navigation judged. Last it is given wry's download hooks, by the platform
 (`wrapper::download_hooks`), with `downloads`, which follows every
 download of every content view (D94, D101). Every navigation, of the page and of its frames (the
@@ -488,7 +504,8 @@ engine doesn't tell them apart), goes through wry's navigation handler to
 then leaves the decision to WebKit's default, which allows it.
 
 Then the platform builds the view (`wrapper::build_content`), with the
-downloads to follow it for, and what to
+downloads to follow it for, `opener` for a new page a page opened (D126,
+below), and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
 in the navigator (`ui.md`). Last, clicks on the view are reported.
@@ -499,17 +516,19 @@ pub fn build_content_view(
     to: &ViewSender,
     nav: Rc<RefCell<ViewNavigator>>,
     downloads: &Downloads,
+    opener: Option<&NewWindowFeatures>,
+    open: NewWindow,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
     let builder = WebViewBuilder::new()
         .with_incognito(true)
-        .with_new_window_req_handler(refuse_new_window(to))
+        .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
         .with_on_page_load_handler(record_page_load(to, &nav))
         .with_navigation_handler(move |url| judge(&judged, url));
     let builder = crate::wrapper::download_hooks(builder, downloads);
     let failed = to.clone();
-    let view = crate::wrapper::build_content(container, builder, downloads, move || {
+    let view = crate::wrapper::build_content(container, builder, downloads, opener, move || {
         testlog::event!("main-load-failed", { "entry": failed.key.page });
         nav.borrow_mut().cancel();
     })?;
@@ -518,17 +537,30 @@ pub fn build_content_view(
 }
 ```
 
-A new window is refused, the event loop is told so that the bar can say
-why, and the refusal is logged. A pop-up stays refused until allowed
-pop-ups arrive (D12, G2: the view in M4, the banner in M5).
+A page opens a new page only on the user's click: WebKit refuses one asked
+for without the user's action before any handler hears of it (D20). One it
+allows is the page asking for a new page, or the user choosing WebKit's
+own "Open Link in New Window" from the link menu (D142), and opens at once
+as a new row (D126). Neither engine says whether the new page keeps its link to its
+opener, so every one is built on its opener (`build_content`), which keeps
+the link wherever the page asked for it, and the engine cuts it wherever
+the page didn't (a `target=_blank` link, `noopener`). WebKit needs the new
+view back at once, inside its call, and the browser's state is `main.rs`'s,
+so `main.rs` gives each view what to do (`NewWindow`): build the new
+page's view, keep it, tell the event loop (`AppEvent::Born`), and answer
+WebKit with the view (`wrapper::created`), or refuse it (`Deny`). The
+request is logged.
 
 ```rust
-fn refuse_new_window(to: &ViewSender) -> impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static {
+pub type NewWindow = Rc<dyn Fn(String, &NewWindowFeatures) -> NewWindowResponse>;
+```
+
+```rust
+fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static {
     let to = to.clone();
-    move |url, _| {
-        testlog::event!("new-window-refused", { "entry": to.key.page, "url": url });
-        to.send(ViewEvent::Refused("Refused: the page tried to open a new window"));
-        NewWindowResponse::Deny
+    move |url, features| {
+        testlog::event!("new-window", { "entry": to.key.page, "url": url });
+        open(url, &features)
     }
 }
 ```

@@ -3,7 +3,7 @@
 Serves plain HTTP on 8080 and HTTPS on 8443 (certificate for public.test and
 other.test). Every request is appended to the log file named by the first
 argument as one JSON object per line: {"port", "host", "path", "cookie",
-"t"} (and "method" for POST).
+"auth", "t"} (and "method" for POST); "auth" is the Authorization header.
 
 public.test and other.test resolve to 127.0.0.1 in the test environment but
 are not local addresses to the browser, so they stand in for public sites.
@@ -36,7 +36,7 @@ PIXEL = bytes.fromhex(
 
 # Pages served with a long-lived cookie (persist=yes) and a session cookie
 # (session=yes).
-COOKIE_SETTERS = {"/cookie-set", "/store-set"}
+COOKIE_SETTERS = {"/cookie-set", "/store-set", "/signin-opener"}
 
 PAGES = {
     "/cookie-set": "<!doctype html><title>cookie set</title>set",
@@ -151,6 +151,93 @@ document.getElementById('b').addEventListener('click', () => {
     "/popup-noclick": """<!doctype html><title>popup no click</title><script>
 const w = window.open('https://other.test:8443/popup-target-noclick');
 fetch('/report/popup-noclick-' + (w ? 'opened' : 'refused'));
+</script>""",
+    # M4 T3 (D105). The other ways a page can try to open a new page with no
+    # click: window.open with noopener, and the page's own click() on a
+    # target=_blank link (an untrusted click, not a user gesture). Each
+    # target is a page no other test asks for.
+    "/popup-noclick-more": """<!doctype html><title>popup no click, more</title>
+<a id="a" href="https://other.test:8443/popup-target-noclick-blank" target="_blank">blank</a><script>
+const w = window.open('https://other.test:8443/popup-target-noclick-noopener', '_blank', 'noopener');
+fetch('/report/popup-noclick-noopener-' + (w ? 'handle' : 'null'));
+document.getElementById('a').click();
+fetch('/report/popup-noclick-blank-clicked');
+</script>""",
+    # M4 T3 (D105): a sign-in window. The opener (served with a long-lived
+    # and a session cookie, COOKIE_SETTERS) stores a value in localStorage,
+    # and on a click anywhere opens /signin-popup, same origin, keeping its
+    # link (no noopener). It reports what window.open gave, and every
+    # message it receives, with the sender's origin.
+    "/signin-opener": """<!doctype html><title>signin opener</title>
+<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
+<button id="b">sign in</button>
+<script>
+localStorage.setItem('who', 'opener');
+window.addEventListener('message', (e) =>
+  fetch('/report/opener-got?' + new URLSearchParams({ data: String(e.data), origin: e.origin })));
+document.getElementById('b').addEventListener('click', () => {
+  const w = window.open('/signin-popup');
+  fetch('/report/signin-open-' + (w ? 'handle' : 'null'));
+});
+</script>""",
+    # The sign-in window: reports whether it has its opener and what it
+    # finds in localStorage (the opener's value if the two share a store),
+    # posts its result to its opener, and closes itself once its report
+    # has been sent.
+    "/signin-popup": """<!doctype html><title>signin popup</title><script>
+const has = window.opener ? 1 : 0;
+fetch('/report/signin-popup?' + new URLSearchParams({ opener: has, ls: localStorage.getItem('who') || '' }))
+  .finally(() => {
+    if (window.opener) window.opener.postMessage('signed-in', '*');
+    fetch('/report/signin-posted').finally(() => window.close());
+  });
+</script>""",
+    # M4 T3 (D113): a page that closes itself as it loads, once its report
+    # has been sent. It is the first page its view loads, so it may (the
+    # HTML standard's "script-closable": a history of one document).
+    "/close-self": """<!doctype html><title>close self</title><script>
+fetch('/report/close-self').finally(() => window.close());
+</script>""",
+    # M4 T3 (D105): opens a new page with noopener on a click anywhere; the
+    # target reports whether it has an opener (/opener-check).
+    "/open-noopener": """<!doctype html><title>open noopener</title>
+<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>
+<button id="b">open</button>
+<script>
+document.getElementById('b').addEventListener('click', () => {
+  const w = window.open('https://other.test:8443/opener-check?name=noopener', '_blank', 'noopener');
+  fetch('/report/noopener-open-' + (w ? 'handle' : 'null'));
+});
+</script>""",
+    # Reports whether the page has an opener, as
+    # /report/opener-check?name=<its name>&opener=0|1.
+    "/opener-check": """<!doctype html><title>opener check</title><script>
+fetch('/report/opener-check?' + new URLSearchParams({
+  name: new URLSearchParams(location.search).get('name') || '', opener: window.opener ? 1 : 0 }));
+</script>""",
+    # M4 T3 (D105): the page's dialogs. /dialogs?kind=alert|confirm|prompt
+    # fills the window with one colour (#0c0) and, on a click anywhere,
+    # reports the click and, during the click, shows that dialog and reports what it
+    # returned once it is answered, as
+    # /report/dialog?kind=..&r=<the result: "undefined" for alert, "true" or
+    # "false" for confirm, the text or "null" for prompt>. With &on=load it
+    # shows the dialog as the page loads instead, with no click.
+    "/dialogs": """<!doctype html><title>dialogs</title>
+<style>html, body { margin: 0; height: 100%; background: #0c0; }
+button { position: fixed; inset: 0; width: 100%; height: 100%; background: #0c0; border: 0; }</style>
+<button id="b"></button>
+<script>
+const q = new URLSearchParams(location.search);
+const kind = q.get('kind');
+const ask = () => {
+  const r = kind === 'alert' ? alert('ub-alert') : kind === 'confirm' ? confirm('ub-confirm') : prompt('ub-prompt', '');
+  fetch('/report/dialog?' + new URLSearchParams({ kind, r: String(r) }));
+};
+document.getElementById('b').addEventListener('click', () => {
+  fetch('/report/dialog-clicked?' + new URLSearchParams({ kind }), { keepalive: true });
+  ask();
+});
+if (q.get('on') === 'load') addEventListener('load', ask);
 </script>""",
     # A local app (served from localhost) reaching the local network, over
     # plain HTTP and HTTPS, itself (a WebSocket too), and a public server
@@ -503,6 +590,7 @@ def make_handler(port):
                 "host": self.headers.get("Host", ""),
                 "path": self.path,
                 "cookie": self.headers.get("Cookie", ""),
+                "auth": self.headers.get("Authorization", ""),
                 "t": _time.time(),
             }
             with lock, open(LOG, "a") as f:
@@ -525,6 +613,20 @@ def make_handler(port):
             if path.startswith("/dl/"):
                 self._download(path)
                 return
+            if path == "/auth":
+                # M4 T3 (D105): a page behind HTTP Basic authentication, the
+                # browser's sign-in box. Without the right credentials
+                # (user "ub-user", password "ub-pass") it answers 401 and
+                # asks for them; with them, a page. The log's "auth" field
+                # holds what the browser sent.
+                import base64
+                want = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()
+                if self.headers.get("Authorization", "") == want:
+                    self._send(200, "text/html", b"<!doctype html><title>auth ok</title>signed in")
+                else:
+                    self._send(401, "text/html", b"<!doctype html><title>auth</title>no",
+                               {"WWW-Authenticate": 'Basic realm="ub-test"'})
+                return
             if path == "/doc.pdf":
                 self._send(200, "application/pdf", pdf_bytes())
                 return
@@ -532,13 +634,18 @@ def make_handler(port):
                 # /link?to=<url>: one link to <url> that fills the window, so
                 # a click anywhere on the page follows it. The click is
                 # reported first (a positive control that the click landed).
+                # &target=<name> gives the link that target (M4 T3:
+                # target=_blank, which browsers open with noopener).
                 from urllib.parse import parse_qs, urlsplit
                 import html
-                to = parse_qs(urlsplit(self.path).query).get("to", [""])[0]
+                q = parse_qs(urlsplit(self.path).query)
+                to = q.get("to", [""])[0]
+                target = q.get("target", [""])[0]
+                tattr = f' target="{html.escape(target, quote=True)}"' if target else ""
                 body = (
                     "<!doctype html><title>link</title>"
                     "<style>a { position: fixed; inset: 0; display: block; background: #eef; }</style>"
-                    f'<a id="a" href="{html.escape(to, quote=True)}">link</a><script>'
+                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>link</a><script>'
                     "document.getElementById('a').addEventListener('click', () => "
                     "fetch('/report/link-clicked', { keepalive: true }));"
                     "</script>"
@@ -716,7 +823,7 @@ def make_handler(port):
             length = int(self.headers.get("Content-Length", "0") or 0)
             self.rfile.read(length)
             entry = {"port": port, "host": self.headers.get("Host", ""), "path": self.path,
-                     "cookie": self.headers.get("Cookie", ""), "method": "POST", "t": __import__("time").time()}
+                     "cookie": self.headers.get("Cookie", ""), "auth": self.headers.get("Authorization", ""), "method": "POST", "t": __import__("time").time()}
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             self._send(200, "text/html", b"<!doctype html><title>posted</title>posted")

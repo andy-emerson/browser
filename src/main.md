@@ -67,7 +67,7 @@ use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
-use wry::WebView;
+use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
 use untitled::ui::{ChromeMessage, Kind, PaneMessage, Rect, Side, ViewNavigator};
 use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
@@ -206,8 +206,7 @@ once the loop has ended, when there is no one left to tell.
 
 `Browser` holds everything the event loop works on:
 
-- the window, the platform container the views are placed in, and the
-  compiled content rules;
+- the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
 - the bar and pane views, and the divider between a pair's pages;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
@@ -217,7 +216,9 @@ once the loop has ended, when there is no one left to tell.
   `may_full_screen`, the one page that may go full screen now: the shown,
   focused page, kept by `arrange`. It is shared with each page's
   full-screen watch, which asks it when the page requests full screen;
-- `next_gen`, the generation the next view gets;
+- `maker`, which builds content views and new pages' views (`Maker`,
+  below), and holds the compiled content rules and the generation the
+  next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
   "Saving the navigator";
 - `trust`, the sites the user has trusted (`ui::Trust`, D106);
@@ -231,8 +232,7 @@ once the loop has ended, when there is no one left to tell.
 ```rust
 struct Browser {
     window: Rc<Window>,
-    container: wrapper::Container,
-    rules: wrapper::ContentRules,
+    container: Rc<wrapper::Container>,
     proxy: EventLoopProxy<AppEvent>,
     bar: WebView,
     pane: WebView,
@@ -241,12 +241,60 @@ struct Browser {
     running: HashMap<String, Running>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
-    next_gen: u64,
+    maker: Maker,
     file: ui::NavigatorFile,
     trust: ui::Trust,
     trust_file: ui::TrustFile,
     hold: ui::TrustHold,
     downloads: wrapper::Downloads,
+}
+```
+
+### Building content views
+
+A page can open a new page (D126), and WebKit needs the new page's view at
+once, inside its call to the opener's view, where the browser's state
+can't be reached. So what building a content view takes is kept apart, in
+`Maker`, which each content view's new-window handler holds a copy of:
+
+- the container and the compiled content rules;
+- the event loop proxy;
+- the downloads (`wrapper::Downloads`), which follow every content view's
+  downloads, a new page's too;
+- `ids`, where the navigator takes new ids from (`ui::Ids`), so a new page
+  gets its id at once;
+- `next_gen`, the generation the next view gets, for every view;
+- `born`, the new pages' views built and not yet given a row, which
+  `Browser::adopt` takes.
+
+A copy shares all of these.
+
+```rust
+#[derive(Clone)]
+struct Maker {
+    container: Rc<wrapper::Container>,
+    rules: Rc<wrapper::ContentRules>,
+    proxy: EventLoopProxy<AppEvent>,
+    downloads: wrapper::Downloads,
+    ids: ui::Ids,
+    next_gen: Rc<std::cell::Cell<u64>>,
+    born: Rc<RefCell<Vec<Born>>>,
+}
+```
+
+A new page's view, built and kept until it is given a row: its page's id,
+the opener's, the address it was opened with, and what a running page
+holds of its view.
+
+```rust
+struct Born {
+    page: String,
+    opener: String,
+    url: String,
+    gen: u64,
+    to: wrapper::ViewSender,
+    view: WebView,
+    nav: Rc<RefCell<ViewNavigator>>,
 }
 ```
 
@@ -302,8 +350,9 @@ A web page's running view holds:
 - `requested`, set once an address was asked for, so the page isn't an
   empty new page even before anything commits;
 - `_watch`, which reports the view's address, history and loading changes
-  for as long as it is kept, and `_full_screen`, which reports the page going full
-  screen and leaving it (D20).
+  for as long as it is kept, `_full_screen`, which reports the page going full
+  screen and leaving it (D20), and `_close`, which reports the page closing
+  its window (D113).
 
 ```rust
 struct PageView {
@@ -313,6 +362,7 @@ struct PageView {
     requested: bool,
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
+    _close: wrapper::CloseWatch,
 }
 ```
 
@@ -385,19 +435,29 @@ impl Browser {
         let downloads = wrapper::Downloads::new(move |id, event| {
             let _ = report.send_event(AppEvent::Download { id, event });
         });
+        let container = Rc::new(container);
+        let ui = ui::Ui::new(rows, notice);
+        let maker = Maker {
+            container: container.clone(),
+            rules: Rc::new(rules),
+            proxy: proxy.clone(),
+            downloads: downloads.clone(),
+            ids: ui.rows.ids(),
+            next_gen: Rc::new(std::cell::Cell::new(1)),
+            born: Rc::default(),
+        };
         let mut browser = Browser {
             window,
             container,
-            rules,
             proxy,
             bar,
             pane,
             divider,
-            ui: ui::Ui::new(rows, notice),
+            ui,
             running: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
-            next_gen: 1,
+            maker,
             file,
             trust,
             trust_file,
@@ -572,8 +632,9 @@ browser ends:
   ends the browser with status 0, as closing the window does.
 - A resize rearranges the views (`resized`).
 - Messages from the bar and the pane go to their handlers, a motion
-  of the divider to `drag_divider`, and a download's event to the
-  downloads list (`download_changed`).
+  of the divider to `drag_divider`, a download's event to the downloads
+  list (`download_changed`), and a new page's view built to `adopt`
+  (under "New pages").
 - An event from a page's view or shell is handled for the page its key
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
@@ -597,6 +658,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
+            Event::UserEvent(AppEvent::Born) => self.adopt(),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
@@ -864,7 +926,8 @@ change of address, history or loading updates the bar, and records the
 page's address. A title
 change is recorded the same way as an address. A refusal is shown in the
 bar only if the page it came from is focused. A change of full screen goes
-to `full_screen_changed`.
+to `full_screen_changed`. A page that closed its window goes to
+`page_closed`.
 
 ```rust
 impl Browser {
@@ -880,6 +943,7 @@ impl Browser {
                 self.record_url(id);
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
+            ViewEvent::Closed => self.page_closed(id),
             ViewEvent::Title(title) => {
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
@@ -899,7 +963,11 @@ A click on one of the selected row's views focuses that side (D38), and the
 views are arranged again for it. A click on a view that isn't shown
 changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
-an error, the bar says so.
+an error, the bar says so. A web page that closes its window goes the same
+way (D113): alone in its row it takes the row with it, and from a pair it
+leaves the other page in the row, unpaired (`ui::Navigator::close`).
+Both close the page as the pane's close button does: the navigator's
+`close`, then `apply` (`close_page`).
 
 ```rust
 impl Browser {
@@ -917,10 +985,20 @@ impl Browser {
 
     fn shell_ended(&mut self, id: &str, how: Ended) {
         testlog::event!("shell-exited", { "entry": id, "how": format!("{how:?}") });
-        self.ui.rows.close(id);
-        self.apply();
+        self.close_page(id);
         if let Some(notice) = how.notice() {
             self.push_bar(&notice);
+        }
+    }
+
+    fn page_closed(&mut self, id: &str) {
+        testlog::event!("page-closed", { "entry": id });
+        self.close_page(id);
+    }
+
+    fn close_page(&mut self, id: &str) {
+        if self.ui.rows.close(id) {
+            self.apply();
         }
     }
 }
@@ -1092,8 +1170,7 @@ be built.
 impl Browser {
     fn open(&mut self, id: &str) -> bool {
         let Some(page) = self.ui.rows.page(id).cloned() else { return false };
-        let gen = self.next_gen;
-        self.next_gen += 1;
+        let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
         match page.kind {
             Kind::Page => self.open_page(id, gen, &to, &page.url),
@@ -1115,8 +1192,8 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 
 ### A web page
 
-A web page gets its own `ViewNavigator`, a content view, a URL watch and a
-full-screen watch. A page that already has an address (a saved page being
+A web page gets its own `ViewNavigator`, a content view, a URL watch, a
+full-screen watch and a close watch. A page that already has an address (a saved page being
 selected, or a typed one) loads it at once, as an address the user asked
 for: selecting a saved page is the user asking for it. A typed address
 was checked before it got here (`navigate_typed`); a saved one isn't
@@ -1124,16 +1201,19 @@ checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules; a
-view the rules can't be applied to is not used.
+view the rules can't be applied to is not used. Content views are built by
+`Maker` (above), a new page's too (`opener`, under "New pages"), and
+`maker.gen` hands out the generations.
 
 ```rust
 impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
-        let Some(view) = self.content_view(id, to, &nav) else { return false };
+        let Some(view) = self.maker.content_view(id, to, &nav, None) else { return false };
         let running = PageView {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
+            _close: close_watch(&view, to),
             gen,
             view,
             nav,
@@ -1147,8 +1227,23 @@ impl Browser {
         true
     }
 
-    fn content_view(&self, id: &str, to: &wrapper::ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> Option<WebView> {
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads) {
+}
+
+impl Maker {
+    fn gen(&self) -> u64 {
+        let gen = self.next_gen.get();
+        self.next_gen.set(gen + 1);
+        gen
+    }
+
+    fn content_view(
+        &self,
+        id: &str,
+        to: &wrapper::ViewSender,
+        nav: &Rc<RefCell<ViewNavigator>>,
+        opener: Option<&NewWindowFeatures>,
+    ) -> Option<WebView> {
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, opener, self.new_window(id)) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1176,6 +1271,17 @@ while `may_full_screen` names it, and logs each change and sends it as
 fn url_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::UrlWatch {
     let to = to.clone();
     wrapper::install_url_watch(view, move || to.send(ViewEvent::UrlChanged))
+}
+```
+
+The close watch sends `Closed` with the view's key when the page closes its
+window (`wrapper::on_close`). It is made after the view is hardened, which
+takes off wry's own answer to a close.
+
+```rust
+fn close_watch(view: &WebView, to: &wrapper::ViewSender) -> wrapper::CloseWatch {
+    let to = to.clone();
+    wrapper::on_close(view, move || to.send(ViewEvent::Closed))
 }
 ```
 
@@ -1250,6 +1356,75 @@ fn spawn_shell(id: &str, to: &wrapper::ViewSender) -> Option<Pty> {
             to.send(ViewEvent::PtyExited(Ended::CouldntStart(e.to_string())));
             None
         }
+    }
+}
+```
+
+## New pages
+
+A page asks for a new page on the user's click (D126): a `target=_blank`
+link, `window.open`, a sign-in window; and so does WebKit's own "Open Link
+in New Window" in the link menu (D142). Each content view's new-window
+handler is `Maker::new_window`, for the page `opener`. It builds the new
+page's view on the opener's (`Maker::content_view` with what the engine
+gave, `features`), with a new id from the navigator's own counter and a
+new generation, keeps it in `born`, tells the event loop (`AppEvent::Born`)
+and answers the engine with the view (`wrapper::created`), which then
+loads the page in it. A view that couldn't be built is refused, and
+logged.
+
+```rust
+impl Maker {
+    fn new_window(&self, opener: &str) -> wrapper::NewWindow {
+        let (maker, opener) = (self.clone(), opener.to_string());
+        Rc::new(move |url, features| maker.open_new(&opener, url, features))
+    }
+
+    fn open_new(&self, opener: &str, url: String, features: &NewWindowFeatures) -> NewWindowResponse {
+        let (page, gen) = (self.ids.take(), self.gen());
+        let to = wrapper::ViewSender::new(&page, gen, self.proxy.clone());
+        let nav = Rc::new(RefCell::new(ViewNavigator::default()));
+        let Some(view) = self.content_view(&page, &to, &nav, Some(features)) else {
+            testlog::event!("new-window-refused", { "entry": opener, "url": url });
+            return NewWindowResponse::Deny;
+        };
+        nav.borrow_mut().user_started();
+        let response = wrapper::created(&view);
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav });
+        let _ = self.proxy.send_event(AppEvent::Born);
+        response
+    }
+}
+```
+
+`adopt` gives each new page's view kept in `born` its row: a new row right
+after the opener's, shown at once (D126, `ui::Navigator::open_after`), and
+makes it a running page, as `open_page` does, with the address it was
+opened with already asked for. A view whose opener has gone since is
+dropped. The change is applied as any other.
+
+```rust
+impl Browser {
+    fn adopt(&mut self) {
+        let born = std::mem::take(&mut *self.maker.born.borrow_mut());
+        for b in born {
+            if !self.ui.rows.open_after(&b.opener, b.page.clone(), &b.url) {
+                testlog::event!("new-window-refused", { "entry": b.opener, "url": b.url });
+                continue;
+            }
+            let running = PageView {
+                _watch: url_watch(&b.view, &b.to),
+                _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
+                _close: close_watch(&b.view, &b.to),
+                gen: b.gen,
+                view: b.view,
+                nav: b.nav,
+                requested: true,
+            };
+            self.running.insert(b.page.clone(), Running::Page(running));
+            testlog::event!("entry-opened", { "entry": b.page, "kind": "page" });
+        }
+        self.apply();
     }
 }
 ```
