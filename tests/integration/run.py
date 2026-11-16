@@ -9162,11 +9162,15 @@ def scenario_list_updates_failures():
                 _, r["f4"] = blocklist_load(st, public("f4"), "f4")
         ev = events(steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE}))
         check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
-        for key, what in [("f1", "the server answers 500"), ("f2", "the next wake, the clock not moved (a retry)"),
-                          ("f3", "the next wake, the connection dropped")]:
-            t = r.get(key + " t")
+        for key, nxt, what in [("f1", "f2", "the server answers 500"),
+                               ("f2", "f3", "the next wake, the clock not moved (a retry)"),
+                               ("f3", "f4", "the next wake, the connection dropped")]:
+            t, t_next = r.get(key + " t"), r.get(nxt + " t")
             req = list_requests(name, t) if t else []
-            ans = [a["status"] for a in list_answers(name, t)] if t else []
+            # Only this wake's answers, up to the next wake's: the later
+            # wakes' answers (500, "drop", then 304 and 200) are another
+            # step's.
+            ans = [a["status"] for a in list_answers(name, t) if t_next is None or a["t"] < t_next] if t else []
             check(f"{label}: {what}: both lists are checked, conditionally",
                   bool(r.get(key + " update")) and r[key + " update"]["due"] == LIST_FILES
                   and validators_sent(req, r.get("first") or {}),
