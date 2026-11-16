@@ -1769,10 +1769,10 @@ impl Lists {
 (`wrapper::watch_blocking`), with the answer the browser gives for an
 address: no lists' rules for a trusted origin (D107), and otherwise the
 rules in force, if any. A page is judged by its own origin, whatever page
-the view showed before: a navigation to the other trust level removes the
-old page, switches the rules, and then loads the new one (D149,
-`wrapper/linux.md`), and is logged as `blocklist-level-change` when it is
-found at the page's response.
+the view showed before, and a page change of the other trust level never
+unblocks an untrusted page (D149, `wrapper/linux.md`): an address the
+browser loads itself is decided before it is asked for (`load_user`), and
+any other page change lifts the rules only when the new page commits.
 
 ```rust
 impl Browser {

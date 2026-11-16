@@ -405,8 +405,20 @@ pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
 }
 ```
 
+`prepare` is called before the browser loads an address itself (one
+typed, or a saved row selected). Linux ends the old page there when the
+address is of the other trust level (D149); here, minimally, the rules
+are only set for the new address before it is asked for, which is right
+for the new page, but the old one runs under them until the new one
+commits. Ending the old page needs a way to end a WKWebView's document,
+left for the Mac session. Unchecked on a Mac.
+
 ```rust
 impl BlockWatch {
+    pub fn prepare(&self, url: &str) {
+        self.state.set((self.state.decide)(url));
+    }
+
     pub fn refresh(&self) {
         self.state.update();
     }
@@ -418,7 +430,10 @@ impl Blocking {
     fn update(&self) {
         let url = unsafe { self.webview.URL() };
         let url = url.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-        let want = (self.decide)(&url);
+        self.set((self.decide)(&url));
+    }
+
+    fn set(&self, want: Option<Rc<ContentRules>>) {
         let mut attached = self.attached.borrow_mut();
         let same = match (&*attached, &want) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -790,7 +805,7 @@ pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'sta
             let response = unsafe { response.as_ref() };
             let status = response.and_then(|r| r.downcast_ref::<NSHTTPURLResponse>()).map(|r| r.statusCode());
             let https = response
-                .and_then(|r| unsafe { r.URL() })
+                .and_then(|r| r.URL())
                 .and_then(|u| u.scheme())
                 .is_some_and(|s| s.to_string() == "https");
             done(match (unsafe { data.as_ref() }, unsafe { error.as_ref() }, status) {

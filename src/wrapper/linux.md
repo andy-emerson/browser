@@ -709,47 +709,44 @@ any lists are ready, and the rules in force otherwise.
 A view's rules can't serve two pages of different trust at once: while a
 load is under way the page still showing goes on running, and asking for
 things, until the new one commits, and WebKit applies the view's rules to
-both. So a navigation that changes the trust level (untrusted to trusted,
-or back) is done in three steps (D149): the old page is removed, the
-rules are switched, and only then is the new page loaded. No page ever
-runs under the other's rules: the old one can send nothing once the rules
-are lifted, and the new one has its own from its first request. A
-navigation within a trust level leaves the rules, and the load, as they
-are.
+both. So a page change that changes the trust level never unblocks an
+untrusted page (D149, A narrowed), and never asks for a page twice:
 
-Removing the page means ending its web process
+- **An address `main.rs` loads** (one typed, or a saved row selected) is
+  known before anything is asked for. `prepare` is called first: if the
+  address is of the other trust level, the old page is ended, the rules
+  are set for the new one, and then `main.rs` loads it, once. The new page
+  has its own rules from its first request.
+- **Every other page change** (a link, a page's script, back and forward,
+  a redirect, a form's POST) is only known to be the main frame's once
+  WebKitGTK reports it: WebKitGTK doesn't tell a page's navigation from a
+  frame's when it starts. So the rules are lifted only when the new page
+  commits (`load-changed`, `Committed`), never earlier: a trusted page
+  reached this way may lose its first requests to the rules still in
+  place, which D149 accepts (the user can reload; there is no automatic
+  retry). Rules are added as early as WebKitGTK says what is coming: at
+  the main frame's response (`decide-policy`, a response decision for the
+  main frame's main resource, with the address it finally came from), a
+  page of an untrusted origin gets the lists' rules at once, which only
+  holds back the trusted page still showing, so an untrusted page is
+  blocked from its first request.
+- **A load that ends without a new page** (a download, a 204, a failure)
+  leaves the page showing; once the view stops loading, the rules are set
+  again for the page it shows.
+
+Ending the old page means ending its web process
 (`webkit_web_view_terminate_web_process`), after stopping any load:
 WebKitGTK has no other way to end a document without a commit of another
 page, which would show in the history and the bar. wry builds every
 content view with a web context of its own (incognito), so the process
-holds this view's pages only. The next load starts a new process, which
-gets the view's rules as they are then. The view's history and its
-address stay with the view.
-
-A navigation's trust level is known at two points:
-
-- **Before it starts,** for an address `main.rs` loads (one typed, or a
-  saved page selected): `prepare` is called first, and removes and
-  switches if the address changes the trust level. Nothing has been asked
-  for yet.
-- **At its response,** for every other navigation of the main frame (a
-  link, a page's own script, a redirect, back and forward): WebKitGTK
-  doesn't tell a main-frame navigation from a frame's when it starts, but
-  asks about the main frame's response (`decide-policy`, a response
-  decision for the main frame's main resource), with the address it
-  finally came from, after any redirects. If that address changes the
-  trust level, the response is ignored, which ends that load; the old
-  page is removed, the rules switched, and the address loaded again. So
-  the new page is asked for twice, and its first answer is thrown away.
-  A response that won't become a page is left alone: one that isn't a
-  GET (a form's POST can't be sent again as it was), a 204 or 205 (no
-  page), and one WebKit can't show (a download). For those the old page
-  and its rules stay as they are.
+holds this view's pages only. The load that follows starts a new
+process, which gets the view's rules as they are then. The view's history
+stays with the view.
 
 A frame's navigation never changes the view's rules: a frame is judged by
 its top page, as the guard judges it. wry's own `decide-policy` handler
 answers navigation decisions and leaves response decisions to the next
-handler, this one.
+handler, this one, which only reads them.
 
 `refresh` asks again for the page the view shows: `main.rs` calls it on
 every page's view when new lists are in force (the same trust level, newer
@@ -779,9 +776,22 @@ struct Blocking {
 pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
     let webview = view.webview();
     let state = Rc::new(Blocking { decide, attached: RefCell::new(None) });
-    let on_response = state.clone();
+    let (on_response, on_load, on_loading) = (state.clone(), state.clone(), state.clone());
     webview.connect_decide_policy(move |webview, decision, kind| {
-        kind == webkit2gtk::PolicyDecisionType::Response && on_response.response(webview, decision)
+        if kind == webkit2gtk::PolicyDecisionType::Response {
+            on_response.response(webview, decision);
+        }
+        false
+    });
+    webview.connect_load_changed(move |webview, event| {
+        if event == webkit2gtk::LoadEvent::Committed {
+            on_load.set(webview, (on_load.decide)(&webview.uri().unwrap_or_default()));
+        }
+    });
+    webview.connect_is_loading_notify(move |webview| {
+        if !webview.is_loading() {
+            on_loading.set(webview, (on_loading.decide)(&webview.uri().unwrap_or_default()));
+        }
     });
     state.set(&webview, (state.decide)(&webview.uri().unwrap_or_default()));
     BlockWatch { view: webview.downgrade(), state }
@@ -807,38 +817,30 @@ impl BlockWatch {
 }
 ```
 
-`response` is the handler for a response decision: it returns whether it
-answered the decision (ignored it, to load the page again under the other
-level's rules), and otherwise leaves it to WebKit.
+`response` reads a response decision: for the main frame's own page, an
+untrusted one gets the lists' rules now. It never answers the decision,
+and never lifts rules.
 
 ```rust
 impl Blocking {
-    fn response(&self, webview: &webkit2gtk::WebView, decision: &webkit2gtk::PolicyDecision) -> bool {
-        use webkit2gtk::{PolicyDecisionExt, ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt};
-        let Some(decision) = decision.downcast_ref::<webkit2gtk::ResponsePolicyDecision>() else { return false };
-        let (Some(request), Some(response)) = (decision.request(), decision.response()) else { return false };
-        let page = decision.is_main_frame_main_resource()
-            && decision.is_mime_type_supported()
-            && request.http_method().as_deref() == Some("GET")
-            && !matches!(response.status_code(), 204 | 205);
-        let Some(url) = response.uri().filter(|_| page).map(|u| u.to_string()) else { return false };
-        let want = (self.decide)(&url);
-        if !self.changes_level(&want) {
-            return false;
+    fn response(&self, webview: &webkit2gtk::WebView, decision: &webkit2gtk::PolicyDecision) {
+        use webkit2gtk::{ResponsePolicyDecisionExt, URIResponseExt};
+        let Some(decision) = decision.downcast_ref::<webkit2gtk::ResponsePolicyDecision>() else { return };
+        if !decision.is_main_frame_main_resource() {
+            return;
         }
-        crate::testlog::event!("blocklist-level-change", { "url": url });
-        decision.ignore();
-        self.remove_page(webview);
-        self.set(webview, want);
-        webview.load_uri(&url);
-        true
+        let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
+        let want = (self.decide)(&url);
+        if want.is_some() && self.attached.borrow().is_none() {
+            self.set(webview, want);
+        }
     }
 }
 ```
 
 `changes_level` says whether rules of `want` are of the other trust level
 than those attached: lists' rules or none. Newer rules of the same level
-are no change of level: `set` swaps them without removing the page.
+are no change of level: `set` swaps them without ending the page.
 `remove_page` stops the view's load and ends its web process, if it has
 shown anything. `set` attaches what it is given, taking off what was
 attached, and never touches the guard's filter.
