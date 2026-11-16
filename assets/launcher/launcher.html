@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New</title>
+<style>
+:root { --bg: #f4f4f6; --line: #dcdde1; --text: #1d1e22; --muted: #5d6068; --hover: #e4e5ea; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #23242a; --line: #34363d; --text: #ececf0; --muted: #a2a5ae; --hover: #33353d; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text);
+  font: 14px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; user-select: none; }
+main { max-width: 560px; margin: 0 auto; padding: 48px 24px; }
+h1 { margin: 0 0 4px; font-size: 13px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+p { margin: 0 0 16px; color: var(--muted); }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+button { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border: 1px solid var(--line);
+  border-radius: 8px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+button:hover { background: var(--hover); }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<main>
+  <h1>New</h1>
+  <p>Type an address in the bar above, or open:</p>
+  <div class="choices">
+    <button id="terminal" type="button" data-ub="terminal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l5 5-5 5M12 18h8"/></svg>
+      Terminal
+    </button>
+  </div>
+</main>
+<script>
+"use strict";
+(() => {
+  const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+  // Choosing makes that thing in this row (D118): Rust replaces this view.
+  document.getElementById("terminal").addEventListener("click", () => send({ type: "terminal" }));
+  // Dropped links and files are ignored by this view (D7); a file dropped
+  // here is refused before the page sees it (wrapper::guard_drags).
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
+  send({ type: "ready" });
+})();
+</script>
+</body>
+</html>

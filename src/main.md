@@ -11,8 +11,10 @@ output passes through.
 Most decisions are made elsewhere. The navigator (`untitled::ui::Navigator`)
 holds the rows, which row is selected and which of its pages has the focus;
 this file turns that into views. A page gets a view when the user first
-selects its row, or makes it with New: a content view for a web page, or a
-terminal view with its own shell. The selected row's pages are placed beside
+selects its row, or makes it with New: a content view for a web page, a
+terminal view with its own shell, or, for a page with no address yet, the
+launcher New opens (D118), a view of ours from which the user chooses what
+the row becomes. The selected row's pages are placed beside
 the menu pane; every other view is moved out of sight and keeps running
 (D30). The request policy, the address display, the layout and the paste
 check are likewise decided in the UI and the viewer (`ui.md`, `viewer.md`);
@@ -69,7 +71,7 @@ use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
 use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
-use untitled::ui::{ChromeMessage, Kind, PaneMessage, Rect, Side, ViewNavigator};
+use untitled::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, Side, ViewNavigator};
 use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
 use untitled::{ui, viewer};
 use wrapper::{AppEvent, ViewEvent};
@@ -208,7 +210,9 @@ once the loop has ended, when there is no one left to tell.
 
 - the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
-- the bar and pane views, and the divider between a pair's pages;
+- the bar and pane views, whether each one's page has said it is ready
+  (`bar_ready`, `pane_ready`; see "Our views' navigation"), and the divider
+  between a pair's pages;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
   state, the divider's split and what the bar was last sent;
 - `running`, the running view of each page that has one, by page id;
@@ -236,6 +240,8 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     bar: WebView,
     pane: WebView,
+    bar_ready: bool,
+    pane_ready: bool,
     divider: wrapper::Divider,
     ui: ui::Ui,
     running: HashMap<String, Running>,
@@ -300,27 +306,31 @@ struct Born {
 
 ### Running views
 
-A page's running view is either a web page's or a terminal's.
+A page's running view is a web page's, a launcher's or a terminal's.
 
 ```rust
 enum Running {
     Page(PageView),
+    Launcher(LauncherView),
     Terminal(TerminalView),
 }
 ```
 
 Most of the browser doesn't care which kind a view is: routing an event
 needs its generation (see "Events"), placing it needs its web view, and
-focusing it needs both kinds handled alike. `focus` gives the view the
+focusing it needs every kind handled alike. `focus` gives the view the
 keyboard; a terminal's page is also told to focus the terminal inside it
 (`ToPage::Focus`), since the page having the keyboard doesn't put it in the
-terminal.
+terminal. A launcher gives the keyboard to the bar instead (D118): it has
+no address field of its own, and the bar opens its address field for it
+(the bar's `empty_page`), so what the user types goes there with no click.
 
 ```rust
 impl Running {
     fn gen(&self) -> u64 {
         match self {
             Running::Page(p) => p.gen,
+            Running::Launcher(l) => l.gen,
             Running::Terminal(t) => t.gen,
         }
     }
@@ -328,12 +338,20 @@ impl Running {
     fn view(&self) -> &WebView {
         match self {
             Running::Page(p) => &p.view,
+            Running::Launcher(l) => &l.view,
             Running::Terminal(t) => &t.view,
         }
     }
 
-    fn focus(&self) {
-        let _ = self.view().focus();
+    fn focus(&self, bar: &WebView) {
+        match self {
+            Running::Launcher(_) => {
+                let _ = bar.focus();
+            }
+            _ => {
+                let _ = self.view().focus();
+            }
+        }
         if let Running::Terminal(t) = self {
             let _ = t.view.evaluate_script(&ToPage::Focus.script());
         }
@@ -376,6 +394,17 @@ impl PageView {
     fn shown_url(&self) -> String {
         self.nav.borrow().shown(&wrapper::current_url(&self.view), wrapper::is_loading(&self.view))
     }
+}
+```
+
+A launcher's running view holds its generation, the web view, and whether
+its page has said it is ready (see "Our views' navigation").
+
+```rust
+struct LauncherView {
+    gen: u64,
+    view: WebView,
+    ready: bool,
 }
 ```
 
@@ -452,6 +481,8 @@ impl Browser {
             proxy,
             bar,
             pane,
+            bar_ready: false,
+            pane_ready: false,
             divider,
             ui,
             running: HashMap::new(),
@@ -729,7 +760,9 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, and the downloads list's. An address typed in the bar goes to
+the same as the last one sent, and the downloads list's; the first time,
+it is also given the test hooks' navigation (`ready_once`, under "Our
+views' navigation"). An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
 `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. A pane
@@ -756,6 +789,7 @@ impl Browser {
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
             ChromeMessage::Ready {} => {
+                ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
                 self.hold.forget();
                 self.push_bar("");
@@ -828,7 +862,8 @@ navigator then says which page it goes to (`ui::Navigator::typed`): the
 focused page, or with nothing selected a new page in a new row. A web page
 that has a view loads it there. Any other page is given a new view by
 `apply`, which loads the address the navigator gave it; so a terminal's view
-is dropped first, which ends its shell (D42).
+is dropped first, which ends its shell (D42), and so is a launcher's, so the
+page typed replaces the launcher in its row (D118).
 
 ```rust
 impl Browser {
@@ -880,7 +915,9 @@ impl Browser {
 
 Each of the pane's actions is an operation on the navigator. One that
 changes something is applied; one naming a row or page the navigator
-doesn't know changes nothing. Any action other than the pane saying it is
+doesn't know changes nothing. The pane's page saying it is ready is sent the
+pane's state, and the first time given the test hooks' navigation, as the
+bar is. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.ub.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
@@ -898,12 +935,13 @@ impl Browser {
         }
         let changed = match message {
             PaneMessage::Ready {} => {
+                ready_once(&mut self.pane_ready, &self.pane);
                 self.push_pane();
                 return;
             }
             PaneMessage::Select { row } => self.ui.rows.select(&row),
             PaneMessage::New {} => {
-                self.ui.rows.new_terminal();
+                self.ui.rows.new_launcher();
                 true
             }
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
@@ -934,6 +972,7 @@ impl Browser {
     fn handle_view(&mut self, id: &str, event: ViewEvent) {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
+            ViewEvent::Launcher(message) => self.handle_launcher(id, message),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
             ViewEvent::PtyExited(how) => self.shell_ended(id, how),
             ViewEvent::Clicked => self.clicked(id),
@@ -1064,6 +1103,42 @@ impl Browser {
 }
 ```
 
+### The launcher's messages
+
+The launcher (D118) says when its page is ready, which is logged for the
+tests (`launcher-ready`) and recorded in its running view; the first time,
+it is given the test hooks' navigation, as the bar and the pane are. The user choosing
+Terminal makes the launcher's page a terminal (`ui::Navigator::choose_terminal`,
+which keeps its id and its row). The launcher's view is then dropped and
+`apply` builds the terminal's in its place, as it builds any page's view,
+and saves. The choice is taken only from the page's current view, and only
+while that view is a launcher: `is_current` has already dropped a message
+from an old view, and the navigator refuses any page that isn't the
+launcher. It is the user acting, as a pane action is, so the bar's notice
+goes.
+
+```rust
+impl Browser {
+    fn handle_launcher(&mut self, id: &str, message: LauncherMessage) {
+        let Some(Running::Launcher(l)) = self.running.get_mut(id) else { return };
+        match message {
+            LauncherMessage::Ready {} => {
+                ready_once(&mut l.ready, &l.view);
+                testlog::event!("launcher-ready", { "entry": id });
+            }
+            LauncherMessage::Terminal {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
+                if self.ui.rows.choose_terminal(id) {
+                    let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+                    self.stop(id);
+                    self.apply();
+                }
+            }
+        }
+    }
+}
+```
+
 ### Terminal messages
 
 A terminal's messages and its shell's output go to its session
@@ -1126,7 +1201,9 @@ page's view destroys it; dropping a terminal's ends its shell. A page that
 was full screen when its view is dropped leaves full screen with it, and
 the main window is taken out of full screen on every platform; on Linux
 that is the window the page made full screen (on macOS it may be one the
-user chose, B30).
+user chose, B30). The tests are told of each page or terminal stopped
+(`entry-stopped`). A launcher's view is dropped without that: it runs
+nothing, and its page goes on as what the user chose or typed there (D118).
 
 ```rust
 impl Browser {
@@ -1148,7 +1225,7 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
-        if self.running.remove(id).is_some() {
+        if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
         }
         if self.full_screen.as_deref() == Some(id) {
@@ -1161,7 +1238,8 @@ impl Browser {
 
 ## Opening a page's view
 
-`open` starts a page's view, with a new generation, as a web page's or a
+`open` starts a page's view, with a new generation, as a web page's, a
+launcher's (a web page with no address yet, `Page::is_launcher`; D118) or a
 terminal's, and makes the `wrapper::ViewSender` every event of the view is
 sent through, with the view's key. It returns false if the view couldn't
 be built.
@@ -1173,6 +1251,7 @@ impl Browser {
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
         match page.kind {
+            Kind::Page if page.is_launcher() => self.open_launcher(id, gen, &to),
             Kind::Page => self.open_page(id, gen, &to, &page.url),
             Kind::Terminal => self.open_terminal(id, gen, &to),
         }
@@ -1295,6 +1374,32 @@ impl Browser {
             testlog::event!("full-screen", { "entry": page_id, "change": format!("{change:?}") });
             to.send(ViewEvent::FullScreen(change));
         })
+    }
+}
+```
+
+### The launcher
+
+The launcher (D118) is one of our own views (`wrapper::build_launcher`), not
+a web page: it loads only its bundled page, and nothing from the network. It
+holds the Terminal button; there is no address field in it, since the bar's
+takes the address (see `Running::focus`). Once its page is ready it is told
+to load the test hooks' navigation (`ready_once`), which it must refuse (D7).
+Its `entry-opened` event names its kind, `launcher`.
+
+```rust
+impl Browser {
+    fn open_launcher(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender) -> bool {
+        let view = match wrapper::build_launcher(&self.container, to) {
+            Ok(v) => v,
+            Err(e) => {
+                open_failed(id, "launcher view failed", e);
+                return false;
+            }
+        };
+        self.running.insert(id.to_string(), Running::Launcher(LauncherView { gen, view, ready: false }));
+        testlog::event!("entry-opened", { "entry": id, "kind": "launcher" });
+        true
     }
 }
 ```
@@ -1501,7 +1606,8 @@ pane is open, and the selected row: the layout first (`ui::Ui::layout`), then th
 bar and the pane, then every page's view. Then the focus (D38): the
 focused page is the only one that may go full screen (`may_full_screen`,
 D20); in a pair, the other page is dimmed (D56), and otherwise nothing is;
-and the focused page is given the keyboard.
+and the focused page is given the keyboard (or, for the launcher, the bar:
+`Running::focus`).
 
 While a page of the selected row is full screen in the main window (on
 Linux), the views are arranged for that instead (`arrange_full_screen`,
@@ -1539,7 +1645,7 @@ impl Browser {
         );
         let focused = focus.and_then(|f| self.running.get(&f).map(|r| (f, r)));
         if let Some((page, running)) = focused.filter(|(_, r)| !wrapper::in_own_full_screen_window(r.view())) {
-            running.focus();
+            running.focus(&self.bar);
             testlog::event!("focus", { "page": page, "dimmed": dimmed });
         }
     }
@@ -1662,7 +1768,7 @@ impl Browser {
         self.allow_full_screen(Some(page.clone()));
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
         if let Some(running) = self.running.get(&page) {
-            running.focus();
+            running.focus(&self.bar);
         }
     }
 
@@ -1943,10 +2049,9 @@ struct Hooks {
 that act at start:
 
 - `UB_START_URL`: an address loaded at start, as if typed into the bar.
-- `UB_TEST_CHROME_NAV`: a URL the bar's and the pane's own views are told
-  to load, so the tests can check that each refuses to leave its page
-  (`chrome_nav`, under "Our views' navigation"). Each terminal view is told
-  to load it too, when it is built.
+- `UB_TEST_CHROME_NAV` is not read here: each of our views is told to load
+  it as its page is ready, or a terminal's as it is built (`chrome_nav`,
+  under "Our views' navigation").
 - `UB_EXIT_AFTER_MS`: the browser exits this many milliseconds after start,
   saving first, so a test run ends by itself.
 - `UB_TEST_STEPS`: a FIFO the tests send live steps through, each run as
@@ -1968,8 +2073,6 @@ impl Hooks {
         if let Ok(start) = std::env::var("UB_START_URL") {
             browser.handle_chrome(ChromeMessage::Navigate { input: start });
         }
-        chrome_nav(&browser.bar);
-        chrome_nav(&browser.pane);
         listen_for_steps(browser.proxy.clone());
         let exit_at = std::env::var("UB_EXIT_AFTER_MS")
             .ok()
@@ -2077,6 +2180,8 @@ message goes through. The targets are:
   `true`, read again (`set_bar_acks`).
 - `download-cancel`: cancels a download by its id in the list, as the
   list's own cancel control does.
+- `ui-rects`: logs where the elements of each of our views on screen are
+  (`log_ui_rects`).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 - `wake`: a wake from sleep, sent to the event loop exactly as the
@@ -2105,6 +2210,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "clock" => ui::Clock::step(message.as_u64().unwrap_or(0)),
         "bar-acks" => set_bar_acks(message.as_bool().unwrap_or(true)),
         "download-cancel" => browser.cancel_download(message.as_str().unwrap_or("")),
+        "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);
@@ -2211,6 +2317,81 @@ fn bar_acks_read() -> bool {
 }
 ```
 
+The `ui-rects` step (below) reads each view's elements with a script of
+the browser's own, not the view's page's (`RECTS`): each element with a
+`data-ub` attribute, its rectangle as `[x, y, width, height]`, and whether
+it can be seen, as `log_rects` reads them.
+
+```rust
+#[cfg(feature = "test-hooks")]
+const RECTS: &str = "[...document.querySelectorAll('[data-ub]')].map((el) => { \
+    const r = el.getBoundingClientRect(); \
+    const seen = r.width > 0 && r.height > 0 \
+        && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
+    return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; })";
+```
+
+`ui-rects` logs these for each of our own views on screen at once (D118):
+the bar, the pane while it is open, and each launcher shown in the selected
+row, each named (`bar`, `pane`, `launcher`) and its elements placed in the
+window's coordinates, the view's place from the layout added to each
+element's rectangle. It logs one `ui-rects` event, with the label, once
+every view asked has answered. A view that isn't on screen (the closed
+pane, a launcher in a row not shown) isn't asked, so it lists nothing.
+Nor is a view whose page hasn't said it is ready: wry keeps a script
+sent before a view's page commits and runs it then, but drops its callback,
+so such a view would never answer. With no view to ask, the event is
+logged at once, with no items. Terminals hold no such elements, and
+aren't asked. The callbacks are wry's, which may come from any thread, so
+the answers are gathered behind a lock.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn log_ui_rects(browser: &mut Browser, label: String) {
+    use std::sync::{Arc, Mutex};
+    let (w, h) = size(&browser.window);
+    let a = browser.ui.layout(w, h);
+    let mut asked: Vec<(&'static str, &WebView, Rect)> = Vec::new();
+    if browser.bar_ready {
+        asked.push(("bar", &browser.bar, a.bar));
+    }
+    if let Some(r) = a.pane.filter(|_| browser.pane_ready) {
+        asked.push(("pane", &browser.pane, r));
+    }
+    for (id, place) in browser.ui.rows.shown().iter().zip([a.left, a.right]) {
+        if let (Some(Running::Launcher(l)), Some(r)) = (browser.running.get(id), place) {
+            if l.ready {
+                asked.push(("launcher", &l.view, r));
+            }
+        }
+    }
+    if asked.is_empty() {
+        testlog::event!("ui-rects", { "label": label, "items": [] });
+        return;
+    }
+    let answers = Arc::new(Mutex::new((asked.len(), Vec::<serde_json::Value>::new())));
+    for (name, view, place) in asked {
+        let (answers, label) = (answers.clone(), label.clone());
+        let _ = view.evaluate_script_with_callback(RECTS, move |json| {
+            let items: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap_or_default();
+            let Ok(mut answers) = answers.lock() else { return };
+            for mut item in items {
+                if let Some([x, y, ..]) = item.get_mut("rect").and_then(|r| r.as_array_mut()).map(Vec::as_mut_slice) {
+                    *x = serde_json::json!(x.as_f64().unwrap_or(0.0) + place.x as f64);
+                    *y = serde_json::json!(y.as_f64().unwrap_or(0.0) + place.y as f64);
+                }
+                item["view"] = serde_json::json!(name);
+                answers.1.push(item);
+            }
+            answers.0 -= 1;
+            if answers.0 == 0 {
+                testlog::event!("ui-rects", { "label": label, "items": answers.1 });
+            }
+        });
+    }
+}
+```
+
 The terminal targets act on the focused terminal, and do nothing when the
 focused page isn't a terminal:
 
@@ -2293,8 +2474,26 @@ fn register_test_checks(lifecycle: &mut Lifecycle<Browser>) {
 ### Our views' navigation
 
 When `UB_TEST_CHROME_NAV` names a URL, `chrome_nav` tells one of our own
-views (the bar, the pane, or a terminal as it is built) to load it, which
-the view must refuse (D7). Without the hook, nothing is loaded.
+views (the bar, the pane, a launcher, or a terminal as it is built) to load
+it, which the view must refuse (D7), so the tests can check that each
+refuses to leave its page. Without the hook, nothing is loaded.
+
+The bar, the pane and a launcher are told once their page has said it is
+ready (`ready_once`), the first time it does, which also records that it is.
+Told before, the view would start the refused load in place of its own
+page's, which then never loads: the view would refuse and stay blank, and
+the launcher's button would never show. Being ready matters to the test
+hooks for one more reason: wry drops the answer to a script sent before a
+view's page has committed (`ui-rects`, under "Live steps").
+
+```rust
+fn ready_once(ready: &mut bool, view: &WebView) {
+    if !*ready {
+        *ready = true;
+        chrome_nav(view);
+    }
+}
+```
 
 ```rust
 fn chrome_nav(view: &WebView) {

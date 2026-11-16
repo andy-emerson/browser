@@ -21,7 +21,8 @@ what it means:
    (`arrange`), and turns a drag of the divider into the split's new ratio
    (`ratio_at`).
 4. **The messages** from the navigation bar and the menu pane are parsed
-   into a closed set before main acts on them (`parse`, `parse_pane`). A
+   into a closed set before main acts on them (`parse`, `parse_pane`,
+   `parse_launcher`). A
    terminal's messages are the viewer's (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
@@ -65,8 +66,10 @@ The rules it implements:
   is Left. Selecting another row puts the focus on its left; pairing a page
   into the selected row puts it on the dropped page. The focus is runtime
   state only and is never saved (D38).
-- **New.** New makes a terminal in a new row at the end, selects it, and
-  focuses it (D43).
+- **New.** New makes a launcher in a new row at the end, selects it, and
+  focuses it (D118). The launcher is a page with no address yet; from it
+  the user makes the row a terminal, or types an address in the bar, which
+  makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
   page, even a terminal, which then becomes a web page (D42). With none
   selected, it makes a new page row at the end, selected and focused.
@@ -94,6 +97,13 @@ use serde::{Deserialize, Serialize};
 
 A page is a web page or a terminal. In the file, the kind is written in lower
 case.
+
+The launcher New opens (D118) is not a kind of its own: it is a web page
+with no address yet, which is how the file has always held a page that was
+never given one (`kind = "page"`, `url = ""`). So the file's format is
+unchanged, and a launcher saved before the user chose stays a launcher when
+read again. Main shows our own view for it, not a web page (`main.md`,
+"The launcher").
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +138,19 @@ pub struct Page {
     pub title: String,
     pub url: String,
     pub kind: Kind,
+}
+```
+
+`is_launcher` says whether a page is the launcher: a web page with no
+address. A page that has an address never loses it (`set_url`, under
+"Titles and URLs"), so a page that has shown anything is never taken for
+the launcher.
+
+```rust
+impl Page {
+    pub fn is_launcher(&self) -> bool {
+        self.kind == Kind::Page && self.url.is_empty()
+    }
 }
 ```
 
@@ -286,21 +309,38 @@ impl Navigator {
 }
 ```
 
-### New and a typed URL
+### New, the launcher's choice, and a typed URL
 
-New adds a terminal row. A typed URL with a row selected replaces the
+New adds a launcher row (D118). A typed URL with a row selected replaces the
 focused page with a web page of that URL, keeping its id so its view and its
 place stay, and with an empty title until the engine reports one; `half`
-picks the page, as in `focused_page`. With nothing selected it adds a page
+picks the page, as in `focused_page`. Typed over the launcher, that makes the
+launcher's row the page typed. With nothing selected it adds a page
 row. Both add a single row the same way (`push`): at the end, at the top
 level, selected and focused, and return its page's id. `typed` returns the id of
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
+`choose_terminal` is the launcher's Terminal button: it makes the launcher
+`id` a terminal, keeping its id and its place. Only the launcher can be
+chosen from; any other page, a web page that has an address or a terminal,
+is left as it is and the call reports false, so nothing turns a page into a
+terminal (D118).
+
 ```rust
 impl Navigator {
-    pub fn new_terminal(&mut self) -> String {
-        self.push(Kind::Terminal, "")
+    pub fn new_launcher(&mut self) -> String {
+        self.push(Kind::Page, "")
+    }
+
+    pub fn choose_terminal(&mut self, id: &str) -> bool {
+        match self.page_mut(id) {
+            Some(p) if p.is_launcher() => {
+                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal };
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn typed(&mut self, url: &str) -> String {
@@ -532,7 +572,8 @@ pub const MAX_URL: usize = 8 * 1024;
 
 Both setters return whether anything changed, which main uses to know the
 pane needs its state again. An unknown id is no change. A URL over the limit is
-refused whole, not cut, and the page keeps its old one. A title is trimmed
+refused whole, not cut, and the page keeps its old one. So is an empty URL,
+so that a page with an address never becomes the launcher (`is_launcher`). A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
 changed only once, and one that is empty after trimming is ignored. Both
 find the page with an id, on either side of any row, with `page_mut`.
@@ -541,7 +582,7 @@ find the page with an id, on either side of any row, with `page_mut`.
 impl Navigator {
     pub fn set_url(&mut self, id: &str, url: &str) -> bool {
         match self.page_mut(id) {
-            Some(p) if url.len() <= MAX_URL && p.url != url => {
+            Some(p) if !url.is_empty() && url.len() <= MAX_URL && p.url != url => {
                 p.url = url.to_string();
                 true
             }
@@ -1064,9 +1105,9 @@ pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
 ## The messages from the trusted views
 
 The browser's own interface is made of web views: the navigation bar, the
-menu pane, and each terminal. These trusted views talk to Rust by posting
-JSON strings. This section defines the messages the bar and the pane may
-send and how they are parsed, and the first step every view's parser
+menu pane, the launcher (D118) and each terminal. These trusted views talk
+to Rust by posting JSON strings. This section defines the messages the bar,
+the pane and the launcher may send and how they are parsed, and the first step every view's parser
 takes, the terminal's included (`viewer.md`); the state sent back to them
 is the next section.
 
@@ -1128,7 +1169,7 @@ pub enum ChromeMessage {
 ```
 
 The menu pane's messages are the navigator's operations: it may say it is
-ready, `select` a row, ask for a `new` terminal, `move` a row to a place,
+ready, `select` a row, ask for a `new` row (which opens the launcher, D118), `move` a row to a place,
 `pair` a page into a row on a side, `unpair` a row, or `close` a page. Rows
 and pages are named by id. Here an id is only checked for its form; whether
 it names a row or a page is the navigator's to say.
@@ -1144,6 +1185,20 @@ pub enum PaneMessage {
     Pair { page: String, row: String, side: Side },
     Unpair { row: String },
     Close { page: String },
+}
+```
+
+The launcher (D118) may say it has loaded (`ready`), or that the user chose
+`terminal`, which makes its row a terminal. It names no page: main knows
+which launcher sent the message from the view it came through, so the
+launcher can't name another page to turn into a terminal.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum LauncherMessage {
+    Ready {},
+    Terminal {},
 }
 ```
 
@@ -1196,6 +1251,16 @@ pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
 }
 ```
 
+A launcher message carries no field, so reading it is all its check: within
+the same 16 KiB as the bar's and the pane's, of its closed set, with no
+field beside the type.
+
+```rust
+pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
 `parse_within` is the common first step for every view. It reads a message
 no larger than `max` bytes, or returns `None` to drop it, in three steps:
 
@@ -1241,8 +1306,8 @@ page reads (`assets/chrome/index.html`).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
   address to display.
-- `empty_page` is set when the focused page is an empty new page, so the
-  address field asks for an address.
+- `empty_page` is set when the focused page is the launcher (D118), an
+  empty new page, so the address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
 - `trusted` is whether the focused page's site is trusted (D106), which the
@@ -1462,9 +1527,10 @@ sent and has no notice, so it isn't sent again. A notice is always sent, so
 the same notice twice still shows. The address is split for display by
 `display`. Two states are for when there is no address to show:
 
-- `empty_page`: the focused page is an empty new page. It has no address,
-  isn't loading, and was never asked for one. The bar then opens its
-  address field, ready for typing.
+- `empty_page`: the focused page is an empty new page, the launcher
+  (D118). It has no address, isn't loading, and was never asked for one.
+  The bar then opens its address field, ready for typing, and main gives
+  the bar the keyboard, so typing needs no click.
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
 
