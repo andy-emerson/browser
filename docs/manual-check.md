@@ -1,8 +1,8 @@
 # Manual check
 
-One check for M1, M2, M3 and Simplify together, including the cleanup merged on master `ac35f08`. It's what a person runs on macOS, where nothing has been built yet, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do.
+One check for M1, M2, M3, Simplify and M4 together. It's what a person runs on macOS, and it can be run on Linux too. On Linux the automated suite (`tests/integration/run.py`) covers most of it already; this check is for what a person has to see or do, or what needs a real Mac, a real sleep and wake, or another app.
 
-Each step says what to do and what you should see. Write down every step that doesn't match, with what you saw instead. The "macOS only" section at the end lists what has never been compiled or run on a Mac, and what to look for in the steps.
+Steps 1 to 71 are the earlier milestones', changed where M4 changed them (each change names its decision). Steps 72 onwards are M4's. Each step says what to do, what you should see, and the decision it checks. Write down every step that doesn't match, with what you saw instead. The "macOS only" section at the end lists what has never been run on a Mac, and what to look for in the steps.
 
 ## Before you start
 
@@ -32,7 +32,7 @@ Start the browser, every time this check says so, from the `code` folder with:
 UB_DATA_DIR="$UB" cargo run
 ```
 
-The browser keeps `navigator.toml` (your rows) here, and on Linux also `content-rules` (compiled at launch). Pages keep nothing here. To reset it, quit the browser and run `rm -rf "${UB:?set UB first}"`, which does nothing if `UB` isn't set. Start from a reset folder.
+The browser keeps `navigator.toml` (your rows) here; `trust.toml` (the sites you trust), once you trust one; `block-lists` (EasyList and EasyPrivacy and the rules made from them, downloaded at first launch); and on Linux also `content-rules` (the local-network rules, compiled at launch). Pages keep nothing here. To reset it, quit the browser and run `rm -rf "${UB:?set UB first}"`, which does nothing if `UB` isn't set. Start from a reset folder.
 
 ### Test pages
 
@@ -49,6 +49,9 @@ cat > index.html <<'EOF'
 <p><a href="probe.html">probe</a> · <a href="store.html">store</a> · <a href="fullscreen.html">fullscreen</a> ·
 <a href="ticks.html">ticks</a> · <a href="close.html">close</a> · <a href="popup.html">popup</a> ·
 <a href="mic.html">mic</a> · <a href="frame.html">frame</a> · <a href="file.bin">download</a> · <a href="test.pdf">pdf</a></p>
+<p><a href="downloads.html">downloads</a> · <a href="signin.html">sign-in</a> · <a href="dialogs.html">dialogs</a> ·
+<a href="drop.html">drops</a> · <a href="copy.html">copy</a> · <a href="upload.html">upload</a> ·
+<a href="ads.html">ads</a> · <a href="hop.html">hop</a> · <a href="anchor.html">anchoring</a></p>
 <p><a href="http://example.com/">a public plain-HTTP link</a></p>
 <p><input placeholder="a text field"></p>
 EOF
@@ -102,6 +105,133 @@ cat > popup.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Pop-ups</title>
 <p><a href="arrived.html" target="_blank">A link to a new window</a></p>
 <p><button onclick="window.open('arrived.html')">window.open</button></p>
+<p><button onclick="setTimeout(() => s.textContent = window.open('arrived.html') ? 'opened' : 'refused', 10000)">window.open in 10 seconds</button> <b id="s"></b></p>
+<p><a href="downloads.html" target="_blank">The downloads page in a new window</a> ·
+<a href="anchor.html" target="_blank">The anchoring page in a new window</a></p>
+EOF
+cat > signin.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Sign-in</title>
+<p>Cookie here: <b id="c"></b></p>
+<p><button onclick="document.cookie='who=me-'+Math.random().toString(36).slice(2,6)+';max-age=3600';c.textContent=document.cookie;window.open('signin-popup.html','signin','width=400,height=300')">Sign in with a pop-up</button></p>
+<p>Result: <b id="r">none yet</b></p>
+<script>
+c.textContent = document.cookie || 'none';
+addEventListener('message', e => { if (e.origin === location.origin) r.textContent = e.data; });
+</script>
+EOF
+cat > signin-popup.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Sign-in window</title>
+<p>The opener's cookie, seen here: <b id="c"></b> · Link to the opener: <b id="o"></b></p>
+<p><button onclick="opener.postMessage('signed in as '+document.cookie, location.origin); window.close()">Finish signing in</button></p>
+<script>c.textContent = document.cookie || 'none'; o.textContent = window.opener ? 'kept' : 'none';</script>
+EOF
+cat > dialogs.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Dialogs</title>
+<p><button onclick="alert('An alert')">alert</button>
+<button onclick="r.textContent='confirm: '+confirm('A confirm')">confirm</button>
+<button onclick="r.textContent='prompt: '+prompt('A prompt','typed')">prompt</button> <b id="r"></b></p>
+<p><a href="dialogs.html?onload">This page with an alert at load</a> · <a href="/auth">A page behind a sign-in box</a></p>
+<script>if (location.search === '?onload') alert('An alert nobody clicked for');</script>
+EOF
+cat > downloads.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Downloads</title>
+<ul>
+<li><a href="file.bin">file.bin</a> (download it twice: the names clash)</li>
+<li><a href="/big">A slow 20 MB download</a> (about 15 seconds)</li>
+<li><a href="/cut?n=1">A 100 KB download cut off at 20 KB</a> (<a href="/cut?n=2">another</a>)</li>
+<li><a href="/named?name=..">A download the site names <code>..</code></a></li>
+<li><a href="/named?name=..%2F..%2Fescape.txt">A download the site names <code>../../escape.txt</code></a></li>
+<li><a id="longname">A download with a 304-byte name</a></li>
+</ul>
+<script>longname.href = '/named?name=' + encodeURIComponent('é'.repeat(150) + '.txt');</script>
+EOF
+cat > drop.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Drops</title>
+<div id="zone" style="border:3px dashed #888;padding:40px">Drop zone</div>
+<p>Got: <b id="g">nothing</b></p>
+<p>Links to drag: <a href="https://example.com/">a web link</a> · <a href="data:text/html,hi">a data link</a> · <a href="file:///etc/hosts">a file link</a></p>
+<p style="height:300px">No drop zone here.</p>
+<script>
+zone.addEventListener('dragover', e => e.preventDefault());
+zone.addEventListener('drop', e => {
+  e.preventDefault();
+  const f = [...e.dataTransfer.files].map(x => x.name), t = e.dataTransfer.getData('text/plain');
+  g.textContent = (f.length ? 'files: ' + f.join(', ') : 'no files') + ' · text: ' + (t || 'none');
+});
+</script>
+EOF
+cat > copy.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Copy</title>
+<p><button id="b">Copy on click</button> <button id="late">Copy in 10 seconds</button> Or press the C key on this page.</p>
+<p><b id="s">nothing copied</b></p>
+<p><input placeholder="paste here"></p>
+<script>
+let n = 0;
+function put(how) {
+  const t = how + '-' + (++n);
+  if (!navigator.clipboard) { s.textContent = 'no clipboard API'; return; }
+  navigator.clipboard.writeText(t).then(() => s.textContent = 'copied ' + t, e => s.textContent = 'refused (' + how + '): ' + e.name);
+}
+b.onclick = () => put('click');
+late.onclick = () => setTimeout(() => put('late'), 10000);
+addEventListener('keydown', e => { if (e.key === 'c' && e.target.tagName !== 'INPUT') put('key'); });
+put('load');
+</script>
+EOF
+cat > upload.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Upload</title>
+<p><input type="file" id="f" multiple></p><ul id="l"></ul>
+<script>f.onchange = () => { l.textContent = ''; for (const x of f.files) { const li = document.createElement('li'); li.textContent = x.name + ' (' + x.size + ' bytes)'; l.append(li); } };</script>
+EOF
+cat > ads.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Ads</title>
+<p>An ad script (EasyList): <b id="a">waiting</b></p>
+<p>A tracker script (EasyPrivacy): <b id="t">waiting</b></p>
+<p>A script on no list: <b id="u">waiting</b></p>
+<p>This page <a href="http://localhost:8000/ads.html">on localhost</a> · <a href="http://127.0.0.1:8000/ads.html">on 127.0.0.1</a></p>
+<script>
+function load(id, src) {
+  const s = document.createElement('script');
+  s.src = src;
+  s.onload = () => document.getElementById(id).textContent = 'loaded';
+  s.onerror = () => document.getElementById(id).textContent = 'BLOCKED';
+  document.head.append(s);
+}
+load('a', 'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js');
+load('t', 'https://www.google-analytics.com/analytics.js');
+load('u', 'https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js');
+</script>
+EOF
+cat > hop.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Hop</title>
+<p>Each time the pointer leaves this page, the page changes its address: <b id="n">0</b></p>
+<script>let k = 0; document.documentElement.addEventListener('mouseleave', () => { history.replaceState(null, '', '?left=' + (++k)); n.textContent = k; });</script>
+EOF
+cat > anchor.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Anchoring</title>
+<style>button { width: 480px; font-size: 16px; padding: 12px } .ad { background: #fcc; height: 250px; margin: 8px 0 }</style>
+<div id="above"></div>
+<p>Clicks: <b id="log">none</b></p>
+<p><button id="grow">Point at me and keep still: a block appears above me</button></p>
+<p><button id="swap">Point at me and keep still: I'm swapped for an ad</button></p>
+<p><label><input type="checkbox" id="tick"> Add a block at the top every 3 seconds</label></p>
+<div id="filler"></div>
+<script>
+const clicked = what => log.textContent = what + ' at ' + new Date().toLocaleTimeString();
+const add = () => { const d = document.createElement('div'); d.className = 'ad'; d.textContent = 'An inserted block'; above.prepend(d); };
+grow.onclick = () => clicked('the grow button');
+grow.onmouseenter = () => setTimeout(add, 1000);
+swap.onclick = () => clicked('the swap button');
+swap.onmouseenter = () => setTimeout(() => {
+  const ad = document.createElement('button');
+  ad.textContent = 'AN AD, in the same place';
+  ad.onclick = () => clicked('THE AD');
+  swap.replaceWith(ad);
+}, 1000);
+let every;
+tick.onchange = () => { clearInterval(every); if (tick.checked) every = setInterval(add, 3000); };
+for (let i = 1; i <= 100; i++) { const p = document.createElement('p'); p.textContent = 'Line ' + i; filler.append(p); }
+</script>
 EOF
 cat > mic.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Microphone and camera</title>
@@ -120,25 +250,85 @@ cat > frame.html <<'EOF'
 <iframe src="https://example.com/" width="500" height="200"></iframe>
 EOF
 cat > serve.py <<'EOF'
-# The test pages' server: the folder's files, plus /slow (answers after
-# 10 seconds) and /redirect?to=URL (a redirect to URL).
-import http.server, time, urllib.parse
+# The test pages' server: the folder's files, plus
+#   /slow             answers after 10 seconds;
+#   /redirect?to=URL  a redirect to URL;
+#   /big              a 20 MB download, sent over about 15 seconds;
+#   /cut?n=N          a download that promises 100 KB and is cut off at
+#                     20 KB, the first time for each N; whole after that,
+#                     or the rest when it is resumed;
+#   /named?name=NAME  a small download the site names NAME;
+#   /auth             a page behind a sign-in box (any name and password).
+import base64, html, http.server, time, urllib.parse
+cut = set()
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def page(self, status, body, headers=()):
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+    def download(self, name, size, chunk, pause, stop):
+        # A fixed ETag, and ranges, so that a paused or cut-off download can
+        # be resumed where it stopped.
+        etag = '"' + urllib.parse.quote(name, safe="") + '"'
+        sent = 0
+        asked = self.headers.get("Range", "")
+        if asked:
+            self.log_message("asked for %s (If-Range: %s)", asked, self.headers.get("If-Range"))
+        if asked.startswith("bytes=") and asked.endswith("-") and self.headers.get("If-Range", etag) == etag:
+            sent = int(asked[6:-1])
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {sent}-{size - 1}/{size}")
+            stop = size
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(name, safe=""))
+        self.send_header("Content-Length", str(size - sent))
+        self.send_header("ETag", etag)
+        self.send_header("Accept-Ranges", "bytes")
+        self.end_headers()
+        try:
+            while sent < stop:
+                n = min(chunk, stop - sent)
+                self.wfile.write(b"x" * n)
+                self.wfile.flush()
+                sent += n
+                time.sleep(pause)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.close_connection = True
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(url.query)
         if url.path == "/slow":
             time.sleep(10)
-            body = b"<!doctype html><title>Slow</title><h1>Slow page loaded</h1>"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.page(200, b"<!doctype html><title>Slow</title><h1>Slow page loaded</h1>")
         elif url.path == "/redirect":
             self.send_response(302)
-            self.send_header("Location", urllib.parse.parse_qs(url.query).get("to", ["/"])[0])
+            self.send_header("Location", query.get("to", ["/"])[0])
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif url.path == "/big":
+            self.download("big.bin", 20_000_000, 400_000, 0.3, 20_000_000)
+        elif url.path == "/cut":
+            n = query.get("n", [""])[0]
+            first = n not in cut
+            cut.add(n)
+            self.download(f"cut-{n}.bin", 100_000, 10_000, 0.2, 20_000 if first else 100_000)
+        elif url.path == "/named":
+            self.download(query.get("name", ["named"])[0], 1000, 1000, 0, 1000)
+        elif url.path == "/auth":
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Basic "):
+                user = base64.b64decode(auth[6:]).decode(errors="replace").split(":")[0]
+                self.page(200, f"<!doctype html><title>Signed in</title><h1>Signed in as {html.escape(user)}</h1>".encode())
+            else:
+                self.page(401, b"<!doctype html><title>Not signed in</title><h1>Not signed in</h1>",
+                          [("WWW-Authenticate", 'Basic realm="Test pages"')])
         else:
             super().do_GET()
 http.server.ThreadingHTTPServer(("", 8000), Handler).serve_forever()
@@ -155,14 +345,16 @@ Its log is how you see what reached the server: each request is a line such as `
 
 A probe page opened as a file counts as a public page for the local-network guard, so it stands in for a public site trying to reach your machine.
 
+The test pages are untrusted (level 3) until you trust them with the shield (D106), like every site, local ones included. To the shield, `localhost:8000` and `127.0.0.1:8000` are two different sites, which steps 109 and 110 use. For the drop, upload and drag-out steps, keep a file manager (Finder on macOS) open on `~/ub-test`, and a plain text editor.
+
 ## Steps
 
 ### Launch and the empty view
 
 | # | Do | Expect |
 |---|---|---|
-| 1 | Start the browser with a reset data folder. | One window: the bar at the top (menu button, back, forward, reload, address field) and nothing below it. The address field shows the hint "Type an address, or click New in the menu". The pane is closed. |
-| 2 | In a terminal outside the browser, run `pgrep -l -P $(pgrep -nf target/debug/untitled-browser)`. (On macOS, `pgrep` leaves out its own ancestors, so run from a terminal inside the browser it finds nothing.) | No shell (such as `zsh` or `bash`) is listed: nothing runs until you choose (D54). On Linux, WebKit's own processes (`WebKitWebProcess`, `WebKitNetworkProcess`) may be listed; only a shell would be wrong. |
+| 1 | Start the browser with a reset data folder. | One window: the bar at the top and nothing below it. The bar holds, left to right, the menu button, back, forward, reload, the Downloads button, and the address field, with the shield inside the field at its left end, greyed out; no button is right of the field (D104, D121, D131). The address field shows the hint "Type an address, or click New in the menu". The pane is closed. |
+| 2 | In a terminal outside the browser, run `pgrep -l -P $(pgrep -nf target/debug/untitled-browser)`. (On macOS, `pgrep` leaves out its own ancestors, so run from a terminal inside the browser it finds nothing.) | No shell (such as `zsh` or `bash`) is listed: nothing runs until you choose (D54). On Linux, WebKit's own processes (`WebKitWebProcess`, `WebKitNetworkProcess`) may be listed, and for the first minute or so of a first launch the browser's own helper compiling the block lists (D137), a second `untitled-browser`; only a shell would be wrong. |
 | 3 | Make the window small, then large. | The bar always spans the top and nothing overlaps. The window doesn't shrink below its minimum size. |
 
 ### The bar and addresses
@@ -190,16 +382,16 @@ A probe page opened as a file counts as a public page for the local-network guar
 
 | # | Do | Expect |
 |---|---|---|
-| 20 | Reset the data folder and start the browser. Open the menu (the button at the left of the bar). | The pane opens on the left, holding the navigator and "New terminal". The view moves right to make room. Click the menu button again: the pane closes and leaves nothing on screen. |
-| 21 | Open the pane. Click New terminal. | A terminal opens in a new row at the end, selected, with your usual shell. |
+| 20 | Reset the data folder and start the browser. Open the menu (the button at the left of the bar). | The pane opens on the left, holding the navigator and "New" (D118). The view moves right to make room. Click the menu button again: the pane closes and leaves nothing on screen. |
+| 21 | Open the pane. Click New, then the launcher's Terminal button. | New opens the launcher in a new row at the end, selected (step 72). Terminal makes that row a terminal, with your usual shell (D118). |
 | 22 | In the terminal's row, type `example.com` in the address field. | The terminal's shell ends and the page opens in its place, in the same row (D42). |
-| 23 | Click New terminal. In its row, type `http://example.com`. | Refused, with the notice from step 17. The shell is still running (it still takes typing), and no row is added. |
+| 23 | Click New, then Terminal. In its row, type `http://example.com`. | Refused, with the notice from step 17. The shell is still running (it still takes typing), and no row is added. |
 | 24 | In that terminal's row, type `localhost:8000`. Its pill now shows the page's title, "Test pages", with the host beneath. Drag that pill onto the right half of the `example.com` row. | The two pages pair in one row, "Test pages" on the right, side by side 50/50. The other row disappears. |
 | 25 | Click the left page, then the right page. | The page clicked last is focused: the bar shows its address and the other page is dimmed. |
 | 26 | Click into the text field on the right page and type. Press Tab six times and type again. | All the text goes to the right page. Tab never moves the keys to the left page, the bar or the pane. |
 | 27 | With the right page focused, click Back, Forward and Reload. | Each acts on the right page only. |
 | 28 | Drag the divider between the pages left and right, well over each page. Then try with the right mouse button. | Both pages follow the pointer, and neither gets narrower than its minimum. The right button does nothing. |
-| 29 | Click New terminal, which adds a second row. Then select the pair's row again. | The divider is back at 50/50. |
+| 29 | Click New, which adds a second row (a launcher). Then select the pair's row again. | The divider is back at 50/50. |
 | 30 | Hover a pill. | Its close button appears. A running page shows a dot. |
 | 31 | Drag the terminal's row by its grip above the pair's row. | The rows change places. |
 | 32 | Click the pair's unpair button. | It becomes two rows, left page first. |
@@ -216,7 +408,7 @@ A probe page opened as a file counts as a public page for the local-network guar
 |---|---|---|
 | 39 | Reset the data folder. Open `localhost:8000/store.html` and click Remember me. Open the same address in a second row. | The second page shows "none" for both: each page has its own store (D46). |
 | 40 | Sign in to a real site in one page. Open the same site in another page. | The second page isn't signed in. |
-| 41 | Quit and restart. Open both pages again. | Nothing is remembered: store.html shows "none", and the site isn't signed in. The data folder holds only `navigator.toml`, and on Linux `content-rules`. |
+| 41 | Quit and restart. Open both pages again. | Nothing is remembered: store.html shows "none", and the site isn't signed in. The data folder holds only `navigator.toml`, `block-lists`, `trust.toml` if you trusted a site, and on Linux `content-rules`. |
 | 42 | Quit. Run `mkdir -p "$UB/site-data" && touch "$UB/site-data/old-cookie"`. Start the browser. | The `site-data` folder is gone (D65). Nothing else in the folder changed. |
 | 43 | Drag text, a link and a file from another app onto the pane and onto a terminal. | Nothing reaches them: no text, no message. The source app doesn't report a move. |
 
@@ -246,16 +438,16 @@ A probe page opened as a file counts as a public page for the local-network guar
 | # | Do | Expect |
 |---|---|---|
 | 54 | Open `localhost:8000/test.pdf`, and a PDF on any public site. | Each displays (B11). |
-| 55 | Open `localhost:8000/close.html` and wait, then click its button. | The page stays. |
-| 56 | Open `localhost:8000/popup.html`. Click the link, then the button. | No window opens. Each time, the notice says "Refused: the page tried to open a new window". |
-| 57 | On the test index, click "download". | Nothing is saved. The notice says "Refused: downloads aren't available yet". |
+| 55 | Open `localhost:8000/close.html` alone in a row, and wait. Then pair `close.html` with another page, and select that row. | Changed by D113: a page goes when its window goes. Alone, the page closes itself within a second and its row goes with it, as if you had closed it. In the pair, it goes and leaves the other page in the row, unpaired. The browser goes on working. |
+| 56 | Open `localhost:8000/popup.html`. Click the link; go back to the pop-ups row and click the window.open button. Then click "window.open in 10 seconds" and wait. | Changed by D126: the link and the button each open "Arrived" as a new row right after the pop-ups row, shown and focused at once. No window of its own opens. The late one opens nothing and the page says "refused": only a click opens a page (D96). No banner or notice (D109). |
+| 57 | On the test index, click "download". | Changed by D94: `file.bin` is saved in your Downloads folder, and listed under the Downloads button (step 74). No notice. |
 | 58 | Open `localhost:8000/mic.html` and click both buttons. | Linux: "refused: NotAllowedError" for each, and no prompt (the engine refuses; prompts are M6). macOS: see "The microphone and camera" below. |
 
 ### The terminal
 
 | # | Do | Expect |
 |---|---|---|
-| 59 | Click New terminal. Run `echo hello`, then `vim` (or `nano`) and quit it, then `top` and quit it. | Output appears. The editor and `top` draw correctly; quitting returns to the prompt. |
+| 59 | Click New, then Terminal. Run `echo hello`, then `vim` (or `nano`) and quit it, then `top` and quit it. | Output appears. The editor and `top` draw correctly; quitting returns to the prompt. |
 | 60 | Resize the window, then run `stty size`. | The size printed matches the terminal. |
 | 61 | Copy one line, `echo one`, and paste it into the terminal (right-click › Paste). | It appears at the prompt and doesn't run until you press Return. |
 | 62 | Copy two lines, `echo one` and `echo two`, and paste them. | Refused, with a notice that the paste contains a line break. Nothing reaches the prompt. |
@@ -266,7 +458,7 @@ A probe page opened as a file counts as a public page for the local-network guar
 | 67 | In a terminal, run `nohup sleep 300 >/dev/null 2>&1 &`, then close it. In another, run `pgrep -fl "sleep 300"`, then `pkill -f "sleep 300"`. | The detached `sleep` is still running, and `pkill` ends it (D53). |
 | 68 | In a terminal, run `exit`. | Its page closes and leaves the navigator. No notice, and no "shell has exited" line. |
 | 69 | In a terminal, run `exec false`. | Its page closes, and a notice says "The shell ended with an error (exit status 1)." |
-| 70 | With one terminal left and nothing else, run `exit` in it. | The empty view. No new terminal starts by itself; New terminal still works. |
+| 70 | With one terminal left and nothing else, run `exit` in it. | The empty view. No new terminal starts by itself; New, then Terminal, still works. |
 
 ### Hidden pages keep running
 
@@ -274,13 +466,139 @@ A probe page opened as a file counts as a public page for the local-network guar
 |---|---|---|
 | 71 | Open `localhost:8000/ticks.html`, and in a terminal run `for i in $(seq 1 1000); do echo $i; sleep 1; done`. Select another row for a minute, with the pane open. | The ticks pill's title keeps counting while hidden. Back on each row, the count and the terminal's output are about a minute further on (D30). |
 
+### New and the launcher (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 72 | Reset the data folder and start the browser. Open the pane and click New. | A new row at the end, selected, showing the launcher: "New", "Type an address in the bar above, or open:", and a Terminal button. It has no address field of its own. The cursor is already in the bar's address field. The shield is greyed out (D118, D121). |
+| 73 | Without clicking anything, type `example.com` and press Return. | The page opens in the launcher's row, in its place. No other row is added (D118). |
+
+### Downloads (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 74 | Open `localhost:8000/downloads.html`. Click the Downloads button. Click it again. Then look at the bar with the empty view, a launcher and a terminal selected. | The list opens under the bar's buttons, the bar growing taller and the page moving down, and says "No downloads yet". The second click closes it. The Downloads button is in the same place whatever is selected: it never hides (D104). |
+| 75 | Click "file.bin" twice. Open the list. Hover each name. In a terminal, run `ls -l ~/Downloads/file*`. | Both are listed, newest first, each "Finished" (D104). The files are `file.bin` and a numbered one such as `file (1).bin`, each 100000 bytes and not executable (D94). Hovering a name shows its whole path. |
+| 76 | Click "A slow 20 MB download" and watch the list. Linux: click its Cancel. | The size counts up, "… of 20.0 MB" (D101). Linux: only Cancel is offered, no Pause; Cancel makes it "Cancelled" at once. Note what is left in `~/Downloads`: a partial file is left as WebKit leaves it (D113). |
+| 77 | macOS only. Start the slow download again. Click Pause; wait; click Resume; let it finish. Start it once more and click Cancel. | Pause makes it "Paused, … of 20.0 MB" with a Resume button. Resume goes on from where it paused, not from zero, and ends "Finished" with a 20000000-byte file. Cancel makes it "Cancelled" (D101). |
+| 78 | Click "A 100 KB download cut off at 20 KB". macOS: then click its Resume. | It is never shown "Finished" (D128). Linux: "Failed". macOS: "Paused, 20 KB of 98 KB" with Resume; Resume asks the server for the rest, which this time it sends, and it ends "Finished" with a 100000-byte file. The server's log shows "asked for bytes=20000-" for a true resume; note it if WebKit asked for the whole file again. |
+| 79 | Click the downloads named `..` and `../../escape.txt`, and the one with a 304-byte name. Run `ls ~/Downloads` and `ls ~ ~/..`. | Every file lands in the Downloads folder, never above it (D123). `..` is saved as `download`; `../../escape.txt` as a plain name inside the folder. The long name is shortened: whole `é` characters, then `…`, then `.txt` (D136). |
+| 80 | Start the slow download, then close its page with the pill's close button. Then on `localhost:8000/popup.html` click "The downloads page in a new window", and download `file.bin` there. | The slow download goes on and stays listed after its page has gone. The download from the page opened in a new window is listed and saved like any other. |
+| 81 | On `downloads.html`, right-click "file.bin" and choose Download Linked File. | It downloads and is listed, as a click on it does (D142). |
+| 82 | Quit and restart. Open the list. | "No downloads yet": the list is this run's only (D104, D50). The files stay in the Downloads folder. |
+| 83 | Linux only. Quit. Run `mkdir -p ~/ub-xdg && echo 'XDG_DOWNLOAD_DIR="$HOME/no-such-folder"' > ~/ub-xdg/user-dirs.dirs`, then start the browser with `XDG_CONFIG_HOME=~/ub-xdg UB_DATA_DIR="$UB" cargo run`, and download `file.bin`. Quit, and `rm -r ~/ub-xdg`. | The system names a Downloads folder that doesn't exist, so the file goes to `~/Downloads`, made if need be (D112). Nothing is saved in the `code` folder, and `~/no-such-folder` isn't made. |
+
+### Pop-ups and sign-in windows (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 84 | Open `localhost:8000/signin.html` and click "Sign in with a pop-up". | "Sign-in window" opens as a new row right after the sign-in row, shown at once, not as a window of its own (D126). It shows the same `who=me-…` cookie the sign-in page shows: it shares its opener's logins (D96). "Link to the opener: kept". |
+| 85 | Click "Finish signing in". Then select the sign-in row. | The sign-in window closes itself and its row goes (D113). The sign-in page says "Result: signed in as who=me-…": the result reached it before the window closed. |
+| 86 | Open `localhost:8000/dialogs.html`. Click alert, confirm (once OK, once Cancel) and prompt. Then click "This page with an alert at load". Then go back and click "A page behind a sign-in box": once give any name and password, once cancel. | Each dialog shows over the page that asked, as WebKit shows it, never as a row; the page then says "confirm: true", "confirm: false", "prompt: typed". The alert at load shows though nobody clicked (D114). The sign-in box is the engine's own: with a name, "Signed in as" it; cancelled, "Not signed in". |
+| 87 | On `localhost:8000/popup.html`, right-click "A link to a new window". Choose Open Link in New Window. Right-click it again and choose Copy Link, and paste it in the address field. | The menu is WebKit's own (Open Link, Open Link in New Window, Download Linked File, Copy Link and so on), with no item of ours (D142). Open Link in New Window makes a new row right after, shown at once (D126). Copy Link copies the link's address. |
+
+### Drops (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 88 | Click New. From the file manager, drag `pixel.svg` onto the launcher. | The green square opens in the launcher's row (D97, D118). |
+| 89 | Click New. Select `pixel.svg`, `arrived.html` and `test.pdf` in the file manager and drag all three onto the launcher together. | The first opens in the launcher's row; each of the others in a new row of its own after it, in order (D143). |
+| 90 | Click New, and drag the `ub-test` folder onto the launcher. Click New again, select the text `example.com` in the text editor and drag it onto the launcher. | The folder opens as WebKit shows a folder (D143). Linux: `example.com` opens there, as if typed (D143). macOS: see "Drops" in the macOS section. |
+| 91 | Open `localhost:8000/drop.html`. Click New, and drag the launcher's pill onto the right half of the drop page's row. Drag "a web link" from the drop page onto the launcher. Make a new launcher in the pair the same way, and drag "a data link" onto it, then "a file link". | The web link opens example.com in the launcher's half. The data and file links are refused, with the notice "Refused: a page's link can't open a file, data or blob address here", and the launcher stays (D147). |
+| 92 | On `drop.html`, drag `pixel.svg` from the file manager onto the Drop zone. Then drag selected text from the text editor onto it. | The page stays `drop.html` both times. The file: macOS, "files: pixel.svg" (D97); Linux, "no files", since WebKitGTK never gives a page a dropped file (D143). The text: "text: …" with what you dragged, on both. |
+| 93 | Drag `pixel.svg`, then the text `example.com`, onto `drop.html` below the zone ("No drop zone here"). Then click its "a web link". | Neither drop does anything: the page stays `drop.html` and opens neither the file nor the address (D97, D144). The click on the link still opens it. |
+| 94 | Drag `pixel.svg` onto `example.com`, a page with no drop zone. | Nothing happens; the page stays (D97, D144). |
+| 95 | Pair `drop.html` with `example.com` and click `example.com`, so the drop page is the dimmed half. Drag text from the text editor onto its Drop zone. | The text reaches the zone: "text: …" (D148). The dimming shows focus; it doesn't stop drops. (On macOS there is no dimming yet.) |
+
+### The clipboard, dragging out and uploads (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 96 | Open `localhost:8000/copy.html`. Click "Copy on click", then paste into the page's text field and into the text editor. | At load the page says "refused (load): NotAllowedError": it tried to copy before you did anything. After the click, "copied click-2", and both pastes give `click-2` (D95). |
+| 97 | Click the page outside its text field and press C. Paste again. | "copied key-3", and the paste gives `key-3`: a key press is the user's action too, as WebKit has it (D122). |
+| 98 | Click "Copy in 10 seconds" and wait. Paste. | "refused (late): NotAllowedError", and the paste still gives `key-3`: a copy long after your action is refused (D122). |
+| 99 | On a public page, such as `en.wikipedia.org/wiki/Web_browser`, select some text and drag it into the text editor. Drag a link into the text editor. Drag an image onto the desktop or the file manager. | Each arrives as WebKit offers it: the text, the link's address, the image as a file (D99). The page stays as it was. Note what arrives for each. |
+| 100 | Open `localhost:8000/upload.html` and click the file button. Choose `file.bin` and `pixel.svg`. Then open the picker again and cancel it. | The system's own file picker opens. The page lists exactly the two files you chose, `file.bin (100000 bytes)` and `pixel.svg`, and nothing else (D100). Cancelling changes nothing. |
+
+### The shield and trust (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 101 | Open `example.com`. Look at the shield and hover it. Then look at it with the empty view, a launcher, a terminal, `file:///etc/hosts` and `data:text/html,hi` focused. | On example.com the shield is inside the address field, at its left end, filled, with no colour, and says "Blocking: click to trust this site" (D106, D130, D131). On the others it is in the same place, greyed out, says "Nothing here to trust", and a click does nothing: only http and https pages have a site to trust (D111, D121). |
+| 102 | On example.com, click the shield. Run `cat "$UB/trust.toml"`. Click it again, and look at the file again. | The shield becomes an empty outline, "Trusted: click to block again", and the file holds `trusted = ["https://example.com"]` (D111). The second click fills it again and the file lists nothing. |
+| 103 | Trust example.com. Pair it with `en.wikipedia.org`. Click each page in turn. | The shield always shows the focused page's site: empty for example.com, filled for Wikipedia (D106). |
+| 104 | Open `localhost:8000/hop.html`. Move the pointer from the page straight onto the shield and click at once. Then keep the pointer still on the shield for a second and click again. Then click once more. | Leaving the page changes its address (the page's count goes up). Just after that change the shield is faded, and fades back in over half a second; a click then doesn't trust the site: the shield stays filled (D130). A second later the click trusts it. Untrusting with the last click works at once: it is never held back (D130). |
+| 105 | Trust `localhost:8000`. Quit and restart, and select its row. | The shield is still empty: trust is remembered, by site, and `trust.toml` lists `http://localhost:8000` (D111). |
+| 106 | Quit. Add a line `oops` to `"$UB/trust.toml"`, and restart. | The pane says your trusted sites couldn't be read and names the copy it kept (`trust.toml.damaged-…`). Nothing is trusted: every shield is filled (D111, D31). |
+
+### Blocking (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 107 | Reset the data folder and start the browser. Open `localhost:8000/ads.html` at once. Wait until `ls "$UB/block-lists"` shows `installed.toml` (about a minute), then reload the page. | Before the lists are ready, the page may say "loaded" for all three: pages load unblocked until the first lists are downloaded and compiled (D103). After: the ad and the tracker say "BLOCKED", and the script on no list "loaded" (D102). If the script on no list fails too, the network is down and the step can't be judged. |
+| 108 | Trust `localhost:8000` with the shield, and reload. Then untrust it and reload. | Trusted, all three say "loaded": a trusted site isn't blocked (D107). Untrusted again, the ad and the tracker are blocked again. |
+| 109 | Trust `localhost:8000`. In the same row, type `127.0.0.1:8000/ads.html`. Click its "on localhost" link, then on that page its "on 127.0.0.1" link. | `127.0.0.1:8000` is another site, untrusted: blocked. The localhost page: loaded. Back on 127.0.0.1: blocked. Going between a trusted and an untrusted site in one row never leaves the untrusted one unblocked (D149). |
+| 110 | Quit and restart. Open `localhost:8000/ads.html` and `127.0.0.1:8000/ads.html` in two rows, without waiting. | At once, with no wait for a download: 127.0.0.1 blocked, localhost loaded. The rules and the trust are both kept across a relaunch (D103, D111). |
+
+### Waking from sleep (M4)
+
+These need a real sleep: macOS, Apple menu › Sleep; Linux, `systemctl suspend`. Wake the computer as you usually do.
+
+| # | Do | Expect |
+|---|---|---|
+| 111 | After step 110, quit. Make the lists expire two minutes from now: run `f="$(ls "$UB"/block-lists/lists-*/checks.toml)"; e=$(grep -m1 '^expires' "$f" \| tr -dc 0-9); sed -i.bak "s/^checked = .*/checked = $(( $(date +%s) - e + 120 )).0/" "$f"; grep checked "$f"`. Start the browser and select no row, so no page loads. After two minutes, put the computer to sleep for a minute, and wake it. Run `date +%s; grep checked "$UB"/block-lists/lists-*/checks.toml`. Then open `127.0.0.1:8000/ads.html`. | The `checked` times are those you set until the wake, and then within a few seconds of the wake: the lists, expired, were checked on waking, with no timer and no page load (D103, D108, D150). The page is still blocked: the lists were never off (D120). |
+| 112 | Quit. Start a build with test hooks: `UB_TEST_LIFECYCLE=first,second UB_TEST_LOG="$HOME/ub-log.jsonl" UB_DATA_DIR="$UB" cargo run --features test-hooks`. Leave it a minute. Put the computer to sleep and wake it, twice. Run `grep -E '"(wake-source\|lifecycle\|blocklist-update)"' ~/ub-log.jsonl`. Quit, `rm ~/ub-log.jsonl`, and go back to the plain `cargo run`. | `wake-source` once (`nsworkspace` on macOS, `logind` on Linux). At launch, `lifecycle` once for `first` and once for `second`, and `blocklist-update` once, each with trigger `launch`. Then for each wake the same three, once each, with trigger `wake`, and nothing between wakes (D108, D115). |
+
+### What's under the pointer stays still (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 113 | Open `localhost:8000/anchor.html`. Point at the first button ("a block appears above me") and keep the mouse still. After the block appears, click without moving. | A pink block appears at the top, and the button doesn't move on screen: the page scrolls down by the block's height (D127). "Clicks: the grow button" (D140). |
+| 114 | Reload. Point at the second button ("I'm swapped for an ad") and keep still. After it changes, click without moving. Then move the mouse a little and click again. | It becomes "AN AD, in the same place". The first click does nothing: the clicks line is unchanged, since what's under the pointer isn't what was there when it stopped (D135, D140). After you move, the ad is what you're pointing at, and the click reaches it: "THE AD". |
+| 115 | Reload. Tick "Add a block at the top every 3 seconds". Point at one of the "Line" paragraphs and keep still for ten seconds. Then scroll with the wheel or trackpad, and keep still again. Then move the pointer onto the bar and keep it there. Untick the box. | While the pointer is still over the page, the line under it doesn't move, though it isn't clickable (D132). Your scroll scrolls as usual, and afterwards the line now under the pointer is the one that stays still (D140). With the pointer on the bar, off the page, the lines move down a block every 3 seconds: nothing is held still (D127). |
+| 116 | On `localhost:8000/popup.html`, click "The anchoring page in a new window", and do step 113 there. | The same: the button stays exactly still. If it jumps up by a block's height, the anchoring is running twice in a page opened by another. |
+
 ### A known limitation
 
 A page that navigates many times a second can cancel your own navigation away from it inside WebKit, so you may need to try again (B2). It reaches nothing it isn't allowed to.
 
 ## macOS only
 
-None of this has been compiled or run on a Mac. It was written to match the Linux code, from reading. For each item, note what you saw.
+For each item, note what you saw.
+
+### M4
+
+M4's macOS code was written to match the Linux code, from reading. It has been compiled on a Mac branch by branch (`cargo check`, 2026-11-16), but never run, and the merged code has never been compiled there. The integration tests that check M4 are Linux's.
+
+- **Build.** On the merged code, `cargo build` and `cargo build --features test-hooks` have no warnings, and `cargo test` passes, apart from the Linux-only tests named under "From M1 to Simplify". Note every error.
+- **Downloads (steps 74 to 83).** Everything beyond wry's two hooks comes from our own piece in front of wry's delegates (D124), never run.
+  - Progress counts up, and the list updates while it does (step 76). WebKit reports progress on whatever thread it likes: note a crash, or a list that only updates at the end.
+  - Pause, Resume and Cancel (step 77). After Resume, note whether the size counts on from where it paused or from zero. A Resume that does nothing means WebKit gave no resume data.
+  - A cut-off download shows Paused with Resume, not Finished or Failed (step 78, D128).
+  - Click `file.bin` twice quickly, so both download at once (step 75): wry names a download only by its address, so the two may be mixed up in the list. Note what each row shows.
+  - Note whether a download with no system Downloads folder can be tried: step 83 is Linux's way.
+- **New pages (steps 56, 80, 84 to 87, 116).** A new page's view is built on the settings WebKit gives for it, shared with its opener except for its preferences, which are copied.
+  - The sign-in window shares its opener's cookie and link (step 84), and closes itself (step 85): its close reaches us through our own delegate piece (D124).
+  - Pair the sign-in page with a page it opened, and repeat step 52 in the opener: a page that isn't focused is still refused full screen. If not, the two pages share their preferences.
+  - Blocking works in a page opened by another (open `ads.html` from a `target=_blank` link): the content rules are attached again to a controller the opener shares; note anything odd.
+  - Anchoring works in a page opened by another, once (step 116): the new page shares its opener's script, which is deliberately not added again.
+  - Downloads from a page opened by another are listed (step 80).
+- **A page closing itself (step 55, D113).** Heard only through our delegate piece. Note whether the page and its row go, or the page goes blank, or the browser crashes.
+- **Drops (steps 88 to 95).** wry's drop handler gives only the paths of dropped files, and nothing of where a drag started.
+  - On the launcher only files and folders are taken; a link or text dropped there is expected to do nothing (step 90). Note what happens.
+  - A file, data or blob link dragged from a web page onto the launcher isn't refused here (D147 isn't kept on macOS, step 91); expect it to do nothing, since it isn't a file path. Note what happens.
+  - On a page, only a dropped file's address is marked, so a dropped link (step 93's `example.com`) may navigate the page, as WebKit does by itself. A file dropped outside the zone should do nothing (steps 93, 94).
+  - A file dropped on the zone reaches the page (step 92): this is the one platform where it should.
+  - There is no dimming yet (step 95); check only that a drop on the unfocused half reaches it.
+- **The clipboard, dragging out and uploads (steps 96 to 100).** All WebKit's own, with no code of ours (D99, D100, D122): note anything different from Linux. ⌘C and ⌘V may not work (see "Copy and paste" below); use the right-click menu.
+- **The shield (steps 101 to 106).** The same bar as on Linux. The fade (step 104) is the bar's stylesheet, run by WebKit: note if the shield doesn't fade, or a click just after the page's change still trusts.
+- **Blocking (steps 107 to 110).** The lists are compiled in a helper process, into a store in `$UB/block-lists` (D137). Note how long after a first launch `installed.toml` appears: it's the Mac's compile time, still to be measured (T12). If blocking never starts, run the browser from a terminal and note what it prints.
+- **Waking (steps 111, 112).** The wake comes from the system's own notification (`NSWorkspaceDidWakeNotification`), never run. Check a real sleep from the Apple menu, and also closing and opening the lid if it's a laptop.
+- **What's under the pointer (steps 113 to 116).** The script runs in a content world of its own, never run on a Mac. If nothing stays still, the script isn't running; if the page can see it, that's a security defect: note anything the page's own console shows.
+
+### From M1 to Simplify
+
+These items were written before the first Mac run, from reading; `HOW.md` records what that run found. Run them again on the merged code.
 
 - **Build.** `cargo build` has no warnings, and `cargo test` passes. `src/wrapper/macos.md` has never been compiled, including its full screen, its loading watch and its signal handling: note every error. The shell tests in `src/viewer.tests.md` read Linux's `/proc` and are expected to fail on a Mac: note which fail. The master-handle tests there are compiled only on Linux. Don't run `tests/integration/run.py`; it needs Linux.
 - **Content rules.** If WebKit can't compile the rules' regex groups, the browser exits at launch with "content rules failed to compile" in the terminal. If it starts, steps 44 to 47 check the rules work. WebKit keeps the compiled rules itself, not in `$UB`, so expect no `content-rules` there; a compiled rule list may appear under `~/Library/WebKit`.
@@ -297,9 +615,7 @@ None of this has been compiled or run on a Mac. It was written to match the Linu
 - **The user-navigation mark (B9).** There's no failed-load hook, so the mark of your navigation lasts until the next commit. Type an address that fails, such as `https://localhost:9`: the bar should show Stop and then reload. Note what it shows. The next commit counts as yours: at most one extra save.
 - **Redirects in frames (B3).** macOS judges navigations without redirect information. Open `localhost:8000/frame.html` (a local page framing a public one) and click its link: it may do nothing until the page is reloaded. Note what happens.
 - **The terminal's wait (B13).** It uses `select`, limited to 1,024 file descriptors. A terminal that prints nothing, or stops taking keys, is this failing (step 59). Open many terminals and pages, and note if any terminal stops responding.
-- **`window.close()` (B13).** Nothing prevents it on macOS. Note whether the page vanishes, goes blank or crashes the browser (step 55).
 - **Pastes (A4).** The paste check runs before text reaches the shell (steps 61 to 63).
-- **Pop-ups (A6).** Step 56.
 - **Full screen.** WebKit moves the page into a full-screen window of its own (D66).
   - Does WebKit's own full-screen window appear, with the main window unchanged (step 48)?
   - Does Esc always exit, from the text field and with "Try to keep Esc" ticked (steps 50, 51)?
@@ -309,6 +625,5 @@ None of this has been compiled or run on a Mac. It was written to match the Linu
   - **Closing a full-screen page (B30).** Make the main window full screen with its green button. Pair `localhost:8000/fullscreen.html` with another page and click Full screen. Switch back to the main window and close the full-screen page with its pill's close button. The main window should stay full screen; note if it leaves full screen, or anything else changes.
 - **Copy and paste.** Try ⌘C and ⌘V between a page, the address field, the terminal and other apps. wry apps may need an Edit menu for these, and the browser has no menu yet. Use right-click › Paste where ⌘V does nothing.
 - **Quitting.** With no menu, ⌘Q probably does nothing; close the window instead. Note what it does.
-- **Dropping a file onto a page.** Accepting it waits for M4. Note what happens: nothing, the file opening in the page, or anything else.
 - **The microphone and camera (step 58).** There's no fake-device pre-test on macOS: WKWebView has no public setting for fake devices (D75). Try both with real devices attached. With no handler set, wry 0.57 may grant them on macOS 12 and later (B21), so the page may say "GRANTED", or macOS may ask for access. Before calling a failure a bug, check System Settings › Privacy & Security › Microphone and Camera for the browser. Record what happens.
 - **Termination signals (`dispatch2`, D58, D69).** Never compiled: note any build error. Start `target/debug/untitled-browser` from a terminal, with `UB_DATA_DIR="$UB"`. Then, one run each, send SIGTERM (`kill -TERM`), SIGINT (Ctrl-C in that terminal) and SIGHUP (`kill -HUP`): each should save (step 35) and exit with status 0 (`echo $?`). Also run `target/debug/untitled-browser & kill -TERM $!` at once: it may exit 0, or keep running if the signal came in the instant before the signal sources were registered (accepted by D58); note which. In a browser terminal, run `sleep 300`, and `kill -TERM` it from outside: it ends, so the shell's programs don't inherit the ignored signal.
