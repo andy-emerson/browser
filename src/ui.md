@@ -38,6 +38,8 @@ what it means:
    `trust.toml` beside the navigator's file (`Trust`, `TrustFile`, D111),
    and the hold on a click just after the address changed (`TrustHold`,
    D130).
+9. **The clock** is the one place the browser reads the time (`Clock`,
+   `Moment`; D138).
 
 The sections below follow that order.
 
@@ -1022,11 +1024,10 @@ pane (`toggle-pane`), ask to navigate to what the user typed
 page's site is trusted (`toggle-trust`, from the shield). What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
 `toggle-trust` names no site (D111): which origin it toggles is that of the
-address Rust last sent the bar, so the bar can't be made to trust a site
-the user isn't looking at. The bar also says when what its address field
-shows changed in a way only it sees (`field-changed`: the user entering or
-leaving editing, typing, a notice leaving), which holds the shield (D130);
-it names nothing, neither the text nor a site.
+address the bar last confirmed it shows, so the bar can't be made to trust
+a site the user isn't looking at. The bar confirms each state it has
+applied (`shown`, with the state's number and nothing else), and a change
+holds the shield from then (D130).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1040,7 +1041,7 @@ pub enum ChromeMessage {
     TogglePane {},
     Navigate { input: String },
     ToggleTrust {},
-    FieldChanged {},
+    Shown { seq: u64 },
 }
 ```
 
@@ -1793,7 +1794,7 @@ either.
 
 ```rust
 fn set_aside(dir: &Path, name: &str, why: &str, what: &str, instead: &str) -> SetAside {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let stamp = Clock::unix_nanos();
     let kept_name = format!("{name}.damaged-{stamp}");
     let kept = dir.join(&kept_name);
     let (notice, saving) = match std::fs::rename(dir.join(name), &kept) {
@@ -1954,63 +1955,92 @@ impl Trust {
 ### A click just after a change can't trust
 
 What you click must be what you saw (D130): a click that arrives just
-after the address field changed was most likely on its way before the
-change could be seen, so for `TRUST_HOLD` after any change to what the
-field shows a click can't trust a site. Untrusting is never held back,
-since it only adds protection; main applies that. A page that keeps
-changing its own address can only stop itself being trusted. The bar's
-stylesheet greys the shield over the same 500 ms, run by the engine. The
-moments are read from the steady clock, which never jumps, only to compare
-them (D138); nothing waits on it.
+after the address field changed, under a still pointer, was most likely on
+its way before the change could be seen. So for `TRUST_HOLD_MS` after a
+change the bar has drawn, a click can't trust a site, and until the bar
+confirms it has drawn the change, no click can. Untrusting is never held
+back, since it only adds protection; main applies that. A page that keeps
+changing its own address can only stop itself being trusted.
+
+Only changes the user didn't make count (D140's spirit: what the user does
+simply happens): a new address or view in the field, and a notice
+appearing. The user's own editing of the field, and a notice the user's
+own action hides (the shield's click included), are the user's, so the
+bar doesn't report them and they hold nothing. The bar's stylesheet greys
+the shield over the same 500 ms on the same changes, run by the engine.
+Moments come from the browser's one clock (`Clock`, below), only to be
+compared.
 
 ```rust
-pub const TRUST_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+pub const TRUST_HOLD_MS: u64 = 500;
 ```
 
-`TrustHold` is what the field was last sent showing (`Field`) and when it
-last changed. Main tells it of each change:
+`TrustHold` numbers each state sent to the bar and keeps what the field
+was last sent showing (`latest`), the latest change sent and not yet
+confirmed (`pending`, with its number), what the bar last confirmed it
+shows (`shown`), and when it confirmed that change. Main tells it:
 
-- `sent`, each state sent to the bar: a change when what the field shows
-  differs from the last, or when the state carries a notice, since the
-  bar shows a notice afresh each time it is sent, the same one included;
-- `changed`, a change only the bar sees (the user entering or leaving
-  editing, typing, a notice leaving), which the bar reports with
-  `field-changed`, or one Rust makes without a state (clearing the
-  notice).
+- `sent`, of each state sent to the bar, which it numbers (1 and up). It
+  is a change when what the field shows differs from the last state sent,
+  or when it carries a notice, since the bar shows a notice afresh each
+  time, the same one included.
+- `shown`, of the bar's confirmation that it has applied the state of that
+  number. The bar applies states in the order sent, so a confirmation is
+  also of every state before it: a change waiting is settled by its own
+  number or any later one, and an older one settles nothing. The hold
+  runs from the confirmation. Numbers rather than counting confirmations,
+  since a state sent before the bar's page is ready is never applied, and
+  so never confirmed.
+- `forget`, when the bar's page starts again (`ready`): it shows nothing
+  until it confirms a state, and its first state is a change.
 
-`may_trust` says whether a click arriving at `now` may trust: never before
-anything was shown, and otherwise only once `TRUST_HOLD` has passed since
-the last change. A moment earlier than the change counts as none passed.
-`shown_url` is the address last sent to the bar, the only one a click may
-toggle (D130): never the engine's live address, which may be a commit or
-redirect the bar hasn't shown yet. A terminal, the empty view and an empty
-page have none.
+`may_trust` says whether a click arriving at `now` may trust: only with
+something shown, no change waiting for the bar, and `TRUST_HOLD_MS` or
+more since the last confirmed change (a moment before it counts as
+none). `shown_url` is the address the bar last confirmed, the only one a
+click may toggle: never one sent but not yet drawn, nor the engine's live
+address, which may be a commit or redirect queued behind the click. A
+terminal, the empty view and an empty page have none.
 
 ```rust
 #[derive(Default)]
 pub struct TrustHold {
+    last_seq: u64,
+    latest: Option<Field>,
+    pending: Option<(u64, Field)>,
     shown: Option<Field>,
-    changed_at: Option<std::time::Instant>,
+    changed_at: Option<Moment>,
 }
 
 impl TrustHold {
-    pub fn sent(&mut self, state: &ChromeState, now: std::time::Instant) {
+    pub fn sent(&mut self, state: &ChromeState) -> u64 {
+        self.last_seq += 1;
         let field = Field::of(state);
-        if self.shown.as_ref() != Some(&field) || !state.notice.is_empty() {
-            self.shown = Some(field);
+        if self.latest.as_ref() != Some(&field) || !state.notice.is_empty() {
+            self.pending = Some((self.last_seq, field.clone()));
+        }
+        self.latest = Some(field);
+        self.last_seq
+    }
+
+    pub fn shown(&mut self, seq: u64, now: Moment) {
+        if self.pending.as_ref().is_some_and(|(waiting, _)| seq >= *waiting) {
+            self.shown = self.pending.take().map(|(_, field)| field);
             self.changed_at = Some(now);
         }
     }
 
-    pub fn changed(&mut self, now: std::time::Instant) {
-        self.changed_at = Some(now);
+    pub fn forget(&mut self) {
+        self.latest = None;
+        self.pending = None;
+        self.shown = None;
+        self.changed_at = None;
     }
 
-    pub fn may_trust(&self, now: std::time::Instant) -> bool {
-        match (&self.shown, self.changed_at) {
-            (Some(_), Some(at)) => now.saturating_duration_since(at) >= TRUST_HOLD,
-            _ => false,
-        }
+    pub fn may_trust(&self, now: Moment) -> bool {
+        self.pending.is_none()
+            && self.shown.is_some()
+            && self.changed_at.is_some_and(|at| now.millis_since(at) >= TRUST_HOLD_MS)
     }
 
     pub fn shown_url(&self) -> Option<&str> {
@@ -2026,7 +2056,7 @@ forward, the pane, the shield itself) is not the field. The bar's page
 restarts the shield's fading on the same changes.
 
 ```rust
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Field {
     url: String,
     terminal: bool,
@@ -2152,6 +2182,78 @@ impl TrustFile {
 
     pub fn save(&mut self, trust: &Trust) -> Saved {
         self.0.save(trust.to_toml())
+    }
+}
+```
+
+## The clock
+
+The browser reads a clock only to know the time, never to wait on it
+(D57, D138), and every read is here, in this one small item, so that a
+wait can't be written with a clock read anywhere else
+(`tests/no_timers.rs` checks it, and lists the few functions that call
+these reads). A `Moment` is a reading of the steady clock, which never
+jumps; two are compared with `millis_since`, which counts a later one as
+none, and `plus_millis` makes a later one, for the tests and the clock
+hook. `unix_nanos` and `unix_secs` are wall-clock stamps since the Unix
+epoch (0 for a clock set before it), for file names and the test log.
+
+In a test-hooks build the tests can stop the steady clock and move it by
+hand (`Clock::step`, the `clock` step in main), so whether a click comes
+within 500 ms of a change is decided by the test's steps, not by how long
+it took: the first step stops it where it then is, each moves it on by its
+milliseconds, and `now` then reads it.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Moment(std::time::Instant);
+```
+
+```rust
+pub struct Clock;
+```
+
+```rust
+impl Clock {
+    pub fn now() -> Moment {
+        #[cfg(feature = "test-hooks")]
+        if let Some(stopped) = Clock::stopped().lock().ok().and_then(|c| *c) {
+            return stopped;
+        }
+        Moment(std::time::Instant::now())
+    }
+
+    pub fn unix_nanos() -> u128 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+    }
+
+    pub fn unix_secs() -> f64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn step(ms: u64) {
+        if let Ok(mut c) = Clock::stopped().lock() {
+            *c = Some(c.unwrap_or_else(|| Moment(std::time::Instant::now())).plus_millis(ms));
+        }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn stopped() -> &'static std::sync::Mutex<Option<Moment>> {
+        static STOPPED: std::sync::Mutex<Option<Moment>> = std::sync::Mutex::new(None);
+        &STOPPED
+    }
+}
+```
+
+```rust
+impl Moment {
+    pub fn millis_since(self, earlier: Moment) -> u64 {
+        u64::try_from(self.0.saturating_duration_since(earlier.0).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub fn plus_millis(self, ms: u64) -> Moment {
+        Moment(self.0 + std::time::Duration::from_millis(ms))
     }
 }
 ```

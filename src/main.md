@@ -59,6 +59,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(feature = "test-hooks")]
 use std::time::Instant;
 
 use tao::dpi::{LogicalSize, PhysicalSize};
@@ -559,8 +560,9 @@ the same as the last one sent. An address typed in the bar goes to
 `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. A pane
 that opens is sent its state. The shield's toggle goes to `toggle_trust`
-(see "Trust"), and the field's own changes, which only the bar sees, hold
-the shield (`ui::TrustHold::changed`).
+(see "Trust"), and the bar's confirmation that it has applied a state to
+`bar_shown`. A bar page that starts again (`ready`) shows nothing it
+confirmed (`ui::TrustHold::forget`).
 
 ```rust
 impl Browser {
@@ -569,6 +571,7 @@ impl Browser {
         match message {
             ChromeMessage::Ready {} => {
                 self.ui.forget_bar();
+                self.hold.forget();
                 self.push_bar("");
             }
             ChromeMessage::TogglePane {} => self.toggle_pane(),
@@ -578,7 +581,7 @@ impl Browser {
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
-            ChromeMessage::FieldChanged {} => self.hold.changed(now()),
+            ChromeMessage::Shown { seq } => self.bar_shown(seq),
         }
     }
 
@@ -655,9 +658,8 @@ doesn't know changes nothing. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.ub.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
-opened) still shows. A notice leaving the address field is a change to it,
-so it holds the shield (D130); whether one was showing only the bar knows,
-so it counts as one whenever the notice is cleared. This adds no message from the bar: the pane's message
+opened) still shows. A notice the user's action hides is the user's, so it
+doesn't hold the shield (D130). This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other.
 
 ```rust
@@ -667,7 +669,6 @@ impl Browser {
         if !matches!(message, PaneMessage::Ready {}) {
             self.ui.set_pane_notice(String::new());
             let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
-            self.hold.changed(now());
         }
         let changed = match message {
             PaneMessage::Ready {} => {
@@ -1373,9 +1374,10 @@ is loading, and whether back and forward are possible; from its running
 view, whether it was asked for an address; and from the trusted sites,
 whether that address's origin is trusted, for the shield (`None` for an
 address with no origin to trust: no shield). The state reaches the bar's
-page as a script (`update_bar`, below), and `hold` is told it was sent,
-with the moment (`now`), so a change to the address field holds the
-shield, and a click toggles what it last showed (D130). The test log's `address` event gives the shield as `trust`:
+page as a script (`update_bar`, below), with its number from `hold`
+(`ui::TrustHold::sent`), which the bar confirms once it has applied it
+(`bar_shown`), so the shield is held from when a change was drawn, and a
+click toggles what the bar last showed (D130). The test log's `address` event gives the shield as `trust`:
 `"trusted"`, `"untrusted"`, or `null` for nothing to trust.
 
 ```rust
@@ -1393,9 +1395,8 @@ impl Browser {
             }
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
-        self.hold.sent(&state, now());
+        let seq = self.hold.sent(&state);
         let Ok(json) = serde_json::to_string(&state) else { return };
-        let seq = bar_seq();
         testlog::event!(
             "address",
             {
@@ -1404,32 +1405,21 @@ impl Browser {
                 "trust": state.trusted.map(|t| if t { "trusted" } else { "untrusted" }),
             },
         );
-        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"), seq);
+        update_bar(&self.bar, &format!("window.ub && window.ub.update({json}, {seq});"), seq);
     }
 }
 ```
 
 The bar's page runs the script some time after it is sent, and until then
 it still has its old state: a click on Back, say, may find it disabled.
-So the tests are told when the page has run each state: in a test-hooks
-build each state sent is numbered (`bar_seq`, 1 and up; the `address`
-event carries the number), and with logging on the script is sent with a
-callback, which logs `bar-updated` with the same number once the page has
-run it. A test waits for the `bar-updated` of the very state it read.
-Otherwise the script is sent as it is. A plain build only ever does that,
-and its `bar_seq` is always 0 and read by nothing.
+So the tests are told when the page has run each state: each state sent
+is numbered (the `address` event carries the number), and in a test-hooks
+build with logging on the script is sent with a callback, which logs
+`bar-updated` with the same number once the page has run it. A test waits
+for the `bar-updated` of the very state it read. Otherwise the script is
+sent as it is. A plain build only ever does that.
 
 ```rust
-#[cfg(feature = "test-hooks")]
-fn bar_seq() -> u64 {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
-}
-
-#[cfg(not(feature = "test-hooks"))]
-fn bar_seq() -> u64 {
-    0
-}
 
 fn update_bar(bar: &WebView, script: &str, seq: u64) {
     #[cfg(feature = "test-hooks")]
@@ -1511,7 +1501,7 @@ impl Browser {
     fn toggle_trust(&mut self) {
         let Some(url) = self.hold.shown_url().map(str::to_string) else { return };
         let Some(origin) = ui::Trust::origin_of(&url) else { return };
-        if !self.trust.is_trusted(&url) && !self.hold.may_trust(now()) {
+        if !self.trust.is_trusted(&url) && !self.hold.may_trust(ui::Clock::now()) {
             testlog::event!("trust-held", { "origin": origin });
             return;
         }
@@ -1523,15 +1513,21 @@ impl Browser {
 }
 ```
 
-`now` is the moment a shield click, or a change to the address field, is
-judged by: the steady clock, which never jumps, read to compare two
-moments and never waited on (D57, D138). In a test-hooks build the tests
-may stop it and move it by hand (`clock_step`, under "Test hooks").
+`bar_shown` is the bar confirming it has applied the state of number
+`seq`, and every one before it: a change it drew holds the shield from now
+(`ui::TrustHold::shown`; the moment from `ui::Clock`, the browser's one
+clock, D138). In a test-hooks build the tests can have confirmations
+ignored (the `bar-acks` step), as if the bar hadn't drawn what it was sent.
 
 ```rust
-#[cfg(not(feature = "test-hooks"))]
-fn now() -> Instant {
-    Instant::now()
+impl Browser {
+    fn bar_shown(&mut self, seq: u64) {
+        #[cfg(feature = "test-hooks")]
+        if !bar_acks_read() {
+            return;
+        }
+        self.hold.shown(seq, ui::Clock::now());
+    }
 }
 ```
 
@@ -1720,7 +1716,9 @@ message goes through. The targets are:
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
 - `clock`: stops the clock a shield click is judged by and moves it on by
-  the message's milliseconds (`clock_step`).
+  the message's milliseconds (`ui::Clock::step`).
+- `bar-acks`: with `false`, the bar's confirmations are ignored; with
+  `true`, read again (`set_bar_acks`).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 
@@ -1743,7 +1741,8 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         }
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string()),
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
-        "clock" => clock_step(message.as_u64().unwrap_or(0)),
+        "clock" => ui::Clock::step(message.as_u64().unwrap_or(0)),
+        "bar-acks" => set_bar_acks(message.as_bool().unwrap_or(true)),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         _ => {}
     }
@@ -1828,26 +1827,22 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
 }
 ```
 
-`clock_step` drives the clock a shield click is judged by (D130), so the
-tests decide whether a click comes within 500 ms of a change by steps, not
-by how long they took. The first step stops the clock where the steady
-clock then is; each moves it on by its milliseconds. Once stopped, `now`
-reads it, and it moves only by these steps.
+Whether the bar's confirmations are read: by default they are; the
+`bar-acks` step turns that off and on, so a test can see that no click
+trusts until the bar confirms a change.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-static STOPPED_CLOCK: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+static BAR_ACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 #[cfg(feature = "test-hooks")]
-fn now() -> Instant {
-    STOPPED_CLOCK.lock().map(|c| c.unwrap_or_else(Instant::now)).unwrap_or_else(|_| Instant::now())
+fn set_bar_acks(on: bool) {
+    BAR_ACKS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(feature = "test-hooks")]
-fn clock_step(ms: u64) {
-    if let Ok(mut c) = STOPPED_CLOCK.lock() {
-        *c = Some(c.unwrap_or_else(Instant::now) + std::time::Duration::from_millis(ms));
-    }
+fn bar_acks_read() -> bool {
+    BAR_ACKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 ```
 
