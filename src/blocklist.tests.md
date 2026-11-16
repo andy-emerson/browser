@@ -534,7 +534,7 @@ filters with a site name WebKit can't read, which ours skips (D120).
 how many it dropped. Today that is EasyPrivacy's two `||0.0.0.0^` and
 `||[::]^` filters, whose `~[::1]` and `~[::]` WebKit reads as classes: it
 compiles them, but they never match a page. The other filters of the
-known differences (D117, D119, D125) occur in neither list. The two lists and
+known differences (D117, D119, D125, D129) occur in neither list. The two lists and
 Brave's rules for them are about 17 MB, too big to commit, so this test is
 ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
 lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.

@@ -106,6 +106,9 @@ What we changed, and why:
   (`^https?://` for HTTP and HTTPS), as a filter with no pattern already
   is; see `url_filter`. Patterns that leave anything behind keep Brave's
   expression (`|^` gives `^`, `^|` and `*^|` give `$`, `**^` gives `.*`).
+- **A filter with a NUL is skipped** (D129). WebKit cuts a pattern off at
+  a NUL (U+0000) and refuses the whole rule set; Brave writes the NUL into
+  the rule. Here a line with a NUL anywhere is skipped; see `parse_filter`.
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -216,6 +219,9 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
 A line is trimmed, and an empty one skipped. Then it is a network filter
 (which requests to block), a cosmetic one (which page elements to hide), or
 neither (Brave's `parse_filter`). A filter that doesn't parse is skipped.
+So is a line with a NUL (U+0000) anywhere (D129): WebKit cuts a pattern off
+at a NUL and refuses the whole rule set, so wherever it would end up, in an
+expression, a site name or a selector, the filter can't be a rule.
 
 ```rust
 enum ParsedLine<'a> {
@@ -226,7 +232,7 @@ enum ParsedLine<'a> {
 fn parse_filter(line: &str) -> Option<ParsedLine<'_>> {
     let filter = line.trim();
 
-    if filter.is_empty() {
+    if filter.is_empty() || filter.contains('\0') {
         return None;
     }
 
