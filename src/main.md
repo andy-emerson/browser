@@ -212,9 +212,10 @@ once the loop has ended, when there is no one left to tell.
 - `next_gen`, the generation the next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
   "Saving the navigator";
-- `trust`, the sites the user has trusted (`ui::Trust`, D106), and
-  `trust_file`, the file they are kept in (`ui::TrustFile`), described
-  under "Trust".
+- `trust`, the sites the user has trusted (`ui::Trust`, D106);
+  `trust_file`, the file they are kept in (`ui::TrustFile`); and `hold`,
+  when the address field last changed (`ui::TrustHold`, D130), all
+  described under "Trust".
 
 ```rust
 struct Browser {
@@ -233,6 +234,7 @@ struct Browser {
     file: ui::NavigatorFile,
     trust: ui::Trust,
     trust_file: ui::TrustFile,
+    hold: ui::TrustHold,
 }
 ```
 
@@ -382,6 +384,7 @@ impl Browser {
             file,
             trust,
             trust_file,
+            hold: ui::TrustHold::default(),
         };
         browser.arrange();
         browser
@@ -1366,9 +1369,10 @@ is loading, and whether back and forward are possible; from its running
 view, whether it was asked for an address; and from the trusted sites,
 whether that address's origin is trusted, for the shield (`None` for an
 address with no origin to trust: no shield). The state reaches the bar's
-page as a script (`update_bar`, below). The test log's `address` event
-gives the shield as `trust`: `"trusted"`, `"untrusted"`, or `null` for
-none.
+page as a script (`update_bar`, below), and `hold` is told it was sent,
+with the clock (`now_ms`), so a change to the address field holds the
+shield (D130). The test log's `address` event gives the shield as `trust`:
+`"trusted"`, `"untrusted"`, or `null` for nothing to trust.
 
 ```rust
 impl Browser {
@@ -1385,6 +1389,7 @@ impl Browser {
             }
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
+        self.hold.sent(&state, now_ms());
         let Ok(json) = serde_json::to_string(&state) else { return };
         let seq = bar_seq();
         testlog::event!(
@@ -1483,24 +1488,53 @@ impl Browser {
 
 ## Trust
 
-The shield beside the address field shows whether the focused page's site
-is trusted, and its click sends `toggle-trust` (D106). The message names no
-site (D111): `toggle_trust` toggles the origin of the address the bar shows
-for the focused page (`shown_url`), so the shield always toggles what it
-shows. With no web page focused (the empty view, a terminal) or an address
-with no origin to trust, there is no shield and the toggle does nothing.
-A toggle is logged with the origin and its new state, saved at once, and
-shown on the shield. In M4 that is all it changes: nothing is reloaded.
+The shield at the left end of the address field shows whether the focused
+page's site is trusted, and its click sends `toggle-trust` (D106, D131).
+The message names no site (D111): `toggle_trust` toggles the origin of the
+address the bar shows for the focused page (`shown_url`), so the shield
+always toggles what it shows. With no web page focused (the empty view, a
+terminal) or an address with no origin to trust, the shield is greyed out
+(D121) and a toggle does nothing. A click that would trust, arriving
+within 500 ms of the last change to the address field, is held (D130):
+it is logged as `trust-held` and changes nothing; untrusting is never
+held. A toggle is logged with the origin and its new state, saved at once,
+and shown on the shield. In M4 that is all it changes: nothing is
+reloaded.
 
 ```rust
 impl Browser {
     fn toggle_trust(&mut self) {
         let Some(url) = self.focused_view().map(PageView::shown_url) else { return };
+        let Some(origin) = ui::Trust::origin_of(&url) else { return };
+        if !self.trust.is_trusted(&url) && !self.hold.may_trust(now_ms()) {
+            testlog::event!("trust-held", { "origin": origin });
+            return;
+        }
         let Some(trusted) = self.trust.toggle(&url) else { return };
-        testlog::event!("trust-changed", { "origin": ui::Trust::origin_of(&url), "trusted": trusted });
+        testlog::event!("trust-changed", { "origin": origin, "trusted": trusted });
         self.save_trust();
         self.push_bar("");
     }
+}
+```
+
+`now_ms` is the clock a shield click is judged by: the system clock, read
+when it is asked, in milliseconds since the Unix epoch (0 if it is set
+before it). It is read, never waited on (D57). It is the wall clock, since
+the source check for timers (`tests/no_timers.rs`) keeps the shipped code
+to timestamps, so a clock set forward by more than 500 ms between a change
+and a click would let that click trust; set back, it holds the shield
+(`TrustHold`). In a test-hooks build the tests may stop it and move it by
+hand (`clock_step`, under "Test hooks").
+
+```rust
+#[cfg(not(feature = "test-hooks"))]
+fn now_ms() -> u64 {
+    wall_ms()
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 ```
 
@@ -1688,6 +1722,8 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
+- `clock`: stops the clock a shield click is judged by and moves it on by
+  the message's milliseconds (`clock_step`).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 
@@ -1710,6 +1746,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         }
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string()),
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
+        "clock" => clock_step(message.as_u64().unwrap_or(0)),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         _ => {}
     }
@@ -1768,22 +1805,52 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 `log_rects` logs where a trusted view's elements are (the pane's for
 `pane-rects`, the bar's for `bar-rects`, the event named as the step), with
 the message as a label the tests can wait for. A script of the browser's
-own, not the view's page's, lists each element with a `data-ub` attribute: the attribute, its
-rectangle as `[x, y, width, height]`, and whether it can be seen (it has a
-size, and neither it nor what holds it is hidden or fully transparent).
+own, not the view's page's, lists each element with a `data-ub` attribute,
+and for the bar every button too, so the tests can check that none sits
+right of the address field (D131): the attribute (`button#<id>` for a
+button without one), its rectangle as `[x, y, width, height]`, whether it
+can be seen (it has a size, and neither it nor what holds it is hidden or
+fully transparent), and its tag.
 
 ```rust
 #[cfg(feature = "test-hooks")]
 fn log_rects(view: &WebView, event: &'static str, label: String) {
-    const RECTS: &str = "[...document.querySelectorAll('[data-ub]')].map((el) => { \
-        const r = el.getBoundingClientRect(); \
-        const seen = r.width > 0 && r.height > 0 \
-            && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
-        return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; })";
-    let _ = view.evaluate_script_with_callback(RECTS, move |json| {
+    let selector = if event == "bar-rects" { "[data-ub], button" } else { "[data-ub]" };
+    let script = format!(
+        "[...document.querySelectorAll('{selector}')].map((el) => {{ \
+            const r = el.getBoundingClientRect(); \
+            const seen = r.width > 0 && r.height > 0 \
+                && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
+            return {{ ub: el.dataset.ub || 'button#' + el.id, rect: [r.x, r.y, r.width, r.height], visible: seen, \
+                      tag: el.tagName.toLowerCase() }}; }})"
+    );
+    let _ = view.evaluate_script_with_callback(&script, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
         testlog::event!(event, { "label": label, "items": items });
     });
+}
+```
+
+`clock_step` drives the clock a shield click is judged by (D130), so the
+tests decide whether a click comes within 500 ms of a change by steps, not
+by how long they took. The first step stops the clock where the wall clock
+then is; each moves it on by its milliseconds. Once stopped, `now_ms` reads
+it, and it moves only by these steps.
+
+```rust
+#[cfg(feature = "test-hooks")]
+static STOPPED_CLOCK: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "test-hooks")]
+fn now_ms() -> u64 {
+    STOPPED_CLOCK.lock().map(|c| c.unwrap_or_else(wall_ms)).unwrap_or_else(|_| wall_ms())
+}
+
+#[cfg(feature = "test-hooks")]
+fn clock_step(ms: u64) {
+    if let Ok(mut c) = STOPPED_CLOCK.lock() {
+        *c = Some(c.unwrap_or_else(wall_ms) + ms);
+    }
 }
 ```
 

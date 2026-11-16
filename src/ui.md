@@ -35,7 +35,9 @@ what it means:
    launch, sets aside when damaged, and writes when the rows change.
 8. **Trust** is the set of sites the user has trusted (D106), by origin,
    which the bar's shield shows and toggles for the focused page, kept in
-   `trust.toml` beside the navigator's file (`Trust`, `TrustFile`, D111).
+   `trust.toml` beside the navigator's file (`Trust`, `TrustFile`, D111),
+   and the hold on a click just after the address changed (`TrustHold`,
+   D130).
 
 The sections below follow that order.
 
@@ -1153,9 +1155,11 @@ page reads (`assets/chrome/index.html`).
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
 - `trusted` is whether the focused page's site is trusted (D106), which the
-  shield beside the address field shows, or `null` for no shield: only an
-  `http` or `https` page has an origin to trust (D111), so the empty view, a
-  terminal and a page with no such address have none.
+  shield at the left end of the address field shows (D131), or `null` when
+  there is nothing to trust: only an `http` or `https` page has an origin
+  (D111), so the empty view, a terminal and a page with no such address
+  have none. The shield never hides (D121): with `null` it is greyed out
+  and can't be clicked.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1335,7 +1339,7 @@ What main reads of the focused page's view for the bar: the address to
 show (`ViewNavigator::shown`), whether it is loading, whether it was ever
 asked for an address, whether back and forward are possible, and whether
 the address's site is trusted (`None` when it has no origin to trust). With
-no web page focused, it is the default: nothing, and no shield.
+no web page focused, it is the default: nothing, and nothing to trust.
 
 ```rust
 #[derive(Default)]
@@ -1939,6 +1943,75 @@ impl Trust {
         }
         self.trusted.insert(origin);
         Some(true)
+    }
+}
+```
+
+### A click just after a change can't trust
+
+What you click must be what you saw (D130): a click that arrives just
+after the address field changed was most likely on its way before the
+change could be seen, so for `TRUST_HOLD_MS` after any change to what the
+field shows a click can't trust a site. Untrusting is never held back,
+since it only adds protection; main applies that. A page that keeps
+changing its own address can only stop itself being trusted. The bar's
+stylesheet greys the shield over the same 500 ms, run by the engine; no
+timer of ours waits for it to end, as the clock is only read when a click
+arrives.
+
+```rust
+pub const TRUST_HOLD_MS: u64 = 500;
+```
+
+`TrustHold` is when what the field shows last changed, as the clock read
+in milliseconds (main's, so this module reads no clock), and what it then
+showed (`Field`). `sent` is told each state sent to the bar; `may_trust`
+says whether a click arriving at `now` may trust: never before anything
+was shown, and otherwise only once `TRUST_HOLD_MS` have passed since the
+change. A clock that reads earlier than the change (the system clock set
+back) counts as no time passed, so it holds the shield rather than letting
+a click through.
+
+```rust
+#[derive(Default)]
+pub struct TrustHold {
+    shown: Option<Field>,
+    changed_at: u64,
+}
+
+impl TrustHold {
+    pub fn sent(&mut self, state: &ChromeState, now: u64) {
+        let field = Field::of(state);
+        if self.shown.as_ref() != Some(&field) {
+            self.shown = Some(field);
+            self.changed_at = now;
+        }
+    }
+
+    pub fn may_trust(&self, now: u64) -> bool {
+        self.shown.is_some() && now.saturating_sub(self.changed_at) >= TRUST_HOLD_MS
+    }
+}
+```
+
+What the address field shows: the address, and whether the field shows a
+terminal's hint, the empty view's or an empty page's. The rest of the
+bar's state (loading, back and forward, the notice, the pane, the shield
+itself) is not the field. The bar's page restarts the shield's fading on
+the same change.
+
+```rust
+#[derive(PartialEq, Eq)]
+struct Field {
+    url: String,
+    terminal: bool,
+    nothing_shown: bool,
+    empty_page: bool,
+}
+
+impl Field {
+    fn of(s: &ChromeState) -> Field {
+        Field { url: s.url.clone(), terminal: s.terminal, nothing_shown: s.nothing_shown, empty_page: s.empty_page }
     }
 }
 ```
