@@ -26,6 +26,14 @@
 //! "dropEffect":...}` as the page does: `copy` if the drop succeeded with an
 //! action, `none` otherwise. (GTK reports a drop refused by the browser's
 //! drag guard as succeeded, with no action: so both are read.)
+//!
+//! For drops on the launcher (M4 T4, D143) the window is 400x120, three
+//! items of 40px: below the file, `s-native-files` drags every file named by
+//! `SPIKE_FILES` (absolute paths, one per line) at once, in that order, and
+//! `s-native-folder` drags the folder `SPIKE_FOLDER` (default `/tmp`), each
+//! as the first does. The page has two more items under its link: text
+//! that is an address, `localhost:8080/red` (`s-address`), and a link to
+//! `http://localhost:8080/bright` (`s-served-link`).
 
 use std::time::{Duration, Instant};
 
@@ -49,12 +57,15 @@ div,a{display:block;height:40px;line-height:40px;padding:0 8px;box-sizing:border
 <div id="s-text" draggable="true">outside text</div>
 <div id="s-file" draggable="true">outside file uri</div>
 <a id="s-link" href="https://example.invalid/outside">outside link</a>
+<div id="s-address" draggable="true">outside address</div>
+<a id="s-served-link" href="http://localhost:8080/bright">outside served link</a>
 <script>
 document.getElementById("s-text").addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "outside-text"));
 document.getElementById("s-file").addEventListener("dragstart", (e) => {
   e.dataTransfer.setData("text/uri-list", "file:///etc/hostname");
   e.dataTransfer.setData("text/plain", "file:///etc/hostname");
 });
+document.getElementById("s-address").addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "localhost:8080/red"));
 document.addEventListener("dragend", (e) => window.ipc.postMessage(JSON.stringify({ ev: "source-dragend", id: e.target.id, dropEffect: e.dataTransfer.dropEffect })));
 window.ipc.postMessage(JSON.stringify({ ev: "source-loaded" }));
 </script></body></html>"#;
@@ -106,29 +117,49 @@ fn main() {
     });
 }
 
-/// The second window (Linux): a native drag of a file, as a file manager
-/// makes one, from a GTK item rather than a web page (see the top).
+/// The second window (Linux): native drags of files, as a file manager
+/// makes them, from GTK items rather than a web page (see the top).
 #[cfg(target_os = "linux")]
 fn native_file_source() -> gtk::Window {
+    let uri = |path: &str| url::Url::from_file_path(path).expect("an absolute path").to_string();
     let file = std::env::var("SPIKE_FILE").unwrap_or_else(|_| "/etc/hostname".into());
-    let uri = url::Url::from_file_path(&file).expect("SPIKE_FILE is an absolute path").to_string();
+    let files = std::env::var("SPIKE_FILES").unwrap_or_default();
+    let folder = std::env::var("SPIKE_FOLDER").unwrap_or_else(|_| "/tmp".into());
     let win = gtk::Window::new(gtk::WindowType::Toplevel);
     win.set_title("spike-file-source");
     win.set_decorated(false);
-    win.set_default_size(400, 40);
+    win.set_default_size(400, 120);
     win.move_(500, 420);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let items = [
+        ("s-native-file", "outside native file", vec![uri(&file)]),
+        ("s-native-files", "outside native files", files.lines().filter(|l| !l.is_empty()).map(uri).collect()),
+        ("s-native-folder", "outside native folder", vec![uri(&folder)]),
+    ];
+    for (id, label, uris) in items {
+        column.pack_start(&native_item(id, label, uris), false, false, 0);
+    }
+    win.add(&column);
+    win.show_all();
+    win
+}
+
+/// One item of the second window: 40px tall, dragging `uris` as
+/// `text/uri-list`, copy only, and printing its end as the page does.
+#[cfg(target_os = "linux")]
+fn native_item(id: &'static str, label: &str, uris: Vec<String>) -> gtk::EventBox {
     let item = gtk::EventBox::new();
-    item.add(&gtk::Label::new(Some("outside native file")));
+    item.set_size_request(400, 40);
+    item.add(&gtk::Label::new(Some(label)));
     let targets = [gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::OTHER_APP, 0)];
     item.drag_source_set(gtk::gdk::ModifierType::BUTTON1_MASK, &targets, gtk::gdk::DragAction::COPY);
     item.connect_drag_data_get(move |_, _, data, _, _| {
-        data.set_uris(&[uri.as_str()]);
+        let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
+        data.set_uris(&uris);
     });
-    item.connect_drag_end(|_, ctx| {
+    item.connect_drag_end(move |_, ctx| {
         let effect = if ctx.drag_drop_succeeded() && !ctx.selected_action().is_empty() { "copy" } else { "none" };
-        println!(r#"IPC source {{"ev":"source-dragend","id":"s-native-file","dropEffect":"{effect}"}}"#);
+        println!(r#"IPC source {{"ev":"source-dragend","id":"{id}","dropEffect":"{effect}"}}"#);
     });
-    win.add(&item);
-    win.show_all();
-    win
+    item
 }

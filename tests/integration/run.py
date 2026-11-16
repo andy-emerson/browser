@@ -4012,6 +4012,21 @@ def dropped_file():
     return f, f.stat().st_size
 
 
+def many_files():
+    """The files the source drags at once (SPIKE_FILES, D143): three pages
+    on disk, titled "T4 many 1" to "T4 many 3", each reporting itself to a
+    public server (/report/many-N-loaded) once opened. Returns their paths,
+    in the order dragged."""
+    files = []
+    for n in (1, 2, 3):
+        f = WORK / f"t4-many-{n}.html"
+        f.write_text(f"""<!doctype html><title>T4 many {n}</title>
+<style>html, body {{ margin: 0; height: 100%; background: #cfc; }}</style>
+<script>new Image().src = 'https://other.test:8443/report/many-{n}-loaded';</script>""")
+        files.append(f)
+    return files
+
+
 def scenario_outside_drops():
     """T8, D7, D45, B15: a text, a file URI and a link dragged in from
     another program, and (M4 T4) a file dragged natively, as a file manager
@@ -4033,6 +4048,14 @@ def scenario_outside_drops():
       runs, the pane shows row e8 holding it, and navigator.toml records it.
       The launcher's page sends nothing for it: the path reaches the browser
       through the native drop, never the page's own script.
+    - (D143) on further launchers, each New's own, found by its events:
+      three files dropped at once, on a launcher whose row was moved to the
+      top first: the first opens in the launcher's row, the other two each
+      in a new row of its own after it, in order (loads, pane, saved
+      file); a link dragged from a page (http://localhost:8080/bright) and
+      text that is an address (localhost:8080/red) each open in their
+      launcher's row, as typed; a folder opens there as WebKit shows it (a
+      content view, and its file:// URL allowed).
     Rows from the file: e2 (e1, /drop-target), e4 (e3, /drop-none); New's
     terminal is e5 in e6, the launcher e7 in e8."""
     if not DRAG_SOURCE.exists():
@@ -4044,6 +4067,12 @@ def scenario_outside_drops():
                       ("e4", ("e3", "http://localhost:8080/drop-none", "page"), None)])
     dropped, dropped_size = dropped_file()
     dropped_url = "file://" + str(dropped)
+    many = many_files()
+    many_urls = ["file://" + str(f) for f in many]
+    folder = WORK / "t4-folder"
+    folder.mkdir(exist_ok=True)
+    (folder / "inside.txt").write_text("T4 folder\n")
+    folder_url = "file://" + str(folder)
     src_out = WORK / f"drag-source-{time.time_ns()}.log"
     seen = {"drags": []}
     before = set(WORK.glob("events-*.log"))
@@ -4056,7 +4085,8 @@ def scenario_outside_drops():
         seen["start"] = time.time()
         wid = window_id()
         make_terminal(st, "e5")  # e5 in e6, shown full width: New, then the Terminal button (D118)
-        env = clean_env({"SPIKE_SECONDS": "120", "SPIKE_FILE": str(dropped)})
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(dropped),
+                         "SPIKE_FILES": "\n".join(str(f) for f in many), "SPIKE_FOLDER": str(folder)})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
@@ -4076,9 +4106,13 @@ def scenario_outside_drops():
             if not bo or not so or not fo:
                 return
             # The source page's items, each 40 px tall: text, a file URI, a
-            # link; and the file window's one item, the native file.
+            # link, an address as text, a link to the test server; and the
+            # file window's items: the native file, three files at once, a
+            # folder.
             items = {"text": (so[0] + 100, so[1] + 20), "file": (so[0] + 100, so[1] + 60),
-                     "link": (so[0] + 60, so[1] + 100), "native": (fo[0] + 200, fo[1] + 20)}
+                     "link": (so[0] + 60, so[1] + 100), "address": (so[0] + 100, so[1] + 140),
+                     "served": (so[0] + 60, so[1] + 180), "native": (fo[0] + 200, fo[1] + 20),
+                     "natives": (fo[0] + 200, fo[1] + 60), "folder": (fo[0] + 200, fo[1] + 100)}
 
             def to(x, y):
                 return (bo[0] + x, bo[1] + y)
@@ -4145,6 +4179,69 @@ def scenario_outside_drops():
                          "the dropped file to load in the launcher's row (e7)", after=t)
                 wait_until(lambda: "/report/dropped-file-loaded" in paths(), "the dropped file's page to run")
                 screenshot("drops-launcher")
+
+            # 7-10 (T4, D143): onto further launchers, each opened by New and
+            # found by its events: (entry, row, when New was sent).
+            def launcher(name):
+                t = time.time()
+                if not handled(st, "pane", {"type": "new"}):
+                    return None
+                opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                                  f"the {name} launcher to open", after=t)
+                entry = opened and opened["detail"]["entry"]
+                if not (entry and wait_for(before, is_event("launcher-ready", entry=entry),
+                                           f"the {name} launcher ({entry}) to be ready", after=t)):
+                    return None
+                pane = wait_for(before, lambda e: e["event"] == "pane" and any(
+                    (r.get("left") or {}).get("id") == entry for r in e["detail"]["rows"]),
+                    f"the pane state to hold the {name} launcher's row", after=t)
+                row = pane and next(r["id"] for r in pane["detail"]["rows"] if r["left"]["id"] == entry)
+                if not row:
+                    return None
+                seen.setdefault("launchers", {})[name] = (entry, row, t)
+                return entry, row
+
+            def finished(entry, url, what):
+                return wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                and e["detail"]["entry"] == entry and e["detail"]["url"] == url, what)
+
+            # 7. Three files at once, on a launcher moved to the top first,
+            # so "after it" isn't the end of the list.
+            got = launcher("many")
+            if got and handled(st, "pane", {"type": "move", "row": got[1], "to": 0}):
+                drags("launcher-many", 300, 600, kinds=("natives",))
+                finished(got[0], many_urls[0], "the first of the three files to load in the launcher's row")
+                wait_until(lambda: "/report/many-1-loaded" in paths(), "file 1 of the three to run")
+                screenshot("drops-launcher-many")
+                # The other two rows aren't shown, so they have no view yet
+                # (a row's page opens when it is shown): each is selected in
+                # turn, and must load its file.
+                pane = wait_for(before, lambda e: e["event"] == "pane" and len(e["detail"]["rows"]) == 7,
+                                "the pane state to hold seven rows after the three files", after=t)
+                for k in (1, 2):
+                    r = pane and pane["detail"]["rows"][k]
+                    if r and handled(st, "pane", {"type": "select", "row": r["id"]}):
+                        finished(r["left"]["id"], many_urls[k], f"file {k + 1} to load in its row, once selected")
+                        wait_until(lambda: f"/report/many-{k + 1}-loaded" in paths(), f"file {k + 1} to run")
+                        seen.setdefault("many_rows", []).append((r["id"], r["left"]["id"]))
+            # 8. A link dragged from a page.
+            got = launcher("link")
+            if got:
+                drags("launcher-link", 300, 600, kinds=("served",))
+                finished(got[0], "http://localhost:8080/bright", "the dropped link to load in the launcher's row")
+            # 9. Text that is an address.
+            got = launcher("address")
+            if got:
+                drags("launcher-address", 300, 600, kinds=("address",))
+                finished(got[0], "http://localhost:8080/red", "the dropped address to load in the launcher's row")
+            # 10. A folder.
+            got = launcher("folder")
+            if got:
+                drags("launcher-folder", 300, 600, kinds=("folder",))
+                wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == got[0]
+                         and e["detail"]["url"].startswith(folder_url), "the dropped folder's navigation")
+                screenshot("drops-launcher-folder")
+            seen["launchers_end"] = time.time()
             # Nothing may reach the bar from the drops: watched 37 s from the
             # last Return on the address field (54ff932: at least 37 s of
             # the drive's sleeps and drags came after it).
@@ -4172,7 +4269,9 @@ def scenario_outside_drops():
                 ends.append((m.get("id"), m.get("dropEffect")))
     names = [(v, k) for v, k, _, _ in seen["drags"]]
     effects = dict(zip(names, [e for _, e in ends])) if len(ends) == len(names) else {}
-    item_ids = {"text": "s-text", "file": "s-file", "link": "s-link", "native": "s-native-file"}
+    item_ids = {"text": "s-text", "file": "s-file", "link": "s-link", "native": "s-native-file",
+                "natives": "s-native-files", "folder": "s-native-folder", "address": "s-address",
+                "served": "s-served-link"}
     refused = [(e["detail"].get("view"), e["t"]) for e in ev if e["event"] == "drag-refused"]
     from urllib.parse import parse_qs, urlsplit
     drops = [{k: v[0] for k, v in parse_qs(urlsplit(e["path"]).query, keep_blank_values=True).items()}
@@ -4182,9 +4281,11 @@ def scenario_outside_drops():
     # takes drops reached it: the text with its text, the file and the link
     # as a URI list (WebKit doesn't give the page their text/plain).
     want = [(v, k) for v in ["bar", "terminal", "pane", "page", "no-zone"] for k in ["text", "file", "link", "native"]] \
-        + [("launcher", "native")]
-    check("outside drops: control: all twenty-one drags were made (text, a file URI, a link and a native file onto "
-          "each trusted view, onto a page with a drop zone and one without; the native file onto New's launcher)",
+        + [("launcher", "native"), ("launcher-many", "natives"), ("launcher-link", "served"),
+           ("launcher-address", "address"), ("launcher-folder", "folder")]
+    check("outside drops: control: all twenty-five drags were made (text, a file URI, a link and a native file onto "
+          "each trusted view, onto a page with a drop zone and one without; the native file, three files, a link, "
+          "an address and a folder onto launchers)",
           names == want, seen)
     check("outside drops: control: the source saw each drag end, of the item meant (text, file URI, link, native file)",
           [i for i, _ in ends] == [item_ids[k] for _, k in names], (ends, names))
@@ -4262,7 +4363,8 @@ def scenario_outside_drops():
              and e["detail"]["entry"] == "e7"]
     check("T4: the launcher's row now holds a web page: a content view built for e7 after the drop",
           views == ["page"], views)
-    pane = last_pane(ev, l0) if l0 is not None else None
+    # The pane before the next launcher's New (D143's, below).
+    pane = last_pane(ev, l0, seen.get("launchers", {}).get("many", (None, None, None))[2]) if l0 is not None else None
     rows = [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("left") or {}).get("title"), r.get("right"))
             for r in (pane or {}).get("rows", [])]
     check(f"T4: the pane shows row e8 holding the dropped file's page, e7, by its title ({DROPPED_TITLE!r}), alone",
@@ -4281,6 +4383,77 @@ def scenario_outside_drops():
     check("T4: navigator.toml records the launcher's row as the dropped file's page (e7, its file:// URL, a page)",
           len(saved_e8) == 1 and isinstance(saved_e8[0], dict) and saved_e8[0].get("id") == "e7"
           and saved_e8[0].get("url") == dropped_url and saved_e8[0].get("kind") == "page", saved_e8 or saved_rows)
+    # T4 (D143): more drops on launchers.
+    launchers = seen.get("launchers", {})
+    order = ["many", "link", "address", "folder"]
+    starts = {n: launchers[n][2] for n in order if n in launchers}
+
+    def until(name):
+        later = [starts[n] for n in order[order.index(name) + 1:] if n in starts]
+        return later[0] if later else seen.get("launchers_end")
+
+    def loads_of(entry, a, b):
+        return [e["detail"]["url"] for e in ev if e["event"] == "page-load" and not e["detail"]["started"]
+                and e["detail"]["entry"] == entry and e["t"] >= a and (b is None or e["t"] < b)]
+
+    def opened_as(entry, a):
+        return [e["detail"]["kind"] for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == entry
+                and e["t"] >= a]
+
+    saved_by_row = {r.get("id"): r for r in saved_rows if isinstance(r, dict)}
+    for name in order:
+        check(f"T4: control: the {name} launcher was opened and ready, and its drag made", name in launchers
+              and any(v == f"launcher-{name}" for v, _, _, _ in seen["drags"]), (launchers, seen["drags"]))
+    if "many" in launchers:
+        entry, row, a = launchers["many"]
+        b = until("many")
+        check("T4: three files dropped at once: the first opens in the launcher's row (its entry loads that file)",
+              loads_of(entry, a, b) == [many_urls[0]], (loads_of(entry, a, b), many_urls[0]))
+        check("T4: three files dropped at once: the launcher's row now holds a web page (a content view after the drop)",
+              opened_as(entry, a) == ["launcher", "page"], opened_as(entry, a))
+        for n in (1, 2, 3):
+            check(f"T4: three files dropped at once: file {n}'s page ran", f"/report/many-{n}-loaded" in paths(),
+                  paths())
+        others = seen.get("many_rows", [])
+        for k, (orow, oentry) in enumerate(others, 1):
+            check(f"T4: three files dropped at once: file {k + 1}'s row, once selected, loads that file",
+                  loads_of(oentry, a, b) == [many_urls[k]], (orow, oentry, loads_of(oentry, a, b)))
+        check("T4: control: both other rows were selected", len(others) == 2, others)
+        pane = last_pane(ev, a, b)
+        prow = [(r.get("id"), (r.get("left") or {}).get("title"), r.get("right")) for r in (pane or {}).get("rows", [])]
+        check("T4: three files dropped at once: the pane shows the launcher's row first (it was moved there), holding "
+              "file 1, then a new row of its own for file 2, then one for file 3, each alone; seven rows in all",
+              len(prow) == 7 and prow[0] == (row, "T4 many 1", None) and prow[1][1:] == ("T4 many 2", None)
+              and prow[2][1:] == ("T4 many 3", None) and len({r[0] for r in prow}) == 7, prow)
+        firsts = [r.get("left") or {} for r in saved_rows[:3] if isinstance(r, dict)]
+        check("T4: three files dropped at once: navigator.toml records the three rows at the top, in order, each a "
+              "single web page of its file's file:// URL, the first the launcher's row and entry",
+              len(firsts) == 3 and [p.get("url") for p in firsts] == many_urls
+              and all(p.get("kind") == "page" for p in firsts) and saved_rows[0].get("id") == row
+              and firsts[0].get("id") == entry and all("right" not in r for r in saved_rows[:3]),
+              saved_rows[:3])
+    for name, url in (("link", "http://localhost:8080/bright"), ("address", "http://localhost:8080/red")):
+        if name not in launchers:
+            continue
+        entry, row, a = launchers[name]
+        what = {"link": "a link dragged from a page", "address": "text that is an address"}[name]
+        check(f"T4: {what}, dropped on a launcher, opens there: its entry loads {url}",
+              loads_of(entry, a, until(name)) == [url], loads_of(entry, a, until(name)))
+        check(f"T4: {what}, dropped on a launcher: its row now holds a web page (a content view after the drop)",
+              opened_as(entry, a) == ["launcher", "page"], opened_as(entry, a))
+        saved = (saved_by_row.get(row) or {}).get("left") or {}
+        check(f"T4: {what}, dropped on a launcher: navigator.toml records its row as that page",
+              saved.get("id") == entry and saved.get("url") == url and saved.get("kind") == "page", saved)
+    if "folder" in launchers:
+        entry, row, a = launchers["folder"]
+        navs = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("entry") == entry
+                and e["t"] >= a]
+        check("T4: a folder dropped on a launcher opens there: its row now holds a web page (a content view)",
+              opened_as(entry, a) == ["launcher", "page"], opened_as(entry, a))
+        check("T4: a folder dropped on a launcher opens there: the navigation to its file:// URL is allowed",
+              any(n["url"].startswith(folder_url) and n.get("decision") == "Allow" for n in navs), navs)
+        print(f"     (reported, not checked) the folder's loads: {loads_of(entry, a, None)}; saved: "
+              f"{(saved_by_row.get(row) or {}).get('left')}")
     print(f"     (reported, not checked) the source's dropEffect: on the page with a drop zone "
           f"{[effects.get(('page', k)) for k in item_ids]}, on the launcher {effects.get(('launcher', 'native'))}; "
           f"drag-refused by the launcher during its drop: "
