@@ -8261,11 +8261,12 @@ def scenario_blocklists_real_host():
 #            (blocklist-kept {reason: "download-failed"}), and the rules in
 #            force stay. A redirect from HTTPS to plain HTTP is refused the
 #            same way, and the HTTP copy is never asked for.
-#   Within one view, an untrusted page stays blocked until a page of
-#            another trust commits: a link to a trusted site that is slow to
-#            answer, a redirect through a trusted site back to an untrusted
-#            one, and a load of a trusted address that never commits (204)
-#            all leave the untrusted page's listed requests blocked.
+#   Within one view, a navigation that changes the trust level removes
+#            the old page, then switches the rules, then loads the new page
+#            (D149): the old page sends nothing once the new one is asked
+#            for, and the new one has its own rules from its first request
+#            (scenario blocklists-navigation). One within a trust level
+#            leaves the rules, and the page, as they are.
 #   At a relaunch, a kept set recorded with more rules than WebKit's
 #            150,000 isn't used (nothing is installed at launch; the lists
 #            are downloaded as at a first launch).
@@ -8415,18 +8416,35 @@ def scenario_blocklists_limits():
 
 
 def scenario_blocklists_navigation():
-    """T10 review 1, item 4: within one view, an untrusted page's listed
-    requests stay blocked while the view goes to a trusted site that is slow
-    to answer (a link, and an address typed in the bar), through a redirect
-    by a trusted site back to an untrusted one, and toward a trusted address
-    that never commits (204). A typed address changes the view's address at
-    once, a link's only when it commits (WebKitGTK, as observed while
-    writing this), so both are covered.
-    other.test and LONG_HOST (another origin of public.test's site, which
-    WebKit may keep in the same web process) are trusted in trust.toml; the
-    pages are on public.test, and
-    ask other.test for a listed tracker and an unlisted image every 100 ms
-    (server.py's /beacon-page)."""
+    """T10 review 1, item 4, and D149: within one view, a navigation that
+    changes the trust level first removes the old page (it stops running
+    and asking for anything), then switches the rules, then loads the new
+    page; one within a trust level leaves the rules as they are.
+
+    other.test and LONG_HOST (another origin of public.test's site) are
+    trusted in trust.toml; public.test isn't. The old pages are
+    server.py's /beacon-page, which asks other.test for a listed tracker
+    and an unlisted image every 100 ms; the new pages that change the trust
+    level are /blocklist-page, which asks for listed and unlisted things
+    once and reports when they have settled.
+
+    Changing the trust level (untrusted to trusted: a link, an address typed
+    in the bar, both to another site and to another origin of the same
+    site, and a server redirect from the untrusted site to the trusted
+    one; trusted to untrusted: a link): the old untrusted page's listed
+    requests never reach the server; once the new page has been asked for
+    (the last request for it: a page found to change the trust level only
+    from its response is asked for again once the old one is gone), the
+    old page asks for nothing more (after 0.2 s, for requests already on
+    their way); and the new page has its own rules from its first request:
+    a trusted page's listed requests reach the server, an untrusted page's
+    don't.
+
+    Within a trust level (untrusted to untrusted through a redirect by a
+    trusted site, which never commits there; and toward a trusted address
+    that never commits, a 204): the untrusted page goes on running (its
+    unlisted requests go on reaching the server), and its listed requests
+    never reach it."""
     reset_server_log()
     label = "blocklists navigation"
     name = f"bn-{time.time_ns()}"
@@ -8435,51 +8453,75 @@ def scenario_blocklists_navigation():
     data.mkdir()
     (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}", "{SAME_SITE_ORIGIN}"]\n')
     from urllib.parse import quote
+    pub = "https://public.test:8443"
+    page = lambda origin, tag: f"{origin}/blocklist-page?tag={tag}d"  # noqa: E731
+    # (what, tag, the old page's origin, where it goes, typed?, the new page's trust: True, False, or None
+    # for a navigation that stays within the trust level)
     cases = [
-        ("a link to a trusted site that is slow to answer", "n1", lambda tag: f"{OTHER_ORIGIN}/slow?tag={tag}", False),
-        ("a redirect by a trusted site back to an untrusted one", "n2",
-         lambda tag: f"{OTHER_ORIGIN}/redirect?to=" + quote(f"https://public.test:8443/slow?tag={tag}", safe=""), False),
-        ("a load of a trusted address that never commits (204)", "n3",
-         lambda tag: f"{OTHER_ORIGIN}/no-content?tag={tag}", False),
-        ("a trusted site that is slow to answer, typed in the bar", "n4",
-         lambda tag: f"{OTHER_ORIGIN}/slow?tag={tag}", True),
-        ("a trusted origin of the same site, slow to answer, typed in the bar", "n5",
-         lambda tag: f"{SAME_SITE_ORIGIN}/slow?tag={tag}", True),
-        ("a link to a trusted origin of the same site, slow to answer", "n6",
-         lambda tag: f"{SAME_SITE_ORIGIN}/slow?tag={tag}", False),
+        ("a link to a trusted site", "n1", pub, lambda t: page(OTHER_ORIGIN, t), False, True),
+        ("an address of a trusted site typed in the bar", "n4", pub, lambda t: page(OTHER_ORIGIN, t), True, True),
+        ("an address of a trusted origin of the same site typed in the bar", "n5", pub,
+         lambda t: page(SAME_SITE_ORIGIN, t), True, True),
+        ("a link to a trusted origin of the same site", "n6", pub, lambda t: page(SAME_SITE_ORIGIN, t), False, True),
+        ("a server redirect from the untrusted site to a trusted one", "n7", pub,
+         lambda t: f"{pub}/redirect?to=" + quote(page(OTHER_ORIGIN, t), safe=""), False, True),
+        ("a link from a trusted site to an untrusted one", "n8", OTHER_ORIGIN, lambda t: page(pub, t), False, False),
+        ("a redirect by a trusted site back to an untrusted one", "n2", pub,
+         lambda t: f"{OTHER_ORIGIN}/redirect?to=" + quote(f"{pub}/slow?tag={t}", safe=""), False, None),
+        ("a load of a trusted address that never commits (204)", "n3", pub,
+         lambda t: f"{OTHER_ORIGIN}/no-content?tag={t}", False, None),
     ]
     r = {}
     with RealListHosts() as real:
         def drive(st):
             if not (installed_after(0) and bar_ready()):
                 return
-            for _what, tag, go, typed in cases:
+            for _what, tag, origin, go, typed, trusted in cases:
                 link = "#stay" if typed else go(tag)
-                url = f"https://public.test:8443/beacon-page?tag={tag}&go=" + quote(link, safe="")
+                url = f"{origin}/beacon-page?tag={tag}&go=" + quote(link, safe="")
                 if not handled(st, "bar", {"type": "navigate", "input": url}):
                     return
                 gone = wait_server(lambda p, tag=tag: p == f"/report/beacon-go?tag={tag}",
                                    f"the page tagged {tag} to navigate")
                 if not gone or (typed and not handled(st, "bar", {"type": "navigate", "input": go(tag)})):
                     return
-                watch_on(gone["t"], 3.0)  # the 2 s /slow, its commit, and as long again after a 204
+                got = {}
+                if trusted is None:
+                    watch_on(gone["t"], 3.0)  # the 2 s /slow, its commit, and as long again after a 204
+                else:
+                    settled = wait_server(lambda p, tag=tag: p == f"/report/blocklist-settled?tag={tag}d",
+                                          f"the new page tagged {tag}d to settle")
+                    if not settled:
+                        return
+                    watch_on(settled["t"], 0.5)  # the old page's requests already on their way, if any
+                    got["new"] = reached(tag + "d")
+                    asked = [e["t"] for e in server_log() if e["path"] == f"/blocklist-page?tag={tag}d"]
+                    got["new asked"] = max(asked) if asked else None
                 log = server_log()
-                r[tag] = {
-                    "listed": [e["path"] for e in log if e["path"].startswith(f"/sub/ub-listed-tracker.json?tag={tag}&")],
-                    "unlisted after": [e["path"] for e in log
-                                       if e["path"].startswith(f"/sub/ub-unlisted.png?tag={tag}&") and e["t"] > gone["t"]],
-                    "went": [e["path"] for e in log if not e["host"].startswith("public.test")
-                             and e["path"].split("?")[0] in ("/slow", "/redirect", "/no-content")
-                             and (f"tag={tag}" in e["path"] or f"tag%3D{tag}" in e["path"])],
-                }
+                got["listed"] = [e["path"] for e in log if e["path"].startswith(f"/sub/ub-listed-tracker.json?tag={tag}&")]
+                got["unlisted"] = [(e["t"], e["path"]) for e in log if e["path"].startswith(f"/sub/ub-unlisted.png?tag={tag}&")]
+                got["go"] = gone["t"]
+                r[tag] = got
         steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
-        for what, tag, _go, _typed in cases:
+        for what, tag, _origin, _go, _typed, trusted in cases:
             got = r.get(tag)
-            check(f"{label}: control: {what}: the navigation reached the server, and the untrusted page went on "
-                  "asking for its unlisted image while it was under way",
-                  bool(got) and bool(got["went"]) and bool(got["unlisted after"]), got)
-            check(f"{label}: {what}: none of the untrusted page's listed requests reached the server",
-                  bool(got) and got["listed"] == [], got and got["listed"])
+            if trusted is None:
+                after = got and [p for t, p in got["unlisted"] if t > got["go"]]
+                check(f"{label}: control: {what}: the untrusted page goes on running (its unlisted requests "
+                      "go on reaching the server)", bool(after), got)
+                check(f"{label}: {what}: none of the untrusted page's listed requests reached the server",
+                      bool(got) and got["listed"] == [], got and got["listed"])
+                continue
+            if trusted:
+                check(f"{label}: {what}: none of the old untrusted page's listed requests reached the server",
+                      bool(got) and got["listed"] == [], got and got["listed"])
+            late = got and got["new asked"] and [p for t, p in got["unlisted"] if t > got["new asked"] + 0.2]
+            check(f"{label}: {what}: once the new page is asked for, the old page asks for nothing more",
+                  bool(got) and got["new asked"] is not None and late == [], (got and got.get("new asked"), late))
+            check(f"{label}: {what}: the new {'trusted' if trusted else 'untrusted'} page has its own rules from "
+                  "its first request",
+                  bool(got) and (unblocked_ok(got.get("new")) if trusted else blocked_ok(got.get("new"))),
+                  got and got.get("new"))
         no_real_requests(real, label)
 
 
