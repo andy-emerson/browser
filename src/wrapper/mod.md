@@ -689,7 +689,11 @@ through.
   page had, and looks only at that event. The first `scroll` then begins
   the action, and its `scrollend` ends it: what is under the pointer is
   taken once, at the pointer's place (`elementFromPoint`), and learning
-  stops again. A move or a press during that scroll ends nothing of it;
+  stops again. A turn or key that comes while the scroll goes on carries
+  the action past that `scrollend`, to the scroll it goes on with: WebKit
+  can end one scroll of a quick series of turns and then scroll on for
+  the next (the anchoring scenario's wheel run saw it, the next scroll
+  untaught, in one run of two). A move or a press during that scroll ends nothing of it;
   before any scroll has begun, it ends the waiting, since nothing began.
   A wheel turn or a key that scrolls nothing teaches nothing, since
   nothing moved; nor does a scroll the page makes itself, one made while

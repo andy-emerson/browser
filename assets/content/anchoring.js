@@ -68,18 +68,27 @@
   // has begun, it ends the expecting, since nothing began. A wheel or a
   // key that scrolls nothing teaches nothing, since nothing moved; nor
   // does a scroll the page makes itself, a key held through it included.
+  // A turn or key that comes while the scroll goes on (more) carries the
+  // action past that scroll's scrollend: the engine can end one scroll and
+  // go on with the next turn's after it.
   let expecting = false;
   let scrolling = false;
+  let more = false;
   const retake = () => {
     if (sx !== null && !away) take(document.elementFromPoint(cx, cy));
   };
   const done = () => {
-    expecting = false;
+    expecting = more;
+    more = false;
     scrolling = false;
     retake();
   };
   const settle = () => {
     if (!scrolling) expecting = false;
+  };
+  const cancelled = () => {
+    more = false;
+    settle();
   };
   const learn = (e) => {
     cx = e.clientX;
@@ -127,12 +136,13 @@
   // only at the event it was added for.
   const unlessCancelled = (e) => {
     window.addEventListener(e.type, (later) => {
-      if (later === e && e.defaultPrevented) settle();
+      if (later === e && e.defaultPrevented) cancelled();
     }, { once: true });
   };
   const start = (e, dx, dy) => {
-    if (!e.isTrusted || scrolling || !canScroll(e.target, dx, dy)) return;
-    expecting = true;
+    if (!e.isTrusted || !canScroll(e.target, dx, dy)) return;
+    if (scrolling) more = true;
+    else expecting = true;
     unlessCancelled(e);
   };
   listen('wheel', (e) => start(e, Math.sign(e.deltaX), Math.sign(e.deltaY)));
