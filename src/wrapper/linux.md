@@ -453,8 +453,8 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
 ## Watching drops on a page
 
 A drop on a web page works only on an element that takes it (D97, D144);
-the content view's next navigation is refused if it is to exactly the
-address dropped (`wrapper/mod.md`). `watch_drops` marks that address in the
+a navigation of the content view to exactly the address dropped is
+refused, once (`wrapper/mod.md`). `watch_drops` marks that address in the
 view's navigator. GTK hands the view the drag's data in
 `drag-data-received` when WebKit asks for it, which it does as the drag
 enters, and this handler reads it there before WebKit does, taking

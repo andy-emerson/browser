@@ -577,8 +577,9 @@ pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCel
 ```
 
 A drop on a web page works only on an element that takes it (D97, D144):
-the view's next navigation is refused if it is to exactly the address
-dropped (`ViewNavigator::refuses_drop`, in `judge` below). The platform
+a navigation of the view to exactly the address dropped is refused, once,
+and other navigations leave the mark (`ViewNavigator::refuses_drop`, in
+`judge` below). The platform
 marks that address. On Linux `wrapper::watch_drops` does, from the drop's
 own data, and ends the mark when the view gets a mouse button or a key. On
 macOS wry's drag-and-drop handler is the only place a drop is seen, and it

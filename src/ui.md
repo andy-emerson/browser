@@ -1549,13 +1549,16 @@ waits for the next save.
   page works only on an element that takes it. WebKit itself navigates the
   page to a link or file dropped anywhere else, and no engine marks that
   navigation as a drop's. So the platform's drop handling marks the
-  address it sees dropped (`dropped`), and the view's next navigation is
-  refused if it is to exactly that address, and to no other
-  (`refuses_drop`). The mark is used up by that next navigation, whatever
-  it is, and ends when the user starts a navigation (`user_started`) or
-  gives the view any input, a mouse button or a key (`pressed`), so a page
-  that took the drop can still be sent to that address by the user's
-  click or keys.
+  address it sees dropped (`dropped`), and a navigation of the view to
+  exactly that address, and to no other, is refused, once
+  (`refuses_drop`). Other navigations leave the mark: the engine doesn't
+  say which frame a navigation is for, so an iframe's navigation, which
+  may come between the drop and the engine's load of what was dropped,
+  must neither use it up nor be judged by it unless it is to that very
+  address. The mark ends at that refusal, when the user starts a
+  navigation (`user_started`), or when the user gives the view any input,
+  a mouse button or a key (`pressed`), so a page that took the drop can
+  still be sent to that address by the user's click or keys.
 
 ```rust
 #[derive(Default)]
@@ -1599,7 +1602,8 @@ impl ViewNavigator {
 
 `dropped` marks the address of a drop on the page, `pressed` ends the
 mark, and `refuses_drop` is asked of every navigation the view makes: it
-uses the mark up and says whether the navigation is to the marked address.
+says whether the navigation is to the marked address, and if so uses the
+mark up.
 Both addresses are compared in the URL parser's standard form, the form
 the engine reports, so the same address written two ways is still the
 same; text that doesn't parse is compared as it is.
@@ -1615,7 +1619,11 @@ impl ViewNavigator {
     }
 
     pub fn refuses_drop(&mut self, url: &str) -> bool {
-        self.dropped.take().is_some_and(|d| d == standard(url))
+        let refused = self.dropped.as_deref().is_some_and(|d| d == standard(url));
+        if refused {
+            self.dropped = None;
+        }
+        refused
     }
 }
 

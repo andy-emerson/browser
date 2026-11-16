@@ -2891,13 +2891,13 @@ fn the_committed_page_is_the_last_commit() {
 }
 ```
 
-A dropped address refuses the view's next navigation only if it is to
-exactly that address, compared in the parser's standard form; any next
-navigation uses the mark up, so a second navigation there is allowed.
-Without a drop nothing is refused. The user starting a navigation, or
-pressing on the view, ends the mark (D144). This fails if the mark refuses
-another address, outlives the next navigation, or survives the user's
-own navigation or press.
+A dropped address refuses a navigation of the view only if it is to
+exactly that address, compared in the parser's standard form, and only
+once. A navigation to another address (an iframe's, say) is allowed and
+leaves the mark. Without a drop nothing is refused. The user starting a
+navigation, or pressing on the view, ends the mark (D144). This fails if
+the mark refuses another address, is used up by one, outlives its
+refusal, or survives the user's own navigation or press.
 
 ```rust
 #[test]
@@ -2909,7 +2909,8 @@ fn a_dropped_address_refuses_only_the_next_navigation_to_it() {
     assert!(!n.refuses_drop("https://a.example/"), "used up");
     n.dropped("https://a.example/");
     assert!(!n.refuses_drop("https://b.example/"), "another address");
-    assert!(!n.refuses_drop("https://a.example/"), "used up by the other navigation");
+    assert!(n.refuses_drop("https://a.example/"), "not used up by the other navigation");
+    assert!(!n.refuses_drop("https://a.example/"), "used up by its refusal");
     n.dropped("file:///tmp/a.html");
     n.user_started();
     assert!(!n.refuses_drop("file:///tmp/a.html"), "ended by the user's navigation");
