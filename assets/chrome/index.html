@@ -157,43 +157,61 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
     : `${(n / 1048576).toFixed(1)} MB`;
   const STATES = { finished: "Finished", failed: "Failed", cancelled: "Cancelled" };
-  // A control on an item: a small button sending `type` for its id.
+  // A control on an item: a small button sending `type` for its id, named
+  // for the tests by its data-ub ("cancel-d3").
   const control = (label, type, id) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
+    b.dataset.ub = `${type.replace("-download", "")}-${id}`;
     b.addEventListener("click", () => send({ type, id }));
     return b;
   };
 
+  // Each download's row, by id, made once and then only updated: the list
+  // is sent again at every bit of progress, and a row made afresh each time
+  // would replace a button between the press and the release of a click on
+  // it, and the click would be lost.
+  const rows = new Map();
+  function row(id) {
+    if (rows.has(id)) return rows.get(id);
+    const li = document.createElement("li");
+    const what = document.createElement("div");
+    what.className = "what";
+    const name = document.createElement("span");
+    name.className = "name";
+    const status = document.createElement("span");
+    status.className = "status";
+    what.append(name, status);
+    const pause = control("Pause", "pause-download", id);
+    const resume = control("Resume", "resume-download", id);
+    const cancel = control("Cancel", "cancel-download", id);
+    li.append(what, pause, resume, cancel);
+    const r = { li, name, status, pause, resume, cancel };
+    rows.set(id, r);
+    return r;
+  }
+
   // The downloads list (`ui::DownloadsState`), newest first. A name comes
   // from the page that started the download, so it is only ever set as
-  // text.
+  // text. Rows are kept in the list's order; a row already in its place
+  // isn't moved, and only what changed in it is set.
   function renderDownloads(list) {
     $("downloads").setAttribute("aria-expanded", String(list.open));
     $("list").hidden = !list.open;
     const ol = $("list").querySelector("ol");
-    ol.replaceChildren(...list.items.map((item) => {
-      const li = document.createElement("li");
-      const what = document.createElement("div");
-      what.className = "what";
-      const name = document.createElement("span");
-      name.className = "name";
-      name.textContent = item.name ?? "Starting…";
-      if (item.path) name.title = item.path;
-      const status = document.createElement("span");
-      status.className = "status";
+    list.items.forEach((item, i) => {
+      const r = row(item.id);
+      const set = (el, key, value) => { if (el[key] !== value) el[key] = value; };
+      set(r.name, "textContent", item.name ?? "Starting…");
+      set(r.name, "title", item.path ?? "");
       const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
-      status.textContent = STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got);
-      what.append(name, status);
-      li.append(what);
-      if (item.state === "running" && list.pause) li.append(control("Pause", "pause-download", item.id));
-      if (item.state === "paused" && list.pause) li.append(control("Resume", "resume-download", item.id));
-      if ((item.state === "running" || item.state === "paused") && list.cancel) {
-        li.append(control("Cancel", "cancel-download", item.id));
-      }
-      return li;
-    }));
+      set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
+      set(r.pause, "hidden", !(item.state === "running" && list.pause));
+      set(r.resume, "hidden", !(item.state === "paused" && list.pause));
+      set(r.cancel, "hidden", !((item.state === "running" || item.state === "paused") && list.cancel));
+      if (ol.children[i] !== r.li) ol.insertBefore(r.li, ol.children[i] ?? null);
+    });
     $("list").querySelector(".empty").hidden = list.items.length > 0;
   }
 

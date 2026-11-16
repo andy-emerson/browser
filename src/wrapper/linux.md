@@ -30,7 +30,7 @@ on.
 
 ```rust
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_void, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -787,6 +787,10 @@ It holds:
   `Downloads` follows every content view's downloads;
 - `running`, the engine's object for each download not yet ended, by
   number, so that it can be cancelled;
+- `cancelled`, the downloads the user cancelled (`cancel`, below): WebKit
+  reports one the same way as one wry cancelled because the browser
+  refused it (its hook said no, `in_downloads_folder`), which is failed,
+  not cancelled;
 - `report`, what to do with each event (`main.rs` sends it to the event
   loop).
 
@@ -795,6 +799,7 @@ It holds:
 pub struct Downloads {
     next: Rc<Cell<u64>>,
     running: Rc<RefCell<HashMap<u64, webkit2gtk::Download>>>,
+    cancelled: Rc<RefCell<HashSet<u64>>>,
     report: Rc<dyn Fn(u64, DownloadEvent)>,
 }
 ```
@@ -806,7 +811,8 @@ download it starts, from the page or from an address loaded in it.
 ```rust
 impl Downloads {
     pub fn new(report: impl Fn(u64, DownloadEvent) + 'static) -> Downloads {
-        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), report: Rc::new(report) }
+        let (running, cancelled) = (Rc::default(), Rc::default());
+        Downloads { next: Rc::new(Cell::new(1)), running, cancelled, report: Rc::new(report) }
     }
 
     fn watch(&self, view: &WebView) {
@@ -824,8 +830,8 @@ from the download's own signals:
   WebKitGTK gives it as a `file:` URI, so it is turned back into a path.
 - `received-data`: how much has arrived, and how much the response said
   it would be (`promised`, below).
-- `failed`: it ended early, cancelled if the error says the user cancelled
-  it (`cancel`, below), and failed otherwise.
+- `failed`: it ended early: cancelled if the error says it was cancelled
+  and the user cancelled it (`cancel`, below), and failed otherwise.
 - `finished`: it ended, after `failed` if it failed. It is finished only if
   it didn't fail and all the bytes the response promised arrived: WebKitGTK
   reports a download whose connection was cut as finished, and such a
@@ -862,10 +868,11 @@ impl Downloads {
             report(id, DownloadEvent::Progress { received: d.received_data_length(), total: promised(d) });
         });
         let failed = Rc::new(Cell::new(false));
-        let (report, failing) = (self.report.clone(), failed.clone());
+        let (report, failing, asked) = (self.report.clone(), failed.clone(), self.cancelled.clone());
         download.connect_failed(move |_, error| {
             failing.set(true);
-            let cancelled = error.matches(webkit2gtk::DownloadError::CancelledByUser);
+            let cancelled =
+                error.matches(webkit2gtk::DownloadError::CancelledByUser) && asked.borrow_mut().remove(&id);
             report(id, DownloadEvent::State(if cancelled { DownloadState::Cancelled } else { DownloadState::Failed }));
         });
         let (report, running) = (self.report.clone(), self.running.clone());
@@ -910,6 +917,7 @@ impl Downloads {
     pub fn cancel(&self, id: u64) {
         let download = self.running.borrow().get(&id).cloned();
         if let Some(d) = download {
+            self.cancelled.borrow_mut().insert(id);
             d.cancel();
         }
     }

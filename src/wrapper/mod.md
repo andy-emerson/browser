@@ -553,7 +553,8 @@ folder, numbered there as wry numbers names (`numbered`). Last, the path is
 checked the same way to be a plain name directly in the Downloads folder
 (`directly_in`). The hook says whether the download may go ahead: not when
 there is no home folder or `~/Downloads` can't be made, nor when that last
-check fails, so a download never lands anywhere else.
+check fails, so a download never lands anywhere else. wry then cancels it,
+and the list shows it failed: the user didn't cancel it.
 
 ```rust
 pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
