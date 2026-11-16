@@ -827,7 +827,10 @@ from the download's own signals:
 - `failed`: it ended early, cancelled if the error says the user cancelled
   it (`cancel`, below), and failed otherwise.
 - `finished`: it ended, after `failed` if it failed. It is finished only if
-  it didn't fail, and is no longer running either way.
+  it didn't fail and all the bytes the response promised arrived: WebKitGTK
+  reports a download whose connection was cut as finished, and such a
+  download is failed instead (D128; Linux can't resume it). It is no longer
+  running either way.
 
 The handlers hold no reference to the download, which holds them, so
 nothing keeps it alive in a cycle: `running` holds it until it ends.
@@ -858,10 +861,12 @@ impl Downloads {
             report(id, DownloadEvent::State(if cancelled { DownloadState::Cancelled } else { DownloadState::Failed }));
         });
         let (report, running) = (self.report.clone(), self.running.clone());
-        download.connect_finished(move |_| {
+        download.connect_finished(move |d| {
             running.borrow_mut().remove(&id);
             if !failed.get() {
-                report(id, DownloadEvent::State(DownloadState::Finished));
+                let promised = d.response().map(|r| r.content_length()).filter(|n| *n > 0);
+                let short = promised.is_some_and(|n| d.received_data_length() < n);
+                report(id, DownloadEvent::State(if short { DownloadState::Failed } else { DownloadState::Finished }));
             }
         });
     }

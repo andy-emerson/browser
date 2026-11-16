@@ -705,7 +705,10 @@ oldest running download of that address not yet placed. wry's end hook
 names it by its address too, so its end is taken for the oldest running
 download of that address that isn't paused: one we paused or cancelled
 ends in wry's eyes too (as failed), and is passed over. Two downloads of
-the same address at once may be told apart wrongly.
+the same address at once may be told apart wrongly. A download wry calls
+finished with fewer bytes than promised is failed (D128); one whose
+connection was cut, where WebKit gives resume data, has already been made
+paused by the front piece (`interrupted`, below), and is passed over too.
 
 ```rust
 pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) -> WebViewBuilder<'a> {
@@ -727,9 +730,12 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
         .with_download_completed_handler(move |url, _path, ok| {
             let mut running = end.running.borrow_mut();
             let Some(i) = running.iter().position(|r| r.url == url && r.paused.is_none()) else { return };
-            let id = running.remove(i).id;
+            let r = running.remove(i);
             drop(running);
-            (end.report)(id, DownloadEvent::State(if ok { DownloadState::Finished } else { DownloadState::Failed }));
+            let progress = unsafe { r.download.progress() };
+            let short = progress.totalUnitCount() > 0 && progress.completedUnitCount() < progress.totalUnitCount();
+            let state = if ok && !short { DownloadState::Finished } else { DownloadState::Failed };
+            (end.report)(r.id, DownloadEvent::State(state));
         })
 }
 ```
@@ -771,6 +777,30 @@ impl Downloads {
             }
         });
         unsafe { download.cancel(Some(&keep)) };
+        (self.report)(id, DownloadEvent::State(DownloadState::Paused));
+    }
+}
+```
+
+A download WebKit ends early, its connection cut, comes with resume data
+when WebKit can go on with it (`download:didFailWithError:resumeData:`,
+which the front piece hears before wry does). Then it is never shown
+finished or failed, but paused, and Resume goes on from that data (D128).
+`interrupted` makes it so; it does nothing for a download no longer
+running (one we cancelled), or without resume data, when wry's end hook
+reports it failed.
+
+```rust
+impl Downloads {
+    fn interrupted(&self, download: &WKDownload, data: Option<&NSData>) {
+        let Some(data) = data.filter(|d| d.length() > 0) else { return };
+        let id = {
+            let mut running = self.running.borrow_mut();
+            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download)) else { return };
+            r.progress = None;
+            r.paused = Some(data.retain());
+            r.id
+        };
         (self.report)(id, DownloadEvent::State(DownloadState::Paused));
     }
 }
@@ -899,12 +929,14 @@ installs nothing of its own.
 
 It is installed by `build_content`, before the view loads anything, as
 both the view's navigation delegate and its UI delegate, holding wry's
-two (`navigation`, `ui`). WebKit asks a delegate once, when it is set,
+two (`navigation`, `ui`); and, once a navigation becomes a download, as
+that download's delegate too, in front of wry's download delegate
+(`download`, the same for every download). WebKit asks a delegate once, when it is set,
 which messages it answers (`respondsToSelector:`), so the answer is "the
 ones answered here, and whatever wry's answer"; a message it doesn't
 answer itself goes to whichever of wry's answers it
 (`forwardingTargetForSelector:`); the navigation and UI protocols share
-no message. A view holds its delegates weakly, so the view keeps this one
+no message, and neither does the download delegate's. A view holds its delegates weakly, so the view keeps this one
 as an associated object, and it goes with the view.
 
 ```rust
@@ -912,7 +944,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
-    let ivars = FrontDelegateIvars { navigation, ui, downloads: downloads.clone() };
+    let ivars = FrontDelegateIvars { navigation, ui, download: RefCell::new(None), downloads: downloads.clone() };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
     unsafe {
@@ -935,13 +967,14 @@ else uses.
 static FRONT_KEY: [u8; 1] = [0];
 ```
 
-The front holds wry's two delegates and the downloads it hands new
-downloads to.
+The front holds wry's two delegates, wry's download delegate once it has
+seen one, and the downloads it hands new downloads to.
 
 ```rust
 struct FrontDelegateIvars {
     navigation: Option<Retained<AnyObject>>,
     ui: Option<Retained<AnyObject>>,
+    download: RefCell<Option<Retained<AnyObject>>>,
     downloads: Downloads,
 }
 ```
@@ -952,18 +985,41 @@ struct FrontDelegateIvars {
 impl FrontDelegate {
     fn inner_for(&self, selector: Sel) -> Option<&Retained<AnyObject>> {
         let ivars = self.ivars();
-        [&ivars.navigation, &ivars.ui]
+        let download = ivars.download.borrow().clone();
+        [ivars.navigation.clone(), ivars.ui.clone(), download]
             .into_iter()
             .flatten()
-            .find(|i| unsafe { msg_send![&***i, respondsToSelector: selector] })
+            .find(|i| unsafe { msg_send![&**i, respondsToSelector: selector] })
+    }
+}
+```
+
+`take_download` puts the front in front of the delegate wry just gave a
+new download, keeping wry's, then hands the download to
+`Downloads::follow`.
+
+```rust
+impl FrontDelegate {
+    fn take_download(&self, download: &WKDownload) {
+        let wry: Option<Retained<AnyObject>> = unsafe { msg_send![download, delegate] };
+        let me: *const AnyObject = (self as *const FrontDelegate).cast();
+        if let Some(wry) = wry.filter(|d| !std::ptr::eq(Retained::as_ptr(d), me)) {
+            *self.ivars().download.borrow_mut() = Some(wry);
+        }
+        let _: () = unsafe { msg_send![download, setDelegate: self] };
+        self.ivars().downloads.follow(download);
     }
 }
 ```
 
 The calls answered here are WebKit telling the navigation delegate that a
-navigation became a download, from its response or from its action. Each
-is passed on to wry's first, which gives the download wry's download
-delegate, and then the download is followed (`Downloads::follow`).
+navigation became a download, from its response or from its action, and a
+download's delegate that it ended early. A new download is passed on to
+wry's first, which gives the download wry's download delegate, and then
+the front takes the download's delegate and follows it (`take_download`).
+A download ended early is made paused if WebKit gave resume data
+(`Downloads::interrupted`), before wry hears of it, so that wry's end hook
+passes it over; wry hears of it either way.
 
 ```rust
 define_class!(
@@ -978,7 +1034,7 @@ define_class!(
             if let Some(wry) = &self.ivars().navigation {
                 let _: () = unsafe { msg_send![&**wry, webView: webview, navigationResponse: response, didBecomeDownload: download] };
             }
-            self.ivars().downloads.follow(download);
+            self.take_download(download);
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -986,7 +1042,16 @@ define_class!(
             if let Some(wry) = &self.ivars().navigation {
                 let _: () = unsafe { msg_send![&**wry, webView: webview, navigationAction: action, didBecomeDownload: download] };
             }
-            self.ivars().downloads.follow(download);
+            self.take_download(download);
+        }
+
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn download_failed(&self, download: &WKDownload, error: &NSError, data: Option<&NSData>) {
+            self.ivars().downloads.interrupted(download, data);
+            let wry = self.ivars().download.borrow().clone();
+            if let Some(wry) = wry {
+                let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
+            }
         }
 
         #[unsafe(method(respondsToSelector:))]
