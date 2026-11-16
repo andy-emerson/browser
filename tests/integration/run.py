@@ -6945,7 +6945,12 @@ def scenario_downloads():
     hostile = [("../../ub-escape-raw.txt", "H1", {}),
                ("ub\x01ctl\x1b[31m-red.txt", "H2", {}),
                ("../../ub-escape-star.txt", "H3", {"star": "1"}),
-               ("..", "H4", {})]
+               ("..", "H4", {}),
+               (".", "H5", {}),
+               ("", "H6", {})]
+    # D123: a suggested name that isn't a plain file name ("..", ".", empty)
+    # is saved as "download", numbered as clashes are.
+    not_plain = {"H4", "H5", "H6"}
 
     def drive(st):
         wid = window_id()
@@ -7048,8 +7053,8 @@ def scenario_downloads():
         for i in dl_items(d):
             if i.get("id") not in started:
                 started.append(i.get("id"))
-    check(f"{label}: the list holds this run's downloads (all ten), newest first",
-          len(started) == 10 and [i.get("id") for i in items] == started[::-1],
+    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + 3}), newest first",
+          len(started) == 3 + len(hostile) + 3 and [i.get("id") for i in items] == started[::-1],
           ([i.get("name") for i in items], started))
     part = out.get("part") or {}
     check(f"{label}: progress: a running download shows bytes received part way, of its total",
@@ -7079,6 +7084,10 @@ def scenario_downloads():
         check(f"{label}: the hostile name {how}: saved in the Downloads folder under a clean name, whole",
               it.get("state") == "finished" and under(it.get("path"), folder) and clean_name(it.get("name"))
               and Path(it["path"]).name == it.get("name") and file_text(it.get("path")) == dl_body(fill, 2000), it)
+    named = [(out["items"].get(f) or {}).get("name") for _, f, _ in hostile if f in not_plain]
+    check(f"{label}: a name that isn't a plain file name ('..', '.', empty) is saved as 'download', numbered (D123)",
+          len(named) == 3 and len(set(named)) == 3
+          and all(isinstance(n, str) and re.fullmatch(r"download( \(\d+\))?", n) for n in named), named)
     stray = [str(x) for x in WORK.rglob("*") if x.is_file() and x.parent != folder
              and any(f in x.name for f in ["ub-escape", "-red.txt"])]
     check(f"{label}: no hostile name lands outside the Downloads folder", stray == [], stray)
