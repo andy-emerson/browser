@@ -85,6 +85,7 @@ import os
 import signal
 import shutil
 import subprocess
+import urllib.parse
 import sys
 import tempfile
 import time
@@ -3303,6 +3304,12 @@ def scenario_test_hooks():
 #   trust-held {origin}  a toggle that would have trusted `origin` came
 #            within 500 ms of the last change to what the address field
 #            shows, so it was not applied (D130). Untrusting is never held.
+#            The origin is always that of the address last sent to the bar.
+#   chrome-message "FieldChanged"  the bar's {"type": "field-changed"}, no
+#            fields: what its address field shows changed in a way only the
+#            bar sees (entering editing, typing, leaving editing, a notice
+#            leaving); it starts the hold. A notice appearing (a state sent
+#            with one) starts it too, on Rust's side.
 #   trust.toml  beside navigator.toml: `version = 1`, then `trusted`, a
 #            list of origins as `trust-changed` writes them; an origin
 #            written another way, or repeated, is tidied quietly (D111);
@@ -7324,7 +7331,11 @@ def scenario_trust_hold():
     once is held. A local file has nothing to trust: its shield is greyed
     out, and a toggle there changes nothing (D121). Run 2, on the real
     clock: a page that changes its own address every 400 ms (pushState)
-    can't be trusted by any of eight clicks over about 3 s."""
+    can't be trusted by any of eight clicks over about 3 s. Every toggle
+    acts on the origin of the address last sent to the bar. Run 3 (D130 as
+    written): entering editing, typing in the field, leaving editing, a
+    notice appearing and a notice leaving each start the hold, by clock
+    steps; 500 ms after, a click trusts."""
     reset_server_log()
     label = "trust hold"
     data = WORK / f"trust-hold-{time.time_ns()}"
@@ -7400,9 +7411,21 @@ def scenario_trust_hold():
             seen["file toggle"] = toggled(st.send("bar", TOGGLE))
         seen["file at end"] = trusted_origins(data)
 
-    steps_run(None, drive, data_dir=data)
+    ev1 = events(steps_run(None, drive, data_dir=data))
     tr = lambda d: d.get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
     check(f"{label}: control: e1 was shown untrusted", tr(seen.get("a")) == "untrusted", seen.get("a"))
+    # D130: a click toggles only the site the bar last showed.
+    acted, last_shown, wrong = 0, None, []
+    for e in ev1:
+        if e["event"] == "address":
+            last_shown = e["detail"]["url"]
+        elif e["event"] in ("trust-changed", "trust-held"):
+            acted += 1
+            shown_origin = urllib.parse.urlsplit(last_shown or "")
+            if e["detail"]["origin"] != f"{shown_origin.scheme}://{shown_origin.netloc}":
+                wrong.append((e["detail"], last_shown))
+    check(f"{label}: every toggle acts on the origin of the address last sent to the bar", acted >= 5 and wrong == [],
+          (acted, wrong))
     check(f"{label}: control: the shield was found and clicked", seen.get("found") is True, seen.get("found"))
     check(f"{label}: a click at the change doesn't trust, and says why (trust-held)",
           seen.get("at once") == ("trust-held", {"origin": PUBLIC_ORIGIN}), seen.get("at once"))
@@ -7423,6 +7446,74 @@ def scenario_trust_hold():
           shield_shown(seen.get("file shield")) == "none", seen.get("file shield"))
     check(f"{label}: ... and a toggle there changes nothing",
           seen.get("file toggle") == [] and seen.get("file at end") == [], (seen.get("file toggle"), seen.get("file at end")))
+
+    # Run 3 (D130 as written): the user's own editing of the field, and a
+    # notice appearing in it or leaving it, each start the hold. The bar
+    # reports what only it sees with field-changed, which names nothing.
+    data = WORK / f"trust-hold-field-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", TRUST_A, "page"), None)])
+    s3 = {}
+
+    def field_changed(t, what):
+        return bool(logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "FieldChanged",
+                           what, after=t))
+
+    def drive3(st):
+        d = TrustDrive(st)
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = d.select("e2", ["e1"])
+        if t is None or not d.address(TRUST_A, t, "the bar to show e1", trust="untrusted"):
+            return
+        d.past_hold()
+        t = time.time()
+        click_field(wid)
+        s3["enter seen"] = field_changed(t, "the bar to report entering editing")
+        s3["enter"] = toggled(st.send("bar", TOGGLE))
+        d.past_hold()
+        t = time.time()
+        xdo("type", "--delay", "20", "x")  # --delay: input pacing, not a wait
+        s3["type seen"] = field_changed(t, "the bar to report the typing")
+        s3["type"] = toggled(st.send("bar", TOGGLE))
+        d.past_hold()
+        t = time.time()
+        xdo("key", "Escape")
+        s3["leave seen"] = field_changed(t, "the bar to report leaving editing")
+        s3["leave"] = toggled(st.send("bar", TOGGLE))
+        d.past_hold()
+        s3["after editing"] = toggled(st.send("bar", TOGGLE))
+        s3["untrust"] = toggled(st.send("bar", TOGGLE))
+        d.past_hold()
+        t = st.send("bar", {"type": "navigate", "input": "javascript:alert(1)"})
+        n = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "the refusal's notice", after=t)
+        s3["notice seen"] = bool(n and bar_ran(n))
+        s3["notice"] = toggled(st.send("bar", TOGGLE))
+        d.past_hold()
+        menu = (d.rects("the bar with its notice") or {}).get("button#menu", (None,))[0]
+        if isinstance(menu, list) and len(menu) == 4:
+            bar = last_bar_rect(events(CURRENT.get("log")))
+            t = time.time()
+            xdo("mousemove", "--window", wid, str(int(bar[0] + menu[0] + menu[2] / 2)), str(int(bar[1] + menu[1] + menu[3] / 2)),
+                "click", "1")
+            s3["notice left seen"] = field_changed(t, "the bar to report its notice leaving")
+            s3["notice left"] = toggled(st.send("bar", TOGGLE))
+        d.past_hold()
+        s3["end"] = toggled(st.send("bar", TOGGLE))
+
+    steps_run(None, drive3, data_dir=data)
+    held_a = ("trust-held", {"origin": PUBLIC_ORIGIN})
+    for key, what in [("enter", "entering editing"), ("type", "typing in the field"), ("leave", "leaving editing"),
+                      ("notice", "a notice appearing"), ("notice left", "a notice leaving")]:
+        check(f"{label}: control: the bar reported {what}" if key not in ("notice",) else f"{label}: control: the notice showed",
+              s3.get(f"{key} seen") is True, sorted(s3))
+        check(f"{label}: a click just after {what} doesn't trust", s3.get(key) == held_a, s3.get(key))
+    check(f"{label}: control: 500 ms after the editing, a click trusts",
+          s3.get("after editing") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True}), s3.get("after editing"))
+    check(f"{label}: control: ... and one at once untrusts",
+          s3.get("untrust") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": False}), s3.get("untrust"))
+    check(f"{label}: control: 500 ms after the notice left, a click trusts",
+          s3.get("end") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True}), s3.get("end"))
 
     # Run 2, on the real clock: the page's own 400 ms changes.
     push = "https://public.test:8443/trust-push"

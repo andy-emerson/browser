@@ -3620,14 +3620,21 @@ written before the code (M4, T9), against the shape D111 sets:
 - The shield never hides (D121): with nothing to trust, the bar's state has
   `trusted` `None`, and the shield is greyed out and can't be clicked.
 - A click just after a change can't trust (D130). `TrustHold` is when what
-  the address field shows last changed: `sent(&state, now_ms)` is told each
-  state sent to the bar, with the clock in milliseconds; `may_trust(now_ms)`
-  says whether a click arriving then may trust, which it may only
-  `TRUST_HOLD_MS` (500) or more after the last change. What the field shows
-  is the address and whether it is a terminal, the empty view or an empty
-  page; the rest of the state (loading, back and forward, the notice, the
-  pane, trust itself) is not the field. Untrusting is never held; that is
-  main's to apply, and the integration scenario `trust-hold` checks it.
+  the address field shows last changed, on the steady clock (D138):
+  `sent(&state, now)` is told each state sent to the bar; `changed(now)` is
+  told of a change only the bar sees (the user editing the field, entering
+  or leaving editing, a notice leaving) or that Rust makes without a state
+  (clearing the notice); `may_trust(now)` says whether a click arriving
+  then may trust, which it may only `TRUST_HOLD` (500 ms) or more after the
+  last change. What the field shows is the address and whether it is a
+  terminal, the empty view or an empty page, and a notice: every state
+  sent with a notice is a change, the same notice again included, since
+  the bar shows it afresh. The rest of the state (loading, back and
+  forward, the pane, trust itself) is not the field. `shown_url()` is the
+  address last sent to the bar, the only one a click may toggle: never the
+  engine's live address, which may be one the bar hasn't shown. Untrusting
+  is never held; that is main's to apply, and the integration scenario
+  `trust-hold` checks it.
 
 The integration scenarios `trust-focus`, `trust-relaunch`,
 `trust-damaged` and `trust-hold` check the same through main.
@@ -4172,12 +4179,27 @@ fn nothing_to_trust_is_no_trust_state() {
 ### A click just after a change can't trust (D130)
 
 `field_state` is the bar's state for what `ui` has selected, with the page
-as given, sent whether or not it is the same as the last one.
+as given, sent whether or not it is the same as the last one. `at` is a
+moment `ms` milliseconds after a start, on the steady clock.
 
 ```rust
 fn field_state(ui: &mut Ui, page: BarPage) -> ChromeState {
     ui.forget_bar();
     ui.bar(page, "").expect("sent")
+}
+```
+
+```rust
+fn at(start: std::time::Instant, ms: u64) -> std::time::Instant {
+    start + std::time::Duration::from_millis(ms)
+}
+```
+
+`site` is the bar's page for `url`, untrusted.
+
+```rust
+fn site(url: &str) -> BarPage {
+    BarPage { url: url.into(), trusted: Some(false), ..BarPage::default() }
 }
 ```
 
@@ -4189,18 +4211,18 @@ counts from anything but the change.
 ```rust
 #[test]
 fn a_click_within_500_ms_of_a_change_cannot_trust() {
-    assert_eq!(TRUST_HOLD_MS, 500);
+    assert_eq!(TRUST_HOLD, std::time::Duration::from_millis(500));
+    let t0 = std::time::Instant::now();
     let mut hold = TrustHold::default();
-    assert!(!hold.may_trust(10_000), "nothing shown yet");
+    assert!(!hold.may_trust(at(t0, 10_000)), "nothing shown yet");
     let mut ui = sample_ui();
     assert!(ui.rows.select("r4"));
-    let s = field_state(&mut ui, BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() });
-    hold.sent(&s, 10_000);
-    for at in [10_000, 10_001, 10_250, 10_499] {
-        assert!(!hold.may_trust(at), "{at}");
+    hold.sent(&field_state(&mut ui, site(SITE)), at(t0, 10_000));
+    for ms in [10_000, 10_001, 10_250, 10_499] {
+        assert!(!hold.may_trust(at(t0, ms)), "{ms}");
     }
-    for at in [10_500, 10_501, 20_000] {
-        assert!(hold.may_trust(at), "{at}");
+    for ms in [10_500, 10_501, 20_000] {
+        assert!(hold.may_trust(at(t0, ms)), "{ms}");
     }
 }
 ```
@@ -4215,29 +4237,28 @@ if a state that leaves the field as it was holds the shield back.
 ```rust
 #[test]
 fn only_a_change_to_the_address_field_starts_the_window() {
+    let t0 = std::time::Instant::now();
     let mut ui = sample_ui();
     assert!(ui.rows.select("r4"));
     let mut hold = TrustHold::default();
-    let page = |url: &str| BarPage { url: url.into(), trusted: Some(false), ..BarPage::default() };
-    hold.sent(&field_state(&mut ui, page(SITE)), 0);
+    hold.sent(&field_state(&mut ui, site(SITE)), t0);
     for n in 1..20u64 {
-        let at = n * 400;
-        assert!(!hold.may_trust(at), "before change {n}");
-        hold.sent(&field_state(&mut ui, page(&format!("https://site.example/push?{n}"))), at);
-        assert!(!hold.may_trust(at + 399), "after change {n}");
+        assert!(!hold.may_trust(at(t0, n * 400)), "before change {n}");
+        hold.sent(&field_state(&mut ui, site(&format!("https://site.example/push?{n}"))), at(t0, n * 400));
+        assert!(!hold.may_trust(at(t0, n * 400 + 399)), "after change {n}");
     }
     let mut hold = TrustHold::default();
-    hold.sent(&field_state(&mut ui, page(SITE)), 0);
+    hold.sent(&field_state(&mut ui, site(SITE)), t0);
     let others = [
-        BarPage { url: SITE.into(), trusted: Some(false), loading: true, ..BarPage::default() },
-        BarPage { url: SITE.into(), trusted: Some(false), can_go_back: true, can_go_forward: true, ..BarPage::default() },
-        BarPage { url: SITE.into(), trusted: Some(true), ..BarPage::default() },
-        page(SITE),
+        BarPage { loading: true, ..site(SITE) },
+        BarPage { can_go_back: true, can_go_forward: true, ..site(SITE) },
+        BarPage { trusted: Some(true), ..site(SITE) },
+        site(SITE),
     ];
     for (i, p) in others.into_iter().enumerate() {
-        hold.sent(&field_state(&mut ui, p), 300 + i as u64);
+        hold.sent(&field_state(&mut ui, p), at(t0, 300 + i as u64));
     }
-    assert!(hold.may_trust(500), "the field never changed after 0");
+    assert!(hold.may_trust(at(t0, 500)), "the field never changed after 0");
 }
 ```
 
@@ -4249,36 +4270,133 @@ the shield clickable at once.
 ```rust
 #[test]
 fn switching_what_the_field_shows_is_a_change() {
+    let t0 = std::time::Instant::now();
     let mut hold = TrustHold::default();
     let mut ui = sample_ui();
-    let site = || BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() };
     let steps: [(Option<&str>, BarPage); 4] =
-        [(None, BarPage::default()), (Some("r1"), BarPage::default()), (Some("r4"), BarPage::default()), (Some("r4"), site())];
+        [(None, BarPage::default()), (Some("r1"), BarPage::default()), (Some("r4"), BarPage::default()), (Some("r4"), site(SITE))];
     for (i, (row, page)) in steps.into_iter().enumerate() {
         match row {
             Some(r) => assert!(ui.rows.select(r)),
             None => assert!(ui.rows.selected().is_none()),
         }
-        let at = 1_000 * (i as u64 + 1);
-        hold.sent(&field_state(&mut ui, page), at);
-        assert!(!hold.may_trust(at + 499), "step {i}");
-        assert!(hold.may_trust(at + 500), "step {i}");
+        let ms = 1_000 * (i as u64 + 1);
+        hold.sent(&field_state(&mut ui, page), at(t0, ms));
+        assert!(!hold.may_trust(at(t0, ms + 499)), "step {i}");
+        assert!(hold.may_trust(at(t0, ms + 500)), "step {i}");
     }
 }
 ```
 
-A clock that reads earlier than the last change (the system clock set
-back) holds the shield rather than letting a click through. This fails if
-going back in time opens the window.
+A notice is part of the field: a state sent with one is a change, and so
+is the same notice sent again, which the bar shows afresh. A state with no
+notice is not, since it leaves a notice showing as it was. This fails if
+a notice appearing leaves the shield clickable at once.
 
 ```rust
 #[test]
-fn a_clock_set_back_holds_the_shield() {
+fn a_notice_appearing_is_a_change() {
+    let t0 = std::time::Instant::now();
     let mut ui = sample_ui();
     assert!(ui.rows.select("r4"));
     let mut hold = TrustHold::default();
-    hold.sent(&field_state(&mut ui, BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() }), 50_000);
-    assert!(!hold.may_trust(1_000));
-    assert!(!hold.may_trust(0));
+    hold.sent(&field_state(&mut ui, site(SITE)), t0);
+    for n in 1..4u64 {
+        let ms = n * 1_000;
+        let s = ui.bar(site(SITE), "Refused: a typed address can't run a script").expect("a notice is always sent");
+        hold.sent(&s, at(t0, ms));
+        assert!(!hold.may_trust(at(t0, ms + 499)), "notice {n}");
+        assert!(hold.may_trust(at(t0, ms + 500)), "notice {n}");
+    }
+    let s = field_state(&mut ui, site(SITE));
+    hold.sent(&s, at(t0, 5_000));
+    assert!(hold.may_trust(at(t0, 5_000)), "no notice is no change");
+}
+```
+
+A change only the bar sees (the user typing in the field, entering or
+leaving editing, a notice leaving), or one Rust makes without a state
+(clearing the notice), is told with `changed`, and starts the window as a
+state does. This fails if the user's own editing leaves the shield
+clickable at once.
+
+```rust
+#[test]
+fn a_change_the_bar_reports_starts_the_window() {
+    let t0 = std::time::Instant::now();
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    hold.sent(&field_state(&mut ui, site(SITE)), t0);
+    assert!(hold.may_trust(at(t0, 2_000)));
+    hold.changed(at(t0, 2_000));
+    assert!(!hold.may_trust(at(t0, 2_499)));
+    assert!(hold.may_trust(at(t0, 2_500)));
+    let mut fresh = TrustHold::default();
+    fresh.changed(at(t0, 0));
+    assert!(!fresh.may_trust(at(t0, 9_000)), "a change with nothing shown shows nothing to trust");
+}
+```
+
+The address a click may toggle is the one last sent to the bar: the
+page's, not a terminal's or the empty view's (which have none), and never
+one not yet sent. This fails if the toggle can reach an address the bar
+hasn't shown.
+
+```rust
+#[test]
+fn a_click_toggles_the_address_last_sent() {
+    let t0 = std::time::Instant::now();
+    let mut ui = sample_ui();
+    let mut hold = TrustHold::default();
+    assert_eq!(hold.shown_url(), None, "nothing sent");
+    hold.sent(&field_state(&mut ui, BarPage::default()), t0);
+    assert_eq!(hold.shown_url(), None, "the empty view");
+    assert!(ui.rows.select("r1"));
+    hold.sent(&field_state(&mut ui, BarPage::default()), t0);
+    assert_eq!(hold.shown_url(), None, "a terminal");
+    assert!(ui.rows.select("r4"));
+    hold.sent(&field_state(&mut ui, site(SITE)), t0);
+    assert_eq!(hold.shown_url(), Some(SITE));
+    hold.sent(&field_state(&mut ui, BarPage { loading: true, ..site(SITE) }), t0);
+    assert_eq!(hold.shown_url(), Some(SITE));
+    hold.sent(&field_state(&mut ui, site("https://other.example/")), t0);
+    assert_eq!(hold.shown_url(), Some("https://other.example/"));
+}
+```
+
+An earlier moment than the last change (a click whose time was read
+before it) holds the shield rather than letting the click through. This
+fails if a moment before the change opens the window.
+
+```rust
+#[test]
+fn a_moment_before_the_change_holds_the_shield() {
+    let t0 = std::time::Instant::now();
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    hold.sent(&field_state(&mut ui, site(SITE)), at(t0, 50_000));
+    assert!(!hold.may_trust(at(t0, 1_000)));
+    assert!(!hold.may_trust(t0));
+}
+```
+
+The bar tells Rust when what its address field shows changes in a way only
+it sees, with `field-changed`, which names nothing: no site, no text. This
+fails if the message takes fields, so the bar could carry the typed text
+or a site with it.
+
+```rust
+#[test]
+fn the_field_changed_message_names_nothing() {
+    assert_eq!(parse(r#"{"type":"field-changed"}"#), Some(ChromeMessage::FieldChanged {}));
+    for raw in [
+        r#"{"type":"field-changed","text":"example.com"}"#,
+        r#"{"type":"field-changed","origin":"https://evil.example"}"#,
+        r#"{"type":"field-changed","at":1}"#,
+    ] {
+        assert_eq!(parse(raw), None, "{raw}");
+    }
 }
 ```

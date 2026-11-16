@@ -15,8 +15,11 @@
 //! `//` inside a string would hide the code after it), so a comment that
 //! names a form fails the test rather than code hiding behind a string.
 //! Reading a clock for a timestamp (`SystemTime::now()` in Rust) is not a
-//! wait, so the forms are words and types of waiting rather than every
-//! mention of time. GLib's one-shot idle callback
+//! wait, and nor is reading the steady clock to compare two moments
+//! (`Instant::now()`, subtracting or comparing `Instant`s and `Duration`s,
+//! `elapsed()`; D138), so the forms are words and types of waiting rather
+//! than every mention of time. A loop whose condition reads a clock is a
+//! wait (a busy wait), and is caught. GLib's one-shot idle callback
 //! (`idle_add_local_once`), which `linux.md` runs once per event, is left
 //! out for the same reason.
 //!
@@ -35,12 +38,11 @@ use std::path::Path;
 /// The forms of waiting on a clock, in Rust or in a page's script.
 const TIMER_FORMS: &[&str] = &[
     r"(?i)sleep",
-    r"\bInstant\b",
-    r"\bDuration\b",
     r"(?i)deadline",
     r"(?i)timeout",
     r"(?i)setinterval",
-    r"\belapsed\b",
+    r"\binterval\s*\(",
+    r"\bwhile\b[^{;]*(Instant\s*::\s*now|\belapsed\b|duration_since|SystemTime\s*::\s*now)",
     r"\bWaitUntil\b",
     r"ControlFlow\s*::\s*Poll\b",
     r"iteration\s*\(\s*false\s*\)",
@@ -143,13 +145,24 @@ fn product_sources() -> Vec<String> {
 
 #[test]
 fn the_timer_search_finds_each_form_and_leaves_out_what_isnt_shipped() {
-    let snippet = "std::thread::sleep(d); let t: Instant; let d: Duration; deadline; recv_timeout; setTimeout(f); \
-                   setInterval(f); x.elapsed(); ControlFlow::WaitUntil(t); ControlFlow::Poll; context.iteration(false); \
+    let snippet = "std::thread::sleep(d); deadline; recv_timeout; setTimeout(f); \
+                   setInterval(f); tokio::time::interval(d); while Instant :: now () < t {} ControlFlow::WaitUntil(t); ControlFlow::Poll; context.iteration(false); \
                    std::hint::spin_loop(); std::thread::yield_now(); requestAnimationFrame(f); requestIdleCallback(f); \
                    while (Date.now() < t) {} performance.now(); new Date()";
     assert_eq!(timer_forms(snippet), TIMER_FORMS, "control: every form is found in a snippet that has it");
     assert_eq!(timer_forms("SystemTime::now().duration_since(UNIX_EPOCH); iteration(true); glib::idle_add_local_once(f)"), Vec::<&str>::new(),
                "control: a timestamp, a blocking iteration and a one-shot idle callback are not waits on a clock");
+    let compare = "const HOLD: Duration = Duration::from_millis(500); let t: Instant = Instant::now(); \
+                   if now.saturating_duration_since(t) >= HOLD { } let late = t.elapsed() > HOLD; let d = Instant::now() - t; \
+                   if Instant::now() >= t + HOLD { }";
+    assert_eq!(timer_forms(compare), Vec::<&str>::new(),
+               "control: reading the steady clock to compare two moments is not a wait (D138)");
+    for wait in ["while Instant :: now () < t { }", "while t . elapsed () < HOLD { }", "while now . duration_since (t) < d { }",
+                 "while SystemTime :: now () < t { }", "std :: thread :: sleep (HOLD)", "rx . recv_timeout (HOLD)",
+                 "glib :: timeout_add_local (HOLD , f)", "ControlFlow :: WaitUntil (Instant :: now () + HOLD)",
+                 "std :: thread :: park_timeout (HOLD)", "tokio :: time :: interval (HOLD)"] {
+        assert!(!timer_forms(wait).is_empty(), "control: a wait is still caught: {wait}");
+    }
     assert!(!timer_forms(&rust_of("src/main.md", false)).is_empty(),
             "control: main.md's test hooks hold timers, found when they are not left out");
     assert!(rust_of("src/wrapper/linux.md", true).contains("webkit_user_content_filter_store_save"),
