@@ -24,11 +24,15 @@ platform (D49). Each platform's document takes these in this order:
   refusing **drags** from outside a trusted view;
 - the **content rules**: compiling the local-network guard's
   content-blocking rules (see `viewer.md`) and attaching them to a
-  content view;
+  content view; compiling the block lists' rules into a store, loading
+  them from it, and attaching them to a content view by the trust of the
+  page it is loading (D107);
 - **engine settings** wry doesn't expose, which harden a content view;
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
+- **downloading** a file with the system's own networking (the block
+  lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
   a deadline and giving a content view fake capture devices;
 - **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
@@ -50,11 +54,14 @@ Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `on_click`, `guard_drags`,
-`ContentRules` and `compile_content_rules`, `harden_content_view`,
+`ContentRules` (with its `apply`), `compile_content_rules`,
+`load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
+`watch_blocking`, `Decide` and `BlockWatch` (with its `refresh`),
+`harden_content_view`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`UrlWatch`, `current_url`, `load_url`, `is_loading`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -65,7 +72,11 @@ Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
 are in place (`main.rs` exits if they don't compile), so the launch waits
 for that answer, however long it takes: the wait is woken by WebKit's
-callback, with no clock and no time limit (D57).
+callback, with no clock and no time limit (D57). The block lists' rules
+are compiled the same way, but in a helper process (D137, `main.md`,
+"Block lists"), which can wait; the browser itself only waits at launch,
+for loading the rules it kept, and otherwise takes WebKit's answer as it
+comes (`load_content_rules_later`).
 
 ### Choosing the platform
 
@@ -108,10 +119,11 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-Besides the views' own, two events come from outside them: `Divider`, sent on every
-motion of a drag of the divider, with the pointer's x in the window; and
+Besides the views' own, three events come from outside them: `Divider`, sent on every
+motion of a drag of the divider, with the pointer's x in the window;
 `Quit`, sent when the operating system asks the browser to end (a
-termination signal; see "The program" in `main.md`). A test-hooks build
+termination signal; see "The program" in `main.md`); and `Lists`, the
+block lists' progress (`ListsEvent`, below). A test-hooks build
 has one more, `Step`: a step of the tests' live script (`main.md`, "Live
 steps"), a target and its message; a plain build has no such event.
 
@@ -123,8 +135,32 @@ pub enum AppEvent {
     View { key: ViewKey, event: ViewEvent },
     Divider(f64),
     Quit,
+    Lists(ListsEvent),
     #[cfg(feature = "test-hooks")]
     Step(String, serde_json::Value),
+}
+```
+
+The block lists' progress (`main.md`, "Block lists"), each step a
+callback or a thread reports:
+
+- `Fetched`: one list's download ended, with its text or what went wrong;
+  `fetch` is the number of the round of downloads it belongs to, and
+  `list` which list it is.
+- `HelperEnded`: the compile helper with process id `pid` has ended and
+  been reaped, with its exit status (none if waiting for it failed) and
+  what it wrote on its standard output; `set` is the number of the rule
+  set it was compiling.
+- `Loaded`: WebKit has answered the browser's request to load a compiled
+  rule set from the store; the answer waits in the browser's own slot
+  for it, since a compiled filter can't be sent between threads.
+
+```rust
+#[derive(Debug)]
+pub enum ListsEvent {
+    Fetched { fetch: u64, list: usize, result: Result<Vec<u8>, String> },
+    HelperEnded { pid: u32, set: u64, status: Option<std::process::ExitStatus>, output: Vec<u8> },
+    Loaded,
 }
 ```
 

@@ -9,7 +9,8 @@ reach, through the `objc2` crates' bindings to WebKit and Foundation. wry
 does more of the work here than on Linux: views are children of tao's
 window, and wry's `set_bounds` places them with nothing more to do. Content
 rules use `WKContentRuleListStore`, which compiles the same JSON as
-WebKitGTK's filters (`viewer.md`).
+WebKitGTK's filters (`viewer.md`). The block lists are downloaded with Foundation's
+`NSURLSession` (`fetch`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. The parts not yet checked on a
@@ -32,9 +33,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{
-    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSObjectNSKeyValueCoding,
-    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSRunLoop, NSString,
-    NSURL,
+    ns_string, NSData, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
+    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueCoding, NSObjectNSKeyValueObserverRegistration, NSPoint,
+    NSRect, NSRunLoop, NSString, NSURL, NSURLResponse, NSURLSession,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
@@ -208,6 +209,10 @@ pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static) {}
 As on Linux, the local-network guard's content-blocking rules (D20, D60,
 `viewer.md`) are compiled once at launch and added to every content
 view before it loads anything, and the browser exits if they don't compile.
+The block lists' rules are compiled by the helper process into the same
+store (D137) and attached to each view by the trust of the page it is
+loading (`watch_blocking`, D107). Everything under this heading mirrors
+`linux.md` and is unchecked on a Mac.
 
 ### The compiled rules
 
@@ -231,60 +236,200 @@ impl ContentRules {
 }
 ```
 
-### Compiling
+### The store
 
-WebKit's default rule-list store compiles the JSON asynchronously and calls
-a completion block with either the compiled list or an error. As on Linux,
-`compile_content_rules` blocks until then, with no clock and no time limit:
-each turn it takes the outcome if the completion has left one, and
-otherwise runs the main thread's run loop once in its default mode, which
-sleeps until an input source (the completion's delivery among them) is
-handled. Its limit date is `distantFuture`, so the run loop gives up on no
-clock. The store is a main-thread object, so the function refuses to run
-anywhere else.
+`store_dir` is unused on macOS: WebKit keeps compiled lists itself, in
+the app's default store, which the helper, the same program, shares. The
+store is a main-thread object. `outcome` turns WebKit's answer, a list or
+an error, into a result.
+
+```rust
+fn store() -> Result<Retained<WKContentRuleListStore>, String> {
+    let mtm = MainThreadMarker::new().ok_or("content rules must be handled on the main thread")?;
+    unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or_else(|| "no content rule list store".to_string())
+}
+```
+
+```rust
+fn outcome(list: *mut WKContentRuleList, error: *mut NSError) -> Result<ContentRules, String> {
+    if let Some(list) = unsafe { Retained::retain(list) } {
+        Ok(ContentRules { list })
+    } else if let Some(error) = unsafe { error.as_ref() } {
+        Err(error.localizedDescription().to_string())
+    } else {
+        Err("content rules did not compile".to_string())
+    }
+}
+```
+
+`start` begins a compile (with `save`) or a load of the identifier's
+list, and calls `done` with the outcome from WebKit's completion block,
+which WebKit calls on the main thread. The block may be called only once,
+so `done` is taken out of it the first time.
+
+```rust
+fn start(identifier: &str, save: Option<&str>, done: Box<dyn FnOnce(Result<ContentRules, String>)>) -> Result<(), String> {
+    let store = store()?;
+    let identifier = NSString::from_str(identifier);
+    let done = RefCell::new(Some(done));
+    let block: RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> =
+        RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                done(outcome(list, error));
+            }
+        });
+    unsafe {
+        match save {
+            Some(json) => store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(&identifier),
+                Some(&NSString::from_str(json)),
+                Some(&*block),
+            ),
+            None => store.lookUpContentRuleListForIdentifier_completionHandler(Some(&identifier), Some(&*block)),
+        }
+    }
+    Ok(())
+}
+```
+
+### Compiling and loading
+
+As on Linux, `compile_content_rules` and `load_content_rules` block until
+WebKit answers, through `wait`.
+
+```rust
+pub fn compile_content_rules(rules_json: &str, _store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(identifier, Some(rules_json), done))
+}
+```
+
+```rust
+pub fn load_content_rules(_store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(identifier, None, done))
+}
+```
+
+The wait has no clock and no time limit: each turn it takes the outcome if
+the completion has left one, and otherwise runs the main thread's run loop
+once in its default mode, which sleeps until an input source (the
+completion's delivery among them) is handled. Its limit date is
+`distantFuture`, so the run loop gives up on no clock.
 
 Unchecked on a Mac: that `runMode:beforeDate:` returns
 once the completion has been delivered, rather than going on to wait for
 another source, is expected from how the main run loop serves the main
-dispatch queue, not observed.
-
-`store_dir` is unused on macOS: WebKit keeps compiled lists itself.
+dispatch queue, not observed; and that the helper, a process with no
+window, has a store and a run loop that serve it.
 
 ```rust
-pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<ContentRules, String> {
-    let mtm = MainThreadMarker::new().ok_or("content rules must be installed on the main thread")?;
-    let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or("no content rule list store")?;
-    let identifier = NSString::from_str("untitled-request-policy");
-    let source = NSString::from_str(rules_json);
-    let result = Rc::new(RefCell::new(None));
-    let block: RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> = {
-        let result = result.clone();
-        RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
-            let outcome = if let Some(list) = unsafe { Retained::retain(list) } {
-                Ok(list)
-            } else if let Some(error) = unsafe { error.as_ref() } {
-                Err(error.localizedDescription().to_string())
-            } else {
-                Err("content rules did not compile".to_string())
-            };
-            *result.borrow_mut() = Some(outcome);
-        })
-    };
-    unsafe {
-        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-            Some(&identifier),
-            Some(&source),
-            Some(&*block),
-        );
-    }
+fn wait(begin: impl FnOnce(Box<dyn FnOnce(Result<ContentRules, String>)>) -> Result<(), String>) -> Result<ContentRules, String> {
+    let result: Rc<RefCell<Option<Result<ContentRules, String>>>> = Rc::new(RefCell::new(None));
+    let answer = result.clone();
+    begin(Box::new(move |outcome| *answer.borrow_mut() = Some(outcome)))?;
     let run_loop = NSRunLoop::currentRunLoop();
     let forever = NSDate::distantFuture();
     let mode = unsafe { NSDefaultRunLoopMode };
     loop {
         if let Some(outcome) = result.take() {
-            return Ok(ContentRules { list: outcome? });
+            return outcome;
         }
         run_loop.runMode_beforeDate(mode, &forever);
+    }
+}
+```
+
+`load_content_rules_later` loads a list without waiting, and
+`forget_content_rules` removes one from the store, as on Linux.
+
+```rust
+pub fn load_content_rules_later(
+    _store_dir: &Path,
+    identifier: &str,
+    done: impl FnOnce(Result<ContentRules, String>) + 'static,
+) -> Result<(), String> {
+    start(identifier, None, Box::new(done))
+}
+```
+
+```rust
+pub fn forget_content_rules(_store_dir: &Path, identifier: &str) {
+    let Ok(store) = store() else { return };
+    let block: RcBlock<dyn Fn(*mut NSError)> = RcBlock::new(|_error: *mut NSError| {});
+    unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(identifier)), Some(&*block)) };
+}
+```
+
+### The lists' rules, by the page's trust
+
+As on Linux, `watch_blocking` keeps a view's lists' rules in step with
+its address, asking `decide` on every change and swapping the list it
+attached when the answer differs; `refresh` asks again. The address is
+WKWebView's `URL`, followed by the same key-value observation as the
+address watch (`install_url_watch`), which reports synchronously, as the
+change happens. Unchecked on a Mac: that `URL` changes when a load starts,
+before the page's subresources are requested, as WebKitGTK's `uri` does.
+
+```rust
+pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
+```
+
+```rust
+pub struct BlockWatch {
+    state: Rc<Blocking>,
+    _watch: UrlWatch,
+}
+```
+
+```rust
+struct Blocking {
+    webview: Retained<WKWebView>,
+    manager: Retained<objc2_web_kit::WKUserContentController>,
+    decide: Decide,
+    attached: RefCell<Option<Rc<ContentRules>>>,
+}
+```
+
+```rust
+pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let state = Rc::new(Blocking { webview, manager: view.manager(), decide, attached: RefCell::new(None) });
+    let on_change = state.clone();
+    let watch = install_url_watch(view, move || on_change.update());
+    state.update();
+    BlockWatch { state, _watch: watch }
+}
+```
+
+```rust
+impl BlockWatch {
+    pub fn refresh(&self) {
+        self.state.update();
+    }
+}
+```
+
+```rust
+impl Blocking {
+    fn update(&self) {
+        let url = unsafe { self.webview.URL() };
+        let url = url.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+        let want = (self.decide)(&url);
+        let mut attached = self.attached.borrow_mut();
+        let same = match (&*attached, &want) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(old) = attached.take() {
+            unsafe { self.manager.removeContentRuleList(&old.list) };
+        }
+        if let Some(new) = &want {
+            unsafe { self.manager.addContentRuleList(&new.list) };
+        }
+        *attached = want;
     }
 }
 ```
@@ -610,6 +755,39 @@ Unchecked on a Mac.
 ```rust
 pub fn is_loading(view: &WebView) -> bool {
     unsafe { view.webview().isLoading() }
+}
+```
+
+## Downloading
+
+`fetch` downloads one file with the system's networking: Foundation's
+shared `NSURLSession`, which keeps nothing of the web views' and sends no
+WebKit User-Agent. It returns at once; `done` is called with the body, or
+what went wrong, from the session's own queue, which is why it must be
+`Send` (it only sends an event to the event loop). A response other than
+HTTP 200 is a failure. The completion block may be called only once, so
+`done` is taken out of it the first time. Unchecked on a Mac.
+
+```rust
+pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+    let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        return done(Err(format!("not an address: {url}")));
+    };
+    let done = std::sync::Mutex::new(Some(done));
+    let block: RcBlock<dyn Fn(*mut NSData, *mut NSURLResponse, *mut NSError)> =
+        RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
+            let Some(done) = done.lock().ok().and_then(|mut d| d.take()) else { return };
+            let status = unsafe { response.as_ref() }
+                .and_then(|r| r.downcast_ref::<NSHTTPURLResponse>())
+                .map(|r| r.statusCode());
+            done(match (unsafe { data.as_ref() }, unsafe { error.as_ref() }, status) {
+                (_, Some(error), _) => Err(error.localizedDescription().to_string()),
+                (Some(data), None, Some(200)) => Ok(data.to_vec()),
+                (_, None, status) => Err(format!("the server answered {status:?}")),
+            });
+        });
+    let task = unsafe { NSURLSession::sharedSession().dataTaskWithURL_completionHandler(&address, &*block) };
+    task.resume();
 }
 ```
 

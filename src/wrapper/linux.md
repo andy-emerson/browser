@@ -13,8 +13,13 @@ larger of the platform modules:
   `place`).
 - Content rules use WebKitGTK's user content filters, which have no safe
   binding in the `webkit2gtk` crate, so a small, contained amount of FFI is
-  used here (in `compile_content_rules`, `on_saved` and `ContentRules`).
-  The one other `unsafe` block is in `harden_content_view`.
+  used here (under "Content rules": `ContentRules`, the store's `start`,
+  its callbacks and `finish`, and `forget_content_rules`). The one other
+  `unsafe` block is in `harden_content_view`.
+
+The block lists are downloaded with libsoup (`fetch`), the HTTP library
+WebKitGTK itself is built on, through the `soup3` crate the `webkit2gtk`
+crate already depends on.
 
 WebKitGTK also reports what wry doesn't about a content view's load:
 whether it is loading (`is_loading`), and when the main frame's load fails
@@ -400,15 +405,25 @@ is added to each content view's user content manager. Trusted views never
 get it: they load only bundled pages, which their own Content-Security-Policy
 restricts (`wrapper/mod.md`).
 
-The rules are compiled once at launch and the one compiled filter is
-shared by every content view. If they can't be compiled, `main.rs` refuses
-to show any web content and exits, since without them the guard doesn't
-hold.
+The guard's rules are compiled once at launch and the one compiled filter
+is shared by every content view. If they can't be compiled, `main.rs`
+refuses to show any web content and exits, since without them the guard
+doesn't hold.
+
+The block lists' rules (D102, D103) are a second filter, compiled by a
+helper process into a store in the data folder (D137), and loaded from
+there by the browser. Each content view has its own user content manager
+(wry builds one per view), so each view carries the lists' filter or not,
+by the trust of the page it is loading (`watch_blocking`, D107), alongside
+the guard's, which every content view always has. WebKit applies each
+filter on its own: a request is blocked if either filter blocks it, and an
+exception in the lists (`ignore-previous-rules`) never undoes the guard.
 
 ### The compiled rules
 
-`ContentRules` owns one reference to the compiled filter, and releases it
-when dropped; `main.rs` keeps it for the life of the browser.
+`ContentRules` owns one reference to a compiled filter, and releases it
+when dropped; `main.rs` keeps the guard's for the life of the browser, and
+the lists' for as long as they are in force.
 
 ```rust
 pub struct ContentRules {
@@ -416,22 +431,37 @@ pub struct ContentRules {
 }
 ```
 
-`apply` adds the filter to a view's user content manager. `main.rs` calls
-it on every content view before the view loads anything, so no request of
-the page escapes the rules, and gives the page no view if it fails.
+`add_to` and `remove_from` add the filter to a user content manager and
+take it off again; WebKit keeps its own reference while it is added.
+`apply` adds it to a view's: `main.rs` calls it with the guard's rules on
+every content view before the view loads anything, so no request of the
+page escapes them, and gives the page no view if it fails.
 
 ```rust
 impl ContentRules {
     pub fn apply(&self, view: &WebView) -> Result<(), String> {
         let manager = view.webview().user_content_manager().ok_or("no user content manager")?;
-        unsafe {
-            webkit2gtk_sys::webkit_user_content_manager_add_filter(
-                ToGlibPtr::<*mut webkit2gtk_sys::WebKitUserContentManager>::to_glib_none(&manager).0,
-                self.filter,
-            );
-        }
+        self.add_to(&manager);
         Ok(())
     }
+
+    fn add_to(&self, manager: &webkit2gtk::UserContentManager) {
+        unsafe {
+            webkit2gtk_sys::webkit_user_content_manager_add_filter(manager_ptr(manager), self.filter);
+        }
+    }
+
+    fn remove_from(&self, manager: &webkit2gtk::UserContentManager) {
+        unsafe {
+            webkit2gtk_sys::webkit_user_content_manager_remove_filter(manager_ptr(manager), self.filter);
+        }
+    }
+}
+```
+
+```rust
+fn manager_ptr(manager: &webkit2gtk::UserContentManager) -> *mut webkit2gtk_sys::WebKitUserContentManager {
+    ToGlibPtr::<*mut webkit2gtk_sys::WebKitUserContentManager>::to_glib_none(manager).0
 }
 ```
 
@@ -443,71 +473,70 @@ impl Drop for ContentRules {
 }
 ```
 
-### Compiling
+### The store
 
 WebKitGTK compiles rules through a filter store, which keeps compiled
 filters in a folder on disk (`main.rs` passes `content-rules` in the
-browser's data folder) under an identifier. The compile is asynchronous:
-`webkit_user_content_filter_store_save` returns at once, and WebKit calls
-back when it is done. The browser can't build any content view until it has
-the filter, so `compile_content_rules` blocks until then, running the GLib
-main context itself so the callback can be delivered.
+browser's data folder for the guard, and `block-lists` for the lists)
+under an identifier. Every operation on it is asynchronous: it returns at
+once, and WebKit calls back when it is done.
 
-The wait is driven by WebKit's answer, not by a clock: each turn it takes
-the outcome if the callback has left one, and otherwise runs one blocking
-iteration of the GLib main context, which sleeps until some event source
-is ready and dispatches it. The callback is delivered by such an iteration,
-so the loop ends on the turn after it. There is no time limit: WebKit
-always calls back, with the filter or an error, and the browser can't show
-web content before then anyway (D57, D60). The state is kept in an `Rc`,
-and WebKit is given its address; since the wait ends only once the callback
-has run, nothing can write to it after it is freed. The wait stays in this
-function's body, where `tests/no_timers.rs` reads it.
-
-A compile that reports no error but returns no filter is also treated as a
-failure.
+`start` begins one operation on the store in `store_dir`: saving (that is,
+compiling) the JSON it is given, or loading what was saved under the
+identifier. `done` is called with the outcome when WebKit calls back,
+from the GLib main context, so on the thread that called `start`. The
+store and `done` travel to the callback in one box, given to WebKit as the
+callback's data and taken back by the callback, which releases the store
+once it has the outcome; nothing else holds the box, so nothing can use it
+after it is freed. A compile that reports no error but returns no filter
+is a failure too.
 
 ```rust
-pub fn compile_content_rules(rules_json: &str, store_dir: &Path) -> Result<ContentRules, String> {
-    std::fs::create_dir_all(store_dir).map_err(|e| e.to_string())?;
-    let path = CString::new(store_dir.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    let identifier = CString::new("untitled-request-policy").unwrap();
-    let bytes = glib::Bytes::from(rules_json.as_bytes());
-    let state: Rc<SaveState> = Rc::new(Cell::new(None));
-    unsafe {
-        let store = webkit2gtk_sys::webkit_user_content_filter_store_new(path.as_ptr());
-        webkit2gtk_sys::webkit_user_content_filter_store_save(
-            store,
-            identifier.as_ptr(),
-            ToGlibPtr::<*const glib::ffi::GBytes>::to_glib_none(&bytes).0 as *mut _,
-            ptr::null_mut(),
-            Some(on_saved),
-            Rc::as_ptr(&state) as *mut c_void,
-        );
-        let context = glib::MainContext::default();
-        let outcome = loop {
-            if let Some(outcome) = state.take() {
-                break outcome;
-            }
-            context.iteration(true);
-        };
-        glib::gobject_ffi::g_object_unref(store as *mut _);
-        let filter = outcome?;
-        if filter.is_null() {
-            return Err("content rules did not compile".into());
-        }
-        Ok(ContentRules { filter })
-    }
+type Done = Box<dyn FnOnce(Result<ContentRules, String>)>;
+```
+
+```rust
+struct Pending {
+    store: *mut webkit2gtk_sys::WebKitUserContentFilterStore,
+    done: Done,
 }
 ```
 
-The callback, `on_saved`, receives a pointer to a `SaveState` through
-GLib's `user_data`, and leaves there either the compiled filter or WebKit's
-error message.
-
 ```rust
-type SaveState = Cell<Option<Result<*mut webkit2gtk_sys::WebKitUserContentFilter, String>>>;
+fn start(store_dir: &Path, identifier: &str, save: Option<&str>, done: Done) -> Result<(), String> {
+    std::fs::create_dir_all(store_dir).map_err(|e| e.to_string())?;
+    let path = CString::new(store_dir.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    let identifier = CString::new(identifier).map_err(|e| e.to_string())?;
+    unsafe {
+        let store = webkit2gtk_sys::webkit_user_content_filter_store_new(path.as_ptr());
+        let pending = Box::into_raw(Box::new(Pending { store, done })) as *mut c_void;
+        match save {
+            Some(json) => {
+                let bytes = glib::Bytes::from(json.as_bytes());
+                webkit2gtk_sys::webkit_user_content_filter_store_save(
+                    store,
+                    identifier.as_ptr(),
+                    ToGlibPtr::<*const glib::ffi::GBytes>::to_glib_none(&bytes).0 as *mut _,
+                    ptr::null_mut(),
+                    Some(on_saved),
+                    pending,
+                );
+            }
+            None => webkit2gtk_sys::webkit_user_content_filter_store_load(
+                store,
+                identifier.as_ptr(),
+                ptr::null_mut(),
+                Some(on_loaded),
+                pending,
+            ),
+        }
+    }
+    Ok(())
+}
 ```
+
+The two callbacks finish their operation and hand the outcome to
+`finish`.
 
 ```rust
 unsafe extern "C" fn on_saved(
@@ -515,21 +544,251 @@ unsafe extern "C" fn on_saved(
     result: *mut gio::ffi::GAsyncResult,
     user_data: *mut c_void,
 ) {
-    let state = &*(user_data as *const SaveState);
     let mut error: *mut glib::ffi::GError = ptr::null_mut();
     let filter = webkit2gtk_sys::webkit_user_content_filter_store_save_finish(
         source as *mut webkit2gtk_sys::WebKitUserContentFilterStore,
         result,
         &mut error,
     );
-    let outcome = if error.is_null() {
-        Ok(filter)
-    } else {
+    finish(user_data, filter, error);
+}
+```
+
+```rust
+unsafe extern "C" fn on_loaded(
+    source: *mut gtk::glib::gobject_ffi::GObject,
+    result: *mut gio::ffi::GAsyncResult,
+    user_data: *mut c_void,
+) {
+    let mut error: *mut glib::ffi::GError = ptr::null_mut();
+    let filter = webkit2gtk_sys::webkit_user_content_filter_store_load_finish(
+        source as *mut webkit2gtk_sys::WebKitUserContentFilterStore,
+        result,
+        &mut error,
+    );
+    finish(user_data, filter, error);
+}
+```
+
+`finish` takes the box back, releases the store, and calls `done` with the
+filter or WebKit's error message.
+
+```rust
+unsafe fn finish(
+    user_data: *mut c_void,
+    filter: *mut webkit2gtk_sys::WebKitUserContentFilter,
+    error: *mut glib::ffi::GError,
+) {
+    let pending = Box::from_raw(user_data as *mut Pending);
+    glib::gobject_ffi::g_object_unref(pending.store as *mut _);
+    let outcome = if !error.is_null() {
         let message = std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned();
         glib::ffi::g_error_free(error);
         Err(message)
+    } else if filter.is_null() {
+        Err("content rules did not compile".into())
+    } else {
+        Ok(ContentRules { filter })
     };
-    state.set(Some(outcome));
+    (pending.done)(outcome);
+}
+```
+
+### Compiling and loading
+
+`compile_content_rules` compiles JSON into the store under an identifier,
+and `load_content_rules` loads what was compiled there before. Both are
+called where nothing can go on without the answer: the guard's compile
+and the kept lists' load at launch, before any content view exists, and
+the compile in the helper process, whose only job it is. So both block
+until WebKit has answered, through `wait`.
+
+```rust
+pub fn compile_content_rules(rules_json: &str, store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(store_dir, identifier, Some(rules_json), done))
+}
+```
+
+```rust
+pub fn load_content_rules(store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(store_dir, identifier, None, done))
+}
+```
+
+The wait is driven by WebKit's answer, not by a clock: each turn it takes
+the outcome if the callback has left one, and otherwise runs one blocking
+iteration of the GLib main context, which sleeps until some event source
+is ready and dispatches it. The callback is delivered by such an iteration,
+so the loop ends on the turn after it. There is no time limit: WebKit
+always calls back, with the filter or an error, and nothing can go on
+before then anyway (D57, D60).
+
+```rust
+fn wait(begin: impl FnOnce(Done) -> Result<(), String>) -> Result<ContentRules, String> {
+    let state: Rc<Cell<Option<Result<ContentRules, String>>>> = Rc::new(Cell::new(None));
+    let answer = state.clone();
+    begin(Box::new(move |outcome| answer.set(Some(outcome))))?;
+    let context = glib::MainContext::default();
+    loop {
+        if let Some(outcome) = state.take() {
+            return outcome;
+        }
+        context.iteration(true);
+    }
+}
+```
+
+`load_content_rules_later` loads a rule set the helper compiled while the
+browser runs: it returns at once, and `done` is called with the outcome
+from the event loop's own GLib main context, when WebKit has it. Waiting
+here would run the main context inside the event loop's own handler.
+
+```rust
+pub fn load_content_rules_later(
+    store_dir: &Path,
+    identifier: &str,
+    done: impl FnOnce(Result<ContentRules, String>) + 'static,
+) -> Result<(), String> {
+    start(store_dir, identifier, None, Box::new(done))
+}
+```
+
+`forget_content_rules` removes a rule set from the store once a newer one
+is in force, so the folder holds only the set in use. Nothing waits for
+it: its callback only releases what the removal held. A filter already
+loaded stays as it is, since WebKit maps the file and the mapping outlives
+the file's name.
+
+```rust
+pub fn forget_content_rules(store_dir: &Path, identifier: &str) {
+    let (Ok(path), Ok(identifier)) = (
+        CString::new(store_dir.to_string_lossy().as_bytes()),
+        CString::new(identifier),
+    ) else {
+        return;
+    };
+    unsafe {
+        let store = webkit2gtk_sys::webkit_user_content_filter_store_new(path.as_ptr());
+        webkit2gtk_sys::webkit_user_content_filter_store_remove(
+            store,
+            identifier.as_ptr(),
+            ptr::null_mut(),
+            Some(on_removed),
+            store as *mut c_void,
+        );
+    }
+}
+```
+
+```rust
+unsafe extern "C" fn on_removed(
+    source: *mut gtk::glib::gobject_ffi::GObject,
+    result: *mut gio::ffi::GAsyncResult,
+    user_data: *mut c_void,
+) {
+    let mut error: *mut glib::ffi::GError = ptr::null_mut();
+    webkit2gtk_sys::webkit_user_content_filter_store_remove_finish(
+        source as *mut webkit2gtk_sys::WebKitUserContentFilterStore,
+        result,
+        &mut error,
+    );
+    if !error.is_null() {
+        glib::ffi::g_error_free(error);
+    }
+    glib::gobject_ffi::g_object_unref(user_data as *mut _);
+}
+```
+
+### The lists' rules, by the page's trust
+
+`watch_blocking` keeps a content view's lists filter in step with the page
+it is loading. `decide` answers, for an address, which lists' rules a page
+there gets: `main.rs` gives none for a trusted origin (level 2, D107) or
+before any lists are ready, and the rules in force otherwise.
+
+The view's address is WebKitGTK's `uri` property, and it changes, with a
+notification, when a load is asked for or the main frame starts loading
+one (a link, a redirect, a page's own navigation), and again at the
+commit: before the new page's subresources are requested. So each change
+is decided at once, in the notification itself, rather than once GTK is
+idle as the address watch does: rules changed later could miss the page's
+first requests. That the rules are in place in time is what the
+`blocklists` scenarios observe (a page's first listed requests are
+blocked, a trusted page's first requests aren't), not something
+WebKitGTK documents. A frame's
+navigation doesn't change the view's address, so a frame is judged by
+its top page, as the guard judges it. A change within the page
+(`history.pushState`, a hash) keeps the origin, so the answer is the same.
+
+The watch remembers the filter it attached, and when the answer differs
+takes it off and adds the new one; the guard's filter is never touched.
+`refresh` asks again for the view's current address: `main.rs` calls it on
+every page's view when new lists are in force and when the user changes a
+site's trust, which then holds for the page's next load. The notification's
+handler gets the view from GTK, and the watch keeps only a weak reference
+to it, so neither keeps the view alive.
+
+```rust
+pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
+```
+
+```rust
+pub struct BlockWatch {
+    view: glib::WeakRef<webkit2gtk::WebView>,
+    state: Rc<Blocking>,
+}
+```
+
+```rust
+struct Blocking {
+    decide: Decide,
+    attached: RefCell<Option<Rc<ContentRules>>>,
+}
+```
+
+```rust
+pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
+    let webview = view.webview();
+    let state = Rc::new(Blocking { decide, attached: RefCell::new(None) });
+    let on_uri = state.clone();
+    webview.connect_uri_notify(move |webview| on_uri.update(webview));
+    state.update(&webview);
+    BlockWatch { view: webview.downgrade(), state }
+}
+```
+
+```rust
+impl BlockWatch {
+    pub fn refresh(&self) {
+        if let Some(webview) = self.view.upgrade() {
+            self.state.update(&webview);
+        }
+    }
+}
+```
+
+```rust
+impl Blocking {
+    fn update(&self, webview: &webkit2gtk::WebView) {
+        let want = (self.decide)(&webview.uri().unwrap_or_default());
+        let mut attached = self.attached.borrow_mut();
+        let same = match (&*attached, &want) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        let Some(manager) = webview.user_content_manager() else { return };
+        if let Some(old) = attached.take() {
+            old.remove_from(&manager);
+        }
+        if let Some(new) = &want {
+            new.add_to(&manager);
+        }
+        *attached = want;
+    }
 }
 ```
 
@@ -747,6 +1006,36 @@ it whenever it shows the page.
 ```rust
 pub fn is_loading(view: &WebView) -> bool {
     view.webview().is_loading()
+}
+```
+
+## Downloading
+
+`fetch` downloads one file with the system's networking: libsoup, with
+GLib's TLS and the system's certificates, as a session of its own that
+shares nothing with the web views (no cookies, no cache, and no
+User-Agent of WebKit's). It returns at once; `done` is called with the
+body, or what went wrong, from the GLib main context once the response
+has been read. A response other than 200 is a failure. The session and the
+message are kept by the callback until it has run.
+
+```rust
+pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+    use soup::prelude::*;
+    let message = match soup::Message::new("GET", url) {
+        Ok(m) => m,
+        Err(e) => return done(Err(e.to_string())),
+    };
+    let session = soup::Session::new();
+    let (kept, asked) = (session.clone(), message.clone());
+    session.send_and_read_async(&message, glib::Priority::DEFAULT, None::<&gio::Cancellable>, move |result| {
+        let _session = kept;
+        done(match result {
+            Ok(body) if asked.status() == soup::Status::Ok => Ok(body.to_vec()),
+            Ok(_) => Err(format!("the server answered {:?}", asked.status())),
+            Err(e) => Err(e.to_string()),
+        });
+    });
 }
 ```
 
