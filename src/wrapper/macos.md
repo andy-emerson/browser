@@ -118,10 +118,12 @@ impl Divider {
 ## Building a content view
 
 The builder `wrapper/mod.md` hands over already carries wry's navigation handler,
-through which every navigation is checked, so the view is only built.
+through which every navigation is checked, so the view is built, with
+nothing more than the anchoring script added.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
-(`ui.md`, B9).
+(`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
+(D127).
 
 ```rust
 pub fn build_content(
@@ -129,7 +131,38 @@ pub fn build_content(
     builder: WebViewBuilder,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
-    container.build(builder)
+    let view = container.build(builder)?;
+    add_anchoring(&view)?;
+    Ok(view)
+}
+```
+
+The anchoring script is a `WKUserScript` added to the view's user content
+controller (`view.manager()`, wry's handle on it), in a named
+`WKContentWorld` (`worldWithName:`), which WebKit keeps apart from the
+page's world. It is injected at document start, in the main frame only. No
+script message handler is added, in that world or any other.
+
+Unchecked on a Mac: this code has not been compiled or run, and needs the
+`WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
+(`Cargo.toml`). The integration tests that check it are Linux's.
+
+```rust
+fn add_anchoring(view: &WebView) -> wry::Result<()> {
+    use objc2_web_kit::{WKContentWorld, WKUserScript, WKUserScriptInjectionTime};
+    let mtm = MainThreadMarker::new().ok_or(wry::Error::InitScriptError)?;
+    unsafe {
+        let world = WKContentWorld::worldWithName(&NSString::from_str(super::ANCHORING_WORLD), mtm);
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            mtm.alloc::<WKUserScript>(),
+            &NSString::from_str(super::anchoring_script()),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+            &world,
+        );
+        view.manager().addUserScript(&script);
+    }
+    Ok(())
 }
 ```
 

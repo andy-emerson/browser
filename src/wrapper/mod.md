@@ -19,7 +19,8 @@ platform (D49). Each platform's document takes these in this order:
   sized inside it, the dimming of an unfocused view, and the divider
   between the two pages of a pair;
 - **building a content view**, with the engine's report of the main
-  frame's load where it gives one;
+  frame's load where it gives one, and the anchoring script in the
+  engine's isolated world (D127);
 - which view was **clicked**, keeping the **focus** on one view, and
   refusing **drags** from outside a trusted view;
 - the **content rules**: compiling the local-network guard's
@@ -471,7 +472,8 @@ then leaves the decision to WebKit's default, which allows it.
 Then the platform builds the view (`wrapper::build_content`), with what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
-in the navigator (`ui.md`). Last, clicks on the view are reported.
+in the navigator (`ui.md`). The platform also gives the view the anchoring
+script, in an isolated world (below). Last, clicks on the view are reported.
 
 ```rust
 pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCell<ViewNavigator>>) -> wry::Result<WebView> {
@@ -567,6 +569,72 @@ fn judge(to: &ViewSender, url: String) -> bool {
             false
         }
     }
+}
+```
+
+### Keeping what's under the pointer still
+
+Pages that load in parts move what the user is about to click, sometimes
+on purpose, so that the click lands on an ad. WebKit's own scroll
+anchoring is experimental, private on macOS, and anchors to what WebKit
+picks rather than to the pointer, so the browser does it itself (D127):
+while the pointer is over an element of a page, content added or resized
+above it scrolls the page by the same amount, and the element stays where
+it was on screen. Content below it moves nothing, and the user's own
+scrolling is left alone.
+
+It is done by a small script of the browser's,
+`assets/content/anchoring.js`, which every content view runs in its top-level
+frame only, from the start of each document, never in a trusted view. It
+runs in the engine's isolated world, not the page's: on Linux a named
+WebKitGTK script world, on macOS a named `WKContentWorld`. The two worlds
+share the DOM, and nothing else: the page's scripts can't see the
+script's names, and anything the page puts on `window` or on the DOM's
+prototypes (its own wrappers of `getBoundingClientRect` or `scrollBy`, say)
+isn't what the script calls. The script has no message handler and sends
+nothing to the browser; it only reads the page's layout and scrolls it.
+This is the one exception to D7's "nothing of ours in a web page", and the
+reason it is narrow.
+
+How the script works, all of it on the engine's own callbacks, with no
+clock:
+
+- When the pointer reaches an element (`mouseover`, listened for on the
+  window in the capture phase, so before any listener of the page's on the
+  element), the script holds that element and remembers where it sits in
+  the document: its top in the viewport plus the window's scroll. A scroll
+  doesn't change that sum; a change of layout above the element does.
+- After any change to the page (a `MutationObserver` on the whole document,
+  called as soon as the script that made the change has finished, and so
+  before the engine draws the change), and after any resource of the page
+  finishes loading (a `load` in the capture phase: an image that changes
+  size with no change to the DOM), the script compares the element's place
+  with the one remembered and scrolls the window by the difference. A
+  change made in the page's own `mouseover` of the element is caught the
+  same way, since the place was taken before the page's listener ran.
+- After any scroll, the window's or an element's, the place is taken again.
+  When the pointer leaves the page, or the held element is no longer in the
+  page, nothing is held.
+
+What it doesn't do, each left open: an element held when it is removed or
+replaced is let go, not followed to what replaced it; an element inside a
+scrolling element of the page is kept still by scrolling the window, not
+that element; frames inside the page run no copy of the script (an
+`iframe` element under the pointer is held like any other element of the
+top-level page); and after a scroll the script holds whatever the engine's
+own pointer events next report, nothing more.
+
+`tests/no_timers.rs` reads the script, since it is built in with
+`include_bytes!` from this file. The isolated world's name is the same on
+both platforms.
+
+```rust
+const ANCHORING_WORLD: &str = "untitled-anchoring";
+```
+
+```rust
+fn anchoring_script() -> &'static str {
+    std::str::from_utf8(include_bytes!("../../assets/content/anchoring.js")).expect("the anchoring script is UTF-8")
 }
 ```
 
