@@ -652,17 +652,16 @@ How the click guard works, by D140's one rule: what the user does (moving
 the pointer, scrolling with the wheel, the trackpad or the keys) just
 happens, and what is under the pointer is learned again after it; what
 the page does under a still pointer (inserting, resizing, swapping,
-wrapping, scrolling itself, loading a fresh page, rewriting its document)
-never gets a click through.
+wrapping, scrolling itself, rewriting its document) never gets a click
+through.
 
 - What is under the pointer is learned from the engine's `mouseover` and
   `mousemove`, only when the pointer is at a new place on the screen
   (`screenX`, `screenY`): the engine sends the same events at the same
   place after the page changes or scrolls under a still pointer, and
-  those teach nothing. A document's first event teaches only the place:
-  a page or a frame can be made under a still pointer (a page can load
-  another, or swap a frame in), so its first event can't tell movement
-  from stillness, and its first click is stopped until the pointer moves.
+  those teach nothing. What is under the pointer is what hover sees
+  (D140): a document's first event, in a page or a frame loaded under a
+  still pointer too, teaches what it reports.
   With the element the script keeps the links and buttons it is in
   (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
   `summary`, itself among them): a page that wraps it in a new link
@@ -693,11 +692,12 @@ never gets a click through.
   nothing, since the input is in no page. Spending it in a frame spends
   it for the whole page.
 
-The costs: the first click on a page or in a frame the pointer came into
-in a single motion is stopped (WebKit merges motions that come faster than
-the page takes them, so a quick move can arrive as one), and so is a click
-after anything the page did under a still pointer, until the pointer
-moves. While the user's scroll lasts, and after a key that scrolled
+The costs and limits: a click after anything the page did under a still
+pointer is stopped until the pointer moves. Since a document loaded under
+a still pointer takes what hover first reports there, a frame the page
+swaps in under a still pointer takes its own content as what is under the
+pointer, and a click there lands: the guard runs in each frame apart, and
+the page's own guard never sees the click. While the user's scroll lasts, and after a key that scrolled
 nothing (typing, say) until the pointer moves or presses, what the page
 changes under the pointer is learned with it. And a change of an element's own link or
 handlers, with the element and its links and buttons the same, still gets

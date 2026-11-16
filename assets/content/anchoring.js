@@ -22,9 +22,9 @@
   // learned from the engine's pointer events when the pointer is somewhere
   // new on the screen; an event at the same place (the engine's own, after
   // the page changed or scrolled under a still pointer) teaches nothing.
-  // A document's first event teaches only the place: a page or a frame can
-  // be made under a still pointer, so its first event can't tell movement
-  // from stillness.
+  // What is under the pointer is what hover sees: a document's first event,
+  // in a page or a frame loaded under a still pointer too, teaches what it
+  // reports.
   let under = null;
   let links = [];
   let sx = null;
@@ -62,10 +62,9 @@
     }
     if (e.screenX === sx && e.screenY === sy) return;
     userScroll = false;
-    const first = sx === null;
     sx = e.screenX;
     sy = e.screenY;
-    if (!first) take(e.target);
+    take(e.target);
   };
   // The user's scroll is over once the pointer moves or presses, as well
   // as at its scrollend: a wheel or a key that scrolled nothing has no
