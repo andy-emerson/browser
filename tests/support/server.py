@@ -458,9 +458,6 @@ else ask();
 #                 now inside a link, under the still pointer;
 #   ask-pagescroll (D140) the page scrolls itself by 300 px on that
 #                 release, so something else is under the still pointer;
-#   ask-renav     (D140) the page loads /anchor?mode=ask-none&run=<run>
-#                 itself on that release: a fresh page under the still
-#                 pointer, which reports anc-ready again;
 #   keys          as wheel, for a scroll made with the keyboard;
 #   ask-grow      the banner grows from 50 px to 350 px by a CSS transition
 #                 (0.3 s), with no change to the DOM after its start;
@@ -640,9 +637,6 @@ const change = () => {
     a.appendChild(b);
   } else if (mode === 'ask-pagescroll') {
     window.scrollTo({ top: 300, left: 0, behavior: 'instant' });
-  } else if (mode === 'ask-renav') {
-    location.href = '/anchor?mode=ask-none&run=' + encodeURIComponent(run);
-    return;
   } else if (mode === 'ask-grow') {
     const banner = document.getElementById('banner');
     banner.style.transition = 'height 0.3s linear';

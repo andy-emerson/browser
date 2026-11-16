@@ -6754,8 +6754,10 @@ def scenario_permissions():
 # any movement of the pointer learns what is under it again. D140: what the
 # user does (moves, scrolls by wheel or keys) just happens and what is under
 # the pointer is learned after it; what the page does under a still pointer
-# (inserting, resizing, swapping, wrapping, scrolling itself, loading a
-# fresh page, rewriting its document) never gets a click through.
+# (inserting, resizing, swapping, wrapping, scrolling itself, rewriting its
+# document) never gets a click through. What is under the pointer is what
+# hover sees: a page or frame loaded under a still pointer takes the first
+# thing the engine reports there.
 #
 # No new test-log event or hook: everything is measured by the page and
 # reported to the test server (server.py's /anchor page, whose comment lists
@@ -6815,12 +6817,10 @@ def near(a, b):
 def arrive(wid, shape="", run=None):
     """Moves the pointer onto ANCHOR_POINT in two motions 1 px apart, each
     awaited in the page's own report of it (anc-pmove; in the frame shape,
-    the frame's anc-fmove): under D135 and D140 a document takes a pointer
-    event at a place it hasn't seen as a place, not as movement (a page or
-    frame can be made under a still pointer), so one jump into it, which a
-    real mouse never makes, would teach it nothing; and WebKit merges
-    motions that come faster than the page takes them, so the second is
-    made only once the page has had the first. Returns whether both came."""
+    the frame's anc-fmove), so the page has seen the pointer move onto the
+    spot before anything else happens (WebKit merges motions that come
+    faster than the page takes them, so the second is made only once the
+    page has had the first). Returns whether both came."""
     what, field = ("fmove", "fx") if shape == "frame" else ("pmove", "px")
     for x in (ANCHOR_POINT[0] - 1, ANCHOR_POINT[0]):
         seen = len(anchor_reports(run, what))
@@ -6954,10 +6954,6 @@ def anchor_swap_run(mode="ask-swap", then=None):
         got["over"] = anchor_report(run, "over")
         if not got["over"] or not release(run, "act"):
             return
-        if mode == "ask-renav":
-            got["fresh"] = anchor_report(run, "ready", after_n=1)
-            if not got["fresh"]:
-                return
         if then:
             got["over"] = reopened(run, wid)
             if not got["over"] or not release(run, "act2"):
@@ -6968,7 +6964,7 @@ def anchor_swap_run(mode="ask-swap", then=None):
         xdo("mousemove", "--window", wid, "--sync", str(ANCHOR_POINT[0] + 1), str(ANCHOR_POINT[1]))
         xdo("click", "1")
         got["click"] = anchor_report(run, "click")
-        if mode in ("ask-pagescroll", "ask-renav"):
+        if mode == "ask-pagescroll":
             return
         got["nav"] = anchor_report(run, "nav")
         click_t = [e["t"] for e in server_log() if e["path"].startswith("/report/anc-click?")]
@@ -6983,7 +6979,7 @@ def anchor_swap_run(mode="ask-swap", then=None):
 def still_checks(label, got):
     """The checks of a still click that must be stopped after a change the
     page made under the still pointer, with no link to follow (an
-    anchor_swap_run of ask-pagescroll or ask-renav): it reaches none of the
+    anchor_swap_run of ask-pagescroll): it reaches none of the
     page's handlers and gives it no user activation, and after the 1 px
     move a click lands."""
     clicked = got.get("click")
@@ -7118,13 +7114,12 @@ def scenario_anchoring():
       a CSS transition, with no change to the DOM, is anchored too.
     - D140: after the user's own scroll (a real wheel; a real Page Down,
       the page given the focus by a click first) a still click lands on
-      what is now under the pointer. The page scrolling itself, loading a
-      fresh page of itself, or wrapping the button in a link under the
-      still pointer: the still click and right click reach nothing of the
+      what is now under the pointer. The page scrolling itself, or
+      wrapping the button in a link under the still pointer: the still click and right click reach nothing of the
       page's and give it no activation (and the wrap's link isn't
       followed); after a 1 px move a click lands.
-    - Every arrival onto the page is two awaited motions 1 px apart
-      (arrive): a document's first pointer event teaches only the place.
+    - Every arrival onto the page is two motions 1 px apart, each awaited
+      in the page's own report of it (arrive).
 
     unseen: in the hover and ask runs, the page's probe (server.py's
     /anchor) finds no window.webkit, no new names on window or document,
@@ -7192,10 +7187,6 @@ def scenario_anchoring():
               m is not None and clicked is not None and clicked.get("on") == m.get("at")
               and clicked.get("n") == ("2" if how == "keys" else "1"), (m, clicked))
     still_checks("the page scrolled itself under a still pointer", anchor_swap_run("ask-pagescroll"))
-    got = anchor_swap_run("ask-renav")
-    check("click guard, a fresh page under a still pointer: control: the page loaded itself again",
-          got.get("fresh") is not None, got.get("fresh"))
-    still_checks("a fresh page under a still pointer", got)
     swap_checks("the button wrapped in a link under a still pointer", anchor_swap_run("ask-wrap"), on="b")
 
     got = anchor_run("ask-none")
