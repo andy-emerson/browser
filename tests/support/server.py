@@ -437,6 +437,12 @@ def request_html(kind, url):
     return f"<script>try {{ new WebSocket({json.dumps(ws)}); }} catch (e) {{}}</script>"
 
 
+# D130: a page that changes its own address every 400 ms (history.pushState),
+# so the shield's 500 ms after a change never runs out; the page's own timer.
+PAGES["/trust-push"] = ("<!doctype html><title>trust push</title>push<script>"
+                        "let n = 0; setInterval(() => history.pushState(null, '', '/trust-push?n=' + (++n)), 400);"
+                        "</script>")
+
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
