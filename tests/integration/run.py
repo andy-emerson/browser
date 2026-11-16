@@ -8915,10 +8915,11 @@ def scenario_logind_wake():
 # keeps the rules in force and doesn't restart the expiry, so the next
 # trigger checks again. The validators and the times of the last checks
 # outlive a relaunch. Before expiry, no request at all; and time passing
-# is not a trigger (no timer, D57). Every page load glances at the clock
-# (D150) and asks about a list whose expiry has passed, but a page load is
-# not a trigger: a list whose last check failed is asked about again only
-# at the next launch or wake.
+# is not a trigger (no timer, D57). A page load is a trigger too (D150):
+# each page load runs the same check as launch and waking, so a list whose
+# expiry has passed, or whose last check failed (its expiry not
+# restarted), or that states no expiry, is asked about at it. A list
+# with no readable expiry is asked about at every trigger.
 #
 # Hooks (test-hooks builds only; tests/test_hooks.rs lists the env name):
 #   UB_TEST_LISTS_CLOCK  a number of seconds added, from launch, to the
@@ -8936,13 +8937,14 @@ def scenario_logind_wake():
 # an expiry, so a run's moves apply to both.
 #
 # Test-log events (new):
-#   blocklist-update {trigger, due}  the lists' check ran: `trigger`
-#            "launch" or "wake" (as T8's `lifecycle` events name them);
-#            `due` the list files ("easylist.txt", "easyprivacy.txt"),
-#            sorted, whose expiry had passed (or that were never
-#            downloaded), which it then asks the server about; [] when
-#            none was due, and then no request is made. Logged every time
-#            the check runs.
+#   blocklist-update {trigger, due, asked}  the lists' check ran:
+#            `trigger` "launch" or "wake" (as T8's `lifecycle` events name
+#            them), or "page-load"; `due` the list files ("easylist.txt",
+#            "easyprivacy.txt"), sorted, that were due (expiry passed, no
+#            readable expiry, or never downloaded); `asked` those it then
+#            asked the server about: `due`, or [] when a round already
+#            under way meant nothing was asked. With nothing due, nothing
+#            is asked. Logged every time the check runs.
 #   blocklist-unchanged {list}  the server answered `list`'s check with
 #            304 Not Modified: nothing downloaded, nothing compiled for it.
 # Used as T10 defined them: blocklist-installed (a new set in force),
@@ -9235,8 +9237,17 @@ def scenario_list_updates_failures():
                     return
                 r[key + " kept"] = logged(is_event("blocklist-kept", reason="download-failed"),
                                           f"the failed check to be reported ({key})", after=t)
-                r[key + " load t"], r[key] = blocklist_load(st, public(key), key)
-                watch_on(r[key + " load t"] or time.time(), 2.0)  # a request the page load might make
+                lt, r[key] = blocklist_load(st, public(key), key)
+                r[key + " load t"] = lt
+                # The page load is a trigger too (D150): the lists, still
+                # expired, are asked about again, and fail again; that round
+                # ends before the next wake.
+                r[key + " load asked"] = wait_lists_asked(name, after=lt or time.time(),
+                                                          what=f"the page load to check the lists again ({key})")
+                if r[key + " load asked"]:
+                    r[key + " load kept"] = logged(is_event("blocklist-kept", reason="download-failed"),
+                                                   f"the page load's failed check to be reported ({key})",
+                                                   after=r[key + " load asked"][-1]["t"])
             for f in LIST_FILES:
                 list_flag(name, f, "status", None)
             t, r["f4 update"] = d.wake("the server well again")
@@ -9267,10 +9278,12 @@ def scenario_list_updates_failures():
             check(f"{label}: {what}: the rules in force still block, and the changed list's entry isn't in force",
                   blocked_ok(r.get(key), allowed=("unlisted", "excepted", "second")), r.get(key))
             lt = r.get(key + " load t")
-            after_load = asked_between(name, lt, t_next) if lt and t_next else None
-            check(f"{label}: {what}: the page load after the failed check asks nothing (a page load is a glance at "
-                  "the clock, not a trigger: the retry waits for the next launch or wake, D150)",
-                  after_load == [], after_load)
+            after_load = [e for e in list_requests(name, lt) if t_next is None or e["t"] < t_next] if lt else []
+            check(f"{label}: {what}: the page load after the failed check asks again, once per list, conditionally "
+                  "(still expired: a failure doesn't restart the expiry, D150)",
+                  sorted(e["path"].split("?")[0].rsplit("/", 1)[1] for e in after_load) == LIST_FILES
+                  and validators_sent(after_load, r.get("first") or {}) and bool(r.get(key + " load kept")),
+                  ([(e["path"], e.get("inm"), e.get("ims")) for e in after_load], r.get(key + " load kept")))
         between = [x for x in no_install_between(ev, r.get("f1 t"), r.get("f4 t")) if x[0] == "blocklist-installed"]
         check(f"{label}: nothing was installed while the checks failed", r.get("f4 t") is not None and between == [],
               between)
@@ -9290,8 +9303,8 @@ def scenario_list_updates_expiry():
     downloaded again). A day and a half later (4.5 days from launch,
     1.5 from EasyPrivacy's update), a wake checks EasyList only, with
     If-Modified-Since its Last-Modified and no If-None-Match (it had no
-    ETag); 304: nothing installed. What a list without an Expires header
-    gets is not decided (open question Q1), and not checked here."""
+    ETag); 304: nothing installed. A list without an Expires header is
+    asked about at every trigger (D150): list-updates-no-expiry."""
     reset_server_log()
     label = "list updates expiry"
     name = f"le-{time.time_ns()}"
@@ -9351,6 +9364,128 @@ def scenario_list_updates_expiry():
         check(f"{label}: ... 304: unchanged, nothing compiled or installed, and the rules in force still block",
               bool(r.get("unchanged2")) and r.get("t2") is not None and nothing == []
               and blocked_ok(r.get("e2"), blocked=LISTED | {"second"}), (r.get("unchanged2"), nothing, r.get("e2")))
+        no_real_requests(real, label)
+
+
+def scenario_list_updates_page_load():
+    """T11 review 1 (D150): a page load is a trigger. After the first
+    lists are installed: a page load before expiry asks nothing; the lists'
+    clock moved five days on (past both lists' 4 days) asks nothing by
+    itself; then a page load, with no launch or wake and no round under
+    way, asks about each list once, conditionally (its check runs for
+    page-load with both due and asked); the server answers 304 to both;
+    and a page load just after asks nothing (the 304s restarted the
+    expiry)."""
+    reset_server_log()
+    label = "list updates page load"
+    name = f"lp-{time.time_ns()}"
+    write_lists(name)
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            r["first"] = first_answers(name)
+            r["t0"] = time.time()
+            _, r["p0"] = blocklist_load(st, public("p0"), "p0")
+            watch_on(time.time(), 2.0)  # a request the page load before expiry might make
+            r["t1"] = st.send("lists-clock", 5 * DAY)
+            watch_on(r["t1"], 2.0)  # past expiry, nothing happens by itself
+            r["l1"], r["p1"] = blocklist_load(st, public("p1"), "p1")
+            r["u1"] = logged(is_event("blocklist-update", trigger="page-load"), "the lists' check to run for the "
+                             "page load", after=r["l1"] or r["t1"])
+            r["asked1"] = wait_lists_asked(name, after=r["l1"] or r["t1"], what="the page load to check the lists")
+            if not r["asked1"]:
+                return
+            r["unchanged1"] = [logged(is_event("blocklist-unchanged", list=f), f"{f} found unchanged",
+                                      after=r["l1"]) for f in LIST_FILES]
+            r["l2"], r["p2"] = blocklist_load(st, public("p2"), "p2")
+            watch_on(r["l2"] or time.time(), 2.0)  # a request the next page load might make
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE})
+        check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
+        before = asked_between(name, r["t0"], r["t1"]) if r.get("t0") and r.get("t1") else None
+        check(f"{label}: a page load before expiry asks nothing", before == [], before)
+        quiet = asked_between(name, r["t1"], r["l1"]) if r.get("t1") and r.get("l1") else None
+        check(f"{label}: past expiry, with no trigger, nothing is asked (no timer)", quiet == [], quiet)
+        req1 = [e for e in list_requests(name, r["l1"]) if not r.get("l2") or e["t"] < r["l2"]] if r.get("l1") else []
+        check(f"{label}: past expiry, a page load with no round under way asks about each list once, conditionally",
+              sorted(e["path"].split("?")[0].rsplit("/", 1)[1] for e in req1) == LIST_FILES
+              and validators_sent(req1, r.get("first") or {}), [(e["path"], e.get("inm"), e.get("ims")) for e in req1])
+        u1 = r.get("u1") and r["u1"]["detail"]
+        check(f"{label}: ... its check is logged for page-load, with both due and both asked",
+              bool(u1) and u1.get("due") == LIST_FILES and u1.get("asked") == LIST_FILES, u1)
+        check(f"{label}: ... both answered 304 and logged unchanged",
+              bool(r.get("unchanged1")) and all(r["unchanged1"]), r.get("unchanged1"))
+        after = asked_between(name, r["l2"]) if r.get("l2") else None
+        check(f"{label}: a page load just after asks nothing (the 304s restarted the expiry)", after == [], after)
+        no_real_requests(real, label)
+
+
+EASYPRIVACY_NO_EXPIRY = EASYPRIVACY.replace("! Expires: 4 days (update frequency)\n", "")
+
+
+def scenario_list_updates_no_expiry():
+    """T11 review 1 (D150): a list with no readable expiry is asked about at
+    every trigger. EasyPrivacy states none; EasyList says 4 days. Run 1,
+    after the first lists are installed, with the clock not moved: a wake
+    asks EasyPrivacy only, conditionally (304); then a page load asks
+    EasyPrivacy again, and not EasyList. Run 2, a relaunch on the same data
+    folder: launch asks EasyPrivacy only."""
+    reset_server_log()
+    label = "list updates no expiry"
+    name = f"ln-{time.time_ns()}"
+    write_lists(name, easyprivacy=EASYPRIVACY_NO_EXPIRY)
+    data = WORK / f"list-updates-no-expiry-{time.time_ns()}"
+    base = {"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE}
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    r = {}
+
+    def only_privacy(after, what):
+        return wait_until(lambda: list_requests(name, after) or None, what, alive=CURRENT.get("proc"))
+
+    with RealListHosts() as real:
+        def drive1(st):
+            d = ListDrive(st)
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            r["first"] = first_answers(name)
+            r["tw"], r["uw"] = d.wake("no expiry, clock not moved")
+            r["askedw"] = only_privacy(r["tw"], "EasyPrivacy to be checked at the wake")
+            if not r["askedw"]:
+                return
+            r["unchangedw"] = logged(is_event("blocklist-unchanged", list="easyprivacy.txt"),
+                                     "EasyPrivacy found unchanged at the wake", after=r["tw"])
+            r["tl"], r["pl"] = blocklist_load(st, public("nl"), "nl")
+            r["askedl"] = only_privacy(r["tl"] or time.time(), "EasyPrivacy to be checked at the page load")
+            if r["askedl"]:
+                r["unchangedl"] = logged(is_event("blocklist-unchanged", list="easyprivacy.txt"),
+                                         "EasyPrivacy found unchanged at the page load", after=r["askedl"][0]["t"])
+            watch_on(time.time(), 2.0)  # a request for EasyList that might follow
+        steps_run(None, drive1, data_dir=data, extra=base)
+        check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
+        uw = r.get("uw")
+        reqw = asked_between(name, r["tw"], r.get("tl")) if r.get("tw") else None
+        check(f"{label}: a wake, the clock not moved, asks EasyPrivacy (no expiry) only, not EasyList (4 days)",
+              bool(uw) and uw["due"] == ["easyprivacy.txt"] and reqw == ["easyprivacy.txt"], (uw, reqw))
+        check(f"{label}: ... conditionally, and the 304 is logged unchanged",
+              validators_sent(list_requests(name, r["tw"])[:1] if r.get("tw") else [], r.get("first") or {})
+              and bool(r.get("unchangedw")), (r.get("askedw"), r.get("unchangedw")))
+        reql = asked_between(name, r["tl"]) if r.get("tl") else None
+        check(f"{label}: a page load just after asks EasyPrivacy again, and not EasyList",
+              reql == ["easyprivacy.txt"] and bool(r.get("unchangedl")), (reql, r.get("unchangedl")))
+
+        def drive2(st):
+            r["u2"] = ListDrive(st).update("launch", 0, "a relaunch, EasyPrivacy with no expiry")
+            watch_on(started(), 3.0)  # a request the launch might make
+        t2 = time.time()
+        steps_run(None, drive2, data_dir=data, extra=base)
+        got2 = asked_between(name, t2)
+        check(f"{label}: a relaunch: launch asks EasyPrivacy only",
+              bool(r.get("u2")) and r["u2"]["due"] == ["easyprivacy.txt"] and got2 == ["easyprivacy.txt"],
+              (r.get("u2"), got2))
         no_real_requests(real, label)
 
 
@@ -9493,6 +9628,8 @@ SCENARIOS = {
     "list-updates-failures": scenario_list_updates_failures,
     "list-updates-expiry": scenario_list_updates_expiry,
     "list-updates-relaunch": scenario_list_updates_relaunch,
+    "list-updates-page-load": scenario_list_updates_page_load,
+    "list-updates-no-expiry": scenario_list_updates_no_expiry,
 }
 
 
