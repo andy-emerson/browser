@@ -3617,9 +3617,20 @@ written before the code (M4, T9), against the shape D111 sets:
   left open; a save after a change writes the whole file tidy.
 - The bar's toggle message is `{"type":"toggle-trust"}`, with no fields:
   the bar never names the origin; Rust toggles the focused page's.
+- The shield never hides (D121): with nothing to trust, the bar's state has
+  `trusted` `None`, and the shield is greyed out and can't be clicked.
+- A click just after a change can't trust (D130). `TrustHold` is when what
+  the address field shows last changed: `sent(&state, now_ms)` is told each
+  state sent to the bar, with the clock in milliseconds; `may_trust(now_ms)`
+  says whether a click arriving then may trust, which it may only
+  `TRUST_HOLD_MS` (500) or more after the last change. What the field shows
+  is the address and whether it is a terminal, the empty view or an empty
+  page; the rest of the state (loading, back and forward, the notice, the
+  pane, trust itself) is not the field. Untrusting is never held; that is
+  main's to apply, and the integration scenario `trust-hold` checks it.
 
-The integration scenarios `trust-focus`, `trust-relaunch` and
-`trust-damaged` check the same through main.
+The integration scenarios `trust-focus`, `trust-relaunch`,
+`trust-damaged` and `trust-hold` check the same through main.
 
 ### Fixtures
 
@@ -4135,5 +4146,139 @@ fn the_toggle_message_names_no_origin() {
     ] {
         assert_eq!(parse(raw), None, "{raw}");
     }
+}
+```
+
+### Nothing to trust: a greyed shield (D121)
+
+The bar's state has no trust for a terminal, the empty view or an empty
+page, and has it for a web page by its origin: `trusted` is what main
+gives in `BarPage`, and `None` there is the greyed shield. This fails if a
+page with nothing to trust is given a shield state.
+
+```rust
+#[test]
+fn nothing_to_trust_is_no_trust_state() {
+    assert_eq!(bar_of(Some("r1"), BarPage::default()).trusted, None, "a terminal");
+    assert_eq!(bar_of(None, BarPage::default()).trusted, None, "the empty view");
+    assert_eq!(bar_of(Some("r4"), BarPage::default()).trusted, None, "an empty page");
+    let page = BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() };
+    assert_eq!(bar_of(Some("r4"), page).trusted, Some(false));
+    let page = BarPage { url: SITE.into(), trusted: Some(true), ..BarPage::default() };
+    assert_eq!(bar_of(Some("r4"), page).trusted, Some(true));
+}
+```
+
+### A click just after a change can't trust (D130)
+
+`field_state` is the bar's state for what `ui` has selected, with the page
+as given, sent whether or not it is the same as the last one.
+
+```rust
+fn field_state(ui: &mut Ui, page: BarPage) -> ChromeState {
+    ui.forget_bar();
+    ui.bar(page, "").expect("sent")
+}
+```
+
+Nothing sent yet means nothing shown, so nothing can be trusted. The
+first state sent is a change: a click 499 ms after it can't trust, one at
+500 ms can. This fails if the window is shorter or longer than 500 ms, or
+counts from anything but the change.
+
+```rust
+#[test]
+fn a_click_within_500_ms_of_a_change_cannot_trust() {
+    assert_eq!(TRUST_HOLD_MS, 500);
+    let mut hold = TrustHold::default();
+    assert!(!hold.may_trust(10_000), "nothing shown yet");
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let s = field_state(&mut ui, BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() });
+    hold.sent(&s, 10_000);
+    for at in [10_000, 10_001, 10_250, 10_499] {
+        assert!(!hold.may_trust(at), "{at}");
+    }
+    for at in [10_500, 10_501, 20_000] {
+        assert!(hold.may_trust(at), "{at}");
+    }
+}
+```
+
+Each change of the address starts the window again: a page changing its
+own address every 400 ms (`history.pushState`) can never be trusted. The
+same address sent again, or a change to the rest of the state only
+(loading, back and forward, the shield itself), is not a change. This
+fails if a page can keep its shield clickable by changing its address, or
+if a state that leaves the field as it was holds the shield back.
+
+```rust
+#[test]
+fn only_a_change_to_the_address_field_starts_the_window() {
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    let page = |url: &str| BarPage { url: url.into(), trusted: Some(false), ..BarPage::default() };
+    hold.sent(&field_state(&mut ui, page(SITE)), 0);
+    for n in 1..20u64 {
+        let at = n * 400;
+        assert!(!hold.may_trust(at), "before change {n}");
+        hold.sent(&field_state(&mut ui, page(&format!("https://site.example/push?{n}"))), at);
+        assert!(!hold.may_trust(at + 399), "after change {n}");
+    }
+    let mut hold = TrustHold::default();
+    hold.sent(&field_state(&mut ui, page(SITE)), 0);
+    let others = [
+        BarPage { url: SITE.into(), trusted: Some(false), loading: true, ..BarPage::default() },
+        BarPage { url: SITE.into(), trusted: Some(false), can_go_back: true, can_go_forward: true, ..BarPage::default() },
+        BarPage { url: SITE.into(), trusted: Some(true), ..BarPage::default() },
+        page(SITE),
+    ];
+    for (i, p) in others.into_iter().enumerate() {
+        hold.sent(&field_state(&mut ui, p), 300 + i as u64);
+    }
+    assert!(hold.may_trust(500), "the field never changed after 0");
+}
+```
+
+The field is also whether it shows a terminal, the empty view or an empty
+page: moving between them, or from one of them to a page, is a change.
+This fails if switching to a page from a terminal or the empty view leaves
+the shield clickable at once.
+
+```rust
+#[test]
+fn switching_what_the_field_shows_is_a_change() {
+    let mut hold = TrustHold::default();
+    let mut ui = sample_ui();
+    let site = || BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() };
+    let steps: [(Option<&str>, BarPage); 4] =
+        [(None, BarPage::default()), (Some("r1"), BarPage::default()), (Some("r4"), BarPage::default()), (Some("r4"), site())];
+    for (i, (row, page)) in steps.into_iter().enumerate() {
+        match row {
+            Some(r) => assert!(ui.rows.select(r)),
+            None => assert!(ui.rows.selected().is_none()),
+        }
+        let at = 1_000 * (i as u64 + 1);
+        hold.sent(&field_state(&mut ui, page), at);
+        assert!(!hold.may_trust(at + 499), "step {i}");
+        assert!(hold.may_trust(at + 500), "step {i}");
+    }
+}
+```
+
+A clock that reads earlier than the last change (the system clock set
+back) holds the shield rather than letting a click through. This fails if
+going back in time opens the window.
+
+```rust
+#[test]
+fn a_clock_set_back_holds_the_shield() {
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    hold.sent(&field_state(&mut ui, BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() }), 50_000);
+    assert!(!hold.may_trust(1_000));
+    assert!(!hold.may_trust(0));
 }
 ```

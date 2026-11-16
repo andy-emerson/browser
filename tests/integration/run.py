@@ -3288,11 +3288,21 @@ def scenario_test_hooks():
 #            (trust.toml.damaged-<stamp>, beside it), `saving` whether
 #            saving is still on; as navigator-damaged, logged at most once.
 #   Step "bar-rects" LABEL  as "pane-rects", for the bar's page: logs
-#            bar-rects {label, items}, each item {ub, rect, visible} for an
-#            element with a `data-ub` attribute, rect in the bar view's CSS
-#            pixels. The shield carries data-ub="shield trusted" or
-#            "shield untrusted"; with no shield, no visible element's
-#            data-ub starts with "shield ".
+#            bar-rects {label, items}, each item {ub, rect, visible, tag}
+#            for an element with a `data-ub` attribute and for every
+#            button (ub "button#<id>" for a button without one), rect in
+#            the bar view's CSS pixels. The shield carries
+#            data-ub="shield trusted" or "shield untrusted", and
+#            "shield none" when there is nothing to trust: it never hides
+#            (D121), it is greyed out and disabled. The address field
+#            carries data-ub="address-field"; the shield sits inside it, at
+#            its left end, and no button is right of it (D131).
+#   Step "clock" MS  the clock the browser judges a shield click by (D130)
+#            stops, and moves on MS milliseconds (0: only stops). From the
+#            first such step on, it moves only by these steps.
+#   trust-held {origin}  a toggle that would have trusted `origin` came
+#            within 500 ms of the last change to what the address field
+#            shows, so it was not applied (D130). Untrusting is never held.
 #   trust.toml  beside navigator.toml: `version = 1`, then `trusted`, a
 #            list of origins as `trust-changed` writes them; an origin
 #            written another way, or repeated, is tidied quietly (D111);
@@ -6823,24 +6833,67 @@ def bar_items(ev, label):
 
 def shield_shown(items):
     """What the bar's page shows of the shield in a bar-rects answer:
-    "trusted" or "untrusted" for a visible shield, "none" when no shield
-    is visible, None when there was no answer at all."""
+    "trusted" or "untrusted" for a shield that can be clicked, "none" for
+    the greyed shield with nothing to trust (D121), "hidden" when no
+    shield is visible (which D121 rules out), None when there was no
+    answer at all."""
     if items is None:
         return None
     shown = [ub.split(" ", 1)[1] for ub, (_, visible) in items.items()
              if isinstance(ub, str) and ub.startswith("shield ") and visible is True]
-    return shown[0] if len(shown) == 1 else ("none" if not shown else f"several: {shown}")
+    return shown[0] if len(shown) == 1 else ("hidden" if not shown else f"several: {shown}")
+
+
+def shield_placed(items):
+    """D131 in a bar-rects answer: the visible shield lies inside the
+    address field's rect, in its left end (its left edge within 12 px of
+    the field's, and wholly in the field's left quarter), and every visible
+    button other than the shield ends left of the field. Returns (ok, what
+    was seen)."""
+    if not items:
+        return False, items
+    field = items.get("address-field", (None, None))[0]
+    shields = [r for ub, (r, v) in items.items() if isinstance(ub, str) and ub.startswith("shield ") and v is True]
+    if not (isinstance(field, list) and len(shields) == 1):
+        return False, (field, shields)
+    (fx, fy, fw, fh), (sx, sy, sw, sh) = field, shields[0]
+    inside = fx - 0.5 <= sx and sx + sw <= fx + fw + 0.5 and fy - 0.5 <= sy and sy + sh <= fy + fh + 0.5
+    at_left = sx - fx <= 12 and sx + sw <= fx + fw / 4
+    right = [ub for ub, (r, v) in items.items()
+             if v is True and isinstance(ub, str) and not ub.startswith("shield ")
+             and (ub.startswith("button#") or ub in BAR_BUTTONS) and isinstance(r, list) and r[0] + r[2] > fx + 0.5]
+    return inside and at_left and not right, {"field": field, "shield": shields[0], "right of the field": right}
+
+
+# The bar's buttons that carry a data-ub of their own (the rest are listed
+# as button#<id>).
+BAR_BUTTONS = {"downloads"}
 
 
 class TrustDrive:
-    """What a trust run's drive keeps between its steps: the live steps,
+    """What a trust run's drive keeps between its steps (`last`, the one
+    the run's drive made): the live steps,
     and whether the bar has answered a bar-rects step at all. Today's code
     has no such step, so after the first goes unanswered the rest are not
     waited for (each would only fail again, after WAIT seconds)."""
 
-    def __init__(self, st):
+    def __init__(self, st, clock=True):
+        """With `clock`, the shield's clock (D130) is stopped at once, so a
+        toggle is held or not by the steps that move it (past_hold), not
+        by how long the harness took."""
         self.st = st
         self.rects_answered = None
+        TrustDrive.last = self
+        if clock:
+            st.send("clock", 0)
+
+    def past_hold(self):
+        """Moves the shield's clock past the 500 ms after the last change
+        (D130), so the next click may trust; then waits for a bar-rects
+        step after it to be answered, since steps run in order and a real
+        click does not come through them."""
+        self.st.send("clock", 600)
+        self.rects("past the hold")
 
     def rects(self, label):
         """Sends ["bar-rects", label] and waits for its answer; returns the
@@ -6875,7 +6928,10 @@ class TrustDrive:
 
     def toggle(self, origin, trusted):
         """Sends the bar's toggle-trust and waits for it to be handled and for
-        the trust-changed it causes; returns that event's detail, or None."""
+        the trust-changed it causes; returns that event's detail, or None.
+        A toggle that trusts is sent past the hold (D130)."""
+        if trusted:
+            self.past_hold()
         msg = handled(self.st, "bar", TOGGLE)
         if not msg:
             return None
@@ -6932,6 +6988,7 @@ def scenario_trust_focus():
         # A real click on the shield, where the bar's page says it is.
         rect = (items or {}).get("shield untrusted", (None,))[0]
         seen["clicked"] = isinstance(rect, list) and len(rect) == 4
+        d.past_hold()
         t_toggle = seen["t toggle"] = time.time()
         if seen["clicked"]:
             bar = last_bar_rect(events(log))
@@ -7003,15 +7060,18 @@ def scenario_trust_focus():
     ev = events(steps_run(None, drive, data_dir=data, extra={"UB_TEST_SHELL": BASH}))
     label = "trust focus"
     tr = lambda d: (d or {}).get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
-    check(f"{label}: the empty view at launch has no shield (address trust null)",
+    check(f"{label}: the empty view at launch has nothing to trust (address trust null)",
           seen.get("empty") is not None and tr(seen["empty"]) is None, seen.get("empty"))
-    check(f"{label}: ... and the bar's page shows none", shield_shown(seen.get("empty shield")) == "none",
-          seen.get("empty shield"))
+    check(f"{label}: ... and the bar's page shows the shield greyed out, not hidden (D121)",
+          shield_shown(seen.get("empty shield")) == "none", seen.get("empty shield"))
     check(f"{label}: control: e1 was shown (selecting e2)", seen.get("a") is not None, seen.get("a"))
     check(f"{label}: a fresh profile trusts nothing: e1 (public.test) is untrusted",
           tr(seen.get("a")) == "untrusted", seen.get("a"))
     check(f"{label}: ... and the bar's page shows the shield as untrusted",
           shield_shown(seen.get("a shield")) == "untrusted", seen.get("a shield"))
+    ok, what = shield_placed(seen.get("a shield"))
+    check(f"{label}: the shield is inside the address field, at its left end, and no button is right of the field (D131)",
+          ok, what)
     check(f"{label}: nothing is written until the user toggles (no trust.toml)", seen.get("file before") is False,
           seen.get("file before"))
     check(f"{label}: control: the shield was clicked with the real mouse", seen.get("clicked") is True,
@@ -7040,10 +7100,12 @@ def scenario_trust_focus():
     check(f"{label}: e9, a local app by address (127.0.0.1), is untrusted by default",
           tr(seen.get("ip")) == "untrusted", seen.get("ip"))
     check(f"{label}: control: the terminal was shown", seen.get("terminal") is not None, seen.get("terminal"))
-    check(f"{label}: a terminal has no shield (address trust null)", tr(seen.get("terminal")) is None,
+    check(f"{label}: a terminal has nothing to trust (address trust null)", tr(seen.get("terminal")) is None,
           seen.get("terminal"))
-    check(f"{label}: ... and the bar's page shows none", shield_shown(seen.get("terminal shield")) == "none",
-          seen.get("terminal shield"))
+    check(f"{label}: ... and the bar's page shows the shield greyed out, not hidden (D121)",
+          shield_shown(seen.get("terminal shield")) == "none", seen.get("terminal shield"))
+    ok, what = shield_placed(seen.get("terminal shield"))
+    check(f"{label}: ... in the same place (D131)", ok, what)
     t_tt = seen.get("t terminal toggle")
     t_un = seen.get("t untrust")
     changed_t = [e["detail"] for e in ev if e["event"] == "trust-changed" and t_tt and t_un and t_tt <= e["t"] < t_un]
@@ -7251,6 +7313,169 @@ def scenario_trust_damaged():
               (s2["damaged"], s2["notices"], kept_trust(data), s2.get("e1")))
 
 
+def scenario_trust_hold():
+    """T9, D130, D121: a click just after a change can't trust. Run 1, with
+    the shield's clock stopped and moved only by the `clock` step: e1
+    (public.test) is shown; a real click on its shield at once is held
+    (trust-held, nothing trusted, no trust.toml), and so is one 499 ms
+    after the change; one 500 ms after it trusts. The click focusing e3
+    (the same origin, another address) is a change, and a click on the
+    shield at once untrusts: untrusting is never held; trusting again at
+    once is held. A local file has nothing to trust: its shield is greyed
+    out, and a toggle there changes nothing (D121). Run 2, on the real
+    clock: a page that changes its own address every 400 ms (pushState)
+    can't be trusted by any of eight clicks over about 3 s."""
+    reset_server_log()
+    label = "trust hold"
+    data = WORK / f"trust-hold-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", TRUST_A, "page"), ("e3", TRUST_B, "page")),
+                      ("e6", ("e5", file_page(), "page"), None)])
+    seen = {}
+
+    def click_shield(d, wid, what):
+        """A real click on the shield, where the bar's page says it is;
+        returns the time of the click and whether the shield was found."""
+        items = d.rects(what)
+        rect = next((r for ub, (r, v) in (items or {}).items()
+                     if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
+        t = time.time()
+        if not (isinstance(rect, list) and len(rect) == 4):
+            return t, False
+        bar = last_bar_rect(events(CURRENT.get("log")))
+        x, y = int(bar[0] + rect[0] + rect[2] / 2), int(bar[1] + rect[1] + rect[3] / 2)
+        xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
+        xdo("mousemove", "--window", wid, "600", "500")
+        return t, True
+
+    def toggled(t):
+        """The bar's toggle-trust handled after `t`, then what it did: the
+        detail of a trust-changed or trust-held after it, or None for
+        neither, decided once a later step (bar-rects) has been answered."""
+        msg = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust",
+                     "the shield's toggle-trust", after=t)
+        if not msg:
+            return "no toggle"
+        d = TrustDrive.last
+        d.rects(f"after the toggle at {msg['t']}")
+        ev = events(CURRENT.get("log"))
+        out = [(e["event"], e["detail"]) for e in ev if e["event"] in ("trust-changed", "trust-held") and e["t"] >= msg["t"]]
+        return out[0] if len(out) == 1 else out
+
+    def drive(st):
+        d = TrustDrive.last = TrustDrive(st)
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = d.select("e2", ["e1", "e3"])
+        if t is None:
+            return
+        seen["a"] = d.address(TRUST_A, t, "the bar to show e1")
+        t, seen["found"] = click_shield(d, wid, "e1, at the change")
+        seen["at once"] = toggled(t)
+        seen["file after held"] = (data / "trust.toml").exists()
+        st.send("clock", 499)
+        t, _ = click_shield(d, wid, "e1, 499 ms after the change")
+        seen["499"] = toggled(t)
+        st.send("clock", 1)
+        t, _ = click_shield(d, wid, "e1, 500 ms after the change")
+        seen["500"] = toggled(t)
+        # A change: the focus to e3, by a click; the clock stays stopped.
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        if logged(is_event("focus", page="e3"), "the click to focus e3", after=t):
+            seen["b"] = d.address(TRUST_B, t, "the bar to show e3")
+            t, _ = click_shield(d, wid, "e3, at the change")
+            seen["untrust at once"] = toggled(t)
+            t, _ = click_shield(d, wid, "e3, again at once")
+            seen["retrust at once"] = toggled(t)
+        t = d.select("e6", ["e5"])
+        if t is None:
+            return
+        f = logged(lambda e: e["event"] == "address" and e["detail"]["url"].startswith("file:")
+                   and e["detail"]["loading"] is False, "the bar to show the file page", after=t)
+        if f and bar_ran(f):
+            seen["file"] = f["detail"]
+            seen["file shield"] = d.rects("the file page")
+            d.past_hold()
+            seen["file toggle"] = toggled(st.send("bar", TOGGLE))
+        seen["file at end"] = trusted_origins(data)
+
+    steps_run(None, drive, data_dir=data)
+    tr = lambda d: d.get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
+    check(f"{label}: control: e1 was shown untrusted", tr(seen.get("a")) == "untrusted", seen.get("a"))
+    check(f"{label}: control: the shield was found and clicked", seen.get("found") is True, seen.get("found"))
+    check(f"{label}: a click at the change doesn't trust, and says why (trust-held)",
+          seen.get("at once") == ("trust-held", {"origin": PUBLIC_ORIGIN}), seen.get("at once"))
+    check(f"{label}: ... and writes nothing", seen.get("file after held") is False, seen.get("file after held"))
+    check(f"{label}: a click 499 ms after the change is held too",
+          seen.get("499") == ("trust-held", {"origin": PUBLIC_ORIGIN}), seen.get("499"))
+    check(f"{label}: a click 500 ms after the change trusts",
+          seen.get("500") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True}), seen.get("500"))
+    check(f"{label}: control: e3, the same origin, was shown trusted", tr(seen.get("b")) == "trusted", seen.get("b"))
+    check(f"{label}: untrusting at once after a change is never held",
+          seen.get("untrust at once") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": False}),
+          seen.get("untrust at once"))
+    check(f"{label}: ... but trusting again at once is",
+          seen.get("retrust at once") == ("trust-held", {"origin": PUBLIC_ORIGIN}), seen.get("retrust at once"))
+    check(f"{label}: a local file has nothing to trust (address trust null)",
+          seen.get("file") is not None and tr(seen.get("file")) is None, seen.get("file"))
+    check(f"{label}: ... its shield is greyed out, not hidden (D121)",
+          shield_shown(seen.get("file shield")) == "none", seen.get("file shield"))
+    check(f"{label}: ... and a toggle there changes nothing",
+          seen.get("file toggle") == [] and seen.get("file at end") == [], (seen.get("file toggle"), seen.get("file at end")))
+
+    # Run 2, on the real clock: the page's own 400 ms changes.
+    push = "https://public.test:8443/trust-push"
+    data = WORK / f"trust-hold-push-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", push, "page"), None)])
+    s2 = {}
+
+    def drive2(st):
+        d = TrustDrive.last = TrustDrive(st, clock=False)
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        t = d.select("e2", ["e1"])
+        if t is None:
+            return
+        if not logged(lambda e: e["event"] == "address" and e["detail"]["url"] == push + "?n=2", "the page's second pushState",
+                      after=t):
+            return
+        s2["pushing"] = True
+        items = d.rects("the pushing page")
+        rect = next((r for ub, (r, v) in (items or {}).items()
+                     if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
+        if not (isinstance(rect, list) and len(rect) == 4):
+            return
+        bar = last_bar_rect(events(CURRENT.get("log")))
+        x, y = int(bar[0] + rect[0] + rect[2] / 2), int(bar[1] + rect[1] + rect[3] / 2)
+        t0 = s2["t0"] = time.time()
+        for i in range(8):
+            # The subject, not a wait: eight clicks spread over about 3 s
+            # of the page changing its address, at no fixed phase of it.
+            watch_on(t0, 0.37 * i)
+            xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
+        s2["t1"] = time.time()
+        s2["toggles"] = wait_until(
+            lambda: len([e for e in events(CURRENT.get("log")) if e["event"] == "chrome-message"
+                         and e["detail"]["message"] == "ToggleTrust" and e["t"] >= t0]) >= 8,
+            "the eight clicks to arrive", files=[CURRENT.get("log")], alive=CURRENT.get("proc"))
+        d.rects("after the clicks")
+
+    ev = events(steps_run(None, drive2, data_dir=data))
+    t0, t1 = s2.get("t0"), s2.get("t1")
+    span = [e for e in ev if t0 and e["t"] >= t0]
+    clicks = [e for e in span if e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust"]
+    held = [e for e in span if e["event"] == "trust-held"]
+    changed = [e["detail"] for e in span if e["event"] == "trust-changed"]
+    pushes = [e for e in span if e["event"] == "address" and e["detail"]["url"].startswith(push + "?n=") and t1 and e["t"] <= t1]
+    check(f"{label}: control: the page changes its own address (pushState)", s2.get("pushing") is True, sorted(s2))
+    check(f"{label}: control: all eight clicks arrived, while the address kept changing",
+          len(clicks) == 8 and len(pushes) >= 6, (len(clicks), len(pushes)))
+    check(f"{label}: a page that changes its address every 400 ms can't be trusted: every click is held",
+          changed == [] and len(held) == 8 and trusted_origins(data) is None, (changed, len(held), trusted_origins(data)))
+
+
 SCENARIOS = {
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
@@ -7304,6 +7529,7 @@ SCENARIOS = {
     "trust-focus": scenario_trust_focus,
     "trust-relaunch": scenario_trust_relaunch,
     "trust-damaged": scenario_trust_damaged,
+    "trust-hold": scenario_trust_hold,
 }
 
 
