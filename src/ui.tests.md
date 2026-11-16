@@ -658,11 +658,10 @@ fn unpairing_the_selected_pair_keeps_its_left_selected() {
 ### New pages from a page
 
 A new page goes in a new row right after its opener's row, in its folder,
-with the id it was given and the address: from the right half of a pair
-too. Gone to, it is selected and focused; not gone to, the selection stays
-where it was. An opener that is gone changes nothing. This fails if the
-row goes anywhere else, takes another folder or id, or the selection
-follows a row the user wasn't taken to.
+with the id it was given and the address, selected and focused: from the
+right half of a pair too, and the right row however many there are. An
+opener that is gone changes nothing. This fails if the row goes anywhere
+else, takes another folder or id, or isn't the one selected.
 
 ```rust
 #[test]
@@ -670,7 +669,7 @@ fn a_new_page_goes_in_a_row_after_its_opener() {
     let mut n = sample();
     assert!(n.select("r4"));
     let id = n.ids().take();
-    assert!(n.open_after("e2", id.clone(), "https://new.example/", true));
+    assert!(n.open_after("e2", id.clone(), "https://new.example/"));
     let new = n.rows()[2].clone();
     assert_eq!(row_ids(&n)[..2], ["r1", "r2"]);
     assert_eq!(row_ids(&n)[3..], ["r3", "r4"]);
@@ -679,14 +678,9 @@ fn a_new_page_goes_in_a_row_after_its_opener() {
     assert_eq!(n.selected(), Some(new.id.as_str()));
     assert_eq!(focused(&n), Some(id));
 
-    let waiting = n.ids().take();
-    assert!(n.open_after("p2", waiting.clone(), "https://wait.example/", false));
-    assert_eq!(n.rows().last().map(|r| r.left.id.clone()), Some(waiting));
-    assert_eq!(n.selected(), Some(new.id.as_str()), "a row not gone to leaves the selection");
-
     let before = row_ids(&n);
     let lost = n.ids().take();
-    assert!(!n.open_after("gone", lost, "https://lost.example/", true));
+    assert!(!n.open_after("gone", lost, "https://lost.example/"));
     assert_eq!(row_ids(&n), before);
     assert_eq!(n.selected(), Some(new.id.as_str()));
 }

@@ -316,11 +316,11 @@ impl Navigator {
 ### New pages from a page
 
 A new page a page opens (D126) goes in a new single row right after the
-row of the page that opened it, its opener, in the same folder: shown at
-once, selected and focused, when the user goes to it (`go`), and otherwise
-left where it is, unselected, so that it waits. A page opened by script
-gets its view before main knows where it goes, so its id is taken first,
-from `ids`, and given to `open_after` later; the row's id is taken then. `open_after` returns false, changing nothing, if the opener is gone.
+row of the page that opened it, its opener, in the same folder, and is
+shown at once: selected and focused. A new page gets its view before main
+knows where it goes, so its id is taken first, from `ids`, and given to
+`open_after` later; the row's id is taken then. `open_after` returns
+false, changing nothing, if the opener is gone.
 
 ```rust
 impl Navigator {
@@ -328,15 +328,13 @@ impl Navigator {
         self.next.clone()
     }
 
-    pub fn open_after(&mut self, opener: &str, page: String, url: &str, go: bool) -> bool {
+    pub fn open_after(&mut self, opener: &str, page: String, url: &str) -> bool {
         let Some(i) = self.row_of(opener) else { return false };
         let id = self.new_id();
         let left = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page };
         let folder = self.rows[i].folder.clone();
         self.rows.insert(i + 1, Row { id: id.clone(), folder, left, right: None });
-        if go {
-            self.selected = Some((id, Side::Left));
-        }
+        self.selected = Some((id, Side::Left));
         true
     }
 }

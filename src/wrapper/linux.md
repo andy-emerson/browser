@@ -42,7 +42,7 @@ use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use untitled::ui::Rect;
-use webkit2gtk::{ContextMenuExt, HitTestResultExt, SettingsExt, WebViewExt};
+use webkit2gtk::{SettingsExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use super::FullScreen;
@@ -341,31 +341,6 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
     view.webview().connect_button_press_event(move |_, _| {
         on();
         glib::Propagation::Proceed
-    });
-}
-```
-
-## Open Link in New Row
-
-D126: from the right-click menu over a link, the user can open the link in
-a new row without going to it. WebKitGTK builds the menu and emits the
-view's `context-menu` signal with it and what is under the pointer, before
-showing it. Over a link, the handler puts "Open Link in New Row" first, as
-browsers put their "open in a new tab": a menu item of WebKit's made from
-an action of our own, which, when chosen, reports the link's address.
-WebKit's own items stay as they are. The handler returns `false`, so
-WebKit shows the menu.
-
-```rust
-pub fn on_open_in_new_row(view: &WebView, on: impl Fn(String) + 'static) {
-    let on = Rc::new(on);
-    view.webview().connect_context_menu(move |_, menu, _, hit| {
-        let Some(url) = hit.link_uri().filter(|_| hit.context_is_link()) else { return false };
-        let action = gio::SimpleAction::new("open-in-new-row", None);
-        let (on, url) = (on.clone(), url.to_string());
-        action.connect_activate(move |_, _| on(url.clone()));
-        menu.prepend(&webkit2gtk::ContextMenuItem::from_gaction(&action, "Open Link in New Row", None));
-        false
     });
 }
 ```

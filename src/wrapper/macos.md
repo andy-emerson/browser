@@ -206,19 +206,6 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 }
 ```
 
-## Open Link in New Row
-
-Not built on macOS. WKWebView offers its link menu to change only to the
-view's own class (`willOpenMenu:withEvent:`, an `NSView` method), and the
-class is wry's (`WryWebView`), which doesn't override it; no delegate is
-told of the menu, so the front piece of D124 can't reach it. The link's
-address isn't given to the menu either. `on_open_in_new_row` does nothing,
-and the menu is WebKit's own.
-
-```rust
-pub fn on_open_in_new_row(_view: &WebView, _on: impl Fn(String) + 'static) {}
-```
-
 ## Keeping the focus
 
 Not done on macOS: `set_focusable` does nothing. Whether a `WKWebView` may

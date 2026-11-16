@@ -21,9 +21,8 @@ platform (D49). Each platform's document takes these in this order:
 - **building a content view**, with the engine's report of the main
   frame's load where it gives one, and a new page's view built for the
   page that opened it (`created`);
-- which view was **clicked**, the **link menu**'s "Open Link in New Row"
-  (D126), keeping the **focus** on one view, and refusing **drags** from
-  outside a trusted view;
+- which view was **clicked**, keeping the **focus** on one view, and
+  refusing **drags** from outside a trusted view;
 - the **content rules**: compiling the local-network guard's
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view;
@@ -53,8 +52,7 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`,
-`on_open_in_new_row`, `guard_drags`,
+(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
@@ -153,8 +151,6 @@ What a page's view or shell reports:
 - `FullScreen`: a page went full screen or left it (`FullScreen`, above).
 - `Closed`: the page closed its window (`window.close()`), which the
   engine allowed (D113).
-- `OpenInNewRow`: the user chose "Open Link in New Row" on a link in the
-  page, with the link's address (D126).
 - `PtyOutput`: a shell wrote output.
 - `PtyExited`: a shell ended, or couldn't start.
 
@@ -169,7 +165,6 @@ pub enum ViewEvent {
     Title(String),
     FullScreen(FullScreen),
     Closed,
-    OpenInNewRow(String),
     PtyOutput(Vec<u8>),
     PtyExited(Ended),
 }
@@ -493,8 +488,7 @@ then leaves the decision to WebKit's default, which allows it.
 Then the platform builds the view (`wrapper::build_content`), with what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
-in the navigator (`ui.md`). Last, clicks on the view are reported, and so
-is the user's choice of "Open Link in New Row".
+in the navigator (`ui.md`). Last, clicks on the view are reported.
 
 ```rust
 pub fn build_content_view(
@@ -518,15 +512,15 @@ pub fn build_content_view(
         nav.borrow_mut().cancel();
     })?;
     report_clicks(&view, to);
-    report_open_in_new_row(&view, to);
     Ok(view)
 }
 ```
 
 A page opens a new page only on the user's click: WebKit refuses one asked
 for without the user's action before any handler hears of it (D20). One it
-allows is the page asking for a new page, which opens at once as a new row
-(D126). Neither engine says whether the new page keeps its link to its
+allows is the page asking for a new page, or the user choosing WebKit's
+own "Open Link in New Window" from the link menu (D142), and opens at once
+as a new row (D126). Neither engine says whether the new page keeps its link to its
 opener, so every one is built on its opener (`build_content`), which keeps
 the link wherever the page asked for it, and the engine cuts it wherever
 the page didn't (a `target=_blank` link, `noopener`). WebKit needs the new
@@ -669,18 +663,6 @@ view's key, so `main.rs` can move the focus to it (D38).
 fn report_clicks(view: &WebView, to: &ViewSender) {
     let to = to.clone();
     crate::wrapper::on_click(view, move || to.send(ViewEvent::Clicked));
-}
-```
-
-The link menu's "Open Link in New Row" (D126) is the platform's
-(`wrapper::on_open_in_new_row`); the user's choice of it is sent to the
-event loop as `OpenInNewRow`, with the link's address and the view's key,
-so `main.rs` can put the link in a new row that waits.
-
-```rust
-fn report_open_in_new_row(view: &WebView, to: &ViewSender) {
-    let to = to.clone();
-    crate::wrapper::on_open_in_new_row(view, move |url| to.send(ViewEvent::OpenInNewRow(url)));
 }
 ```
 

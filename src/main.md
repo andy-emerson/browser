@@ -735,8 +735,7 @@ page's address. A title
 change is recorded the same way as an address. A refusal is shown in the
 bar only if the page it came from is focused. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
-`page_closed`, and the user's "Open Link in New Row" to `open_in_new_row`
-(under "New pages").
+`page_closed`.
 
 ```rust
 impl Browser {
@@ -753,7 +752,6 @@ impl Browser {
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Closed => self.page_closed(id),
-            ViewEvent::OpenInNewRow(url) => self.open_in_new_row(id, &url),
             ViewEvent::Title(title) => {
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
@@ -1173,7 +1171,8 @@ fn spawn_shell(id: &str, to: &wrapper::ViewSender) -> Option<Pty> {
 ## New pages
 
 A page asks for a new page on the user's click (D126): a `target=_blank`
-link, `window.open`, a sign-in window. Each content view's new-window
+link, `window.open`, a sign-in window; and so does WebKit's own "Open Link
+in New Window" in the link menu (D142). Each content view's new-window
 handler is `Maker::new_window`, for the page `opener`. It builds the new
 page's view on the opener's (`Maker::content_view` with what the engine
 gave, `features`), with a new id from the navigator's own counter and a
@@ -1217,7 +1216,7 @@ impl Browser {
     fn adopt(&mut self) {
         let born = std::mem::take(&mut *self.maker.born.borrow_mut());
         for b in born {
-            if !self.ui.rows.open_after(&b.opener, b.page.clone(), &b.url, true) {
+            if !self.ui.rows.open_after(&b.opener, b.page.clone(), &b.url) {
                 testlog::event!("new-window-refused", { "entry": b.opener, "url": b.url });
                 continue;
             }
@@ -1234,27 +1233,6 @@ impl Browser {
             testlog::event!("entry-opened", { "entry": b.page, "kind": "page" });
         }
         self.apply();
-    }
-}
-```
-
-The user's "Open Link in New Row" (D126) puts the link in a new row right
-after the page's, which waits: it isn't shown, so nothing opens it until
-the user selects it, and selecting it loads the address as a saved page's
-(`open_page`). The address is checked as a typed one is, first
-(`refused_for_user`).
-
-```rust
-impl Browser {
-    fn open_in_new_row(&mut self, id: &str, url: &str) {
-        testlog::event!("open-in-new-row", { "entry": id, "url": url });
-        if self.refused_for_user(url) {
-            return;
-        }
-        let page = self.maker.ids.take();
-        if self.ui.rows.open_after(id, page, url, false) {
-            self.apply();
-        }
     }
 }
 ```
