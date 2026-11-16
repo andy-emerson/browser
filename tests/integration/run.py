@@ -4000,6 +4000,13 @@ PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not l
 # Human ruled (D143): followed as the engine's, so that check is made on
 # macOS only.
 DROPPED_TITLE = "T4 dropped file"
+NOT_AN_ADDRESS = "Not an address. Type a web address, such as example.com"
+SCRIPT_REFUSED = "Refused: a typed address can't run a script"
+# The launcher page's test-hooks drag listener (src/wrapper/mod.md,
+# `launcher_test_hooks`): at load it sends {"type":"test-drag-hook"}, and on
+# any drag event it sees, {"type":"test-saw-drag"}; neither is a launcher
+# message, so each is logged as ipc-dropped with its length.
+LAUNCHER_HOOK_LEN = len('{"type":"test-drag-hook"}')
 
 
 def dropped_file():
@@ -4041,10 +4048,14 @@ def scenario_outside_drops():
     - a page that takes drops (/drop-target, e1: it calls preventDefault on
       dragover and drop) gets all four, the native file as a file, by its
       name and size, and stays: no load;
-    - a page that takes none (/drop-none, e3) follows the engine (D144,
-      which changed D97): the text leaves it as it is, and the link opens
-      there (what WebKit makes of a dropped file varies here between runs,
-      so it is reported, not checked),
+    - (D144) the page that takes drops gets the link dropped again, and a
+      click on its own link to that same address still opens it;
+    - a page that takes none (/drop-none, e3) is left as it is (D97,
+      D144): the text does nothing, and the link's navigation, which
+      WebKit asks for, is refused, for exactly that address, so nothing
+      commits; a file:// navigation WebKit asks for is refused too, and
+      what it does otherwise with a dropped file is reported; then the
+      same address typed in the bar still opens there;
       by WebKit's own navigation (no code of ours), and nothing more comes
       of them in a quiet span after the last;
     - a native file dropped on a launcher (New's empty row, our own view, e7 in
@@ -4059,7 +4070,13 @@ def scenario_outside_drops():
       file); a link dragged from a page (http://localhost:8080/bright) and
       text that is an address (localhost:8080/red) each open in their
       launcher's row, as typed; a folder opens there as WebKit shows it (a
-      content view, and its file:// URL allowed).
+      content view, and its file:// URL allowed); text that isn't an
+      address, a javascript: link and an over-long URL are refused there,
+      each with its reason in the bar, and the launcher stays.
+    - The launcher's page never sees a drag: in a test-hooks build it holds
+      a listener that sends a message no launcher message parses
+      (ipc-dropped) on any dragenter, dragover or drop, and another once at
+      load, the control that the listener is there.
     Rows from the file: e2 (e1, /drop-target), e4 (e3, /drop-none); New's
     terminal is e5 in e6, the launcher e7 in e8."""
     if not DRAG_SOURCE.exists():
@@ -4115,7 +4132,8 @@ def scenario_outside_drops():
             # folder.
             items = {"text": (so[0] + 100, so[1] + 20), "file": (so[0] + 100, so[1] + 60),
                      "link": (so[0] + 60, so[1] + 100), "address": (so[0] + 100, so[1] + 140),
-                     "served": (so[0] + 60, so[1] + 180), "native": (fo[0] + 200, fo[1] + 20),
+                     "served": (so[0] + 60, so[1] + 180), "js": (so[0] + 100, so[1] + 220),
+                     "long": (so[0] + 100, so[1] + 260), "native": (fo[0] + 200, fo[1] + 20),
                      "natives": (fo[0] + 200, fo[1] + 60), "folder": (fo[0] + 200, fo[1] + 100)}
 
             def to(x, y):
@@ -4160,12 +4178,22 @@ def scenario_outside_drops():
                 drags("page", 300, 600)
                 wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 4,
                            "the page to report the four drops")
-            # 5. Onto a web page that takes none (T4, D144), once selected
-            # and loaded. The link opens there, so the native file's drag
-            # waits for its page (WebKit's error page: example.invalid
-            # doesn't resolve) to finish loading, and lands on a loaded
-            # page. Watched 5 s from the end of the last drag, so anything
-            # after it is seen.
+                # D144: the link again, the last drop, so a mark of it (if
+                # any) is left; then a click on the page's own link to the
+                # same address (at the page's top left) must still open it.
+                drags("page-again", 300, 600, kinds=("link",))
+                wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 5,
+                           "the page to report the link dropped again")
+                seen["e1_click"] = time.time()
+                xdo("mousemove", *map(str, to(100, 44 + 30)), "click", "1")
+                wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "https://example.invalid/outside",
+                         "e1 to open its own link, clicked", after=seen["e1_click"])
+            # 5. Onto a web page that takes none (T4, D97, D144), once
+            # selected and loaded. The native file's drag waits for the
+            # link's navigation to be refused. Watched 5 s from the end of
+            # the last drag, so anything after it is seen; then the link's
+            # address is typed in the bar, and must open in e3.
             if handled(st, "pane", {"type": "select", "row": "e4"}) and wait_for(before, loaded("e3"), "e3 to load"):
                 def e3_finished(url, what, after):
                     return wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
@@ -4173,12 +4201,16 @@ def scenario_outside_drops():
                 drags("no-zone", 300, 600, kinds=("text", "file"))
                 t = time.time()
                 drags("no-zone", 300, 600, kinds=("link",))
-                e3_finished("https://example.invalid/outside", "the dropped link's page (WebKit's error page) in e3", t)
+                wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == "e3"
+                         and e["detail"]["url"] == "https://example.invalid/outside", "the dropped link's navigation "
+                         "in e3", after=t)
                 drags("no-zone", 300, 600, kinds=("native",))
                 screenshot("drops-no-zone")
                 seen["no_zone_quiet"] = time.time()
                 watch_on(seen["no_zone_quiet"], 5.0)
                 seen["no_zone_end"] = time.time()
+                st.send("bar", {"type": "navigate", "input": "https://example.invalid/outside"})
+                e3_finished("https://example.invalid/outside", "the typed link to open in e3", seen["no_zone_end"])
             # 6. Onto New's launcher (T4, D97, D118): the native file only, once
             # the launcher's page is ready; then its page is waited for.
             t = time.time()
@@ -4254,6 +4286,14 @@ def scenario_outside_drops():
                 wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == got[0]
                          and e["detail"]["url"].startswith(folder_url), "the dropped folder's navigation")
                 screenshot("drops-launcher-folder")
+            # 11. Drops the launcher refuses, each with its reason in the bar.
+            got = launcher("refused")
+            if got:
+                for kind, notice in (("text", NOT_AN_ADDRESS), ("js", SCRIPT_REFUSED), ("long", NOT_AN_ADDRESS)):
+                    t = time.time()
+                    drags("launcher-refused", 300, 600, kinds=(kind,))
+                    wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == notice,
+                             f"the bar's notice for the refused {kind} drop", after=t)
             seen["launchers_end"] = time.time()
             # Nothing may reach the bar from the drops: watched 37 s from the
             # last Return on the address field (54ff932: at least 37 s of
@@ -4284,7 +4324,7 @@ def scenario_outside_drops():
     effects = dict(zip(names, [e for _, e in ends])) if len(ends) == len(names) else {}
     item_ids = {"text": "s-text", "file": "s-file", "link": "s-link", "native": "s-native-file",
                 "natives": "s-native-files", "folder": "s-native-folder", "address": "s-address",
-                "served": "s-served-link"}
+                "served": "s-served-link", "js": "s-js", "long": "s-long"}
     refused = [(e["detail"].get("view"), e["t"]) for e in ev if e["event"] == "drag-refused"]
     from urllib.parse import parse_qs, urlsplit
     drops = [{k: v[0] for k, v in parse_qs(urlsplit(e["path"]).query, keep_blank_values=True).items()}
@@ -4296,18 +4336,22 @@ def scenario_outside_drops():
     want = [(v, k) for v in ["bar", "terminal", "pane", "page"] for k in ["text", "file", "link", "native"]] \
         + [("no-zone", k) for k in ["text", "file", "link", "native"]] \
         + [("launcher", "native"), ("launcher-many", "natives"), ("launcher-link", "served"),
-           ("launcher-address", "address"), ("launcher-folder", "folder")]
-    check("outside drops: control: all twenty-five drags were made (text, a file URI, a link and a native file onto "
-          "each trusted view, onto a page with a drop zone and one without; the native file, three files, a link, "
-          "an address and a folder onto launchers)",
+           ("launcher-address", "address"), ("launcher-folder", "folder"), ("launcher-refused", "text"),
+           ("launcher-refused", "js"), ("launcher-refused", "long")]
+    want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
+    check("outside drops: control: all twenty-nine drags were made (text, a file URI, a link and a native file onto "
+          "each trusted view, onto a page with a drop zone, then the link again, and one without; the native file, "
+          "three files, a link, an address, a folder, and three to refuse onto launchers)",
           names == want, seen)
     check("outside drops: control: the source saw each drag end, of the item meant (text, file URI, link, native file)",
           [i for i, _ in ends] == [item_ids[k] for _, k in names], (ends, names))
     check("outside drops: control: the text, the file URI and the link dragged onto a web page reached it",
-          len(drops) == 4 and drops[0].get("text") == "outside-text"
+          len(drops) == 5 and drops[0].get("text") == "outside-text"
           and all("text/uri-list" in d.get("types", "").split(",") for d in drops[1:3]), drops)
     # The claim (T8, D7, D45): our own views refuse.
-    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
+    # (The address typed on purpose after the drops on /drop-none is left out.)
+    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
+                and e["t"] < seen.get("no_zone_end", float("inf"))]
     check("nothing dropped on the address field reaches the bar (Return sends none of the text, file or link)",
           not any(x in m for m in bar_msgs for x in ["outside-text", "/etc/hostname", str(dropped), "example.invalid"]),
           bar_msgs)
@@ -4325,7 +4369,7 @@ def scenario_outside_drops():
     # macOS only (D143): WebKitGTK gives no page a dropped file (see the
     # note above DROPPED_TITLE), which is the engine's, followed. On Linux
     # what the page saw is reported instead.
-    file_drop = drops[3] if len(drops) == 4 else {}
+    file_drop = drops[3] if len(drops) == 5 else {}
     if sys.platform == "darwin":
         check("T4: a native file dropped on a page that takes drops reaches it as a file, by its name and size",
               file_drop.get("files") == f"{dropped.name}:{dropped_size}", (file_drop, f"{dropped.name}:{dropped_size}"))
@@ -4333,14 +4377,24 @@ def scenario_outside_drops():
         print("     (skipped on Linux: WebKitGTK withholds dropped files from pages, D143, webkit.org/b/271957) "
               f"T4: a native file dropped on a page that takes drops reaches it as a file; the page saw {file_drop}")
     page_t0 = window.get("page/text", (None,))[0]
-    e1_after = [e["detail"] for e in ev if page_t0 is not None and e["t"] >= page_t0
+    e1_click = seen.get("e1_click")
+    e1_after = [e["detail"] for e in ev if page_t0 is not None and e1_click is not None and page_t0 <= e["t"] < e1_click
                 and e["event"] in ("page-load", "navigation") and e["detail"].get("entry") == "e1"]
-    check("T4: the page that takes drops stays: no load or navigation of e1 from its first drop to the run's end",
-          page_t0 is not None and e1_after == [], e1_after)
+    check("T4: the page that takes drops stays: no load or navigation of e1 from its first drop to the click",
+          page_t0 is not None and e1_click is not None and e1_after == [], e1_after)
+    check("T4: the page that takes drops gets the link dropped again (D144: its drop isn't stopped)",
+          len(drops) == 5 and "text/uri-list" in drops[4].get("types", "").split(","), drops)
+    link = "https://example.invalid/outside"
+    e1_clicked = [e["detail"] for e in ev if e1_click is not None and e["t"] >= e1_click
+                  and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation")]
+    check("T4: after the link was dropped on the page that takes drops, a click on its own link to the same address "
+          "still opens it (allowed, and committed in e1)",
+          {"entry": "e1", "url": link, "decision": "Allow"} in e1_clicked
+          and any(d.get("started") is True and d.get("url") == link for d in e1_clicked), e1_clicked)
 
-    # T4 (D144, which changed D97): a page without a drop zone follows the
-    # engine. A drop's navigation can come after the next drag has begun,
-    # so the drops are matched to e3's navigations by order, not by window.
+    # T4 (D97, D144): a page without a drop zone is left as it is. A drop's
+    # navigation can come after the next drag has begun, so the windows
+    # run from the first drop to the end of the quiet span.
     nz_t0 = window.get("no-zone/text", (None,))[0]
     nz_file = window.get("no-zone/file", (None,))[0]
     nz_end = seen.get("no_zone_end")
@@ -4349,35 +4403,28 @@ def scenario_outside_drops():
     else:
         def e3(a, b=None):
             return [e for e in ev if e["detail"].get("entry") == "e3" and e["t"] >= a and (b is None or e["t"] < b)]
-        allowed = lambda es: [e["detail"]["url"] for e in es
-                              if e["event"] == "navigation" and e["detail"].get("decision") == "Allow"]
-        check("T4: text dropped on a page that takes no drops leaves it as it is (no navigation of e3 before the "
-              "next drag)", allowed(e3(nz_t0, nz_file)) == [], allowed(e3(nz_t0, nz_file)))
-        # Only the link is checked. What WebKit makes of a file dropped on
-        # this http page varies from run to run here, with nothing of ours
-        # in the way (no navigation is refused): the native file has opened
-        # in some runs and in others asked for no navigation at all, though
-        # its source was told the drop was copied; the file URI a web page
-        # offers (the source page's second item) has asked to navigate,
-        # allowed and never committed, or not asked. Both are reported.
-        link = "https://example.invalid/outside"
-        navs = allowed(e3(nz_t0, nz_end))
+        navs = [e["detail"] for e in e3(nz_t0, nz_end) if e["event"] == "navigation"]
+        allowed = [n["url"] for n in navs if n.get("decision") == "Allow"]
+        refused = [n["url"] for n in navs if n.get("decision") != "Allow"]
         committed = [e["detail"]["url"] for e in e3(nz_t0, nz_end) if e["event"] == "page-load" and e["detail"]["started"]]
-        check("T4: a link dropped on a page that takes no drops opens there, as WebKit does (D144): e3's navigation "
-              "to it is allowed, once", navs.count(link) == 1, navs)
-        check("T4: a link dropped on a page that takes no drops loads there: e3 commits its address (with WebKit's "
-              "own error page, as example.invalid doesn't resolve) and finishes",
-              link in committed and any(e["event"] == "page-load" and not e["detail"]["started"]
-                                         and e["detail"]["url"] == link for e in e3(nz_t0, nz_end)), committed)
-        refused = [e["detail"]["url"] for e in e3(nz_t0, nz_end)
-                   if e["event"] == "navigation" and e["detail"].get("decision") != "Allow"]
-        check("T4: no navigation of e3 is refused during the drops (nothing of ours stops one)", refused == [], refused)
-        print(f"     (reported, not checked) on the page that takes no drops, other navigations allowed: "
-              f"{[u for u in navs if u != link]}; commits: {committed}; the native file opened: {dropped_url in committed}")
-        later = [e["detail"] for e in e3(nz_end) if e["event"] == "page-load"
-                 or (e["event"] == "navigation" and e["detail"].get("decision") == "Allow")]
-        check("T4: nothing more comes of those drops: no load or allowed navigation of e3 after the quiet span",
-              later == [], later)
+        check("T4: text dropped on a page that takes no drops leaves it as it is (no navigation of e3 before the "
+              "next drag)", not [e for e in e3(nz_t0, nz_file) if e["event"] == "navigation"],
+              [e["detail"] for e in e3(nz_t0, nz_file) if e["event"] == "navigation"])
+        check("T4: a link dropped on a page that takes no drops leaves it as it is: no navigation of e3 allowed and "
+              "nothing committed, from the first drop to the end of the quiet span", allowed == [] and committed == [],
+              (allowed, committed))
+        check("T4: the dropped link's navigation, which WebKit asks for, is refused, once, for exactly that address",
+              refused.count(link) == 1, refused)
+        files = [dropped_url, "file:///etc/hostname"]
+        check("T4: nothing but the dropped addresses is refused in e3 (the link's, and a dropped file's if WebKit "
+              "asks to open it)", set(refused) <= {link, *files}, refused)
+        print(f"     (reported, not checked) on the page that takes no drops, WebKit asked to open the dropped files: "
+              f"{[u for u in files if u in refused]} (each refused); navigations: {navs}")
+        typed_t = nz_end
+        typed = [e["detail"] for e in e3(typed_t) if e["event"] in ("page-load", "navigation")]
+        check("T4: the same address typed in the bar afterwards still opens in e3 (allowed, and committed)",
+              {"entry": "e3", "url": link, "decision": "Allow"} in typed
+              and any(d.get("started") is True and d.get("url") == link for d in typed), typed)
     print(f"     (reported, not checked) the source's dropEffect on the page without a drop zone: "
           f"{[(k, effects.get(('no-zone', k))) for k in item_ids]}")
     check("T4: the page that takes no drops was asked for once (no reload)",
@@ -4419,7 +4466,7 @@ def scenario_outside_drops():
           and saved_e8[0].get("url") == dropped_url and saved_e8[0].get("kind") == "page", saved_e8 or saved_rows)
     # T4 (D143): more drops on launchers.
     launchers = seen.get("launchers", {})
-    order = ["many", "link", "address", "folder"]
+    order = ["many", "link", "address", "folder", "refused"]
     starts = {n: launchers[n][2] for n in order if n in launchers}
 
     def until(name):
@@ -4488,6 +4535,29 @@ def scenario_outside_drops():
               any(n["url"].startswith(folder_url) and n.get("decision") == "Allow" for n in navs), navs)
         print(f"     (reported, not checked) the folder's loads: {loads_of(entry, a, None)}; saved: "
               f"{(saved_by_row.get(row) or {}).get('left')}")
+    if "refused" in launchers:
+        entry, row, a = launchers["refused"]
+        b = seen.get("launchers_end")
+        notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
+                   and (b is None or e["t"] < b) and e["detail"]["notice"]]
+        check("T4: drops the launcher refuses each say why in the bar, in order: text that isn't an address, a "
+              "javascript: link, an over-long URL", notices == [NOT_AN_ADDRESS, SCRIPT_REFUSED, NOT_AN_ADDRESS],
+              notices)
+        js = [e["detail"] for e in ev if e["event"] == "navigation" and e["t"] >= a and e["detail"].get("user") is True]
+        check("T4: the javascript: link dropped on the launcher is refused by the policy as typed (Refuse(Script))",
+              len(js) == 1 and js[0]["url"].startswith("javascript:") and js[0]["decision"] == "Refuse(Script)", js)
+        check("T4: the launcher that refused them stays a launcher (no content view built for it)",
+              opened_as(entry, a) == ["launcher"], opened_as(entry, a))
+        saved = (saved_by_row.get(row) or {}).get("left") or {}
+        check("T4: navigator.toml still records it as a launcher (a page with no address)",
+              saved.get("id") == entry and saved.get("url") == "" and saved.get("kind") == "page", saved)
+    # The launcher's page never sees a drag (test-hooks listener, above).
+    hook = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped" and e["detail"]["page"] == "/launcher.html"]
+    n_launchers = len([e for e in ev if e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher"])
+    check("T4: control: every launcher's page has the test-hooks drag listener (it said so once at load)",
+          n_launchers > 0 and hook.count(LAUNCHER_HOOK_LEN) == n_launchers, (hook, n_launchers))
+    check("T4: no launcher's page ever saw a drag event (no other message from it was dropped)",
+          [h for h in hook if h != LAUNCHER_HOOK_LEN] == [], hook)
     print(f"     (reported, not checked) the source's dropEffect: on the page with a drop zone "
           f"{[effects.get(('page', k)) for k in item_ids]}, on the launcher {effects.get(('launcher', 'native'))}; "
           f"drag-refused by the launcher during its drop: "

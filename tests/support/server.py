@@ -240,11 +240,14 @@ let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' 
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
-    # A drop zone: reports a drop as /report/drop?types=<its types,
+    # A drop zone, with its own link at the top left to the address the
+    # tests drag as a link: reports a drop as /report/drop?types=<its types,
     # comma-separated>&text=<its text/plain>&files=<each dropped file as
     # name:size, comma-separated>.
     "/drop-target": """<!doctype html><title>drop target</title>
-<style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
+<style>html, body { margin: 0; height: 100%; background: #dfd; }
+#l { position: fixed; left: 0; top: 0; width: 200px; height: 60px; display: block; }</style>
+<a id="l" href="https://example.invalid/outside">its own link</a><script>
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
@@ -254,7 +257,9 @@ document.addEventListener('drop', (e) => {
 });
 </script>""",
     # A page that takes no drops (no drag or drop listener), for M4 T4
-    # (D97): whatever is dropped on it must leave it as it is.
+    # (D97, D144): text dropped on it does nothing, and the navigation
+    # WebKit asks for to a link or file dropped on it is refused, for that
+    # address only.
     "/drop-none": """<!doctype html><title>drop none</title>
 <style>html, body { margin: 0; height: 100%; background: #fdd; }</style>""",
     # Plain pages of one colour, so the divider's position can be read from

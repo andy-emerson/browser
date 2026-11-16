@@ -33,7 +33,9 @@
 //! `s-native-folder` drags the folder `SPIKE_FOLDER` (default `/tmp`), each
 //! as the first does. The page has two more items under its link: text
 //! that is an address, `localhost:8080/red` (`s-address`), and a link to
-//! `http://localhost:8080/bright` (`s-served-link`).
+//! `http://localhost:8080/bright` (`s-served-link`); and two a page offers
+//! as links (`text/uri-list` and `text/plain`): a `javascript:` URL
+//! (`s-js`) and a URL over 8 KiB (`s-long`).
 
 use std::time::{Duration, Instant};
 
@@ -59,6 +61,8 @@ div,a{display:block;height:40px;line-height:40px;padding:0 8px;box-sizing:border
 <a id="s-link" href="https://example.invalid/outside">outside link</a>
 <div id="s-address" draggable="true">outside address</div>
 <a id="s-served-link" href="http://localhost:8080/bright">outside served link</a>
+<div id="s-js" draggable="true">outside javascript link</div>
+<div id="s-long" draggable="true">outside long url</div>
 <script>
 document.getElementById("s-text").addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "outside-text"));
 document.getElementById("s-file").addEventListener("dragstart", (e) => {
@@ -66,6 +70,12 @@ document.getElementById("s-file").addEventListener("dragstart", (e) => {
   e.dataTransfer.setData("text/plain", "file:///etc/hostname");
 });
 document.getElementById("s-address").addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "localhost:8080/red"));
+for (const [id, uri] of [["s-js", "javascript:void(document.title='dropped')"], ["s-long", "https://a.example/" + "a".repeat(9000)]]) {
+  document.getElementById(id).addEventListener("dragstart", (e) => {
+    e.dataTransfer.setData("text/uri-list", uri);
+    e.dataTransfer.setData("text/plain", uri);
+  });
+}
 document.addEventListener("dragend", (e) => window.ipc.postMessage(JSON.stringify({ ev: "source-dragend", id: e.target.id, dropEffect: e.dataTransfer.dropEffect })));
 window.ipc.postMessage(JSON.stringify({ ev: "source-loaded" }));
 </script></body></html>"#;

@@ -366,11 +366,33 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
     let me = to.clone();
     let dropped = to.clone();
     let takes: Drops = Rc::new(move |items| dropped.send(ViewEvent::Dropped(items)));
-    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), None, Some(takes), move |raw| {
+    let setup = Some(launcher_test_hooks().to_string()).filter(|s| !s.is_empty());
+    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), setup, Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
     })?;
     report_clicks(&view, to);
     Ok(view)
+}
+```
+
+In a test-hooks build the launcher's setup script holds a drag listener,
+the tests' evidence that a drop on the launcher never reaches its page: it
+sends `{"type":"test-saw-drag"}` on any `dragenter`, `dragover` or `drop`
+the page sees, before the page's own listeners, and
+`{"type":"test-drag-hook"}` once, as the control that it is there. Neither
+is a launcher message, so each is dropped and logged (`ipc-dropped`, with
+its length, `deliver` above). A plain build has no setup script.
+
+```rust
+fn launcher_test_hooks() -> &'static str {
+    #[cfg(feature = "test-hooks")]
+    return r#"(() => {
+  const send = (type) => window.ipc.postMessage(JSON.stringify({ type }));
+  for (const ev of ["dragenter", "dragover", "drop"]) document.addEventListener(ev, () => send("test-saw-drag"), true);
+  send("test-drag-hook");
+})();"#;
+    #[cfg(not(feature = "test-hooks"))]
+    return "";
 }
 ```
 

@@ -38,8 +38,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
   // Choosing makes that thing in this row (D118): Rust replaces this view.
   document.getElementById("terminal").addEventListener("click", () => send({ type: "terminal" }));
-  // Dropped links and files are ignored by this view (D7); a file dropped
-  // here is refused before the page sees it (wrapper::guard_drags).
+  // A drag from outside never reaches this page: the browser takes its drop
+  // natively (wrapper::guard_drags; D118, D143). These keep a drag that
+  // starts in the page itself from being dropped on it.
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);
   send({ type: "ready" });
 })();
