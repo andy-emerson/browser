@@ -3305,9 +3305,10 @@ def scenario_test_hooks():
 #            within 500 ms of the last change to what the address field
 #            shows, so it was not applied (D130). Untrusting is never held.
 #            The origin is always that of the address last sent to the bar.
-#   chrome-message "Shown { seq: N }"  the bar's {"type": "shown", "seq": N}:
-#            it has applied the state numbered N (the `address` event's
-#            `seq`), and every one before. A change to the address field,
+#   bar-shown {seq}  the bar's {"type": "shown", "seq": N}, logged as its own
+#            event and not as a chrome-message (which stays the bar's
+#            requests, made by the user): it has applied the state
+#            numbered N (the `address` event's `seq`), and every one before. A change to the address field,
 #            or a notice appearing, starts the hold when the bar confirms
 #            it, and until then no click can trust. The user's own actions
 #            (editing the field, a notice their click hides) don't start it.
@@ -6956,12 +6957,8 @@ def bar_confirmed(sent):
     state of this `address` event, or a later one; returns that message's
     event, or None. The hold on the shield starts there, not at the send."""
     want = sent["detail"]["seq"]
-    seq = re.compile(r"^Shown \{ seq: (\d+) \}$")
-
-    def confirms(e):
-        m = e["event"] == "chrome-message" and seq.match(e["detail"]["message"])
-        return bool(m) and int(m.group(1)) >= want
-    return logged(confirms, f"the bar to confirm state {want}", after=sent["t"])
+    return logged(lambda e: e["event"] == "bar-shown" and e["detail"]["seq"] >= want, f"the bar to confirm state {want}",
+                  after=sent["t"])
 
 
 def last_bar_rect(ev):
