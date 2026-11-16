@@ -659,9 +659,12 @@ through.
   `mousemove`, only when the pointer is at a new place on the screen
   (`screenX`, `screenY`): the engine sends the same events at the same
   place after the page changes or scrolls under a still pointer, and
-  those teach nothing. What is under the pointer is what hover sees
-  (D140): a document's first event, in a page or a frame loaded under a
-  still pointer too, teaches what it reports.
+  those teach nothing. What is under the pointer is what was there when
+  it last stopped (D140). A top-level page that has just loaded can't
+  know where that was, so its first event stands in for the stop and
+  teaches what it reports. A frame's first event teaches only the place:
+  a frame can be put under the pointer after it stopped (a page can swap
+  one in), so a click into it is stopped until the pointer moves.
   With the element the script keeps the links and buttons it is in
   (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
   `summary`, itself among them): a page that wraps it in a new link
@@ -692,12 +695,10 @@ through.
   nothing, since the input is in no page. Spending it in a frame spends
   it for the whole page.
 
-The costs and limits: a click after anything the page did under a still
-pointer is stopped until the pointer moves. Since a document loaded under
-a still pointer takes what hover first reports there, a frame the page
-swaps in under a still pointer takes its own content as what is under the
-pointer, and a click there lands: the guard runs in each frame apart, and
-the page's own guard never sees the click. While the user's scroll lasts, and after a key that scrolled
+The costs: a click after anything the page did under a still pointer is
+stopped until the pointer moves, and so is the first click in a frame the
+pointer came into in a single motion (WebKit merges motions that come
+faster than the page takes them, so a quick move can arrive as one). While the user's scroll lasts, and after a key that scrolled
 nothing (typing, say) until the pointer moves or presses, what the page
 changes under the pointer is learned with it. And a change of an element's own link or
 handlers, with the element and its links and buttons the same, still gets
