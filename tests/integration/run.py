@@ -723,8 +723,8 @@ def scenario_popups_and_fullscreen():
 # or without noopener, a sign-in window) opens at once as a new row right
 # after its opener's row, shown, and a page opened by script keeps its
 # opener, sharing its store, and can post a result to it and close itself
-# (D113). From the right-click menu the user can instead open a link in a
-# new row without going to it: that row waits, unloaded, until selected.
+# (D113). The right-click menu is WebKit's own (D142): its "Open Link in
+# New Window" makes a new row, shown, as a page's new page does.
 # Dialogs show over the page that asked, never as a row (as WebKit shows
 # them, D114).
 #
@@ -885,35 +885,39 @@ def scenario_popup_signin():
           bool(arranges(ev)) and "e1" in arranges(ev)[-1]["running"], arranges(ev)[-1:])
 
 
-def popup_opens_run(label, opener_url, target_path, report_ok):
-    """D126: a left click on a link or a page's handler that asks for a new
-    page (`label`). The opener `opener_url` asks for it on a click;
-    `report_ok` is the control that the click ran the page's handler. The
-    new page opens at once as a new row right after the opener's row, and
-    is shown: its row selected, its page on screen, asked for and its view
-    built with no select. For these the page has no opener (browsers cut
-    the link for a target=_blank link and for noopener)."""
+def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no_opener=True):
+    """D126: a new page asked for (`label`), by default by a left click on
+    a link or a page's handler. `ask(st)` asks for it (by default
+    select_opener_and_click) and returns its time; `report_ok`, if given,
+    is the control that the click ran the page's handler. The new page
+    opens at once as a new row right after the opener's row, and is shown:
+    its row selected, its page on screen, asked for and its view built with
+    no select. With `no_opener`, the page has no opener (browsers cut the
+    link for a target=_blank link and for noopener); otherwise whether it
+    has one is the engine's, and only reported."""
     reset_server_log()
     data = popup_rows_data(opener_url)
     seen = {}
+    ask = ask or (lambda st: select_opener_and_click(st, opener_url))
 
     def drive(st):
-        t = seen["click"] = select_opener_and_click(st, opener_url)
+        t = seen["click"] = ask(st)
         if t is None:
             return
         got = opened_or_refused(t)
         if not got or got["event"] == "new-window-refused":
             return
         seen["row"] = new_row([got])
-        wait_server(lambda p: p == report_ok, "the page's report of the click", after=t)
+        if report_ok:
+            wait_server(lambda p: p == report_ok, "the page's report of the click", after=t)
         wait_server(lambda p: p.startswith("/report/opener-check?"), "the new page's report", after=t)
     log = steps_run(None, drive, data_dir=data)
     ev = events(log)
     t = seen.get("click") or 0
     srv = server_log()
     p = [x["path"] for x in srv]
-    check(f"{label} control: the opener loaded and the click ran its handler",
-          seen.get("click") is not None and report_ok in p, p)
+    check(f"{label} control: the opener loaded and the request was made" + (" (its handler ran)" if report_ok else ""),
+          seen.get("click") is not None and (report_ok is None or report_ok in p), p)
     check(f"{label}: the new page isn't refused",
           not any(e["event"] == "new-window-refused" for e in ev),
           [e["detail"] for e in ev if e["event"] == "new-window-refused"])
@@ -933,8 +937,12 @@ def popup_opens_run(label, opener_url, target_path, report_ok):
     check(f"{label}: ... and its view is built",
           bool(page) and any(e["event"] == "entry-opened" and e["detail"]["entry"] == page for e in later),
           [e["detail"] for e in later if e["event"] == "entry-opened"])
-    check(f"{label}: the new page has no opener (its link was cut, as browsers do)",
-          any(x.startswith("/report/opener-check?") and "opener=0" in x for x in p), p)
+    if no_opener:
+        check(f"{label}: the new page has no opener (its link was cut, as browsers do)",
+              any(x.startswith("/report/opener-check?") and "opener=0" in x for x in p), p)
+    else:
+        print(f"     (reported, not checked: the engine's) {label}: "
+              f"{[x for x in p if x.startswith('/report/opener-check?')]}")
 
 
 def scenario_popup_blank():
@@ -955,12 +963,13 @@ def visible_ids():
     return set(xdo("search", "--onlyvisible", "--name", "").split())
 
 
-def open_in_new_row(st, opener_url):
+def open_link_in_new_window(st, opener_url):
     """Selects the opener's row (e2), waits for its page (e1) to load, opens
-    the right-click menu over the middle of the content view, waits for the
-    menu's window, and chooses the menu's first item, "Open Link in New
-    Row", from the keyboard (Down, Return). Returns the time of the
-    right-click, or None (failed checks say why)."""
+    the right-click menu over the middle of the content view (a link),
+    waits for the menu's window, and chooses WebKit's own second item over
+    a link, "Open Link in New Window" (after "Open Link"), from the
+    keyboard (Down, Down, Return). Returns the time of the right-click, or
+    None (failed checks say why)."""
     sel = handled(st, "pane", {"type": "select", "row": "e2"})
     wid = window_id()
     if not sel or not wid or not logged(loaded("e1"), f"the opener {opener_url} to load", after=sel["t"]):
@@ -972,96 +981,23 @@ def open_in_new_row(st, opener_url):
                       alive=CURRENT.get("proc")):
         return None
     xdo("key", "Down")
+    xdo("key", "Down")
     xdo("key", "Return")
     return t
 
 
-def popup_waits_run(label, opener_url, target_path, report_ok=None, ask=None):
-    """D126: a new row the user isn't taken to (`label`). `ask(st)` asks for
-    it (by default a click, select_opener_and_click) and returns its time;
-    `report_ok`, if given, is the control that the page's handler ran. The
-    new page becomes a new row right after the opener's row, listed but not
-    running, with no view built and no request for `target_path` (the path
-    and query of an /opener-check page) while it waits, and the opener's
-    row stays selected. Selecting the new row then loads it, and the page
-    has no opener."""
-    reset_server_log()
-    data = popup_rows_data(opener_url)
-    seen = {}
-    ask = ask or (lambda st: select_opener_and_click(st, opener_url))
-
-    def drive(st):
-        t = seen["click"] = ask(st)
-        if t is None:
-            return
-        got = opened_or_refused(t)
-        if not got or got["event"] == "new-window-refused":
-            return
-        row = new_row([got])
-        seen["row"] = row
-        if report_ok:
-            wait_server(lambda p: p == report_ok, "the page's report of the click", after=t)
-        # The waiting page must never be asked for: watched 2.5 s from the
-        # new row's arrival (as the refused pop-up was watched from its
-        # click, 54ff932).
-        watch_on(got["t"], 2.5)
-        seen["before_select"] = time.time()
-        sel = handled(st, "pane", {"type": "select", "row": row[1]})
-        if sel:
-            seen["select"] = sel["t"]
-            wait_server(lambda p: p == target_path, f"{target_path} to be asked for once its row is selected",
-                        after=sel["t"])
-            wait_server(lambda p: p.startswith("/report/opener-check?"), "the new page's report", after=sel["t"])
-    log = steps_run(None, drive, data_dir=data)
-    ev = events(log)
-    t = seen.get("click") or 0
-    srv = server_log()
-    p = [x["path"] for x in srv]
-    check(f"{label} control: the opener loaded and the request was made" + (" (its handler ran)" if report_ok else ""),
-          seen.get("click") is not None and (report_ok is None or report_ok in p), p)
-    check(f"{label}: the new page isn't refused",
-          not any(e["event"] == "new-window-refused" for e in ev),
-          [e["detail"] for e in ev if e["event"] == "new-window-refused"])
-    row = seen.get("row")
-    check(f"{label}: the new page becomes a new row, right after the opener's row (between e2 and e4)",
-          row is not None and [r for r, _, _ in row[0]] == ["e2", row[1], "e4"] and row[0][1][2] is None,
-          row and row[0])
-    page = row and row[2]["id"]
-    sel_t = seen.get("select")
-    waiting_ev = [e for e in ev if t <= e["t"] < (sel_t or float("inf"))]
-    check(f"{label}: while it waits, the server is asked for nothing of it",
-          row is not None and not any(x["path"] == target_path and x["t"] < seen.get("before_select", 0) for x in srv), p)
-    check(f"{label}: ... no view is built for it, and it isn't running (pane and arrangement)",
-          bool(page) and not any(e["event"] == "entry-opened" and e["detail"]["entry"] == page for e in waiting_ev)
-          and not any(page in a["running"] for a in arranges(waiting_ev))
-          and all(not pg.get("running") for e in waiting_ev if e["event"] == "pane"
-                  for pg in pane_pages(e["detail"]) if pg.get("id") == page),
-          (page, [e["detail"] for e in waiting_ev if e["event"] == "entry-opened"]))
-    check(f"{label}: ... and the opener's row stays selected",
-          bool(page) and all(a["selected"] == "e2" for a in arranges([e for e in waiting_ev if e["t"] >= t])),
-          arranges(waiting_ev)[-1:])
-    after_sel = [x for x in srv if sel_t is not None and x["t"] >= sel_t]
-    check(f"{label}: selecting its row loads it: the server is then asked for {target_path}",
-          any(x["path"] == target_path for x in after_sel), [x["path"] for x in after_sel])
-    check(f"{label}: ... and its view is built",
-          bool(page) and sel_t is not None
-          and any(e["event"] == "entry-opened" and e["detail"]["entry"] == page and e["t"] >= sel_t for e in ev),
-          [e["detail"] for e in ev if e["event"] == "entry-opened"])
-    check(f"{label}: the new page has no opener (its link was cut, as browsers do)",
-          any(x["path"].startswith("/report/opener-check?") and "opener=0" in x["path"] for x in after_sel),
-          [x["path"] for x in after_sel])
-
-
 def scenario_popup_waits():
-    """D126: a new row the user isn't taken to waits, unloaded, as a new row
-    after its opener's, until the user selects it: here the user's own
-    choice, "Open Link in New Row" from the right-click menu over a link
-    (no target: a left click would load it in the same row).
+    """D142: the right-click menu over a link is WebKit's own, and its "Open
+    Link in New Window" makes a new row after the page's, shown and loaded
+    at once (D126), as a page's new page does. The link has no target: a
+    left click would load it in the same row. Whether the new page has an
+    opener is the engine's, and only reported.
 
-    Not checked: a page opening one in the background (see popup-blank)."""
+    Not checked (D142, left for later with G16): a row that waits, unloaded,
+    until selected; nothing makes one now."""
     url = "https://public.test:8443/link?to=https%3A%2F%2Fother.test%3A8443%2Fopener-check%3Fname%3Dmenu"
-    popup_waits_run("right-click, Open Link in New Row", url, "/opener-check?name=menu",
-                    ask=lambda st: open_in_new_row(st, url))
+    popup_opens_run("right-click, Open Link in New Window", url, "/opener-check?name=menu",
+                    ask=lambda st: open_link_in_new_window(st, url), no_opener=False)
 
 
 def close_self_run(label, rows, want_rows, closer, other):
