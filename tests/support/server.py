@@ -453,6 +453,15 @@ else ask();
 #                 window, now with mode=<then> (another mode of this list)
 #                 and its holds suffixed 2 (/hold/<run>-act2, ...), and
 #                 reports anc-ready again;
+#   ask-wrap      (D140) the button is wrapped, on that release, in a link
+#                 (#wrap, to /report/anc-nav?run=<run>): the same button,
+#                 now inside a link, under the still pointer;
+#   ask-pagescroll (D140) the page scrolls itself by 300 px on that
+#                 release, so something else is under the still pointer;
+#   ask-renav     (D140) the page loads /anchor?mode=ask-none&run=<run>
+#                 itself on that release: a fresh page under the still
+#                 pointer, which reports anc-ready again;
+#   keys          as wheel, for a scroll made with the keyboard;
 #   ask-grow      the banner grows from 50 px to 350 px by a CSS transition
 #                 (0.3 s), with no change to the DOM after its start;
 #                 anc-settled comes two frames after its transitionend;
@@ -479,7 +488,10 @@ else ask();
 #                 so a navigation to it is seen in the server's log);
 #   anc-scroll    every scroll event, numbered n;
 #   anc-scrollend every scrollend event, if the engine fires them;
-#   anc-measure   (wheel) two frames after the release of /hold/<run>-measure;
+#   anc-measure   (wheel, keys) two frames after the release of
+#                 /hold/<run>-measure, with at=<the id or tag of the element
+#                 at the pointer's spot (900, 310), elementFromPoint>;
+#   anc-pmove     every mousemove the page itself gets, px=<clientX>;
 #   anc-probe     on the release of /hold/<run>-probe: what the page can see
 #                 of a script of the browser's (below), as JSON in `seen`.
 # What anc-probe holds, every field read by the page's own copies of the
@@ -534,7 +546,8 @@ const mode = again ? (q.get('then') || '') : (q.get('mode') || ''), run = q.get(
 const sfx = again ? '2' : '';
 const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
   gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
-  json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys };
+  json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys,
+  efp: Document.prototype.elementFromPoint };
 const traps = {}, installed = [];
 const hit = (n) => { traps[n] = (traps[n] || 0) + 1; };
 const owner = (o, p) => { while (o && !Object.prototype.hasOwnProperty.call(o, p)) o = Object.getPrototypeOf(o); return o; };
@@ -618,6 +631,16 @@ const change = () => {
       document.close();
     });
     return;
+  } else if (mode === 'ask-wrap') {
+    const b = btn(), a = document.createElement('a');
+    a.id = 'wrap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run);
+    b.replaceWith(a);
+    a.appendChild(b);
+  } else if (mode === 'ask-pagescroll') {
+    window.scrollTo({ top: 300, left: 0, behavior: 'instant' });
+  } else if (mode === 'ask-renav') {
+    location.href = '/anchor?mode=ask-none&run=' + encodeURIComponent(run);
+    return;
   } else if (mode === 'ask-grow') {
     const banner = document.getElementById('banner');
     banner.style.transition = 'height 0.3s linear';
@@ -697,11 +720,15 @@ const clicked = (e, onWhat, cx, cy) => report('click', { on: onWhat, cx, cy, n: 
 for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu']) on(document, t, (e) => count(e.type), true);
 on(document, 'click', (e) => clicked(e, e.target.id || e.target.tagName, e.clientX, e.clientY), true);
 on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
+on(window, 'mousemove', (e) => report('pmove', { px: e.clientX }), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
   report('ready');
   if (mode.startsWith('ask-')) hold('act').then(change);
-  if (mode === 'wheel') hold('measure').then(() => frames(() => report('measure', { n: scrolls })));
+  if (mode === 'wheel' || mode === 'keys') hold('measure').then(() => frames(() => {
+    const at = F.efp.call(document, 900, 310);
+    report('measure', { n: scrolls, at: at ? (at.id || at.tagName) : '' });
+  }));
   hold('probe').then(probe);
 });
 })();
