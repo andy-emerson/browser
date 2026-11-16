@@ -439,6 +439,11 @@ else ask();
 #   ask-below     the 300 px block goes into #after, below the button, on it;
 #   ask-insert-in (the panel page) the block goes into #pslot, inside the
 #                 panel, above the button, on that release;
+#   ask-swap      (D135) the button is replaced, on that release, by a link
+#                 of the same size in the same place (#swap, to
+#                 /report/anc-nav?run=<run>): an ad swapped in under a still
+#                 pointer, with nothing moving;
+#   ask-none      nothing changes on that release;
 #   wheel         nothing changes; on the release of /hold/<run>-measure the
 #                 page reports its state (anc-measure).
 # Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
@@ -450,7 +455,11 @@ else ask();
 #                 requestAnimationFrame runs before the frame that lays the
 #                 change out, the second after it), with what=<mode>;
 #   anc-click     every click, in the capture phase, with on=<the target's
-#                 id, or its tag>, cx, cy;
+#                 id, or its tag>, cx, cy, n=<clicks the page has seen,
+#                 this one included>, downs=<mousedowns seen>,
+#                 pdowns=<pointerdowns seen>, ups=<mouseups seen>;
+#   anc-nav       (not a report of the page's: the swapped-in link's target,
+#                 so a navigation to it is seen in the server's log);
 #   anc-scroll    every scroll event, numbered n;
 #   anc-scrollend every scrollend event, if the engine fires them;
 #   anc-measure   (wheel) two frames after the release of /hold/<run>-measure;
@@ -546,7 +555,8 @@ for (const p of ['ResizeObserver', 'MutationObserver', 'IntersectionObserver']) 
 
 const on = (t, e, f, o) => F.add.call(t, e, f, o);
 const btn = () => document.getElementById('b');
-const top = () => Math.round(F.gbcr.call(btn()).top * 100) / 100;
+const shown = () => btn() || document.getElementById('swap');
+const top = () => shown() ? Math.round(F.gbcr.call(shown()).top * 100) / 100 : '';
 const panel = () => document.getElementById('panel');
 const pt = () => panel() ? { pt: stGet.call(panel()) } : {};
 const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
@@ -559,6 +569,11 @@ const change = () => {
   else if (mode === 'ask-resize') document.getElementById('banner').style.height = '350px';
   else if (mode === 'ask-below') document.getElementById('after').appendChild(block());
   else if (mode === 'ask-insert-in') document.getElementById('pslot').appendChild(block());
+  else if (mode === 'ask-swap') {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
+    btn().replaceWith(a);
+  }
   frames(() => report('settled', { what: mode }));
 };
 const dom = () => {
@@ -580,7 +595,7 @@ const probe = () => {
   const fw = F.gopn(f.contentWindow);
   f.remove();
   const d = dom();
-  const added = (mode === 'ask-resize' || mode === 'wheel') ? 0 : 1;
+  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0 : 1;
   const want = { elements: built.elements + added, html: built.html, body: built.body,
     button: built.button, sheets: built.sheets, adopted: built.adopted };
   const seen = {
@@ -609,7 +624,12 @@ on(document, 'DOMContentLoaded', () => {
   built = dom();
   on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
 });
-on(document, 'click', (e) => report('click', { on: e.target.id || e.target.tagName, cx: e.clientX, cy: e.clientY }), true);
+let clicks = 0, downs = 0, pdowns = 0, ups = 0;
+on(document, 'mousedown', () => { downs++; }, true);
+on(document, 'pointerdown', () => { pdowns++; }, true);
+on(document, 'mouseup', () => { ups++; }, true);
+on(document, 'click', (e) => report('click', { on: e.target.id || e.target.tagName, cx: e.clientX, cy: e.clientY,
+  n: ++clicks, downs, pdowns, ups }), true);
 on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
@@ -625,7 +645,8 @@ html, body { margin: 0; }
 body { height: 5000px; background: #fff; font: 16px sans-serif; }
 #banner { height: 50px; background: #0cc; }
 .blk { height: 300px; background: #f0f; }
-#b { display: block; width: 100%; height: 120px; margin: 0; border: 0; padding: 0; background: #0c0; }
+#b, #swap { display: block; width: 100%; height: 120px; margin: 0; border: 0; padding: 0; background: #0c0; }
+#swap { background: #f0f; }
 #panel { height: 300px; overflow: auto; }
 </style>
 """

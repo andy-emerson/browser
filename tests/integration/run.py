@@ -6748,7 +6748,10 @@ def scenario_permissions():
 # with no channel to the browser, and the page can't see it. D132 refines
 # what stays still: anything under the pointer, clickable or not; in a
 # scrolling panel, the panel scrolls for a change inside it and the page for
-# a change above it; an embedded frame is one thing on its page.
+# a change above it; an embedded frame is one thing on its page. D135: a
+# click lands only on what was under the pointer when it last moved; one on
+# anything else (the thing swapped under a still pointer) is ignored, and
+# any movement of the pointer learns what is under it again.
 #
 # No new test-log event or hook: everything is measured by the page and
 # reported to the test server (server.py's /anchor page, whose comment lists
@@ -6869,6 +6872,44 @@ def wheel(wid, run):
     return {"wheel_scrolls": len(anchor_reports(run, "scroll")), "measure": anchor_report(run, "measure")}
 
 
+def anchor_swap_run():
+    """D135: one run of /anchor?mode=ask-swap. The pointer is moved onto the
+    button and the page's mouseover awaited, then the page swaps the button
+    for a link of the same size, in the same place, under the still pointer.
+    A real click there; then the pointer moves by 1 px and clicks again.
+    The first click report must be the second click's (at the moved spot,
+    cx exactly one more: clientX is whole pixels), and its counts (n, downs, pdowns, ups: what the page saw)
+    show whether the first click reached the page at all, and, still coming
+    from the same page, that the first navigated nowhere; the link's
+    target (anc-nav) is awaited after it, the second click's navigation.
+    Returns {over, settled, click, nav, after_click}."""
+    reset_server_log()
+    run = f"swap-{time.time_ns()}"
+    got = {}
+
+    def drive():
+        wid = window_id()
+        if not wid or not anchor_report(run, "ready") or not logged(loaded("e1"), "the anchoring page to load"):
+            return
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_POINT))
+        got["over"] = anchor_report(run, "over")
+        if not got["over"] or not release(run, "act"):
+            return
+        got["settled"] = anchor_report(run, "settled")
+        xdo("click", "1")
+        xdo("mousemove", "--window", wid, "--sync", str(ANCHOR_POINT[0] + 1), str(ANCHOR_POINT[1]))
+        xdo("click", "1")
+        got["click"] = anchor_report(run, "click")
+        got["nav"] = anchor_report(run, "nav")
+        click_t = [e["t"] for e in server_log() if e["path"].startswith("/report/anc-click?")]
+        nav_t = [e["t"] for e in server_log() if e["path"].startswith("/report/anc-nav?")]
+        got["after_click"] = bool(click_t and nav_t and min(nav_t) >= min(click_t))
+    run_browser(f"https://public.test:8443/anchor?mode=ask-swap&run={run}", during=drive, stop_after=True)
+    print("     (reported) swap: " + json.dumps(got))
+    return got
+
+
 def anchored(label, got, shift=ANCHOR_SHIFT, scroller="sy", on="b"):
     """The checks of a run whose change came above the hovered element.
     `scroller`: the report field that must grow by the change's height, the
@@ -6952,6 +6993,11 @@ def scenario_anchoring():
       panel scrolling for an insertion inside it above the button and the
       page for one above the panel; an embedded frame stays put, and the
       click lands in it.
+    - click guard (D135): the page swaps the hovered button for a link
+      under a still pointer: a real click there reaches none of the page's
+      handlers and follows no link; after a 1 px move a click lands on the
+      link and follows it. With nothing changed, a click with the pointer
+      still lands on the button.
 
     unseen: in the hover and ask runs, the page's probe (server.py's
     /anchor) finds no window.webkit, no new names on window or document,
@@ -6993,6 +7039,29 @@ def scenario_anchoring():
 
     got = anchor_run("ask-insert", shape="frame")
     anchored("an embedded frame, insert above it", got, on="inframe")
+
+    got = anchor_swap_run()
+    over, settled, clicked = got.get("over"), got.get("settled"), got.get("click")
+    check("click guard, swap under a still pointer: control: the pointer reached the button, and the page swapped "
+          "in the link in its place (same top, nothing scrolled)",
+          over is not None and near(num(over, "cy"), ANCHOR_POINT[1] - 44) and settled is not None
+          and near(num(settled, "top"), num(over, "top")) and near(num(settled, "sy"), 0), (over, settled))
+    check("click guard, swap under a still pointer: the click there reaches none of the page's handlers "
+          "(its first click report is the second click's, at the moved spot, and counts one click, one mousedown, "
+          "one pointerdown, one mouseup)",
+          clicked is not None and num(clicked, "cx") == ANCHOR_POINT[0] + 1 and clicked.get("n") == "1" and clicked.get("downs") == "1"
+          and clicked.get("pdowns") == "1" and clicked.get("ups") == "1", clicked)
+    check("click guard, swap under a still pointer: the click there navigates nowhere "
+          "(the page is still there for the next click, and the link's target is asked for only after it)",
+          clicked is not None and num(clicked, "cx") == ANCHOR_POINT[0] + 1 and got.get("after_click") is True,
+          (clicked, got.get("nav"), got.get("after_click")))
+    check("click guard, after a 1 px move: a click lands on the link, and its link is followed",
+          clicked is not None and clicked.get("on") == "swap" and got.get("nav") is not None, (clicked, got.get("nav")))
+
+    got = anchor_run("ask-none")
+    clicked = got.get("click")
+    check("click guard, nothing changed: a click with the pointer still lands on the button",
+          clicked is not None and clicked.get("on") == "b" and clicked.get("n") == "1", clicked)
 
     got = anchor_run("ask-insert", pointer="bar")
     ready, settled, clicked = got.get("ready"), got.get("settled"), got.get("click")
