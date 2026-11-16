@@ -1998,7 +1998,7 @@ shows (`shown`), and when it confirmed that change. Main tells it:
 something shown, no change waiting for the bar, and `TRUST_HOLD_MS` or
 more since the last confirmed change (a moment before it counts as
 none). `shown_url` is the address the bar last confirmed, the only one a
-click may toggle: never one sent but not yet drawn, nor the engine's live
+click may toggle: never one sent but not yet applied, nor the engine's live
 address, which may be a commit or redirect queued behind the click. A
 terminal, the empty view and an empty page have none.
 
