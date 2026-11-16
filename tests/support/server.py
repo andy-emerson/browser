@@ -644,7 +644,9 @@ const change = () => {
       // With ad=1 the rewritten page has, in the button's place, a link of
       // the same size (#swap, to anc-nav): the page swaps it in by
       // rewriting itself under the still pointer.
-      if (q.get('ad')) html = html.replace('<button id="b">button</button>',
+      // (The button's markup is written in two parts here, so that this
+      // script's own text doesn't hold it and isn't what is replaced.)
+      if (q.get('ad')) html = html.replace('<button id="b">' + 'button</button>',
         '<a id="swap" href="/report/anc-nav?run=' + encodeURIComponent(run) + '">ad</a>');
       document.open();
       document.write(html);
