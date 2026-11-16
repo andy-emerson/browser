@@ -219,6 +219,35 @@ with, as Brave writes it.
 const FP_DOCUMENTS: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}"#;
 ```
 
+## A NUL character
+
+WebKit cuts a pattern off at a NUL (U+0000), and refuses the whole rule
+set. A filter with a NUL anywhere is skipped (D129), a known difference
+from Brave. This fails if any of these converts to any rule: a NUL in a
+pattern, in a cosmetic filter's site, and in a `$domain=` value.
+
+```rust
+#[test]
+fn a_filter_with_a_nul_is_skipped() {
+    let filters = ["||a\u{0}b^", "a\u{0}b.com##.ad", "||x^$domain=a\u{0}b.com"];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+The skip is of that filter only: this fails if a NUL line stops the good
+filters beside it from converting.
+
+```rust
+#[test]
+fn the_filters_beside_a_nul_still_convert() {
+    assert_eq!(
+        ours(&["||a\u{0}b^\na\u{0}b.com##.ad\n||x^$domain=a\u{0}b.com\n||ads.example^\nnews.example##.ad"]),
+        ours(&["||ads.example^\nnews.example##.ad"])
+    );
+}
+```
+
 ## Site names WebKit can't read
 
 WebKit compiles a rule set all or nothing, so one rule it refuses switches
