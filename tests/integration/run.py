@@ -4235,6 +4235,20 @@ def scenario_outside_drops():
                 seen["no_zone_end"] = time.time()
                 st.send("bar", {"type": "navigate", "input": "https://example.invalid/outside"})
                 e3_finished("https://example.invalid/outside", "the typed link to open in e3", seen["no_zone_end"])
+                # 5b. D144: a page whose drop handler, not taking the drop,
+                # adds an iframe: the iframe's navigation (to another
+                # address) comes between the drop and WebKit's load of the
+                # dropped link, and must not let the link through.
+                t = time.time()
+                st.send("bar", {"type": "navigate", "input": "localhost:8080/drop-frame"})
+                if e3_finished("http://localhost:8080/drop-frame", "e3 to show /drop-frame", t):
+                    seen["frame_t0"] = time.time()
+                    drags("frame-page", 300, 600, kinds=("link",))
+                    wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == "e3"
+                             and e["detail"]["url"] == "https://example.invalid/outside",
+                             "the dropped link's navigation in e3 (/drop-frame)", after=seen["frame_t0"])
+                    watch_on(time.time(), 5.0)
+                    seen["frame_end"] = time.time()
             # 6. Onto New's launcher (T4, D97, D118): the native file only, once
             # the launcher's page is ready; then its page is waited for.
             t = time.time()
@@ -4405,6 +4419,7 @@ def scenario_outside_drops():
            ("launcher-refused", "js"), ("launcher-refused", "long"), ("launcher-from-page", "native")]
     want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
     want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
+    want.insert(want.index(("no-zone", "native")) + 1, ("frame-page", "link"))
     check("outside drops: control: all twenty-nine drags were made (text, a file URI, a link and a native file onto "
           "each trusted view, onto a page with a drop zone, then the link again, and one without; the native file, "
           "three files, a link, an address, a folder, and three to refuse onto launchers)",
@@ -4500,6 +4515,19 @@ def scenario_outside_drops():
               and any(d.get("started") is True and d.get("url") == link for d in typed), typed)
     print(f"     (reported, not checked) the source's dropEffect on the page without a drop zone: "
           f"{[(k, effects.get(('no-zone', k))) for k in item_ids]}")
+    f0, f1 = seen.get("frame_t0"), seen.get("frame_end")
+    fnav = [(e["event"], e["detail"]) for e in ev if f0 is not None and f1 is not None and f0 <= e["t"] < f1
+            and e["detail"].get("entry") == "e3" and e["event"] in ("navigation", "page-load")]
+    frame = "http://localhost:8080/bright"
+    link_i = next((i for i, (k, d) in enumerate(fnav) if k == "navigation" and d["url"] == link), None)
+    frame_i = next((i for i, (k, d) in enumerate(fnav) if k == "navigation" and d["url"] == frame), None)
+    check("T4: control: on /drop-frame the iframe's navigation (allowed) came before the dropped link's",
+          frame_i is not None and link_i is not None and frame_i < link_i
+          and fnav[frame_i][1].get("decision") == "Allow", fnav)
+    check("T4: an iframe navigating to another address between the drop and WebKit's load doesn't let the dropped "
+          "link through: its navigation is refused (Refuse(Dropped)) and nothing of it commits",
+          link_i is not None and fnav[link_i][1].get("decision") == "Refuse(Dropped)"
+          and not any(k == "page-load" and d.get("started") and d.get("url") == link for k, d in fnav), fnav)
     check("T4: the page that takes no drops was asked for once (no reload)",
           paths().count("/drop-none") == 1, paths().count("/drop-none"))
 

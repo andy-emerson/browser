@@ -276,6 +276,19 @@ for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dr
   });
 }
 </script>""",
+    # A page that doesn't take drops but reacts to one, for M4 T4 (D144):
+    # it lets drops be dispatched to it (dragover cancelled), and its drop
+    # handler, without cancelling the drop, adds an iframe of /bright, whose
+    # navigation comes before WebKit's own load of what was dropped.
+    "/drop-frame": """<!doctype html><title>drop frame</title>
+<style>html, body { margin: 0; height: 100%; background: #ffd; }</style><script>
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', () => {
+  const f = document.createElement('iframe');
+  f.src = '/bright';
+  document.body.append(f);
+});
+</script>""",
     # A page that takes no drops (no drag or drop listener), for M4 T4
     # (D97, D144): text dropped on it does nothing, and the navigation
     # WebKit asks for to a link or file dropped on it is refused, for that
