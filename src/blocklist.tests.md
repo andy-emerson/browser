@@ -275,10 +275,8 @@ fn a_filter_with_a_site_name_webkit_cant_read_is_skipped() {
         "esports.|gg##.ad",
         "||x^$domain=a^b",
         "||x^$domain=(a",
-        "~,##.ad",
         "x.com,a)b.com##.ad",
         "a+b.com##.ad",
-        "||x^$domain=~a^b.com",
         "||x^$domain=a(b)c.com",
     ];
     let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
@@ -325,6 +323,70 @@ fn site_names_webkit_reads_as_written_still_convert() {
         &["||x^$domain=a_b.com"],
         r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*a_b.com"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
     );
+}
+```
+
+## Exception names WebKit can't read
+
+In a filter's exceptions (`~name`, which become `unless-domain`), a name
+WebKit can't read is dropped and the filter kept (D134): WebKit could never
+match that name, so the filter behaves as Brave's rules do in WebKit,
+without making WebKit refuse the set. EasyPrivacy's `||0.0.0.0^` and
+`||[::]^` filters are the case today: their `~[::1]` and `~[::]` go, and
+the rest of each rule is Brave's. If no exception is left, the rule has no
+`unless-domain` at all, since WebKit refuses an empty list. Once dropped,
+a name no longer makes "only on" and "except on" sites a combination WebKit
+can't express, so `x.com,~a^b.com` is simply "only on `x.com`".
+
+This fails if any of these gives other rules than shown.
+
+```rust
+#[test]
+fn an_exception_name_webkit_cant_read_is_dropped() {
+    let block_x = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x"}}"#;
+    let cases: [(&str, String); 8] = [
+        (
+            "||0.0.0.0^$third-party,domain=~0.0.0.0|~127.0.0.1|~[::1]|~[::]|~local|~localhost",
+            format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?0\\.0\\.0\\.0","unless-domain":["*0.0.0.0","*127.0.0.1","*local","*localhost"],"load-type":["third-party"]}}}},{FP_DOCUMENTS}]"#),
+        ),
+        (
+            "~a^b.com,~x.com##.ad",
+            r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","unless-domain":["x.com"]}}]"#.to_string(),
+        ),
+        ("||x^$domain=~a^b", format!("[{block_x},{FP_DOCUMENTS}]")),
+        ("||x^$domain=~a[z-a.com|~(b", format!("[{block_x},{FP_DOCUMENTS}]")),
+        ("~a^b.com##.ad", r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}}]"#.to_string()),
+        ("~,##.ad", r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}}]"#.to_string()),
+        (
+            "x.com,~a^b.com##.ad",
+            r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["x.com"]}}]"#.to_string(),
+        ),
+        (
+            "||x^$domain=y.com|~a^b",
+            format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*y.com"]}}}},{FP_DOCUMENTS}]"#),
+        ),
+    ];
+    let differ: Vec<&str> = cases
+        .iter()
+        .filter(|(filter, rules)| ours(&[filter]) != normalized(serde_json::from_str(rules).expect("expected rules are JSON")))
+        .map(|(filter, _)| *filter)
+        .collect();
+    assert!(differ.is_empty(), "these give other rules than shown: {differ:?}");
+}
+```
+
+Only exceptions are forgiven. An unreadable name a filter applies only on
+still skips it (D120), and so does one in a `#@#` exception filter: its
+names are not `~` names, they become `unless-domain` only because Brave
+writes "undo hiding here" as "hide everywhere except here", and dropping one
+would hide everywhere. This fails if any of these converts.
+
+```rust
+#[test]
+fn an_unreadable_name_that_isnt_an_exception_still_skips() {
+    let filters = ["a^b.com##.ad", "||x^$domain=a^b|c.com", "a[b.com#@#.ad", "a^b.com,x.com#@#.ad"];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
 }
 ```
 
@@ -529,14 +591,16 @@ fn element_hiding_alone_has_no_document_exception() {
 
 The whole of today's EasyList and EasyPrivacy must convert to the same rules
 as Brave's 0.13.5 writes for them, in the same order, less the rules of
-filters with a site name WebKit can't read, which ours skips (D120).
-`readable_by_webkit` drops those from Brave's rules. Today that is
-EasyPrivacy's two `||0.0.0.0^` and `||[::]^` filters (its lines 14192 and
-14193), whose `~[::1]` and `~[::]` WebKit reads as classes: it compiles
-them, but they never match a page. The test asserts exactly which rules are
-dropped, by their URL filters (`DROPPED`), so that a check skipping too
-much, which would drop the same rules from both sides and still compare
-equal, fails here, and so does a list that changes what is dropped. The other filters of the
+filters with an "only on" site name WebKit can't read, which ours skips
+(D120), and with exception names WebKit can't read dropped from
+`unless-domain` (D134). `readable_by_webkit` and `trim_exceptions` do that
+to Brave's rules. Today nothing is dropped, and two rules are trimmed:
+EasyPrivacy's `||0.0.0.0^` and `||[::]^` filters (its lines 14192 and
+14193) lose `~[::1]` and `~[::]`, which WebKit reads as classes. The test
+asserts exactly which rules are dropped and which trimmed, of what
+(`DROPPED`, `TRIMMED`), so that a check doing too much, which would change
+the same rules on both sides and still compare equal, fails here, and so
+does a list that changes them. The other filters of the
 known differences (D117, D119, D125, D129) occur in neither list. The two lists and
 Brave's rules for them are about 17 MB, too big to commit, so this test is
 ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
@@ -544,27 +608,57 @@ lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.
 Each list is converted on its own, as the reference was.
 
 This fails if the folder is missing (naming the script), if the rules
-dropped from Brave's for either list aren't exactly those in `DROPPED`
-(naming both sets), or if any rule of either list differs, naming the
-first one that does. It also fails if a
+dropped or trimmed from Brave's for either list aren't exactly those in
+`DROPPED` and `TRIMMED` (naming both sets), or if any rule of either list
+differs, naming the first one that does. It also fails if a
 list converts to few rules, so a fixture that isn't really a list can't
 pass.
 
-The URL filters of the rules dropped from Brave's for each list today.
+The URL filters of the rules dropped from Brave's for each list today, and
+of those trimmed, with the names trimmed from each.
 
 ```rust
-const DROPPED: &[(&str, &[&str])] = &[
+const DROPPED: &[(&str, &[&str])] = &[("easylist", &[]), ("easyprivacy", &[])];
+
+const TRIMMED: &[(&str, &[(&str, &[&str])])] = &[
     ("easylist", &[]),
-    ("easyprivacy", &[r"^[^:]+:(//)?([^/]+\.)?0\.0\.0\.0", r"^[^:]+:(//)?([^/]+\.)?\[::\]"]),
+    (
+        "easyprivacy",
+        &[
+            (r"^[^:]+:(//)?([^/]+\.)?0\.0\.0\.0", &["*[::1]", "*[::]"]),
+            (r"^[^:]+:(//)?([^/]+\.)?\[::\]", &["*[::1]", "*[::]"]),
+        ],
+    ),
 ];
 ```
 
+A rule of Brave's is kept if every "only on" name is one WebKit reads.
+
 ```rust
 fn readable_by_webkit(rule: &Value) -> bool {
-    ["if-domain", "unless-domain"].iter().all(|key| match rule["trigger"].get(key) {
+    match rule["trigger"].get("if-domain") {
         Some(Value::Array(names)) => names.iter().all(|n| n.as_str().is_some_and(webkit_reads_site_name)),
         _ => true,
-    })
+    }
+}
+```
+
+`trim_exceptions` drops the exception names WebKit can't read from a rule
+of Brave's, and the whole `unless-domain` if none is left. It gives the
+names it dropped.
+
+```rust
+fn trim_exceptions(rule: &mut Value) -> Vec<String> {
+    let Some(Value::Array(names)) = rule["trigger"].get_mut("unless-domain") else {
+        return vec![];
+    };
+    let (kept, dropped): (Vec<Value>, Vec<Value>) =
+        names.drain(..).partition(|n| n.as_str().is_some_and(webkit_reads_site_name));
+    *names = kept;
+    if names.is_empty() {
+        rule["trigger"].as_object_mut().map(|t| t.remove("unless-domain"));
+    }
+    dropped.iter().map(|n| n.as_str().unwrap_or("").to_string()).collect()
 }
 ```
 
@@ -587,6 +681,20 @@ fn the_current_lists_convert_as_brave_does() {
         let dropped: Vec<&str> = dropped.iter().map(|r| r["trigger"]["url-filter"].as_str().unwrap_or("")).collect();
         let expected = DROPPED.iter().find(|(n, _)| *n == name).map(|(_, d)| d.to_vec()).unwrap_or_default();
         assert_eq!(dropped, expected, "{name}: the rules dropped from Brave's as unreadable by WebKit (left) aren't the expected ones (right)");
+        let mut brave = brave;
+        let trimmed: Vec<(String, Vec<String>)> = brave
+            .iter_mut()
+            .filter_map(|r| {
+                let names = trim_exceptions(r);
+                (!names.is_empty()).then(|| (r["trigger"]["url-filter"].as_str().unwrap_or("").to_string(), names))
+            })
+            .collect();
+        let expected: Vec<(String, Vec<String>)> = TRIMMED
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| t.iter().map(|(u, ns)| (u.to_string(), ns.iter().map(|s| s.to_string()).collect())).collect())
+            .unwrap_or_default();
+        assert_eq!(trimmed, expected, "{name}: the rules trimmed of exception names WebKit can't read (left) aren't the expected ones (right)");
         let ours = match ours(&[&list]) {
             Value::Array(a) => a,
             other => panic!("our rules for {name} aren't a list: {other}"),
@@ -596,7 +704,7 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {} rules, the same as Brave's less the {} expected with a site name WebKit can't read", ours.len(), dropped.len());
+        println!("{name}: {} rules, the same as Brave's less the {} and trimmed the {} expected", ours.len(), dropped.len(), trimmed.len());
     }
 }
 ```
