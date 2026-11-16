@@ -3996,8 +3996,9 @@ PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not l
 # shows the page only the types text/uri-list and text/html, getData of the
 # URI list is empty, and `files` is empty: what the native file's drop onto
 # /drop-target reports. So "a native file dropped on a page that takes
-# drops reaches it" fails on Linux for the engine's reason, not ours: a
-# stop for T4 (the Human's ruling), not a check the build can earn.
+# drops reaches it" fails on Linux for the engine's reason, not ours. The
+# Human ruled (D143): followed as the engine's, so that check is made on
+# macOS only.
 DROPPED_TITLE = "T4 dropped file"
 
 
@@ -4308,9 +4309,16 @@ def scenario_outside_drops():
     window = {v + "/" + k: (t0, t1) for v, k, t0, t1 in seen["drags"]}
 
     # T4 (D97): a page with a drop zone gets the file as a file, and stays.
+    # macOS only (D143): WebKitGTK gives no page a dropped file (see the
+    # note above DROPPED_TITLE), which is the engine's, followed. On Linux
+    # what the page saw is reported instead.
     file_drop = drops[3] if len(drops) == 4 else {}
-    check("T4: a native file dropped on a page that takes drops reaches it as a file, by its name and size",
-          file_drop.get("files") == f"{dropped.name}:{dropped_size}", (file_drop, f"{dropped.name}:{dropped_size}"))
+    if sys.platform == "darwin":
+        check("T4: a native file dropped on a page that takes drops reaches it as a file, by its name and size",
+              file_drop.get("files") == f"{dropped.name}:{dropped_size}", (file_drop, f"{dropped.name}:{dropped_size}"))
+    else:
+        print("     (skipped on Linux: WebKitGTK withholds dropped files from pages, D143, webkit.org/b/271957) "
+              f"T4: a native file dropped on a page that takes drops reaches it as a file; the page saw {file_drop}")
     page_t0 = window.get("page/text", (None,))[0]
     e1_after = [e["detail"] for e in ev if page_t0 is not None and e["t"] >= page_t0
                 and e["event"] in ("page-load", "navigation") and e["detail"].get("entry") == "e1"]
