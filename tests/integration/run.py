@@ -21,7 +21,9 @@ scenario, which checks that it ignores the hooks), then builds the binary
 with the feature, which every scenario runs, and copies it there too. It
 also builds and copies the T1 spike's drag source
 (examples/spike_pane_drag.rs), a second program the outside-drops
-scenario drags text from. The M5 scenarios (upload, clipboard,
+scenario drags text from, and the drop receiver
+(examples/drop_receiver.rs), a second program the drag-out scenario
+drags onto. The M5 scenarios (upload, clipboard,
 permissions) also need xclip.
 
 Runs are isolated, so two can't collide. The builds come first, each run's
@@ -99,6 +101,7 @@ TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 BUILT_BIN = TARGET / "debug" / "untitled-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
 BUILT_DRAG_SOURCE = TARGET / "debug" / "examples" / "spike_pane_drag"
+BUILT_DROP_RECEIVER = TARGET / "debug" / "examples" / "drop_receiver"
 CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
 DISPLAY = None  # set by start_display()
 SLOTS = [Path("/home/claude/.ub-integration.slot1"), Path("/home/claude/.ub-integration.slot2")]
@@ -112,6 +115,7 @@ SERVER_LOG = WORK / "server.log"
 BIN = WORK / "untitled-browser"
 PLAIN_BIN = WORK / "untitled-browser-plain"
 DRAG_SOURCE = WORK / "spike_pane_drag"
+DROP_RECEIVER = WORK / "drop_receiver"
 ART = Path(os.environ.get("UB_ARTIFACTS", WORK / "artifacts"))
 results = []
 
@@ -5245,6 +5249,129 @@ def scenario_outside_drops():
           f"the drive ended {seen.get('end')} s after it began")
 
 
+def scenario_drag_out():
+    """M4 T6, D99: dragging out of a page follows the engine, with no code
+    of ours. Text the page has selected, a link and an image are each
+    dragged by a real pointer drag from a page in the browser onto another
+    program, examples/drop_receiver.rs: plain GTK, taking drops only from
+    other programs. The receiver prints what each drop carried; the page
+    reports each drag's start and end, with the drop effect WebKit gives it.
+    Each drag's drop and end are matched to it, so one item's failure fails
+    only that item's checks.
+    Each drag is released only once the receiver has answered its last
+    motion. Controls: the receiver is ready (READY printed, its window
+    shown), and the drop point is in its window and outside the browser's; each drag began and ended (its icon shown, then gone),
+    and started on the item meant."""
+    if not DROP_RECEIVER.exists():
+        check("drag out: control: the drop receiver (examples/drop_receiver) was built", False, DROP_RECEIVER)
+        return
+    reset_server_log()
+    out = WORK / f"drop-receiver-{time.time_ns()}.log"
+    seen = {"drags": {}}
+
+    def lines():
+        return out.read_text(errors="replace").splitlines() if out.exists() else []
+
+    def drops():
+        return [json.loads(ln[len("DROP "):]) for ln in lines() if ln.startswith("DROP ")]
+
+    def geometry(w):
+        m = re.search(r"Position: (-?\d+),(-?\d+).*?Geometry: (\d+)x(\d+)", xdo("getwindowgeometry", w), re.S)
+        return tuple(int(v) for v in m.groups()) if m else None
+
+    def drive():
+        wid = window_id()
+        if not wid or not wait_server(lambda p: p == "/report/dragout-ready", "the drag-out page's image") \
+                or not logged(loaded("e1"), "the drag-out page to load"):
+            return
+        rec = subprocess.Popen(["dbus-run-session", "--", str(DROP_RECEIVER)], env=clean_env({"RECEIVER_SECONDS": "60"}),
+                               cwd=str(WORK), stdout=open(out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            ready = wait_until(lambda: "READY" in lines(), "the drop receiver's READY", pids=[rec.pid])
+            rid = ready and wait_until(lambda: xdo("search", "--onlyvisible", "--name", "^drop-receiver$").split(),
+                                       "the drop receiver's window", x=True, pids=[rec.pid])
+            bg, rg = geometry(wid), rid and geometry(rid[0])
+            seen["geometry"] = (bg, rg)
+            if not bg or not rg:
+                return
+            target = (rg[0] + rg[2] // 2, rg[1] + rg[3] // 2)
+            # The drop point, as the X server places the two windows: in
+            # the receiver's and outside the browser's, so with no window
+            # manager stacking them a drop can't land in the browser.
+            def inside(g):
+                return g[0] <= target[0] < g[0] + g[2] and g[1] <= target[1] < g[1] + g[3]
+            seen["placed"] = {"in-receiver": inside(rg), "outside-browser": not inside(bg)}
+            # The page's items (page coordinates, below the 44 px bar; the
+            # pane is closed), each pressed inside it.
+            items = {"t": (60, 60), "l": (60, 190), "i": (80, 340)}
+            for item, (x, y) in items.items():
+                t0 = time.time()
+                n = len(drops())
+                # drag(), but released only once the receiver has answered
+                # one of the drag's motions over it (its MOTION line, printed
+                # after its answer is flushed, examples/drop_receiver.rs). A
+                # release sent sooner can reach the source before any answer,
+                # and the drag ends as refused. Not the last motion: GTK's
+                # source sends no new position while it waits for an answer
+                # and doesn't send it once answered, so the last moves may
+                # never reach the receiver (seen: an answer at x 28, then
+                # nothing for 30 s); the drop goes to the receiver all the same.
+                x1, y1 = bg[0] + x, bg[1] + 44 + y
+                path = [(x1 + (target[0] - x1) * k // 20, y1 + (target[1] - y1) * k // 20) for k in range(1, 21)]
+                m = len(lines())
+                began = press_and_begin(x1, y1, path + [(target[0], target[1] + 1)])
+                answered = began and wait_until(lambda: any(ln.startswith("MOTION ") for ln in lines()[m:]),
+                                                f"the receiver to answer the {item} drag")
+                ok = release_and_end(began) and bool(answered)
+                got = ok and wait_until(lambda: len(drops()) > n, f"the receiver to report the drop of {item}")
+                end = ok and wait_server(lambda p: p.startswith("/report/dragout-end"), f"the page's end of {item}",
+                                         after=t0)
+                seen["drags"][item] = {"began-and-ended": bool(ok), "drops": drops()[n:] if got else [],
+                                       "end": end and end["path"]}
+            screenshot("drag-out")
+        finally:
+            if rec.poll() is None:
+                os.killpg(rec.pid, 15)
+                if wait_proc(rec, "the drop receiver, after SIGTERM", 10) is None:
+                    os.killpg(rec.pid, 9)
+                    wait_proc(rec, "the drop receiver, after SIGKILL", 10)
+    run_browser("https://public.test:8443/drag-out", during=drive, stop_after=True)
+    from urllib.parse import parse_qs, urlsplit
+    starts = [q.get("id") for _, q in reports("dragout-start")]
+    d = seen["drags"]
+
+    def one(item):
+        """The single drop the receiver reported during this item's drag."""
+        got = d.get(item, {}).get("drops", [])
+        return got[0] if len(got) == 1 else {}
+
+    def end(item):
+        """The page's end of this item's drag: (its id, its drop effect)."""
+        p = d.get(item, {}).get("end")
+        q = {k: v[0] for k, v in parse_qs(urlsplit(p).query).items()} if p else {}
+        return q.get("id"), q.get("effect")
+    check("drag out: control: the receiver was ready, and the drop point is in its window and outside the "
+          "browser's", seen.get("placed") == {"in-receiver": True, "outside-browser": True}, seen.get("geometry"))
+    check("drag out: control: the page saw each drag start, on the item meant (the text, the link, the image)",
+          starts == ["t", "l", "i"], starts)
+    for item, what in [("t", "text"), ("l", "link"), ("i", "image")]:
+        check(f"drag out: control: the {what} drag began and ended, and the receiver reported one drop during it",
+              d.get(item, {}).get("began-and-ended") is True and len(d.get(item, {}).get("drops", [])) == 1, d.get(item))
+        check(f"drag out: the page is told the {what} drop happened (its own end, a drop effect other than none)",
+              end(item)[0] == item and end(item)[1] not in (None, "none"), end(item))
+    t, l, i = one("t"), one("l"), one("i")
+    check("drag out: selected text dragged from a page reaches another program as that text",
+          t.get("target") in ("UTF8_STRING", "text/plain;charset=utf-8", "text/plain")
+          and t.get("text") == "dragged-out-text", t)
+    check("drag out: a link dragged from a page reaches another program as its address (a URI list)",
+          l.get("target") == "text/uri-list"
+          and "https://example.invalid/dragged-out-link" in l.get("text", "").split(), l)
+    check("drag out: the page's image dragged from it reaches another program as a PNG, 120x120 as served",
+          i.get("target") == "image/png" and i.get("png") is True and (i.get("width"), i.get("height")) == (120, 120), i)
+    print(f"     (reported, not checked) the targets each drag offered: "
+          f"{[one(k).get('offered') for k in 'tli']}")
+
+
 # The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop
 # while a page loads), each 34 px wide, 4 px apart, from x 8.
 BAR_BUTTONS = {"back": (63, 22), "forward": (101, 22), "reload": (139, 22), "stop": (139, 22)}
@@ -7775,7 +7902,13 @@ def clip_run(label, ops, when, clip):
         t_before = time.time()
         if when == "click":
             click_page()
-        tags = {"click": ["click"], "load": ["load", "timer"], "synthetic": ["synthetic"]}[when]
+        if when == "key":
+            # A real key press, with no click: the pointer is moved over the
+            # page (a move is no user action) and a key typed.
+            wid = window_id()
+            xdo("mousemove", "--window", wid, "600", "400")
+            xdo("key", "k")
+        tags = {"click": ["click"], "load": ["load", "timer"], "synthetic": ["synthetic"], "key": ["key"]}[when]
         want = {(t, o) for t in tags for o in ops.split(",")}
         if wait_until(lambda: want <= {(q.get("tag"), q.get("op")) for _, q in reports("clip-result")},
                       f"the page's results ({', '.join(tags)})", alive=CURRENT.get("proc")):
@@ -7792,7 +7925,7 @@ def clip_run(label, ops, when, clip):
         # "After" no sooner than 54ff932 read it: 1.5 s from the click's
         # result, or 2.5 s from "before" (past the page's 1.5 s timer), and
         # (synthetic) 1.5 s from the page's own click.
-        if when == "click":
+        if when in ("click", "key"):
             got = wait_server(lambda p: p.startswith("/report/clip-result"), "the click's result", after=t_before)
             watch_on(got["t"] if got else t_before, 1.5)
         else:
@@ -7810,11 +7943,15 @@ def clip_run(label, ops, when, clip):
     check(f"clipboard {label}: control: the page's script ran", len(ran) == 1, ran)
     check(f"clipboard {label}: control: the seeded text was on the system clipboard before the browser started",
           seen["seeded"], seen)
-    if when in ("click", "synthetic"):
-        check(f"clipboard {label}: control: ... and still there just before the click",
+    if when in ("click", "synthetic", "key"):
+        check(f"clipboard {label}: control: ... and still there just before the click or key press",
               seen.get("before") == seed, seen)
     if when == "click":
         check(f"clipboard {label}: control: the click reached the page", clicked, reports(""))
+    if when == "key":
+        keys = [q for p, q in reports("clip-key")]
+        check(f"clipboard {label}: control: the key press reached the page, trusted, and no click did",
+              keys == [{"key": "k", "trusted": "true"}] and not clicked, (keys, clicked))
     if when == "synthetic":
         synth = [q for p, q in reports("clip-synthetic-click")]
         check(f"clipboard {label}: control: the page's own button.click() ran its click handler, untrusted",
@@ -7823,22 +7960,26 @@ def clip_run(label, ops, when, clip):
 
 
 def scenario_clipboard():
-    """M5, behaviours 2 and 3: a page changes the system clipboard only
-    during a real click, and never reads it without a paste.
+    """M5, behaviours 2 and 3, as D122 words them (it changes D95): a page
+    changes the system clipboard only during the user's own action, as the
+    engine's user activation decides (a real click, and a real key press
+    too), and never reads it without a paste.
 
     The clipboard is seeded by xclip before each run and read by xclip
     during it, from outside the browser; the page reports each outcome to
-    the server. Six runs: writeText on a click, execCommand('copy') on a
+    the server. Eight runs: writeText on a click, execCommand('copy') on a
     click, both on load and on a timer (no click), both from the page's own
-    button.click() (a click event that is not a user gesture), and readText
-    and execCommand('paste') with and without a click.
+    button.click() (a click event that is not a user gesture), writeText
+    on a real key press with no click, execCommand('copy') on one, and
+    readText and execCommand('paste') with and without a click.
 
     readText without a click documents WebKit: it stays refused even with
     wry's clipboard option on (javascript-can-access-clipboard), so no
     browser setting seen so far makes it fail."""
     clip = Clipboard()
     try:
-        # 2. Writes during a click change the clipboard.
+        # 2. Writes during a click change the clipboard (D122: the user's
+        # own action).
         seen, res = clip_run("write on a click", "write", "click", clip)
         check("clipboard: navigator.clipboard.writeText during a click resolves",
               [r["r"] for r in res] == ["ok"], res)
@@ -7872,6 +8013,19 @@ def scenario_clipboard():
               by.get(("synthetic", "exec")) == "false", by)
         check("clipboard: ... and the system clipboard still holds the seeded text",
               seen.get("after") is not None and seen.get("after") == seen["seed"], seen)
+        # 2. Writes during a real key press, with no click, change it too:
+        # a key press is a user action (D122). One write a run, so each
+        # write's own text is seen on the clipboard.
+        seen, res = clip_run("write on a key press", "write", "key", clip)
+        check("clipboard: navigator.clipboard.writeText during a real key press (no click) resolves",
+              [(r["tag"], r["r"]) for r in res] == [("key", "ok")], res)
+        check("clipboard: ... and the system clipboard then holds the page's text",
+              seen.get("after") == "clip-write-key", seen)
+        seen, res = clip_run("copy on a key press", "exec", "key", clip)
+        check("clipboard: execCommand('copy') of a selection during a real key press (no click) returns true",
+              [(r["tag"], r["r"]) for r in res] == [("key", "true")], res)
+        check("clipboard: ... and the system clipboard then holds the selected text",
+              seen.get("after") == "selected-by-exec-key", seen)
         # 3. Reads are refused, with or without a click.
         for label, when in [("reads on a click", "click"), ("reads without a click", "load")]:
             seen, res = clip_run(label, "read,paste", when, clip)
@@ -9871,6 +10025,7 @@ SCENARIOS = {
     "page-stores": scenario_page_stores,
     "dimming": scenario_dimming,
     "outside-drops": scenario_outside_drops,
+    "drag-out": scenario_drag_out,
     "bar-buttons": scenario_bar_buttons,
     "focused-page": scenario_focused_page,
     "focused-history": scenario_focused_history,
@@ -9926,6 +10081,12 @@ def build(src=ROOT):
         check("the drag source (T1 spike) builds", source.returncode == 0, source.stderr[-600:])
         if source.returncode == 0:
             shutil.copy2(BUILT_DRAG_SOURCE, DRAG_SOURCE)
+        # The drag-out scenario's drop target, a plain GTK program.
+        receiver = subprocess.run(["cargo", "build", "--example", DROP_RECEIVER.name], cwd=src, env=env,
+                                  capture_output=True, text=True)
+        check("the drop receiver (examples/drop_receiver) builds", receiver.returncode == 0, receiver.stderr[-600:])
+        if receiver.returncode == 0:
+            shutil.copy2(BUILT_DROP_RECEIVER, DROP_RECEIVER)
 
 
 HOOKS_BUILT = {"ok": False}

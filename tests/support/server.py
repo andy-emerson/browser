@@ -34,6 +34,21 @@ PIXEL = bytes.fromhex(
     "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
 )
 
+
+
+def solid_png(size, rgb):
+    """An opaque PNG of one colour, `size` px square, for an image a person
+    could see and drag (the drag-out page)."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 # Pages served with a long-lived cookie (persist=yes) and a session cookie
 # (session=yes).
 COOKIE_SETTERS = {"/cookie-set", "/store-set", "/signin-opener"}
@@ -382,6 +397,37 @@ document.addEventListener('drop', () => {
     # address only.
     "/drop-none": """<!doctype html><title>drop none</title>
 <style>html, body { margin: 0; height: 100%; background: #fdd; }</style>""",
+    # Things to drag out of a page (M4 T6, D99), each 300x80 or 120x120 at a
+    # fixed place: a text the page keeps selected (selected again after
+    # each drag, so a drag of it is WebKit's own drag of a selection), a
+    # link, and an image (/dragged-out.png, opaque). The page reports when its image has loaded
+    # (/report/dragout-ready), each drag's start as
+    # /report/dragout-start?id=, and its end as
+    # /report/dragout-end?id=&effect=<the drop effect WebKit gives the page>.
+    "/drag-out": """<!doctype html><title>drag out</title>
+<style>html, body { margin: 0; height: 100%; background: #eef; font: 24px sans-serif; }
+#t, #l { position: absolute; left: 20px; width: 300px; height: 80px; line-height: 80px; display: block; }
+#t { top: 20px; } #l { top: 150px; } #i { position: absolute; left: 20px; top: 280px; width: 120px; height: 120px; }
+</style>
+<div id="t">dragged-out-text</div>
+<a id="l" href="https://example.invalid/dragged-out-link">dragged out link</a>
+<img id="i" src="/dragged-out.png">
+<script>
+const select = () => {
+  const s = getSelection(), r = document.createRange();
+  r.selectNodeContents(document.getElementById('t'));
+  s.removeAllRanges(); s.addRange(r);
+};
+const idOf = (n) => (n.nodeType === Node.TEXT_NODE ? n.parentNode : n).id;
+select();
+document.addEventListener('dragstart', (e) => fetch('/report/dragout-start?' + new URLSearchParams({ id: idOf(e.target) })));
+document.addEventListener('dragend', (e) => {
+  fetch('/report/dragout-end?' + new URLSearchParams({ id: idOf(e.target), effect: e.dataTransfer.dropEffect }));
+  select();
+});
+const img = document.getElementById('i');
+(img.complete ? Promise.resolve() : new Promise((ok) => img.addEventListener('load', ok))).then(() => fetch('/report/dragout-ready'));
+</script>""",
     # Plain pages of one colour, so the divider's position can be read from
     # the screen: which page's colour a point shows.
     "/red": """<!doctype html><title>red</title>
@@ -457,7 +503,9 @@ f.addEventListener('change', async () => {
     # /report/clip-clicked). when=load: they run on load (tag "load") and again
     # 1.5 s later on a timer (tag "timer"), with no click. when=synthetic: 2 s
     # after load the page's own script calls button.click() (tag "synthetic"),
-    # a click event that is not a user gesture. The page reports
+    # a click event that is not a user gesture. when=key: the ops run on the
+    # first key pressed in the page (tag "key"; the key is reported first as
+    # /report/clip-key?key=..&trusted=..), with no click. The page reports
     # that its script ran (/report/clip-ran?..) and each op's outcome as
     # /report/clip-result?tag=..&op=..&r=<ok|false|true|err:<name>|noapi>&text=..
     "/clip": """<!doctype html><title>clip</title>
@@ -504,6 +552,12 @@ else if (when === 'synthetic') {
   // user gesture. The handler's run is reported as /report/clip-synthetic-click.
   b.addEventListener('click', (e) => { report('clip-synthetic-click?trusted=' + e.isTrusted); run('synthetic'); });
   setTimeout(() => b.click(), 2000);
+}
+else if (when === 'key') {
+  document.addEventListener('keydown', (e) => {
+    report('clip-key?' + new URLSearchParams({ key: e.key, trusted: e.isTrusted }));
+    run('key');
+  }, { once: true });
 }
 else b.addEventListener('click', () => { report('clip-clicked'); run('click'); });
 </script>""",
@@ -671,6 +725,9 @@ def make_handler(port):
                 else:
                     self._send(401, "text/html", b"<!doctype html><title>auth</title>no",
                                {"WWW-Authenticate": 'Basic realm="ub-test"'})
+                return
+            if path == "/dragged-out.png":
+                self._send(200, "image/png", solid_png(120, (200, 60, 30)))
                 return
             if path == "/doc.pdf":
                 self._send(200, "application/pdf", pdf_bytes())
