@@ -23,8 +23,9 @@ The document reads in this order:
 - **`main`**, the whole program in a few steps: start, then the event loop;
 - the **events** the loop receives, and the **state** it works on: the
   `Browser`, with a **running view** for each page that has one;
-- **starting** the browser, and **the event loop**, which passes each event
-  to its handler;
+- **starting** the browser, the **lifecycle triggers** that announce
+  launch and waking from sleep to the checks registered with them, and
+  **the event loop**, which passes each event to its handler;
 - **handling** messages from the bar, the pane and the pages' views;
 - **applying** a change to the rows, **opening** a page's view, and
   **loading** what the user asked for;
@@ -77,8 +78,9 @@ use wrapper::{AppEvent, ViewEvent};
 ## The program
 
 `main` catches termination signals, builds the event loop, opens the
-window, launches the browser in it, starts the test hooks, and then runs
-the loop until the browser ends.
+window, launches the browser in it, announces launch to the checks
+registered with the lifecycle triggers, starts the test hooks, and then
+runs the loop until the browser ends.
 
 Termination signals (SIGTERM, SIGINT, SIGHUP) are caught first of all
 (`wrapper::catch_termination`), so that from the first line of `main` a
@@ -110,8 +112,10 @@ work on a clock, and each pass of the loop first gives them their turn
 (`Hooks::pass`), which says how the loop is to wait. In a plain build that
 is always `Wait`. Once a test run's exit time has passed, the hooks have
 written the navigator and the loop ends, without handling the event.
-Otherwise the event is handled (`Browser::handle_event`), and the loop ends
-if the event ended the browser.
+Otherwise a wake from sleep is announced to the registered checks (see
+"Lifecycle triggers", below), and any other event is handled
+(`Browser::handle_event`), and the loop ends if the event ended the
+browser.
 
 `main` keeps its own handles to the window and the proxy, and gives the
 browser clones. The loop never returns, so these handles are never dropped:
@@ -131,13 +135,17 @@ fn main() {
     });
     let window = open_window(&event_loop);
     let mut browser = Browser::launch(window.clone(), proxy.clone());
+    let mut lifecycle = start_lifecycle(&proxy);
+    lifecycle.announce(&mut browser, Trigger::Launch);
     let mut hooks = Hooks::start(&mut browser);
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = hooks.pass(&mut browser);
         if *control_flow == ControlFlow::Exit {
             return;
         }
-        if browser.handle_event(event) {
+        if let Event::UserEvent(AppEvent::Wake) = event {
+            lifecycle.announce(&mut browser, Trigger::Wake);
+        } else if browser.handle_event(event) {
             *control_flow = ControlFlow::Exit;
         }
     });
@@ -448,6 +456,98 @@ fn content_rules(data: &Path) -> wrapper::ContentRules {
             std::process::exit(2);
         }
     }
+}
+```
+
+## Lifecycle triggers
+
+Some features need checking at launch and on waking from sleep (the block
+lists first: is a newer one out?). Rather than each finding out for itself,
+one place in main announces both, and the features register their checks
+with it (D108). Nothing gets left behind as features change, and every
+feature is as current as the others. There is no timer: launch is
+announced once the browser has launched, and a wake when the system says
+it has woken.
+
+A trigger is launch or a wake.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Launch,
+    Wake,
+}
+```
+
+`Lifecycle` holds the registered checks, in the order they were
+registered. It is generic over the context `C` each check is given when it
+runs, so it can be tested without a window (`main.tests.md`, D116); in the
+browser the context is the `Browser`.
+
+```rust
+struct Lifecycle<C> {
+    checks: Vec<Check<C>>,
+}
+```
+
+A check is any function of the context and the trigger, kept with
+whatever state it holds.
+
+```rust
+type Check<C> = Box<dyn FnMut(&mut C, Trigger)>;
+```
+
+`register` adds a check, which the registry keeps, the same one, for its
+whole life, so a check's own state carries from one run to the next (a
+feature can remember that its last try failed). Registering runs nothing:
+a check runs at the next trigger, never because it registered (D115).
+`announce` runs every registered check once, in the order they were
+registered, each given the context and the trigger.
+
+```rust
+impl<C> Lifecycle<C> {
+    #[allow(clippy::new_without_default)]
+    fn new() -> Lifecycle<C> {
+        Lifecycle { checks: Vec::new() }
+    }
+
+    fn register(&mut self, check: impl FnMut(&mut C, Trigger) + 'static) {
+        self.checks.push(Box::new(check));
+    }
+
+    fn announce(&mut self, context: &mut C, trigger: Trigger) {
+        for check in &mut self.checks {
+            check(context, trigger);
+        }
+    }
+}
+```
+
+`start_lifecycle` makes the registry, registers the checks, and starts
+listening for the system's wake (`wrapper::watch_wake`: logind on Linux,
+the workspace's wake notification on macOS). A wake is sent to the event
+loop as `AppEvent::Wake`, which `main` announces; the wrapper's word that
+the wake now reaches the browser is logged for the tests (`wake-source`),
+with whether anything sends it at that moment (`owner`: on Linux, whether
+logind's name has an owner). Without a system bus on Linux, or once it is
+lost, no wake comes: the browser runs on with wake checks off, and launch
+checks still run. The checks are
+registered here, before `main` announces launch, so that launch runs them.
+In M4 no feature registers yet; the test hooks' checks do
+(`register_test_checks`, under "Test checks").
+
+```rust
+fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
+    let mut lifecycle = Lifecycle::new();
+    register_test_checks(&mut lifecycle);
+    let wake = proxy.clone();
+    wrapper::watch_wake(
+        move || {
+            let _ = wake.send_event(AppEvent::Wake);
+        },
+        |source, owner| testlog::event!("wake-source", { "source": source, "owner": owner }),
+    );
+    lifecycle
 }
 ```
 
@@ -1728,6 +1828,9 @@ message goes through. The targets are:
   `true`, read again (`set_bar_acks`).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
+- `wake`: a wake from sleep, sent to the event loop exactly as the
+  system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
+  registered check runs once. Its message is ignored.
 
 Any other target does nothing.
 
@@ -1751,6 +1854,9 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "clock" => ui::Clock::step(message.as_u64().unwrap_or(0)),
         "bar-acks" => set_bar_acks(message.as_bool().unwrap_or(true)),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
+        "wake" => {
+            let _ = browser.proxy.send_event(AppEvent::Wake);
+        }
         _ => {}
     }
 }
@@ -1902,6 +2008,33 @@ fn test_shell() -> Option<String> {
     return std::env::var("UB_TEST_SHELL").ok();
     #[cfg(not(feature = "test-hooks"))]
     return None;
+}
+```
+
+### Test checks
+
+When `UB_TEST_LIFECYCLE` is a comma-separated list of names, a test check
+is registered with the lifecycle triggers for each name, in the list's
+order. Each time one runs it logs `lifecycle` with the trigger and its
+name, so the order of the log is the order the checks ran. Unset or empty,
+no check is registered. A plain build reads nothing and registers nothing,
+and the same loop runs over no names.
+
+```rust
+fn register_test_checks(lifecycle: &mut Lifecycle<Browser>) {
+    #[cfg(feature = "test-hooks")]
+    let names = std::env::var("UB_TEST_LIFECYCLE").unwrap_or_default();
+    #[cfg(not(feature = "test-hooks"))]
+    let names = String::new();
+    for name in names.split(',').filter(|n| !n.is_empty()).map(str::to_string) {
+        lifecycle.register(move |_: &mut Browser, trigger| {
+            let trigger = match trigger {
+                Trigger::Launch => "launch",
+                Trigger::Wake => "wake",
+            };
+            testlog::event!("lifecycle", { "trigger": trigger, "check": name });
+        });
+    }
 }
 ```
 

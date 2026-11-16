@@ -28,7 +28,11 @@
 //! `CLOCK_READERS`, each of which holds no loop and doesn't call itself or
 //! send an event. Comparing two `Moment`s is allowed anywhere: it reads no
 //! clock. GLib's one-shot idle callback (`idle_add_local_once`), which
-//! `linux.md` runs once per event, is not a wait either.
+//! `linux.md` runs once per event, is not a wait either, and nor is the
+//! name of logind's D-Bus signal `PrepareForSleep`, written as the string
+//! literal `"PrepareForSleep"` (`linux.md`, "Waking from sleep"): it names
+//! an event the browser listens for, so it is left out before the wait
+//! forms are looked for (`wait_forms`).
 //!
 //! Controls: each form is found where it is written; each disguised wait
 //! is caught, written with `Instant` or with `Clock`; a comparison of
@@ -99,6 +103,12 @@ fn forms_in(code: &str, forms: &[&'static str]) -> Vec<&'static str> {
     forms.iter().copied().filter(|f| regex::Regex::new(f).unwrap().is_match(code)).collect()
 }
 
+/// The wait forms in this code, with logind's signal name left out: the
+/// string literal `"PrepareForSleep"` names an event, not a wait.
+fn wait_forms(code: &str) -> Vec<&'static str> {
+    forms_in(&code.replace("\"PrepareForSleep\"", ""), WAIT_FORMS)
+}
+
 fn all_forms() -> Vec<&'static str> {
     WAIT_FORMS.iter().chain(CLOCK_FORMS).copied().collect()
 }
@@ -149,7 +159,7 @@ fn waits_in_rust(rel: &str, code: &str, shipped: bool) -> Vec<String> {
     let mut out = Vec::new();
     for item in file.items.iter().filter(|item| !shipped || !not_shipped(attrs(item))) {
         let tokens = item.to_token_stream().to_string();
-        let waits = forms_in(&tokens, WAIT_FORMS);
+        let waits = wait_forms(&tokens);
         if !waits.is_empty() {
             out.push(format!("{rel}: {waits:?}"));
         }
@@ -283,6 +293,10 @@ fn the_timer_search_finds_each_form_and_leaves_out_what_isnt_shipped() {
     assert_eq!(forms_in(snippet, &all_forms()), all_forms(), "control: every form is found in a snippet that has it");
     assert_eq!(forms_in("iteration(true); glib::idle_add_local_once(f)", &all_forms()), Vec::<&str>::new(),
                "control: a blocking iteration and a one-shot idle callback are not waits on a clock");
+    assert_eq!(wait_forms("bus.signal_subscribe(None, None, Some(\"PrepareForSleep\"), None, None, flags, f)"), Vec::<&str>::new(),
+               "control: logind's signal name is not a wait");
+    assert_eq!(wait_forms("\"PrepareForSleep\"; std::thread::sleep(d)"), vec![r"(?i)sleep"],
+               "control: leaving out logind's signal name still finds a sleep beside it");
     assert!(!waits_in_rust("src/main.md", &tangled("src/main.md"), false).is_empty(),
             "control: main.md's test hooks hold timers, found when they are not left out");
     assert!(rust_of("src/wrapper/linux.md", true).contains("webkit_user_content_filter_store_save"),
@@ -350,7 +364,7 @@ fn the_shipped_browser_waits_without_a_clock() {
             if s.ends_with(".md") {
                 waits_in_rust(s, &tangled(s), true)
             } else {
-                let forms = forms_in(&page_of(s), WAIT_FORMS);
+                let forms = wait_forms(&page_of(s));
                 if forms.is_empty() { vec![] } else { vec![format!("{s}: {forms:?}")] }
             }
         })
