@@ -530,20 +530,34 @@ fn element_hiding_alone_has_no_document_exception() {
 The whole of today's EasyList and EasyPrivacy must convert to the same rules
 as Brave's 0.13.5 writes for them, in the same order, less the rules of
 filters with a site name WebKit can't read, which ours skips (D120).
-`readable_by_webkit` drops those from Brave's rules, and the test prints
-how many it dropped. Today that is EasyPrivacy's two `||0.0.0.0^` and
-`||[::]^` filters, whose `~[::1]` and `~[::]` WebKit reads as classes: it
-compiles them, but they never match a page. The other filters of the
+`readable_by_webkit` drops those from Brave's rules. Today that is
+EasyPrivacy's two `||0.0.0.0^` and `||[::]^` filters (its lines 14192 and
+14193), whose `~[::1]` and `~[::]` WebKit reads as classes: it compiles
+them, but they never match a page. The test asserts exactly which rules are
+dropped, by their URL filters (`DROPPED`), so that a check skipping too
+much, which would drop the same rules from both sides and still compare
+equal, fails here, and so does a list that changes what is dropped. The other filters of the
 known differences (D117, D119, D125, D129) occur in neither list. The two lists and
 Brave's rules for them are about 17 MB, too big to commit, so this test is
 ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
 lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.
 Each list is converted on its own, as the reference was.
 
-This fails if the folder is missing (naming the script), or if any rule of
-either list differs, naming the first one that does. It also fails if a
+This fails if the folder is missing (naming the script), if the rules
+dropped from Brave's for either list aren't exactly those in `DROPPED`
+(naming both sets), or if any rule of either list differs, naming the
+first one that does. It also fails if a
 list converts to few rules, so a fixture that isn't really a list can't
 pass.
+
+The URL filters of the rules dropped from Brave's for each list today.
+
+```rust
+const DROPPED: &[(&str, &[&str])] = &[
+    ("easylist", &[]),
+    ("easyprivacy", &[r"^[^:]+:(//)?([^/]+\.)?0\.0\.0\.0", r"^[^:]+:(//)?([^/]+\.)?\[::\]"]),
+];
+```
 
 ```rust
 fn readable_by_webkit(rule: &Value) -> bool {
@@ -569,8 +583,10 @@ fn the_current_lists_convert_as_brave_does() {
             Value::Array(a) => a,
             other => panic!("Brave's rules for {name} aren't a list: {other}"),
         };
-        let all = brave.len();
-        let brave: Vec<Value> = brave.into_iter().filter(readable_by_webkit).collect();
+        let (brave, dropped): (Vec<Value>, Vec<Value>) = brave.into_iter().partition(readable_by_webkit);
+        let dropped: Vec<&str> = dropped.iter().map(|r| r["trigger"]["url-filter"].as_str().unwrap_or("")).collect();
+        let expected = DROPPED.iter().find(|(n, _)| *n == name).map(|(_, d)| d.to_vec()).unwrap_or_default();
+        assert_eq!(dropped, expected, "{name}: the rules dropped from Brave's as unreadable by WebKit (left) aren't the expected ones (right)");
         let ours = match ours(&[&list]) {
             Value::Array(a) => a,
             other => panic!("our rules for {name} aren't a list: {other}"),
@@ -580,7 +596,7 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {} rules, the same as Brave's less {} with a site name WebKit can't read", ours.len(), all - brave.len());
+        println!("{name}: {} rules, the same as Brave's less the {} expected with a site name WebKit can't read", ours.len(), dropped.len());
     }
 }
 ```
