@@ -618,13 +618,13 @@ page typed replaces the launcher in its row (D118).
 ```rust
 impl Browser {
     fn navigate_typed(&mut self, input: &str) {
-        let Some(url) = ui::normalize_input(input) else {
-            self.push_bar("Not an address. Type a web address, such as example.com");
-            return;
+        let url = match self.user_address(input) {
+            Ok(url) => url,
+            Err(notice) => {
+                self.push_bar(notice);
+                return;
+            }
         };
-        if self.refused_for_user(&url) {
-            return;
-        }
         let page = self.ui.rows.typed(&url);
         if matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
@@ -721,6 +721,7 @@ impl Browser {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
+            ViewEvent::Dropped(items) => self.dropped(id, &items),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
             ViewEvent::PtyExited(how) => self.shell_ended(id, how),
             ViewEvent::Clicked => self.clicked(id),
@@ -867,6 +868,51 @@ impl Browser {
                     self.apply();
                 }
             }
+        }
+    }
+}
+```
+
+### What is dropped on the launcher
+
+What a drag from outside dropped on the launcher (D118, D143) reached the
+browser through the platform's native drop, never the launcher's page
+(`wrapper::guard_drags`), and is taken only while the page's current view
+is still a launcher. Each item is checked as a typed address is
+(`user_address`): text that isn't an address, an address the policy
+refuses, and one longer than a URL may be, are left out. A file or folder
+comes as its `file:` URL, which opens as WebKit shows it. The navigator
+puts the first address in the launcher's row and each other in a new row
+of its own after it (`ui::Navigator::dropped`); the launcher's view is
+dropped and `apply` builds the page's in its place, as for the Terminal
+button, and saves. The new rows' pages open when they are shown, as any
+row's do. If anything was left out, the bar says why, for the first one
+left out; if nothing is left, nothing else changes. It is the user acting,
+so the bar's old notice goes.
+
+```rust
+impl Browser {
+    fn dropped(&mut self, id: &str, items: &[String]) {
+        if !matches!(self.running.get(id), Some(Running::Launcher(_))) {
+            return;
+        }
+        let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+        let mut urls = Vec::new();
+        let mut notice = None;
+        for item in items {
+            match self.user_address(item) {
+                Ok(url) => urls.push(url),
+                Err(why) => {
+                    notice.get_or_insert(why);
+                }
+            }
+        }
+        if self.ui.rows.dropped(id, &urls) {
+            self.stop(id);
+            self.apply();
+        }
+        if let Some(notice) = notice {
+            self.push_bar(notice);
         }
     }
 }
@@ -1172,21 +1218,26 @@ fn spawn_shell(id: &str, to: &wrapper::ViewSender) -> Option<Pty> {
 
 ## Loading what the user asked for
 
-`refused_for_user` checks an address the user typed against the request
-policy, as typed, and if the policy refuses it, the bar says why. It is
-checked before loading, because some addresses (`javascript:`) never reach
+`user_address` turns what the user typed, or dropped on the launcher, into
+the address to load (`ui::normalize_input`), and checks it against the
+request policy, as typed. It returns the address, or the notice the bar
+shows instead: that it isn't an address, or why the policy refuses it. It
+is checked before loading, because some addresses (`javascript:`) never reach
 the engine's navigation check. That is the only check of its own a typed
 address gets; every navigation is also judged by the engine's hook
-(`wrapper/mod.md`).
+(`wrapper/mod.md`). Text longer than a URL may be is not an address: the
+bar's own messages are held to that size already (`ui::parse`), and what
+is dropped is held to it here.
 
 ```rust
 impl Browser {
-    fn refused_for_user(&mut self, url: &str) -> bool {
-        let decision = viewer::check(url, true);
-        let viewer::Decision::Refuse(reason) = decision else { return false };
+    fn user_address(&self, input: &str) -> Result<String, &'static str> {
+        let not_one = "Not an address. Type a web address, such as example.com";
+        let url = ui::normalize_input(input).filter(|_| input.len() <= ui::MAX_URL).ok_or(not_one)?;
+        let decision = viewer::check(&url, true);
+        let viewer::Decision::Refuse(reason) = decision else { return Ok(url) };
         testlog::event!("navigation", { "url": url, "user": true, "decision": format!("{decision:?}") });
-        self.push_bar(reason.notice());
-        true
+        Err(reason.notice())
     }
 }
 ```

@@ -360,33 +360,96 @@ emits `drag-motion` and `drag-drop` to the handlers connected here before
 WebKit's own, and one that returns `true` ends the signal, so WebKit, and
 the page, never see such a drag. The source is told nothing was dropped.
 A drag that started in the view itself goes on as usual (spike T1). wry's
-own handlers were connected when the view was built and still run first.
+own handlers, where the view has them, were connected when the view was
+built and still run first.
 `on_refused` is called for every refused motion, which GTK reports each
 time the pointer moves over the view, and for a refused drop.
 
+A view given `takes` (the launcher, D118, D143) takes a drop from outside
+itself, here, natively, and still never shows it to its page: a drag
+offering addresses (`text/uri-list`: files, folders and links) or text is
+told it may copy, and its drop asks the source for its data here, as
+addresses if it offers them and otherwise as text. GTK delivers the data
+in `drag-data-received`, which this handler takes only for the drop it
+asked for and then ends, so WebKit's own handler, which would pass the
+data to the page, never runs; nothing else of WebKit's asks for data from
+outside, since its motion handler never runs. The source is told the drop
+succeeded if it carried anything, and `takes` is given the addresses, in
+the source's order, or the text as one item. Checking them is main's. A
+drag offering neither is refused as on any trusted view.
+
 ```rust
-pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static) {
+pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Option<super::Drops>) {
     let webview = view.webview();
     let me: gtk::Widget = webview.clone().upcast();
     let foreign = Rc::new(move |ctx: &gdk::DragContext| ctx.drag_get_source_widget().as_ref() != Some(&me));
     let on_refused = Rc::new(on_refused);
-    let (is_foreign, refused) = (foreign.clone(), on_refused.clone());
-    webview.connect_drag_motion(move |_, ctx, _, _, time| {
+    let wanted = gtk::TargetList::new(&[]);
+    wanted.add_uri_targets(0);
+    wanted.add_text_targets(1);
+    let target = {
+        let takes = takes.is_some();
+        Rc::new(move |w: &webkit2gtk::WebView, ctx: &gdk::DragContext| {
+            if takes { w.drag_dest_find_target(ctx, Some(&wanted)) } else { None }
+        })
+    };
+    let asked = Rc::new(Cell::new(false));
+    let (is_foreign, refused, takes_target) = (foreign.clone(), on_refused.clone(), target.clone());
+    webview.connect_drag_motion(move |w, ctx, _, _, time| {
         if !is_foreign(ctx) {
             return false;
         }
-        refused();
-        ctx.drag_status(gdk::DragAction::empty(), time);
+        if takes_target(w, ctx).is_some() {
+            ctx.drag_status(gdk::DragAction::COPY, time);
+        } else {
+            refused();
+            ctx.drag_status(gdk::DragAction::empty(), time);
+        }
         true
     });
-    webview.connect_drag_drop(move |_, ctx, _, _, time| {
+    let asking = asked.clone();
+    webview.connect_drag_drop(move |w, ctx, _, _, time| {
         if !foreign(ctx) {
             return false;
         }
-        on_refused();
-        ctx.drag_finish(false, false, time);
+        match target(w, ctx) {
+            Some(t) => {
+                asking.set(true);
+                w.drag_get_data(ctx, &t, time);
+            }
+            None => {
+                on_refused();
+                ctx.drag_finish(false, false, time);
+            }
+        }
         true
     });
+    let Some(takes) = takes else { return };
+    webview.connect_drag_data_received(move |w, ctx, _, _, data, _, time| {
+        if !asked.replace(false) {
+            return;
+        }
+        w.stop_signal_emission_by_name("drag-data-received");
+        let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
+        let items = if uris.is_empty() { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
+        ctx.drag_finish(!items.is_empty(), false, time);
+        if !items.is_empty() {
+            takes(items);
+        }
+    });
+}
+```
+
+`take_drops` is how a view given `takes` is built: on Linux with no
+drag-and-drop handler of wry's. The guard above takes its drops, and
+wry's handler would only get in the way: it keeps the paths of any
+`text/uri-list` the view receives, the guard's own request included, and
+at the view's next drop it finishes that drop itself with those old paths,
+before the guard's handler can run.
+
+```rust
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> WebViewBuilder<'a> {
+    builder
 }
 ```
 

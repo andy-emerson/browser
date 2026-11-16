@@ -200,7 +200,31 @@ on the bar and the terminals, but not text, and not on the pane; that is
 unchecked on a Mac.
 
 ```rust
-pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static) {}
+pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static, _takes: Option<super::Drops>) {}
+```
+
+A view given `takes` (the launcher, D118, D143) takes drops through wry's
+drag-and-drop handler, which on macOS sits in the view's own dragging
+methods and returns `true` to keep the drag from WebKit and the page.
+At the drop it is given the paths of the files and folders dropped, in
+the pasteboard's order, which go to `takes` as `file:` URLs. So, unlike on
+Linux, a link or text dropped on the launcher is not taken: wry gives no
+more than file paths. All of this is unchecked on a Mac.
+
+```rust
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebViewBuilder<'a> {
+    let takes = takes.clone();
+    builder.with_drag_drop_handler(move |event| {
+        if let wry::DragDropEvent::Drop { paths, .. } = event {
+            let urls: Vec<String> =
+                paths.iter().filter_map(|p| url::Url::from_file_path(p).ok()).map(String::from).collect();
+            if !urls.is_empty() {
+                takes(urls);
+            }
+        }
+        true
+    })
+}
 ```
 
 ## Content rules

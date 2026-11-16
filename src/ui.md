@@ -333,6 +333,35 @@ impl Navigator {
 }
 ```
 
+`dropped` opens what was dropped on the launcher `id` (D143): the first URL
+in the launcher's place, keeping its id and its place, as `typed` does
+over the launcher, and each of the others in a new single row of its own,
+right after the launcher's row and in the order given, in the same folder.
+The new rows take their ids as `push` does, page first. The selection
+stays where it was, on the launcher's row if that was selected, so the
+first URL is the one shown. Only the launcher takes a drop: any other page,
+or no URL at all, is left as it is and the call reports false. Checking
+the URLs is main's, as for a typed address.
+
+```rust
+impl Navigator {
+    pub fn dropped(&mut self, id: &str, urls: &[String]) -> bool {
+        let Some((first, rest)) = urls.split_first() else { return false };
+        match self.page_mut(id) {
+            Some(p) if p.is_launcher() => p.url = first.clone(),
+            _ => return false,
+        }
+        let at = self.row_of(id).expect("the launcher's row exists");
+        for (n, url) in rest.iter().enumerate() {
+            let left = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page };
+            let row = Row { id: self.new_id(), folder: self.rows[at].folder.clone(), left, right: None };
+            self.rows.insert(at + 1 + n, row);
+        }
+        true
+    }
+}
+```
+
 ### Rearranging and closing
 
 `move_row` puts a row at place `to` in the list after the move, clamped to
