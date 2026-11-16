@@ -483,7 +483,9 @@ else ask();
 #                 seen user activation (navigator.userActivation.isActive,
 #                 watched every animation frame) before its first
 #                 mousedown>; for a click in ask-swap-frame's frame, the
-#                 frame's events are counted the same, with on=inframe;
+#                 frame's events are counted the same, with on=inframe; a
+#                 click on a link is followed by the page itself (the top
+#                 window) once its report is sent;
 #   anc-nav       (not a report of the page's: the swapped-in link's target,
 #                 so a navigation to it is seen in the server's log);
 #   anc-scroll    every scroll event, numbered n;
@@ -613,7 +615,7 @@ const change = () => {
   } else if (mode === 'ask-swap-frame') {
     window.ancFrame = (what, e) => {
       const r = F.gbcr.call(shown());
-      if (what === 'click') clicked(e, 'inframe', e.clientX + r.left, e.clientY + r.top);
+      if (what === 'click') follow(e, clicked(e, 'inframe', e.clientX + r.left, e.clientY + r.top));
       else count(what);
     };
     const f = document.createElement('iframe');
@@ -717,8 +719,17 @@ const count = (type) => {
 };
 const clicked = (e, onWhat, cx, cy) => report('click', { on: onWhat, cx, cy, n: ++clicks, downs, pdowns, ups, ctx,
   act_before: actBefore });
+// A click on a link is reported before the link is followed: the page
+// follows it itself once the report is sent, so the server always has the
+// report first (a navigation the engine made at once would race it).
+const follow = (e, sent) => {
+  const a = e.target.closest && e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  sent.then(() => { window.top.location.href = a.href; });
+};
 for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu']) on(document, t, (e) => count(e.type), true);
-on(document, 'click', (e) => clicked(e, e.target.id || e.target.tagName, e.clientX, e.clientY), true);
+on(document, 'click', (e) => follow(e, clicked(e, e.target.id || e.target.tagName, e.clientX, e.clientY)), true);
 on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
 on(window, 'mousemove', (e) => report('pmove', { px: e.clientX }), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
