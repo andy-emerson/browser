@@ -587,10 +587,11 @@ scrolls the panel, and content changing above the panel scrolls the page.
 An embedded frame is one thing on its page, so the frame stays still.
 Content below moves nothing, and the user's own scrolling is left alone.
 And a click lands only on what was under the pointer when it last moved
-(D135): if the page removed or replaced that thing under a still pointer
-(a button swapped for an ad, with nothing moving), the click is ignored,
-and any movement of the pointer learns what is under it again. A
-legitimate change costs at most one more click.
+(D135): if the page removed, replaced or wrapped that thing under a still
+pointer (a button swapped for an ad, with nothing moving), the click is
+ignored, and any movement of the pointer learns what is under it again,
+as does the user's own scrolling (D140). A legitimate change costs at most
+one more click.
 
 It is done by a small script of the browser's,
 `assets/content/anchoring.js`, which every content view runs in every
@@ -647,24 +648,42 @@ clock:
   leaves the page, or the held element is no longer in the page, nothing
   is held.
 
-How the click guard works:
+How the click guard works, by D140's one rule: what the user does (moving
+the pointer, scrolling with the wheel, the trackpad or the keys) just
+happens, and what is under the pointer is learned again after it; what
+the page does under a still pointer (inserting, resizing, swapping,
+wrapping, scrolling itself, loading a fresh page, rewriting its document)
+never gets a click through.
 
 - What is under the pointer is learned from the engine's `mouseover` and
   `mousemove`, only when the pointer is at a new place on the screen
   (`screenX`, `screenY`): the engine sends the same events at the same
   place after the page changes or scrolls under a still pointer, and
-  those teach nothing. In a frame, the first event teaches only the
-  place: a frame can be made under a still pointer (a page can swap one
-  in), so its first event can't tell movement from stillness, and its
-  first click is stopped until the pointer moves.
+  those teach nothing. A document's first event teaches only the place:
+  a page or a frame can be made under a still pointer (a page can load
+  another, or swap a frame in), so its first event can't tell movement
+  from stillness, and its first click is stopped until the pointer moves.
+  With the element the script keeps the links and buttons it is in
+  (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
+  `summary`, itself among them): a page that wraps it in a new link
+  changes those.
+- After the user's own trusted `wheel` or `keydown`, the element is taken
+  again at the pointer's place (`elementFromPoint`): then, at each
+  `scroll` that follows, and at its `scrollend` (or at the key's `keyup`,
+  if it scrolled nothing), with the engine's same-place events teaching
+  meanwhile. The pointer moving or pressing ends that too, since a wheel
+  or a key that scrolls nothing has no `scrollend`. A scroll the page
+  makes itself is no reason to learn.
 - A press, a release or a context menu from the pointer (`pointerdown`,
-  `mousedown`, `pointerup`, `mouseup`, `contextmenu`) whose target isn't
-  that element, or a click (`click`, `auxclick`, `dblclick`) whose target
-  neither is it nor holds it (a click's target is the nearest element
-  holding both its press and its release), is stopped before any listener
-  of the page's, and its default action prevented, so neither the page's
-  handlers nor, say, a link run. A click from the keyboard (`detail` 0)
-  and the page's own untrusted events are left alone.
+  `mousedown`, `pointerup`, `mouseup`, `contextmenu`) lands only on that
+  element, still in the same links and buttons. A click (`click`,
+  `auxclick`, `dblclick`) lands only after a press that landed, on that
+  element or on the nearest element holding both its press and its
+  release (a drag can make that an ancestor). Anything else is stopped
+  before any listener of the page's, and its default action prevented, so
+  neither the page's handlers nor, say, a link run. A click from the
+  keyboard (`detail` 0) and the page's own untrusted events are left
+  alone.
 - A stopped press still gives the page user activation: the engine grants
   it before any listener runs, and the anchoring scenario's first runs
   showed a page reading `navigator.userActivation.isActive` and writing to
@@ -673,17 +692,14 @@ How the click guard works:
   nothing, since the input is in no page. Spending it in a frame spends
   it for the whole page.
 
-D135's cost, one more click after a legitimate change, includes these: after
-a scroll under a still pointer (the wheel, the keyboard, or the page's
-own), a click on what is now under the pointer is ignored until the
-pointer moves; so is a click on a page loaded under a still pointer if the
-engine sent no pointer event for it, and the first click in a frame the
-pointer entered in a single motion (WebKit merges motions that come faster
-than the page takes them). And the guard catches what is removed or
-replaced, not every change: a thing wrapped in a new link under a still
-pointer is still the thing under it, so the click lands and the link is
-followed; so does a change of an element's link or handlers (the Human
-to rule).
+The costs: the first click on a page or in a frame the pointer came into
+in a single motion is stopped (WebKit merges motions that come faster than
+the page takes them, so a quick move can arrive as one), and so is a click
+after anything the page did under a still pointer, until the pointer
+moves. While the user's scroll lasts, what the page changes under the
+pointer is learned with it. And a change of an element's own link or
+handlers, with the element and its links and buttons the same, still gets
+the click (the Human to rule).
 
 What it doesn't do, each left open: an element held when it is removed or
 replaced is let go for anchoring, not followed to what replaced it (D132

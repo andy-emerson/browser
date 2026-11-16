@@ -1,5 +1,5 @@
 // What's under the pointer stays still, and a click lands only on it (D127,
-// D132, D135; src/wrapper/mod.md, "Keeping what's under the pointer still").
+// D132, D135, D140; src/wrapper/mod.md, "Keeping what's under the pointer still").
 // Run by the engine at the start of every document, in every frame, in an
 // isolated world of the browser's own: it shares the page's DOM but none of
 // its scripts' objects, and it has no channel to the browser. The click
@@ -16,26 +16,85 @@
   // document, so nothing here puts them back.
   const listen = (type, fn) => window.addEventListener(type, fn, true);
 
-  // ---- The click guard (D135), in every frame.
-  // What is under the pointer is learned from the engine's pointer events
-  // when the pointer is somewhere new on the screen; an event at the same
-  // place (the engine's own, after the page changed or scrolled under a
-  // still pointer) teaches nothing. A frame's first event teaches only the
-  // place: a frame can be made under a still pointer, so it can't know
-  // that the pointer moved.
+  // ---- The click guard (D135, D140), in every frame.
+  // What the user does just happens; what the page does under a still
+  // pointer never gets a click through. What is under the pointer is
+  // learned from the engine's pointer events when the pointer is somewhere
+  // new on the screen; an event at the same place (the engine's own, after
+  // the page changed or scrolled under a still pointer) teaches nothing.
+  // A document's first event teaches only the place: a page or a frame can
+  // be made under a still pointer, so its first event can't tell movement
+  // from stillness.
   let under = null;
+  let links = [];
   let sx = null;
   let sy = null;
+  let cx = 0;
+  let cy = 0;
+  // The links and buttons the element is in, itself among them: a page
+  // that wraps the thing under the pointer in a new link changes these.
+  const actionable = 'a, area, button, input, select, textarea, label, summary';
+  const linksOf = (el) => {
+    const out = [];
+    for (let at = el && el.closest(actionable); at; at = at.parentElement && at.parentElement.closest(actionable)) out.push(at);
+    return out;
+  };
+  const take = (el) => {
+    under = el;
+    links = linksOf(el);
+  };
+  // After the user's own wheel or keys, what is under the pointer is taken
+  // again, at the pointer's place, as the scroll goes on and once it has
+  // ended (the engine's scroll and scrollend), or at the key's release when
+  // it scrolled nothing; meanwhile the engine's events at the same place
+  // teach too. A scroll the page makes is no reason.
+  let userScroll = false;
+  let scrolled = false;
+  const retake = () => {
+    if (sx !== null) take(document.elementFromPoint(cx, cy));
+  };
   const learn = (e) => {
+    cx = e.clientX;
+    cy = e.clientY;
+    if (userScroll && e.screenX === sx && e.screenY === sy) {
+      take(e.target);
+      return;
+    }
     if (e.screenX === sx && e.screenY === sy) return;
+    userScroll = false;
     const first = sx === null;
     sx = e.screenX;
     sy = e.screenY;
-    if (first && !topLevel) return;
-    under = e.target;
+    if (!first) take(e.target);
   };
+  // The user's scroll is over once the pointer moves or presses, as well
+  // as at its scrollend: a wheel or a key that scrolled nothing has no
+  // scrollend.
   listen('mouseover', learn);
   listen('mousemove', learn);
+  const acted = (e) => {
+    if (!e.isTrusted) return;
+    userScroll = true;
+    scrolled = false;
+    retake();
+  };
+  listen('wheel', acted);
+  listen('keydown', acted);
+  listen('keyup', (e) => {
+    if (!e.isTrusted) return;
+    retake();
+    if (!scrolled) userScroll = false;
+  });
+  listen('scroll', () => {
+    if (!userScroll) return;
+    scrolled = true;
+    retake();
+  });
+  listen('scrollend', () => {
+    if (!userScroll) return;
+    retake();
+    userScroll = false;
+  });
   // A stopped press still gives the page user activation, which the
   // engine grants before any listener runs. A detached input's
   // showPicker() spends it (it needs activation and uses it up) and shows
@@ -47,21 +106,40 @@
       // No activation to spend.
     }
   };
-  // A press, a release or a context menu from the pointer that lands on
-  // anything else, or a click whose target neither is it nor holds it (a
-  // click's target is the nearest element holding both its press and its
-  // release), is stopped, its default action (following a link, say)
-  // prevented and its activation spent. A click from the keyboard (detail
-  // 0) and the page's own events (not trusted) are left alone.
-  const lands = (e, ancestor) => under !== null && (e.target === under || (ancestor && e.target.contains(under)));
-  const guard = (ancestor) => (e) => {
-    if (!e.isTrusted || (ancestor && e.detail === 0) || lands(e, ancestor)) return;
+  // The element learned is still the one under the pointer, in the same
+  // links and buttons.
+  const same = () => {
+    if (under === null || !under.isConnected) return false;
+    const now = linksOf(under);
+    return now.length === links.length && now.every((el, i) => el === links[i]);
+  };
+  // A press, a release or a context menu from the pointer lands only on
+  // that element; a click only after a press that landed, on that element
+  // or the nearest element holding both its press and its release (which
+  // a drag can make an ancestor). Anything else is stopped, its default
+  // action (following a link, say) prevented and its activation spent. A
+  // click from the keyboard (detail 0) and the page's own events (not
+  // trusted) are left alone.
+  let pressed = false;
+  const stop = (e) => {
     e.stopImmediatePropagation();
     e.preventDefault();
     spend();
   };
-  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, guard(false));
-  for (const type of ['click', 'auxclick', 'dblclick']) listen(type, guard(true));
+  const press = (e) => {
+    if (!e.isTrusted) return;
+    if (e.type === 'pointerdown' || e.type === 'mousedown') {
+      pressed = e.target === under && same();
+      userScroll = false;
+    }
+    if (e.target !== under || !same()) stop(e);
+  };
+  const click = (e) => {
+    if (!e.isTrusted || e.detail === 0) return;
+    if (!pressed || !same() || !(e.target === under || e.target.contains(under))) stop(e);
+  };
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, press);
+  for (const type of ['click', 'auxclick', 'dblclick']) listen(type, click);
 
   // ---- Anchoring (D127, D132), in the top-level page only.
   // The element under the pointer, anything at all, and the places that
