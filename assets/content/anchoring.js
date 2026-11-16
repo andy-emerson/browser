@@ -1,5 +1,5 @@
-// What's under the pointer stays still (D127, D132; src/wrapper/mod.md,
-// "Keeping what's under the pointer still"). Run by the engine in every
+// What's under the pointer stays still, and a click lands only on it (D127,
+// D132, D135; src/wrapper/mod.md, "Keeping what's under the pointer still"). Run by the engine in every
 // top-level page, at document start, in an isolated world of the browser's
 // own: it shares the page's DOM but none of its scripts' objects, and it
 // has no channel to the browser. Nothing here waits on a clock: it acts
@@ -77,4 +77,36 @@
   // A resource that finished loading (an image, say) can change its size
   // without any change to the DOM.
   window.addEventListener('load', keep, true);
+
+  // A click lands only on what was under the pointer when it last moved
+  // (D135). What is under it is learned from the engine's pointer events
+  // when the pointer is somewhere new on the screen; an event at the same
+  // place (the engine's own, after the page changed or scrolled under a
+  // still pointer) teaches nothing.
+  let under = null;
+  let sx = null;
+  let sy = null;
+  const learn = (e) => {
+    if (e.screenX === sx && e.screenY === sy) return;
+    sx = e.screenX;
+    sy = e.screenY;
+    under = e.target;
+  };
+  window.addEventListener('mouseover', learn, true);
+  window.addEventListener('mousemove', learn, true);
+  // A press, a release or a click from the pointer that lands on anything
+  // else is stopped before any listener of the page's (capture on the
+  // window comes first) and without its default action (following a link,
+  // say). A click's target is the nearest element holding both its press
+  // and its release, so it may hold what is under the pointer rather than
+  // be it. A click from the keyboard (no pointer: detail 0) and the page's
+  // own events (not trusted) are left alone.
+  const lands = (e, ancestor) => under !== null && (e.target === under || (ancestor && e.target.contains(under)));
+  const guard = (ancestor) => (e) => {
+    if (!e.isTrusted || (ancestor && e.detail === 0) || lands(e, ancestor)) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  };
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) window.addEventListener(type, guard(false), true);
+  for (const type of ['click', 'auxclick', 'dblclick']) window.addEventListener(type, guard(true), true);
 })();

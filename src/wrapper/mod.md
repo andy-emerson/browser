@@ -586,6 +586,11 @@ still whichever changed: content changing above it inside the panel
 scrolls the panel, and content changing above the panel scrolls the page.
 An embedded frame is one thing on its page, so the frame stays still.
 Content below moves nothing, and the user's own scrolling is left alone.
+And a click lands only on what was under the pointer when it last moved
+(D135): if the page removed or replaced that thing under a still pointer
+(a button swapped for an ad, with nothing moving), the click is ignored,
+and any movement of the pointer learns what is under it again. A
+legitimate change costs at most one more click.
 
 It is done by a small script of the browser's,
 `assets/content/anchoring.js`, which every content view runs in its top-level
@@ -629,8 +634,34 @@ clock:
   leaves the page, or the held element is no longer in the page, nothing
   is held.
 
+The click guard is in the same script:
+
+- What is under the pointer is learned from the engine's `mouseover` and
+  `mousemove` (capture on the window), only when the pointer is at a new
+  place on the screen (`screenX`, `screenY`): the engine sends the same
+  events at the same place after the page changes or scrolls under a still
+  pointer, and those teach nothing. A press or release from the pointer
+  (`pointerdown`, `mousedown`, `pointerup`, `mouseup`) whose target isn't
+  that element, or a click (`click`, `auxclick`, `dblclick`) whose target
+  neither is it nor holds it (a click's target is the nearest element
+  holding both its press and its release), is stopped on the window in
+  the capture phase, before any listener of the page's, and its default
+  action prevented, so neither the page's handlers nor, say, a link run.
+  A click from the keyboard (`detail` 0) and the page's own untrusted
+  events are left alone.
+
+D135's cost, one more click after a legitimate change, includes these: after
+a scroll under a still pointer (the wheel, the keyboard, or the page's
+own), a click on what is now under the pointer is ignored until the
+pointer moves; so is a click on a page loaded under a still pointer if the
+engine sent no pointer event for it. And the guard catches what is removed
+or replaced, not every change: a thing wrapped in a new link under a still
+pointer is still the thing under it, so the click lands, and the link is
+followed.
+
 What it doesn't do, each left open: an element held when it is removed or
-replaced is let go, not followed to what replaced it (D132 leaves it open);
+replaced is let go for anchoring, not followed to what replaced it (D132
+leaves it open; D135's guard covers the click);
 what moves inside an embedded frame's own page, since frames run no copy of
 the script (D132 leaves it for later); and after a scroll the script holds
 whatever the engine's own pointer events next report, nothing more.
