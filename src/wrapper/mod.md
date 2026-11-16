@@ -22,7 +22,8 @@ platform (D49). Each platform's document takes these in this order:
   frame's load where it gives one, and a new page's view built for the
   page that opened it (`created`);
 - which view was **clicked**, keeping the **focus** on one view, and
-  refusing **drags** from outside a trusted view;
+  refusing **drags** from outside a trusted view, or taking them natively
+  on the launcher;
 - the **content rules**: compiling the local-network guard's
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view;
@@ -57,7 +58,7 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`,
+(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
 `ContentRules` and `compile_content_rules`, `harden_content_view`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
@@ -69,7 +70,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
-so it is defined once, below.
+so it is defined once, below, and so is `Drops`, what a view that takes
+drops from outside is given.
 
 Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
@@ -109,6 +111,17 @@ pub enum FullScreen {
     Entered,
     Left,
 }
+```
+
+`Drops` is called with what a drag from outside dropped on the launcher
+carried (D118, D143), as the platform's native drop gave it, never the
+page: each address it dropped (`file:` URLs for files and folders, and
+links), in the source's order, or the text it dropped as one item; and
+whether the drag came from one of the browser's own views, which is a web
+page dragging a link (D147). Nothing in it is checked yet.
+
+```rust
+pub type Drops = Rc<dyn Fn(Vec<String>, bool)>;
 ```
 
 ## Events
@@ -152,6 +165,8 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
+- `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
+  D143), unchecked, and whether it came from one of our views (D147).
 - `Clicked`: the user pressed a mouse button on the view.
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
@@ -173,6 +188,7 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
+    Dropped { items: Vec<String>, from_view: bool },
     Clicked,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
@@ -196,9 +212,10 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for the bar,
   the pane and the launcher, by `viewer.md` for a terminal) and dropped if
-  it isn't valid. They never navigate away from that page, refuse
-  drags from outside (D45), open no windows, have no developer tools, and
-  keep no data on disk (D28).
+  it isn't valid. They never navigate away from that page, never show
+  their page a drag from outside (D45; the launcher takes one natively,
+  D118), open no windows, have no developer tools, and keep no data on
+  disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
@@ -267,11 +284,14 @@ the trusted view's contract (D7):
 - **Drags.** A drag that starts outside the view is refused before the
   page sees it (`wrapper::guard_drags`), and logged with `name`, once for
   each refused pointer motion over the view and once for a refused drop.
-  wry's drag-and-drop handler returns `true` on the bar, the launchers and
-  the terminals, which blocks the system's handling of anything dropped
-  from inside, too.
+  wry's drag-and-drop handler returns `true` on the bar and the terminals,
+  which blocks the system's handling of anything dropped from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
-  page (D45; spike T1).
+  page (D45; spike T1). A view given `takes` (the launcher) takes a drop
+  from outside natively instead, still out of its page's sight, and hands
+  what it carried to `takes` (`wrapper::guard_drags` and
+  `wrapper::take_drops`, which set up wry's handler for it by platform;
+  D118, D143).
 - **New windows** are denied.
 
 ```rust
@@ -281,6 +301,7 @@ pub fn build_trusted_view(
     name: &'static str,
     proxy: EventLoopProxy<AppEvent>,
     setup: Option<String>,
+    takes: Option<Drops>,
     on_message: impl Fn(&str) -> Option<AppEvent> + 'static,
 ) -> wry::Result<WebView> {
     let page_url = format!("{ORIGIN}{page}");
@@ -301,10 +322,13 @@ pub fn build_trusted_view(
             }
             allowed
         })
-        .with_drag_drop_handler(move |_| page != PANE_PAGE)
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
+    let builder = match &takes {
+        Some(takes) => crate::wrapper::take_drops(builder, takes),
+        None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE),
+    };
     let view = container.build(builder)?;
-    crate::wrapper::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }));
+    crate::wrapper::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }), takes);
     Ok(view)
 }
 ```
@@ -347,11 +371,11 @@ parser, and the event their messages become. The bar's messages become
 
 ```rust
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, BAR_PAGE, "bar", proxy, None, |raw| ui::parse(raw).map(AppEvent::Chrome))
+    build_trusted_view(container, BAR_PAGE, "bar", proxy, None, None, |raw| ui::parse(raw).map(AppEvent::Chrome))
 }
 
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, PANE_PAGE, "pane", proxy, None, |raw| ui::parse_pane(raw).map(AppEvent::Pane))
+    build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| ui::parse_pane(raw).map(AppEvent::Pane))
 }
 ```
 
@@ -361,16 +385,42 @@ in each row New made and the user hasn't chosen for yet, so its messages
 carry its view key (below), through `to`, and become `ViewEvent::Launcher`.
 Its parser is the UI's (`ui::parse_launcher`). Clicks on it are reported
 like a content view's, so a click puts the focus on its side (D38). It
-needs no setup script.
+needs no setup script. It takes drops from outside (D118, D143): what one
+carried becomes `ViewEvent::Dropped`, with the same key, and is checked
+in `main.rs`.
 
 ```rust
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let me = to.clone();
-    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), None, move |raw| {
+    let dropped = to.clone();
+    let takes: Drops = Rc::new(move |items, from_view| dropped.send(ViewEvent::Dropped { items, from_view }));
+    let setup = Some(launcher_test_hooks().to_string()).filter(|s| !s.is_empty());
+    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), setup, Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
     })?;
     report_clicks(&view, to);
     Ok(view)
+}
+```
+
+In a test-hooks build the launcher's setup script holds a drag listener,
+the tests' evidence that a drop on the launcher never reaches its page: it
+sends `{"type":"test-saw-drag"}` on any `dragenter`, `dragover` or `drop`
+the page sees, before the page's own listeners, and
+`{"type":"test-drag-hook"}` once, as the control that it is there. Neither
+is a launcher message, so each is dropped and logged (`ipc-dropped`, with
+its length, `deliver` above). A plain build has no setup script.
+
+```rust
+fn launcher_test_hooks() -> &'static str {
+    #[cfg(feature = "test-hooks")]
+    return r#"(() => {
+  const send = (type) => window.ipc.postMessage(JSON.stringify({ type }));
+  for (const ev of ["dragenter", "dragover", "drop"]) document.addEventListener(ev, () => send("test-saw-drag"), true);
+  send("test-drag-hook");
+})();"#;
+    #[cfg(not(feature = "test-hooks"))]
+    return "";
 }
 ```
 
@@ -388,7 +438,7 @@ pub fn build_terminal(container: &Container, to: &ViewSender) -> wry::Result<Web
     let limits = format!("window.ubLimits = Object.freeze({{ maxPaste: {} }});", viewer::MAX_PASTE_BYTES);
     let setup = format!("{limits}\n{}", terminal_test_hooks());
     let me = to.clone();
-    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), move |raw| {
+    let view = build_trusted_view(container, TERMINAL_PAGE, "terminal", to.proxy.clone(), Some(setup), None, move |raw| {
         viewer::parse_terminal(raw).map(|message| me.event(ViewEvent::Terminal(message)))
     })?;
     report_clicks(&view, to);
@@ -551,15 +601,49 @@ pub fn build_content_view(
         .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
         .with_on_page_load_handler(record_page_load(to, &nav))
-        .with_navigation_handler(move |url| judge(&judged, url));
+        .with_navigation_handler({
+            let nav = nav.clone();
+            move |url| judge(&judged, &nav, url)
+        });
     let builder = crate::wrapper::download_hooks(builder, downloads);
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_drag_drop_handler(watch_drop(&nav));
+    let drops = nav.clone();
     let failed = to.clone();
     let view = crate::wrapper::build_content(container, builder, downloads, opener, move || {
         testlog::event!("main-load-failed", { "entry": failed.key.page });
         nav.borrow_mut().cancel();
     })?;
+    crate::wrapper::watch_drops(&view, drops);
     report_clicks(&view, to);
     Ok(view)
+}
+```
+
+A drop on a web page works only on an element that takes it (D97, D144):
+a navigation of the view to exactly the address dropped is refused, once,
+and other navigations leave the mark (`ViewNavigator::refuses_drop`, in
+`judge` below). The platform
+marks that address. On Linux `wrapper::watch_drops` does, from the drop's
+own data, and ends the mark when the view gets a mouse button or a key. On
+macOS wry's drag-and-drop handler is the only place a drop is seen, and it
+gives only file paths: `watch_drop` marks the first one's `file:` URL, and
+returns `false`, so the drop goes on to WebKit and the page as before. So
+on macOS a dropped link isn't marked, and no press or key ends a mark (the
+user's own navigation still does). All of the macOS part is unchecked on a Mac.
+
+```rust
+#[cfg(target_os = "macos")]
+fn watch_drop(nav: &Rc<RefCell<ViewNavigator>>) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
+    let nav = nav.clone();
+    move |event| {
+        if let wry::DragDropEvent::Drop { paths, .. } = event {
+            if let Some(url) = paths.first().and_then(|p| url::Url::from_file_path(p).ok()) {
+                nav.borrow_mut().dropped(url.as_str());
+            }
+        }
+        false
+    }
 }
 ```
 
@@ -740,14 +824,21 @@ fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl F
 ```
 
 `judge` is called for every navigation of a content view that has a URL,
-whoever started it. It checks the URL with the request policy
+whoever started it. A navigation to the address just dropped on the page
+is refused first (D144, above), and logged as `Refuse(Dropped)`, with no
+notice: the user dropped it, and nothing in the page changed. Otherwise it
+checks the URL with the request policy
 (`viewer::check`, as not typed), logs the outcome for the tests, and
 returns whether the navigation may go ahead. A refusal is also sent to the
 event loop with its reason, so the bar can say why the page didn't go
 where it tried to.
 
 ```rust
-fn judge(to: &ViewSender, url: String) -> bool {
+fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
+    if nav.borrow_mut().refuses_drop(&url) {
+        testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(Dropped)" });
+        return false;
+    }
     let decision = viewer::check(&url, false);
     testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": format!("{decision:?}") });
     match decision {

@@ -22,8 +22,8 @@ whether it is loading (`is_loading`), and when the main frame's load fails
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
 drags with the widget they started in (spike T1). Focus is GTK's, and the
-dimming of an unfocused view and the divider of a pair are GTK widgets
-(spike T3).
+dimming of an unfocused view is painted by GTK, and the divider of a pair
+is a GTK widget (spike T3).
 
 Everything here runs on the GTK main thread, the one tao's event loop runs
 on.
@@ -63,7 +63,7 @@ that holds the focus (under "Keeping the focus").
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    dim: gtk::Box,
+    dim: Rc<Cell<Option<Rect>>>,
     focused: Focused,
 }
 ```
@@ -92,45 +92,46 @@ impl Container {
 
 ### Dimming
 
-The dimming (D56) is a `gtk::Box` painted 50% black, which has no window
-of its own, so it draws over a view and clicks pass through it to the view
-(spike T3). `set_no_show_all` keeps the window's own `show_all` from
-showing it.
+The dimming (D56) is a rectangle painted 50% black over the unfocused view
+of a pair. It is not a widget: the `Fixed`'s own drawing paints it, after
+the views have drawn, so it lies over them, and there is nothing under the
+pointer but the view. A widget there (until D148 it was a `gtk::Box`)
+lets clicks through, having no window of its own (spike T3), but not
+drops: GTK finds a drop's widget as the topmost widget under the pointer,
+which was the box, and then looks only up its parents, which don't
+include the view, so a drop on the dimmed half reached nothing (B42). Now
+a drop on either half reaches that half (D148).
+
+`new_dim` connects the painting, after the `Fixed`'s own `draw` handler,
+which draws the views, and returns the rectangle it paints, which starts
+empty.
 
 ```rust
-fn new_dim(fixed: &gtk::Fixed) -> gtk::Box {
-    let dim = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let css = gtk::CssProvider::new();
-    css.load_from_data(b"* { background-color: rgba(0, 0, 0, 0.5); }").expect("valid CSS");
-    dim.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    dim.set_no_show_all(true);
-    fixed.put(&dim, 0, 0);
+fn new_dim(fixed: &gtk::Fixed) -> Rc<Cell<Option<Rect>>> {
+    let dim: Rc<Cell<Option<Rect>>> = Rc::default();
+    let over = dim.clone();
+    fixed.connect_local("draw", true, move |args| {
+        let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
+        if let Some(r) = over.get() {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+            cr.rectangle(r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+            let _ = cr.fill();
+        }
+        Some(false.to_value())
+    });
     dim
 }
 ```
 
-`dim` lays the box over a rectangle, or hides it. A `Fixed` draws its
-children in the order they were put, so the box is put again, last, above
-any view built since. The box is shown before it is sized, because GTK
-doesn't pass on a size request changed while a widget is hidden: the
-`Fixed` keeps the hidden box's old request, and when the box is shown at
-its new place with that old, wider size, the `Fixed` needs more room than
-the window has and the window grows. Checked with a small GTK program
-(2026-11-14): sized while hidden, the box kept its old 900-pixel width and
-the window grew from 1,200 to 1,800 pixels; shown first, or sized and then
-asked to resize again, it took its new width and the window stayed.
+`dim` sets the rectangle to paint, or none, and has the `Fixed` drawn
+again where it changed.
 
 ```rust
 impl Container {
     pub fn dim(&self, over: Option<Rect>) {
-        let Some(r) = over else {
-            self.dim.hide();
-            return;
-        };
-        self.fixed.remove(&self.dim);
-        self.fixed.put(&self.dim, r.x as i32, r.y as i32);
-        self.dim.show();
-        self.dim.set_size_request(r.width as i32, r.height as i32);
+        if self.dim.replace(over) != over {
+            self.fixed.queue_draw();
+        }
     }
 }
 ```
@@ -239,7 +240,12 @@ fn new_strip() -> gtk::EventBox {
 }
 ```
 
-As with the dimming, the strip is shown before it is sized.
+The strip is shown before it is sized, because GTK doesn't pass on a size
+request changed while a widget is hidden: the `Fixed` keeps the old
+request, and a strip shown at a new place with an old, larger size makes
+the window grow. (Checked with a small GTK program, 2026-11-14, for the
+dimming when it was a widget: sized while hidden, a box kept its old
+900-pixel width and the window grew from 1,200 to 1,800 pixels.)
 
 ```rust
 impl Divider {
@@ -404,33 +410,168 @@ emits `drag-motion` and `drag-drop` to the handlers connected here before
 WebKit's own, and one that returns `true` ends the signal, so WebKit, and
 the page, never see such a drag. The source is told nothing was dropped.
 A drag that started in the view itself goes on as usual (spike T1). wry's
-own handlers were connected when the view was built and still run first.
+own handlers, where the view has them, were connected when the view was
+built and still run first.
 `on_refused` is called for every refused motion, which GTK reports each
 time the pointer moves over the view, and for a refused drop.
 
+A view given `takes` (the launcher, D118, D143) takes a drop from outside
+itself, here, natively, and still never shows it to its page: a drag
+offering addresses (`text/uri-list`: files, folders and links) or text is
+told it may copy, and its drop asks the source for its data here, as
+addresses if it offers them and otherwise as text. GTK delivers the data
+in `drag-data-received`, which this handler takes only for the drop it
+asked for and then ends, so WebKit's own handler, which would pass the
+data to the page, never runs; nothing else of WebKit's asks for data from
+outside, since its motion handler never runs. The source is told the drop
+succeeded if it carried anything, and `takes` is given the addresses, in
+the source's order, or the text as one item, and whether the drag started
+in one of the browser's own views (GTK names its source widget only then;
+D147). Checking them is main's. A drag offering neither is refused as on
+any trusted view.
+
 ```rust
-pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static) {
+pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Option<super::Drops>) {
     let webview = view.webview();
     let me: gtk::Widget = webview.clone().upcast();
     let foreign = Rc::new(move |ctx: &gdk::DragContext| ctx.drag_get_source_widget().as_ref() != Some(&me));
     let on_refused = Rc::new(on_refused);
-    let (is_foreign, refused) = (foreign.clone(), on_refused.clone());
-    webview.connect_drag_motion(move |_, ctx, _, _, time| {
+    let wanted = gtk::TargetList::new(&[]);
+    wanted.add_uri_targets(0);
+    wanted.add_text_targets(1);
+    let target = {
+        let takes = takes.is_some();
+        Rc::new(move |w: &webkit2gtk::WebView, ctx: &gdk::DragContext| {
+            if takes { w.drag_dest_find_target(ctx, Some(&wanted)) } else { None }
+        })
+    };
+    let asked = Rc::new(Cell::new(false));
+    let from_view = Rc::new(Cell::new(false));
+    let (is_foreign, refused, takes_target) = (foreign.clone(), on_refused.clone(), target.clone());
+    webview.connect_drag_motion(move |w, ctx, _, _, time| {
         if !is_foreign(ctx) {
             return false;
         }
-        refused();
-        ctx.drag_status(gdk::DragAction::empty(), time);
+        if takes_target(w, ctx).is_some() {
+            ctx.drag_status(gdk::DragAction::COPY, time);
+        } else {
+            refused();
+            ctx.drag_status(gdk::DragAction::empty(), time);
+        }
         true
     });
-    webview.connect_drag_drop(move |_, ctx, _, _, time| {
+    let (asking, from_ours) = (asked.clone(), from_view.clone());
+    webview.connect_drag_drop(move |w, ctx, _, _, time| {
         if !foreign(ctx) {
             return false;
         }
-        on_refused();
-        ctx.drag_finish(false, false, time);
+        match target(w, ctx) {
+            Some(t) => {
+                asking.set(true);
+                from_ours.set(ctx.drag_get_source_widget().is_some());
+                w.drag_get_data(ctx, &t, time);
+            }
+            None => {
+                on_refused();
+                ctx.drag_finish(false, false, time);
+            }
+        }
         true
     });
+    let Some(takes) = takes else { return };
+    webview.connect_drag_data_received(move |w, ctx, _, _, data, _, time| {
+        if !asked.replace(false) {
+            return;
+        }
+        w.stop_signal_emission_by_name("drag-data-received");
+        let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
+        let items = if uris.is_empty() { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
+        ctx.drag_finish(!items.is_empty(), false, time);
+        if !items.is_empty() {
+            takes(items, from_view.get());
+        }
+    });
+}
+```
+
+## Watching drops on a page
+
+A drop on a web page works only on an element that takes it (D97, D144);
+a navigation of the content view to exactly the address dropped is
+refused, once (`wrapper/mod.md`). `watch_drops` marks that address in the
+view's navigator. GTK hands the view the drag's data in
+`drag-data-received` when WebKit asks for it, which it does as the drag
+enters, and this handler reads it there before WebKit does, taking
+nothing from it: the first address of a `text/uri-list` (a link, or a
+file or folder as its `file:` URL), or, if the drag offers no such list,
+the first line of a `_NETSCAPE_URL`, the address WebKit would load. At the
+drop, before WebKit's own handler, that address is marked; if the data
+for this drag hasn't come yet, it is marked when it comes. A drag that
+started in the view itself is left alone: WebKit loads nothing for it. Any
+input the view gets, a mouse button or a key pressed, ends the mark
+(`ViewNavigator::pressed`), so the user can still click or Tab and Return
+to a link to the address the page took. None of
+these handlers stops the signal, so WebKit and the page see the drag as
+before.
+
+```rust
+pub fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>) {
+    let webview = view.webview();
+    let me: gtk::Widget = webview.clone().upcast();
+    let seen: Rc<RefCell<Option<(gdk::DragContext, String)>>> = Rc::default();
+    let waiting: Rc<RefCell<Option<gdk::DragContext>>> = Rc::default();
+    let (seen_by, waiting_on, marks) = (seen.clone(), waiting.clone(), nav.clone());
+    webview.connect_drag_data_received(move |_, ctx, _, _, data, _, _| {
+        let address = match data.target().name().as_str() {
+            "text/uri-list" => data.uris().first().map(|u| u.to_string()),
+            "_NETSCAPE_URL" if !seen_by.borrow().as_ref().is_some_and(|(c, _)| c == ctx) => {
+                String::from_utf8_lossy(&data.data()).lines().next().map(str::to_string)
+            }
+            _ => None,
+        };
+        let Some(address) = address.filter(|a| !a.is_empty()) else { return };
+        if waiting_on.borrow().as_ref() == Some(ctx) {
+            waiting_on.replace(None);
+            marks.borrow_mut().dropped(&address);
+        } else {
+            seen_by.replace(Some((ctx.clone(), address)));
+        }
+    });
+    let marks = nav.clone();
+    webview.connect_drag_drop(move |_, ctx, _, _, _| {
+        if ctx.drag_get_source_widget().as_ref() == Some(&me) {
+            return false;
+        }
+        match seen.borrow_mut().take() {
+            Some((c, address)) if &c == ctx => marks.borrow_mut().dropped(&address),
+            _ => {
+                waiting.replace(Some(ctx.clone()));
+            }
+        }
+        false
+    });
+    let keyed = nav.clone();
+    webview.connect_button_press_event(move |_, _| {
+        nav.borrow_mut().pressed();
+        glib::Propagation::Proceed
+    });
+    webview.connect_key_press_event(move |_, _| {
+        keyed.borrow_mut().pressed();
+        glib::Propagation::Proceed
+    });
+}
+```
+
+`take_drops` is how a view given `takes` is built: on Linux with no
+drag-and-drop handler of wry's. The guard above takes its drops, and
+wry's handler would only get in the way: it keeps the paths of any
+`text/uri-list` the view receives, the guard's own request included, and
+at the view's next drop it finishes that drop itself with those old paths,
+before the guard's handler can run.
+
+```rust
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> WebViewBuilder<'a> {
+    builder
 }
 ```
 

@@ -327,16 +327,61 @@ let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' 
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
-    # Reports a drop as /report/drop?types=<its types, comma-separated>&text=<its text/plain>.
+    # A drop zone, with its own link at the top left to the address the
+    # tests drag as a link: reports a drop as /report/drop?types=<its types,
+    # comma-separated>&text=<its text/plain>&files=<each dropped file as
+    # name:size, comma-separated>.
     "/drop-target": """<!doctype html><title>drop target</title>
-<style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
+<style>html, body { margin: 0; height: 100%; background: #dfd; }
+#l { position: fixed; left: 0; top: 0; width: 200px; height: 60px; display: block; }</style>
+<a id="l" href="https://example.invalid/outside">its own link</a><script>
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   const dt = e.dataTransfer;
-  fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
+  fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain'),
+    files: Array.from(dt.files).map((f) => f.name + ':' + f.size).join(',') }));
 });
 </script>""",
+    # Three links a page offers to drag, for M4 T4 (D147), as a page's
+    # script can (text/uri-list and text/plain), at the page's bottom left,
+    # 60 px each: a file: address 180-120 px above the bottom, a data:
+    # address under it, and a blob: address (one the page made) in the last
+    # 60 px. (WebKit starts no drag of an <a href="file:..."> on a web page,
+    # so a page's script is the way a page offers one.)
+    "/drag-links": """<!doctype html><title>drag links</title>
+<style>html, body { margin: 0; height: 100%; background: #eef; }
+div { position: fixed; left: 0; width: 300px; height: 60px; line-height: 60px; }
+#f { bottom: 120px; } #d { bottom: 60px; } #b { bottom: 0; }</style>
+<div id="f" draggable="true">a file link</div><div id="d" draggable="true">a data link</div>
+<div id="b" draggable="true">a blob link</div><script>
+const blob = URL.createObjectURL(new Blob(["<title>made</title>"], { type: "text/html" }));
+for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dropped"], ["b", blob]]) {
+  document.getElementById(id).addEventListener("dragstart", (e) => {
+    e.dataTransfer.setData("text/uri-list", uri);
+    e.dataTransfer.setData("text/plain", uri);
+  });
+}
+</script>""",
+    # A page that doesn't take drops but reacts to one, for M4 T4 (D144):
+    # it lets drops be dispatched to it (dragover cancelled), and its drop
+    # handler, without cancelling the drop, adds an iframe of /bright, whose
+    # navigation comes before WebKit's own load of what was dropped.
+    "/drop-frame": """<!doctype html><title>drop frame</title>
+<style>html, body { margin: 0; height: 100%; background: #ffd; }</style><script>
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', () => {
+  const f = document.createElement('iframe');
+  f.src = '/bright';
+  document.body.append(f);
+});
+</script>""",
+    # A page that takes no drops (no drag or drop listener), for M4 T4
+    # (D97, D144): text dropped on it does nothing, and the navigation
+    # WebKit asks for to a link or file dropped on it is refused, for that
+    # address only.
+    "/drop-none": """<!doctype html><title>drop none</title>
+<style>html, body { margin: 0; height: 100%; background: #fdd; }</style>""",
     # Plain pages of one colour, so the divider's position can be read from
     # the screen: which page's colour a point shows.
     "/red": """<!doctype html><title>red</title>

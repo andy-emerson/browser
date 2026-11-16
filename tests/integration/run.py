@@ -4533,20 +4533,127 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
 PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not links: WebKit drags them past 3 px
 
 
+# M4 T4 (D97, D118): drops onto pages. No new test-log event or hook: the
+# checks read page-load, navigation, entry-opened, launcher-ready,
+# launcher-message, ipc-dropped, drag-refused, pane and the saved
+# navigator.toml, and the test server's requests. A dropped file comes from
+# the drag source's second window (examples/spike_pane_drag.rs,
+# `spike-file-source`, Linux): a native GTK drag of the file named by
+# SPIKE_FILE, its file:// URI in text/uri-list, as a file manager makes one.
+# (The source page's "file" item is a web page's drag of a file:// URI.)
+#
+# Known on Linux, from this scenario's runs and WebKit's source: WebKitGTK
+# gives no page a dropped file. Its DataTransfer::allowsFileAccess is false
+# for every drag on GTK and WPE ("File drag access is disabled until
+# https://webkit.org/b/271957 is resolved"), so a drop holding file paths
+# shows the page only the types text/uri-list and text/html, getData of the
+# URI list is empty, and `files` is empty: what the native file's drop onto
+# /drop-target reports. So "a native file dropped on a page that takes
+# drops reaches it" fails on Linux for the engine's reason, not ours. The
+# Human ruled (D143): followed as the engine's, so that check is made on
+# macOS only.
+DROPPED_TITLE = "T4 dropped file"
+NOT_AN_ADDRESS = "Not an address. Type a web address, such as example.com"
+SCRIPT_REFUSED = "Refused: a typed address can't run a script"
+FROM_PAGE_REFUSED = "Refused: a page's link can't open a file, data or blob address here"
+PAGE_LINK_SCHEMES = ["file:", "data:", "blob:"]
+# The launcher page's test-hooks drag listener (src/wrapper/mod.md,
+# `launcher_test_hooks`): at load it sends {"type":"test-drag-hook"}, and on
+# any drag event it sees, {"type":"test-saw-drag"}; neither is a launcher
+# message, so each is logged as ipc-dropped with its length.
+LAUNCHER_HOOK_LEN = len('{"type":"test-drag-hook"}')
+
+
+def dropped_file():
+    """The file the source drags (SPIKE_FILE): a page on disk that reports
+    itself to a public server (/report/dropped-file-loaded) once opened, so
+    whether it opened is seen from outside. Returns (its path, its size)."""
+    f = WORK / "t4-dropped.html"
+    f.write_text(f"""<!doctype html><title>{DROPPED_TITLE}</title>
+<style>html, body {{ margin: 0; height: 100%; background: #ccf; }}</style>
+<script>new Image().src = 'https://other.test:8443/report/dropped-file-loaded';</script>""")
+    return f, f.stat().st_size
+
+
+def many_files():
+    """The files the source drags at once (SPIKE_FILES, D143): three pages
+    on disk, titled "T4 many 1" to "T4 many 3", each reporting itself to a
+    public server (/report/many-N-loaded) once opened. Returns their paths,
+    in the order dragged."""
+    files = []
+    for n in (1, 2, 3):
+        f = WORK / f"t4-many-{n}.html"
+        f.write_text(f"""<!doctype html><title>T4 many {n}</title>
+<style>html, body {{ margin: 0; height: 100%; background: #cfc; }}</style>
+<script>new Image().src = 'https://other.test:8443/report/many-{n}-loaded';</script>""")
+        files.append(f)
+    return files
+
+
 def scenario_outside_drops():
     """T8, D7, D45, B15: a text, a file URI and a link dragged in from
-    another program reach no trusted view's page: the address field (then
-    Return, which would send what was dropped), a terminal, and the pane.
+    another program, and (M4 T4) a file dragged natively, as a file manager
+    does, reach no trusted view's page: the address field (then Return,
+    which would send what was dropped), a terminal, and the pane.
     The drag source is the T1 spike's source window (a second process), and
     the source is told no drop happened. Each drag is matched to the item
     the source reports it ended, so a moved layout can't swap them.
-    Control: the same three dragged onto a web page reach it."""
+
+    M4 T4 (D97, D118), on the same run:
+    - a page that takes drops (/drop-target, e1: it calls preventDefault on
+      dragover and drop) gets all four, the native file as a file, by its
+      name and size, and stays: no load;
+    - (D144) the page that takes drops gets the link dropped again, and a
+      click on its own link to that same address still opens it;
+    - a page that takes none (/drop-none, e3) is left as it is (D97,
+      D144): the text does nothing, and the link's navigation, which
+      WebKit asks for, is refused, for exactly that address, so nothing
+      commits; a file:// navigation WebKit asks for is refused too, and
+      what it does otherwise with a dropped file is reported; then the
+      same address typed in the bar still opens there;
+      by WebKit's own navigation (no code of ours), and nothing more comes
+      of them in a quiet span after the last;
+    - a native file dropped on a launcher (New's empty row, our own view, e7 in
+      row e8) opens there: e7 loads that file's file:// URL, the file's page
+      runs, the pane shows row e8 holding it, and navigator.toml records it.
+      The launcher's page sends nothing for it: the path reaches the browser
+      through the native drop, never the page's own script.
+    - (D143) on further launchers, each New's own, found by its events:
+      three files dropped at once, on a launcher whose row was moved to the
+      top first: the first opens in the launcher's row, the other two each
+      in a new row of its own after it, in order (loads, pane, saved
+      file); a link dragged from a page (http://localhost:8080/bright) and
+      text that is an address (localhost:8080/red) each open in their
+      launcher's row, as typed; a folder opens there as WebKit shows it (a
+      content view, and its file:// URL allowed); text that isn't an
+      address, a javascript: link and an over-long URL are refused there,
+      each with its reason in the bar, and the launcher stays; (D147,
+      D148) a file:, a data: and a blob: link dragged from one of our web
+      pages (e3, paired beside the launcher, showing /drag-links) onto the
+      launcher, the dimmed half of the pair, are refused there with their
+      reason, and the launcher stays, until a native file from outside,
+      dropped on it last, still dimmed, opens.
+    - The launcher's page never sees a drag: in a test-hooks build it holds
+      a listener that sends a message no launcher message parses
+      (ipc-dropped) on any dragenter, dragover or drop, and another once at
+      load, the control that the listener is there.
+    Rows from the file: e2 (e1, /drop-target), e4 (e3, /drop-none); New's
+    terminal is e5 in e6, the launcher e7 in e8."""
     if not DRAG_SOURCE.exists():
         check("outside drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
     reset_server_log()
     data = WORK / f"drops-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", "http://localhost:8080/drop-target", "page"), None)])
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/drop-target", "page"), None),
+                      ("e4", ("e3", "http://localhost:8080/drop-none", "page"), None)])
+    dropped, dropped_size = dropped_file()
+    dropped_url = "file://" + str(dropped)
+    many = many_files()
+    many_urls = ["file://" + str(f) for f in many]
+    folder = WORK / "t4-folder"
+    folder.mkdir(exist_ok=True)
+    (folder / "inside.txt").write_text("T4 folder\n")
+    folder_url = "file://" + str(folder)
     src_out = WORK / f"drag-source-{time.time_ns()}.log"
     seen = {"drags": []}
     before = set(WORK.glob("events-*.log"))
@@ -4558,8 +4665,9 @@ def scenario_outside_drops():
     def drive(st):
         seen["start"] = time.time()
         wid = window_id()
-        make_terminal(st, "e3")  # e3 in e4, shown full width: New, then the Terminal button (D118)
-        env = clean_env({"SPIKE_SECONDS": "60"})
+        make_terminal(st, "e5")  # e5 in e6, shown full width: New, then the Terminal button (D118)
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(dropped),
+                         "SPIKE_FILES": "\n".join(str(f) for f in many), "SPIKE_FOLDER": str(folder)})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
@@ -4568,22 +4676,32 @@ def scenario_outside_drops():
             sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
                              "the drag source's window", x=True, pids=[src.pid])
             sid = sid[0] if sid else None
-            if not (wid and sid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            fid = fid[0] if fid else None
+            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")
                     and wait_for(before, lambda e: e["event"] == "terminal-ready", "New's terminal to be ready")):
                 return
-            bo, so = window_origin(wid), window_origin(sid)
-            seen["origins"] = (bo, so)
-            if not bo or not so:
+            bo, so, fo = window_origin(wid), window_origin(sid), window_origin(fid)
+            seen["origins"] = (bo, so, fo)
+            if not bo or not so or not fo:
                 return
-            # The source's items, each 40 px tall: text, a file URI, a link.
+            # The source page's items, each 40 px tall: text, a file URI, a
+            # link, an address as text, a link to the test server; and the
+            # file window's items: the native file, three files at once, a
+            # folder.
             items = {"text": (so[0] + 100, so[1] + 20), "file": (so[0] + 100, so[1] + 60),
-                     "link": (so[0] + 60, so[1] + 100)}
+                     "link": (so[0] + 60, so[1] + 100), "address": (so[0] + 100, so[1] + 140),
+                     "served": (so[0] + 60, so[1] + 180), "js": (so[0] + 100, so[1] + 220),
+                     "long": (so[0] + 100, so[1] + 260), "native": (fo[0] + 200, fo[1] + 20),
+                     "natives": (fo[0] + 200, fo[1] + 60), "folder": (fo[0] + 200, fo[1] + 100)}
 
             def to(x, y):
                 return (bo[0] + x, bo[1] + y)
 
-            def drags(view, x, y, then=None):
-                for kind, at in items.items():
+            def drags(view, x, y, then=None, kinds=("text", "file", "link", "native")):
+                for kind in kinds:
+                    at = items[kind]
                     # A click on the source's empty part first clears any
                     # selection a drag left, which the next drag would carry
                     # instead of its item (the source gets it before the
@@ -4613,12 +4731,202 @@ def scenario_outside_drops():
             xdo("mousemove", "--window", wid, "25", "22", "click", "1")
             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["pane"] is False, "the pane to close",
                      after=t)
-            # 4. Control: onto a web page, once the script has selected it
-            # and it has loaded; each drop's report reaches the server.
+            # 4. Onto a web page that takes drops, once the script has
+            # selected it and it has loaded; each drop's report reaches the
+            # server.
             if handled(st, "pane", {"type": "select", "row": "e2"}) and wait_for(before, loaded("e1"), "e1 to load"):
                 drags("page", 300, 600)
-                wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop")]) >= 3,
-                           "the page to report the three drops")
+                wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 4,
+                           "the page to report the four drops")
+                # D144: the link again, the last drop, so a mark of it (if
+                # any) is left; then the keyboard (Tab to the page's own
+                # link to the same address, Return) must still open it.
+                # Back to the page, the link dropped once more, and a
+                # click on the page's own link must open it too.
+                link = "https://example.invalid/outside"
+                drags("page-again", 300, 600, kinds=("link",))
+                wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 5,
+                           "the page to report the link dropped again")
+                seen["e1_keys"] = time.time()
+                xdo("key", "Tab")
+                xdo("key", "Return")
+                wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == link,
+                         "e1 to open its own link, by the keyboard", after=seen["e1_keys"])
+                seen["e1_back"] = time.time()
+                handled(st, "bar", {"type": "back"})
+                wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "http://localhost:8080/drop-target",
+                         "e1 back at /drop-target", after=seen["e1_back"])
+                drags("page-again", 300, 600, kinds=("link",))
+                wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 6,
+                           "the page to report the link dropped a third time")
+                seen["e1_click"] = time.time()
+                xdo("mousemove", *map(str, to(100, 44 + 30)), "click", "1")
+                wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "https://example.invalid/outside",
+                         "e1 to open its own link, clicked", after=seen["e1_click"])
+            # 5. Onto a web page that takes none (T4, D97, D144), once
+            # selected and loaded. The native file's drag waits for the
+            # link's navigation to be refused. Watched 5 s from the end of
+            # the last drag, so anything after it is seen; then the link's
+            # address is typed in the bar, and must open in e3.
+            if handled(st, "pane", {"type": "select", "row": "e4"}) and wait_for(before, loaded("e3"), "e3 to load"):
+                def e3_finished(url, what, after):
+                    return wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                    and e["detail"]["entry"] == "e3" and e["detail"]["url"] == url, what, after=after)
+                drags("no-zone", 300, 600, kinds=("text", "file"))
+                t = time.time()
+                drags("no-zone", 300, 600, kinds=("link",))
+                wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == "e3"
+                         and e["detail"]["url"] == "https://example.invalid/outside", "the dropped link's navigation "
+                         "in e3", after=t)
+                drags("no-zone", 300, 600, kinds=("native",))
+                screenshot("drops-no-zone")
+                seen["no_zone_quiet"] = time.time()
+                watch_on(seen["no_zone_quiet"], 5.0)
+                seen["no_zone_end"] = time.time()
+                st.send("bar", {"type": "navigate", "input": "https://example.invalid/outside"})
+                e3_finished("https://example.invalid/outside", "the typed link to open in e3", seen["no_zone_end"])
+                # 5b. D144: a page whose drop handler, not taking the drop,
+                # adds an iframe: the iframe's navigation (to another
+                # address) comes between the drop and WebKit's load of the
+                # dropped link, and must not let the link through.
+                t = time.time()
+                st.send("bar", {"type": "navigate", "input": "localhost:8080/drop-frame"})
+                if e3_finished("http://localhost:8080/drop-frame", "e3 to show /drop-frame", t):
+                    seen["frame_t0"] = time.time()
+                    drags("frame-page", 300, 600, kinds=("link",))
+                    wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == "e3"
+                             and e["detail"]["url"] == "https://example.invalid/outside",
+                             "the dropped link's navigation in e3 (/drop-frame)", after=seen["frame_t0"])
+                    watch_on(time.time(), 5.0)
+                    seen["frame_end"] = time.time()
+            # 6. Onto New's launcher (T4, D97, D118): the native file only, once
+            # the launcher's page is ready; then its page is waited for.
+            t = time.time()
+            if handled(st, "pane", {"type": "new"}) and wait_for(before, is_event("launcher-ready", entry="e7"),
+                                                                 "New's launcher e7 to be ready", after=t):
+                seen["launcher_ready"] = True
+                drags("launcher", 300, 600, kinds=("native",))
+                seen["launcher_dropped"] = time.time()
+                wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                         and e["detail"]["entry"] == "e7" and e["detail"]["url"] == dropped_url,
+                         "the dropped file to load in the launcher's row (e7)", after=t)
+                wait_until(lambda: "/report/dropped-file-loaded" in paths(), "the dropped file's page to run")
+                screenshot("drops-launcher")
+
+            # 7-10 (T4, D143): onto further launchers, each opened by New and
+            # found by its events: (entry, row, when New was sent).
+            def launcher(name):
+                t = time.time()
+                if not handled(st, "pane", {"type": "new"}):
+                    return None
+                opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                                  f"the {name} launcher to open", after=t)
+                entry = opened and opened["detail"]["entry"]
+                if not (entry and wait_for(before, is_event("launcher-ready", entry=entry),
+                                           f"the {name} launcher ({entry}) to be ready", after=t)):
+                    return None
+                pane = wait_for(before, lambda e: e["event"] == "pane" and any(
+                    (r.get("left") or {}).get("id") == entry for r in e["detail"]["rows"]),
+                    f"the pane state to hold the {name} launcher's row", after=t)
+                row = pane and next(r["id"] for r in pane["detail"]["rows"] if r["left"]["id"] == entry)
+                if not row:
+                    return None
+                seen.setdefault("launchers", {})[name] = (entry, row, t)
+                return entry, row
+
+            def finished(entry, url, what):
+                return wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                and e["detail"]["entry"] == entry and e["detail"]["url"] == url, what)
+
+            # 7. Three files at once, on a launcher moved to the top first,
+            # so "after it" isn't the end of the list.
+            got = launcher("many")
+            if got and handled(st, "pane", {"type": "move", "row": got[1], "to": 0}):
+                drags("launcher-many", 300, 600, kinds=("natives",))
+                finished(got[0], many_urls[0], "the first of the three files to load in the launcher's row")
+                wait_until(lambda: "/report/many-1-loaded" in paths(), "file 1 of the three to run")
+                screenshot("drops-launcher-many")
+                # The other two rows aren't shown, so they have no view yet
+                # (a row's page opens when it is shown): each is selected in
+                # turn, and must load its file.
+                pane = wait_for(before, lambda e: e["event"] == "pane" and len(e["detail"]["rows"]) == 7,
+                                "the pane state to hold seven rows after the three files", after=t)
+                for k in (1, 2):
+                    r = pane and pane["detail"]["rows"][k]
+                    if r and handled(st, "pane", {"type": "select", "row": r["id"]}):
+                        finished(r["left"]["id"], many_urls[k], f"file {k + 1} to load in its row, once selected")
+                        wait_until(lambda: f"/report/many-{k + 1}-loaded" in paths(), f"file {k + 1} to run")
+                        seen.setdefault("many_rows", []).append((r["id"], r["left"]["id"]))
+            # 8. A link dragged from a page.
+            got = launcher("link")
+            if got:
+                drags("launcher-link", 300, 600, kinds=("served",))
+                finished(got[0], "http://localhost:8080/bright", "the dropped link to load in the launcher's row")
+            # 9. Text that is an address.
+            got = launcher("address")
+            if got:
+                drags("launcher-address", 300, 600, kinds=("address",))
+                finished(got[0], "http://localhost:8080/red", "the dropped address to load in the launcher's row")
+            # 10. A folder.
+            got = launcher("folder")
+            if got:
+                drags("launcher-folder", 300, 600, kinds=("folder",))
+                wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == got[0]
+                         and e["detail"]["url"].startswith(folder_url), "the dropped folder's navigation")
+                screenshot("drops-launcher-folder")
+            # 11. Drops the launcher refuses, each with its reason in the bar.
+            got = launcher("refused")
+            if got:
+                for kind, notice in (("text", NOT_AN_ADDRESS), ("js", SCRIPT_REFUSED), ("long", NOT_AN_ADDRESS)):
+                    t = time.time()
+                    drags("launcher-refused", 300, 600, kinds=(kind,))
+                    wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == notice,
+                             f"the bar's notice for the refused {kind} drop", after=t)
+            # 12. D147, D148: links dragged from one of our own web pages.
+            # e3 is paired on the right of a new launcher's row, then shows
+            # /drag-links; each of its links (at its bottom left) is dragged
+            # onto the launcher (the left half, near its bottom left), then
+            # the native file from outside. Both points are clear of the
+            # drag source's windows, which overlap the window's middle. A
+            # drag from e3 focuses e3 as it starts, so the launcher is the
+            # dimmed half of the pair when each drop lands (D148: the
+            # dimming lets drops through). Each refusal's notice is changed
+            # (a typed non-address) before the next drag, so the next one
+            # is a change the bar logs.
+            got = launcher("from-page")
+            if got and handled(st, "pane", {"type": "pair", "page": "e3", "row": got[1], "side": "right"}):
+                arranged = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [got[0], "e3"]
+                                    and e["detail"]["right"], "e3 and the launcher side by side",
+                                    after=seen["launchers"]["from-page"][2])
+                t = time.time()
+                st.send("bar", {"type": "navigate", "input": "localhost:8080/drag-links"})
+                if arranged and wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                         and e["detail"]["entry"] == "e3"
+                                         and e["detail"]["url"] == "http://localhost:8080/drag-links",
+                                         "e3 to show /drag-links", after=t):
+                    lx, ly, lw, lh = arranged["detail"]["left"]
+                    rx, ry, rw, rh = arranged["detail"]["right"]
+                    dx, dy = lx + 80, ly + lh - 80
+                    screenshot("drops-from-page")
+                    for n, scheme in enumerate(PAGE_LINK_SCHEMES):
+                        t = time.time()
+                        ok = drag(*to(rx + 100, ry + rh - 150 + 60 * n), *to(dx, dy))
+                        seen.setdefault("from_page", []).append((scheme, ok, t))
+                        if wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == FROM_PAGE_REFUSED,
+                                    f"the bar's notice for the {scheme} link dragged from a page", after=t):
+                            t2 = time.time()
+                            st.send("bar", {"type": "navigate", "input": "hello"})
+                            wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == NOT_AN_ADDRESS,
+                                     "the bar's notice to change", after=t2)
+                    seen["from_page_native"] = time.time()
+                    seen["from_page_dimmed"] = [e["detail"]["dimmed"] for e in events(latest_log(before))
+                                                if e["event"] == "arrange"][-1:]
+                    drags("launcher-from-page", dx, dy, kinds=("native",))
+                    finished(got[0], dropped_url, "the native file to open in the dimmed launcher beside the page")
+            seen["launchers_end"] = time.time()
             # Nothing may reach the bar from the drops: watched 37 s from the
             # last Return on the address field (54ff932: at least 37 s of
             # the drive's sleeps and drags came after it).
@@ -4631,8 +4939,8 @@ def scenario_outside_drops():
                 if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
                     os.killpg(src.pid, 9)
                     wait_proc(src, "the drag source, after SIGKILL", 10)
-    # The select comes once the pane's drags are over; the run is stopped
-    # once the page's drags are done.
+    # The selects come once the pane's drags are over; the run is stopped
+    # (a quit, which saves) once the launcher's drop is done.
     log = steps_run(None, drive, data_dir=data, stop_after=True, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
     ends = []
@@ -4646,37 +4954,295 @@ def scenario_outside_drops():
                 ends.append((m.get("id"), m.get("dropEffect")))
     names = [(v, k) for v, k, _, _ in seen["drags"]]
     effects = dict(zip(names, [e for _, e in ends])) if len(ends) == len(names) else {}
-    item_ids = {"text": "s-text", "file": "s-file", "link": "s-link"}
+    item_ids = {"text": "s-text", "file": "s-file", "link": "s-link", "native": "s-native-file",
+                "natives": "s-native-files", "folder": "s-native-folder", "address": "s-address",
+                "served": "s-served-link", "js": "s-js", "long": "s-long"}
     refused = [(e["detail"].get("view"), e["t"]) for e in ev if e["event"] == "drag-refused"]
     from urllib.parse import parse_qs, urlsplit
     drops = [{k: v[0] for k, v in parse_qs(urlsplit(e["path"]).query, keep_blank_values=True).items()}
-             for e in server_log() if e["path"].startswith("/report/drop")]
+             for e in server_log() if e["path"].startswith("/report/drop?")]
     # Controls: every drag was made, the source saw each one end with the
-    # item it was meant to drag, and the three dragged onto a web page
-    # reached it: the text with its text, the file and the link as a URI
-    # list (WebKit doesn't give the page their text/plain).
-    want = [(v, k) for v in ["bar", "terminal", "pane", "page"] for k in ["text", "file", "link"]]
-    check("outside drops: control: all twelve drags were made (text, a file and a link onto each trusted view "
-          "and onto a page)", names == want, seen)
-    check("outside drops: control: the source saw each drag end, of the item meant (text, file, link)",
+    # item it was meant to drag, and the three dragged onto the page that
+    # takes drops reached it: the text with its text, the file and the link
+    # as a URI list (WebKit doesn't give the page their text/plain).
+    want = [(v, k) for v in ["bar", "terminal", "pane", "page"] for k in ["text", "file", "link", "native"]] \
+        + [("no-zone", k) for k in ["text", "file", "link", "native"]] \
+        + [("launcher", "native"), ("launcher-many", "natives"), ("launcher-link", "served"),
+           ("launcher-address", "address"), ("launcher-folder", "folder"), ("launcher-refused", "text"),
+           ("launcher-refused", "js"), ("launcher-refused", "long"), ("launcher-from-page", "native")]
+    want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
+    want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
+    want.insert(want.index(("no-zone", "native")) + 1, ("frame-page", "link"))
+    check("outside drops: control: all twenty-nine drags were made (text, a file URI, a link and a native file onto "
+          "each trusted view, onto a page with a drop zone, then the link again, and one without; the native file, "
+          "three files, a link, an address, a folder, and three to refuse onto launchers)",
+          names == want, seen)
+    check("outside drops: control: the source saw each drag end, of the item meant (text, file URI, link, native file)",
           [i for i, _ in ends] == [item_ids[k] for _, k in names], (ends, names))
-    check("outside drops: control: the text, the file and the link dragged onto a web page reached it",
-          len(drops) == 3 and drops[0].get("text") == "outside-text"
-          and all("text/uri-list" in d.get("types", "").split(",") for d in drops[1:]), drops)
-    # The claim.
-    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
+    check("outside drops: control: the text, the file URI and the link dragged onto a web page reached it",
+          len(drops) == 6 and drops[0].get("text") == "outside-text"
+          and all("text/uri-list" in d.get("types", "").split(",") for d in drops[1:3]), drops)
+    # The claim (T8, D7, D45): our own views refuse.
+    # (The address typed on purpose after the drops on /drop-none is left out.)
+    bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
+                and e["t"] < seen.get("no_zone_end", float("inf"))]
     check("nothing dropped on the address field reaches the bar (Return sends none of the text, file or link)",
-          not any(x in m for m in bar_msgs for x in ["outside-text", "/etc/hostname", "example.invalid"]), bar_msgs)
+          not any(x in m for m in bar_msgs for x in ["outside-text", "/etc/hostname", str(dropped), "example.invalid"]),
+          bar_msgs)
     for view, kind, t0, t1 in seen["drags"]:
-        if view == "page":
+        if view not in ("bar", "terminal", "pane"):
             continue
+        kind = {"native": "native file"}.get(kind, kind)
         check(f"the {view} refuses the outside {kind} drag (drag-refused logged during it)",
               any(v == view and t0 <= t <= t1 for v, t in refused), refused)
         check(f"the source is told no drop of the {kind} happened on the {view} (dropEffect none, B15)",
-              effects.get((view, kind)) == "none", effects)
-    print(f"     (reported, not checked) the source's dropEffect on the web page: "
-          f"{[effects.get(('page', k)) for k in item_ids]}; the drive ended {seen.get('end')} s after it began, "
-          f"the terminal's drags {round(seen['drags'][5][3] - seen['start'], 1) if len(seen['drags']) > 5 else None} s")
+              effects.get((view, {"native file": "native"}.get(kind, kind))) == "none", effects)
+    window = {v + "/" + k: (t0, t1) for v, k, t0, t1 in seen["drags"]}
+
+    # T4 (D97): a page with a drop zone gets the file as a file, and stays.
+    # macOS only (D143): WebKitGTK gives no page a dropped file (see the
+    # note above DROPPED_TITLE), which is the engine's, followed. On Linux
+    # what the page saw is reported instead.
+    file_drop = drops[3] if len(drops) == 6 else {}
+    if sys.platform == "darwin":
+        check("T4: a native file dropped on a page that takes drops reaches it as a file, by its name and size",
+              file_drop.get("files") == f"{dropped.name}:{dropped_size}", (file_drop, f"{dropped.name}:{dropped_size}"))
+    else:
+        print("     (skipped on Linux: WebKitGTK withholds dropped files from pages, D143, webkit.org/b/271957) "
+              f"T4: a native file dropped on a page that takes drops reaches it as a file; the page saw {file_drop}")
+    page_t0 = window.get("page/text", (None,))[0]
+    e1_click = seen.get("e1_click")
+    e1_keys, e1_back = seen.get("e1_keys"), seen.get("e1_back")
+    e1_after = [e["detail"] for e in ev if page_t0 is not None and e1_keys is not None and page_t0 <= e["t"] < e1_keys
+                and e["event"] in ("page-load", "navigation") and e["detail"].get("entry") == "e1"]
+    check("T4: the page that takes drops stays: no load or navigation of e1 from its first drop to the keys",
+          page_t0 is not None and e1_keys is not None and e1_after == [], e1_after)
+    check("T4: the page that takes drops gets the link dropped again (D144: its drop isn't stopped)",
+          len(drops) == 6 and all("text/uri-list" in d.get("types", "").split(",") for d in drops[4:]), drops)
+    link = "https://example.invalid/outside"
+    e1_keyed = [e["detail"] for e in ev if e1_keys is not None and e1_back is not None and e1_keys <= e["t"] < e1_back
+                and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation")]
+    check("T4: after the link was dropped on the page that takes drops, Tab and Return on its own link to the same "
+          "address still open it (a key press ends the mark, as a click does)",
+          {"entry": "e1", "url": link, "decision": "Allow"} in e1_keyed
+          and any(d.get("started") is True and d.get("url") == link for d in e1_keyed), e1_keyed)
+    e1_clicked = [e["detail"] for e in ev if e1_click is not None and e["t"] >= e1_click
+                  and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation")]
+    check("T4: after the link was dropped on the page that takes drops, a click on its own link to the same address "
+          "still opens it (allowed, and committed in e1)",
+          {"entry": "e1", "url": link, "decision": "Allow"} in e1_clicked
+          and any(d.get("started") is True and d.get("url") == link for d in e1_clicked), e1_clicked)
+
+    # T4 (D97, D144): a page without a drop zone is left as it is. A drop's
+    # navigation can come after the next drag has begun, so the windows
+    # run from the first drop to the end of the quiet span.
+    nz_t0 = window.get("no-zone/text", (None,))[0]
+    nz_file = window.get("no-zone/file", (None,))[0]
+    nz_end = seen.get("no_zone_end")
+    if nz_t0 is None or nz_file is None or nz_end is None:
+        check("T4: control: the four drags onto the page that takes no drops were made", False, seen)
+    else:
+        def e3(a, b=None):
+            return [e for e in ev if e["detail"].get("entry") == "e3" and e["t"] >= a and (b is None or e["t"] < b)]
+        navs = [e["detail"] for e in e3(nz_t0, nz_end) if e["event"] == "navigation"]
+        allowed = [n["url"] for n in navs if n.get("decision") == "Allow"]
+        nz_refused = [n["url"] for n in navs if n.get("decision") != "Allow"]
+        committed = [e["detail"]["url"] for e in e3(nz_t0, nz_end) if e["event"] == "page-load" and e["detail"]["started"]]
+        check("T4: text dropped on a page that takes no drops leaves it as it is (no navigation of e3 before the "
+              "next drag)", not [e for e in e3(nz_t0, nz_file) if e["event"] == "navigation"],
+              [e["detail"] for e in e3(nz_t0, nz_file) if e["event"] == "navigation"])
+        check("T4: a link dropped on a page that takes no drops leaves it as it is: no navigation of e3 allowed and "
+              "nothing committed, from the first drop to the end of the quiet span", allowed == [] and committed == [],
+              (allowed, committed))
+        check("T4: the dropped link's navigation, which WebKit asks for, is refused, once, for exactly that address",
+              nz_refused.count(link) == 1, nz_refused)
+        files = [dropped_url, "file:///etc/hostname"]
+        check("T4: nothing but the dropped addresses is refused in e3 (the link's, and a dropped file's if WebKit "
+              "asks to open it)", set(nz_refused) <= {link, *files}, nz_refused)
+        print(f"     (reported, not checked) on the page that takes no drops, WebKit asked to open the dropped files: "
+              f"{[u for u in files if u in nz_refused]} (each refused); navigations: {navs}")
+        typed_t = nz_end
+        typed = [e["detail"] for e in e3(typed_t) if e["event"] in ("page-load", "navigation")]
+        check("T4: the same address typed in the bar afterwards still opens in e3 (allowed, and committed)",
+              {"entry": "e3", "url": link, "decision": "Allow"} in typed
+              and any(d.get("started") is True and d.get("url") == link for d in typed), typed)
+    print(f"     (reported, not checked) the source's dropEffect on the page without a drop zone: "
+          f"{[(k, effects.get(('no-zone', k))) for k in item_ids]}")
+    f0, f1 = seen.get("frame_t0"), seen.get("frame_end")
+    fnav = [(e["event"], e["detail"]) for e in ev if f0 is not None and f1 is not None and f0 <= e["t"] < f1
+            and e["detail"].get("entry") == "e3" and e["event"] in ("navigation", "page-load")]
+    frame = "http://localhost:8080/bright"
+    link_i = next((i for i, (k, d) in enumerate(fnav) if k == "navigation" and d["url"] == link), None)
+    frame_i = next((i for i, (k, d) in enumerate(fnav) if k == "navigation" and d["url"] == frame), None)
+    check("T4: control: on /drop-frame the iframe's navigation (allowed) came before the dropped link's",
+          frame_i is not None and link_i is not None and frame_i < link_i
+          and fnav[frame_i][1].get("decision") == "Allow", fnav)
+    check("T4: an iframe navigating to another address between the drop and WebKit's load doesn't let the dropped "
+          "link through: its navigation is refused (Refuse(Dropped)) and nothing of it commits",
+          link_i is not None and fnav[link_i][1].get("decision") == "Refuse(Dropped)"
+          and not any(k == "page-load" and d.get("started") and d.get("url") == link for k, d in fnav), fnav)
+    check("T4: the page that takes no drops was asked for once (no reload)",
+          paths().count("/drop-none") == 1, paths().count("/drop-none"))
+
+    # T4 (D97, D118): a file dropped on the launcher opens there.
+    check("T4: control: New's launcher e7 was ready before the file was dropped on it",
+          seen.get("launcher_ready") is True, seen)
+    l0, l1 = window.get("launcher/native", (None, None))
+    e7_loads = [e["detail"]["url"] for e in ev if l0 is not None and e["t"] >= l0 and e["event"] == "page-load"
+                and not e["detail"]["started"] and e["detail"]["entry"] == "e7"]
+    check("T4: a file dropped on the launcher opens there: e7, the launcher's page, loads that file's file:// URL",
+          e7_loads == [dropped_url], (e7_loads, dropped_url))
+    check("T4: the dropped file's page ran (it reported itself to the server)",
+          "/report/dropped-file-loaded" in paths(), paths())
+    views = [e["detail"]["kind"] for e in ev if l0 is not None and e["t"] >= l0 and e["event"] == "entry-opened"
+             and e["detail"]["entry"] == "e7"]
+    check("T4: the launcher's row now holds a web page: a content view built for e7 after the drop",
+          views == ["page"], views)
+    # The pane before the next launcher's New (D143's, below).
+    pane = last_pane(ev, l0, seen.get("launchers", {}).get("many", (None, None, None))[2]) if l0 is not None else None
+    rows = [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("left") or {}).get("title"), r.get("right"))
+            for r in (pane or {}).get("rows", [])]
+    check(f"T4: the pane shows row e8 holding the dropped file's page, e7, by its title ({DROPPED_TITLE!r}), alone",
+          ("e8", "e7", DROPPED_TITLE, None) in rows and len(rows) == 4, rows)
+    lmsgs = [e["detail"] for e in ev if l0 is not None and l0 <= e["t"] <= (l1 or l0)
+             and e["event"] in ("launcher-message", "ipc-dropped")]
+    check("T4: the launcher's page sends nothing for the drop (the path comes through the native drop, not its script)",
+          l0 is not None and lmsgs == [], lmsgs)
+    saved = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+    try:
+        import tomllib
+        saved_rows = tomllib.loads(saved).get("row", [])
+    except Exception as e:  # noqa: BLE001  (a damaged file is a failed check, below)
+        saved_rows = [str(e)]
+    saved_e8 = [r.get("left") for r in saved_rows if isinstance(r, dict) and r.get("id") == "e8"]
+    check("T4: navigator.toml records the launcher's row as the dropped file's page (e7, its file:// URL, a page)",
+          len(saved_e8) == 1 and isinstance(saved_e8[0], dict) and saved_e8[0].get("id") == "e7"
+          and saved_e8[0].get("url") == dropped_url and saved_e8[0].get("kind") == "page", saved_e8 or saved_rows)
+    # T4 (D143): more drops on launchers.
+    launchers = seen.get("launchers", {})
+    order = ["many", "link", "address", "folder", "refused", "from-page"]
+    starts = {n: launchers[n][2] for n in order if n in launchers}
+
+    def until(name):
+        later = [starts[n] for n in order[order.index(name) + 1:] if n in starts]
+        return later[0] if later else seen.get("launchers_end")
+
+    def loads_of(entry, a, b):
+        return [e["detail"]["url"] for e in ev if e["event"] == "page-load" and not e["detail"]["started"]
+                and e["detail"]["entry"] == entry and e["t"] >= a and (b is None or e["t"] < b)]
+
+    def opened_as(entry, a):
+        return [e["detail"]["kind"] for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == entry
+                and e["t"] >= a]
+
+    saved_by_row = {r.get("id"): r for r in saved_rows if isinstance(r, dict)}
+    for name in order:
+        check(f"T4: control: the {name} launcher was opened and ready, and its drag made", name in launchers
+              and any(v == f"launcher-{name}" for v, _, _, _ in seen["drags"]), (launchers, seen["drags"]))
+    if "many" in launchers:
+        entry, row, a = launchers["many"]
+        b = until("many")
+        check("T4: three files dropped at once: the first opens in the launcher's row (its entry loads that file)",
+              loads_of(entry, a, b) == [many_urls[0]], (loads_of(entry, a, b), many_urls[0]))
+        check("T4: three files dropped at once: the launcher's row now holds a web page (a content view after the drop)",
+              opened_as(entry, a) == ["launcher", "page"], opened_as(entry, a))
+        for n in (1, 2, 3):
+            check(f"T4: three files dropped at once: file {n}'s page ran", f"/report/many-{n}-loaded" in paths(),
+                  paths())
+        others = seen.get("many_rows", [])
+        for k, (orow, oentry) in enumerate(others, 1):
+            check(f"T4: three files dropped at once: file {k + 1}'s row, once selected, loads that file",
+                  loads_of(oentry, a, b) == [many_urls[k]], (orow, oentry, loads_of(oentry, a, b)))
+        check("T4: control: both other rows were selected", len(others) == 2, others)
+        pane = last_pane(ev, a, b)
+        prow = [(r.get("id"), (r.get("left") or {}).get("title"), r.get("right")) for r in (pane or {}).get("rows", [])]
+        check("T4: three files dropped at once: the pane shows the launcher's row first (it was moved there), holding "
+              "file 1, then a new row of its own for file 2, then one for file 3, each alone; seven rows in all",
+              len(prow) == 7 and prow[0] == (row, "T4 many 1", None) and prow[1][1:] == ("T4 many 2", None)
+              and prow[2][1:] == ("T4 many 3", None) and len({r[0] for r in prow}) == 7, prow)
+        firsts = [r.get("left") or {} for r in saved_rows[:3] if isinstance(r, dict)]
+        check("T4: three files dropped at once: navigator.toml records the three rows at the top, in order, each a "
+              "single web page of its file's file:// URL, the first the launcher's row and entry",
+              len(firsts) == 3 and [p.get("url") for p in firsts] == many_urls
+              and all(p.get("kind") == "page" for p in firsts) and saved_rows[0].get("id") == row
+              and firsts[0].get("id") == entry and all("right" not in r for r in saved_rows[:3]),
+              saved_rows[:3])
+    for name, url in (("link", "http://localhost:8080/bright"), ("address", "http://localhost:8080/red")):
+        if name not in launchers:
+            continue
+        entry, row, a = launchers[name]
+        what = {"link": "a link dragged from a page", "address": "text that is an address"}[name]
+        check(f"T4: {what}, dropped on a launcher, opens there: its entry loads {url}",
+              loads_of(entry, a, until(name)) == [url], loads_of(entry, a, until(name)))
+        check(f"T4: {what}, dropped on a launcher: its row now holds a web page (a content view after the drop)",
+              opened_as(entry, a) == ["launcher", "page"], opened_as(entry, a))
+        saved = (saved_by_row.get(row) or {}).get("left") or {}
+        check(f"T4: {what}, dropped on a launcher: navigator.toml records its row as that page",
+              saved.get("id") == entry and saved.get("url") == url and saved.get("kind") == "page", saved)
+    if "folder" in launchers:
+        entry, row, a = launchers["folder"]
+        navs = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("entry") == entry
+                and e["t"] >= a]
+        check("T4: a folder dropped on a launcher opens there: its row now holds a web page (a content view)",
+              opened_as(entry, a) == ["launcher", "page"], opened_as(entry, a))
+        check("T4: a folder dropped on a launcher opens there: the navigation to its file:// URL is allowed",
+              any(n["url"].startswith(folder_url) and n.get("decision") == "Allow" for n in navs), navs)
+        print(f"     (reported, not checked) the folder's loads: {loads_of(entry, a, None)}; saved: "
+              f"{(saved_by_row.get(row) or {}).get('left')}")
+    if "refused" in launchers:
+        entry, row, a = launchers["refused"]
+        b = until("refused")
+        notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
+                   and (b is None or e["t"] < b) and e["detail"]["notice"]]
+        check("T4: drops the launcher refuses each say why in the bar, in order: text that isn't an address, a "
+              "javascript: link, an over-long URL", notices == [NOT_AN_ADDRESS, SCRIPT_REFUSED, NOT_AN_ADDRESS],
+              notices)
+        js = [e["detail"] for e in ev if e["event"] == "navigation" and e["t"] >= a and (b is None or e["t"] < b)
+              and e["detail"].get("user") is True]
+        check("T4: the javascript: link dropped on the launcher is refused by the policy as typed (Refuse(Script))",
+              len(js) == 1 and js[0]["url"].startswith("javascript:") and js[0]["decision"] == "Refuse(Script)", js)
+        check("T4: the launcher that refused them stays a launcher (no content view built for it)",
+              opened_as(entry, a) == ["launcher"], opened_as(entry, a))
+        saved = (saved_by_row.get(row) or {}).get("left") or {}
+        check("T4: navigator.toml still records it as a launcher (a page with no address)",
+              saved.get("id") == entry and saved.get("url") == "" and saved.get("kind") == "page", saved)
+    if "from-page" in launchers:
+        entry, row, a = launchers["from-page"]
+        fp = seen.get("from_page", [])
+        n0 = seen.get("from_page_native")
+        check("T4: control: the file:, data: and blob: links were each dragged from e3 onto the launcher (each "
+              "drag began and ended)", [(u, ok) for u, ok, _ in fp] == [(u, True) for u in PAGE_LINK_SCHEMES], fp)
+        refusals = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("user") is True
+                    and e["t"] >= a and (n0 is None or e["t"] < n0)]
+        check("T4: a file:, a data: and a blob: link dragged from one of our web pages onto the launcher (the dimmed "
+              "half of the pair, D148) are each refused, in order (D147, Refuse(FromPage))",
+              [r.get("url", "").split(":")[0] + ":" for r in refusals] == PAGE_LINK_SCHEMES
+              and all(r.get("decision") == "Refuse(FromPage)" for r in refusals), refusals)
+        notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
+                   and (n0 is None or e["t"] < n0) and e["detail"]["notice"] == FROM_PAGE_REFUSED]
+        check("T4: the bar says why, for each of the three", len(notices) == 3, notices)
+        before_native = [e["detail"]["kind"] for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == entry
+                         and e["t"] >= a and (n0 is None or e["t"] < n0)]
+        check("T4: the launcher stays a launcher while the page's links are refused", before_native == ["launcher"],
+              before_native)
+        check("T4: control: the launcher was the dimmed half when the native file was dropped on it",
+              seen.get("from_page_dimmed") == [entry], seen.get("from_page_dimmed"))
+        check("T4: a native file from outside the browser, dropped on the dimmed launcher, opens there (D148; D147 "
+              "leaves it as it was)", n0 is not None and loads_of(entry, n0, None) == [dropped_url]
+              and opened_as(entry, a) == ["launcher", "page"], (loads_of(entry, n0, None) if n0 else None,
+                                                                 opened_as(entry, a)))
+    # The launcher's page never sees a drag (test-hooks listener, above).
+    hook = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped" and e["detail"]["page"] == "/launcher.html"]
+    n_launchers = len([e for e in ev if e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher"])
+    check("T4: control: every launcher's page has the test-hooks drag listener (it said so once at load)",
+          n_launchers > 0 and hook.count(LAUNCHER_HOOK_LEN) == n_launchers, (hook, n_launchers))
+    check("T4: no launcher's page ever saw a drag event (no other message from it was dropped)",
+          [h for h in hook if h != LAUNCHER_HOOK_LEN] == [], hook)
+    print(f"     (reported, not checked) the source's dropEffect: on the page with a drop zone "
+          f"{[effects.get(('page', k)) for k in item_ids]}, on the launcher {effects.get(('launcher', 'native'))}; "
+          f"drag-refused by the launcher during its drop: "
+          f"{[t for v, t in refused if v == 'launcher' and l0 is not None and l0 <= t <= (l1 or l0)] != []}; "
+          f"the drive ended {seen.get('end')} s after it began")
 
 
 # The bar's buttons, centred at y 22: menu, Back, Forward, then Reload (Stop

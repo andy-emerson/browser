@@ -389,6 +389,35 @@ impl Navigator {
 }
 ```
 
+`dropped` opens what was dropped on the launcher `id` (D143): the first URL
+in the launcher's place, keeping its id and its place, as `typed` does
+over the launcher, and each of the others in a new single row of its own,
+right after the launcher's row and in the order given, in the same folder.
+The new rows take their ids as `push` does, page first. The selection
+stays where it was, on the launcher's row if that was selected, so the
+first URL is the one shown. Only the launcher takes a drop: any other page,
+or no URL at all, is left as it is and the call reports false. Checking
+the URLs is main's, as for a typed address.
+
+```rust
+impl Navigator {
+    pub fn dropped(&mut self, id: &str, urls: &[String]) -> bool {
+        let Some((first, rest)) = urls.split_first() else { return false };
+        match self.page_mut(id) {
+            Some(p) if p.is_launcher() => p.url = first.clone(),
+            _ => return false,
+        }
+        let at = self.row_of(id).expect("the launcher's row exists");
+        for (n, url) in rest.iter().enumerate() {
+            let left = Page { id: self.new_id(), title: String::new(), url: url.clone(), kind: Kind::Page };
+            let row = Row { id: self.new_id(), folder: self.rows[at].folder.clone(), left, right: None };
+            self.rows.insert(at + 1 + n, row);
+        }
+        true
+    }
+}
+```
+
 ### Rearranging and closing
 
 `move_row` puts a row at place `to` in the list after the move, clamped to
@@ -668,6 +697,19 @@ pub fn normalize_input(input: &str) -> Option<String> {
         return Some(local.to_string());
     }
     Url::parse(&format!("https://{input}")).ok().map(|u| u.to_string())
+}
+```
+
+A link dragged from one of the browser's web pages onto the launcher may
+not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
+the user into opening their own files, or content it made, with a typed
+address's standing. `page_may_hand` says whether a page may hand the launcher an
+address (one `normalize_input` gave, so its scheme is in lower case).
+Drops from outside the browser and typed addresses aren't asked.
+
+```rust
+pub fn page_may_hand(url: &str) -> bool {
+    !["file:", "data:", "blob:"].iter().any(|s| url.starts_with(s))
 }
 ```
 
@@ -1784,10 +1826,11 @@ pub fn plain_file_name(name: &std::ffi::OsStr) -> bool {
 
 Each content view has a `ViewNavigator` (not to be confused with the rows the
 user sees, `Navigator`), shared by main and the view's engine callbacks in
-the wrapper (`wrapper/mod.md`). It judges nothing: every navigation is
-checked by `viewer::check` alone, the same whoever started it, except that
-a typed `javascript:` URL is refused (D20). It keeps
-two things the browser needs to know about a view:
+the wrapper (`wrapper/mod.md`). It judges nothing of the policy's: every
+navigation is checked by `viewer::check` alone, the same whoever started
+it, except that a typed `javascript:` URL is refused (D20), and except a
+dropped address's (below). It keeps
+three things the browser needs to know about a view:
 
 - **The committed page**: the document actually showing. The address field
   shows it (D8), so a URL still loading, or one that was refused, is never
@@ -1808,11 +1851,27 @@ next commit. Either way a mark left over only makes the next commit save the
 navigator, as the user's action would have; a page's own commit with no mark
 waits for the next save.
 
+- **The address last dropped on the page** (D97, D144). A drop on a web
+  page works only on an element that takes it. WebKit itself navigates the
+  page to a link or file dropped anywhere else, and no engine marks that
+  navigation as a drop's. So the platform's drop handling marks the
+  address it sees dropped (`dropped`), and a navigation of the view to
+  exactly that address, and to no other, is refused, once
+  (`refuses_drop`). Other navigations leave the mark: the engine doesn't
+  say which frame a navigation is for, so an iframe's navigation, which
+  may come between the drop and the engine's load of what was dropped,
+  must neither use it up nor be judged by it unless it is to that very
+  address. The mark ends at that refusal, when the user starts a
+  navigation (`user_started`), or when the user gives the view any input,
+  a mouse button or a key (`pressed`), so a page that took the drop can
+  still be sent to that address by the user's click or keys.
+
 ```rust
 #[derive(Default)]
 pub struct ViewNavigator {
     committed: Option<String>,
     user: bool,
+    dropped: Option<String>,
 }
 ```
 
@@ -1834,6 +1893,7 @@ impl ViewNavigator {
 
     pub fn user_started(&mut self) {
         self.user = true;
+        self.dropped = None;
     }
 
     pub fn cancel(&mut self) {
@@ -1843,6 +1903,38 @@ impl ViewNavigator {
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
     }
+}
+```
+
+`dropped` marks the address of a drop on the page, `pressed` ends the
+mark, and `refuses_drop` is asked of every navigation the view makes: it
+says whether the navigation is to the marked address, and if so uses the
+mark up.
+Both addresses are compared in the URL parser's standard form, the form
+the engine reports, so the same address written two ways is still the
+same; text that doesn't parse is compared as it is.
+
+```rust
+impl ViewNavigator {
+    pub fn dropped(&mut self, url: &str) {
+        self.dropped = Some(standard(url));
+    }
+
+    pub fn pressed(&mut self) {
+        self.dropped = None;
+    }
+
+    pub fn refuses_drop(&mut self, url: &str) -> bool {
+        let refused = self.dropped.as_deref().is_some_and(|d| d == standard(url));
+        if refused {
+            self.dropped = None;
+        }
+        refused
+    }
+}
+
+fn standard(url: &str) -> String {
+    Url::parse(url).map_or_else(|_| url.to_string(), String::from)
 }
 ```
 

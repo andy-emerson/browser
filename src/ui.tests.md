@@ -421,6 +421,92 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
 }
 ```
 
+### What is dropped on the launcher
+
+A page may hand the launcher a web address, but not a `file:`, `data:` or
+`blob:` one, in any case of the scheme as typed, once normalized (D147).
+This fails if any of the three is let through, or a web address is
+refused.
+
+```rust
+#[test]
+fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
+    for input in [
+        "file:///etc/hostname",
+        "FILE:///etc/hostname",
+        "data:text/html,hi",
+        "Data:text/plain,x",
+        "blob:http://localhost:8080/0b0c",
+        "BLOB:https://a.example/1",
+    ] {
+        let url = normalize_input(input).unwrap_or_else(|| panic!("{input} normalizes"));
+        assert!(!page_may_hand(&url), "{input}");
+    }
+    for input in ["https://a.example/", "localhost:8080/red", "a.example/file:x"] {
+        let url = normalize_input(input).unwrap();
+        assert!(page_may_hand(&url), "{input}");
+    }
+}
+```
+
+What is dropped on the launcher opens there (D143): the first URL in the
+launcher's own page, which keeps its id and its row's place, and each of
+the others in a new single row of its own, right after the launcher's row,
+in the order given and in the same folder, with ids no other row or page
+has, page first. The selection and the focus stay on the launcher's row,
+which now shows the first URL. The launcher here sits in a folder in the
+middle of the list, so "after its row" and "in its folder" can't pass by
+appending at the end of the top level. This fails if the first URL goes
+anywhere but the launcher, the others are put elsewhere or out of order,
+or the selection moves.
+
+```rust
+#[test]
+fn what_is_dropped_on_the_launcher_opens_there_and_in_rows_after_it() {
+    let mut rows = sample_rows();
+    let launcher = Page { id: "p5".into(), title: String::new(), url: String::new(), kind: Kind::Page };
+    rows.insert(2, row("r5", "Local", launcher, None));
+    let mut n = Navigator::from_rows(rows);
+    assert!(n.select("r5"));
+    let urls: Vec<String> = ["file:///a.html", "file:///b.html", "https://c.example/"].map(String::from).into();
+    assert!(n.dropped("p5", &urls));
+    assert_eq!(row_ids(&n), ["r1", "r2", "r5", "e5", "e7", "r3", "r4"]);
+    let page = |id: &str, url: &str| Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page };
+    assert_eq!(get(&n, "r5"), &row("r5", "Local", page("p5", "file:///a.html"), None));
+    assert_eq!(get(&n, "e5"), &row("e5", "Local", page("e4", "file:///b.html"), None));
+    assert_eq!(get(&n, "e7"), &row("e7", "Local", page("e6", "https://c.example/"), None));
+    assert_eq!(n.selected(), Some("r5"));
+    assert_eq!(focused(&n).as_deref(), Some("p5"));
+}
+```
+
+Only the launcher takes a drop, and only with something to open: a drop
+on a terminal, on a web page that has an address (either side of a pair),
+on an unknown id, on the launcher once it has opened what was dropped, or
+of no URL at all, is refused and leaves the rows as they were. This fails
+if `dropped` changes any page but the launcher, or turns the launcher into
+an empty-address page that is still a launcher.
+
+```rust
+#[test]
+fn only_the_launcher_takes_a_drop() {
+    let mut n = sample();
+    let id = n.new_launcher();
+    let before = n.rows().to_vec();
+    let one = vec!["file:///a.html".to_string()];
+    assert!(!n.dropped(&id, &[]), "nothing to open");
+    assert_eq!(n.rows(), before.as_slice());
+    for other in ["p1", "e1", "e2", "p2", "nope"] {
+        assert!(!n.dropped(other, &one), "{other}");
+        assert_eq!(n.rows(), before.as_slice(), "{other}");
+    }
+    assert!(n.dropped(&id, &one));
+    let after = n.rows().to_vec();
+    assert!(!n.dropped(&id, &one), "no longer the launcher");
+    assert_eq!(n.rows(), after.as_slice());
+}
+```
+
 ### A typed URL
 
 With a row selected, a typed URL navigates the focused page, even a
@@ -2834,6 +2920,35 @@ fn the_committed_page_is_the_last_commit() {
     n.commit("https://a.example/");
     n.commit("https://b.example/");
     assert_eq!(n.committed(), Some("https://b.example/"));
+}
+```
+
+A dropped address refuses a navigation of the view only if it is to
+exactly that address, compared in the parser's standard form, and only
+once. A navigation to another address (an iframe's, say) is allowed and
+leaves the mark. Without a drop nothing is refused. The user starting a
+navigation, or pressing on the view, ends the mark (D144). This fails if
+the mark refuses another address, is used up by one, outlives its
+refusal, or survives the user's own navigation or press.
+
+```rust
+#[test]
+fn a_dropped_address_refuses_only_the_next_navigation_to_it() {
+    let mut n = ViewNavigator::default();
+    assert!(!n.refuses_drop("https://a.example/"), "nothing dropped");
+    n.dropped("https://A.example");
+    assert!(n.refuses_drop("https://a.example/"), "the same address, written another way");
+    assert!(!n.refuses_drop("https://a.example/"), "used up");
+    n.dropped("https://a.example/");
+    assert!(!n.refuses_drop("https://b.example/"), "another address");
+    assert!(n.refuses_drop("https://a.example/"), "not used up by the other navigation");
+    assert!(!n.refuses_drop("https://a.example/"), "used up by its refusal");
+    n.dropped("file:///tmp/a.html");
+    n.user_started();
+    assert!(!n.refuses_drop("file:///tmp/a.html"), "ended by the user's navigation");
+    n.dropped("file:///tmp/a.html");
+    n.pressed();
+    assert!(!n.refuses_drop("file:///tmp/a.html"), "ended by a press");
 }
 ```
 
