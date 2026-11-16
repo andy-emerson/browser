@@ -6745,7 +6745,10 @@ def scenario_permissions():
 # M4 T15: while the pointer is over an element of a page, content added or
 # resized above it doesn't move that element on screen: the page scrolls by
 # the same amount. The browser's script runs in the engine's isolated world,
-# with no channel to the browser, and the page can't see it.
+# with no channel to the browser, and the page can't see it. D132 refines
+# what stays still: anything under the pointer, clickable or not; in a
+# scrolling panel, the panel scrolls for a change inside it and the page for
+# a change above it; an embedded frame is one thing on its page.
 #
 # No new test-log event or hook: everything is measured by the page and
 # reported to the test server (server.py's /anchor page, whose comment lists
@@ -6802,8 +6805,9 @@ def near(a, b):
     return a is not None and b is not None and abs(a - b) <= ANCHOR_SLACK
 
 
-def anchor_run(mode, pointer="page", click=True):
-    """One run of /anchor?mode=<mode>. The pointer is moved first onto the
+def anchor_run(mode, pointer="page", click=True, shape=""):
+    """One run of /anchor?mode=<mode> (with `shape`, of /anchor-<shape>,
+    server.py's other shapes of the page). The pointer is moved first onto the
     bar (so the next move is a real motion into the page whatever the run
     before left), then, with pointer="page", onto the button
     (ANCHOR_POINT), and the harness waits for the page's mouseover report.
@@ -6814,7 +6818,7 @@ def anchor_run(mode, pointer="page", click=True):
     click. Then the page's probe is released and read. Returns what the page
     reported: {ready, over, settled, click, probe (decoded), scrolls}."""
     reset_server_log()
-    run = f"{mode}-{pointer}-{time.time_ns()}"
+    run = f"{shape or 'button'}-{mode}-{pointer}-{time.time_ns()}"
     got = {}
 
     def drive():
@@ -6846,8 +6850,9 @@ def anchor_run(mode, pointer="page", click=True):
             except (KeyError, ValueError):
                 got["probe"] = None
         got["scrolls"] = anchor_reports(run, "scroll")
-    run_browser(f"https://public.test:8443/anchor?mode={mode}&run={run}", during=drive, stop_after=True)
-    print(f"     (reported) {mode}, pointer on the {pointer}: "
+    path = "/anchor" + (f"-{shape}" if shape else "")
+    run_browser(f"https://public.test:8443{path}?mode={mode}&run={run}", during=drive, stop_after=True)
+    print(f"     (reported) {shape or 'button'} {mode}, pointer on the {pointer}: "
           + json.dumps({k: v for k, v in got.items() if k != "probe"}))
     return got
 
@@ -6864,8 +6869,12 @@ def wheel(wid, run):
     return {"wheel_scrolls": len(anchor_reports(run, "scroll")), "measure": anchor_report(run, "measure")}
 
 
-def anchored(label, got, shift=ANCHOR_SHIFT):
-    """The checks of a run whose change came above the hovered button."""
+def anchored(label, got, shift=ANCHOR_SHIFT, scroller="sy", on="b"):
+    """The checks of a run whose change came above the hovered element.
+    `scroller`: the report field that must grow by the change's height, the
+    page's scrollY (sy) or, for a change inside the panel, the panel's
+    scrollTop (pt); on the panel page, the other must not change. `on`: what
+    the click must land on (the frame's own report says inframe)."""
     over, settled, clicked = got.get("over"), got.get("settled"), got.get("click")
     before = num(over or {}, "top")
     check(f"anchoring, {label}: control: the pointer reached the button where the harness put it "
@@ -6874,11 +6883,16 @@ def anchored(label, got, shift=ANCHOR_SHIFT):
           and near(num(over, "sy"), 0), over)
     check(f"anchoring, {label}: the button stays where it was on screen (its top two frames after the change)",
           settled is not None and near(num(settled, "top"), before), (over, settled))
-    check(f"anchoring, {label}: the page scrolled by the change's height ({shift} px)",
-          settled is not None and near(num(settled, "sy"), num(over or {}, "sy") + shift if over else None),
+    what = "the panel" if scroller == "pt" else "the page"
+    check(f"anchoring, {label}: {what} scrolled by the change's height ({shift} px)",
+          settled is not None and near(num(settled, scroller), num(over or {}, scroller) + shift if over else None),
           (over, settled))
-    check(f"anchoring, {label}: a real click at the same spot lands on the button",
-          clicked is not None and clicked.get("on") == "b", clicked)
+    if over is not None and "pt" in over:
+        other = "sy" if scroller == "pt" else "pt"
+        check(f"anchoring, {label}: {'the page' if other == 'sy' else 'the panel'} didn't scroll",
+              settled is not None and near(num(settled, other), num(over, other)), (over, settled))
+    check(f"anchoring, {label}: a real click at the same spot lands on {'the frame' if on == 'inframe' else 'it'}",
+          clicked is not None and clicked.get("on") == on, clicked)
     check(f"anchoring, {label}: at the click the button is still where it was",
           clicked is not None and near(num(clicked, "top"), before), clicked)
 
@@ -6933,6 +6947,11 @@ def scenario_anchoring():
       nothing.
     - wheel: a real wheel scroll with the pointer on the button scrolls the
       page as usual: the button moves up by what the page scrolled.
+    - D132's shapes, each inserting on ask: a plain div (nothing
+      clickable) stays put; a button in a scrolling panel stays put, the
+      panel scrolling for an insertion inside it above the button and the
+      page for one above the panel; an embedded frame stays put, and the
+      click lands in it.
 
     unseen: in the hover and ask runs, the page's probe (server.py's
     /anchor) finds no window.webkit, no new names on window or document,
@@ -6952,6 +6971,28 @@ def scenario_anchoring():
     got = anchor_run("ask-resize")
     anchored("resize on ask", got)
     unseen("resize on ask", got, anchor_passed(start))
+
+    # D132: anything under the pointer counts; a scrolling panel scrolls
+    # for a change inside it, the page for a change above it; an embedded
+    # frame is one thing on its page. The frame shape isn't probed: its
+    # frame is a name on window (window[0]) and its hooks are the page's.
+    start = len(results)
+    got = anchor_run("ask-insert", shape="text")
+    anchored("plain text, insert on ask", got)
+    unseen("plain text, insert on ask", got, anchor_passed(start))
+
+    start = len(results)
+    got = anchor_run("ask-insert-in", shape="panel")
+    anchored("in a panel, insert inside the panel", got, scroller="pt")
+    unseen("in a panel, insert inside the panel", got, anchor_passed(start))
+
+    start = len(results)
+    got = anchor_run("ask-insert", shape="panel")
+    anchored("in a panel, insert above the panel", got)
+    unseen("in a panel, insert above the panel", got, anchor_passed(start))
+
+    got = anchor_run("ask-insert", shape="frame")
+    anchored("an embedded frame, insert above it", got, on="inframe")
 
     got = anchor_run("ask-insert", pointer="bar")
     ready, settled, clicked = got.get("ready"), got.get("settled"), got.get("click")

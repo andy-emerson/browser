@@ -437,6 +437,8 @@ else ask();
 #                 /hold/<run>-act (see make_handler);
 #   ask-resize    the banner grows from 50 px to 350 px, on that release;
 #   ask-below     the 300 px block goes into #after, below the button, on it;
+#   ask-insert-in (the panel page) the block goes into #pslot, inside the
+#                 panel, above the button, on that release;
 #   wheel         nothing changes; on the release of /hold/<run>-measure the
 #                 page reports its state (anc-measure).
 # Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
@@ -475,7 +477,22 @@ else ask();
 #   dom           elements, the html, body and button's attributes, style
 #                 sheets and adopted sheets: as the page itself left them
 #                 (dom_ok), with what it found (dom).
-PAGES["/anchor"] = """<!doctype html><title>anchor</title>
+# The same page comes in four shapes (D132), each with #b at 250..370 px in
+# the page, unscrolled:
+#   /anchor        #b is a button;
+#   /anchor-text   #b is a plain div, nothing clickable (anything under the
+#                  pointer counts);
+#   /anchor-panel  #b is a button inside a scrolling panel (#panel, 300 px
+#                  tall at 200..500 px, overflow auto), after an empty slot
+#                  (#pslot) and 50 px of space; every report then also has
+#                  pt=<the panel's scrollTop>;
+#   /anchor-frame  #b is a same-origin embedded frame (srcdoc), whose own
+#                  document reports the first mouseover in it as anc-over
+#                  (cy in the top page's viewport) and every click in it as
+#                  anc-click with on=inframe, through the page's
+#                  window.ancFrame (a name the probe would see, so the frame
+#                  shape isn't for the probe).
+ANCHOR_HEAD = """<!doctype html><title>anchor</title>
 <script>
 (() => {
 const first = { win: Object.getOwnPropertyNames(window), keys: Object.keys(window),
@@ -510,6 +527,7 @@ const ctor = (p) => {
   const d = Object.getOwnPropertyDescriptor(window, p);
   if (d && d.configurable) { Object.defineProperty(window, p, { ...d, value: W }); installed.push(p); }
 };
+const stGet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get;
 const syGet = accessor(window, 'scrollY', 'scrollY');
 const sy = () => syGet ? syGet.call(window) : document.documentElement.scrollTop;
 for (const p of ['scrollTo', 'scrollBy', 'scroll', 'requestAnimationFrame', 'getComputedStyle'])
@@ -529,8 +547,10 @@ for (const p of ['ResizeObserver', 'MutationObserver', 'IntersectionObserver']) 
 const on = (t, e, f, o) => F.add.call(t, e, f, o);
 const btn = () => document.getElementById('b');
 const top = () => Math.round(F.gbcr.call(btn()).top * 100) / 100;
+const panel = () => document.getElementById('panel');
+const pt = () => panel() ? { pt: stGet.call(panel()) } : {};
 const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
-  ...(extra || {}) }), { keepalive: true }).catch(() => {});
+  ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
 const frames = (f) => F.raf(() => F.raf(f));
 const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
 const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
@@ -538,6 +558,7 @@ const change = () => {
   if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
   else if (mode === 'ask-resize') document.getElementById('banner').style.height = '350px';
   else if (mode === 'ask-below') document.getElementById('after').appendChild(block());
+  else if (mode === 'ask-insert-in') document.getElementById('pslot').appendChild(block());
   frames(() => report('settled', { what: mode }));
 };
 const dom = () => {
@@ -572,13 +593,21 @@ const probe = () => {
   report('probe', { seen: F.json(seen) });
 };
 let built = null, overs = 0, scrolls = 0;
+const over = (cx, cy) => {
+  if (overs++) return;
+  report('over', { cx, cy });
+  if (mode === 'hover-insert') change();
+};
+if (location.pathname === '/anchor-frame') {
+  window.ancFrame = (what, e) => {
+    const r = F.gbcr.call(btn());
+    if (what === 'over') over(e.clientX + r.left, e.clientY + r.top);
+    else report('click', { on: 'inframe', cx: e.clientX + r.left, cy: e.clientY + r.top });
+  };
+}
 on(document, 'DOMContentLoaded', () => {
   built = dom();
-  on(btn(), 'mouseover', (e) => {
-    if (overs++) return;
-    report('over', { cx: e.clientX, cy: e.clientY });
-    if (mode === 'hover-insert') change();
-  });
+  on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
 });
 on(document, 'click', (e) => report('click', { on: e.target.id || e.target.tagName, cx: e.clientX, cy: e.clientY }), true);
 on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
@@ -596,11 +625,23 @@ html, body { margin: 0; }
 body { height: 5000px; background: #fff; font: 16px sans-serif; }
 #banner { height: 50px; background: #0cc; }
 .blk { height: 300px; background: #f0f; }
-#b { display: block; width: 100%; height: 120px; margin: 0; border: 0; background: #0c0; }
+#b { display: block; width: 100%; height: 120px; margin: 0; border: 0; padding: 0; background: #0c0; }
+#panel { height: 300px; overflow: auto; }
 </style>
-<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>
-<div style="height: 50px"></div><button id="b">button</button><div id="after"></div>
+"""
+ANCHOR_TOP = """<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
+ANCHOR_REST = """<div id="after"></div>
 <p>The rest of a long page.</p></body>"""
+ANCHOR_FRAME_DOC = ("<body style='margin: 0; height: 120px; background: #c0c'><script>"
+                    "document.addEventListener('mouseover', (e) => parent.ancFrame('over', e), true);"
+                    "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);"
+                    "</script></body>")
+PAGES["/anchor"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><button id="b">button</button>' + ANCHOR_REST
+PAGES["/anchor-text"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><div id="b">text</div>' + ANCHOR_REST
+PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="pslot"></div><div style="height: 50px"></div>'
+                          '<button id="b">button</button><div style="height: 2000px"></div></div>' + ANCHOR_REST)
+PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
+                          + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
 
 
 # The public-to-local page: every kind of request a page makes on its own, to
