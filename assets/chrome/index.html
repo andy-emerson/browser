@@ -146,8 +146,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
         notice.textContent = state.notice;
         notice.hidden = false;
       }
-      // An empty new page asks for an address.
+      // An empty new page, the launcher (D118), asks for an address. Once
+      // it has gone (the user chose Terminal there) the field it opened
+      // closes, unless the user is typing in it.
       if (state.emptyPage && input.hidden) activate();
+      else if (!state.emptyPage && !input.hidden && !document.hasFocus()) deactivate();
     },
   };
 

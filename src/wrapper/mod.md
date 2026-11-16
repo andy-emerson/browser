@@ -131,6 +131,7 @@ pub enum AppEvent {
 What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
+- `Launcher`: a validated message from a launcher view's page (D118).
 - `Clicked`: the user pressed a mouse button on the view.
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
@@ -149,6 +150,7 @@ What a page's view or shell reports:
 #[derive(Debug)]
 pub enum ViewEvent {
     Terminal(TerminalMessage),
+    Launcher(LauncherMessage),
     Clicked,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
@@ -166,11 +168,12 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the menu
-  pane and the terminals. They load only pages bundled into the browser,
-  served from the browser's own `app` scheme with a strict
-  Content-Security-Policy. Each gets a message bridge to Rust, and every
-  message it sends is validated (by `ui.md` for the bar and the pane, by
-  `viewer.md` for a terminal) and dropped if it isn't valid. They never navigate away from that page, refuse
+  pane, the launchers New opens (D118) and the terminals. They load only
+  pages bundled into the browser, served from the browser's own `app`
+  scheme with a strict Content-Security-Policy. Each gets a message bridge
+  to Rust, and every message it sends is validated (by `ui.md` for the bar,
+  the pane and the launcher, by `viewer.md` for a terminal) and dropped if
+  it isn't valid. They never navigate away from that page, refuse
   drags from outside (D45), open no windows, have no developer tools, and
   keep no data on disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
@@ -180,7 +183,7 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   a site-data store of its own, in memory only (D46).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
-the pane and the terminals are all built through it. `tests/no_bridge.rs`
+the pane, the launchers and the terminals are all built through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else.
 So every setting a content view's builder is given stays in the body of
@@ -213,7 +216,7 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use untitled::ui::{ChromeMessage, PaneMessage, ViewNavigator};
+use untitled::ui::{ChromeMessage, LauncherMessage, PaneMessage, ViewNavigator};
 use untitled::viewer::{Ended, TerminalMessage};
 use untitled::{ui, viewer};
 ```
@@ -237,8 +240,9 @@ the trusted view's contract (D7):
 - **Drags.** A drag that starts outside the view is refused before the
   page sees it (`wrapper::guard_drags`), and logged with `name`, once for
   each refused pointer motion over the view and once for a refused drop.
-  wry's drag-and-drop handler returns `true` on the bar and the terminals,
-  which blocks the system's handling of anything dropped from inside, too.
+  wry's drag-and-drop handler returns `true` on the bar, the launchers and
+  the terminals, which blocks the system's handling of anything dropped
+  from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
   page (D45; spike T1).
 - **New windows** are denied.
@@ -310,7 +314,7 @@ fn deliver(
 }
 ```
 
-The three trusted views differ only in their page, their name, their
+The trusted views differ only in their page, their name, their
 parser, and the event their messages become. The bar's messages become
 `AppEvent::Chrome`, the pane's `AppEvent::Pane`.
 
@@ -321,6 +325,25 @@ pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry:
 
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     build_trusted_view(container, PANE_PAGE, "pane", proxy, None, |raw| ui::parse_pane(raw).map(AppEvent::Pane))
+}
+```
+
+A launcher (D118) is the screen New opens in its new row, from which the
+user picks what the row becomes. Like a terminal there can be several, one
+in each row New made and the user hasn't chosen for yet, so its messages
+carry its view key (below), through `to`, and become `ViewEvent::Launcher`.
+Its parser is the UI's (`ui::parse_launcher`). Clicks on it are reported
+like a content view's, so a click puts the focus on its side (D38). It
+needs no setup script.
+
+```rust
+pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
+    let me = to.clone();
+    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), None, move |raw| {
+        ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
+    })?;
+    report_clicks(&view, to);
+    Ok(view)
 }
 ```
 
@@ -382,11 +405,12 @@ macro_rules! origin {
 const ORIGIN: &str = origin!();
 ```
 
-The three pages trusted views load, by their path on that origin:
+The pages trusted views load, by their path on that origin:
 
 ```rust
 const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
+const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
 ```
 
@@ -417,7 +441,8 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar and the pane are single, self-contained pages. Their policy,
+- The bar, the pane and the launcher are single, self-contained pages
+  (the launcher's is `assets/launcher/launcher.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
 - The terminal page loads the vendored xterm.js, its fit add-on and its
@@ -439,6 +464,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
     Some(match path {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
+        LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
@@ -619,7 +645,7 @@ impl ViewSender {
 
 ### Clicks
 
-A click on a content view or a terminal is reported by the platform
+A click on a content view, a launcher or a terminal is reported by the platform
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
 view's key, so `main.rs` can move the focus to it (D38).
 

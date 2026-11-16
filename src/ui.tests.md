@@ -336,23 +336,26 @@ fn selecting_another_row_focuses_its_left() {
 
 ### New
 
-New makes a terminal in a new single row at the end, at the top level
+New makes a launcher (D118) in a new single row at the end, at the top level
 (folder `""`), selects that row and focuses its page, and leaves the other
-rows alone. It works on an empty navigator too. This fails if New puts the
-row elsewhere, in a folder, or leaves the old selection or focus.
+rows alone. The launcher is a web page with no address and no title
+(`is_launcher`). It works on an empty navigator too. This fails if New
+makes a terminal or a page with an address, puts the row elsewhere, in a
+folder, or leaves the old selection or focus.
 
 ```rust
 #[test]
-fn new_makes_a_selected_terminal_row_at_the_end() {
+fn new_makes_a_selected_launcher_row_at_the_end() {
     let mut n = sample();
     assert!(n.select("r2"));
     n.click(Side::Right);
-    let id = n.new_terminal();
+    let id = n.new_launcher();
     assert_eq!(n.rows().len(), 5);
     assert_eq!(&n.rows()[..4], sample_rows().as_slice());
     let last = &n.rows()[4];
     assert_eq!(last.left.id, id);
-    assert_eq!(last.left.kind, Kind::Terminal);
+    assert_eq!(last.left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Page });
+    assert!(last.left.is_launcher());
     assert_eq!(last.folder, "");
     assert!(last.right.is_none());
     assert_eq!(n.selected(), Some(last.id.as_str()));
@@ -360,9 +363,60 @@ fn new_makes_a_selected_terminal_row_at_the_end() {
     assert_eq!(focused(&n), Some(id));
 
     let mut empty = Navigator::new();
-    let id = empty.new_terminal();
+    let id = empty.new_launcher();
     assert_eq!(empty.rows().len(), 1);
     assert_eq!(focused(&empty), Some(id));
+}
+```
+
+Only a web page with no address is the launcher: a page with one, and a
+terminal, are not. This fails if `is_launcher` takes a terminal or a page
+that has an address for the launcher.
+
+```rust
+#[test]
+fn only_a_page_with_no_address_is_the_launcher() {
+    let launcher = Page { id: "e1".into(), title: String::new(), url: String::new(), kind: Kind::Page };
+    assert!(launcher.is_launcher());
+    assert!(!Page { url: "https://a.example/".into(), ..launcher.clone() }.is_launcher());
+    assert!(!Page { kind: Kind::Terminal, ..launcher }.is_launcher());
+}
+```
+
+### The launcher's Terminal button
+
+Choosing Terminal makes the launcher a terminal in its own row: the page
+keeps its id, the row keeps its id and place, and the selection and focus
+stay on it; nothing else changes. Choosing again, from what is now a
+terminal, is refused. So is choosing from a web page that has an address,
+from either side of a pair, and from an unknown id, and each leaves the
+rows as they were (D118: nothing turns a page into a terminal). This fails
+if the choice makes a new row or a new id, changes another page, or turns
+anything but the launcher into a terminal.
+
+```rust
+#[test]
+fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
+    let mut n = sample();
+    let id = n.new_launcher();
+    let row = n.selected().unwrap().to_string();
+    let before = n.rows().to_vec();
+    let written = n.to_toml();
+    assert!(n.choose_terminal(&id));
+    assert_ne!(n.to_toml(), written, "the choice changes what is written, so main saves it");
+    assert_eq!(n.rows().len(), before.len());
+    assert_eq!(&n.rows()[..4], &before[..4]);
+    let last = &n.rows()[4];
+    assert_eq!(last.id, row);
+    assert_eq!(last.left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal });
+    assert_eq!(n.selected(), Some(row.as_str()));
+    assert_eq!(focused(&n), Some(id.clone()));
+
+    let after = n.rows().to_vec();
+    for other in [id.as_str(), "e1", "e2", "p1", "p2", "nope"] {
+        assert!(!n.choose_terminal(other), "{other}");
+        assert_eq!(n.rows(), after.as_slice(), "{other}");
+    }
 }
 ```
 
@@ -743,8 +797,8 @@ fn new_ids_never_repeat_present_ones() {
     for _ in 0..20 {
         let pages: HashSet<String> = all_page_ids(&n).into_iter().collect();
         let rows: HashSet<String> = row_ids(&n).into_iter().collect();
-        let id = n.new_terminal();
-        assert!(!pages.contains(&id), "new terminal reused {id}");
+        let id = n.new_launcher();
+        assert!(!pages.contains(&id), "new launcher reused {id}");
         let new_row = n.selected().unwrap().to_string();
         assert!(!rows.contains(&new_row), "new row reused {new_row}");
         assert_ids_unique(&n);
@@ -966,12 +1020,12 @@ fn random_step(
 }
 ```
 
-New: the new terminal is focused, in the last row, which is selected and at
+New: the new launcher is focused, in the last row, which is selected and at
 the top level.
 
 ```rust
 fn step_new(n: &mut Navigator, step: usize) -> (bool, bool) {
-    let id = n.new_terminal();
+    let id = n.new_launcher();
     assert_eq!(focused(n), Some(id), "step {step}");
     let last = n.rows().last().unwrap();
     assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
@@ -1161,6 +1215,20 @@ fn set_url_refuses_a_url_over_the_limit_whole() {
     let long = format!("https://y.example/{}", "b".repeat(MAX_URL));
     assert!(!saves(&mut n, |n| n.set_url("e3", &long)));
     assert_eq!(url_of(&n, "e3"), "https://e3.example/");
+}
+```
+
+An empty URL is refused, and the page keeps its address, so a page that has
+one never becomes the launcher (D118). This fails if `set_url` lets a page's
+address be emptied.
+
+```rust
+#[test]
+fn set_url_refuses_an_empty_url() {
+    let mut n = sample();
+    assert!(!saves(&mut n, |n| n.set_url("e1", "")));
+    assert_eq!(url_of(&n, "e1"), "https://e1.example/");
+    assert!(!n.page("e1").unwrap().is_launcher());
 }
 ```
 
@@ -2406,6 +2474,43 @@ fn old_and_other_messages_are_refused() {
 }
 ```
 
+### The launcher's messages
+
+The launcher (D118) may say it is `ready`, or that the user chose
+`terminal`. Each parses; with a field beside the type, of another case,
+another view's message, not an object, or over the size limit, it is
+dropped, and the launcher's messages are not accepted from the bar, the
+pane or a terminal. This fails if the launcher can send anything more, or
+another view can send the launcher's.
+
+```rust
+#[test]
+fn the_launchers_messages_parse_and_nothing_else_does() {
+    assert_eq!(parse_launcher(r#"{"type":"ready"}"#), Some(LauncherMessage::Ready {}));
+    assert_eq!(parse_launcher(r#"{"type":"terminal"}"#), Some(LauncherMessage::Terminal {}));
+    let padded = format!(r#"{{"type":"terminal"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
+    for raw in [
+        r#"{"type":"terminal","page":"e1"}"#,
+        r#"{"type":"terminal","kind":"terminal"}"#,
+        r#"{"type":"Terminal"}"#,
+        r#"{"type":"new"}"#,
+        r#"{"type":"navigate","input":"x"}"#,
+        r#"{"type":"input","data":"x"}"#,
+        r#"["terminal"]"#,
+        r#""terminal""#,
+        r#"{"type":"terminal","type":"terminal"}"#,
+        padded.as_str(),
+    ] {
+        assert_eq!(parse_launcher(raw), None, "{raw:.60}");
+    }
+    assert_eq!(parse_launcher(&format!(r#"{{"type":"terminal"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES - 19))), Some(LauncherMessage::Terminal {}),
+        "control: at the limit, it is read");
+    assert_eq!(parse(r#"{"type":"terminal"}"#), None, "the bar can't send the launcher's message");
+    assert_eq!(parse_pane(r#"{"type":"terminal"}"#), None, "the pane can't send the launcher's message");
+    assert_eq!(parse_terminal(r#"{"type":"terminal"}"#), None, "a terminal can't send the launcher's message");
+}
+```
+
 ### Realistic sizes
 
 A long but ordinary address is accepted. This fails if the bar's limit is
@@ -2831,7 +2936,10 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
         }
         1 => n.click(rng.side()),
         2 => {
-            n.new_terminal();
+            let id = n.new_launcher();
+            if rng.below(2) == 0 {
+                n.choose_terminal(&id);
+            }
         }
         3 => {
             n.typed(URLS[rng.below(URLS.len())]);
@@ -2859,24 +2967,48 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
 
 ### The rows survive the file
 
-The file sample, an empty navigator and a single new terminal each come back
-from the file with identical rows: ids, folders, sides and pages, in order.
-Writing what was read gives the same text again, so a navigator read from
-the file and not changed is never found to differ from it. Nothing is
-selected after reading (D54). This fails if any field is lost or changed on
-the way through the file.
+The file sample, an empty navigator, a single new launcher and a single
+terminal chosen from one each come back from the file with identical rows:
+ids, folders, sides and pages, in order. Writing what was read gives the
+same text again, so a navigator read from the file and not changed is never
+found to differ from it. Nothing is selected after reading (D54). This
+fails if any field is lost or changed on the way through the file.
 
 ```rust
 #[test]
 fn hand_made_rows_survive_the_file() {
-    let mut one = Navigator::new();
-    one.new_terminal();
-    for n in [file_sample(), Navigator::new(), one] {
+    let mut launcher = Navigator::new();
+    launcher.new_launcher();
+    let mut terminal = Navigator::new();
+    let id = terminal.new_launcher();
+    assert!(terminal.choose_terminal(&id));
+    for n in [file_sample(), Navigator::new(), launcher, terminal] {
         let again = reload(&n);
         assert_eq!(again.rows(), n.rows());
         assert_eq!(again.selected(), None);
         assert_eq!(again.to_toml(), n.to_toml());
     }
+}
+```
+
+The launcher is written as the file has always held a page with no address
+(D118 adds nothing to the format): a version-2 row whose page is
+`kind = "page"` with an empty `url` and `title`, and it reads back as the
+launcher. This fails if the launcher gets a kind, key or value of its own
+in the file.
+
+```rust
+#[test]
+fn the_launcher_is_written_as_a_page_with_no_address() {
+    let mut n = Navigator::new();
+    let id = n.new_launcher();
+    let row = n.selected().unwrap().to_string();
+    let text = n.to_toml();
+    let want = format!(
+        "version = 2\n\n[[row]]\nid = \"{row}\"\nfolder = \"\"\n\n[row.left]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"page\"\n"
+    );
+    assert_eq!(text, want);
+    assert!(reload(&n).page(&id).unwrap().is_launcher());
 }
 ```
 
@@ -3224,7 +3356,7 @@ fn ids_made_after_loading_are_new() {
             assert_ids_unique(n);
         };
         for _ in 0..10 {
-            let id = n.new_terminal();
+            let id = n.new_launcher();
             fresh(&n, id, &mut seen);
             let r = n.selected().unwrap().to_string();
             fresh(&n, r, &mut seen);
@@ -3294,7 +3426,7 @@ fn a_file_just_below_the_last_ids_loads_and_continues() {
         edge_file("e1", "e2", Some("e999999995")),
     ] {
         let mut n = Navigator::from_toml(&text).unwrap_or_else(|d| panic!("control: {d:?}\n{text}"));
-        let page = n.new_terminal();
+        let page = n.new_launcher();
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "control: new ids {page:?}, {row:?} from\n{text}");
         assert!(Navigator::from_toml(&n.to_toml()).is_ok(), "control: the saved file reads again");
@@ -3364,7 +3496,7 @@ fn every_file_that_loads_can_save_its_first_new_row() {
     let mut reread = 0;
     for text in edge_files() {
         let Ok(mut n) = Navigator::from_toml(&text) else { continue };
-        let page = n.new_terminal();
+        let page = n.new_launcher();
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
@@ -3420,7 +3552,7 @@ fn every_change_to_the_rows_changes_what_is_written() {
     let text = fresh().to_toml();
     type Change = fn(&mut Navigator) -> bool;
     let cases: [(&str, Change); 10] = [
-        ("new", |n| !n.new_terminal().is_empty()),
+        ("new", |n| !n.new_launcher().is_empty()),
         ("typed, nothing selected", |n| !n.typed("https://t.example/").is_empty()),
         ("typed over a page", |n| n.select("e6") && !n.typed("https://t.example/").is_empty()),
         ("typed over a terminal", |n| n.select("e1") && !n.typed("https://t.example/").is_empty()),
