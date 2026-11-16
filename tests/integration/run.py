@@ -7650,13 +7650,14 @@ def scenario_trust_hold():
 #
 # Step (UB_TEST_STEPS, test-hooks only):
 #   "blocklists-fetch" (message ignored)  the lists are fetched again
-#            from their base now, converted, and compiled in a helper,
-#            exactly as at first launch, and the result is swapped in or
-#            not by D120 B, as T11's update will be once a list's expiry
-#            has passed. It is how these scenarios get a second rule set
-#            in one run, so that "the previous rules stay in force" has a
-#            previous set to keep. (An open question for the Agent: T11
-#            may make this step unnecessary; T10 needs it.)
+#            from their base now, converted, and compiled in a helper, and
+#            the result is swapped in or not by D120 B. Since T11 it asks about both lists whatever
+#            their expiry, as a trigger asks about the lists that are due:
+#            conditionally, with the validators of the texts in force, so
+#            a list that hasn't changed is answered 304 and its text in
+#            force is compiled with the changed one. It is how these
+#            scenarios get a second rule set in one run, so that "the
+#            previous rules stay in force" has a previous set to keep.
 #
 # Test-log events:
 #   blocklist-helper {pid}  the browser started a helper process for one
@@ -8834,7 +8835,10 @@ def scenario_logind_wake():
 # keeps the rules in force and doesn't restart the expiry, so the next
 # trigger checks again. The validators and the times of the last checks
 # outlive a relaunch. Before expiry, no request at all; and time passing
-# is not a trigger (no timer, D57).
+# is not a trigger (no timer, D57). Every page load glances at the clock
+# (D150) and asks about a list whose expiry has passed, but a page load is
+# not a trigger: a list whose last check failed is asked about again only
+# at the next launch or wake.
 #
 # Hooks (test-hooks builds only; tests/test_hooks.rs lists the env name):
 #   UB_TEST_LISTS_CLOCK  a number of seconds added, from launch, to the
@@ -9151,7 +9155,8 @@ def scenario_list_updates_failures():
                     return
                 r[key + " kept"] = logged(is_event("blocklist-kept", reason="download-failed"),
                                           f"the failed check to be reported ({key})", after=t)
-                _, r[key] = blocklist_load(st, public(key), key)
+                r[key + " load t"], r[key] = blocklist_load(st, public(key), key)
+                watch_on(r[key + " load t"] or time.time(), 2.0)  # a request the page load might make
             for f in LIST_FILES:
                 list_flag(name, f, "status", None)
             t, r["f4 update"] = d.wake("the server well again")
@@ -9181,6 +9186,11 @@ def scenario_list_updates_failures():
                   bool(r.get(key + " kept")), r.get(key + " kept"))
             check(f"{label}: {what}: the rules in force still block, and the changed list's entry isn't in force",
                   blocked_ok(r.get(key), allowed=("unlisted", "excepted", "second")), r.get(key))
+            lt = r.get(key + " load t")
+            after_load = asked_between(name, lt, t_next) if lt and t_next else None
+            check(f"{label}: {what}: the page load after the failed check asks nothing (a page load is a glance at "
+                  "the clock, not a trigger: the retry waits for the next launch or wake, D150)",
+                  after_load == [], after_load)
         between = [x for x in no_install_between(ev, r.get("f1 t"), r.get("f4 t")) if x[0] == "blocklist-installed"]
         check(f"{label}: nothing was installed while the checks failed", r.get("f4 t") is not None and between == [],
               between)
