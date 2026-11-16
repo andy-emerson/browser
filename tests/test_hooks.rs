@@ -24,6 +24,11 @@ const HOOKS: &[&str] = &[
     "UB_START_URL",
     "UB_EXIT_AFTER_MS",
     "UB_TEST_STEPS",
+    // M4 T10 (run.py, "M4, T10: the block lists"): the lists' stand-in
+    // address, and the compile helper's two failure hooks.
+    "UB_TEST_LIST_BASE",
+    "UB_TEST_HELPER_CRASH_ON",
+    "UB_TEST_RULES_REFUSE_ON",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {
