@@ -1044,8 +1044,9 @@ The navigation bar may say it has loaded and wants the current state
 pane (`toggle-pane`), or ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`). What the user typed is not
 yet a URL; turning it into one is `normalize_input`'s job. It may also open
-or close the downloads list (`toggle-downloads`), and cancel a running
-download by its id in the list (`cancel-download`, D101).
+or close the downloads list (`toggle-downloads`), and cancel, pause or
+resume a download by its id in the list (`cancel-download`,
+`pause-download`, `resume-download`, D101; pausing is macOS's).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1060,6 +1061,8 @@ pub enum ChromeMessage {
     Navigate { input: String },
     ToggleDownloads {},
     CancelDownload { id: String },
+    PauseDownload { id: String },
+    ResumeDownload { id: String },
 }
 ```
 
@@ -1097,15 +1100,19 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 Each view has its own parser, which reads the message with `parse_within`
 and then adds the checks its fields need. The bar's `navigate` is dropped
 if its input is longer than a URL may be (`MAX_URL`, the longest URL a
-page keeps), or is empty or only whitespace. Its `cancel-download` is
-dropped unless its id has the form the list gives ids (`download_id`).
+page keeps), or is empty or only whitespace. A message naming a download
+is dropped unless its id has the form the list gives ids (`download_id`).
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
     let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     match &message {
         ChromeMessage::Navigate { input } if input.len() > MAX_URL || input.trim().is_empty() => None,
-        ChromeMessage::CancelDownload { id } if download_id(id).is_none() => None,
+        ChromeMessage::CancelDownload { id } | ChromeMessage::PauseDownload { id } | ChromeMessage::ResumeDownload { id }
+            if download_id(id).is_none() =>
+        {
+            None
+        }
         _ => Some(message),
     }
 }
@@ -1470,7 +1477,8 @@ run, as `DownloadEvent`s:
 - `Saving`: it decided the file the download is saved to;
 - `Progress`: how many bytes have arrived, and of how many, if the server
   said;
-- `State`: it ended: finished, failed or cancelled.
+- `State`: it was paused or runs again (macOS), or it ended: finished,
+  failed or cancelled.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1483,15 +1491,15 @@ pub enum DownloadEvent {
 ```
 
 A download's state, as the bar shows it and the test log writes it:
-`running`, `finished`, `failed` or `cancelled`. The last three are its
-end. There is no `paused`: pausing is macOS's (D101), and the macOS
-wrapper doesn't reach it yet (`wrapper/macos.md`, "Downloads").
+`running`, `paused` (macOS only, D101), `finished`, `failed` or
+`cancelled`. The last three are its end.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadState {
     Running,
+    Paused,
     Finished,
     Failed,
     Cancelled,
@@ -1521,15 +1529,16 @@ pub struct DownloadItem {
 }
 ```
 
-What the bar is sent: whether the list is open, whether a running download
-can be cancelled here (`cancel`, which the platform says), and the items,
-newest first.
+What the bar is sent: whether the list is open, whether a download can be
+cancelled here (`cancel`) and paused and resumed (`pause`), which the
+platform says, and the items, newest first.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DownloadsState {
     pub open: bool,
     pub cancel: bool,
+    pub pause: bool,
     pub items: Vec<DownloadItem>,
 }
 ```
@@ -1585,7 +1594,7 @@ impl DownloadList {
 
 The list opens and closes with the bar's button (`toggle`, which says
 whether it is now open). `state` is what the bar is sent, with whether the
-platform can cancel a download.
+platform can cancel a download, and pause and resume one.
 
 ```rust
 impl DownloadList {
@@ -1598,8 +1607,8 @@ impl DownloadList {
         self.open
     }
 
-    pub fn state(&self, cancel: bool) -> DownloadsState {
-        DownloadsState { open: self.open, cancel, items: self.items.clone() }
+    pub fn state(&self, cancel: bool, pause: bool) -> DownloadsState {
+        DownloadsState { open: self.open, cancel, pause, items: self.items.clone() }
     }
 }
 ```

@@ -30,7 +30,8 @@ platform (D49). Each platform's document takes these in this order:
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
 - **downloads**: following each one the engine makes, for the downloads
-  list, and cancelling one (D94, D101);
+  list, and cancelling, pausing and resuming one where the engine can
+  (D94, D101);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
   a deadline and giving a content view fake capture devices;
 - **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
@@ -56,8 +57,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new` and
-`cancel`), `download_hooks` and `CAN_CANCEL`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_CANCEL` and `CAN_PAUSE`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the

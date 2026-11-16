@@ -556,8 +556,9 @@ the same as the last one sent, and the downloads list's. An address typed in the
 views are arranged again, and the bar shows the pane's new state. A pane
 that opens is sent its state. The downloads list opens and closes the same
 way (`toggle_downloads`): it shows in the bar's view, which is taller while
-it is open (`ui::bar_height`). Cancelling a download names it by the id
-the list gave it (`ui::download_id`; the message was checked when parsed).
+it is open (`ui::bar_height`). Cancelling, pausing or resuming a download
+names it by the id the list gave it (`ui::download_id`; the message was
+checked when parsed), and the platform does it (`wrapper::Downloads`).
 
 ```rust
 impl Browser {
@@ -572,6 +573,16 @@ impl Browser {
             ChromeMessage::TogglePane {} => self.toggle_pane(),
             ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
             ChromeMessage::CancelDownload { id } => self.cancel_download(&id),
+            ChromeMessage::PauseDownload { id } => {
+                if let Some(n) = ui::download_id(&id) {
+                    self.downloads.pause(n);
+                }
+            }
+            ChromeMessage::ResumeDownload { id } => {
+                if let Some(n) = ui::download_id(&id) {
+                    self.downloads.resume(n);
+                }
+            }
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Back {} => self.user_load(WebView::go_back),
             ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
@@ -1455,12 +1466,13 @@ fn update_bar(bar: &WebView, script: &str, seq: u64) {
 
 `push_downloads` sends the bar the downloads list's state
 (`ui::DownloadList::state`), with whether the platform can cancel a
-download (`wrapper::CAN_CANCEL`), and logs it as `downloads`.
+download (`wrapper::CAN_CANCEL`) and pause and resume one
+(`wrapper::CAN_PAUSE`), and logs it as `downloads`.
 
 ```rust
 impl Browser {
     fn push_downloads(&self) {
-        let state = self.ui.downloads.state(wrapper::CAN_CANCEL);
+        let state = self.ui.downloads.state(wrapper::CAN_CANCEL, wrapper::CAN_PAUSE);
         testlog::event!("downloads", state);
         if let Ok(json) = serde_json::to_string(&state) {
             let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));

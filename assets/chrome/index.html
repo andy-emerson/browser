@@ -157,6 +157,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const size = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB`
     : `${(n / 1048576).toFixed(1)} MB`;
   const STATES = { finished: "Finished", failed: "Failed", cancelled: "Cancelled" };
+  // A control on an item: a small button sending `type` for its id.
+  const control = (label, type, id) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.addEventListener("click", () => send({ type, id }));
+    return b;
+  };
 
   // The downloads list (`ui::DownloadsState`), newest first. A name comes
   // from the page that started the download, so it is only ever set as
@@ -175,16 +183,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       if (item.path) name.title = item.path;
       const status = document.createElement("span");
       status.className = "status";
-      status.textContent = STATES[item.state]
-        ?? (item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received));
+      const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
+      status.textContent = STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got);
       what.append(name, status);
       li.append(what);
-      if (item.state === "running" && list.cancel) {
-        const cancel = document.createElement("button");
-        cancel.type = "button";
-        cancel.textContent = "Cancel";
-        cancel.addEventListener("click", () => send({ type: "cancel-download", id: item.id }));
-        li.append(cancel);
+      if (item.state === "running" && list.pause) li.append(control("Pause", "pause-download", item.id));
+      if (item.state === "paused" && list.pause) li.append(control("Resume", "resume-download", item.id));
+      if ((item.state === "running" || item.state === "paused") && list.cancel) {
+        li.append(control("Cancel", "cancel-download", item.id));
       }
       return li;
     }));

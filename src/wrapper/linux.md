@@ -874,9 +874,12 @@ ended, or a number never given, is ignored. The object is copied out of
 `running`, and the borrow ended, before it is cancelled, because
 cancelling may report at once, and `finished` then changes `running`
 itself. Whether the part already
-written stays on disk is WebKit's, kept as it is. On Linux a download can
-be cancelled, and not paused (D101): `CAN_CANCEL` tells the list to offer
-it.
+written stays on disk is WebKit's, kept as it is: WebKitGTK writes to
+`<name>.wkdownload` beside an empty `<name>`, and removes both when the
+download is cancelled. On Linux a download can be cancelled, and not
+paused (D101): `CAN_CANCEL` tells the list to offer cancelling, and
+`CAN_PAUSE` not to offer pausing, so `pause` and `resume`, which both
+platforms have, do nothing here.
 
 ```rust
 impl Downloads {
@@ -886,9 +889,14 @@ impl Downloads {
             d.cancel();
         }
     }
+
+    pub fn pause(&self, _id: u64) {}
+
+    pub fn resume(&self, _id: u64) {}
 }
 
 pub const CAN_CANCEL: bool = true;
+pub const CAN_PAUSE: bool = false;
 ```
 
 ## Stopping a load

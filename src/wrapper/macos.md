@@ -29,14 +29,15 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker};
 use objc2_foundation::{
     ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSObjectNSKeyValueCoding,
     NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSRunLoop, NSString,
     NSURL,
 };
-use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
+use objc2_foundation::{NSData, NSProgress, NSProgressReporting};
+use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
 use untitled::ui::{DownloadEvent, DownloadState, Rect};
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
@@ -119,8 +120,9 @@ impl Divider {
 
 The builder `wrapper/mod.md` hands over already carries wry's navigation handler,
 through which every navigation is checked, and wry's download hooks
-(`download_hooks`, under "Downloads"), which are all there is of downloads
-here, so the view is only built.
+(`download_hooks`, under "Downloads"). The view is built, and our piece put
+in front of wry's delegates (`front_delegates`, under "In front of wry's
+delegates"), so that its downloads are followed.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
 (`ui.md`, B9).
@@ -129,10 +131,12 @@ called, and a failed load leaves the user's mark until the next commit
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
-    _downloads: &Downloads,
+    downloads: &Downloads,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
-    container.build(builder)
+    let view = container.build(builder)?;
+    front_delegates(&view, downloads);
+    Ok(view)
 }
 ```
 
@@ -618,72 +622,387 @@ pub fn is_loading(view: &WebView) -> bool {
 
 ## Downloads
 
-Unchecked on a Mac, and not compiled where the rest is checked: written to
-mirror the Linux code with only what wry gives.
+Unchecked on a Mac, and not compiled where the rest is checked (D49):
+written to mirror the Linux code.
 
 A download goes where wry puts it, the system's Downloads folder (D94),
 named and numbered by wry from WebKit's suggested name, as on Linux, and
-WebKit writes the file; with no Downloads folder, it goes to `~/Downloads`
-(`in_downloads_folder`, D112). wry's macOS code keeps WebKit's `WKDownload` to
-itself: it is wry's navigation delegate that hears of it and wry's download
-delegate that follows it. So what WebKit has beyond that, its progress
-(`WKDownload.progress`), cancel, and pause and resume (cancelling with
-resume data, then `resumeDownloadFromResumeData`), can't be reached here
-without taking over wry's delegates, which this code doesn't do (D101's
-named stop). What is left is wry's two hooks: the download starting, with
-the path wry chose, which is accepted, and its end, finished or failed.
+WebKit writes the file; with no Downloads folder it goes to `~/Downloads`
+(D112), and a name that isn't a plain file name is saved as `download`
+(D123), both by `in_downloads_folder` (`wrapper/mod.md`).
 
-wry's end hook names the download only by its address, so `Downloads`
-keeps the running downloads' addresses, by number, oldest first, and a
-download's end is taken for the oldest running one with the same address:
-two downloads of the same address at once may be told apart wrongly.
+wry's macOS code keeps WebKit's `WKDownload` to itself: wry's navigation
+delegate hears of each download, and wry's download delegate follows it.
+So the piece of our own that sits in front of wry's delegates (under "In
+front of wry's delegates", D124) hands each new download to `follow`, and
+everything WebKit gives beyond wry's two hooks is read from the
+`WKDownload` itself: its progress (`WKDownload.progress`, followed with
+KVO), cancel, and pause and resume. WebKit pauses a download by
+cancelling it with resume data, and resumes it from that data as a new
+`WKDownload`, to the same file, which is given wry's download delegate
+again so that wry still reports its end.
+
+`Downloads` holds the number the next download gets, the downloads not
+yet ended (`running`, oldest first), and what to do with each event.
 
 ```rust
 #[derive(Clone)]
 pub struct Downloads {
     next: Rc<Cell<u64>>,
-    running: Rc<RefCell<Vec<(u64, String)>>>,
+    running: Rc<RefCell<Vec<Running>>>,
     report: Rc<dyn Fn(u64, DownloadEvent)>,
 }
+```
 
+A running download: its number, its address (wry's hooks name a download
+only by that), whether wry has said where it is saved, WebKit's object for
+it (the latest, once resumed), its progress watch while it runs, and its
+resume data while it is paused.
+
+```rust
+struct Running {
+    id: u64,
+    url: String,
+    saving: bool,
+    download: Retained<WKDownload>,
+    progress: Option<ProgressWatch>,
+    paused: Option<Retained<NSData>>,
+}
+```
+
+```rust
 impl Downloads {
     pub fn new(report: impl Fn(u64, DownloadEvent) + 'static) -> Downloads {
         Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), report: Rc::new(report) }
     }
-
-    pub fn cancel(&self, _id: u64) {}
 }
-
-pub const CAN_CANCEL: bool = false;
 ```
 
-The hooks report a download started, with where it is saved, when wry
-asks where to save it, and finished or failed when wry says it ended.
+`follow` takes a download the front piece was handed: it gets a number,
+is reported started, and its progress is followed.
+
+```rust
+impl Downloads {
+    fn follow(&self, download: &WKDownload) {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        let url = unsafe { download.originalRequest() }
+            .and_then(|r| r.URL())
+            .and_then(|u| u.absoluteString())
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let progress = Some(self.watch_progress(id, download));
+        let download = download.retain();
+        self.running.borrow_mut().push(Running { id, url, saving: false, download, progress, paused: None });
+        (self.report)(id, DownloadEvent::Started);
+    }
+}
+```
+
+wry's hooks place the download and report its end. wry asks where to save
+a download only once, with its address, so the path is taken for the
+oldest running download of that address not yet placed. wry's end hook
+names it by its address too, so its end is taken for the oldest running
+download of that address that isn't paused: one we paused or cancelled
+ends in wry's eyes too (as failed), and is passed over. Two downloads of
+the same address at once may be told apart wrongly.
 
 ```rust
 pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) -> WebViewBuilder<'a> {
-    let start = downloads.clone();
-    let end = downloads.clone();
+    let (start, end) = (downloads.clone(), downloads.clone());
     builder
         .with_download_started_handler(move |url, path: &mut PathBuf| {
             if !super::in_downloads_folder(path) {
                 return false;
             }
-            let id = start.next.get();
-            start.next.set(id + 1);
-            start.running.borrow_mut().push((id, url));
-            (start.report)(id, DownloadEvent::Started);
-            (start.report)(id, DownloadEvent::Saving(path.clone()));
+            let placed = start.running.borrow_mut().iter_mut().find(|r| r.url == url && !r.saving).map(|r| {
+                r.saving = true;
+                r.id
+            });
+            if let Some(id) = placed {
+                (start.report)(id, DownloadEvent::Saving(path.clone()));
+            }
             true
         })
         .with_download_completed_handler(move |url, _path, ok| {
             let mut running = end.running.borrow_mut();
-            let Some(i) = running.iter().position(|(_, u)| *u == url) else { return };
-            let (id, _) = running.remove(i);
+            let Some(i) = running.iter().position(|r| r.url == url && r.paused.is_none()) else { return };
+            let id = running.remove(i).id;
             drop(running);
             (end.report)(id, DownloadEvent::State(if ok { DownloadState::Finished } else { DownloadState::Failed }));
         })
 }
+```
+
+`cancel` cancels a running or paused download: it is reported cancelled
+and no longer followed, and WebKit's own cancel stops it. `pause` cancels
+it with resume data, which WebKit hands back later; until then, and if it
+gives none, the download is reported paused, and stays so (resuming
+needs the data). `resume` asks the view that started the download to go
+on from the data, and the new `WKDownload` takes the old one's place,
+with wry's download delegate and its progress followed. A number not
+running is ignored. Whether a cancelled download's part stays on disk is
+WebKit's.
+
+```rust
+impl Downloads {
+    pub fn cancel(&self, id: u64) {
+        let mut running = self.running.borrow_mut();
+        let Some(i) = running.iter().position(|r| r.id == id) else { return };
+        let r = running.remove(i);
+        drop(running);
+        unsafe { r.download.cancel(None) };
+        (self.report)(id, DownloadEvent::State(DownloadState::Cancelled));
+    }
+
+    pub fn pause(&self, id: u64) {
+        let download = {
+            let mut running = self.running.borrow_mut();
+            let Some(r) = running.iter_mut().find(|r| r.id == id && r.paused.is_none()) else { return };
+            r.progress = None;
+            r.paused = Some(NSData::new());
+            r.download.clone()
+        };
+        let running = self.running.clone();
+        let keep = RcBlock::new(move |data: *mut NSData| {
+            let Some(data) = (unsafe { Retained::retain(data) }) else { return };
+            if let Some(r) = running.borrow_mut().iter_mut().find(|r| r.id == id) {
+                r.paused = Some(data);
+            }
+        });
+        unsafe { download.cancel(Some(&keep)) };
+        (self.report)(id, DownloadEvent::State(DownloadState::Paused));
+    }
+}
+```
+
+```rust
+impl Downloads {
+    pub fn resume(&self, id: u64) {
+        let (old, data) = {
+            let running = self.running.borrow();
+            let Some(r) = running.iter().find(|r| r.id == id) else { return };
+            let Some(data) = r.paused.clone().filter(|d| d.length() > 0) else { return };
+            (r.download.clone(), data)
+        };
+        let Some(webview): Option<Retained<WKWebView>> = (unsafe { msg_send![&*old, webView] }) else { return };
+        let me = self.clone();
+        let resumed = RcBlock::new(move |new: NonNull<WKDownload>| {
+            let new = unsafe { new.as_ref() };
+            let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*old, delegate] };
+            let _: () = unsafe { msg_send![new, setDelegate: delegate.as_deref()] };
+            let progress = Some(me.watch_progress(id, new));
+            if let Some(r) = me.running.borrow_mut().iter_mut().find(|r| r.id == id) {
+                (r.download, r.progress, r.paused) = (new.retain(), progress, None);
+            }
+            (me.report)(id, DownloadEvent::State(DownloadState::Running));
+        });
+        unsafe { webview.resumeDownloadFromResumeData_completionHandler(&data, &resumed) };
+    }
+}
+
+pub const CAN_CANCEL: bool = true;
+pub const CAN_PAUSE: bool = true;
+```
+
+A download's progress is WebKit's `NSProgress` for it: bytes received
+(`completedUnitCount`) of the bytes expected (`totalUnitCount`, negative
+when the server didn't say). `watch_progress` follows `completedUnitCount`
+with KVO, reporting both at each change, for as long as the returned
+watch is kept; dropping it unregisters the observer, as `UrlWatch` does.
+
+```rust
+impl Downloads {
+    fn watch_progress(&self, id: u64, download: &WKDownload) -> ProgressWatch {
+        let progress = unsafe { download.progress() };
+        let report = self.report.clone();
+        let on_change = Box::new(move |p: &NSProgress| {
+            let total = u64::try_from(p.totalUnitCount()).ok();
+            let received = u64::try_from(p.completedUnitCount()).unwrap_or(0);
+            report(id, DownloadEvent::Progress { received, total });
+        });
+        let observer = ProgressObserver::alloc().set_ivars(ProgressObserverIvars { progress, on_change });
+        let observer: Retained<ProgressObserver> = unsafe { msg_send![super(observer), init] };
+        unsafe {
+            observer.ivars().progress.addObserver_forKeyPath_options_context(
+                &observer,
+                ns_string!("completedUnitCount"),
+                NSKeyValueObservingOptions::New,
+                std::ptr::null_mut(),
+            );
+        }
+        ProgressWatch { observer }
+    }
+}
+```
+
+```rust
+struct ProgressWatch {
+    observer: Retained<ProgressObserver>,
+}
+
+impl Drop for ProgressWatch {
+    fn drop(&mut self) {
+        let ivars = self.observer.ivars();
+        unsafe { ivars.progress.removeObserver_forKeyPath(&self.observer, ns_string!("completedUnitCount")) };
+    }
+}
+```
+
+The observer, `UntitledProgressObserver`, is `UntitledUrlObserver`'s
+kind: it holds the progress it watches and the callback, and calls the
+callback with it on every change.
+
+```rust
+struct ProgressObserverIvars {
+    progress: Retained<NSProgress>,
+    on_change: Box<dyn Fn(&NSProgress)>,
+}
+```
+
+```rust
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledProgressObserver"]
+    #[ivars = ProgressObserverIvars]
+    struct ProgressObserver;
+
+    impl ProgressObserver {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observe_value_for_key_path(
+            &self,
+            _key_path: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
+            _context: *mut c_void,
+        ) {
+            (self.ivars().on_change)(&self.ivars().progress);
+        }
+    }
+
+    unsafe impl NSObjectProtocol for ProgressObserver {}
+);
+```
+
+## In front of wry's delegates
+
+D124: wry is a content view's only navigation and UI delegate, and keeps
+some of WebKit's calls to itself. One piece of our own, `FrontDelegate`,
+sits in front of wry's delegates, answers the calls the browser needs, and
+hands every other call on to wry's. Unchecked on a Mac: never compiled.
+
+This is the same piece as T3's `CloseDelegate` (branch `m4/t3`, "A page
+closing its window"), built the same way, and the two are one when the
+branches meet: its `webViewDidClose:` and its callback move into this
+class, which already stands in front of wry's UI delegate, and `on_close`
+installs nothing of its own.
+
+It is installed by `build_content`, before the view loads anything, as
+both the view's navigation delegate and its UI delegate, holding wry's
+two (`navigation`, `ui`). WebKit asks a delegate once, when it is set,
+which messages it answers (`respondsToSelector:`), so the answer is "the
+ones answered here, and whatever wry's answer"; a message it doesn't
+answer itself goes to whichever of wry's answers it
+(`forwardingTargetForSelector:`); the navigation and UI protocols share
+no message. A view holds its delegates weakly, so the view keeps this one
+as an associated object, and it goes with the view.
+
+```rust
+fn front_delegates(view: &WebView, downloads: &Downloads) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
+    let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
+    let ivars = FrontDelegateIvars { navigation, ui, downloads: downloads.clone() };
+    let front = FrontDelegate::alloc().set_ivars(ivars);
+    let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
+    unsafe {
+        let _: () = msg_send![&*webview, setNavigationDelegate: &*front];
+        let _: () = msg_send![&*webview, setUIDelegate: &*front];
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&webview) as *mut AnyObject,
+            FRONT_KEY.as_ptr().cast(),
+            Retained::as_ptr(&front) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+}
+```
+
+The associated object's key is the address of this static, which nothing
+else uses.
+
+```rust
+static FRONT_KEY: [u8; 1] = [0];
+```
+
+The front holds wry's two delegates and the downloads it hands new
+downloads to.
+
+```rust
+struct FrontDelegateIvars {
+    navigation: Option<Retained<AnyObject>>,
+    ui: Option<Retained<AnyObject>>,
+    downloads: Downloads,
+}
+```
+
+`inner_for` is whichever of wry's delegates answers a message.
+
+```rust
+impl FrontDelegate {
+    fn inner_for(&self, selector: Sel) -> Option<&Retained<AnyObject>> {
+        let ivars = self.ivars();
+        [&ivars.navigation, &ivars.ui]
+            .into_iter()
+            .flatten()
+            .find(|i| unsafe { msg_send![&***i, respondsToSelector: selector] })
+    }
+}
+```
+
+The calls answered here are WebKit telling the navigation delegate that a
+navigation became a download, from its response or from its action. Each
+is passed on to wry's first, which gives the download wry's download
+delegate, and then the download is followed (`Downloads::follow`).
+
+```rust
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledFrontDelegate"]
+    #[ivars = FrontDelegateIvars]
+    struct FrontDelegate;
+
+    impl FrontDelegate {
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_became_download(&self, webview: &AnyObject, response: &AnyObject, download: &WKDownload) {
+            if let Some(wry) = &self.ivars().navigation {
+                let _: () = unsafe { msg_send![&**wry, webView: webview, navigationResponse: response, didBecomeDownload: download] };
+            }
+            self.ivars().downloads.follow(download);
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_became_download(&self, webview: &AnyObject, action: &AnyObject, download: &WKDownload) {
+            if let Some(wry) = &self.ivars().navigation {
+                let _: () = unsafe { msg_send![&**wry, webView: webview, navigationAction: action, didBecomeDownload: download] };
+            }
+            self.ivars().downloads.follow(download);
+        }
+
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, selector: Sel) -> bool {
+            let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
+            own || self.inner_for(selector).is_some()
+        }
+
+        #[unsafe(method(forwardingTargetForSelector:))]
+        fn forwarding_target_for_selector(&self, selector: Sel) -> *mut AnyObject {
+            self.inner_for(selector).map_or(std::ptr::null_mut(), |i| Retained::as_ptr(i) as *mut AnyObject)
+        }
+    }
+
+    unsafe impl NSObjectProtocol for FrontDelegate {}
+);
 ```
 
 ## Stopping a load
