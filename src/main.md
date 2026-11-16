@@ -59,7 +59,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-#[cfg(feature = "test-hooks")]
 use std::time::Instant;
 
 use tao::dpi::{LogicalSize, PhysicalSize};
@@ -560,7 +559,8 @@ the same as the last one sent. An address typed in the bar goes to
 `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. A pane
 that opens is sent its state. The shield's toggle goes to `toggle_trust`
-(see "Trust").
+(see "Trust"), and the field's own changes, which only the bar sees, hold
+the shield (`ui::TrustHold::changed`).
 
 ```rust
 impl Browser {
@@ -578,6 +578,7 @@ impl Browser {
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
+            ChromeMessage::FieldChanged {} => self.hold.changed(now()),
         }
     }
 
@@ -654,7 +655,9 @@ doesn't know changes nothing. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.ub.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
-opened) still shows. This adds no message from the bar: the pane's message
+opened) still shows. A notice leaving the address field is a change to it,
+so it holds the shield (D130); whether one was showing only the bar knows,
+so it counts as one whenever the notice is cleared. This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other.
 
 ```rust
@@ -664,6 +667,7 @@ impl Browser {
         if !matches!(message, PaneMessage::Ready {}) {
             self.ui.set_pane_notice(String::new());
             let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+            self.hold.changed(now());
         }
         let changed = match message {
             PaneMessage::Ready {} => {
@@ -1370,8 +1374,8 @@ view, whether it was asked for an address; and from the trusted sites,
 whether that address's origin is trusted, for the shield (`None` for an
 address with no origin to trust: no shield). The state reaches the bar's
 page as a script (`update_bar`, below), and `hold` is told it was sent,
-with the clock (`now_ms`), so a change to the address field holds the
-shield (D130). The test log's `address` event gives the shield as `trust`:
+with the moment (`now`), so a change to the address field holds the
+shield, and a click toggles what it last showed (D130). The test log's `address` event gives the shield as `trust`:
 `"trusted"`, `"untrusted"`, or `null` for nothing to trust.
 
 ```rust
@@ -1389,7 +1393,7 @@ impl Browser {
             }
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
-        self.hold.sent(&state, now_ms());
+        self.hold.sent(&state, now());
         let Ok(json) = serde_json::to_string(&state) else { return };
         let seq = bar_seq();
         testlog::event!(
@@ -1491,10 +1495,11 @@ impl Browser {
 The shield at the left end of the address field shows whether the focused
 page's site is trusted, and its click sends `toggle-trust` (D106, D131).
 The message names no site (D111): `toggle_trust` toggles the origin of the
-address the bar shows for the focused page (`shown_url`), so the shield
-always toggles what it shows. With no web page focused (the empty view, a
-terminal) or an address with no origin to trust, the shield is greyed out
-(D121) and a toggle does nothing. A click that would trust, arriving
+address last sent to the bar (`ui::TrustHold::shown_url`), never the
+engine's live address, which may be a commit or redirect queued behind
+the click that the bar never showed (D130). With nothing to trust there
+(the empty view, a terminal, an address with no origin) the shield is
+greyed out (D121) and a toggle does nothing. A click that would trust, arriving
 within 500 ms of the last change to the address field, is held (D130):
 it is logged as `trust-held` and changes nothing; untrusting is never
 held. A toggle is logged with the origin and its new state, saved at once,
@@ -1504,9 +1509,9 @@ reloaded.
 ```rust
 impl Browser {
     fn toggle_trust(&mut self) {
-        let Some(url) = self.focused_view().map(PageView::shown_url) else { return };
+        let Some(url) = self.hold.shown_url().map(str::to_string) else { return };
         let Some(origin) = ui::Trust::origin_of(&url) else { return };
-        if !self.trust.is_trusted(&url) && !self.hold.may_trust(now_ms()) {
+        if !self.trust.is_trusted(&url) && !self.hold.may_trust(now()) {
             testlog::event!("trust-held", { "origin": origin });
             return;
         }
@@ -1518,23 +1523,15 @@ impl Browser {
 }
 ```
 
-`now_ms` is the clock a shield click is judged by: the system clock, read
-when it is asked, in milliseconds since the Unix epoch (0 if it is set
-before it). It is read, never waited on (D57). It is the wall clock, since
-the source check for timers (`tests/no_timers.rs`) keeps the shipped code
-to timestamps, so a clock set forward by more than 500 ms between a change
-and a click would let that click trust; set back, it holds the shield
-(`TrustHold`). In a test-hooks build the tests may stop it and move it by
-hand (`clock_step`, under "Test hooks").
+`now` is the moment a shield click, or a change to the address field, is
+judged by: the steady clock, which never jumps, read to compare two
+moments and never waited on (D57, D138). In a test-hooks build the tests
+may stop it and move it by hand (`clock_step`, under "Test hooks").
 
 ```rust
 #[cfg(not(feature = "test-hooks"))]
-fn now_ms() -> u64 {
-    wall_ms()
-}
-
-fn wall_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+fn now() -> Instant {
+    Instant::now()
 }
 ```
 
@@ -1833,23 +1830,23 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
 
 `clock_step` drives the clock a shield click is judged by (D130), so the
 tests decide whether a click comes within 500 ms of a change by steps, not
-by how long they took. The first step stops the clock where the wall clock
-then is; each moves it on by its milliseconds. Once stopped, `now_ms` reads
-it, and it moves only by these steps.
+by how long they took. The first step stops the clock where the steady
+clock then is; each moves it on by its milliseconds. Once stopped, `now`
+reads it, and it moves only by these steps.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-static STOPPED_CLOCK: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+static STOPPED_CLOCK: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 #[cfg(feature = "test-hooks")]
-fn now_ms() -> u64 {
-    STOPPED_CLOCK.lock().map(|c| c.unwrap_or_else(wall_ms)).unwrap_or_else(|_| wall_ms())
+fn now() -> Instant {
+    STOPPED_CLOCK.lock().map(|c| c.unwrap_or_else(Instant::now)).unwrap_or_else(|_| Instant::now())
 }
 
 #[cfg(feature = "test-hooks")]
 fn clock_step(ms: u64) {
     if let Ok(mut c) = STOPPED_CLOCK.lock() {
-        *c = Some(c.unwrap_or_else(wall_ms) + ms);
+        *c = Some(c.unwrap_or_else(Instant::now) + std::time::Duration::from_millis(ms));
     }
 }
 ```

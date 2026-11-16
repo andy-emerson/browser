@@ -1021,9 +1021,12 @@ pane (`toggle-pane`), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or toggle whether the focused
 page's site is trusted (`toggle-trust`, from the shield). What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
-`toggle-trust` names no site (D111): which origin it toggles is the focused
-page's, which Rust knows, so the bar can't be made to trust a site the user
-isn't looking at.
+`toggle-trust` names no site (D111): which origin it toggles is that of the
+address Rust last sent the bar, so the bar can't be made to trust a site
+the user isn't looking at. The bar also says when what its address field
+shows changed in a way only it sees (`field-changed`: the user entering or
+leaving editing, typing, a notice leaving), which holds the shield (D130);
+it names nothing, neither the text nor a site.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1037,6 +1040,7 @@ pub enum ChromeMessage {
     TogglePane {},
     Navigate { input: String },
     ToggleTrust {},
+    FieldChanged {},
 }
 ```
 
@@ -1951,54 +1955,75 @@ impl Trust {
 
 What you click must be what you saw (D130): a click that arrives just
 after the address field changed was most likely on its way before the
-change could be seen, so for `TRUST_HOLD_MS` after any change to what the
+change could be seen, so for `TRUST_HOLD` after any change to what the
 field shows a click can't trust a site. Untrusting is never held back,
 since it only adds protection; main applies that. A page that keeps
 changing its own address can only stop itself being trusted. The bar's
-stylesheet greys the shield over the same 500 ms, run by the engine; no
-timer of ours waits for it to end, as the clock is only read when a click
-arrives.
+stylesheet greys the shield over the same 500 ms, run by the engine. The
+moments are read from the steady clock, which never jumps, only to compare
+them (D138); nothing waits on it.
 
 ```rust
-pub const TRUST_HOLD_MS: u64 = 500;
+pub const TRUST_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 ```
 
-`TrustHold` is when what the field shows last changed, as the clock read
-in milliseconds (main's, so this module reads no clock), and what it then
-showed (`Field`). `sent` is told each state sent to the bar; `may_trust`
-says whether a click arriving at `now` may trust: never before anything
-was shown, and otherwise only once `TRUST_HOLD_MS` have passed since the
-change. A clock that reads earlier than the change (the system clock set
-back) counts as no time passed, so it holds the shield rather than letting
-a click through.
+`TrustHold` is what the field was last sent showing (`Field`) and when it
+last changed. Main tells it of each change:
+
+- `sent`, each state sent to the bar: a change when what the field shows
+  differs from the last, or when the state carries a notice, since the
+  bar shows a notice afresh each time it is sent, the same one included;
+- `changed`, a change only the bar sees (the user entering or leaving
+  editing, typing, a notice leaving), which the bar reports with
+  `field-changed`, or one Rust makes without a state (clearing the
+  notice).
+
+`may_trust` says whether a click arriving at `now` may trust: never before
+anything was shown, and otherwise only once `TRUST_HOLD` has passed since
+the last change. A moment earlier than the change counts as none passed.
+`shown_url` is the address last sent to the bar, the only one a click may
+toggle (D130): never the engine's live address, which may be a commit or
+redirect the bar hasn't shown yet. A terminal, the empty view and an empty
+page have none.
 
 ```rust
 #[derive(Default)]
 pub struct TrustHold {
     shown: Option<Field>,
-    changed_at: u64,
+    changed_at: Option<std::time::Instant>,
 }
 
 impl TrustHold {
-    pub fn sent(&mut self, state: &ChromeState, now: u64) {
+    pub fn sent(&mut self, state: &ChromeState, now: std::time::Instant) {
         let field = Field::of(state);
-        if self.shown.as_ref() != Some(&field) {
+        if self.shown.as_ref() != Some(&field) || !state.notice.is_empty() {
             self.shown = Some(field);
-            self.changed_at = now;
+            self.changed_at = Some(now);
         }
     }
 
-    pub fn may_trust(&self, now: u64) -> bool {
-        self.shown.is_some() && now.saturating_sub(self.changed_at) >= TRUST_HOLD_MS
+    pub fn changed(&mut self, now: std::time::Instant) {
+        self.changed_at = Some(now);
+    }
+
+    pub fn may_trust(&self, now: std::time::Instant) -> bool {
+        match (&self.shown, self.changed_at) {
+            (Some(_), Some(at)) => now.saturating_duration_since(at) >= TRUST_HOLD,
+            _ => false,
+        }
+    }
+
+    pub fn shown_url(&self) -> Option<&str> {
+        self.shown.as_ref().map(|f| f.url.as_str()).filter(|u| !u.is_empty())
     }
 }
 ```
 
 What the address field shows: the address, and whether the field shows a
-terminal's hint, the empty view's or an empty page's. The rest of the
-bar's state (loading, back and forward, the notice, the pane, the shield
-itself) is not the field. The bar's page restarts the shield's fading on
-the same change.
+terminal's hint, the empty view's or an empty page's. A notice is told by
+`sent` itself, above. The rest of the bar's state (loading, back and
+forward, the pane, the shield itself) is not the field. The bar's page
+restarts the shield's fading on the same changes.
 
 ```rust
 #[derive(PartialEq, Eq)]

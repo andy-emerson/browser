@@ -146,16 +146,25 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     shield.dataset.ub = none ? "shield none" : trusted ? "shield trusted" : "shield untrusted";
   }
 
-  // What the address field shows (ui.md, `Field`): when it changes, the
-  // shield's fading starts again (D130), on the same change Rust holds a
-  // click by.
+  // What the address field shows (ui.md, `Field`), and a notice: when
+  // either changes, the shield's fading starts again (D130), on the same
+  // changes Rust holds a click by.
   const fieldOf = (s) => [s.url, s.terminal, s.nothingShown, s.emptyPage].join("\n");
-  function restartHold(before, after) {
-    if (fieldOf(before) === fieldOf(after)) return;
+  function fade() {
     const shield = $("shield");
     shield.classList.remove("held");
     void shield.offsetWidth;
     shield.classList.add("held");
+  }
+  function restartHold(before, after) {
+    if (fieldOf(before) !== fieldOf(after) || after.notice) fade();
+  }
+  // A change to the field that only this page sees (the user entering or
+  // leaving editing, typing, a notice leaving): Rust is told, with nothing
+  // named, so it holds the shield too (D130).
+  function fieldChanged() {
+    fade();
+    send({ type: "field-changed" });
   }
 
   function activate() {
@@ -164,18 +173,25 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     input.value = state.terminal || state.url === "about:blank" ? "" : state.url;
     input.focus();
     input.select();
+    fieldChanged();
   }
 
   function deactivate() {
+    if (input.hidden) return;
     input.hidden = true;
     display.hidden = false;
     fit();
+    fieldChanged();
   }
 
   // Called by Rust. Only displayed, never trusted back.
   window.ub = {
     // The user acted elsewhere (in the side pane): the notice goes.
-    clearNotice() { notice.hidden = true; },
+    clearNotice() {
+      if (notice.hidden) return;
+      notice.hidden = true;
+      fade();
+    },
     // The bar's state (`ui::ChromeState`).
     update(next) {
       restartHold(state, next);
@@ -195,7 +211,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // started here (Enter, back, forward, reload). No timer hides it. Listened
   // for in the capture phase, before the action itself runs, so a notice the
   // action brings back (a refused address typed again) shows afresh.
-  const hideNotice = () => { notice.hidden = true; };
+  const hideNotice = () => {
+    if (notice.hidden) return;
+    notice.hidden = true;
+    fieldChanged();
+  };
   document.addEventListener("pointerdown", hideNotice, true);
   document.addEventListener("keydown", hideNotice, true);
 
@@ -218,6 +238,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     }
   });
   input.addEventListener("blur", () => { if (!state.emptyPage) deactivate(); });
+  input.addEventListener("input", fieldChanged);
   // Dropped links and files are ignored by the chrome view (D7).
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
 
