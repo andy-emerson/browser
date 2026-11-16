@@ -1769,7 +1769,11 @@ field now.
 - `checks`, for each list (in `LIST_NAMES`' order), what its last good
   check left (`ListCheck`), or nothing if no text of it is in force;
 - `offset`, seconds added to the wall clock the lists' expiry is judged by
-  (`lists_now`): always 0, but in a test-hooks build ("The lists' clock").
+  (`lists_now`): always 0, but in a test-hooks build ("The lists' clock");
+- `untried`, for each list, whether it has been asked about since its
+  last good check without that check being restarted (a failure, or a
+  change whose set didn't go in force): such a list waits for the next
+  trigger, and a page load's glance passes it by.
 
 ```rust
 struct Lists {
@@ -1781,6 +1785,7 @@ struct Lists {
     loaded: Rc<RefCell<Option<Result<wrapper::ContentRules, String>>>>,
     checks: Vec<Option<ListCheck>>,
     offset: f64,
+    untried: Vec<bool>,
 }
 ```
 
@@ -2008,6 +2013,7 @@ impl Lists {
             loaded: Rc::default(),
             checks,
             offset: lists_clock_start(),
+            untried: vec![false; LIST_NAMES.len()],
         }
     }
 }
@@ -2078,9 +2084,12 @@ judged by its own check (`list_due`):
 
 At a trigger, the check logs what was due (`blocklist-update`, with the
 trigger), and a round asks about those lists, if any (`fetch_lists`). A
-glance does nothing unless a list is due and no round is under way, and
-then it is a trigger named `page-load`. With nothing due, nothing is
-asked. Time passing is not a trigger (D57): a list that expires while the
+glance is a look at the clock, not a trigger (D150): it does nothing
+unless a list is due and no round is under way, and it passes by a list
+whose last check failed (`untried`), which is asked about again only at
+the next launch or wake, so a failing server isn't asked at every page
+load. When it does ask, its round is logged with the name `page-load`.
+With nothing due, nothing is asked. Time passing is not a trigger (D57): a list that expires while the
 browser is idle is asked about at the next page load, wake or launch.
 
 ```rust
@@ -2091,8 +2100,10 @@ impl Browser {
             return;
         }
         let now = self.lists.lists_now();
-        let due: Vec<usize> =
-            (0..LIST_NAMES.len()).filter(|&list| list_due(self.lists.checks[list].as_ref(), now, glance)).collect();
+        let due: Vec<usize> = (0..LIST_NAMES.len())
+            .filter(|&list| list_due(self.lists.checks[list].as_ref(), now, glance))
+            .filter(|&list| !(glance && self.lists.untried[list]))
+            .collect();
         if glance && due.is_empty() {
             return;
         }
@@ -2175,8 +2186,9 @@ fn lists_clock_start() -> f64 {
 `fetch_lists` starts a round that asks about the lists in `due`, each at
 once, with the validators of its text in force, if any, so a list
 already downloaded is asked about with a conditional request, and a list
-never downloaded is simply downloaded. Each answer is sent to the event
-loop with the round's number. A helper still compiling is killed first,
+never downloaded is simply downloaded. Each list asked about is marked
+`untried` until a good check restarts its expiry. Each answer is sent to
+the event loop with the round's number. A helper still compiling is killed first,
 logged as kept (`helper-killed`), and reaped by its thread as any other.
 
 ```rust
@@ -2201,6 +2213,7 @@ impl Browser {
         self.lists.stage = Stage::Downloading(answers);
         let base = list_base();
         for &list in due {
+            self.lists.untried[list] = true;
             let validators = self.lists.checks[list].as_ref().map(ListCheck::validators).unwrap_or_default();
             let proxy = self.proxy.clone();
             wrapper::fetch(&format!("{base}{}", LIST_NAMES[list]), &validators, move |result| {
@@ -2233,7 +2246,8 @@ failure. A changed list is held with its new check (its validators, the
 time, and the expiry its new header states) until its set is in force;
 only then is the check kept, so a set that never goes in force leaves the
 list due, and asked about again at the next trigger. A failure leaves the
-list's check as it was, so its expiry isn't restarted. Once every list
+list's check as it was, so its expiry isn't restarted, and the list
+`untried`, for the next trigger. Once every list
 asked about has answered, the round goes on (`round_answered`).
 
 ```rust
@@ -2248,6 +2262,7 @@ impl Browser {
             Ok(wrapper::Fetched::Unchanged) => match self.lists.checks[list].as_mut() {
                 Some(check) => {
                     check.checked = Some(now);
+                    self.lists.untried[list] = false;
                     Answer::Unchanged
                 }
                 None => Answer::Failed("the server answered 304 for a list with no text in force".into()),
@@ -2586,7 +2601,8 @@ its own folder, with their checks (`keep_texts`). Then it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
 leaves one or the other), becomes the rules every page's watch gives, and
 every page's view is asked again, so each untrusted page's next request
-is blocked by it. Then the set it replaced is removed from the store, with
+is blocked by it; each list it changed has had a good check, so is no
+longer `untried`. Then the set it replaced is removed from the store, with
 its texts, and the new set is logged. If `installed.toml` couldn't be
 written, the new set is still in force for this run, and the old one
 stays in the store, with its texts, for the next launch, which the file
@@ -2606,6 +2622,7 @@ impl Browser {
                 return self.lists_kept("not-loaded", e);
             }
         };
+        let changed: Vec<bool> = checks.iter().map(Option::is_some).collect();
         let checks = self.lists.keep_texts(new.set, checks);
         let saved = save_kept(&self.lists.dir, new);
         if let Err(e) = &saved {
@@ -2614,6 +2631,9 @@ impl Browser {
         *self.lists.installed.borrow_mut() = Some(Rc::new(rules));
         let old = self.lists.kept.replace(new);
         self.lists.checks = checks;
+        for (untried, changed) in self.lists.untried.iter_mut().zip(changed) {
+            *untried &= !changed;
+        }
         self.refresh_blocking();
         if let (Ok(()), Some(old)) = (saved, old) {
             wrapper::forget_content_rules(&self.lists.dir, &set_id(old.set));
