@@ -18,24 +18,34 @@
 
   // ---- The click guard (D135, D140), in every frame.
   // What the user does just happens; what the page does under a still
-  // pointer never gets a click through. What is under the pointer is
-  // learned from the engine's pointer events when the pointer is somewhere
-  // new on the screen; an event at the same place (the engine's own, after
-  // the page changed or scrolled under a still pointer) teaches nothing.
-  // What is under the pointer is what was there when it last stopped. A
-  // top-level page that has just loaded can't know where that was, so its
-  // first event stands in for the stop and teaches what it reports. A
-  // frame's first event teaches only the place: a frame can be put under
-  // the pointer after it stopped, so it wasn't there when it stopped.
+  // pointer never gets a click through. What is under the pointer is what
+  // was there when it last stopped: it is learned from the engine's
+  // pointer events when the pointer is somewhere new on the screen; an
+  // event at the same place (the engine's own, after the page changed or
+  // scrolled under a still pointer) teaches nothing.
+  //
+  // A document that hasn't had the pointer for a while (away) learns only
+  // the place from its next event, wherever it is: the pointer was in
+  // another document (it left this one, or went into a frame of it), and
+  // this one may have been moved or put under it since it stopped. A frame
+  // starts away, since it can be put under a still pointer, and so does a
+  // page the engine runs this script in again after document.open() (a
+  // mark on this world's window, which the rewrite keeps, says so). A
+  // top-level page that has just loaded can't know where the pointer
+  // stopped, so its first event stands in for the stop.
+  const again = window.untitledAnchoring === true;
+  window.untitledAnchoring = true;
+  let away = !topLevel || again;
   let under = null;
   let links = [];
   let sx = null;
   let sy = null;
   let cx = 0;
   let cy = 0;
-  // The links and buttons the element is in, itself among them: a page
-  // that wraps the thing under the pointer in a new link changes these.
-  const actionable = 'a, area, button, input, select, textarea, label, summary';
+  // The links, buttons and forms the element is in, itself among them: a
+  // page that wraps the thing under the pointer in a new link or form
+  // changes these.
+  const actionable = 'a, area, button, input, select, textarea, label, summary, form';
   const linksOf = (el) => {
     const out = [];
     for (let at = el && el.closest(actionable); at; at = at.parentElement && at.parentElement.closest(actionable)) out.push(at);
@@ -45,52 +55,73 @@
     under = el;
     links = linksOf(el);
   };
-  // After the user's own wheel or keys, what is under the pointer is taken
-  // again, at the pointer's place, at the key's release, as a scroll goes
-  // on and once it has ended (the engine's scroll and scrollend);
-  // meanwhile the engine's events at the same place teach too. A key's
-  // scroll can start after its release, so only a scrollend, a move or a
-  // press ends it. A scroll the page makes is no reason.
-  let userScroll = false;
+  const frameElement = (el) => el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement
+    || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement;
+  // The user's own wheel or key is an action that lasts until it ends: a
+  // key at its keyup, unless it began a scroll, and a wheel at once if it
+  // can scroll nothing; a scroll they began ends at its scrollend. Then
+  // what is under the pointer is taken once, at the pointer's place, and
+  // learning stops again. Moving or pressing ends the action too (the
+  // move teaches as any move does). A scroll the page makes is no action.
+  let acting = false;
+  let scrolling = false;
   const retake = () => {
-    if (sx !== null) take(document.elementFromPoint(cx, cy));
+    if (sx !== null && !away) take(document.elementFromPoint(cx, cy));
+  };
+  const done = () => {
+    acting = false;
+    scrolling = false;
+    retake();
   };
   const learn = (e) => {
     cx = e.clientX;
     cy = e.clientY;
-    if (userScroll && e.screenX === sx && e.screenY === sy) {
-      take(e.target);
-      return;
-    }
-    if (e.screenX === sx && e.screenY === sy) return;
-    userScroll = false;
-    const first = sx === null;
+    if (e.screenX === sx && e.screenY === sy && !away) return;
+    acting = false;
+    const placeOnly = away;
     sx = e.screenX;
     sy = e.screenY;
-    if (!first || topLevel) take(e.target);
+    away = frameElement(e.target);
+    if (!placeOnly) take(e.target);
   };
-  // The user's scroll is over once the pointer moves or presses, as well
-  // as at its scrollend: a wheel or a key that scrolled nothing has no
-  // scrollend.
   listen('mouseover', learn);
   listen('mousemove', learn);
-  const acted = (e) => {
-    if (!e.isTrusted) return;
-    userScroll = true;
-    retake();
+  // The pointer leaves the document: what was under it here is forgotten.
+  listen('mouseout', (e) => {
+    if (e.relatedTarget) return;
+    away = true;
+    take(null);
+  });
+  // Whether a wheel turn can scroll anything: an element it is over that
+  // scrolls, or the page, with room left in the turn's direction.
+  const room = (top, left, height, width, viewH, viewW, e) =>
+    (e.deltaY > 0 && top + viewH < height - 1) || (e.deltaY < 0 && top > 0)
+    || (e.deltaX > 0 && left + viewW < width - 1) || (e.deltaX < 0 && left > 0);
+  const canScroll = (e) => {
+    for (let el = e.target instanceof Element ? e.target : null; el && el !== document.body && el !== document.documentElement;
+      el = el.parentElement) {
+      if (['auto', 'scroll', 'overlay'].includes(getComputedStyle(el).overflowY)
+        && room(el.scrollTop, el.scrollLeft, el.scrollHeight, el.scrollWidth, el.clientHeight, el.clientWidth, e)) return true;
+    }
+    const page = document.scrollingElement || document.documentElement;
+    return room(window.scrollY, window.scrollX, page.scrollHeight, page.scrollWidth, window.innerHeight, window.innerWidth, e);
   };
-  listen('wheel', acted);
-  listen('keydown', acted);
+  listen('wheel', (e) => {
+    if (!e.isTrusted) return;
+    if (canScroll(e)) acting = true;
+    else if (!scrolling) done();
+  });
+  listen('keydown', (e) => {
+    if (e.isTrusted) acting = true;
+  });
   listen('keyup', (e) => {
-    if (e.isTrusted && userScroll) retake();
+    if (e.isTrusted && acting && !scrolling) done();
   });
   listen('scroll', () => {
-    if (userScroll) retake();
+    if (acting) scrolling = true;
   });
   listen('scrollend', () => {
-    if (!userScroll) return;
-    retake();
-    userScroll = false;
+    if (acting && scrolling) done();
   });
   // A stopped press still gives the page user activation, which the
   // engine grants before any listener runs. A detached input's
@@ -127,7 +158,8 @@
     if (!e.isTrusted) return;
     if (e.type === 'pointerdown' || e.type === 'mousedown') {
       pressed = e.target === under && same();
-      userScroll = false;
+      acting = false;
+      scrolling = false;
     }
     if (e.target !== under || !same()) stop(e);
   };

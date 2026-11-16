@@ -655,28 +655,36 @@ the page does under a still pointer (inserting, resizing, swapping,
 wrapping, scrolling itself, rewriting its document) never gets a click
 through.
 
-- What is under the pointer is learned from the engine's `mouseover` and
-  `mousemove`, only when the pointer is at a new place on the screen
-  (`screenX`, `screenY`): the engine sends the same events at the same
-  place after the page changes or scrolls under a still pointer, and
-  those teach nothing. What is under the pointer is what was there when
-  it last stopped (D140). A top-level page that has just loaded can't
-  know where that was, so its first event stands in for the stop and
-  teaches what it reports. A frame's first event teaches only the place:
-  a frame can be put under the pointer after it stopped (a page can swap
-  one in), so a click into it is stopped until the pointer moves.
-  With the element the script keeps the links and buttons it is in
-  (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
-  `summary`, itself among them): a page that wraps it in a new link
-  changes those.
-- After the user's own trusted `wheel` or `keydown`, the element is taken
-  again at the pointer's place (`elementFromPoint`): then, at the key's
-  `keyup`, at each `scroll` that follows, and at its `scrollend`, with the
-  engine's same-place events teaching meanwhile. Only a `scrollend`, or
-  the pointer moving or pressing, ends that: a key's scroll can start
-  after its `keyup` (the anchoring scenario once saw it), and a wheel or a
-  key that scrolls nothing has no `scrollend`. A scroll the page makes
-  itself is no reason to learn.
+- What is under the pointer is what was there when it last stopped
+  (D140). It is learned from the engine's `mouseover` and `mousemove`,
+  only when the pointer is at a new place on the screen (`screenX`,
+  `screenY`): the engine sends the same events at the same place after the
+  page changes or scrolls under a still pointer, and those teach nothing.
+- A document that hasn't had the pointer for a while learns only the
+  place from its next event, wherever that is, and has nothing under the
+  pointer until the pointer moves in it: when the pointer leaves it (a
+  `mouseout` with no `relatedTarget`, which also forgets what it had) or
+  goes into a frame of it, since it may be moved or put under the pointer
+  after the pointer stopped (a frame moved over the thing by CSS, a frame
+  swapped in). A frame starts that way. So does a page the engine runs the
+  script in again after `document.open()`: the script leaves a mark on its
+  world's window, which the rewrite keeps and the page can't see, and
+  finding it means a restart, not a load (the anchoring scenario's run
+  under a never-moving pointer fails without it). A top-level page that
+  has just loaded can't know where the pointer stopped, so its first event
+  stands in for the stop and teaches what it reports.
+- With the element the script keeps the links, buttons and forms it is
+  in (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
+  `summary`, `form`, itself among them): a page that wraps it in a new
+  link or form changes those.
+- The user's own trusted `wheel` or `keydown` is an action that lasts
+  until it ends: a key at its `keyup`, unless it began a scroll; a wheel
+  at once, if nothing it is over can scroll in its direction (no
+  scrolling element, nor the page, has room left); a scroll either began
+  at its `scrollend`. Then what is under the pointer is taken once, at
+  the pointer's place (`elementFromPoint`), and learning stops again.
+  Moving or pressing ends the action too. A scroll the page makes itself
+  is no action, and teaches nothing.
 - A press, a release or a context menu from the pointer (`pointerdown`,
   `mousedown`, `pointerup`, `mouseup`, `contextmenu`) lands only on that
   element, still in the same links and buttons. A click (`click`,
@@ -696,13 +704,17 @@ through.
   it for the whole page.
 
 The costs: a click after anything the page did under a still pointer is
-stopped until the pointer moves, and so is the first click in a frame the
+stopped until the pointer moves; so is the first click in a document the
 pointer came into in a single motion (WebKit merges motions that come
-faster than the page takes them, so a quick move can arrive as one). While the user's scroll lasts, and after a key that scrolled
-nothing (typing, say) until the pointer moves or presses, what the page
-changes under the pointer is learned with it. And a change of an element's own link or
-handlers, with the element and its links and buttons the same, still gets
-the click (the Human to rule).
+faster than the page takes them, so a quick move can arrive as one), and
+in a menu the page shows on hover under a still pointer, which takes one
+small move before a click. A key's scroll that begins only after its
+`keyup` (a key released at once) isn't the user's action, so a click after
+it waits for a move. A wheel turn the page cancels (`preventDefault`) but
+that could have scrolled leaves the action open until a move, a press or
+the next `scrollend`, the page's own among them. And a change of an
+element's own link or handlers, with the element and its links, buttons
+and forms the same, still gets the click (the Human to rule).
 
 What it doesn't do, each left open: an element held when it is removed or
 replaced is let go for anchoring, not followed to what replaced it (D132
