@@ -3305,11 +3305,15 @@ def scenario_test_hooks():
 #            within 500 ms of the last change to what the address field
 #            shows, so it was not applied (D130). Untrusting is never held.
 #            The origin is always that of the address last sent to the bar.
-#   chrome-message "FieldChanged"  the bar's {"type": "field-changed"}, no
-#            fields: what its address field shows changed in a way only the
-#            bar sees (entering editing, typing, leaving editing, a notice
-#            leaving); it starts the hold. A notice appearing (a state sent
-#            with one) starts it too, on Rust's side.
+#   chrome-message "Shown { seq: N }"  the bar's {"type": "shown", "seq": N}:
+#            it has applied the state numbered N (the `address` event's
+#            `seq`), and every one before. A change to the address field,
+#            or a notice appearing, starts the hold when the bar confirms
+#            it, and until then no click can trust. The user's own actions
+#            (editing the field, a notice their click hides) don't start it.
+#   Step "bar-acks" BOOL  with false, Rust ignores the bar's `shown`
+#            confirmations (as if the bar hadn't drawn what it was sent);
+#            with true, it reads them again.
 #   trust.toml  beside navigator.toml: `version = 1`, then `trusted`, a
 #            list of origins as `trust-changed` writes them; an origin
 #            written another way, or repeated, is tidied quietly (D111);
@@ -6920,7 +6924,7 @@ class TrustDrive:
         shown = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url
                        and e["detail"]["loading"] is False and all(e["detail"][k] == v for k, v in want.items()),
                        what, after=after)
-        return shown["detail"] if shown and bar_ran(shown) else None
+        return shown["detail"] if shown and bar_ran(shown) and bar_confirmed(shown) else None
 
     def select(self, row, pages):
         """Selects `row` and waits for each of its `pages` to load; returns
@@ -6945,6 +6949,19 @@ class TrustDrive:
         e = logged(is_event("trust-changed", origin=origin, trusted=trusted),
                    f"{origin} to become {'trusted' if trusted else 'untrusted'}", after=msg["t"])
         return e["detail"] if e else None
+
+
+def bar_confirmed(sent):
+    """Waits for the bar to have confirmed (its `shown` message, D130) the
+    state of this `address` event, or a later one; returns that message's
+    event, or None. The hold on the shield starts there, not at the send."""
+    want = sent["detail"]["seq"]
+    seq = re.compile(r"^Shown \{ seq: (\d+) \}$")
+
+    def confirms(e):
+        m = e["event"] == "chrome-message" and seq.match(e["detail"]["message"])
+        return bool(m) and int(m.group(1)) >= want
+    return logged(confirms, f"the bar to confirm state {want}", after=sent["t"])
 
 
 def last_bar_rect(ev):
@@ -7332,10 +7349,11 @@ def scenario_trust_hold():
     out, and a toggle there changes nothing (D121). Run 2, on the real
     clock: a page that changes its own address every 400 ms (pushState)
     can't be trusted by any of eight clicks over about 3 s. Every toggle
-    acts on the origin of the address last sent to the bar. Run 3 (D130 as
-    written): entering editing, typing in the field, leaving editing, a
-    notice appearing and a notice leaving each start the hold, by clock
-    steps; 500 ms after, a click trusts."""
+    acts on the origin of the address the bar last confirmed. Run 3
+    (D130, D140's spirit): the user's own editing of the field and a notice
+    their click hides (the shield's own click included) don't hold the
+    shield; a notice appearing does; a change the bar hasn't confirmed
+    holds every click until it does, and the hold runs from then."""
     reset_server_log()
     label = "trust hold"
     data = WORK / f"trust-hold-{time.time_ns()}"
@@ -7424,7 +7442,7 @@ def scenario_trust_hold():
             shown_origin = urllib.parse.urlsplit(last_shown or "")
             if e["detail"]["origin"] != f"{shown_origin.scheme}://{shown_origin.netloc}":
                 wrong.append((e["detail"], last_shown))
-    check(f"{label}: every toggle acts on the origin of the address last sent to the bar", acted >= 5 and wrong == [],
+    check(f"{label}: every toggle acts on the origin of the address last shown in the bar", acted >= 5 and wrong == [],
           (acted, wrong))
     check(f"{label}: control: the shield was found and clicked", seen.get("found") is True, seen.get("found"))
     check(f"{label}: a click at the change doesn't trust, and says why (trust-held)",
@@ -7447,16 +7465,21 @@ def scenario_trust_hold():
     check(f"{label}: ... and a toggle there changes nothing",
           seen.get("file toggle") == [] and seen.get("file at end") == [], (seen.get("file toggle"), seen.get("file at end")))
 
-    # Run 3 (D130 as written): the user's own editing of the field, and a
-    # notice appearing in it or leaving it, each start the hold. The bar
-    # reports what only it sees with field-changed, which names nothing.
+    # Run 3 (D130, D140's spirit): only changes the user didn't make hold
+    # the shield, from when the bar confirms it drew them. The user's own
+    # editing of the field, and a notice their click hides, the shield's
+    # own click included, don't. A notice appearing does; and a change the
+    # bar hasn't confirmed holds every click until it does.
     data = WORK / f"trust-hold-field-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", TRUST_A, "page"), None)])
     s3 = {}
+    refused = {"type": "navigate", "input": "javascript:alert(1)"}
 
-    def field_changed(t, what):
-        return bool(logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "FieldChanged",
-                           what, after=t))
+    def notice_shown(st, t, what):
+        """Waits for a state with a notice to be sent and run; returns its
+        address event, or None."""
+        n = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], what, after=t)
+        return n if n and bar_ran(n) else None
 
     def drive3(st):
         d = TrustDrive(st)
@@ -7467,27 +7490,19 @@ def scenario_trust_hold():
         if t is None or not d.address(TRUST_A, t, "the bar to show e1", trust="untrusted"):
             return
         d.past_hold()
-        t = time.time()
+        # The user's own editing: entering, typing, leaving. None holds.
         click_field(wid)
-        s3["enter seen"] = field_changed(t, "the bar to report entering editing")
-        s3["enter"] = toggled(st.send("bar", TOGGLE))
-        d.past_hold()
-        t = time.time()
+        s3["entering"] = toggled(st.send("bar", TOGGLE))
+        s3["untrust 1"] = toggled(st.send("bar", TOGGLE))
         xdo("type", "--delay", "20", "x")  # --delay: input pacing, not a wait
-        s3["type seen"] = field_changed(t, "the bar to report the typing")
-        s3["type"] = toggled(st.send("bar", TOGGLE))
-        d.past_hold()
-        t = time.time()
+        s3["typing"] = toggled(st.send("bar", TOGGLE))
+        s3["untrust 2"] = toggled(st.send("bar", TOGGLE))
         xdo("key", "Escape")
-        s3["leave seen"] = field_changed(t, "the bar to report leaving editing")
-        s3["leave"] = toggled(st.send("bar", TOGGLE))
-        d.past_hold()
-        s3["after editing"] = toggled(st.send("bar", TOGGLE))
-        s3["untrust"] = toggled(st.send("bar", TOGGLE))
-        d.past_hold()
-        t = st.send("bar", {"type": "navigate", "input": "javascript:alert(1)"})
-        n = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "the refusal's notice", after=t)
-        s3["notice seen"] = bool(n and bar_ran(n))
+        s3["leaving"] = toggled(st.send("bar", TOGGLE))
+        s3["untrust 3"] = toggled(st.send("bar", TOGGLE))
+        # A notice appearing holds; one the user's click (Menu) hides doesn't.
+        n = notice_shown(st, st.send("bar", refused), "the refusal's notice")
+        s3["notice seen"] = bool(n and bar_confirmed(n))
         s3["notice"] = toggled(st.send("bar", TOGGLE))
         d.past_hold()
         menu = (d.rects("the bar with its notice") or {}).get("button#menu", (None,))[0]
@@ -7496,24 +7511,61 @@ def scenario_trust_hold():
             t = time.time()
             xdo("mousemove", "--window", wid, str(int(bar[0] + menu[0] + menu[2] / 2)), str(int(bar[1] + menu[1] + menu[3] / 2)),
                 "click", "1")
-            s3["notice left seen"] = field_changed(t, "the bar to report its notice leaving")
-            s3["notice left"] = toggled(st.send("bar", TOGGLE))
+            s3["menu clicked"] = bool(logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "TogglePane",
+                                             "the click on Menu", after=t))
+            s3["notice hidden by the user"] = toggled(st.send("bar", TOGGLE))
+            s3["untrust 4"] = toggled(st.send("bar", TOGGLE))
+        # A notice the shield's own click hides: that click trusts.
+        n = notice_shown(st, st.send("bar", refused), "the refusal's notice again")
+        s3["notice again seen"] = bool(n and bar_confirmed(n))
+        d.past_hold()
+        t, s3["shield found"] = click_shield(d, wid, "the shield over a notice")
+        s3["shield over a notice"] = toggled(t)
+        s3["untrust 5"] = toggled(st.send("bar", TOGGLE))
+        # A change the bar hasn't confirmed holds every click, however long.
+        st.send("bar-acks", False)
+        n = notice_shown(st, st.send("bar", refused), "a notice the bar won't confirm")
+        s3["unconfirmed sent"] = bool(n)
+        d.past_hold()
+        d.past_hold()
+        s3["unconfirmed"] = toggled(st.send("bar", TOGGLE))
+        st.send("bar-acks", True)
+        r = handled(st, "bar", {"type": "ready"})
+        a = r and logged(lambda e: e["event"] == "address" and e["t"] >= r["t"], "the state sent on ready", after=r["t"])
+        s3["confirmed again"] = bool(a and bar_ran(a) and bar_confirmed(a))
+        s3["just confirmed"] = toggled(st.send("bar", TOGGLE))
         d.past_hold()
         s3["end"] = toggled(st.send("bar", TOGGLE))
 
-    steps_run(None, drive3, data_dir=data)
+    ev3 = events(steps_run(None, drive3, data_dir=data))
     held_a = ("trust-held", {"origin": PUBLIC_ORIGIN})
-    for key, what in [("enter", "entering editing"), ("type", "typing in the field"), ("leave", "leaving editing"),
-                      ("notice", "a notice appearing"), ("notice left", "a notice leaving")]:
-        check(f"{label}: control: the bar reported {what}" if key not in ("notice",) else f"{label}: control: the notice showed",
-              s3.get(f"{key} seen") is True, sorted(s3))
-        check(f"{label}: a click just after {what} doesn't trust", s3.get(key) == held_a, s3.get(key))
-    check(f"{label}: control: 500 ms after the editing, a click trusts",
-          s3.get("after editing") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True}), s3.get("after editing"))
-    check(f"{label}: control: ... and one at once untrusts",
-          s3.get("untrust") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": False}), s3.get("untrust"))
-    check(f"{label}: control: 500 ms after the notice left, a click trusts",
-          s3.get("end") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True}), s3.get("end"))
+    trusts = ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True})
+    untrusts = ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": False})
+    for key, what in [("entering", "entering the address field"), ("typing", "typing in it"), ("leaving", "leaving it")]:
+        check(f"{label}: the user's own editing doesn't hold the shield: a click just after {what} trusts", s3.get(key) == trusts,
+              s3.get(key))
+    for n in range(1, 6):
+        check(f"{label}: control: untrusting at once ({n})", s3.get(f"untrust {n}") == untrusts, s3.get(f"untrust {n}"))
+    check(f"{label}: control: the notice showed, and the bar confirmed it", s3.get("notice seen") is True, sorted(s3))
+    check(f"{label}: a click just after a notice appears doesn't trust", s3.get("notice") == held_a, s3.get("notice"))
+    check(f"{label}: control: Menu was clicked", s3.get("menu clicked") is True, sorted(s3))
+    check(f"{label}: a notice the user's click hides doesn't hold the shield", s3.get("notice hidden by the user") == trusts,
+          s3.get("notice hidden by the user"))
+    check(f"{label}: control: the notice showed again, and the shield was found",
+          s3.get("notice again seen") is True and s3.get("shield found") is True, sorted(s3))
+    check(f"{label}: the shield's own click over a notice trusts (the notice it hides is the user's doing)",
+          s3.get("shield over a notice") == trusts, s3.get("shield over a notice"))
+    check(f"{label}: control: a notice was sent whose confirmation was ignored", s3.get("unconfirmed sent") is True, sorted(s3))
+    check(f"{label}: until the bar confirms a change, no click trusts, even 1200 ms after it was sent",
+          s3.get("unconfirmed") == held_a, s3.get("unconfirmed"))
+    check(f"{label}: control: the bar confirmed the state sent when it was ready again", s3.get("confirmed again") is True,
+          sorted(s3))
+    check(f"{label}: the hold runs from the confirmation: a click at once is held", s3.get("just confirmed") == held_a,
+          s3.get("just confirmed"))
+    check(f"{label}: ... and one 500 ms after it trusts", s3.get("end") == trusts, s3.get("end"))
+    check(f"{label}: the bar sends no message of its own when the user edits the field (field-changed is gone)",
+          not any(e["event"] == "chrome-message" and e["detail"]["message"].startswith("FieldChanged") for e in ev3),
+          [e["detail"] for e in ev3 if e["event"] == "chrome-message" and "Field" in e["detail"]["message"]])
 
     # Run 2, on the real clock: the page's own 400 ms changes.
     push = "https://public.test:8443/trust-push"

@@ -14,20 +14,29 @@
 //! stripping them can't be made safe without parsing JavaScript (a `/*` or
 //! `//` inside a string would hide the code after it), so a comment that
 //! names a form fails the test rather than code hiding behind a string.
-//! Reading a clock for a timestamp (`SystemTime::now()` in Rust) is not a
-//! wait, and nor is reading the steady clock to compare two moments
-//! (`Instant::now()`, subtracting or comparing `Instant`s and `Duration`s,
-//! `elapsed()`; D138), so the forms are words and types of waiting rather
-//! than every mention of time. A loop whose condition reads a clock is a
-//! wait (a busy wait), and is caught. GLib's one-shot idle callback
-//! (`idle_add_local_once`), which `linux.md` runs once per event, is left
-//! out for the same reason.
 //!
-//! Controls: each form is found where it is written; the test hooks' own
-//! timers in `main.md` are found when they are not left out; and the
-//! content rules' compile (`compile_content_rules` in `linux.md`, the wait
-//! D57 names) is still in the shipped code read, so leaving out too much
-//! can't make the test pass.
+//! Knowing the time is not waiting (D138), but a wait can be written with
+//! nothing but a clock read in a loop, and a loop can be disguised (a
+//! `loop` with a `break`, a block as a `while` condition, a helper
+//! function, an iterator's `take_while`, recursion, an event that sends
+//! itself again). So reading a clock is kept to one small item, reviewed
+//! once: `Clock` and `Moment` in `src/ui.md` (`CLOCK_ITEMS`), which hold no
+//! loop of any kind. Everywhere else the clock's types and reads
+//! (`Instant`, `Duration`, `elapsed`, `duration_since`, `SystemTime`,
+//! `UNIX_EPOCH`) are forms of waiting, as before D138, and a call of
+//! `Clock`'s reads is allowed only in the functions listed in
+//! `CLOCK_READERS`, each of which holds no loop and doesn't call itself or
+//! send an event. Comparing two `Moment`s is allowed anywhere: it reads no
+//! clock. GLib's one-shot idle callback (`idle_add_local_once`), which
+//! `linux.md` runs once per event, is not a wait either.
+//!
+//! Controls: each form is found where it is written; each disguised wait
+//! is caught, written with `Instant` or with `Clock`; a comparison of
+//! moments and a listed read are not; the test hooks' own timers in
+//! `main.md` are found when they are not left out; and the content rules'
+//! compile (`compile_content_rules` in `linux.md`, the wait D57 names) is
+//! still in the shipped code read, so leaving out too much can't make the
+//! test pass.
 
 #[path = "../tangle/tangle.rs"]
 #[allow(dead_code)]
@@ -35,14 +44,13 @@ mod tangle;
 
 use std::path::Path;
 
-/// The forms of waiting on a clock, in Rust or in a page's script.
-const TIMER_FORMS: &[&str] = &[
+/// The forms of waiting, in Rust or in a page's script, anywhere.
+const WAIT_FORMS: &[&str] = &[
     r"(?i)sleep",
     r"(?i)deadline",
     r"(?i)timeout",
     r"(?i)setinterval",
     r"\binterval\s*\(",
-    r"\bwhile\b[^{;]*(Instant\s*::\s*now|\belapsed\b|duration_since|SystemTime\s*::\s*now)",
     r"\bWaitUntil\b",
     r"ControlFlow\s*::\s*Poll\b",
     r"iteration\s*\(\s*false\s*\)",
@@ -55,8 +63,130 @@ const TIMER_FORMS: &[&str] = &[
     r"\bnew\s+Date\b",
 ];
 
-fn timer_forms(code: &str) -> Vec<&'static str> {
-    TIMER_FORMS.iter().copied().filter(|f| regex::Regex::new(f).unwrap().is_match(code)).collect()
+/// The clock's own types and reads, and a way to rename `Clock`: forms of
+/// waiting everywhere but in `CLOCK_ITEMS`.
+const CLOCK_FORMS: &[&str] = &[
+    r"\bInstant\b",
+    r"\bDuration\b",
+    r"\belapsed\b",
+    r"duration_since",
+    r"\bSystemTime\b",
+    r"\bUNIX_EPOCH\b",
+    r"\bClock\s+as\b",
+    r"=\s*Clock\b",
+];
+
+/// Loops of every kind, and what a disguised one is made of: none may be in
+/// the clock's own items, nor in a function that reads it.
+const LOOP_FORMS: &[&str] = &[r"\bloop\b", r"\bwhile\b", r"\bfor\b", r"take_while", r"send_event"];
+
+/// A read of the clock (D138), through `Clock`.
+const CLOCK_READ: &str = r"\bClock\s*::\s*(now|unix_nanos|unix_secs)\b";
+
+/// The one item that reads the clock: its types, by source.
+const CLOCK_ITEMS: &[(&str, &str)] = &[("src/ui.md", "Clock"), ("src/ui.md", "Moment")];
+
+/// The functions that may read the clock (`CLOCK_READ`), by source: each is
+/// reviewed, and holds no loop (`LOOP_FORMS`) and doesn't call itself.
+const CLOCK_READERS: &[(&str, &str)] = &[
+    ("src/main.md", "toggle_trust"),
+    ("src/main.md", "bar_shown"),
+    ("src/ui.md", "set_aside"),
+    ("src/testlog.md", "write"),
+];
+
+fn forms_in(code: &str, forms: &[&'static str]) -> Vec<&'static str> {
+    forms.iter().copied().filter(|f| regex::Regex::new(f).unwrap().is_match(code)).collect()
+}
+
+fn all_forms() -> Vec<&'static str> {
+    WAIT_FORMS.iter().chain(CLOCK_FORMS).copied().collect()
+}
+
+/// Whether an item is one of the clock's own (`CLOCK_ITEMS`): its struct,
+/// or an inherent impl of it.
+fn is_clock_item(rel: &str, item: &syn::Item) -> bool {
+    let name = match item {
+        syn::Item::Struct(s) => s.ident.to_string(),
+        syn::Item::Impl(i) if i.trait_.is_none() => match &*i.self_ty {
+            syn::Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default(),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    CLOCK_ITEMS.iter().any(|(r, n)| *r == rel && *n == name)
+}
+
+/// The functions of an item, each by name with its tokens; anything else
+/// (a const, a static, a struct) is one unnamed piece. A module's items are
+/// its own pieces.
+fn pieces(item: &syn::Item) -> Vec<(String, String)> {
+    use quote::ToTokens;
+    match item {
+        syn::Item::Fn(f) => vec![(f.sig.ident.to_string(), f.to_token_stream().to_string())],
+        syn::Item::Impl(i) => i
+            .items
+            .iter()
+            .map(|it| match it {
+                syn::ImplItem::Fn(f) => (f.sig.ident.to_string(), f.to_token_stream().to_string()),
+                other => (String::new(), other.to_token_stream().to_string()),
+            })
+            .collect(),
+        syn::Item::Mod(m) => m.content.iter().flat_map(|(_, items)| items.iter().flat_map(pieces)).collect(),
+        other => vec![(String::new(), other.to_token_stream().to_string())],
+    }
+}
+
+/// What in this Rust (from source `rel`) is a wait, each as a line: a wait
+/// form anywhere; in the clock's items, a loop; elsewhere a clock form,
+/// and a clock read outside the listed readers, or in one that loops or
+/// calls itself. With `shipped`, the items the shipped browser doesn't
+/// hold are left out.
+fn waits_in_rust(rel: &str, code: &str, shipped: bool) -> Vec<String> {
+    use quote::ToTokens;
+    let file = syn::parse_file(code).unwrap_or_else(|e| panic!("{rel} parses: {e}"));
+    let read = regex::Regex::new(CLOCK_READ).unwrap();
+    let mut out = Vec::new();
+    for item in file.items.iter().filter(|item| !shipped || !not_shipped(attrs(item))) {
+        let tokens = item.to_token_stream().to_string();
+        let waits = forms_in(&tokens, WAIT_FORMS);
+        if !waits.is_empty() {
+            out.push(format!("{rel}: {waits:?}"));
+        }
+        if is_clock_item(rel, item) {
+            let loops = forms_in(&tokens, LOOP_FORMS);
+            if !loops.is_empty() {
+                out.push(format!("{rel}: the clock's own item holds a loop: {loops:?}"));
+            }
+            continue;
+        }
+        let clock = forms_in(&tokens, CLOCK_FORMS);
+        if !clock.is_empty() {
+            out.push(format!("{rel}: the clock outside its item: {clock:?}"));
+        }
+        for (name, body) in pieces(item) {
+            if !read.is_match(&body) {
+                continue;
+            }
+            if !CLOCK_READERS.iter().any(|(r, n)| *r == rel && *n == name) {
+                out.push(format!("{rel}: {name:?} reads the clock and isn't a listed reader"));
+                continue;
+            }
+            let loops = forms_in(&body, LOOP_FORMS);
+            let calls_itself = regex::Regex::new(&format!(r"\b{name}\s*\(")).unwrap().find_iter(&body).count() > 1;
+            if !loops.is_empty() || calls_itself {
+                out.push(format!("{rel}: the reader {name} loops or calls itself: {loops:?}"));
+            }
+        }
+    }
+    out
+}
+
+/// A Markdown source tangled to Rust.
+fn tangled(rel: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let md = std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
+    tangle::tangle_file(Path::new(rel), &md, None).unwrap_or_else(|e| panic!("{rel} tangles: {e}")).0
 }
 
 /// Whether an item is left out of the shipped browser.
@@ -145,28 +275,66 @@ fn product_sources() -> Vec<String> {
 
 #[test]
 fn the_timer_search_finds_each_form_and_leaves_out_what_isnt_shipped() {
-    let snippet = "std::thread::sleep(d); deadline; recv_timeout; setTimeout(f); \
-                   setInterval(f); tokio::time::interval(d); while Instant :: now () < t {} ControlFlow::WaitUntil(t); ControlFlow::Poll; context.iteration(false); \
-                   std::hint::spin_loop(); std::thread::yield_now(); requestAnimationFrame(f); requestIdleCallback(f); \
-                   while (Date.now() < t) {} performance.now(); new Date()";
-    assert_eq!(timer_forms(snippet), TIMER_FORMS, "control: every form is found in a snippet that has it");
-    assert_eq!(timer_forms("SystemTime::now().duration_since(UNIX_EPOCH); iteration(true); glib::idle_add_local_once(f)"), Vec::<&str>::new(),
-               "control: a timestamp, a blocking iteration and a one-shot idle callback are not waits on a clock");
-    let compare = "const HOLD: Duration = Duration::from_millis(500); let t: Instant = Instant::now(); \
-                   if now.saturating_duration_since(t) >= HOLD { } let late = t.elapsed() > HOLD; let d = Instant::now() - t; \
-                   if Instant::now() >= t + HOLD { }";
-    assert_eq!(timer_forms(compare), Vec::<&str>::new(),
-               "control: reading the steady clock to compare two moments is not a wait (D138)");
-    for wait in ["while Instant :: now () < t { }", "while t . elapsed () < HOLD { }", "while now . duration_since (t) < d { }",
-                 "while SystemTime :: now () < t { }", "std :: thread :: sleep (HOLD)", "rx . recv_timeout (HOLD)",
-                 "glib :: timeout_add_local (HOLD , f)", "ControlFlow :: WaitUntil (Instant :: now () + HOLD)",
-                 "std :: thread :: park_timeout (HOLD)", "tokio :: time :: interval (HOLD)"] {
-        assert!(!timer_forms(wait).is_empty(), "control: a wait is still caught: {wait}");
-    }
-    assert!(!timer_forms(&rust_of("src/main.md", false)).is_empty(),
+    let snippet = "std::thread::sleep(d); deadline; recv_timeout; setTimeout(f); setInterval(f); tokio::time::interval(d); \
+                   ControlFlow::WaitUntil(t); ControlFlow::Poll; context.iteration(false); std::hint::spin_loop(); \
+                   std::thread::yield_now(); requestAnimationFrame(f); requestIdleCallback(f); while (Date.now() < t) {} \
+                   performance.now(); new Date(); let t: Instant; let d: Duration; x.elapsed(); a.duration_since(b); \
+                   SystemTime::now(); UNIX_EPOCH; use ui::Clock as C; type C = Clock;";
+    assert_eq!(forms_in(snippet, &all_forms()), all_forms(), "control: every form is found in a snippet that has it");
+    assert_eq!(forms_in("iteration(true); glib::idle_add_local_once(f)", &all_forms()), Vec::<&str>::new(),
+               "control: a blocking iteration and a one-shot idle callback are not waits on a clock");
+    assert!(!waits_in_rust("src/main.md", &tangled("src/main.md"), false).is_empty(),
             "control: main.md's test hooks hold timers, found when they are not left out");
     assert!(rust_of("src/wrapper/linux.md", true).contains("webkit_user_content_filter_store_save"),
             "control: the content rules' compile is in the shipped code read");
+}
+
+/// The disguised busy waits a reviewer wrote past round 3's check, each
+/// written with `Instant` and with `Clock`, by what disguises it.
+const DISGUISED_WAITS: &[(&str, &str)] = &[
+    ("loop and break", "fn f(t: Instant) { loop { if Instant::now() >= t { break; } } }"),
+    ("a block as a while condition", "fn f(t: Instant) { while { let n = Instant::now(); n < t } {} }"),
+    ("a helper function", "fn not_yet(t: Instant) -> bool { Instant::now() < t } fn f(t: Instant) { while not_yet(t) {} }"),
+    ("take_while", "fn f(t: Instant) { std::iter::repeat(()).take_while(|_| Instant::now() < t).count(); }"),
+    ("recursion", "fn f(t: Instant) { if Instant::now() < t { f(t) } }"),
+    ("an event sent again", "impl Browser { fn handle(&mut self, t: Instant) { if Instant::now() < t { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
+    ("loop and break, by Clock", "fn f(t: Moment) { loop { if Clock::now().millis_since(t) >= 500 { break; } } }"),
+    ("a block as a while condition, by Clock", "fn f(t: Moment) { while { let n = Clock::now(); n.millis_since(t) < 500 } {} }"),
+    ("a helper function, by Clock", "fn not_yet(t: Moment) -> bool { Clock::now().millis_since(t) < 500 } fn f(t: Moment) { while not_yet(t) {} }"),
+    ("take_while, by Clock", "fn f(t: Moment) { std::iter::repeat(()).take_while(|_| Clock::now().millis_since(t) < 500).count(); }"),
+    ("recursion, by Clock", "fn f(t: Moment) { if Clock::now().millis_since(t) < 500 { f(t) } }"),
+    ("an event sent again, by Clock", "impl Browser { fn handle(&mut self, t: Moment) { if Clock::now().millis_since(t) < 500 { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
+    ("a listed reader that loops", "impl Browser { fn toggle_trust(&mut self, t: Moment) { loop { if Clock::now().millis_since(t) >= 500 { break; } } } }"),
+    ("a listed reader that calls itself", "impl Browser { fn toggle_trust(&mut self, t: Moment) { if Clock::now().millis_since(t) < 500 { self.toggle_trust(t) } } }"),
+    ("a listed reader that resends an event", "impl Browser { fn bar_shown(&mut self, t: Moment) { if Clock::now().millis_since(t) < 500 { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
+    ("Clock renamed", "use untitled::ui::Clock as C; fn f(t: Moment) { loop { if C::now().millis_since(t) >= 500 { break; } } }"),
+];
+
+#[test]
+fn every_disguised_wait_is_caught() {
+    for (what, code) in DISGUISED_WAITS {
+        assert!(!waits_in_rust("src/main.md", code, true).is_empty(), "control: a disguised wait is caught: {what}: {code}");
+    }
+    let clock_loops = "impl Clock { pub fn now() -> Moment { loop { break Moment(Instant::now()); } } }";
+    assert!(!waits_in_rust("src/ui.md", clock_loops, true).is_empty(), "control: a loop in the clock's own item is caught");
+    let clock_elsewhere = "impl Clock { pub fn now() -> Moment { Moment(Instant::now()) } }";
+    assert!(!waits_in_rust("src/main.md", clock_elsewhere, true).is_empty(),
+            "control: an item named Clock outside src/ui.md is not the clock's item");
+}
+
+#[test]
+fn knowing_the_time_is_not_a_wait() {
+    let clock = "pub struct Moment(std::time::Instant); \
+                 impl Clock { pub fn now() -> Moment { Moment(std::time::Instant::now()) } } \
+                 impl Moment { pub fn millis_since(self, earlier: Moment) -> u64 { \
+                     self.0.saturating_duration_since(earlier.0).as_millis() as u64 } }";
+    assert_eq!(waits_in_rust("src/ui.md", clock, true), Vec::<String>::new(), "control: the clock's own item reads the clock");
+    let compare = "impl TrustHold { pub fn may_trust(&self, now: Moment) -> bool { now.millis_since(self.at) >= TRUST_HOLD_MS } }";
+    assert_eq!(waits_in_rust("src/ui.md", compare, true), Vec::<String>::new(), "control: comparing two moments reads no clock");
+    let reader = "impl Browser { fn toggle_trust(&mut self) { if self.hold.may_trust(ui::Clock::now()) { self.trust(); } } }";
+    assert_eq!(waits_in_rust("src/main.md", reader, true), Vec::<String>::new(), "control: a listed reader may read the clock");
+    let unlisted = "impl Browser { fn other(&mut self) { let _ = ui::Clock::now(); } }";
+    assert!(!waits_in_rust("src/main.md", unlisted, true).is_empty(), "control: an unlisted reader is caught");
 }
 
 #[test]
@@ -176,10 +344,20 @@ fn the_shipped_browser_waits_without_a_clock() {
                  "assets/terminal/terminal.html"] {
         assert!(sources.iter().any(|s| s == want), "control: {want} is among the product sources: {sources:?}");
     }
-    let hits: Vec<(String, Vec<&str>)> = sources
+    let hits: Vec<String> = sources
         .iter()
-        .map(|s| (s.clone(), timer_forms(&if s.ends_with(".md") { rust_of(s, true) } else { page_of(s) })))
-        .filter(|(_, forms)| !forms.is_empty())
+        .flat_map(|s| {
+            if s.ends_with(".md") {
+                waits_in_rust(s, &tangled(s), true)
+            } else {
+                let forms = forms_in(&page_of(s), WAIT_FORMS);
+                if forms.is_empty() { vec![] } else { vec![format!("{s}: {forms:?}")] }
+            }
+        })
         .collect();
-    assert!(hits.is_empty(), "the shipped browser waits on a clock: {hits:?}");
+    assert!(hits.is_empty(), "the shipped browser waits on a clock: {hits:#?}");
+    let ui = tangled("src/ui.md");
+    for (_, name) in CLOCK_ITEMS {
+        assert!(ui.contains(&format!("struct {name}")), "control: the clock's item {name} is in src/ui.md");
+    }
 }
