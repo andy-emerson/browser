@@ -4185,11 +4185,28 @@ def scenario_outside_drops():
                 wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 4,
                            "the page to report the four drops")
                 # D144: the link again, the last drop, so a mark of it (if
-                # any) is left; then a click on the page's own link to the
-                # same address (at the page's top left) must still open it.
+                # any) is left; then the keyboard (Tab to the page's own
+                # link to the same address, Return) must still open it.
+                # Back to the page, the link dropped once more, and a
+                # click on the page's own link must open it too.
+                link = "https://example.invalid/outside"
                 drags("page-again", 300, 600, kinds=("link",))
                 wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 5,
                            "the page to report the link dropped again")
+                seen["e1_keys"] = time.time()
+                xdo("key", "Tab")
+                xdo("key", "Return")
+                wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == link,
+                         "e1 to open its own link, by the keyboard", after=seen["e1_keys"])
+                seen["e1_back"] = time.time()
+                handled(st, "bar", {"type": "back"})
+                wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                         and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "http://localhost:8080/drop-target",
+                         "e1 back at /drop-target", after=seen["e1_back"])
+                drags("page-again", 300, 600, kinds=("link",))
+                wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 6,
+                           "the page to report the link dropped a third time")
                 seen["e1_click"] = time.time()
                 xdo("mousemove", *map(str, to(100, 44 + 30)), "click", "1")
                 wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
@@ -4380,6 +4397,7 @@ def scenario_outside_drops():
            ("launcher-address", "address"), ("launcher-folder", "folder"), ("launcher-refused", "text"),
            ("launcher-refused", "js"), ("launcher-refused", "long")]
     want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
+    want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
     check("outside drops: control: all twenty-nine drags were made (text, a file URI, a link and a native file onto "
           "each trusted view, onto a page with a drop zone, then the link again, and one without; the native file, "
           "three files, a link, an address, a folder, and three to refuse onto launchers)",
@@ -4387,7 +4405,7 @@ def scenario_outside_drops():
     check("outside drops: control: the source saw each drag end, of the item meant (text, file URI, link, native file)",
           [i for i, _ in ends] == [item_ids[k] for _, k in names], (ends, names))
     check("outside drops: control: the text, the file URI and the link dragged onto a web page reached it",
-          len(drops) == 5 and drops[0].get("text") == "outside-text"
+          len(drops) == 6 and drops[0].get("text") == "outside-text"
           and all("text/uri-list" in d.get("types", "").split(",") for d in drops[1:3]), drops)
     # The claim (T8, D7, D45): our own views refuse.
     # (The address typed on purpose after the drops on /drop-none is left out.)
@@ -4410,7 +4428,7 @@ def scenario_outside_drops():
     # macOS only (D143): WebKitGTK gives no page a dropped file (see the
     # note above DROPPED_TITLE), which is the engine's, followed. On Linux
     # what the page saw is reported instead.
-    file_drop = drops[3] if len(drops) == 5 else {}
+    file_drop = drops[3] if len(drops) == 6 else {}
     if sys.platform == "darwin":
         check("T4: a native file dropped on a page that takes drops reaches it as a file, by its name and size",
               file_drop.get("files") == f"{dropped.name}:{dropped_size}", (file_drop, f"{dropped.name}:{dropped_size}"))
@@ -4419,13 +4437,20 @@ def scenario_outside_drops():
               f"T4: a native file dropped on a page that takes drops reaches it as a file; the page saw {file_drop}")
     page_t0 = window.get("page/text", (None,))[0]
     e1_click = seen.get("e1_click")
-    e1_after = [e["detail"] for e in ev if page_t0 is not None and e1_click is not None and page_t0 <= e["t"] < e1_click
+    e1_keys, e1_back = seen.get("e1_keys"), seen.get("e1_back")
+    e1_after = [e["detail"] for e in ev if page_t0 is not None and e1_keys is not None and page_t0 <= e["t"] < e1_keys
                 and e["event"] in ("page-load", "navigation") and e["detail"].get("entry") == "e1"]
-    check("T4: the page that takes drops stays: no load or navigation of e1 from its first drop to the click",
-          page_t0 is not None and e1_click is not None and e1_after == [], e1_after)
+    check("T4: the page that takes drops stays: no load or navigation of e1 from its first drop to the keys",
+          page_t0 is not None and e1_keys is not None and e1_after == [], e1_after)
     check("T4: the page that takes drops gets the link dropped again (D144: its drop isn't stopped)",
-          len(drops) == 5 and "text/uri-list" in drops[4].get("types", "").split(","), drops)
+          len(drops) == 6 and all("text/uri-list" in d.get("types", "").split(",") for d in drops[4:]), drops)
     link = "https://example.invalid/outside"
+    e1_keyed = [e["detail"] for e in ev if e1_keys is not None and e1_back is not None and e1_keys <= e["t"] < e1_back
+                and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation")]
+    check("T4: after the link was dropped on the page that takes drops, Tab and Return on its own link to the same "
+          "address still open it (a key press ends the mark, as a click does)",
+          {"entry": "e1", "url": link, "decision": "Allow"} in e1_keyed
+          and any(d.get("started") is True and d.get("url") == link for d in e1_keyed), e1_keyed)
     e1_clicked = [e["detail"] for e in ev if e1_click is not None and e["t"] >= e1_click
                   and e["detail"].get("entry") == "e1" and e["event"] in ("page-load", "navigation")]
     check("T4: after the link was dropped on the page that takes drops, a click on its own link to the same address "
