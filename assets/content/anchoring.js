@@ -57,27 +57,35 @@
   };
   const frameElement = (el) => el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement
     || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement;
-  // The user's own wheel or key is an action that lasts until it ends: a
-  // key at its keyup, unless it began a scroll, and a wheel at once if it
-  // can scroll nothing; a scroll they began ends at its scrollend. Then
+  // The user's own action that moves things under a still pointer is a
+  // scroll they start: a wheel turn, or a scrolling key, that something it
+  // is over (a scrolling element, or the page) can take in its direction,
+  // and that the page doesn't cancel. From then (expecting) the first
+  // scroll event begins it (scrolling), and its scrollend ends it: then
   // what is under the pointer is taken once, at the pointer's place, and
-  // learning stops again. Moving or pressing ends the action too (the
-  // move teaches as any move does). A scroll the page makes is no action.
-  let acting = false;
+  // learning stops again. A move or a press during the scroll ends
+  // nothing of it (the move teaches as any move does); before any scroll
+  // has begun, it ends the expecting, since nothing began. A wheel or a
+  // key that scrolls nothing teaches nothing, since nothing moved; nor
+  // does a scroll the page makes itself, a key held through it included.
+  let expecting = false;
   let scrolling = false;
   const retake = () => {
     if (sx !== null && !away) take(document.elementFromPoint(cx, cy));
   };
   const done = () => {
-    acting = false;
+    expecting = false;
     scrolling = false;
     retake();
+  };
+  const settle = () => {
+    if (!scrolling) expecting = false;
   };
   const learn = (e) => {
     cx = e.clientX;
     cy = e.clientY;
     if (e.screenX === sx && e.screenY === sy && !away) return;
-    acting = false;
+    settle();
     const placeOnly = away;
     sx = e.screenX;
     sy = e.screenY;
@@ -92,36 +100,51 @@
     away = true;
     take(null);
   });
-  // Whether a wheel turn can scroll anything: an element it is over that
-  // scrolls, or the page, with room left in the turn's direction.
-  const room = (top, left, height, width, viewH, viewW, e) =>
-    (e.deltaY > 0 && top + viewH < height - 1) || (e.deltaY < 0 && top > 0)
-    || (e.deltaX > 0 && left + viewW < width - 1) || (e.deltaX < 0 && left > 0);
-  const canScroll = (e) => {
-    for (let el = e.target instanceof Element ? e.target : null; el && el !== document.body && el !== document.documentElement;
+  // Whether a turn (dx, dy) can scroll anything: an element from `from`
+  // out that scrolls on that axis (overflow-x for a sideways turn,
+  // overflow-y otherwise), or the page, with room left in its direction.
+  const room = (pos, size, view, d) => (d > 0 && pos + view < size - 1) || (d < 0 && pos > 0);
+  const scrollsOn = (el, axis) => ['auto', 'scroll', 'overlay'].includes(getComputedStyle(el)[axis]);
+  const canScroll = (from, dx, dy) => {
+    for (let el = from instanceof Element ? from : null; el && el !== document.body && el !== document.documentElement;
       el = el.parentElement) {
-      if (['auto', 'scroll', 'overlay'].includes(getComputedStyle(el).overflowY)
-        && room(el.scrollTop, el.scrollLeft, el.scrollHeight, el.scrollWidth, el.clientHeight, el.clientWidth, e)) return true;
+      if ((dy && scrollsOn(el, 'overflowY') && room(el.scrollTop, el.scrollHeight, el.clientHeight, dy))
+        || (dx && scrollsOn(el, 'overflowX') && room(el.scrollLeft, el.scrollWidth, el.clientWidth, dx))) return true;
     }
     const page = document.scrollingElement || document.documentElement;
-    return room(window.scrollY, window.scrollX, page.scrollHeight, page.scrollWidth, window.innerHeight, window.innerWidth, e);
+    return (dy && room(window.scrollY, page.scrollHeight, window.innerHeight, dy))
+      || (dx && room(window.scrollX, page.scrollWidth, window.innerWidth, dx));
   };
-  listen('wheel', (e) => {
-    if (!e.isTrusted) return;
-    if (canScroll(e)) acting = true;
-    else if (!scrolling) done();
-  });
+  // The keys that scroll, by direction; not in a field, where they edit,
+  // nor Space on a button, which presses it.
+  const keyTurn = { PageDown: [0, 1], ' ': [0, 1], ArrowDown: [0, 1], End: [0, 1], PageUp: [0, -1], ArrowUp: [0, -1],
+    Home: [0, -1], ArrowRight: [1, 0], ArrowLeft: [-1, 0] };
+  const editing = (el, key) => el instanceof Element
+    && el.closest(key === ' ' ? 'input, textarea, select, [contenteditable], button, summary' : 'input, textarea, select, [contenteditable]') !== null;
+  // Whether the page cancels the event is known only once its own
+  // listeners have run: a listener added during the capture phase runs
+  // in the window's bubble phase after every one the page had, and looks
+  // only at the event it was added for.
+  const unlessCancelled = (e) => {
+    window.addEventListener(e.type, (later) => {
+      if (later === e && e.defaultPrevented) settle();
+    }, { once: true });
+  };
+  const start = (e, dx, dy) => {
+    if (!e.isTrusted || scrolling || !canScroll(e.target, dx, dy)) return;
+    expecting = true;
+    unlessCancelled(e);
+  };
+  listen('wheel', (e) => start(e, Math.sign(e.deltaX), Math.sign(e.deltaY)));
   listen('keydown', (e) => {
-    if (e.isTrusted) acting = true;
-  });
-  listen('keyup', (e) => {
-    if (e.isTrusted && acting && !scrolling) done();
+    const turn = keyTurn[e.key];
+    if (turn && !editing(e.target, e.key)) start(e, turn[0], turn[1]);
   });
   listen('scroll', () => {
-    if (acting) scrolling = true;
+    if (expecting) scrolling = true;
   });
   listen('scrollend', () => {
-    if (acting && scrolling) done();
+    if (scrolling) done();
   });
   // A stopped press still gives the page user activation, which the
   // engine grants before any listener runs. A detached input's
@@ -158,8 +181,7 @@
     if (!e.isTrusted) return;
     if (e.type === 'pointerdown' || e.type === 'mousedown') {
       pressed = e.target === under && same();
-      acting = false;
-      scrolling = false;
+      settle();
     }
     if (e.target !== under || !same()) stop(e);
   };

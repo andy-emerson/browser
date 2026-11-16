@@ -677,14 +677,26 @@ through.
   in (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
   `summary`, `form`, itself among them): a page that wraps it in a new
   link or form changes those.
-- The user's own trusted `wheel` or `keydown` is an action that lasts
-  until it ends: a key at its `keyup`, unless it began a scroll; a wheel
-  at once, if nothing it is over can scroll in its direction (no
-  scrolling element, nor the page, has room left); a scroll either began
-  at its `scrollend`. Then what is under the pointer is taken once, at
-  the pointer's place (`elementFromPoint`), and learning stops again.
-  Moving or pressing ends the action too. A scroll the page makes itself
-  is no action, and teaches nothing.
+- The user's own action that moves things under a still pointer is a
+  scroll they start: a trusted `wheel` turn, or a scrolling key (Page
+  Up or Down, the arrows, Home, End, Space; not in a field, nor Space on a
+  button), that something it is over can take in its direction (a
+  scrolling element whose `overflow-x` or `overflow-y`, by the turn's
+  axis, lets it scroll, or the page, with room left), and that the page
+  doesn't cancel. Whether the page cancels it is known only after the
+  page's own listeners: a listener the script adds while the event is in
+  its capture phase runs in the window's bubble phase after every one the
+  page had, and looks only at that event. The first `scroll` then begins
+  the action, and its `scrollend` ends it: what is under the pointer is
+  taken once, at the pointer's place (`elementFromPoint`), and learning
+  stops again. A move or a press during that scroll ends nothing of it;
+  before any scroll has begun, it ends the waiting, since nothing began.
+  A wheel turn or a key that scrolls nothing teaches nothing, since
+  nothing moved; nor does a scroll the page makes itself, one made while
+  a key is held among them. (The anchoring scenario checks a move during
+  the user's scroll in a simulation, `/anchor-sim`, which runs this
+  script against stand-in events: WebKit gives the page no pointer
+  motion while a wheel scroll it runs goes on.)
 - A press, a release or a context menu from the pointer (`pointerdown`,
   `mousedown`, `pointerup`, `mouseup`, `contextmenu`) lands only on that
   element, still in the same links and buttons. A click (`click`,
@@ -708,11 +720,10 @@ stopped until the pointer moves; so is the first click in a document the
 pointer came into in a single motion (WebKit merges motions that come
 faster than the page takes them, so a quick move can arrive as one), and
 in a menu the page shows on hover under a still pointer, which takes one
-small move before a click. A key's scroll that begins only after its
-`keyup` (a key released at once) isn't the user's action, so a click after
-it waits for a move. A wheel turn the page cancels (`preventDefault`) but
-that could have scrolled leaves the action open until a move, a press or
-the next `scrollend`, the page's own among them. And a change of an
+small move before a click. Between the user's scrolling key or wheel
+turn and the first `scroll` it makes, a scroll the page makes is taken as
+the user's; so is one the page makes during the user's scroll. And a
+change of an
 element's own link or handlers, with the element and its links, buttons
 and forms the same, still gets the click (the Human to rule).
 
