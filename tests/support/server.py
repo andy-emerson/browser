@@ -615,6 +615,12 @@ def make_handler(port):
                           file is `noise(size)` instead of `fill` repeated:
                           bytes that don't compress, so the compressed
                           length is larger than the file.
+            /dl/trickle   1024 bytes of the promised `size` every 50 ms
+                          (the server's own pace) until the harness asks for
+                          /dl/release?gate=<gate>, then the rest: a download
+                          whose progress keeps changing while the list is
+                          clicked. It stops when the browser closes the
+                          connection.
             /dl/release   lets /dl/slow?gate=<gate> go on."""
             from urllib.parse import parse_qs, quote, urlsplit
             q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
@@ -652,6 +658,19 @@ def make_handler(port):
             self.end_headers()
             if path == "/dl/file":
                 self.wfile.write(body)
+                return
+            if path == "/dl/trickle":
+                import time as _time
+                gate, sent = download_gate(q.get("gate", "")), 0
+                try:
+                    while sent < size and not gate.is_set():
+                        self.wfile.write(body[sent:sent + 1024])
+                        self.wfile.flush()
+                        sent += 1024
+                        gate.wait(0.05)
+                    self.wfile.write(body[sent:])
+                except OSError:
+                    pass
                 return
             ok = True
             try:

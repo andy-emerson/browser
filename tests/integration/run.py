@@ -7013,6 +7013,33 @@ def scenario_downloads():
         wait_server(lambda p: p.startswith("/dl/ended?gate=cancel"), "the cancelled response to be over")
         out["cancel-id"] = part and part.get("id")
         DL_SEEN.add(out["cancel-id"])
+        # 5b. Cancel by a real click on the list's Cancel button
+        # (data-ub="cancel-<id>"), while the download's progress keeps
+        # changing: the button is pressed, the list is shown a new state,
+        # and only then released, so a list that rebuilt its rows would lose
+        # the click.
+        t = st.send("bar", {"type": "navigate", "input": dl_url("trickle", "trickle.bin", 4 << 20, "T", gate="click")})
+        tp = dl_latest(lambda i: i.get("name") == "trickle.bin" and i.get("state") == "running"
+                       and isinstance(i.get("received"), int) and i["received"] > 0, "the trickling download", after=t)
+        if tp:
+            out["click-id"] = tp.get("id")
+            DL_SEEN.add(tp.get("id"))
+            r = (bar_items(st, "the trickling download's row") or {}).get(f"cancel-{tp.get('id')}")
+            out["click-button"] = r
+            if r and r[1] is True:
+                x, y = int(r[0][0] + r[0][2] / 2), int(r[0][1] + r[0][3] / 2)
+                xdo("mousemove", "--window", wid, str(x), str(y))
+                t = time.time()
+                xdo("mousedown", "1")
+                got = tp.get("received")
+                logged(lambda e: e["event"] == "downloads" and any(
+                    i.get("id") == tp.get("id") and (i.get("received") or 0) > got for i in dl_items(e["detail"])),
+                    "the list shown new progress while the button is held", after=t)
+                xdo("mouseup", "1")
+                xdo("mousemove", "--window", wid, "600", "500")
+                out["click-cancelled"] = dl_latest(lambda i: i.get("id") == tp.get("id")
+                                                   and i.get("state") == "cancelled", "the clicked download cancelled")
+        direct_get("https://public.test:8443/dl/release?gate=click")
         # 6. A download that fails.
         out["items"]["broken"] = download(st, dl_url("broken", "broken.bin", 100000, "F", first=20000),
                                           "a download cut off", end=("failed",))
@@ -7078,8 +7105,8 @@ def scenario_downloads():
         for i in dl_items(d):
             if i.get("id") not in started:
                 started.append(i.get("id"))
-    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + len(long) + 5}), newest first",
-          len(started) == 3 + len(hostile) + len(long) + 5 and [i.get("id") for i in items] == started[::-1],
+    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + len(long) + 6}), newest first",
+          len(started) == 3 + len(hostile) + len(long) + 6 and [i.get("id") for i in items] == started[::-1],
           ([i.get("name") for i in items], started))
     part = out.get("part") or {}
     check(f"{label}: progress: a running download shows bytes received part way, of its total",
@@ -7143,6 +7170,10 @@ def scenario_downloads():
     check(f"{label}: cancel: it stays cancelled after the server sends the rest", ends == ["cancelled"], ends)
     check(f"{label}: cancel: the file is not there whole",
           file_text(folder / "cancel.bin") != dl_body("C", SLOW), (folder / "cancel.bin").exists())
+    check(f"{label}: cancel by a real click: the list's Cancel button is there and visible",
+          bool(out.get("click-button")) and out["click-button"][1] is True, out.get("click-button"))
+    check(f"{label}: cancel by a real click: pressed while the progress changes, the download is cancelled",
+          bool(out.get("click-cancelled")), out.get("click-cancelled"))
     broken = out["items"].get("broken") or {}
     check(f"{label}: a download cut off is listed failed", broken.get("state") == "failed", broken)
     gz = out["items"].get("gzip") or {}
@@ -7211,6 +7242,30 @@ def scenario_downloads():
         if setting:
             check(f"{label}: {case}: the missing folder is not created", not (fhome / setting).exists(),
                   (fhome / setting).exists())
+
+    # 10. A download the browser refuses (no Downloads folder can be had: no
+    # XDG setting, and $HOME/Downloads is a file, so it can't be made) is
+    # listed failed, not cancelled: the user didn't cancel it.
+    rhome = WORK / f"dl-refuse-{time.time_ns()}"
+    (rhome / ".config").mkdir(parents=True)
+    (rhome / "Downloads").write_text("not a folder\n")
+    rcwd = WORK / f"dl-refusecwd-{time.time_ns()}"
+    rcwd.mkdir()
+    DL_SEEN.clear()
+    refused = {}
+
+    def refuse(st):
+        if window_id() and bar_ready():
+            refused["item"] = download(st, dl_url("file", "refused.txt", 1500, "R"), "a refused download",
+                                       end=("finished", "failed", "cancelled"))
+    steps_run(None, refuse, cwd=str(rcwd), extra={"HOME": str(rhome)})
+    it = refused.get("item") or {}
+    check(f"{label}: a download the browser refuses (no Downloads folder can be made) is listed failed",
+          it.get("state") == "failed", it)
+    check(f"{label}: a refused download writes nothing, in the working folder or the home folder",
+          list(rcwd.iterdir()) == [] and not [x for x in rhome.rglob("refused*")]
+          and (rhome / "Downloads").read_text() == "not a folder\n",
+          (list(rcwd.iterdir()), [str(x) for x in rhome.rglob("refused*")]))
 
 
 SCENARIOS = {
