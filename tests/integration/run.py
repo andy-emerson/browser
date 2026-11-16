@@ -6740,7 +6740,251 @@ def scenario_permissions():
               sorted(seen["windows"]))
 
 
+# ------------------------------------------------------------ anchoring (D127)
+#
+# M4 T15: while the pointer is over an element of a page, content added or
+# resized above it doesn't move that element on screen: the page scrolls by
+# the same amount. The browser's script runs in the engine's isolated world,
+# with no channel to the browser, and the page can't see it.
+#
+# No new test-log event or hook: everything is measured by the page and
+# reported to the test server (server.py's /anchor page, whose comment lists
+# its reports), and acted on with real X input (xdotool). The harness picks
+# the moment the page changes through the server's holds (/hold/<key>,
+# /release/<key>): the page asks for its hold at load, the harness sees the
+# request in the server's log and releases it once the pointer is where it
+# should be, so every wait is on an event (D91).
+#
+# Geometry: the content view starts below the bar (BAR_HEIGHT, 44 px) at any
+# width of pane, and the page's button spans the view's width at 250..370 px
+# from the page's top, so window point ANCHOR_POINT (x 900, y 44 + 310) is
+# over the button with the page unscrolled. The page reports the pointer's
+# clientY at the button's mouseover, a control that the point is where the
+# harness thinks. ANCHOR_AWAY (x 900, y 22) is on the bar, off the page.
+
+ANCHOR_POINT = (900, 44 + 310)
+ANCHOR_AWAY = (900, 22)
+ANCHOR_SHIFT = 300  # px: the block inserted, or the banner's growth
+ANCHOR_SLACK = 1    # px: getBoundingClientRect's fractions, rounded
+
+
+def anchor_reports(run, what):
+    """The /anchor page's reports anc-<what> for `run`, each its query as a
+    dict, in the order the server got them."""
+    return [q for p, q in reports("anc-") if p == f"/report/anc-{what}" and q.get("run") == run]
+
+
+def anchor_report(run, what, after_n=0):
+    """Waits for the page's report anc-<what> (the (after_n + 1)-th) and
+    returns it; None, with a failed check, if it doesn't come."""
+    got = wait_until(lambda: len(anchor_reports(run, what)) > after_n and anchor_reports(run, what)[after_n],
+                     f"the anchoring page's report {what} ({run})", alive=CURRENT.get("proc"))
+    return got or None
+
+
+def release(run, name):
+    """Answers the page's hold <run>-<name>, once the server has it (the
+    page asked), so the page acts now."""
+    key = f"{run}-{name}"
+    if not wait_server(lambda p: p == f"/hold/{key}", f"the page to ask for its hold {name}"):
+        return False
+    return direct_get(f"http://127.0.0.1:8080/release/{key}")
+
+
+def num(q, k):
+    try:
+        return float(q[k])
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def near(a, b):
+    return a is not None and b is not None and abs(a - b) <= ANCHOR_SLACK
+
+
+def anchor_run(mode, pointer="page", click=True):
+    """One run of /anchor?mode=<mode>. The pointer is moved first onto the
+    bar (so the next move is a real motion into the page whatever the run
+    before left), then, with pointer="page", onto the button
+    (ANCHOR_POINT), and the harness waits for the page's mouseover report.
+    The change: hover-insert makes it itself at that mouseover; the ask-
+    modes are released by the harness then (pointer="bar": with the pointer
+    still on the bar). Once the page reports it settled, the pointer is
+    (again) at ANCHOR_POINT and, with `click`, clicks there once, a real
+    click. Then the page's probe is released and read. Returns what the page
+    reported: {ready, over, settled, click, probe (decoded), scrolls}."""
+    reset_server_log()
+    run = f"{mode}-{pointer}-{time.time_ns()}"
+    got = {}
+
+    def drive():
+        wid = window_id()
+        if not wid or not anchor_report(run, "ready") or not logged(loaded("e1"), "the anchoring page to load"):
+            return
+        got["ready"] = anchor_reports(run, "ready")[0]
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if pointer == "page":
+            xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_POINT))
+            got["over"] = anchor_report(run, "over")
+            if not got["over"]:
+                return
+        if mode.startswith("ask-") and not release(run, "act"):
+            return
+        if mode != "wheel":
+            got["settled"] = anchor_report(run, "settled")
+        if pointer != "page":
+            xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_POINT))
+        if click:
+            xdo("click", "1")
+            got["click"] = anchor_report(run, "click")
+        if mode == "wheel":
+            got.update(wheel(wid, run))
+        if release(run, "probe"):
+            p = anchor_report(run, "probe")
+            try:
+                got["probe"] = json.loads(p["seen"]) if p else None
+            except (KeyError, ValueError):
+                got["probe"] = None
+        got["scrolls"] = anchor_reports(run, "scroll")
+    run_browser(f"https://public.test:8443/anchor?mode={mode}&run={run}", during=drive, stop_after=True)
+    print(f"     (reported) {mode}, pointer on the {pointer}: "
+          + json.dumps({k: v for k, v in got.items() if k != "probe"}))
+    return got
+
+
+def wheel(wid, run):
+    """A real wheel scroll down (three clicks of button 5) with the pointer
+    on the button, then the page's state once the scroll has ended (the
+    engine's scrollend event: WebKitGTK animates a wheel scroll over several
+    frames, and fires scrollend at its end). Returns {wheel_scrolls,
+    measure}."""
+    xdo("click", "--repeat", "3", "5")
+    if not anchor_report(run, "scroll") or not anchor_report(run, "scrollend") or not release(run, "measure"):
+        return {}
+    return {"wheel_scrolls": len(anchor_reports(run, "scroll")), "measure": anchor_report(run, "measure")}
+
+
+def anchored(label, got, shift=ANCHOR_SHIFT):
+    """The checks of a run whose change came above the hovered button."""
+    over, settled, clicked = got.get("over"), got.get("settled"), got.get("click")
+    before = num(over or {}, "top")
+    check(f"anchoring, {label}: control: the pointer reached the button where the harness put it "
+          f"(mouseover at clientY {ANCHOR_POINT[1] - 44}, button top 250, unscrolled)",
+          over is not None and near(num(over, "cy"), ANCHOR_POINT[1] - 44) and near(before, 250)
+          and near(num(over, "sy"), 0), over)
+    check(f"anchoring, {label}: the button stays where it was on screen (its top two frames after the change)",
+          settled is not None and near(num(settled, "top"), before), (over, settled))
+    check(f"anchoring, {label}: the page scrolled by the change's height ({shift} px)",
+          settled is not None and near(num(settled, "sy"), num(over or {}, "sy") + shift if over else None),
+          (over, settled))
+    check(f"anchoring, {label}: a real click at the same spot lands on the button",
+          clicked is not None and clicked.get("on") == "b", clicked)
+    check(f"anchoring, {label}: at the click the button is still where it was",
+          clicked is not None and near(num(clicked, "top"), before), clicked)
+
+
+def unseen(label, got, acted):
+    """The checks that the page can't see or reach the browser's script.
+    `acted`: whether the run's anchoring checks passed; the probe is
+    evidence only once the script has acted while it watched."""
+    p = got.get("probe")
+    check(f"unseen, {label}: control: the page's probe ran, with its traps installed and counting a call",
+          isinstance(p, dict) and len(p.get("installed", [])) >= 20 and p.get("selftest") is True,
+          p and {k: p.get(k) for k in ("installed", "selftest")})
+    if not isinstance(p, dict):
+        return
+    check(f"unseen, {label}: no window.webkit (no message handler reachable), at the first line or later",
+          p.get("webkit") == [False, False], p.get("webkit"))
+    check(f"unseen, {label}: no new names on window (getOwnPropertyNames) or new keys (Object.keys) "
+          "since the page's first line, none gone",
+          p.get("win_new") == [] and p.get("win_keys_new") == [] and p.get("win_gone") == [],
+          {k: p.get(k) for k in ("win_new", "win_keys_new", "win_gone")})
+    check(f"unseen, {label}: no new names on document", p.get("doc_new") == [], p.get("doc_new"))
+    check(f"unseen, {label}: window has the same names as a fresh same-origin frame's window",
+          p.get("frame_extra") == [] and p.get("frame_missing") == [],
+          {k: p.get(k) for k in ("frame_extra", "frame_missing")})
+    check(f"unseen, {label}: the DOM is as the page left it (elements, attributes, style sheets)",
+          p.get("dom_ok") is True, p.get("dom"))
+    check(f"unseen, {label}: none of the page's layout and scroll functions was called by anyone else",
+          p.get("traps") == {}, p.get("traps"))
+    check(f"unseen, {label}: the page saw none of it while the browser anchored",
+          acted and p.get("traps") == {} and p.get("win_new") == [] and p.get("dom_ok") is True,
+          "the run's anchoring checks failed: nothing was anchored for the probe to see" if not acted else p)
+
+
+def anchor_passed(start):
+    return all(ok for name, ok, _ in results[start:] if name.startswith("anchoring,"))
+
+
+def scenario_anchoring():
+    """D127 (M4 T15). Each run is one page load with real X input:
+
+    - insert on hover: the page inserts 300 px above the button in the
+      button's own mouseover: the button stays put on screen, the page
+      scrolls 300 px, a real click at the spot lands on the button; the
+      page can't see the script (unseen, below).
+    - insert on ask: the same insertion, made later, at the harness's
+      release, with the pointer resting on the button.
+    - resize on ask: the banner above the button grows by 300 px.
+    - control, pointer on the bar: the insertion moves the button 300 px
+      down and the click lands on the inserted block, so the checks can see
+      movement.
+    - insert below: a block inserted below the hovered button scrolls
+      nothing.
+    - wheel: a real wheel scroll with the pointer on the button scrolls the
+      page as usual: the button moves up by what the page scrolled.
+
+    unseen: in the hover and ask runs, the page's probe (server.py's
+    /anchor) finds no window.webkit, no new names on window or document,
+    the same names as a fresh frame's window, its DOM as it left it, and
+    none of its trapped layout and scroll functions called by anyone else."""
+    start = len(results)
+    got = anchor_run("hover-insert")
+    anchored("insert on hover", got)
+    unseen("insert on hover", got, anchor_passed(start))
+
+    start = len(results)
+    got = anchor_run("ask-insert")
+    anchored("insert on ask", got)
+    unseen("insert on ask", got, anchor_passed(start))
+
+    start = len(results)
+    got = anchor_run("ask-resize")
+    anchored("resize on ask", got)
+    unseen("resize on ask", got, anchor_passed(start))
+
+    got = anchor_run("ask-insert", pointer="bar")
+    ready, settled, clicked = got.get("ready"), got.get("settled"), got.get("click")
+    check("anchoring control, pointer on the bar: the insertion moves the button down by 300 px",
+          ready is not None and settled is not None
+          and near(num(settled, "top"), num(ready, "top") + ANCHOR_SHIFT) and near(num(settled, "sy"), 0),
+          (ready, settled))
+    check("anchoring control, pointer on the bar: a click at the button's old spot lands on the inserted block",
+          clicked is not None and clicked.get("on") == "ad", clicked)
+
+    got = anchor_run("ask-below")
+    over, settled, clicked = got.get("over"), got.get("settled"), got.get("click")
+    check("anchoring, insert below: control: the pointer reached the button",
+          over is not None and near(num(over, "cy"), ANCHOR_POINT[1] - 44), over)
+    check("anchoring, insert below: the page doesn't scroll and the button stays put",
+          over is not None and settled is not None and near(num(settled, "sy"), num(over, "sy"))
+          and near(num(settled, "top"), num(over, "top")) and got.get("scrolls") == [], (over, settled, got.get("scrolls")))
+    check("anchoring, insert below: the click lands on the button", clicked is not None and clicked.get("on") == "b",
+          clicked)
+
+    got = anchor_run("wheel", click=False)
+    over, m = got.get("over"), got.get("measure")
+    check("anchoring, wheel: control: the pointer reached the button",
+          over is not None and near(num(over, "cy"), ANCHOR_POINT[1] - 44), over)
+    check("anchoring, wheel: a real wheel scroll on the hovered button scrolls the page down",
+          m is not None and (num(m, "sy") or 0) > 0, m)
+    check("anchoring, wheel: the button moves up by what the page scrolled (nothing holds it in place)",
+          over is not None and m is not None and near(num(m, "top"), num(over, "top") - (num(m, "sy") or 0))
+          and near(num(over, "sy"), 0), (over, m))
+
+
 SCENARIOS = {
+    "anchoring": scenario_anchoring,
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,

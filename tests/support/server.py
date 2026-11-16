@@ -28,6 +28,18 @@ BIND = os.environ.get("UB_TEST_BIND", "127.0.0.1")
 CERT = sys.argv[2] if len(sys.argv) > 2 else None
 KEY = sys.argv[3] if len(sys.argv) > 3 else None
 lock = threading.Lock()
+# Holds (/hold/<key>, /release/<key>): a page's request /hold/<key> is
+# answered once the harness asks for /release/<key> (before or after it), so
+# a page can act at a moment the harness chooses, as an event, with no timer
+# in the page. A hold not released within HOLD_FOR seconds is answered
+# "timeout" (the page then acts anyway; its reports show when).
+holds = {}
+HOLD_FOR = 120
+
+
+def hold_event(key):
+    with lock:
+        return holds.setdefault(key, threading.Event())
 
 PIXEL = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -413,6 +425,184 @@ else ask();
 }
 
 
+# The anchoring page (D127, M4 T15). /anchor?mode=<mode>&run=<run>: a long
+# page (5000 px) with, from the top: 150 px of space, a 50 px banner
+# (#banner), an empty slot (#slot), 50 px of space, a full-width button
+# 120 px tall (#b, at 250..370 px in the page), an empty slot (#after), and
+# the rest. What the page does, by mode:
+#   hover-insert  inserts a 300 px block (#ad) into #slot, above the button,
+#                 in the button's first mouseover itself (the attack: the
+#                 page moves the button as the pointer reaches it);
+#   ask-insert    the same insertion, once the harness releases the hold
+#                 /hold/<run>-act (see make_handler);
+#   ask-resize    the banner grows from 50 px to 350 px, on that release;
+#   ask-below     the 300 px block goes into #after, below the button, on it;
+#   wheel         nothing changes; on the release of /hold/<run>-measure the
+#                 page reports its state (anc-measure).
+# Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
+# the viewport, getBoundingClientRect>&sy=<scrollY>&...:
+#   anc-ready     once loaded (after the load event);
+#   anc-over      the button's first mouseover, measured before the page
+#                 changes anything, with the pointer's cx, cy (clientX, Y);
+#   anc-settled   two animation frames after the change (the first
+#                 requestAnimationFrame runs before the frame that lays the
+#                 change out, the second after it), with what=<mode>;
+#   anc-click     every click, in the capture phase, with on=<the target's
+#                 id, or its tag>, cx, cy;
+#   anc-scroll    every scroll event, numbered n;
+#   anc-scrollend every scrollend event, if the engine fires them;
+#   anc-measure   (wheel) two frames after the release of /hold/<run>-measure;
+#   anc-probe     on the release of /hold/<run>-probe: what the page can see
+#                 of a script of the browser's (below), as JSON in `seen`.
+# What anc-probe holds, every field read by the page's own copies of the
+# engine's functions, taken before anything else on the page ran:
+#   webkit        'webkit' in window, at the first line and at the probe
+#                 (a message handler is reached through window.webkit);
+#   win_new, win_keys_new, doc_new: the names on window
+#                 (Object.getOwnPropertyNames), its enumerable keys
+#                 (Object.keys) and the names on document, at the probe but
+#                 not at the page's first line;
+#   win_gone      names at the first line no longer there;
+#   frame_extra   names on window not on a same-origin about:blank iframe's
+#                 window made at the probe (a baseline the browser's script,
+#                 run in top-level pages, wouldn't touch), and frame_missing
+#                 the other way round;
+#   traps         the engine's functions a script in the page's own world
+#                 would use to read layout and scroll, each wrapped at the
+#                 first line so that any call not the page's own is counted
+#                 here by name (installed lists those wrapped; selftest
+#                 that a call through one is counted);
+#   dom           elements, the html, body and button's attributes, style
+#                 sheets and adopted sheets: as the page itself left them
+#                 (dom_ok), with what it found (dom).
+PAGES["/anchor"] = """<!doctype html><title>anchor</title>
+<script>
+(() => {
+const first = { win: Object.getOwnPropertyNames(window), keys: Object.keys(window),
+  doc: Object.getOwnPropertyNames(document), webkit: 'webkit' in window };
+const q = new URLSearchParams(location.search);
+const mode = q.get('mode') || '', run = q.get('run') || '';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
+  gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
+  json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys };
+const traps = {}, installed = [];
+const hit = (n) => { traps[n] = (traps[n] || 0) + 1; };
+const owner = (o, p) => { while (o && !Object.prototype.hasOwnProperty.call(o, p)) o = Object.getPrototypeOf(o); return o; };
+const method = (o, p, label) => {
+  const at = owner(o, p); if (!at) return;
+  const d = Object.getOwnPropertyDescriptor(at, p); if (!d || typeof d.value !== 'function' || !d.configurable) return;
+  const orig = d.value;
+  Object.defineProperty(at, p, { ...d, value: function (...a) { hit(label); return orig.apply(this, a); } });
+  installed.push(label);
+};
+const accessor = (o, p, label) => {
+  const at = owner(o, p); if (!at) return null;
+  const d = Object.getOwnPropertyDescriptor(at, p); if (!d || !d.get || !d.configurable) return null;
+  const nd = { ...d, get: function () { hit(label + '.get'); return d.get.call(this); } };
+  if (d.set) nd.set = function (v) { hit(label + '.set'); return d.set.call(this, v); };
+  Object.defineProperty(at, p, nd);
+  installed.push(label);
+  return d.get;
+};
+const ctor = (p) => {
+  const C = window[p]; if (typeof C !== 'function') return;
+  const W = new Proxy(C, { construct(t, a, nt) { hit(p); return Reflect.construct(t, a, nt); } });
+  const d = Object.getOwnPropertyDescriptor(window, p);
+  if (d && d.configurable) { Object.defineProperty(window, p, { ...d, value: W }); installed.push(p); }
+};
+const syGet = accessor(window, 'scrollY', 'scrollY');
+const sy = () => syGet ? syGet.call(window) : document.documentElement.scrollTop;
+for (const p of ['scrollTo', 'scrollBy', 'scroll', 'requestAnimationFrame', 'getComputedStyle'])
+  method(window, p, 'window.' + p);
+for (const p of ['getBoundingClientRect', 'getClientRects', 'scrollIntoView', 'scrollTo', 'scrollBy', 'scroll'])
+  method(Element.prototype, p, 'Element.' + p);
+for (const p of ['elementFromPoint', 'elementsFromPoint', 'caretPositionFromPoint', 'caretRangeFromPoint'])
+  method(Document.prototype, p, 'Document.' + p);
+method(EventTarget.prototype, 'addEventListener', 'addEventListener');
+for (const p of ['scrollTop', 'scrollLeft', 'scrollHeight', 'clientHeight']) accessor(Element.prototype, p, 'Element.' + p);
+for (const p of ['offsetTop', 'offsetHeight', 'offsetParent']) accessor(HTMLElement.prototype, p, 'HTMLElement.' + p);
+accessor(window, 'pageYOffset', 'pageYOffset');
+accessor(window, 'scrollX', 'scrollX');
+accessor(Document.prototype, 'scrollingElement', 'scrollingElement');
+for (const p of ['ResizeObserver', 'MutationObserver', 'IntersectionObserver']) ctor(p);
+
+const on = (t, e, f, o) => F.add.call(t, e, f, o);
+const btn = () => document.getElementById('b');
+const top = () => Math.round(F.gbcr.call(btn()).top * 100) / 100;
+const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
+  ...(extra || {}) }), { keepalive: true }).catch(() => {});
+const frames = (f) => F.raf(() => F.raf(f));
+const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
+const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
+const change = () => {
+  if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
+  else if (mode === 'ask-resize') document.getElementById('banner').style.height = '350px';
+  else if (mode === 'ask-below') document.getElementById('after').appendChild(block());
+  frames(() => report('settled', { what: mode }));
+};
+const dom = () => {
+  const attrs = (el) => Array.from(el.attributes, (a) => a.name + '=' + a.value).join(' ');
+  return { elements: document.getElementsByTagName('*').length, html: attrs(document.documentElement),
+    body: attrs(document.body), button: attrs(btn()), sheets: document.styleSheets.length,
+    adopted: (document.adoptedStyleSheets || []).length };
+};
+const probe = () => {
+  // The traps' own control: a call through the wrapped function is counted
+  // (and then taken off again).
+  const was = traps['Element.getBoundingClientRect'] || 0;
+  document.body.getBoundingClientRect();
+  const selftest = (traps['Element.getBoundingClientRect'] || 0) === was + 1;
+  if (was) traps['Element.getBoundingClientRect'] = was; else delete traps['Element.getBoundingClientRect'];
+  const now = F.gopn(window), keys = F.keysOf(window), doc = F.gopn(document);
+  const f = document.createElement('iframe');
+  document.body.appendChild(f);
+  const fw = F.gopn(f.contentWindow);
+  f.remove();
+  const d = dom();
+  const added = (mode === 'ask-resize' || mode === 'wheel') ? 0 : 1;
+  const want = { elements: built.elements + added, html: built.html, body: built.body,
+    button: built.button, sheets: built.sheets, adopted: built.adopted };
+  const seen = {
+    webkit: [first.webkit, 'webkit' in window],
+    win_new: now.filter((n) => !first.win.includes(n)), win_gone: first.win.filter((n) => !now.includes(n)),
+    win_keys_new: keys.filter((n) => !first.keys.includes(n)), doc_new: doc.filter((n) => !first.doc.includes(n)),
+    frame_extra: now.filter((n) => !fw.includes(n)), frame_missing: fw.filter((n) => !now.includes(n)),
+    traps, installed, selftest, dom: d, dom_ok: F.json(d) === F.json(want),
+  };
+  report('probe', { seen: F.json(seen) });
+};
+let built = null, overs = 0, scrolls = 0;
+on(document, 'DOMContentLoaded', () => {
+  built = dom();
+  on(btn(), 'mouseover', (e) => {
+    if (overs++) return;
+    report('over', { cx: e.clientX, cy: e.clientY });
+    if (mode === 'hover-insert') change();
+  });
+});
+on(document, 'click', (e) => report('click', { on: e.target.id || e.target.tagName, cx: e.clientX, cy: e.clientY }), true);
+on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
+on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
+on(window, 'load', () => {
+  report('ready');
+  if (mode.startsWith('ask-')) hold('act').then(change);
+  if (mode === 'wheel') hold('measure').then(() => frames(() => report('measure', { n: scrolls })));
+  hold('probe').then(probe);
+});
+})();
+</script>
+<style>
+html, body { margin: 0; }
+body { height: 5000px; background: #fff; font: 16px sans-serif; }
+#banner { height: 50px; background: #0cc; }
+.blk { height: 300px; background: #f0f; }
+#b { display: block; width: 100%; height: 120px; margin: 0; border: 0; background: #0c0; }
+</style>
+<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>
+<div style="height: 50px"></div><button id="b">button</button><div id="after"></div>
+<p>The rest of a long page.</p></body>"""
+
+
 # The public-to-local page: every kind of request a page makes on its own, to
 # every form of local address, over HTTPS (so mixed-content blocking, WebKit's,
 # can't be what refuses them), and the same kinds to a public server as the
@@ -484,6 +674,14 @@ def make_handler(port):
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             path = self.path.split("?")[0]
+            if path.startswith("/hold/"):
+                released = hold_event(path[len("/hold/"):]).wait(HOLD_FOR)
+                self._send(200, "text/plain", b"go" if released else b"timeout")
+                return
+            if path.startswith("/release/"):
+                hold_event(path[len("/release/"):]).set()
+                self._send(200, "text/plain", b"released")
+                return
             if path == "/slow":
                 import time as _t
                 # The subject, not a wait: /slow is a response that takes 2 s,
