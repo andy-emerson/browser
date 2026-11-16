@@ -1159,16 +1159,19 @@ for an address. First the page's block watch is told where it is going
 (`prepare`): an address of the other trust level removes the page showing
 and switches the rules before anything is asked for (D149, "Block
 lists"); the mark comes after, since removing the page may end a load and
-with it a mark.
+with it a mark. Where ending the page takes a commit of its own (macOS),
+the watch loads the address itself once it has, and says so.
 
 ```rust
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.blocking.prepare(url);
+        let load_now = page.blocking.prepare(url);
         page.nav.borrow_mut().user_started();
         page.requested = true;
-        let _ = wrapper::load_url(&page.view, url);
+        if load_now {
+            let _ = wrapper::load_url(&page.view, url);
+        }
     }
 }
 ```

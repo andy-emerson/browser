@@ -715,7 +715,9 @@ untrusted page (D149, A narrowed), and never asks for a page twice:
 - **An address `main.rs` loads** (one typed, or a saved row selected) is
   known before anything is asked for. `prepare` is called first: if the
   address is of the other trust level, the old page is ended, the rules
-  are set for the new one, and then `main.rs` loads it, once. The new page
+  are set for the new one, and then `main.rs` loads it, once (`prepare`
+  returns true: here it always leaves the load to `main.rs`; on macOS it
+  may load the address itself). The new page
   has its own rules from its first request.
 - **Every other page change** (a link, a page's script, back and forward,
   a redirect, a form's POST) is only known to be the main frame's once
@@ -733,6 +735,8 @@ untrusted page (D149, A narrowed), and never asks for a page twice:
 - **A load that ends without a new page** (a download, a 204, a failure)
   leaves the page showing; once the view stops loading, the rules are set
   again for the page it shows.
+- **Back and forward** load the page again: the page cache is off
+  (`harden_content_view`), so no page is woken before its rules are set.
 
 Ending the old page means ending its web process
 (`webkit_web_view_terminate_web_process`), after stopping any load:
@@ -748,7 +752,8 @@ its top page, as the guard judges it. wry's own `decide-policy` handler
 answers navigation decisions and leaves response decisions to the next
 handler, this one, which only reads them.
 
-`refresh` asks again for the page the view shows: `main.rs` calls it on
+`refresh` asks again for the page the view shows (the one that last
+committed, `for_page`): `main.rs` calls it on
 every page's view when new lists are in force (the same trust level, newer
 rules) and when the user changes a site's trust, which then holds for the
 page and its next load. The handlers get the view from GTK, and the watch
@@ -768,6 +773,7 @@ pub struct BlockWatch {
 ```rust
 struct Blocking {
     decide: Decide,
+    committed: RefCell<Option<String>>,
     attached: RefCell<Option<Rc<ContentRules>>>,
 }
 ```
@@ -775,7 +781,7 @@ struct Blocking {
 ```rust
 pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
     let webview = view.webview();
-    let state = Rc::new(Blocking { decide, attached: RefCell::new(None) });
+    let state = Rc::new(Blocking { decide, committed: RefCell::new(None), attached: RefCell::new(None) });
     let (on_response, on_load, on_loading) = (state.clone(), state.clone(), state.clone());
     webview.connect_decide_policy(move |webview, decision, kind| {
         if kind == webkit2gtk::PolicyDecisionType::Response {
@@ -785,12 +791,13 @@ pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
     });
     webview.connect_load_changed(move |webview, event| {
         if event == webkit2gtk::LoadEvent::Committed {
-            on_load.set(webview, (on_load.decide)(&webview.uri().unwrap_or_default()));
+            *on_load.committed.borrow_mut() = webview.uri().map(|u| u.to_string());
+            on_load.set(webview, on_load.for_page(webview));
         }
     });
     webview.connect_is_loading_notify(move |webview| {
         if !webview.is_loading() {
-            on_loading.set(webview, (on_loading.decide)(&webview.uri().unwrap_or_default()));
+            on_loading.set(webview, on_loading.for_page(webview));
         }
     });
     state.set(&webview, (state.decide)(&webview.uri().unwrap_or_default()));
@@ -800,18 +807,20 @@ pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
 
 ```rust
 impl BlockWatch {
-    pub fn prepare(&self, url: &str) {
-        let Some(webview) = self.view.upgrade() else { return };
+    pub fn prepare(&self, url: &str) -> bool {
+        let Some(webview) = self.view.upgrade() else { return true };
         let want = (self.state.decide)(url);
         if self.state.changes_level(&want) {
             self.state.remove_page(&webview);
+            *self.state.committed.borrow_mut() = Some(url.to_string());
         }
         self.state.set(&webview, want);
+        true
     }
 
     pub fn refresh(&self) {
         if let Some(webview) = self.view.upgrade() {
-            self.state.set(&webview, (self.state.decide)(&webview.uri().unwrap_or_default()));
+            self.state.set(&webview, self.state.for_page(&webview));
         }
     }
 }
@@ -834,6 +843,21 @@ impl Blocking {
         if want.is_some() && self.attached.borrow().is_none() {
             self.set(webview, want);
         }
+    }
+}
+```
+
+`for_page` is the answer for the page the view shows: the one that last
+committed, not the view's address, which during a load may already be
+the address being loaded. A page ended by `prepare` counts as replaced by
+the address it was ended for, which is the only page that can come.
+Before anything has committed, it is the view's address.
+
+```rust
+impl Blocking {
+    fn for_page(&self, webview: &webkit2gtk::WebView) -> Option<Rc<ContentRules>> {
+        let page = self.committed.borrow().clone().or_else(|| webview.uri().map(|u| u.to_string()));
+        (self.decide)(&page.unwrap_or_default())
     }
 }
 ```
@@ -883,7 +907,7 @@ impl Blocking {
 ## Hardening a content view
 
 `main.rs` calls this on every content view right after building it, before
-it loads anything. It changes one thing wry leaves as it is:
+it loads anything. It changes two things wry leaves as they are:
 
 - **`window.close()` can't destroy the view.** WebKit emits the view's
   `close` signal when a page asks to close its window, and wry answers that
@@ -892,10 +916,22 @@ it loads anything. It changes one thing wry leaves as it is:
   is done through GLib's `g_signal_handlers_disconnect_matched`, matching
   on the signal's id alone. Only handlers connected before this call are
   removed; nothing in the browser's code connects one later.
+- **No page cache.** WebKit keeps a page the user leaves, running state and
+  all, and wakes it on back or forward without loading it; a page woken so
+  runs before its commit, which is when the block lists' rules follow a
+  page change (D149, "The lists' rules, by the page's trust"), so an
+  untrusted page could run for a moment under a trusted page's rules.
+  With the cache off (`enable-page-cache`), back and forward load the page
+  again, as any other page change, by the Human's priority: "I'd rather
+  not trust a trusted site than trust an untrusted one, even for a couple
+  of milliseconds."
 
 ```rust
 pub fn harden_content_view(view: &WebView) {
     let webview = view.webview();
+    if let Some(settings) = WebViewExt::settings(&webview) {
+        settings.set_enable_page_cache(false);
+    }
     unsafe {
         let instance: *mut gtk::glib::gobject_ffi::GObject = webview.as_ptr() as *mut _;
         let signal = gtk::glib::gobject_ffi::g_signal_lookup(
