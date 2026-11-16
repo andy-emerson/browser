@@ -14,6 +14,18 @@
 //! from it only once it can be dragged from.
 //!
 //! Environment: `SPIKE_SECONDS` (default 30) is how long the process runs.
+//!
+//! The page's second item drags the URI `file:///etc/hostname` as a web page
+//! offers one, which the receiving engine sees as a URI, not a file. For a
+//! dropped file (M4 T4, D97), on Linux the program also shows a second
+//! window, `spike-file-source`, at (500,420), 400x40, not a web page: one
+//! GTK item that drags the file named by `SPIKE_FILE` (an absolute path;
+//! default `/etc/hostname`) as a file manager does, its `file://` URI in
+//! `text/uri-list` offered to other programs, copy only. When that drag
+//! ends, it prints `IPC source {"ev":"source-dragend","id":"s-native-file",
+//! "dropEffect":...}` as the page does: `copy` if the drop succeeded with an
+//! action, `none` otherwise. (GTK reports a drop refused by the browser's
+//! drag guard as succeeded, with no action: so both are read.)
 
 use std::time::{Duration, Instant};
 
@@ -80,6 +92,8 @@ fn main() {
     };
     #[cfg(not(target_os = "linux"))]
     let view = builder.build_as_child(&window).unwrap();
+    #[cfg(target_os = "linux")]
+    let _file_source = native_file_source();
     println!("READY");
 
     let start = Instant::now();
@@ -90,4 +104,31 @@ fn main() {
             *control_flow = ControlFlow::Exit;
         }
     });
+}
+
+/// The second window (Linux): a native drag of a file, as a file manager
+/// makes one, from a GTK item rather than a web page (see the top).
+#[cfg(target_os = "linux")]
+fn native_file_source() -> gtk::Window {
+    let file = std::env::var("SPIKE_FILE").unwrap_or_else(|_| "/etc/hostname".into());
+    let uri = url::Url::from_file_path(&file).expect("SPIKE_FILE is an absolute path").to_string();
+    let win = gtk::Window::new(gtk::WindowType::Toplevel);
+    win.set_title("spike-file-source");
+    win.set_decorated(false);
+    win.set_default_size(400, 40);
+    win.move_(500, 420);
+    let item = gtk::EventBox::new();
+    item.add(&gtk::Label::new(Some("outside native file")));
+    let targets = [gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::OTHER_APP, 0)];
+    item.drag_source_set(gtk::gdk::ModifierType::BUTTON1_MASK, &targets, gtk::gdk::DragAction::COPY);
+    item.connect_drag_data_get(move |_, _, data, _, _| {
+        data.set_uris(&[uri.as_str()]);
+    });
+    item.connect_drag_end(|_, ctx| {
+        let effect = if ctx.drag_drop_succeeded() && !ctx.selected_action().is_empty() { "copy" } else { "none" };
+        println!(r#"IPC source {{"ev":"source-dragend","id":"s-native-file","dropEffect":"{effect}"}}"#);
+    });
+    win.add(&item);
+    win.show_all();
+    win
 }

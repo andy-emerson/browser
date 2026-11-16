@@ -240,16 +240,23 @@ let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' 
     "/bright": """<!doctype html><title>bright</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }</style>""",
     # Reports any text dropped on it.
-    # Reports a drop as /report/drop?types=<its types, comma-separated>&text=<its text/plain>.
+    # A drop zone: reports a drop as /report/drop?types=<its types,
+    # comma-separated>&text=<its text/plain>&files=<each dropped file as
+    # name:size, comma-separated>.
     "/drop-target": """<!doctype html><title>drop target</title>
 <style>html, body { margin: 0; height: 100%; background: #dfd; }</style><script>
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   const dt = e.dataTransfer;
-  fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain') }));
+  fetch('/report/drop?' + new URLSearchParams({ types: Array.from(dt.types).join(','), text: dt.getData('text/plain'),
+    files: Array.from(dt.files).map((f) => f.name + ':' + f.size).join(',') }));
 });
 </script>""",
+    # A page that takes no drops (no drag or drop listener), for M4 T4
+    # (D97): whatever is dropped on it must leave it as it is.
+    "/drop-none": """<!doctype html><title>drop none</title>
+<style>html, body { margin: 0; height: 100%; background: #fdd; }</style>""",
     # Plain pages of one colour, so the divider's position can be read from
     # the screen: which page's colour a point shows.
     "/red": """<!doctype html><title>red</title>
