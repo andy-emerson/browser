@@ -701,42 +701,63 @@ unsafe extern "C" fn on_removed(
 
 ### The lists' rules, by the page's trust
 
-`watch_blocking` keeps a content view's lists filter in step with the page
-it is loading. `decide` answers, for an address, which lists' rules a page
-there gets: `main.rs` gives none for a trusted origin (level 2, D107) or
-before any lists are ready, and the rules in force otherwise.
+`watch_blocking` keeps a content view's lists filter in step with its
+page. `decide` answers, for an address, which lists' rules a page there
+gets: `main.rs` gives none for a trusted origin (level 2, D107) or before
+any lists are ready, and the rules in force otherwise.
 
-A view's rules must hold for two pages while a load is under way: the
-page still showing, which goes on running (and asking for things) until
-the new one commits, and the page being loaded. So while the view is
-loading, it gets the lists' rules if either page gets them; once a page
-has committed, or the load has ended without one (a failed load, a 204),
-it gets what the committed page gets. A trusted site is unblocked only from
-its own commit, and an untrusted page stays blocked until it is gone.
+A view's rules can't serve two pages of different trust at once: while a
+load is under way the page still showing goes on running, and asking for
+things, until the new one commits, and WebKit applies the view's rules to
+both. So a page change that changes the trust level never unblocks an
+untrusted page (D149, A narrowed), and never asks for a page twice:
 
-The page showing is the address WebKitGTK reports at the main frame's
-commit (`load-changed`, `Committed`); the page being loaded is the view's
-`uri` property. As observed while writing this, `uri` changes as soon as
-a load is asked for (an address typed in the bar), but for a link or a
-redirect only at the commit, never to a redirect's intermediate address.
-Each change is decided at once, in the signal's handler itself, rather
-than once GTK is idle as the address watch does, so the rules change
-before WebKit goes on. Every change of `uri`, every `load-changed` and
-every change of `is-loading` asks again. That the rules are in place in
-time is what the `blocklists` and `blocklists-navigation` scenarios
-observe, not something WebKitGTK documents; a trusted page that commits
-after an untrusted one may lose its very first requests to the rules
-still in place, since they come off only at its commit. A frame's
-navigation changes neither address, so a frame is judged by its top
-page, as the guard judges it. A change within the page
-(`history.pushState`, a hash) keeps the origin, so the answer is the same.
+- **An address `main.rs` loads** (one typed, or a saved row selected) is
+  known before anything is asked for. `prepare` is called first: if the
+  address is of the other trust level, the old page is ended, the rules
+  are set for the new one, and then `main.rs` loads it, once (`prepare`
+  returns true: here it always leaves the load to `main.rs`; on macOS it
+  may load the address itself). The new page
+  has its own rules from its first request.
+- **Every other page change** (a link, a page's script, back and forward,
+  a redirect, a form's POST) is only known to be the main frame's once
+  WebKitGTK reports it: WebKitGTK doesn't tell a page's navigation from a
+  frame's when it starts. So the rules are lifted only when the new page
+  commits (`load-changed`, `Committed`), never earlier: a trusted page
+  reached this way may lose its first requests to the rules still in
+  place, which D149 accepts (the user can reload; there is no automatic
+  retry). Rules are added as early as WebKitGTK says what is coming: at
+  the main frame's response (`decide-policy`, a response decision for the
+  main frame's main resource, with the address it finally came from), a
+  page of an untrusted origin gets the lists' rules at once, which only
+  holds back the trusted page still showing, so an untrusted page is
+  blocked from its first request.
+- **A load that ends without a new page** (a download, a 204, a failure)
+  leaves the page showing; once the view stops loading, the rules are set
+  again for the page it shows.
+- **Back and forward** load the page again: the page cache is off
+  (`harden_content_view`), so no page is woken before its rules are set.
 
-The watch remembers the filter it attached, and when the answer differs
-takes it off and adds the new one; the guard's filter is never touched.
-`refresh` asks again for the view's current pages: `main.rs` calls it on
-every page's view when new lists are in force and when the user changes a
-site's trust. The handlers get the view from GTK, and the watch keeps only
-a weak reference to it, so neither keeps the view alive.
+Ending the old page means ending its web process
+(`webkit_web_view_terminate_web_process`), after stopping any load:
+WebKitGTK has no other way to end a document without a commit of another
+page, which would show in the history and the bar. wry builds every
+content view with a web context of its own (incognito), so the process
+holds this view's pages only. The load that follows starts a new
+process, which gets the view's rules as they are then. The view's history
+stays with the view.
+
+A frame's navigation never changes the view's rules: a frame is judged by
+its top page, as the guard judges it. wry's own `decide-policy` handler
+answers navigation decisions and leaves response decisions to the next
+handler, this one, which only reads them.
+
+`refresh` asks again for the page the view shows (the one that last
+committed, `for_page`): `main.rs` calls it on
+every page's view when new lists are in force (the same trust level, newer
+rules) and when the user changes a site's trust, which then holds for the
+page and its next load. The handlers get the view from GTK, and the watch
+keeps only a weak reference to it, so neither keeps the view alive.
 
 ```rust
 pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
@@ -761,40 +782,107 @@ struct Blocking {
 pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
     let webview = view.webview();
     let state = Rc::new(Blocking { decide, committed: RefCell::new(None), attached: RefCell::new(None) });
-    let (on_uri, on_loading, on_load) = (state.clone(), state.clone(), state.clone());
-    webview.connect_uri_notify(move |webview| on_uri.update(webview));
-    webview.connect_is_loading_notify(move |webview| on_loading.update(webview));
+    let (on_response, on_load, on_loading) = (state.clone(), state.clone(), state.clone());
+    webview.connect_decide_policy(move |webview, decision, kind| {
+        if kind == webkit2gtk::PolicyDecisionType::Response {
+            on_response.response(webview, decision);
+        }
+        false
+    });
     webview.connect_load_changed(move |webview, event| {
         if event == webkit2gtk::LoadEvent::Committed {
             *on_load.committed.borrow_mut() = webview.uri().map(|u| u.to_string());
+            on_load.set(webview, on_load.for_page(webview));
         }
-        on_load.update(webview);
     });
-    state.update(&webview);
+    webview.connect_is_loading_notify(move |webview| {
+        if !webview.is_loading() {
+            on_loading.set(webview, on_loading.for_page(webview));
+        }
+    });
+    state.set(&webview, (state.decide)(&webview.uri().unwrap_or_default()));
     BlockWatch { view: webview.downgrade(), state }
 }
 ```
 
 ```rust
 impl BlockWatch {
+    pub fn prepare(&self, url: &str) -> bool {
+        let Some(webview) = self.view.upgrade() else { return true };
+        let want = (self.state.decide)(url);
+        if self.state.changes_level(&want) {
+            self.state.remove_page(&webview);
+            *self.state.committed.borrow_mut() = Some(url.to_string());
+        }
+        self.state.set(&webview, want);
+        true
+    }
+
     pub fn refresh(&self) {
         if let Some(webview) = self.view.upgrade() {
-            self.state.update(&webview);
+            self.state.set(&webview, self.state.for_page(&webview));
         }
     }
 }
 ```
 
+`response` reads a response decision: for the main frame's own page, an
+untrusted one gets the lists' rules now. It never answers the decision,
+and never lifts rules.
+
 ```rust
 impl Blocking {
-    fn update(&self, webview: &webkit2gtk::WebView) {
-        let loading_uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
-        let committed = self.committed.borrow().clone();
-        let want = match committed {
-            None => (self.decide)(&loading_uri),
-            Some(showing) if webview.is_loading() => (self.decide)(&showing).or_else(|| (self.decide)(&loading_uri)),
-            Some(showing) => (self.decide)(&showing),
-        };
+    fn response(&self, webview: &webkit2gtk::WebView, decision: &webkit2gtk::PolicyDecision) {
+        use webkit2gtk::{ResponsePolicyDecisionExt, URIResponseExt};
+        let Some(decision) = decision.downcast_ref::<webkit2gtk::ResponsePolicyDecision>() else { return };
+        if !decision.is_main_frame_main_resource() {
+            return;
+        }
+        let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
+        let want = (self.decide)(&url);
+        if want.is_some() && self.attached.borrow().is_none() {
+            self.set(webview, want);
+        }
+    }
+}
+```
+
+`for_page` is the answer for the page the view shows: the one that last
+committed, not the view's address, which during a load may already be
+the address being loaded. A page ended by `prepare` counts as replaced by
+the address it was ended for, which is the only page that can come.
+Before anything has committed, it is the view's address.
+
+```rust
+impl Blocking {
+    fn for_page(&self, webview: &webkit2gtk::WebView) -> Option<Rc<ContentRules>> {
+        let page = self.committed.borrow().clone().or_else(|| webview.uri().map(|u| u.to_string()));
+        (self.decide)(&page.unwrap_or_default())
+    }
+}
+```
+
+`changes_level` says whether rules of `want` are of the other trust level
+than those attached: lists' rules or none. Newer rules of the same level
+are no change of level: `set` swaps them without ending the page.
+`remove_page` stops the view's load and ends its web process, if it has
+shown anything. `set` attaches what it is given, taking off what was
+attached, and never touches the guard's filter.
+
+```rust
+impl Blocking {
+    fn changes_level(&self, want: &Option<Rc<ContentRules>>) -> bool {
+        self.attached.borrow().is_some() != want.is_some()
+    }
+
+    fn remove_page(&self, webview: &webkit2gtk::WebView) {
+        webview.stop_loading();
+        if webview.uri().is_some_and(|u| !u.is_empty()) {
+            webview.terminate_web_process();
+        }
+    }
+
+    fn set(&self, webview: &webkit2gtk::WebView, want: Option<Rc<ContentRules>>) {
         let mut attached = self.attached.borrow_mut();
         let same = match (&*attached, &want) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -819,7 +907,7 @@ impl Blocking {
 ## Hardening a content view
 
 `main.rs` calls this on every content view right after building it, before
-it loads anything. It changes one thing wry leaves as it is:
+it loads anything. It changes two things wry leaves as they are:
 
 - **`window.close()` can't destroy the view.** WebKit emits the view's
   `close` signal when a page asks to close its window, and wry answers that
@@ -828,10 +916,22 @@ it loads anything. It changes one thing wry leaves as it is:
   is done through GLib's `g_signal_handlers_disconnect_matched`, matching
   on the signal's id alone. Only handlers connected before this call are
   removed; nothing in the browser's code connects one later.
+- **No page cache.** WebKit keeps a page the user leaves, running state and
+  all, and wakes it on back or forward without loading it; a page woken so
+  runs before its commit, which is when the block lists' rules follow a
+  page change (D149, "The lists' rules, by the page's trust"), so an
+  untrusted page could run for a moment under a trusted page's rules.
+  With the cache off (`enable-page-cache`), back and forward load the page
+  again, as any other page change, by the Human's priority: "I'd rather
+  not trust a trusted site than trust an untrusted one, even for a couple
+  of milliseconds."
 
 ```rust
 pub fn harden_content_view(view: &WebView) {
     let webview = view.webview();
+    if let Some(settings) = WebViewExt::settings(&webview) {
+        settings.set_enable_page_cache(false);
+    }
     unsafe {
         let instance: *mut gtk::glib::gobject_ffi::GObject = webview.as_ptr() as *mut _;
         let signal = gtk::glib::gobject_ffi::g_signal_lookup(
