@@ -515,7 +515,9 @@ else ask();
 #   /anchor-frame  #b is a same-origin embedded frame (srcdoc), whose own
 #                  document reports the first mouseover in it as anc-over
 #                  (cy in the top page's viewport) and every click in it as
-#                  anc-click with on=inframe, through the page's
+#                  anc-click with on=inframe, and every mousemove in it as
+#                  anc-fmove with fx=<clientX in the top page's viewport>,
+#                  through the page's
 #                  window.ancFrame (a name the probe would see, so the frame
 #                  shape isn't for the probe).
 ANCHOR_HEAD = """<!doctype html><title>anchor</title>
@@ -667,6 +669,7 @@ if (location.pathname === '/anchor-frame') {
   window.ancFrame = (what, e) => {
     const r = F.gbcr.call(btn());
     if (what === 'over') over(e.clientX + r.left, e.clientY + r.top);
+    else if (what === 'move') report('fmove', { fx: e.clientX + r.left });
     else report('click', { on: 'inframe', cx: e.clientX + r.left, cy: e.clientY + r.top });
   };
 }
@@ -719,6 +722,7 @@ ANCHOR_REST = """<div id="after"></div>
 ANCHOR_FRAME_DOC = ("<body style='margin: 0; height: 120px; background: #c0c'><script>"
                     "document.addEventListener('mouseover', (e) => parent.ancFrame('over', e), true);"
                     "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);"
+                    "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);"
                     "</script></body>")
 PAGES["/anchor"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><button id="b">button</button>' + ANCHOR_REST
 PAGES["/anchor-text"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><div id="b">text</div>' + ANCHOR_REST

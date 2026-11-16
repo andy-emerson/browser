@@ -6808,14 +6808,22 @@ def near(a, b):
     return a is not None and b is not None and abs(a - b) <= ANCHOR_SLACK
 
 
-def arrive(wid, shape=""):
+def arrive(wid, shape="", run=None):
     """Moves the pointer onto ANCHOR_POINT. Into the frame shape it comes in
-    two motions, 1 px apart: a frame takes a pointer event at a place it
-    hasn't seen as a place, not as movement (D135's guard: a frame made
-    under a still pointer has learned nothing), so one jump into it, which
-    a real mouse never makes, would teach it nothing."""
+    two motions, 1 px apart, each awaited in the frame's own report of it
+    (anc-fmove): a frame takes a pointer event at a place it hasn't seen as
+    a place, not as movement (D135's guard: a frame made under a still
+    pointer has learned nothing), so one jump into it, which a real mouse
+    never makes, would teach it nothing; and WebKit merges motions that come
+    faster than the page takes them, so the second is made only once the
+    frame has had the first."""
     if shape == "frame":
-        xdo("mousemove", "--window", wid, "--sync", str(ANCHOR_POINT[0] - 1), str(ANCHOR_POINT[1]))
+        for x in (ANCHOR_POINT[0] - 1, ANCHOR_POINT[0]):
+            xdo("mousemove", "--window", wid, "--sync", str(x), str(ANCHOR_POINT[1]))
+            if not wait_until(lambda: any(num(q, "fx") == x for q in anchor_reports(run, "fmove")),
+                              f"the frame's report of the pointer at x {x}", alive=CURRENT.get("proc")):
+                return
+        return
     xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_POINT))
 
 
@@ -6858,7 +6866,7 @@ def anchor_run(mode, pointer="page", click=True, shape="", then=None):
         got["ready"] = anchor_reports(run, "ready")[0]
         xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
         if pointer == "page":
-            arrive(wid, shape)
+            arrive(wid, shape, run)
             got["over"] = anchor_report(run, "over")
             if not got["over"]:
                 return
@@ -6871,7 +6879,7 @@ def anchor_run(mode, pointer="page", click=True, shape="", then=None):
         if mode != "wheel":
             got["settled"] = anchor_report(run, "settled")
         if pointer != "page":
-            arrive(wid, shape)
+            arrive(wid, shape, run)
         if click:
             xdo("click", "1")
             got["click"] = anchor_report(run, "click")
