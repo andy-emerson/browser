@@ -15,11 +15,16 @@
 //!
 //! Each motion of a drag over it is answered (the drag's status: accepted,
 //! with the action the source suggests, if the source offers one of our
-//! targets), the answer flushed to the X server, and only then reported as
-//! `MOTION <x> <y>` (window coordinates). So once the harness has read such
-//! a line, the source's acceptance is already queued for it ahead of the
-//! release the harness sends next: the release can't overtake it and end
-//! the drag as refused.
+//! targets), the answer flushed on this program's own connection to the X
+//! server, and only then reported as `MOTION <x> <y>` (window coordinates).
+//! So once the harness has read such a line, the answer has been written
+//! to the X server's socket before the harness sends its release (through
+//! xdotool, on another connection). That is all this guarantees: the X
+//! server doesn't promise to handle requests from two connections in the
+//! order they were written, so the release could still, in principle, reach
+//! the source first. In practice it removed the refused drops seen when the
+//! release was sent without waiting (M4 T6: 3 of 36 drags before, 0 of 36
+//! after).
 //!
 //! For each drop it prints one line, `DROP {...}`, with the targets the
 //! source offered, the one GTK chose (the first of ours, in the order

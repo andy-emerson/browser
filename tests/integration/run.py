@@ -6693,7 +6693,7 @@ def clip_run(label, ops, when, clip):
     check(f"clipboard {label}: control: the seeded text was on the system clipboard before the browser started",
           seen["seeded"], seen)
     if when in ("click", "synthetic", "key"):
-        check(f"clipboard {label}: control: ... and still there just before the click",
+        check(f"clipboard {label}: control: ... and still there just before the click or key press",
               seen.get("before") == seed, seen)
     if when == "click":
         check(f"clipboard {label}: control: the click reached the page", clicked, reports(""))
@@ -6709,15 +6709,17 @@ def clip_run(label, ops, when, clip):
 
 
 def scenario_clipboard():
-    """M5, behaviours 2 and 3: a page changes the system clipboard only
-    during a real click, and never reads it without a paste.
+    """M5, behaviours 2 and 3, as D122 words them (it changes D95): a page
+    changes the system clipboard only during the user's own action, as the
+    engine's user activation decides (a real click, and a real key press
+    too), and never reads it without a paste.
 
     The clipboard is seeded by xclip before each run and read by xclip
     during it, from outside the browser; the page reports each outcome to
-    the server. Seven runs: writeText on a click, execCommand('copy') on a
+    the server. Eight runs: writeText on a click, execCommand('copy') on a
     click, both on load and on a timer (no click), both from the page's own
-    button.click() (a click event that is not a user gesture), both on a
-    real key press with no click (recorded, not judged: M4 T6), and
+    button.click() (a click event that is not a user gesture), writeText
+    on a real key press with no click, execCommand('copy') on one, and
     readText and execCommand('paste') with and without a click.
 
     readText without a click documents WebKit: it stays refused even with
@@ -6725,7 +6727,8 @@ def scenario_clipboard():
     browser setting seen so far makes it fail."""
     clip = Clipboard()
     try:
-        # 2. Writes during a click change the clipboard.
+        # 2. Writes during a click change the clipboard (D122: the user's
+        # own action).
         seen, res = clip_run("write on a click", "write", "click", clip)
         check("clipboard: navigator.clipboard.writeText during a click resolves",
               [r["r"] for r in res] == ["ok"], res)
@@ -6759,15 +6762,19 @@ def scenario_clipboard():
               by.get(("synthetic", "exec")) == "false", by)
         check("clipboard: ... and the system clipboard still holds the seeded text",
               seen.get("after") is not None and seen.get("after") == seen["seed"], seen)
-        # A real key press (no click): recorded, not judged. D95 says "a
-        # click"; what WebKit does on a key decides how the claim is worded.
-        seen, res = clip_run("writes on a key press", "write,exec", "key", clip)
-        by = {(r["tag"], r["op"]): r["r"] for r in res}
-        check("clipboard: control: the page tried both writes on the key press",
-              set(by) == {("key", "write"), ("key", "exec")}, res)
-        print(f"     (reported, not checked) on a real key press, no click: writeText -> {by.get(('key', 'write'))}, "
-              f"execCommand('copy') -> {by.get(('key', 'exec'))}; the system clipboard after: {seen.get('after')!r} "
-              f"(seeded {seen['seed']!r})")
+        # 2. Writes during a real key press, with no click, change it too:
+        # a key press is a user action (D122). One write a run, so each
+        # write's own text is seen on the clipboard.
+        seen, res = clip_run("write on a key press", "write", "key", clip)
+        check("clipboard: navigator.clipboard.writeText during a real key press (no click) resolves",
+              [(r["tag"], r["r"]) for r in res] == [("key", "ok")], res)
+        check("clipboard: ... and the system clipboard then holds the page's text",
+              seen.get("after") == "clip-write-key", seen)
+        seen, res = clip_run("copy on a key press", "exec", "key", clip)
+        check("clipboard: execCommand('copy') of a selection during a real key press (no click) returns true",
+              [(r["tag"], r["r"]) for r in res] == [("key", "true")], res)
+        check("clipboard: ... and the system clipboard then holds the selected text",
+              seen.get("after") == "selected-by-exec-key", seen)
         # 3. Reads are refused, with or without a click.
         for label, when in [("reads on a click", "click"), ("reads without a click", "load")]:
             seen, res = clip_run(label, "read,paste", when, clip)
