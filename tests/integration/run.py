@@ -4524,8 +4524,11 @@ def scenario_outside_drops():
 
     saved_by_row = {r.get("id"): r for r in saved_rows if isinstance(r, dict)}
     for name in order:
+        # (The from-page launcher's drags are from e3, not the drag source:
+        # its own control, below.)
         check(f"T4: control: the {name} launcher was opened and ready, and its drag made", name in launchers
-              and any(v == f"launcher-{name}" for v, _, _, _ in seen["drags"]), (launchers, seen["drags"]))
+              and (name == "from-page" or any(v == f"launcher-{name}" for v, _, _, _ in seen["drags"])),
+              (launchers, seen["drags"]))
     if "many" in launchers:
         entry, row, a = launchers["many"]
         b = until("many")
