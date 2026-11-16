@@ -7088,8 +7088,11 @@ def scenario_downloads():
     check(f"{label}: a name that isn't a plain file name ('..', '.', empty) is saved as 'download', numbered (D123)",
           len(named) == 3 and len(set(named)) == 3
           and all(isinstance(n, str) and re.fullmatch(r"download( \(\d+\))?", n) for n in named), named)
-    stray = [str(x) for x in WORK.rglob("*") if x.is_file() and x.parent != folder
-             and any(f in x.name for f in ["ub-escape", "-red.txt"])]
+    # The run's XDG_RUNTIME_DIR (WORK/run) is left out: it holds sockets and
+    # the document portal's FUSE mount (run/doc), which can't be stat'ed
+    # once the portal has gone, and no download is written there.
+    stray = [str(x) for x in WORK.rglob("*") if WORK / "run" not in x.parents and x.is_file()
+             and x.parent != folder and any(f in x.name for f in ["ub-escape", "-red.txt"])]
     check(f"{label}: no hostile name lands outside the Downloads folder", stray == [], stray)
 
     # Cancel and failure.
