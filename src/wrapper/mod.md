@@ -695,9 +695,12 @@ through.
   the next (the anchoring scenario's wheel run saw it, the next scroll
   untaught, in one run of two). A move or a press during that scroll ends nothing of it;
   before any scroll has begun, it ends the waiting, since nothing began.
-  A wheel turn or a key that scrolls nothing teaches nothing, since
-  nothing moved; nor does a scroll the page makes itself, one made while
-  a key is held among them. (The anchoring scenario checks a move during
+  A wheel turn that scrolls nothing teaches nothing, since nothing
+  moved; nor does a scroll the page makes itself. A key that scrolls
+  nothing (typing, or a key the page cancelled) is the user doing
+  something too: at its `keyup`, what is under the pointer is taken once
+  (a suggestion a field shows as the user types, say), unless the page
+  scrolled while the key was held. (The anchoring scenario checks a move during
   the user's scroll in a simulation, `/anchor-sim`, which runs this
   script against stand-in events: WebKit gives the page no pointer
   motion while a wheel scroll it runs goes on.)

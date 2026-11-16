@@ -65,9 +65,12 @@
   // what is under the pointer is taken once, at the pointer's place, and
   // learning stops again. A move or a press during the scroll ends
   // nothing of it (the move teaches as any move does); before any scroll
-  // has begun, it ends the expecting, since nothing began. A wheel or a
-  // key that scrolls nothing teaches nothing, since nothing moved; nor
-  // does a scroll the page makes itself, a key held through it included.
+  // has begun, it ends the expecting, since nothing began. A wheel turn
+  // that scrolls nothing teaches nothing, since nothing moved. A key that
+  // scrolls nothing (typing, or a key the page cancelled) is the user
+  // doing something too: once it is released, what is under the pointer
+  // is taken once, unless the page scrolled while it was held, since a
+  // scroll the page makes is no action of the user's.
   // A turn or key that comes while the scroll goes on (more) carries the
   // action past that scroll's scrollend: the engine can end one scroll and
   // go on with the next turn's after it.
@@ -146,12 +149,23 @@
     unlessCancelled(e);
   };
   listen('wheel', (e) => start(e, Math.sign(e.deltaX), Math.sign(e.deltaY)));
+  let keying = false;
+  let pageScrolled = false;
   listen('keydown', (e) => {
+    if (!e.isTrusted) return;
+    if (!keying) pageScrolled = false;
+    keying = true;
     const turn = keyTurn[e.key];
     if (turn && !editing(e.target, e.key)) start(e, turn[0], turn[1]);
   });
+  listen('keyup', (e) => {
+    if (!e.isTrusted || !keying) return;
+    keying = false;
+    if (!expecting && !scrolling && !pageScrolled) retake();
+  });
   listen('scroll', () => {
     if (expecting) scrolling = true;
+    else if (keying) pageScrolled = true;
   });
   listen('scrollend', () => {
     if (scrolling) done();
