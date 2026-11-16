@@ -422,14 +422,22 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
 
 ### What is dropped on the launcher
 
-A page may hand the launcher a web address, but not a `file:` or `data:`
-one, in any case of the scheme as typed, once normalized (D147). This
-fails if either scheme is let through, or a web address is refused.
+A page may hand the launcher a web address, but not a `file:`, `data:` or
+`blob:` one, in any case of the scheme as typed, once normalized (D147).
+This fails if any of the three is let through, or a web address is
+refused.
 
 ```rust
 #[test]
 fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
-    for input in ["file:///etc/hostname", "FILE:///etc/hostname", "data:text/html,hi", "Data:text/plain,x"] {
+    for input in [
+        "file:///etc/hostname",
+        "FILE:///etc/hostname",
+        "data:text/html,hi",
+        "Data:text/plain,x",
+        "blob:http://localhost:8080/0b0c",
+        "BLOB:https://a.example/1",
+    ] {
         let url = normalize_input(input).unwrap_or_else(|| panic!("{input} normalizes"));
         assert!(!page_may_hand(&url), "{input}");
     }

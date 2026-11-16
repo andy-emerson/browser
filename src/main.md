@@ -880,11 +880,12 @@ browser through the platform's native drop, never the launcher's page
 (`wrapper::guard_drags`), and is taken only while the page's current view
 is still a launcher. Each item is checked as a typed address is
 (`user_address`): text that isn't an address, an address the policy
-refuses, and one longer than a URL may be, are left out. So is a `file:`
-or `data:` address dragged from one of our web pages (`from_view`, D147):
-a page mustn't steer the user into opening their own files, or content it
-made, with a typed address's standing; it is logged as the policy's
-refusals are. A file or folder from outside comes as its `file:` URL,
+refuses, and one longer than a URL may be, are left out. So is a `file:`,
+`data:` or `blob:` address dragged from one of our web pages (`from_view`,
+D147), checked before the policy so that is the reason given: a page
+mustn't steer the user into opening their own files, or content it made,
+with a typed address's standing; it is logged as the policy's refusals
+are. A file or folder from outside comes as its `file:` URL,
 which opens as WebKit shows it. The navigator
 puts the first address in the launcher's row and each other in a new row
 of its own after it (`ui::Navigator::dropped`); the launcher's view is
@@ -904,11 +905,13 @@ impl Browser {
         let mut urls = Vec::new();
         let mut notice = None;
         for item in items {
+            let from_page = ui::normalize_input(item).filter(|u| from_view && !ui::page_may_hand(u));
+            if let Some(url) = from_page {
+                testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
+                notice.get_or_insert("Refused: a page's link can't open a file, data or blob address here");
+                continue;
+            }
             match self.user_address(item) {
-                Ok(url) if from_view && !ui::page_may_hand(&url) => {
-                    testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
-                    notice.get_or_insert("Refused: a page's link can't open a file or data address here");
-                }
                 Ok(url) => urls.push(url),
                 Err(why) => {
                     notice.get_or_insert(why);

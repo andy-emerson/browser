@@ -646,15 +646,15 @@ pub fn normalize_input(input: &str) -> Option<String> {
 ```
 
 A link dragged from one of the browser's web pages onto the launcher may
-not be a `file:` or `data:` address (D147): a page mustn't steer the user
-into opening their own files, or content it made, with a typed address's
-standing. `page_may_hand` says whether a page may hand the launcher an
+not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
+the user into opening their own files, or content it made, with a typed
+address's standing. `page_may_hand` says whether a page may hand the launcher an
 address (one `normalize_input` gave, so its scheme is in lower case).
 Drops from outside the browser and typed addresses aren't asked.
 
 ```rust
 pub fn page_may_hand(url: &str) -> bool {
-    !(url.starts_with("file:") || url.starts_with("data:"))
+    !["file:", "data:", "blob:"].iter().any(|s| url.starts_with(s))
 }
 ```
 

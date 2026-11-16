@@ -22,8 +22,8 @@ whether it is loading (`is_loading`), and when the main frame's load fails
 
 GTK also reports what wry doesn't: which view was clicked (spike T2), and
 drags with the widget they started in (spike T1). Focus is GTK's, and the
-dimming of an unfocused view and the divider of a pair are GTK widgets
-(spike T3).
+dimming of an unfocused view is painted by GTK, and the divider of a pair
+is a GTK widget (spike T3).
 
 Everything here runs on the GTK main thread, the one tao's event loop runs
 on.
@@ -62,7 +62,7 @@ that holds the focus (under "Keeping the focus").
 ```rust
 pub struct Container {
     fixed: gtk::Fixed,
-    dim: gtk::Box,
+    dim: Rc<Cell<Option<Rect>>>,
     focused: Focused,
 }
 ```
@@ -91,45 +91,46 @@ impl Container {
 
 ### Dimming
 
-The dimming (D56) is a `gtk::Box` painted 50% black, which has no window
-of its own, so it draws over a view and clicks pass through it to the view
-(spike T3). `set_no_show_all` keeps the window's own `show_all` from
-showing it.
+The dimming (D56) is a rectangle painted 50% black over the unfocused view
+of a pair. It is not a widget: the `Fixed`'s own drawing paints it, after
+the views have drawn, so it lies over them, and there is nothing under the
+pointer but the view. A widget there (until D148 it was a `gtk::Box`)
+lets clicks through, having no window of its own (spike T3), but not
+drops: GTK finds a drop's widget as the topmost widget under the pointer,
+which was the box, and then looks only up its parents, which don't
+include the view, so a drop on the dimmed half reached nothing (B42). Now
+a drop on either half reaches that half (D148).
+
+`new_dim` connects the painting, after the `Fixed`'s own `draw` handler,
+which draws the views, and returns the rectangle it paints, which starts
+empty.
 
 ```rust
-fn new_dim(fixed: &gtk::Fixed) -> gtk::Box {
-    let dim = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let css = gtk::CssProvider::new();
-    css.load_from_data(b"* { background-color: rgba(0, 0, 0, 0.5); }").expect("valid CSS");
-    dim.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    dim.set_no_show_all(true);
-    fixed.put(&dim, 0, 0);
+fn new_dim(fixed: &gtk::Fixed) -> Rc<Cell<Option<Rect>>> {
+    let dim: Rc<Cell<Option<Rect>>> = Rc::default();
+    let over = dim.clone();
+    fixed.connect_local("draw", true, move |args| {
+        let cr = args[1].get::<gtk::cairo::Context>().expect("draw is given a cairo context");
+        if let Some(r) = over.get() {
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+            cr.rectangle(r.x as f64, r.y as f64, r.width as f64, r.height as f64);
+            let _ = cr.fill();
+        }
+        Some(false.to_value())
+    });
     dim
 }
 ```
 
-`dim` lays the box over a rectangle, or hides it. A `Fixed` draws its
-children in the order they were put, so the box is put again, last, above
-any view built since. The box is shown before it is sized, because GTK
-doesn't pass on a size request changed while a widget is hidden: the
-`Fixed` keeps the hidden box's old request, and when the box is shown at
-its new place with that old, wider size, the `Fixed` needs more room than
-the window has and the window grows. Checked with a small GTK program
-(2026-11-14): sized while hidden, the box kept its old 900-pixel width and
-the window grew from 1,200 to 1,800 pixels; shown first, or sized and then
-asked to resize again, it took its new width and the window stayed.
+`dim` sets the rectangle to paint, or none, and has the `Fixed` drawn
+again where it changed.
 
 ```rust
 impl Container {
     pub fn dim(&self, over: Option<Rect>) {
-        let Some(r) = over else {
-            self.dim.hide();
-            return;
-        };
-        self.fixed.remove(&self.dim);
-        self.fixed.put(&self.dim, r.x as i32, r.y as i32);
-        self.dim.show();
-        self.dim.set_size_request(r.width as i32, r.height as i32);
+        if self.dim.replace(over) != over {
+            self.fixed.queue_draw();
+        }
     }
 }
 ```
@@ -238,7 +239,12 @@ fn new_strip() -> gtk::EventBox {
 }
 ```
 
-As with the dimming, the strip is shown before it is sized.
+The strip is shown before it is sized, because GTK doesn't pass on a size
+request changed while a widget is hidden: the `Fixed` keeps the old
+request, and a strip shown at a new place with an old, larger size makes
+the window grow. (Checked with a small GTK program, 2026-11-14, for the
+dimming when it was a widget: sized while hidden, a box kept its old
+900-pixel width and the window grew from 1,200 to 1,800 pixels.)
 
 ```rust
 impl Divider {
