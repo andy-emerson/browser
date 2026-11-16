@@ -39,7 +39,7 @@ use objc2_foundation::{
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKWebView};
 use tao::window::Window;
 use untitled::ui::Rect;
-use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
 use super::FullScreen;
 ```
@@ -123,13 +123,41 @@ Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
 (`ui.md`, B9).
 
+A new page's view (`opener`, D126) is built on the configuration WebKit
+gave for it, as wry 0.57.1 needs for a view it hands back: it shares the
+opener's process and site-data store, which keeps the page's link to its
+opener and its logins. As on Linux, it must not share the opener's
+settings, since full screen is allowed for the focused page only
+(`allow_full_screen`), so the configuration is given a copy of its
+preferences of its own before the view is built. Unchecked on a Mac:
+whether WebKit takes the configuration back with other preferences, and
+whether the content rules, attached again to the user content controller
+the opener shares, are taken once.
+
 ```rust
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
+    opener: Option<&wry::NewWindowFeatures>,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
-    container.build(builder)
+    let Some(o) = opener else { return container.build(builder) };
+    let configuration = o.opener.target_configuration.clone();
+    unsafe {
+        let shared: Retained<AnyObject> = msg_send![&*configuration, preferences];
+        let own: Retained<AnyObject> = msg_send![&*shared, copy];
+        let _: () = msg_send![&*configuration, setPreferences: &*own];
+    }
+    container.build(builder.with_webview_configuration(configuration))
+}
+```
+
+`created` is what WebKit is answered with for a new page's view: the view
+itself, as wry hands it back. Unchecked on a Mac.
+
+```rust
+pub fn created(view: &WebView) -> wry::NewWindowResponse {
+    wry::NewWindowResponse::Create { webview: Retained::into_super(view.webview()) }
 }
 ```
 
@@ -176,6 +204,19 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
     let presses: u64 = (1 << 1) | (1 << 3) | (1 << 25);
     monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: presses, handler: &*block] });
 }
+```
+
+## Open Link in New Row
+
+Not built on macOS. WKWebView offers its link menu to change only to the
+view's own class (`willOpenMenu:withEvent:`, an `NSView` method), and the
+class is wry's (`WryWebView`), which doesn't override it; no delegate is
+told of the menu, so the front piece of D124 can't reach it. The link's
+address isn't given to the menu either. `on_open_in_new_row` does nothing,
+and the menu is WebKit's own.
+
+```rust
+pub fn on_open_in_new_row(_view: &WebView, _on: impl Fn(String) + 'static) {}
 ```
 
 ## Keeping the focus

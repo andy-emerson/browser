@@ -51,7 +51,7 @@ const FORBIDDEN: &[&str] = &[
 /// can't be skipped by moving it.
 ///
 /// The content view's own code is more than those bodies: its handlers are
-/// made by helpers (`refuse_new_window`, `pass_title`, ...) whose closures
+/// made by helpers (`open_new_window`, `pass_title`, ...) whose closures
 /// are installed on the view. So every function a checked body calls, by
 /// name or as a method, that its own file defines is checked too, and so on
 /// from there. Moving code into a helper in the same file can't hide it.

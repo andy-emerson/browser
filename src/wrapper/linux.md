@@ -42,7 +42,7 @@ use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use untitled::ui::Rect;
-use webkit2gtk::{SettingsExt, WebViewExt};
+use webkit2gtk::{ContextMenuExt, HitTestResultExt, SettingsExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use super::FullScreen;
@@ -258,9 +258,19 @@ impl Divider {
 
 `wrapper/mod.md` hands over a content view's builder, which already carries wry's
 navigation handler (every navigation is checked there, the same on every
-platform), and `on_failed`, what to do when the main frame's load fails.
+platform), `opener`, given for a new page a page opened, and `on_failed`,
+what to do when the main frame's load fails.
 The view is built, then given the failure hook, before it loads anything,
 since `main.rs` navigates it only later.
+
+A new page's view is built on its opener's (WebKitGTK's related view,
+which wry 0.57.1 needs for a view it hands back to WebKit): it shares the
+opener's web process, which keeps the page's link to its opener, and its
+site-data store (D126). A related view also shares the opener's settings
+object, so one page's settings would change the other's: full screen is
+allowed by a setting, for the focused page only (`allow_full_screen`). So
+the new view is given settings of its own, a copy of every setting the
+opener's has (`own_settings`), before it loads anything.
 
 wry reports a load only when it commits and when it finishes, not when it
 fails (which includes a load the user stopped); then the mark of the
@@ -273,14 +283,50 @@ handler returns `false`, which leaves the failure to WebKit's own handling
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
+    opener: Option<&wry::NewWindowFeatures>,
     on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
+    let builder = match opener {
+        Some(o) => builder.with_related_view(o.opener.webview.clone()),
+        None => builder,
+    };
     let view = container.build(builder)?;
+    if opener.is_some() {
+        own_settings(&view.webview());
+    }
     view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
         on_failed();
         false
     });
     Ok(view)
+}
+```
+
+`own_settings` gives a view a new settings object holding the values of
+every setting its present one has that can be both read and written.
+
+```rust
+fn own_settings(webview: &webkit2gtk::WebView) {
+    let Some(shared) = WebViewExt::settings(webview) else { return };
+    let own = webkit2gtk::Settings::new();
+    for spec in shared.list_properties().iter() {
+        let flags = spec.flags();
+        if flags.contains(glib::ParamFlags::READABLE) && flags.contains(glib::ParamFlags::WRITABLE)
+            && !flags.contains(glib::ParamFlags::CONSTRUCT_ONLY)
+        {
+            own.set_property_from_value(spec.name(), &shared.property_value(spec.name()));
+        }
+    }
+    webview.set_settings(&own);
+}
+```
+
+`created` is what WebKit is answered with for a new page's view: the view
+itself, as wry hands it back.
+
+```rust
+pub fn created(view: &WebView) -> wry::NewWindowResponse {
+    wry::NewWindowResponse::Create { webview: view.webview() }
 }
 ```
 
@@ -295,6 +341,31 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
     view.webview().connect_button_press_event(move |_, _| {
         on();
         glib::Propagation::Proceed
+    });
+}
+```
+
+## Open Link in New Row
+
+D126: from the right-click menu over a link, the user can open the link in
+a new row without going to it. WebKitGTK builds the menu and emits the
+view's `context-menu` signal with it and what is under the pointer, before
+showing it. Over a link, the handler puts "Open Link in New Row" first, as
+browsers put their "open in a new tab": a menu item of WebKit's made from
+an action of our own, which, when chosen, reports the link's address.
+WebKit's own items stay as they are. The handler returns `false`, so
+WebKit shows the menu.
+
+```rust
+pub fn on_open_in_new_row(view: &WebView, on: impl Fn(String) + 'static) {
+    let on = Rc::new(on);
+    view.webview().connect_context_menu(move |_, menu, _, hit| {
+        let Some(url) = hit.link_uri().filter(|_| hit.context_is_link()) else { return false };
+        let action = gio::SimpleAction::new("open-in-new-row", None);
+        let (on, url) = (on.clone(), url.to_string());
+        action.connect_activate(move |_, _| on(url.clone()));
+        menu.prepend(&webkit2gtk::ContextMenuItem::from_gaction(&action, "Open Link in New Row", None));
+        false
     });
 }
 ```

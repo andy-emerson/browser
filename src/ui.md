@@ -159,7 +159,7 @@ impl Row {
 ### The navigator itself
 
 The navigator holds the rows, the selected row's id with the side that has
-the focus, and the number the next new id will use. The selection and the
+the focus, and where new ids come from (`Ids`). The selection and the
 focus are one `Option`, so with nothing selected there is no focus to go
 stale. The fields are private, so every change goes
 through the operations below and their rules.
@@ -169,7 +169,27 @@ through the operations below and their rules.
 pub struct Navigator {
     rows: Vec<Row>,
     selected: Option<(String, Side)>,
-    next: u64,
+    next: Ids,
+}
+```
+
+`Ids` holds the number the next new id will use. Main shares it (`ids`):
+a page that opens a new page by script needs the new page's id at once,
+before main can be asked (`wrapper/mod.md`, D126), and taking it from the
+same counter keeps every id new, and taken only when it is used.
+
+```rust
+#[derive(Debug, Clone)]
+pub struct Ids(std::rc::Rc<std::cell::Cell<u64>>);
+```
+
+```rust
+impl Ids {
+    pub fn take(&self) -> String {
+        let n = self.0.get();
+        self.0.set(n + 1);
+        format!("e{n}")
+    }
 }
 ```
 
@@ -194,7 +214,7 @@ impl Navigator {
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
-        Navigator { rows, selected: None, next }
+        Navigator { rows, selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
     }
 }
 ```
@@ -289,6 +309,35 @@ impl Navigator {
         self.rows.push(Row { id: id.clone(), folder: String::new(), left, right: None });
         self.selected = Some((id, Side::Left));
         page
+    }
+}
+```
+
+### New pages from a page
+
+A new page a page opens (D126) goes in a new single row right after the
+row of the page that opened it, its opener, in the same folder: shown at
+once, selected and focused, when the user goes to it (`go`), and otherwise
+left where it is, unselected, so that it waits. A page opened by script
+gets its view before main knows where it goes, so its id is taken first,
+from `ids`, and given to `open_after` later; the row's id is taken then. `open_after` returns false, changing nothing, if the opener is gone.
+
+```rust
+impl Navigator {
+    pub fn ids(&self) -> Ids {
+        self.next.clone()
+    }
+
+    pub fn open_after(&mut self, opener: &str, page: String, url: &str, go: bool) -> bool {
+        let Some(i) = self.row_of(opener) else { return false };
+        let id = self.new_id();
+        let left = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page };
+        let folder = self.rows[i].folder.clone();
+        self.rows.insert(i + 1, Row { id: id.clone(), folder, left, right: None });
+        if go {
+            self.selected = Some((id, Side::Left));
+        }
+        true
     }
 }
 ```
@@ -440,8 +489,7 @@ and whether a row is the selected one.
 ```rust
 impl Navigator {
     fn new_id(&mut self) -> String {
-        self.next += 1;
-        format!("e{}", self.next - 1)
+        self.next.take()
     }
 
     fn index(&self, row: &str) -> Option<usize> {
@@ -1677,8 +1725,9 @@ file is damaged, like any other the browser can't use (D31).
 
 ```rust
 fn continues(n: Navigator) -> Result<Navigator, Damaged> {
-    if n.next + 1 > LAST_ID {
-        return Err(Damaged(format!("id e{} leaves no room for new ids", n.next - 1)));
+    let next = n.next.0.get();
+    if next + 1 > LAST_ID {
+        return Err(Damaged(format!("id e{} leaves no room for new ids", next - 1)));
     }
     Ok(n)
 }

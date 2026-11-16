@@ -66,7 +66,7 @@ use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
-use wry::WebView;
+use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 
 use untitled::ui::{ChromeMessage, Kind, PaneMessage, Rect, Side, ViewNavigator};
 use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
@@ -198,8 +198,7 @@ once the loop has ended, when there is no one left to tell.
 
 `Browser` holds everything the event loop works on:
 
-- the window, the platform container the views are placed in, and the
-  compiled content rules;
+- the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
 - the bar and pane views, and the divider between a pair's pages;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
@@ -209,15 +208,16 @@ once the loop has ended, when there is no one left to tell.
   `may_full_screen`, the one page that may go full screen now: the shown,
   focused page, kept by `arrange`. It is shared with each page's
   full-screen watch, which asks it when the page requests full screen;
-- `next_gen`, the generation the next view gets;
+- `maker`, which builds content views and new pages' views (`Maker`,
+  below), and holds the compiled content rules and the generation the
+  next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
   "Saving the navigator".
 
 ```rust
 struct Browser {
     window: Rc<Window>,
-    container: wrapper::Container,
-    rules: wrapper::ContentRules,
+    container: Rc<wrapper::Container>,
     proxy: EventLoopProxy<AppEvent>,
     bar: WebView,
     pane: WebView,
@@ -226,8 +226,53 @@ struct Browser {
     running: HashMap<String, Running>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
-    next_gen: u64,
+    maker: Maker,
     file: ui::NavigatorFile,
+}
+```
+
+### Building content views
+
+A page can open a new page (D126), and WebKit needs the new page's view at
+once, inside its call to the opener's view, where the browser's state
+can't be reached. So what building a content view takes is kept apart, in
+`Maker`, which each content view's new-window handler holds a copy of:
+
+- the container and the compiled content rules;
+- the event loop proxy;
+- `ids`, where the navigator takes new ids from (`ui::Ids`), so a new page
+  gets its id at once;
+- `next_gen`, the generation the next view gets, for every view;
+- `born`, the new pages' views built and not yet given a row, which
+  `Browser::adopt` takes.
+
+A copy shares all of these.
+
+```rust
+#[derive(Clone)]
+struct Maker {
+    container: Rc<wrapper::Container>,
+    rules: Rc<wrapper::ContentRules>,
+    proxy: EventLoopProxy<AppEvent>,
+    ids: ui::Ids,
+    next_gen: Rc<std::cell::Cell<u64>>,
+    born: Rc<RefCell<Vec<Born>>>,
+}
+```
+
+A new page's view, built and kept until it is given a row: its page's id,
+the opener's, the address it was opened with, and what a running page
+holds of its view.
+
+```rust
+struct Born {
+    page: String,
+    opener: String,
+    url: String,
+    gen: u64,
+    to: wrapper::ViewSender,
+    view: WebView,
+    nav: Rc<RefCell<ViewNavigator>>,
 }
 ```
 
@@ -356,19 +401,28 @@ impl Browser {
         let divider = container.add_divider(move |x| {
             let _ = drag.send_event(AppEvent::Divider(x));
         });
+        let container = Rc::new(container);
+        let ui = ui::Ui::new(rows, notice);
+        let maker = Maker {
+            container: container.clone(),
+            rules: Rc::new(rules),
+            proxy: proxy.clone(),
+            ids: ui.rows.ids(),
+            next_gen: Rc::new(std::cell::Cell::new(1)),
+            born: Rc::default(),
+        };
         let mut browser = Browser {
             window,
             container,
-            rules,
             proxy,
             bar,
             pane,
             divider,
-            ui: ui::Ui::new(rows, notice),
+            ui,
             running: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
-            next_gen: 1,
+            maker,
             file,
         };
         browser.arrange();
@@ -446,8 +500,9 @@ browser ends:
 - `Quit` does the same: so a termination signal saves the navigator and
   ends the browser with status 0, as closing the window does.
 - A resize rearranges the views (`resized`).
-- Messages from the bar and the pane go to their handlers, and a motion
-  of the divider to `drag_divider`.
+- Messages from the bar and the pane go to their handlers, a motion
+  of the divider to `drag_divider`, and a new page's view built to
+  `adopt` (under "New pages").
 - An event from a page's view or shell is handled for the page its key
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
@@ -470,6 +525,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
+            Event::UserEvent(AppEvent::Born) => self.adopt(),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
@@ -679,7 +735,8 @@ page's address. A title
 change is recorded the same way as an address. A refusal is shown in the
 bar only if the page it came from is focused. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
-`page_closed`.
+`page_closed`, and the user's "Open Link in New Row" to `open_in_new_row`
+(under "New pages").
 
 ```rust
 impl Browser {
@@ -696,6 +753,7 @@ impl Browser {
             }
             ViewEvent::FullScreen(change) => self.full_screen_changed(id, change),
             ViewEvent::Closed => self.page_closed(id),
+            ViewEvent::OpenInNewRow(url) => self.open_in_new_row(id, &url),
             ViewEvent::Title(title) => {
                 if self.ui.rows.set_title(id, &title) {
                     self.push_pane();
@@ -922,8 +980,7 @@ be built.
 impl Browser {
     fn open(&mut self, id: &str) -> bool {
         let Some(page) = self.ui.rows.page(id).cloned() else { return false };
-        let gen = self.next_gen;
-        self.next_gen += 1;
+        let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
         match page.kind {
             Kind::Page => self.open_page(id, gen, &to, &page.url),
@@ -954,13 +1011,15 @@ checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules; a
-view the rules can't be applied to is not used.
+view the rules can't be applied to is not used. Content views are built by
+`Maker` (above), a new page's too (`opener`, under "New pages"), and
+`maker.gen` hands out the generations.
 
 ```rust
 impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
-        let Some(view) = self.content_view(id, to, &nav) else { return false };
+        let Some(view) = self.maker.content_view(id, to, &nav, None) else { return false };
         let running = PageView {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
@@ -978,8 +1037,23 @@ impl Browser {
         true
     }
 
-    fn content_view(&self, id: &str, to: &wrapper::ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> Option<WebView> {
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone()) {
+}
+
+impl Maker {
+    fn gen(&self) -> u64 {
+        let gen = self.next_gen.get();
+        self.next_gen.set(gen + 1);
+        gen
+    }
+
+    fn content_view(
+        &self,
+        id: &str,
+        to: &wrapper::ViewSender,
+        nav: &Rc<RefCell<ViewNavigator>>,
+        opener: Option<&NewWindowFeatures>,
+    ) -> Option<WebView> {
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), opener, self.new_window(id)) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1091,6 +1165,95 @@ fn spawn_shell(id: &str, to: &wrapper::ViewSender) -> Option<Pty> {
             testlog::event!("shell-failed", { "entry": id, "error": e.to_string() });
             to.send(ViewEvent::PtyExited(Ended::CouldntStart(e.to_string())));
             None
+        }
+    }
+}
+```
+
+## New pages
+
+A page asks for a new page on the user's click (D126): a `target=_blank`
+link, `window.open`, a sign-in window. Each content view's new-window
+handler is `Maker::new_window`, for the page `opener`. It builds the new
+page's view on the opener's (`Maker::content_view` with what the engine
+gave, `features`), with a new id from the navigator's own counter and a
+new generation, keeps it in `born`, tells the event loop (`AppEvent::Born`)
+and answers the engine with the view (`wrapper::created`), which then
+loads the page in it. A view that couldn't be built is refused, and
+logged.
+
+```rust
+impl Maker {
+    fn new_window(&self, opener: &str) -> wrapper::NewWindow {
+        let (maker, opener) = (self.clone(), opener.to_string());
+        Rc::new(move |url, features| maker.open_new(&opener, url, features))
+    }
+
+    fn open_new(&self, opener: &str, url: String, features: &NewWindowFeatures) -> NewWindowResponse {
+        let (page, gen) = (self.ids.take(), self.gen());
+        let to = wrapper::ViewSender::new(&page, gen, self.proxy.clone());
+        let nav = Rc::new(RefCell::new(ViewNavigator::default()));
+        let Some(view) = self.content_view(&page, &to, &nav, Some(features)) else {
+            testlog::event!("new-window-refused", { "entry": opener, "url": url });
+            return NewWindowResponse::Deny;
+        };
+        nav.borrow_mut().user_started();
+        let response = wrapper::created(&view);
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav });
+        let _ = self.proxy.send_event(AppEvent::Born);
+        response
+    }
+}
+```
+
+`adopt` gives each new page's view kept in `born` its row: a new row right
+after the opener's, shown at once (D126, `ui::Navigator::open_after`), and
+makes it a running page, as `open_page` does, with the address it was
+opened with already asked for. A view whose opener has gone since is
+dropped. The change is applied as any other.
+
+```rust
+impl Browser {
+    fn adopt(&mut self) {
+        let born = std::mem::take(&mut *self.maker.born.borrow_mut());
+        for b in born {
+            if !self.ui.rows.open_after(&b.opener, b.page.clone(), &b.url, true) {
+                testlog::event!("new-window-refused", { "entry": b.opener, "url": b.url });
+                continue;
+            }
+            let running = PageView {
+                _watch: url_watch(&b.view, &b.to),
+                _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
+                _close: close_watch(&b.view, &b.to),
+                gen: b.gen,
+                view: b.view,
+                nav: b.nav,
+                requested: true,
+            };
+            self.running.insert(b.page.clone(), Running::Page(running));
+            testlog::event!("entry-opened", { "entry": b.page, "kind": "page" });
+        }
+        self.apply();
+    }
+}
+```
+
+The user's "Open Link in New Row" (D126) puts the link in a new row right
+after the page's, which waits: it isn't shown, so nothing opens it until
+the user selects it, and selecting it loads the address as a saved page's
+(`open_page`). The address is checked as a typed one is, first
+(`refused_for_user`).
+
+```rust
+impl Browser {
+    fn open_in_new_row(&mut self, id: &str, url: &str) {
+        testlog::event!("open-in-new-row", { "entry": id, "url": url });
+        if self.refused_for_user(url) {
+            return;
+        }
+        let page = self.maker.ids.take();
+        if self.ui.rows.open_after(id, page, url, false) {
+            self.apply();
         }
     }
 }
