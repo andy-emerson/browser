@@ -1,0 +1,833 @@
+# Block lists: tests
+
+The tests of the block-list converter (`blocklist.md`). They are the body of
+the `tests` module inside `blocklist`, so `super::*` is the converter. Unlike
+`blocklist.md`, this file is ours, not Brave's: it holds no code taken from
+adblock-rust, only filters and the rules Brave's converter writes for them.
+
+```rust
+use super::*;
+use serde_json::Value;
+```
+
+## Comparing with Brave's rules
+
+What Brave's converter writes is the reference: the converter was taken from
+adblock-rust 0.13.5 so that it would write the same rules. The expected rules
+below were written by that crate (built with its default features off and
+`content-blocking` on, as the earlier probe of T7 ran it), converting each
+filter on its own.
+
+Brave keeps each rule's resource types in a `HashSet`, so the order of its
+`resource-type` array changes from run to run; ours are kept sorted.
+`normalized` sorts every `resource-type` array, so the comparison ignores
+that order and nothing else. The order of the rules themselves is compared:
+WebKit applies rules in order, so it is part of what they mean.
+
+```rust
+fn normalized(v: Value) -> Value {
+    match v {
+        Value::Array(a) => Value::Array(a.into_iter().map(normalized).collect()),
+        Value::Object(o) => Value::Object(
+            o.into_iter()
+                .map(|(k, x)| match (k.as_str(), x) {
+                    ("resource-type", Value::Array(mut types)) => {
+                        types.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                        (k, Value::Array(types))
+                    }
+                    (_, x) => (k, normalized(x)),
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+```
+
+`ours` converts some lists with our converter and gives its rules as JSON.
+It also checks that our own `resource-type` arrays are already sorted, so
+that the same lists always give the same JSON, byte for byte.
+
+```rust
+fn ours(lists: &[&str]) -> Value {
+    let v = serde_json::to_value(convert(lists)).expect("rules serialize");
+    assert_eq!(v, normalized(v.clone()), "our resource-type arrays are sorted, for {lists:?}");
+    v
+}
+```
+
+`same_as_brave` fails, naming the filters, if ours aren't the rules Brave
+writes for them (`brave`, as JSON).
+
+```rust
+fn same_as_brave(lists: &[&str], brave: &str) {
+    let brave = normalized(serde_json::from_str(brave).expect("the reference is JSON"));
+    assert_eq!(ours(lists), brave, "rules for {lists:?}");
+}
+```
+
+## The crash Brave's converter has
+
+Brave's converter panics on a `$domain=` value that isn't ASCII and that
+IDNA can't turn into a domain (`content_blocking.rs:477` unwraps the
+result). One such line in a downloaded list would crash the conversion,
+and with it the browser. Ours must skip that one filter and go on. The line
+here is the one that showed the crash: its domain holds U+FFFD, the
+replacement character, which IDNA refuses.
+
+This fails if the conversion panics, or if the filter is converted to any
+rule at all, the first-party document exception included: that exception
+is added only when some network filter converts.
+
+```rust
+#[test]
+fn a_domain_that_isnt_a_domain_skips_its_filter() {
+    let rules = convert(&["||ads.example^$domain=a\u{FFFD}.com"]);
+    assert!(rules.is_empty(), "the filter is skipped: {rules:?}");
+}
+```
+
+The skip is of that one filter only. A good filter beside it converts as it
+does alone, so this fails if the bad line stops the rest of its list from
+converting.
+
+```rust
+#[test]
+fn the_filters_beside_it_still_convert() {
+    let with_bad = ours(&["||ads.example^$domain=a\u{FFFD}.com\n||ads.example^\nnews.example##.ad"]);
+    assert_eq!(with_bad, ours(&["||ads.example^\nnews.example##.ad"]));
+    assert_eq!(with_bad.as_array().map(Vec::len), Some(3), "two rules and the document exception: {with_bad}");
+}
+```
+
+## A filter left with no scheme
+
+A second crash, found in review, which Brave's converter has too.
+`|ws://` sets the WebSocket bit, which is both a scheme and a content type,
+and clears HTTP and HTTPS; `$~websocket` then clears the WebSocket bit as a
+type, leaving the filter no scheme at all. Brave's `url_filter` reaches its
+`unreachable!` there. Such a filter matches nothing, so ours must skip it.
+
+This fails if any of these lines panics, or converts to any rule.
+
+```rust
+#[test]
+fn a_filter_with_no_scheme_is_skipped_not_a_panic() {
+    for filter in ["|ws://$~websocket", "|ws://*$~websocket", "@@|ws://$~websocket", "|ws://$~websocket,image"] {
+        let rules = convert(&[filter]);
+        assert!(rules.is_empty(), "{filter} is skipped: {rules:?}");
+    }
+}
+```
+
+The filters beside one still convert, so this fails if the skip stops its
+list.
+
+```rust
+#[test]
+fn the_filters_beside_a_filter_with_no_scheme_still_convert() {
+    assert_eq!(ours(&["|ws://$~websocket\n||ads.example^"]), ours(&["||ads.example^"]));
+}
+```
+
+## Filters that can match nothing
+
+A filter can contradict itself: `$third-party,~third-party` applies to
+neither party, and negating every type a request can have leaves it none.
+Brave's engine never matches such a filter, but its converter writes a rule
+for it, and in WebKit's rules an empty `load-type` or `resource-type` means
+every one, so the rule blocks every load its pattern matches. Ours skips
+them (D119), a known difference from Brave. (A filter left with no scheme,
+above, is the third kind.)
+
+This fails if any of these converts to any rule.
+
+```rust
+#[test]
+fn a_filter_that_can_match_nothing_is_skipped() {
+    let filters = [
+        "||x^$third-party,~third-party",
+        "||x^$1p,3p",
+        "@@||x^$first-party,~first-party",
+        "||x^$~image,~media,~object,~other,~ping,~script,~stylesheet,~subdocument,~websocket,~xhr,~font",
+    ];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+A filter that names only the top-level document still matches something,
+so it isn't one of these: it converts as Brave's does, with an empty type
+list. This fails if the skip above catches it too.
+
+```rust
+#[test]
+fn a_document_filter_still_converts() {
+    same_as_brave(
+        &["||ads.example^$document"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":[]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+## A separator in the middle of a pattern
+
+In a filter, `^` is a separator: any character but a letter, a digit or
+`_ - . %`, or the end of the address. Brave writes a trailing `^` as
+nothing (the end of what the pattern says), and that is kept. But it writes
+a `^` in the middle as a literal caret, `\^`, which no address has, so those
+filters never match. Ours writes it as the separator it means, the
+character class `[^a-zA-Z0-9_.%-]` (D146), a known difference from Brave.
+(In the middle, a separator can't be the end of the address, since more of
+the pattern follows.)
+
+`matches` says whether the first rule a filter converts to matches an
+address, by its `url-filter` as a regular expression.
+
+```rust
+fn matches(filter: &str, address: &str) -> bool {
+    let rules = convert(&[filter]);
+    let url_filter = &rules.first().unwrap_or_else(|| panic!("{filter} converts")).trigger.url_filter;
+    regex::Regex::new(url_filter).unwrap_or_else(|e| panic!("{url_filter}: {e}")).is_match(address)
+}
+```
+
+A separator in the middle matches a `/`, and not a letter. This fails if
+`||other.test^*/ub-ads/` misses an image under `/x/ub-ads/`, or if
+`||a.com^b` matches the host `a.comb`.
+
+```rust
+#[test]
+fn a_separator_in_the_middle_matches_a_separator() {
+    assert!(matches("||other.test^*/ub-ads/", "https://other.test/x/ub-ads/a.png"));
+    assert!(matches("||a.com^b", "https://a.com/b"));
+    assert!(!matches("||a.com^b", "https://a.comb/"));
+}
+```
+
+The rest of the rule is Brave's. This fails if the separator is written
+any other way, or a trailing `^` stops being dropped.
+
+```rust
+#[test]
+fn a_separator_in_the_middle_is_a_character_class() {
+    same_as_brave(
+        &["||ads.example^*/track?^"],
+        &format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-].*/track\\?"}}}},{FP_DOCUMENTS}]"#),
+    );
+}
+```
+
+## A pattern that reduces to nothing
+
+Some patterns made only of wildcards (`*`) and separators (`^`) come out
+as an empty expression: the parser drops a leading and a trailing `*`, and
+the conversion a trailing `^`. Such a filter matches any address. Brave
+writes it as an empty `url-filter`, which WebKit refuses, and with it the
+whole rule set. Ours writes "any address", `^https?://`, as it already does
+for a filter with no pattern at all (D125), a known difference from Brave;
+the rest of each rule is Brave's.
+
+This fails if any of these gives an empty `url-filter`, or anything but
+Brave's rules with "any address" in it.
+
+```rust
+#[test]
+fn a_pattern_that_reduces_to_nothing_means_any_address() {
+    for (filter, rules) in [
+        ("^$image", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","resource-type":["image"]}},FP]"#),
+        ("*^", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},FP]"#),
+        ("^*", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},FP]"#),
+        ("@@^$image", r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^https?://","resource-type":["image"]}},FP]"#),
+    ] {
+        same_as_brave(&[filter], &rules.replace("FP", FP_DOCUMENTS));
+    }
+}
+```
+
+Only an empty expression changes. Patterns that leave an anchor or a
+wildcard behind keep Brave's expression: `|^` gives `^`, `^|` and `*^|`
+give `$`, and `**^` gives `.*`, each matching any address already. This
+fails if "any address" replaces more than the empty expression.
+
+```rust
+#[test]
+fn a_pattern_that_leaves_something_keeps_brave_expression() {
+    for (filter, url_filter) in [("|^", "^"), ("^|", "$"), ("*^|", "$"), ("**^", ".*")] {
+        let brave = format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{url_filter}"}}}},{FP_DOCUMENTS}]"#);
+        same_as_brave(&[filter], &brave);
+    }
+}
+```
+
+The first-party document exception every list with a network rule ends
+with, as Brave writes it.
+
+```rust
+const FP_DOCUMENTS: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}"#;
+```
+
+## A NUL character
+
+WebKit cuts a pattern off at a NUL (U+0000), and refuses the whole rule
+set. A filter with a NUL anywhere is skipped (D129), a known difference
+from Brave. This fails if any of these converts to any rule: a NUL in a
+pattern, in a cosmetic filter's site, and in a `$domain=` value.
+
+```rust
+#[test]
+fn a_filter_with_a_nul_is_skipped() {
+    let filters = ["||a\u{0}b^", "a\u{0}b.com##.ad", "||x^$domain=a\u{0}b.com"];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+The skip is of that filter only: this fails if a NUL line stops the good
+filters beside it from converting.
+
+```rust
+#[test]
+fn the_filters_beside_a_nul_still_convert() {
+    assert_eq!(
+        ours(&["||a\u{0}b^\na\u{0}b.com##.ad\n||x^$domain=a\u{0}b.com\n||ads.example^\nnews.example##.ad"]),
+        ours(&["||ads.example^\nnews.example##.ad"])
+    );
+}
+```
+
+## Site names WebKit can't read
+
+WebKit compiles a rule set all or nothing, so one rule it refuses switches
+off all blocking. It reads each `if-domain` and `unless-domain` name as part
+of a regular expression: it refuses an empty name, and escapes `\ { } . ?
+* $` before compiling, so `^`, `|`, `(`, `)` and `+` in a name are
+regular-expression syntax (WebKitGTK 2.52.6, `ContentExtensionParser.cpp`,
+`getDomainList`). Its escape table lists `[` twice and `]` never, so a `[`
+is escaped twice, to `\\[`: the second backslash escapes the first, and
+the `[` stays live, opening a class that WebKit's own trailing
+`[:/]` closes. So `[` is syntax too, refused (`a[z-a.com`) or misread
+(`a[b.com`). Ours skips a filter with
+such a site name (D120), a known difference from Brave, which writes it
+and makes WebKit refuse the whole set. These are the lines a reviewer found
+WebKitGTK refusing, and the same characters in other places.
+
+This fails if any of them converts to any rule.
+
+```rust
+#[test]
+fn a_filter_with_a_site_name_webkit_cant_read_is_skipped() {
+    let filters = [
+        "a^b.com##.ad",
+        "(x.com##.ad",
+        "esports.|gg##.ad",
+        "||x^$domain=a^b",
+        "||x^$domain=(a",
+        "x.com,a)b.com##.ad",
+        "a+b.com##.ad",
+        "||x^$domain=a(b)c.com",
+    ];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+A `[` in a site name, found in review: each of these lines alone makes
+WebKitGTK 2.52.6 refuse the whole set, or (the last two) compiles into a
+name that matches something else. A Unicode name is checked as the
+punycode it is written as (`é[a.com` is `xn--[a-9ia.com`). This fails if
+any of them converts to any rule.
+
+```rust
+#[test]
+fn a_filter_with_a_bracket_in_a_site_name_is_skipped() {
+    let filters = [
+        "a[z-a.com##.ad",
+        "||x^$domain=a[z-a.com",
+        "@@||x^$domain=a[z-a.com",
+        "x.com,a[b-a.com##.ad",
+        "é[a.com##.ad",
+        "ÉCOLE[a=com##.ad",
+        "a[b.com##.ad",
+        "a.com[##.ad",
+    ];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+Characters WebKit escapes, or reads as themselves, are kept, so this fails
+if the check refuses more than it must: `a]b.com` (a `]` with no `[` is
+literal) and `a_b.com` convert as Brave's do.
+
+```rust
+#[test]
+fn site_names_webkit_reads_as_written_still_convert() {
+    same_as_brave(
+        &["a]b.com##.ad"],
+        r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["a]b.com"]}}]"#,
+    );
+    same_as_brave(
+        &["||x^$domain=a_b.com"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*a_b.com"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+## Exception names WebKit can't read
+
+In a filter's exceptions (`~name`, which become `unless-domain`), a name
+WebKit can't read is dropped and the filter kept (D134). Such a name can't
+be a real host name, so Brave's own engine would never match it to a page
+either: dropping it gives what Brave's engine does, without making WebKit
+refuse the set. (WebKit itself would read some of these as patterns that
+match real hosts, `*a(b)c.com` matching `abc.com`; the `[` names, such as
+`[::1]`, it never matches.) EasyPrivacy's `||0.0.0.0^` and
+`||[::]^` filters are the case today: their `~[::1]` and `~[::]` go, and
+the rest of each rule is Brave's. If no exception is left, the rule has no
+`unless-domain` at all, since WebKit refuses an empty list. Once dropped,
+a name no longer makes "only on" and "except on" sites a combination WebKit
+can't express, so `x.com,~a^b.com` is simply "only on `x.com`".
+
+This fails if any of these gives other rules than shown.
+
+```rust
+#[test]
+fn an_exception_name_webkit_cant_read_is_dropped() {
+    let block_x = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x"}}"#;
+    let cases: [(&str, String); 8] = [
+        (
+            "||0.0.0.0^$third-party,domain=~0.0.0.0|~127.0.0.1|~[::1]|~[::]|~local|~localhost",
+            format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?0\\.0\\.0\\.0","unless-domain":["*0.0.0.0","*127.0.0.1","*local","*localhost"],"load-type":["third-party"]}}}},{FP_DOCUMENTS}]"#),
+        ),
+        (
+            "~a^b.com,~x.com##.ad",
+            r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","unless-domain":["x.com"]}}]"#.to_string(),
+        ),
+        ("||x^$domain=~a^b", format!("[{block_x},{FP_DOCUMENTS}]")),
+        ("||x^$domain=~a[z-a.com|~(b", format!("[{block_x},{FP_DOCUMENTS}]")),
+        ("~a^b.com##.ad", r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}}]"#.to_string()),
+        ("~,##.ad", r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}}]"#.to_string()),
+        (
+            "x.com,~a^b.com##.ad",
+            r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["x.com"]}}]"#.to_string(),
+        ),
+        (
+            "||x^$domain=y.com|~a^b",
+            format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*y.com"]}}}},{FP_DOCUMENTS}]"#),
+        ),
+    ];
+    let differ: Vec<&str> = cases
+        .iter()
+        .filter(|(filter, rules)| ours(&[filter]) != normalized(serde_json::from_str(rules).expect("expected rules are JSON")))
+        .map(|(filter, _)| *filter)
+        .collect();
+    assert!(differ.is_empty(), "these give other rules than shown: {differ:?}");
+}
+```
+
+A filter left with nothing usable once those names are dropped is still
+refused, as it would be without them: one whose other exceptions are all
+regular expressions (`$domain=~/re/`), or all entities (`~entity.*`). This
+fails if either converts: dropping the bad name must not turn it into a
+rule for every site.
+
+```rust
+#[test]
+fn a_filter_left_with_nothing_usable_is_refused() {
+    let filters = ["||x^$domain=~/re/|~a^b", "~entity.*,~a^b.com##.ad"];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+A `#@#` filter never has `~` names: the parser refuses `~name#@#`, a
+double negation. So dropping never applies to a `#@#` filter. This fails if
+the parser starts accepting one.
+
+```rust
+#[test]
+fn an_exception_filter_with_a_negated_site_is_refused() {
+    assert_eq!(CosmeticFilter::parse("~x.com#@#.ad").err(), Some(CosmeticFilterError::DoubleNegation));
+    assert_eq!(CosmeticFilter::parse("x.com,~a^b.com#@#.ad").err(), Some(CosmeticFilterError::DoubleNegation));
+    assert!(convert(&["~a^b.com#@#.ad"]).is_empty());
+}
+```
+
+Only exceptions are forgiven. An unreadable name a filter applies only on
+still skips it (D120), and so does one in a `#@#` exception filter: its
+names are not `~` names, they become `unless-domain` only because Brave
+writes "undo hiding here" as "hide everywhere except here", and dropping one
+would hide everywhere. This fails if any of these converts.
+
+```rust
+#[test]
+fn an_unreadable_name_that_isnt_an_exception_still_skips() {
+    let filters = ["a^b.com##.ad", "||x^$domain=a^b|c.com", "a[b.com#@#.ad", "a^b.com,x.com#@#.ad"];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+## Filters, one at a time
+
+Each filter here is converted on its own and compared with what Brave's
+0.13.5 writes for it. They cover the kinds of filter in EasyList and
+EasyPrivacy, and the kinds the converter skips:
+
+- **Blocking** filters: a domain anchor (`||`), a path, a start anchor
+  (`|`), an end anchor, wildcards and trailing separators (`*`, `^`), and
+  capitals. (A separator in the middle is ours, not Brave's: see below.)
+- **Exceptions** (`@@`), which become `ignore-previous-rules`.
+- **Party:** `$third-party`, `$~third-party` and `$1p`, `$3p`.
+- **Domains:** `$domain=` with one or more domains, negated ones, both kinds
+  together (which WebKit can't express, so skipped), a Unicode domain
+  (written as punycode), an empty one, a repeated option, a malformed one
+  Brave passes through unchanged (`a..b`), and a regular expression
+  (skipped).
+- **Types:** `$script`, `$image`, `$stylesheet`, `$font`, `$media`, `$xhr`,
+  negated types (which split into a rule for the other types and a
+  third-party document rule), `$subdocument` and `$frame`, `$document`
+  (which Brave writes with an empty type list), `$all`, and the types WebKit
+  has no name for (`$websocket`, `$object`, `$ping`, `$popup`; skipped).
+- **Regular-expression filters** (`/.../`), which are skipped, as Brave
+  built without its full-regex feature skips them.
+- **Options Brave doesn't convert:** `$redirect`, `$csp`, `$removeparam`,
+  `$generichide`, `$to`, `$elemhide`, `$badfilter` on its own; and
+  `$important` and `$method`, which convert as if absent.
+- **Element hiding** (`##`): generic and per site, several sites, negated
+  sites, exceptions (`#@#`), a Unicode site, a site IDNA refuses (dropped,
+  so the rule becomes generic, as Brave does), several selectors, a
+  selector that isn't ASCII (skipped), and the extended `#?#` syntax.
+- **Cosmetic filters Brave doesn't convert:** entities (`google.*`),
+  scriptlets (`+js`), actions (`:style`, `:remove()`), HTML filtering
+  (`##^`).
+
+Each fails if our rules for that filter differ from Brave's in anything but
+the order of a `resource-type` array.
+
+```rust
+const ONE_AT_A_TIME: &[(&str, &str)] = &[
+    (r#"||ads.example.com^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\.com"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example.com/banner/*.gif"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\.com/banner/.*\\.gif"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"/banner/ad-"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/banner/ad-"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"&ad_type="#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"&ad_type="}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|https://track.example/"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https://track\\.example/"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|http://ads.example/pixel|"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http://ads\\.example/pixel$"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"@@||ads.example.com/allowed^"#, r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example\\.com/allowed"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"@@||cdn.example^$script,domain=news.example"#, r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?cdn\\.example","if-domain":["*news.example"],"resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||tracker.example^$third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?tracker\\.example","load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||tracker.example^$~third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?tracker\\.example","load-type":["first-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||tracker.example^$1p"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?tracker\\.example","load-type":["first-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=news.example|blog.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*news.example","*blog.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=~news.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","unless-domain":["*news.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=news.example|~blog.example"#, r#"[]"#),
+    (r#"||ads.example^$domain=Bücher.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*xn--bcher-kva.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||bücher.example^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?xn--bcher-kva\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example/script.js$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/script\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example/pic$image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/pic","resource-type":["image"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"-ad-manager/$~stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"-ad-manager/","resource-type":["font","image","media","raw","script"]}},{"action":{"type":"block"},"trigger":{"url-filter":"-ad-manager/","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"&subaffid=%$subdocument,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"&subaffid=%","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$xmlhttprequest,font,media,stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["font","media","raw","style-sheet"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$websocket"#, r#"[]"#),
+    (r#"||ads.example^$object"#, r#"[]"#),
+    (r#"||ads.example^$ping"#, r#"[]"#),
+    (r#"||ads.example^$popup"#, r#"[]"#),
+    (r#"||ads.example^$document"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":[]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$all"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$important"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$redirect=noopjs"#, r#"[]"#),
+    (r#"||ads.example^$csp=script-src 'none'"#, r#"[]"#),
+    (r#"||ads.example^$removeparam=utm_source"#, r#"[]"#),
+    (r#"||ads.example^$generichide"#, r#"[]"#),
+    (r#"@@||news.example^$generichide"#, r#"[]"#),
+    (r#"||ads.example^$to=cdn.example"#, r#"[]"#),
+    (r#"||ads.example^$method=post"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"/^https?:\/\/[a-z]+\.example\/ad/"#, r#"[]"#),
+    (r#"/banner[0-9]+\.gif/$image"#, r#"[]"#),
+    (r#"/ad-*.js^$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad-.*\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"ws://ads.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"ws://ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=/news\.example/"#, r#"[]"#),
+    (r#"##.ad-banner"#, r#"[{"action":{"type":"css-display-none","selector":".ad-banner"},"trigger":{"url-filter":".*"}}]"#),
+    (r#"###ad-top"#, r##"[{"action":{"type":"css-display-none","selector":"#ad-top"},"trigger":{"url-filter":".*"}}]"##),
+    (r#"##div[id^="ad-"]"#, r#"[{"action":{"type":"css-display-none","selector":"div[id^=\"ad-\"]"},"trigger":{"url-filter":".*"}}]"#),
+    (r#"news.example##.sidebar-ad"#, r#"[{"action":{"type":"css-display-none","selector":".sidebar-ad"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
+    (r#"news.example,blog.example##.promo"#, r#"[{"action":{"type":"css-display-none","selector":".promo"},"trigger":{"url-filter":".*","if-domain":["news.example","blog.example"]}}]"#),
+    (r#"~news.example##.sponsored"#, r#"[{"action":{"type":"css-display-none","selector":".sponsored"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}}]"#),
+    (r#"news.example#@#.ad-banner"#, r#"[{"action":{"type":"css-display-none","selector":".ad-banner"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}}]"#),
+    (r#"bücher.example##.ad"#, r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["xn--bcher-kva.example"]}}]"#),
+    (r#"google.*##.ad"#, r#"[]"#),
+    (r#"news.example##+js(set-constant, ads, false)"#, r#"[]"#),
+    (r#"news.example##.ad:style(display: none)"#, r#"[]"#),
+    (r#"news.example##.ad:remove()"#, r#"[]"#),
+    (r#"news.example#?#.ad:-abp-has(.sponsor)"#, r#"[{"action":{"type":"css-display-none","selector":".ad:-abp-has(.sponsor)"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
+    (r#"news.example##.ad:has-text(Sponsored)"#, r#"[{"action":{"type":"css-display-none","selector":".ad:has-text(Sponsored)"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
+    (r#"news.example##^script:has-text(ad)"#, r#"[]"#),
+    (r#"||ads.example^$badfilter"#, r#"[]"#),
+    (r#"||a.example^$domain=x.example,domain=y.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?a\\.example","if-domain":["*x.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||a.example^$domain="#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?a\\.example","if-domain":["*"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$domain=a..b"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*a..b"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"xn--zz.example##.ad"#, r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}}]"#),
+    (r#"@@||ads.example^$document"#, r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":[]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|ws://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|http://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|https://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|http*://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"*$third-party,domain=example.com"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","if-domain":["*example.com"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||example.com^$script,third-party,domain=~a.example|~b.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com","unless-domain":["*a.example","*b.example"],"resource-type":["script"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"example.com##.ad,.ads"#, r#"[{"action":{"type":"css-display-none","selector":".ad,.ads"},"trigger":{"url-filter":".*","if-domain":["example.com"]}}]"#),
+    (r#"##.ünicode"#, r#"[]"#),
+    (r#"@@||example.com^$elemhide"#, r#"[]"#),
+    (r#"||example.com^$3p,image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com","resource-type":["image"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||Example.COM/Path^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com/path"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"-banner-$~script,~image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"-banner-","resource-type":["font","media","raw","style-sheet"]}},{"action":{"type":"block"},"trigger":{"url-filter":"-banner-","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example/$script,subdocument"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["script"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$frame,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+];
+```
+
+```rust
+#[test]
+fn each_kind_of_filter_converts_as_brave_does() {
+    for (filter, brave) in ONE_AT_A_TIME {
+        same_as_brave(&[filter], brave);
+    }
+}
+```
+
+## Filters together
+
+Some of what the converter does is about a list as a whole. Each of these
+lists was converted by Brave's 0.13.5 as one list.
+
+A `$badfilter` cancels the filter it repeats, and itself: this fails if
+`||ads.example^` survives, or if `||other.example^` is lost with it.
+
+```rust
+#[test]
+fn a_badfilter_cancels_its_filter() {
+    same_as_brave(
+        &["||ads.example^\n||ads.example^$badfilter\n||other.example^"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?other\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+Here ours differs from Brave's on purpose. Brave's identity is a hash fed
+the allowed `$domain=` sites and then the negated ones, with nothing
+between, so a filter for `a.com` and one for everywhere but `a.com` hash
+the same, and a `$badfilter` of either cancels both. Brave's 0.13.5
+converts each of these two lists to no rules at all. Ours compares the
+parts, so a `$badfilter` cancels only the filter it really repeats, and the
+first filter of each list survives, with the rules Brave writes for it
+alone. This fails if the identity starts confusing allowed and negated
+sites. Whether to keep this difference is the Human's to rule.
+
+```rust
+#[test]
+fn a_badfilter_for_negated_sites_doesnt_cancel_allowed_ones() {
+    same_as_brave(
+        &["||x^$domain=a.com\n||x^$domain=~a.com,badfilter"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*a.com"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+    same_as_brave(
+        &["||x^$domain=b.com|a.com\n||x^$domain=a.com|~b.com,badfilter"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x","if-domain":["*b.com","*a.com"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+The order: blocking network rules first, in list order, then element
+hiding, then every `ignore-previous-rules` rule, so that an exception undoes
+the blocks before it, then the first-party document exception. This fails
+if any rule is out of that order.
+
+```rust
+#[test]
+fn exceptions_come_after_the_rules_they_undo() {
+    same_as_brave(
+        &["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?b\\.example","resource-type":["image"]}},{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}},{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/ok"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    );
+}
+```
+
+The first-party document exception is added only when a network filter
+converts. A list of element hiding alone has none, so this fails if it is
+added anyway.
+
+```rust
+#[test]
+fn element_hiding_alone_has_no_document_exception() {
+    same_as_brave(
+        &["##.only-cosmetic\nnews.example##.x"],
+        r#"[{"action":{"type":"css-display-none","selector":".only-cosmetic"},"trigger":{"url-filter":".*"}},{"action":{"type":"css-display-none","selector":".x"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#,
+    );
+}
+```
+
+## The current lists
+
+The whole of today's EasyList and EasyPrivacy must convert to the same rules
+as Brave's 0.13.5 writes for them, in the same order, less the rules of
+filters with an "only on" site name WebKit can't read, which ours skips
+(D120), and with exception names WebKit can't read dropped from
+`unless-domain` (D134). `readable_by_webkit` and `trim_exceptions` do that
+to Brave's rules, and `brave_separators` writes each literal caret in
+Brave's expressions as the separator class ours writes (D146).
+Today nothing is dropped, 73 of EasyList's rules and 306 of EasyPrivacy's
+have a separator rewritten (`SEPARATORS`), and two rules are trimmed:
+EasyPrivacy's `||0.0.0.0^` and `||[::]^` filters (its lines 14192 and
+14193) lose `~[::1]` and `~[::]`, which WebKit reads as classes. The test
+asserts exactly which rules are dropped and which trimmed, of what
+(`DROPPED`, `TRIMMED`), so that a check doing too much, which would change
+the same rules on both sides and still compare equal, fails here, and so
+does a list that changes them. The other filters of the
+known differences (D117, D119, D125, D129) occur in neither list. The two lists and
+Brave's rules for them are about 17 MB, too big to commit, so this test is
+ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
+lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.
+Each list is converted on its own, as the reference was.
+
+This fails if the folder is missing (naming the script), if the number of
+rules with a separator in the middle isn't that in `SEPARATORS`, if the
+rules dropped or trimmed from Brave's for either list aren't exactly those in
+`DROPPED` and `TRIMMED` (naming both sets), or if any rule of either list
+differs, naming the first one that does. It also fails if a
+list converts to few rules, so a fixture that isn't really a list can't
+pass.
+
+The URL filters of the rules dropped from Brave's for each list today, and
+of those trimmed, with the names trimmed from each.
+
+```rust
+const DROPPED: &[(&str, &[&str])] = &[("easylist", &[]), ("easyprivacy", &[])];
+
+const SEPARATORS: &[(&str, usize)] = &[("easylist", 73), ("easyprivacy", 306)];
+
+const TRIMMED: &[(&str, &[(&str, &[&str])])] = &[
+    ("easylist", &[]),
+    (
+        "easyprivacy",
+        &[
+            (r"^[^:]+:(//)?([^/]+\.)?0\.0\.0\.0", &["*[::1]", "*[::]"]),
+            (r"^[^:]+:(//)?([^/]+\.)?\[::\]", &["*[::1]", "*[::]"]),
+        ],
+    ),
+];
+```
+
+A rule of Brave's is kept if every "only on" name is one WebKit reads.
+
+```rust
+fn readable_by_webkit(rule: &Value) -> bool {
+    match rule["trigger"].get("if-domain") {
+        Some(Value::Array(names)) => names.iter().all(|n| n.as_str().is_some_and(webkit_reads_site_name)),
+        _ => true,
+    }
+}
+```
+
+`brave_separators` rewrites each escaped caret (`\^`, read escape by
+escape, so an escaped backslash before a `^` isn't one) in a rule's
+`url-filter` as the separator class, and says whether it rewrote any.
+
+```rust
+fn brave_separators(rule: &mut Value) -> bool {
+    let Some(url_filter) = rule["trigger"]["url-filter"].as_str() else {
+        return false;
+    };
+    let mut out = String::new();
+    let mut chars = url_filter.chars();
+    let mut changed = false;
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('^') => {
+                out.push_str("[^a-zA-Z0-9_.%-]");
+                changed = true;
+            }
+            Some(next) => {
+                out.push('\\');
+                out.push(next);
+            }
+            None => out.push('\\'),
+        }
+    }
+    rule["trigger"]["url-filter"] = Value::String(out);
+    changed
+}
+```
+
+`trim_exceptions` drops the exception names WebKit can't read from a rule
+of Brave's, and the whole `unless-domain` if none is left. It gives the
+names it dropped.
+
+```rust
+fn trim_exceptions(rule: &mut Value) -> Vec<String> {
+    let Some(Value::Array(names)) = rule["trigger"].get_mut("unless-domain") else {
+        return vec![];
+    };
+    let (kept, dropped): (Vec<Value>, Vec<Value>) =
+        names.drain(..).partition(|n| n.as_str().is_some_and(webkit_reads_site_name));
+    *names = kept;
+    if names.is_empty() {
+        rule["trigger"].as_object_mut().map(|t| t.remove("unless-domain"));
+    }
+    dropped.iter().map(|n| n.as_str().unwrap_or("").to_string()).collect()
+}
+```
+
+```rust
+#[test]
+#[ignore = "needs the lists and Brave's rules in tests/blocklists/: run tests/blocklists.sh"]
+fn the_current_lists_convert_as_brave_does() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/blocklists");
+    for name in ["easylist", "easyprivacy"] {
+        let read = |ext: &str| {
+            std::fs::read_to_string(dir.join(format!("{name}.{ext}")))
+                .unwrap_or_else(|e| panic!("{name}.{ext} in {}: {e}; run tests/blocklists.sh", dir.display()))
+        };
+        let list = read("txt");
+        let brave: Vec<Value> = match normalized(serde_json::from_str(&read("json")).expect("Brave's rules are JSON")) {
+            Value::Array(a) => a,
+            other => panic!("Brave's rules for {name} aren't a list: {other}"),
+        };
+        let (brave, dropped): (Vec<Value>, Vec<Value>) = brave.into_iter().partition(readable_by_webkit);
+        let dropped: Vec<&str> = dropped.iter().map(|r| r["trigger"]["url-filter"].as_str().unwrap_or("")).collect();
+        let expected = DROPPED.iter().find(|(n, _)| *n == name).map(|(_, d)| d.to_vec()).unwrap_or_default();
+        assert_eq!(dropped, expected, "{name}: the rules dropped from Brave's as unreadable by WebKit (left) aren't the expected ones (right)");
+        let mut brave = brave;
+        let separators = brave.iter_mut().map(brave_separators).filter(|&changed| changed).count();
+        let expected = SEPARATORS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c).unwrap_or(0);
+        assert_eq!(separators, expected, "{name}: the rules with a separator in the middle (left) aren't the expected number (right)");
+        let trimmed: Vec<(String, Vec<String>)> = brave
+            .iter_mut()
+            .filter_map(|r| {
+                let names = trim_exceptions(r);
+                (!names.is_empty()).then(|| (r["trigger"]["url-filter"].as_str().unwrap_or("").to_string(), names))
+            })
+            .collect();
+        let expected: Vec<(String, Vec<String>)> = TRIMMED
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| t.iter().map(|(u, ns)| (u.to_string(), ns.iter().map(|s| s.to_string()).collect())).collect())
+            .unwrap_or_default();
+        assert_eq!(trimmed, expected, "{name}: the rules trimmed of exception names WebKit can't read (left) aren't the expected ones (right)");
+        let ours = match ours(&[&list]) {
+            Value::Array(a) => a,
+            other => panic!("our rules for {name} aren't a list: {other}"),
+        };
+        assert!(brave.len() > 10_000, "{name}: only {} rules in the reference", brave.len());
+        if let Some(i) = (0..ours.len().max(brave.len())).find(|&i| ours.get(i) != brave.get(i)) {
+            panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
+                   ours.get(i), brave.get(i), ours.len(), brave.len());
+        }
+        println!("{name}: {} rules, the same as Brave's less the {} dropped, {} with separators and {} trimmed expected",
+                 ours.len(), dropped.len(), separators, trimmed.len());
+    }
+}
+```
