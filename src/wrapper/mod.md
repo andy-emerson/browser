@@ -106,11 +106,12 @@ pub enum FullScreen {
 `Drops` is called with what a drag from outside dropped on the launcher
 carried (D118, D143), as the platform's native drop gave it, never the
 page: each address it dropped (`file:` URLs for files and folders, and
-links), in the source's order, or the text it dropped as one item.
-Nothing in it is checked yet.
+links), in the source's order, or the text it dropped as one item; and
+whether the drag came from one of the browser's own views, which is a web
+page dragging a link (D147). Nothing in it is checked yet.
 
 ```rust
-pub type Drops = Rc<dyn Fn(Vec<String>)>;
+pub type Drops = Rc<dyn Fn(Vec<String>, bool)>;
 ```
 
 ## Events
@@ -145,7 +146,7 @@ What a page's view or shell reports:
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
-  D143), unchecked.
+  D143), unchecked, and whether it came from one of our views (D147).
 - `Clicked`: the user pressed a mouse button on the view.
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
@@ -165,7 +166,7 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
-    Dropped(Vec<String>),
+    Dropped { items: Vec<String>, from_view: bool },
     Clicked,
     PageLoad { started: bool, user: bool, url: String },
     Refused(&'static str),
@@ -365,7 +366,7 @@ in `main.rs`.
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let me = to.clone();
     let dropped = to.clone();
-    let takes: Drops = Rc::new(move |items| dropped.send(ViewEvent::Dropped(items)));
+    let takes: Drops = Rc::new(move |items, from_view| dropped.send(ViewEvent::Dropped { items, from_view }));
     let setup = Some(launcher_test_hooks().to_string()).filter(|s| !s.is_empty());
     let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), setup, Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
@@ -557,14 +558,47 @@ pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCel
         .with_download_started_handler(refuse_download(to))
         .with_document_title_changed_handler(pass_title(to))
         .with_on_page_load_handler(record_page_load(to, &nav))
-        .with_navigation_handler(move |url| judge(&judged, url));
+        .with_navigation_handler({
+            let nav = nav.clone();
+            move |url| judge(&judged, &nav, url)
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_drag_drop_handler(watch_drop(&nav));
+    let drops = nav.clone();
     let failed = to.clone();
     let view = crate::wrapper::build_content(container, builder, move || {
         testlog::event!("main-load-failed", { "entry": failed.key.page });
         nav.borrow_mut().cancel();
     })?;
+    crate::wrapper::watch_drops(&view, drops);
     report_clicks(&view, to);
     Ok(view)
+}
+```
+
+A drop on a web page works only on an element that takes it (D97, D144):
+the view's next navigation is refused if it is to exactly the address
+dropped (`ViewNavigator::refuses_drop`, in `judge` below). The platform
+marks that address. On Linux `wrapper::watch_drops` does, from the drop's
+own data, and ends the mark when a mouse button is pressed on the view. On
+macOS wry's drag-and-drop handler is the only place a drop is seen, and it
+gives only file paths: `watch_drop` marks the first one's `file:` URL, and
+returns `false`, so the drop goes on to WebKit and the page as before. So
+on macOS a dropped link isn't marked, and no press ends a mark (the user's
+own navigation still does). All of the macOS part is unchecked on a Mac.
+
+```rust
+#[cfg(target_os = "macos")]
+fn watch_drop(nav: &Rc<RefCell<ViewNavigator>>) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
+    let nav = nav.clone();
+    move |event| {
+        if let wry::DragDropEvent::Drop { paths, .. } = event {
+            if let Some(url) = paths.first().and_then(|p| url::Url::from_file_path(p).ok()) {
+                nav.borrow_mut().dropped(url.as_str());
+            }
+        }
+        false
+    }
 }
 ```
 
@@ -625,14 +659,21 @@ fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl F
 ```
 
 `judge` is called for every navigation of a content view that has a URL,
-whoever started it. It checks the URL with the request policy
+whoever started it. A navigation to the address just dropped on the page
+is refused first (D144, above), and logged as `Refuse(Dropped)`, with no
+notice: the user dropped it, and nothing in the page changed. Otherwise it
+checks the URL with the request policy
 (`viewer::check`, as not typed), logs the outcome for the tests, and
 returns whether the navigation may go ahead. A refusal is also sent to the
 event loop with its reason, so the bar can say why the page didn't go
 where it tried to.
 
 ```rust
-fn judge(to: &ViewSender, url: String) -> bool {
+fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
+    if nav.borrow_mut().refuses_drop(&url) {
+        testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(Dropped)" });
+        return false;
+    }
     let decision = viewer::check(&url, false);
     testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": format!("{decision:?}") });
     match decision {

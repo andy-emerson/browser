@@ -375,8 +375,10 @@ asked for and then ends, so WebKit's own handler, which would pass the
 data to the page, never runs; nothing else of WebKit's asks for data from
 outside, since its motion handler never runs. The source is told the drop
 succeeded if it carried anything, and `takes` is given the addresses, in
-the source's order, or the text as one item. Checking them is main's. A
-drag offering neither is refused as on any trusted view.
+the source's order, or the text as one item, and whether the drag started
+in one of the browser's own views (GTK names its source widget only then;
+D147). Checking them is main's. A drag offering neither is refused as on
+any trusted view.
 
 ```rust
 pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Option<super::Drops>) {
@@ -394,6 +396,7 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
         })
     };
     let asked = Rc::new(Cell::new(false));
+    let from_view = Rc::new(Cell::new(false));
     let (is_foreign, refused, takes_target) = (foreign.clone(), on_refused.clone(), target.clone());
     webview.connect_drag_motion(move |w, ctx, _, _, time| {
         if !is_foreign(ctx) {
@@ -407,7 +410,7 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
         }
         true
     });
-    let asking = asked.clone();
+    let (asking, from_ours) = (asked.clone(), from_view.clone());
     webview.connect_drag_drop(move |w, ctx, _, _, time| {
         if !foreign(ctx) {
             return false;
@@ -415,6 +418,7 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
         match target(w, ctx) {
             Some(t) => {
                 asking.set(true);
+                from_ours.set(ctx.drag_get_source_widget().is_some());
                 w.drag_get_data(ctx, &t, time);
             }
             None => {
@@ -434,8 +438,70 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
         let items = if uris.is_empty() { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
         ctx.drag_finish(!items.is_empty(), false, time);
         if !items.is_empty() {
-            takes(items);
+            takes(items, from_view.get());
         }
+    });
+}
+```
+
+## Watching drops on a page
+
+A drop on a web page works only on an element that takes it (D97, D144);
+the content view's next navigation is refused if it is to exactly the
+address dropped (`wrapper/mod.md`). `watch_drops` marks that address in the
+view's navigator. GTK hands the view the drag's data in
+`drag-data-received` when WebKit asks for it, which it does as the drag
+enters, and this handler reads it there before WebKit does, taking
+nothing from it: the first address of a `text/uri-list` (a link, or a
+file or folder as its `file:` URL), or, if the drag offers no such list,
+the first line of a `_NETSCAPE_URL`, the address WebKit would load. At the
+drop, before WebKit's own handler, that address is marked; if the data
+for this drag hasn't come yet, it is marked when it comes. A drag that
+started in the view itself is left alone: WebKit loads nothing for it. A
+mouse button pressed on the view ends the mark (`ViewNavigator::pressed`),
+so the user can still click a link to the address the page took. None of
+these handlers stops the signal, so WebKit and the page see the drag as
+before.
+
+```rust
+pub fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>) {
+    let webview = view.webview();
+    let me: gtk::Widget = webview.clone().upcast();
+    let seen: Rc<RefCell<Option<(gdk::DragContext, String)>>> = Rc::default();
+    let waiting: Rc<RefCell<Option<gdk::DragContext>>> = Rc::default();
+    let (seen_by, waiting_on, marks) = (seen.clone(), waiting.clone(), nav.clone());
+    webview.connect_drag_data_received(move |_, ctx, _, _, data, _, _| {
+        let address = match data.target().name().as_str() {
+            "text/uri-list" => data.uris().first().map(|u| u.to_string()),
+            "_NETSCAPE_URL" if !seen_by.borrow().as_ref().is_some_and(|(c, _)| c == ctx) => {
+                String::from_utf8_lossy(&data.data()).lines().next().map(str::to_string)
+            }
+            _ => None,
+        };
+        let Some(address) = address.filter(|a| !a.is_empty()) else { return };
+        if waiting_on.borrow().as_ref() == Some(ctx) {
+            waiting_on.replace(None);
+            marks.borrow_mut().dropped(&address);
+        } else {
+            seen_by.replace(Some((ctx.clone(), address)));
+        }
+    });
+    let marks = nav.clone();
+    webview.connect_drag_drop(move |_, ctx, _, _, _| {
+        if ctx.drag_get_source_widget().as_ref() == Some(&me) {
+            return false;
+        }
+        match seen.borrow_mut().take() {
+            Some((c, address)) if &c == ctx => marks.borrow_mut().dropped(&address),
+            _ => {
+                waiting.replace(Some(ctx.clone()));
+            }
+        }
+        false
+    });
+    webview.connect_button_press_event(move |_, _| {
+        nav.borrow_mut().pressed();
+        glib::Propagation::Proceed
     });
 }
 ```

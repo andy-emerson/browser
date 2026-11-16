@@ -422,6 +422,24 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
 
 ### What is dropped on the launcher
 
+A page may hand the launcher a web address, but not a `file:` or `data:`
+one, in any case of the scheme as typed, once normalized (D147). This
+fails if either scheme is let through, or a web address is refused.
+
+```rust
+#[test]
+fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
+    for input in ["file:///etc/hostname", "FILE:///etc/hostname", "data:text/html,hi", "Data:text/plain,x"] {
+        let url = normalize_input(input).unwrap_or_else(|| panic!("{input} normalizes"));
+        assert!(!page_may_hand(&url), "{input}");
+    }
+    for input in ["https://a.example/", "localhost:8080/red", "a.example/file:x"] {
+        let url = normalize_input(input).unwrap();
+        assert!(page_may_hand(&url), "{input}");
+    }
+}
+```
+
 What is dropped on the launcher opens there (D143): the first URL in the
 launcher's own page, which keeps its id and its row's place, and each of
 the others in a new single row of its own, right after the launcher's row,
@@ -2862,6 +2880,34 @@ fn the_committed_page_is_the_last_commit() {
     n.commit("https://a.example/");
     n.commit("https://b.example/");
     assert_eq!(n.committed(), Some("https://b.example/"));
+}
+```
+
+A dropped address refuses the view's next navigation only if it is to
+exactly that address, compared in the parser's standard form; any next
+navigation uses the mark up, so a second navigation there is allowed.
+Without a drop nothing is refused. The user starting a navigation, or
+pressing on the view, ends the mark (D144). This fails if the mark refuses
+another address, outlives the next navigation, or survives the user's
+own navigation or press.
+
+```rust
+#[test]
+fn a_dropped_address_refuses_only_the_next_navigation_to_it() {
+    let mut n = ViewNavigator::default();
+    assert!(!n.refuses_drop("https://a.example/"), "nothing dropped");
+    n.dropped("https://A.example");
+    assert!(n.refuses_drop("https://a.example/"), "the same address, written another way");
+    assert!(!n.refuses_drop("https://a.example/"), "used up");
+    n.dropped("https://a.example/");
+    assert!(!n.refuses_drop("https://b.example/"), "another address");
+    assert!(!n.refuses_drop("https://a.example/"), "used up by the other navigation");
+    n.dropped("file:///tmp/a.html");
+    n.user_started();
+    assert!(!n.refuses_drop("file:///tmp/a.html"), "ended by the user's navigation");
+    n.dropped("file:///tmp/a.html");
+    n.pressed();
+    assert!(!n.refuses_drop("file:///tmp/a.html"), "ended by a press");
 }
 ```
 

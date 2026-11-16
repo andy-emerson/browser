@@ -203,13 +203,23 @@ unchecked on a Mac.
 pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static, _takes: Option<super::Drops>) {}
 ```
 
+`watch_drops` does nothing on macOS: a drop on a page is seen only through
+wry's drag-and-drop handler, which `wrapper/mod.md` gives the content view
+for it (`watch_drop`), and no press ends the mark. Unchecked on a Mac.
+
+```rust
+pub fn watch_drops(_view: &WebView, _nav: Rc<std::cell::RefCell<untitled::ui::ViewNavigator>>) {}
+```
+
 A view given `takes` (the launcher, D118, D143) takes drops through wry's
 drag-and-drop handler, which on macOS sits in the view's own dragging
 methods and returns `true` to keep the drag from WebKit and the page.
 At the drop it is given the paths of the files and folders dropped, in
 the pasteboard's order, which go to `takes` as `file:` URLs. So, unlike on
 Linux, a link or text dropped on the launcher is not taken: wry gives no
-more than file paths. All of this is unchecked on a Mac.
+more than file paths, and nothing of where the drag started, so a drag
+from one of our web pages is taken as one from outside (D147 isn't kept
+here yet). All of this is unchecked on a Mac.
 
 ```rust
 pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebViewBuilder<'a> {
@@ -219,7 +229,7 @@ pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebV
             let urls: Vec<String> =
                 paths.iter().filter_map(|p| url::Url::from_file_path(p).ok()).map(String::from).collect();
             if !urls.is_empty() {
-                takes(urls);
+                takes(urls, false);
             }
         }
         true
