@@ -577,11 +577,15 @@ fn judge(to: &ViewSender, url: String) -> bool {
 Pages that load in parts move what the user is about to click, sometimes
 on purpose, so that the click lands on an ad. WebKit's own scroll
 anchoring is experimental, private on macOS, and anchors to what WebKit
-picks rather than to the pointer, so the browser does it itself (D127):
-while the pointer is over an element of a page, content added or resized
-above it scrolls the page by the same amount, and the element stays where
-it was on screen. Content below it moves nothing, and the user's own
-scrolling is left alone.
+picks rather than to the pointer, so the browser does it itself (D127,
+refined by D132: if the mouse isn't moving, neither is the thing it's on).
+While the pointer is over anything on a page, clickable or not, content
+added or resized above it scrolls the page by the same amount, and the
+thing stays where it was on screen. Inside a scrolling panel it stays
+still whichever changed: content changing above it inside the panel
+scrolls the panel, and content changing above the panel scrolls the page.
+An embedded frame is one thing on its page, so the frame stays still.
+Content below moves nothing, and the user's own scrolling is left alone.
 
 It is done by a small script of the browser's,
 `assets/content/anchoring.js`, which every content view runs in its top-level
@@ -601,28 +605,35 @@ clock:
 
 - When the pointer reaches an element (`mouseover`, listened for on the
   window in the capture phase, so before any listener of the page's on the
-  element), the script holds that element and remembers where it sits in
-  the document: its top in the viewport plus the window's scroll. A scroll
-  doesn't change that sum; a change of layout above the element does.
+  element), the script holds that element, whatever it is (an `iframe`
+  element included), and takes its places: one for each scrolling element
+  around it (an element whose `overflow-y` lets it scroll: `auto`,
+  `scroll`, `hidden` or `overlay`), innermost first, and one for the page.
+  Each place is where the element, or the next scrolling element out that
+  holds it, sits in that scroller's content: its top less the scroller's,
+  plus the scroller's own scroll (for the page, its top in the viewport
+  plus the window's scroll). A scroll doesn't change that; a change of
+  layout above it, inside that scroller, does.
 - After any change to the page (a `MutationObserver` on the whole document,
   called as soon as the script that made the change has finished, and so
   before the engine draws the change), and after any resource of the page
   finishes loading (a `load` in the capture phase: an image that changes
-  size with no change to the DOM), the script compares the element's place
-  with the one remembered and scrolls the window by the difference. A
-  change made in the page's own `mouseover` of the element is caught the
-  same way, since the place was taken before the page's listener ran.
-- After any scroll, the window's or an element's, the place is taken again.
-  When the pointer leaves the page, or the held element is no longer in the
-  page, nothing is held.
+  size with no change to the DOM), each scroller, innermost first, is
+  scrolled by as much as its place moved, and the places are taken again.
+  So a change inside a panel scrolls the panel, and one above the panel
+  scrolls the page. A change made in the page's own `mouseover` of the
+  element is caught the same way, since the places were taken before the
+  page's listener ran.
+- After any scroll, the page's or an element's, the places are taken
+  again, so no scroll is undone by the next change. When the pointer
+  leaves the page, or the held element is no longer in the page, nothing
+  is held.
 
 What it doesn't do, each left open: an element held when it is removed or
-replaced is let go, not followed to what replaced it; an element inside a
-scrolling element of the page is kept still by scrolling the window, not
-that element; frames inside the page run no copy of the script (an
-`iframe` element under the pointer is held like any other element of the
-top-level page); and after a scroll the script holds whatever the engine's
-own pointer events next report, nothing more.
+replaced is let go, not followed to what replaced it (D132 leaves it open);
+what moves inside an embedded frame's own page, since frames run no copy of
+the script (D132 leaves it for later); and after a scroll the script holds
+whatever the engine's own pointer events next report, nothing more.
 
 `tests/no_timers.rs` reads the script, since it is built in with
 `include_bytes!` from this file. The isolated world's name is the same on
