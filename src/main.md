@@ -1155,12 +1155,17 @@ empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
 Loading marks the navigation as the user's in the page's navigator, so its
 commit saves the navigator (D58), and marks the page as having been asked
-for an address.
+for an address. First the page's block watch is told where it is going
+(`prepare`): an address of the other trust level removes the page showing
+and switches the rules before anything is asked for (D149, "Block
+lists"); the mark comes after, since removing the page may end a load and
+with it a mark.
 
 ```rust
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
+        page.blocking.prepare(url);
         page.nav.borrow_mut().user_started();
         page.requested = true;
         let _ = wrapper::load_url(&page.view, url);
@@ -1763,8 +1768,11 @@ impl Lists {
 `block_watch` gives a page's view its block watch
 (`wrapper::watch_blocking`), with the answer the browser gives for an
 address: no lists' rules for a trusted origin (D107), and otherwise the
-rules in force, if any. The watch asks as each load starts, so a page is
-judged by its own origin, whatever page the view showed before.
+rules in force, if any. A page is judged by its own origin, whatever page
+the view showed before: a navigation to the other trust level removes the
+old page, switches the rules, and then loads the new one (D149,
+`wrapper/linux.md`), and is logged as `blocklist-level-change` when it is
+found at the page's response.
 
 ```rust
 impl Browser {
