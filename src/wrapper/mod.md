@@ -543,26 +543,37 @@ things wry doesn't:
   parent, and that is how it is told apart: its file is named `download`
   instead.
 
-A path that is a plain name in wry's folder, and wry's folder is the
-Downloads folder, is left as it is: wry's name and numbering stand.
+A path that is wry's folder and a plain file name (`ui::plain_file_name`),
+written out exactly so, and wry's folder is the Downloads folder, is left
+as it is: wry's name and numbering stand. The comparison is of the text of
+the path, not of its parts, which would take `x/.` and `x/` for `x`.
 Otherwise the file gets wry's plain name, or `download`, in the Downloads
 folder, numbered there as wry numbers names (`numbered`). Last, the path is
-checked to be directly in the Downloads folder. The hook says whether the
-download may go ahead: not when there is no home folder or `~/Downloads`
-can't be made, so a download never lands anywhere else.
+checked the same way to be a plain name directly in the Downloads folder
+(`directly_in`). The hook says whether the download may go ahead: not when
+there is no home folder or `~/Downloads` can't be made, nor when that last
+check fails, so a download never lands anywhere else.
 
 ```rust
 pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
     let set = dirs::download_dir();
     let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
     let Some(folder) = set.filter(|d| d.is_dir()).or_else(home_downloads) else { return false };
-    let name = path.file_name().filter(|_| path.parent() == wry_folder.as_deref());
-    if name.is_some() && path.parent() == Some(folder.as_path()) {
-        return true;
+    let name = wry_folder.as_deref().and_then(|w| directly_in(path, w)).map(OsStr::to_os_string);
+    if name.is_none() || wry_folder.as_deref() != Some(folder.as_path()) {
+        *path = numbered(&folder, name.as_deref().unwrap_or(OsStr::new("download")));
     }
-    let name = name.map_or_else(|| "download".into(), OsStr::to_os_string);
-    *path = numbered(&folder, &name);
-    path.parent() == Some(folder.as_path())
+    directly_in(path, &folder).is_some()
+}
+```
+
+`directly_in` is the path's file name when the path is exactly `folder`
+and that plain name, as text, and `None` otherwise.
+
+```rust
+fn directly_in<'a>(path: &'a Path, folder: &Path) -> Option<&'a OsStr> {
+    let name = path.file_name().filter(|n| ui::plain_file_name(n))?;
+    (path.as_os_str() == folder.join(name).as_os_str()).then_some(name)
 }
 ```
 

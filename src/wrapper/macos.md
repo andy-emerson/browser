@@ -642,6 +642,17 @@ cancelling it with resume data, and resumes it from that data as a new
 `WKDownload`, to the same file, which is given wry's download delegate
 again so that wry still reports its end.
 
+Risks to check on the Mac, none verified:
+
+- Two downloads of the same address at once may be mixed up, since wry's
+  hooks name a download only by its address.
+- A resumed download's progress may count only the bytes since it was
+  resumed, if WebKit gives the new `WKDownload` a fresh `NSProgress`.
+- KVO on `NSProgress` calls the observer on the thread that changed it,
+  which may not be the main thread, where `report` and the list run.
+- A pause for which WebKit gives no resume data leaves the download shown
+  paused with nothing to resume from; Resume then does nothing.
+
 `Downloads` holds the number the next download gets, the downloads not
 yet ended (`running`, oldest first), and what to do with each event.
 
@@ -655,8 +666,10 @@ pub struct Downloads {
 ```
 
 A running download: its number, its address (wry's hooks name a download
-only by that), whether wry has said where it is saved, WebKit's object for
-it (the latest, once resumed), its progress watch while it runs, and its
+only by that), whether wry has said where it is saved, whether its
+response's length is known to be the file's (`plain`: an HTTP response
+with no `Content-Encoding`, as on Linux; D128), WebKit's object for it
+(the latest, once resumed), its progress watch while it runs, and its
 resume data while it is paused.
 
 ```rust
@@ -664,6 +677,7 @@ struct Running {
     id: u64,
     url: String,
     saving: bool,
+    plain: bool,
     download: Retained<WKDownload>,
     progress: Option<ProgressWatch>,
     paused: Option<Retained<NSData>>,
@@ -678,12 +692,13 @@ impl Downloads {
 }
 ```
 
-`follow` takes a download the front piece was handed: it gets a number,
-is reported started, and its progress is followed.
+`follow` takes a download the front piece was handed, with whether its
+response is plain: it gets a number, is reported started, and its
+progress is followed.
 
 ```rust
 impl Downloads {
-    fn follow(&self, download: &WKDownload) {
+    fn follow(&self, download: &WKDownload, plain: bool) {
         let id = self.next.get();
         self.next.set(id + 1);
         let url = unsafe { download.originalRequest() }
@@ -691,9 +706,9 @@ impl Downloads {
             .and_then(|u| u.absoluteString())
             .map(|s| s.to_string())
             .unwrap_or_default();
-        let progress = Some(self.watch_progress(id, download));
+        let progress = Some(self.watch_progress(id, download, plain));
         let download = download.retain();
-        self.running.borrow_mut().push(Running { id, url, saving: false, download, progress, paused: None });
+        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, progress, paused: None });
         (self.report)(id, DownloadEvent::Started);
     }
 }
@@ -733,7 +748,9 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
             let r = running.remove(i);
             drop(running);
             let progress = unsafe { r.download.progress() };
-            let short = progress.totalUnitCount() > 0 && progress.completedUnitCount() < progress.totalUnitCount();
+            let short = r.plain
+                && progress.totalUnitCount() > 0
+                && progress.completedUnitCount() < progress.totalUnitCount();
             let state = if ok && !short { DownloadState::Finished } else { DownloadState::Failed };
             (end.report)(r.id, DownloadEvent::State(state));
         })
@@ -821,10 +838,12 @@ impl Downloads {
             let new = unsafe { new.as_ref() };
             let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*old, delegate] };
             let _: () = unsafe { msg_send![new, setDelegate: delegate.as_deref()] };
-            let progress = Some(me.watch_progress(id, new));
-            if let Some(r) = me.running.borrow_mut().iter_mut().find(|r| r.id == id) {
+            let mut running = me.running.borrow_mut();
+            if let Some(r) = running.iter_mut().find(|r| r.id == id) {
+                let progress = Some(me.watch_progress(id, new, r.plain));
                 (r.download, r.progress, r.paused) = (new.retain(), progress, None);
             }
+            drop(running);
             (me.report)(id, DownloadEvent::State(DownloadState::Running));
         });
         unsafe { webview.resumeDownloadFromResumeData_completionHandler(&data, &resumed) };
@@ -837,17 +856,19 @@ pub const CAN_PAUSE: bool = true;
 
 A download's progress is WebKit's `NSProgress` for it: bytes received
 (`completedUnitCount`) of the bytes expected (`totalUnitCount`, negative
-when the server didn't say). `watch_progress` follows `completedUnitCount`
+when the server didn't say). The expected bytes are shown only for a
+plain response: with an encoding they are the encoded bytes, not the
+file's (D128). `watch_progress` follows `completedUnitCount`
 with KVO, reporting both at each change, for as long as the returned
 watch is kept; dropping it unregisters the observer, as `UrlWatch` does.
 
 ```rust
 impl Downloads {
-    fn watch_progress(&self, id: u64, download: &WKDownload) -> ProgressWatch {
+    fn watch_progress(&self, id: u64, download: &WKDownload, plain: bool) -> ProgressWatch {
         let progress = unsafe { download.progress() };
         let report = self.report.clone();
         let on_change = Box::new(move |p: &NSProgress| {
-            let total = u64::try_from(p.totalUnitCount()).ok();
+            let total = u64::try_from(p.totalUnitCount()).ok().filter(|_| plain);
             let received = u64::try_from(p.completedUnitCount()).unwrap_or(0);
             report(id, DownloadEvent::Progress { received, total });
         });
@@ -979,11 +1000,12 @@ struct FrontDelegateIvars {
 }
 ```
 
-`inner_for` is whichever of wry's delegates answers a message.
+`inner_for` is whichever of wry's delegates answers a message, as a new
+reference to it.
 
 ```rust
 impl FrontDelegate {
-    fn inner_for(&self, selector: Sel) -> Option<&Retained<AnyObject>> {
+    fn inner_for(&self, selector: Sel) -> Option<Retained<AnyObject>> {
         let ivars = self.ivars();
         let download = ivars.download.borrow().clone();
         [ivars.navigation.clone(), ivars.ui.clone(), download]
@@ -996,19 +1018,42 @@ impl FrontDelegate {
 
 `take_download` puts the front in front of the delegate wry just gave a
 new download, keeping wry's, then hands the download to
-`Downloads::follow`.
+`Downloads::follow`, with whether its response is plain.
 
 ```rust
 impl FrontDelegate {
-    fn take_download(&self, download: &WKDownload) {
+    fn take_download(&self, download: &WKDownload, plain: bool) {
         let wry: Option<Retained<AnyObject>> = unsafe { msg_send![download, delegate] };
         let me: *const AnyObject = (self as *const FrontDelegate).cast();
         if let Some(wry) = wry.filter(|d| !std::ptr::eq(Retained::as_ptr(d), me)) {
             *self.ivars().download.borrow_mut() = Some(wry);
         }
         let _: () = unsafe { msg_send![download, setDelegate: self] };
-        self.ivars().downloads.follow(download);
+        self.ivars().downloads.follow(download, plain);
     }
+}
+```
+
+`plain_response` says whether a navigation's response is HTTP with no
+`Content-Encoding` (or `identity`), so that its length is the file's. A
+download that became one from a navigation's action has no response yet,
+and counts as not plain: no total is shown for it, and it ends as WebKit
+says.
+
+```rust
+fn plain_response(navigation_response: &AnyObject) -> bool {
+    let response: Option<Retained<AnyObject>> = unsafe { msg_send![navigation_response, response] };
+    let Some(response) = response else { return false };
+    let http: bool = unsafe { msg_send![&*response, respondsToSelector: sel!(valueForHTTPHeaderField:)] };
+    if !http {
+        return false;
+    }
+    let encoding: Option<Retained<NSString>> =
+        unsafe { msg_send![&*response, valueForHTTPHeaderField: ns_string!("Content-Encoding")] };
+    encoding.is_none_or(|e| {
+        let e = e.to_string();
+        e.trim().is_empty() || e.trim().eq_ignore_ascii_case("identity")
+    })
 }
 ```
 
@@ -1034,7 +1079,7 @@ define_class!(
             if let Some(wry) = &self.ivars().navigation {
                 let _: () = unsafe { msg_send![&**wry, webView: webview, navigationResponse: response, didBecomeDownload: download] };
             }
-            self.take_download(download);
+            self.take_download(download, plain_response(response));
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -1042,7 +1087,7 @@ define_class!(
             if let Some(wry) = &self.ivars().navigation {
                 let _: () = unsafe { msg_send![&**wry, webView: webview, navigationAction: action, didBecomeDownload: download] };
             }
-            self.take_download(download);
+            self.take_download(download, false);
         }
 
         #[unsafe(method(download:didFailWithError:resumeData:))]
@@ -1062,7 +1107,8 @@ define_class!(
 
         #[unsafe(method(forwardingTargetForSelector:))]
         fn forwarding_target_for_selector(&self, selector: Sel) -> *mut AnyObject {
-            self.inner_for(selector).map_or(std::ptr::null_mut(), |i| Retained::as_ptr(i) as *mut AnyObject)
+            // The pointer stays good after `i` is dropped: the ivars hold it.
+            self.inner_for(selector).map_or(std::ptr::null_mut(), |i| Retained::as_ptr(&i) as *mut AnyObject)
         }
     }
 

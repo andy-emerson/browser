@@ -823,7 +823,7 @@ from the download's own signals:
 - `created-destination`: the file it is saved to, once WebKit has made it.
   WebKitGTK gives it as a `file:` URI, so it is turned back into a path.
 - `received-data`: how much has arrived, and how much the response said
-  it would be (a length of 0 is WebKit's "not said").
+  it would be (`promised`, below).
 - `failed`: it ended early, cancelled if the error says the user cancelled
   it (`cancel`, below), and failed otherwise.
 - `finished`: it ended, after `failed` if it failed. It is finished only if
@@ -831,6 +831,15 @@ from the download's own signals:
   reports a download whose connection was cut as finished, and such a
   download is failed instead (D128; Linux can't resume it). It is no longer
   running either way.
+
+What the response promised is its length (`Content-Length`; 0 is WebKit's
+"not said"), and only when it has no `Content-Encoding`: the length is
+then the bytes the file will have. With an encoding (gzip, say) it is the
+length of the encoded bytes, while WebKit counts and writes the decoded
+ones, so it says nothing about the file: no total is shown, and the
+download ends as WebKit says. A known limit: a download with no length,
+or with an encoding, whose connection is cut can't be told from a whole
+one here, and is shown finished, as WebKit reports it.
 
 The handlers hold no reference to the download, which holds them, so
 nothing keeps it alive in a cycle: `running` holds it until it ends.
@@ -850,8 +859,7 @@ impl Downloads {
         });
         let report = self.report.clone();
         download.connect_received_data(move |d, _| {
-            let total = d.response().map(|r| r.content_length()).filter(|n| *n > 0);
-            report(id, DownloadEvent::Progress { received: d.received_data_length(), total });
+            report(id, DownloadEvent::Progress { received: d.received_data_length(), total: promised(d) });
         });
         let failed = Rc::new(Cell::new(false));
         let (report, failing) = (self.report.clone(), failed.clone());
@@ -864,12 +872,23 @@ impl Downloads {
         download.connect_finished(move |d| {
             running.borrow_mut().remove(&id);
             if !failed.get() {
-                let promised = d.response().map(|r| r.content_length()).filter(|n| *n > 0);
-                let short = promised.is_some_and(|n| d.received_data_length() < n);
+                let short = promised(d).is_some_and(|n| d.received_data_length() < n);
                 report(id, DownloadEvent::State(if short { DownloadState::Failed } else { DownloadState::Finished }));
             }
         });
     }
+}
+```
+
+`promised` reads it from the response: the length, unless there is none
+or the response has a `Content-Encoding` other than `identity`.
+
+```rust
+fn promised(download: &webkit2gtk::Download) -> Option<u64> {
+    let response = download.response()?;
+    let encoding = response.http_headers().and_then(|h| h.one("Content-Encoding"));
+    let encoded = encoding.is_some_and(|e| !e.trim().is_empty() && !e.trim().eq_ignore_ascii_case("identity"));
+    Some(response.content_length()).filter(|n| *n > 0 && !encoded)
 }
 ```
 

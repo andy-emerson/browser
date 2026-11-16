@@ -1626,6 +1626,23 @@ pub fn download_id(id: &str) -> Option<u64> {
 }
 ```
 
+A download's file name is plain when it names one file directly in its
+folder: not empty, not `.` or `..`, and with no path separator or NUL in
+it. The wrapper holds every download's final name to this (D123), since a
+path whose last part isn't plain can still read, part by part, as if it
+were in the folder (`x/.`, `x/`).
+
+```rust
+pub fn plain_file_name(name: &std::ffi::OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    !bytes.is_empty()
+        && name != "."
+        && name != ".."
+        && !bytes.contains(&0)
+        && !name.to_string_lossy().chars().any(std::path::is_separator)
+}
+```
+
 ## The user's navigation
 
 Each content view has a `ViewNavigator` (not to be confused with the rows the
