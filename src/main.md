@@ -1383,7 +1383,7 @@ whether that address's origin is trusted, for the shield (`None` for an
 address with no origin to trust: no shield). The state reaches the bar's
 page as a script (`update_bar`, below), with its number from `hold`
 (`ui::TrustHold::sent`), which the bar confirms once it has applied it
-(`bar_shown`), so the shield is held from when a change was drawn, and a
+(`bar_shown`), so the shield is held from when a change was applied, and a
 click toggles what the bar last showed (D130). The test log's `address` event gives the shield as `trust`:
 `"trusted"`, `"untrusted"`, or `null` for nothing to trust.
 

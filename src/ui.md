@@ -1957,8 +1957,8 @@ impl Trust {
 What you click must be what you saw (D130): a click that arrives just
 after the address field changed, under a still pointer, was most likely on
 its way before the change could be seen. So for `TRUST_HOLD_MS` after a
-change the bar has drawn, a click can't trust a site, and until the bar
-confirms it has drawn the change, no click can. Untrusting is never held
+change the bar has applied, a click can't trust a site, and until the bar
+confirms it has applied the change (in the same script turn, before the next paint), no click can. Untrusting is never held
 back, since it only adds protection; main applies that. A page that keeps
 changing its own address can only stop itself being trusted.
 
