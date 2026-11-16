@@ -140,8 +140,10 @@ pub fn build_content(
 The anchoring script is a `WKUserScript` added to the view's user content
 controller (`view.manager()`, wry's handle on it), in a named
 `WKContentWorld` (`worldWithName:`), which WebKit keeps apart from the
-page's world. It is injected at document start, in the main frame only. No
-script message handler is added, in that world or any other.
+page's world. It is injected at document start, in every frame (not for
+the main frame only: the click guard runs in each, and the script anchors
+only in the top-level frame). No script message handler is added, in that
+world or any other.
 
 Unchecked on a Mac: this code has not been compiled or run, and needs the
 `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
@@ -157,7 +159,7 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
             mtm.alloc::<WKUserScript>(),
             &NSString::from_str(super::anchoring_script()),
             WKUserScriptInjectionTime::AtDocumentStart,
-            true,
+            false,
             &world,
         );
         view.manager().addUserScript(&script);

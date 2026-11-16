@@ -288,9 +288,10 @@ pub fn build_content(
 Last the view is given the anchoring script (`wrapper/mod.md`, D127): a
 user script of the view's user content manager, made for a named script
 world (`webkit_user_script_new_for_world`), which WebKit creates on first
-use and keeps apart from the page's own world. It is injected into the
-top-level frame only, at the start of each document, with no allow or
-block list, so it runs in every page the view shows. No script message
+use and keeps apart from the page's own world. It is injected into every
+frame (the click guard runs in each; the script itself anchors only in the
+top-level frame), at the start of each document, with no allow or block
+list, so it runs in every page the view shows. No script message
 handler is registered, in that world or any other. A view whose user
 content manager can't be had is not used (wry's `InitScriptError`).
 
@@ -300,7 +301,7 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
     let manager = view.webview().user_content_manager().ok_or(wry::Error::InitScriptError)?;
     let script = UserScript::for_world(
         super::anchoring_script(),
-        UserContentInjectedFrames::TopFrame,
+        UserContentInjectedFrames::AllFrames,
         UserScriptInjectionTime::Start,
         super::ANCHORING_WORLD,
         &[],
