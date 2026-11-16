@@ -201,6 +201,9 @@ def clean_env(extra):
         "XDG_RUNTIME_DIR": str(WORK / "run"),
         "LANG": "C.UTF-8",
         "NO_AT_BRIDGE": "1",
+        # No system bus unless a scenario gives one (logind-wake): gio would
+        # otherwise find the host's own at /run/dbus/system_bus_socket.
+        "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=" + str(WORK / "no-system-bus"),
     }
     env.update(extra)
     (WORK / "run").mkdir(mode=0o700, exist_ok=True)
@@ -6786,7 +6789,7 @@ def scenario_permissions():
 #
 # The system bus is the one gio uses: DBUS_SYSTEM_BUS_ADDRESS if set (gio's
 # own reading of the standard variable, not a test hook), else
-# /run/dbus/system_bus_socket. The harness's runs have no system bus unless
+# /run/dbus/system_bus_socket. clean_env points it at a path that doesn't exist, so the harness's runs have no system bus unless
 # a scenario starts one, so every other scenario checks, by running at all,
 # that a browser with no system bus still runs.
 
