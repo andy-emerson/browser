@@ -93,15 +93,19 @@ What we changed, and why:
   compiles a rule set all or nothing, and reads each `if-domain` and
   `unless-domain` name as part of a regular expression (see
   `webkit_reads_site_name`). Brave writes names such as `a^b.com`,
-  `esports.|gg`, `(x.com` and an empty one (from `~,##.ad`), and one such
+  `esports.|gg`, `(x.com`, `a[z-a.com` and an empty one (from `~,##.ad`),
+  and one such
   line makes WebKit refuse the whole set, switching blocking off. Here that
   filter is unconvertible (`SiteNameWebKitCantRead`).
-- **A pattern that reduces to nothing means any address** (D125). A
-  pattern that is empty once its wildcards and a trailing `^` are dropped
-  (`^$image`, `*^`, `^*`) gets an empty `url-filter` from Brave, which WebKit
-  refuses, and with it the whole set. Here it is written as "any address"
+- **An empty expression means any address** (D125). Some patterns of
+  wildcards and separators come out as an empty `url-filter` once the
+  parser drops a leading and a trailing `*` and the conversion a trailing
+  `^` (`^$image`, `*^`, `^*`). Brave writes that empty expression, which
+  WebKit refuses, and with it the whole set. Here, when the expression
+  comes out empty, it is written as "any address" for the filter's schemes
   (`^https?://` for HTTP and HTTPS), as a filter with no pattern already
-  is; see `url_filter`.
+  is; see `url_filter`. Patterns that leave anything behind keep Brave's
+  expression (`|^` gives `^`, `^|` and `*^|` give `$`, `**^` gives `.*`).
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -1692,22 +1696,27 @@ refuses them all, which would switch blocking off. WebKitGTK 2.52.6 turns
 each `if-domain` and `unless-domain` name into a regular expression
 (`ContentExtensionParser.cpp`, `getDomainList`): it refuses an empty name
 and one that isn't lowercase ASCII, drops a leading `*` (meaning
-subdomains too), escapes `\ { } [ . ? * $`, and compiles the rest with its
-own regular-expression subset. So `^`, `|`, `(`, `)` and `+` in a name are
+subdomains too), escapes `\ { } . ? * $`, and compiles the rest with its
+own regular-expression subset. Its escape table lists `[` twice and `]`
+never, so a `[` is escaped twice, to `\\[`: the second backslash escapes
+the first, and the `[` stays live, opening a class that WebKit's own
+trailing `[:/]` closes. So `^`, `|`, `(`, `)`, `+` and `[` in a name are
 read as syntax, not as the name: `^` and `|` it never accepts, and the
-others it refuses, or reads as something else (`a+b.com` matches `aab.com`),
-depending on where they are. A real site name has none of them. So a name
-is kept only if it is non-empty, lowercase ASCII and free of those five;
-checking only what fails to compile would mean rebuilding WebKit's
-regular-expression parser, and would keep names WebKit misreads. Compiled
-with WebKitGTK 2.52.6, every other printable ASCII character but capitals
-was accepted at the start, middle and end of a name, with and without the
-leading `*`.
+others it refuses, or reads as something else (`a+b.com` matches
+`aab.com`; `a[b.com` is a class), depending on where they are. A real site
+name has none of them. So a name is kept only if it is non-empty,
+lowercase ASCII and free of those six; checking only what fails to compile
+would mean rebuilding WebKit's regular-expression parser, and would keep
+names WebKit misreads. A `]` with no `[` is literal. Compiled with
+WebKitGTK 2.52.6, every other printable ASCII character but capitals was
+accepted at the start, middle and end of a name, with and without the
+leading `*`; that check, one character at a time, missed `[`, which fails
+only when followed by what makes a bad class (`a[z-a.com`).
 
 ```rust
 fn webkit_reads_site_name(name: &str) -> bool {
     !name.is_empty()
-        && name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase() && !b"^|()+".contains(&b))
+        && name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase() && !b"^|()+[".contains(&b))
 }
 ```
 
@@ -1793,9 +1802,9 @@ The URL filter, from the pattern, the hostname, the anchors and the
 schemes. Only a pattern with neither a hostname nor a start anchor writes
 its scheme into the expression; a hostname's expression already matches
 any scheme. A filter with no pattern matches any address of its schemes
-(`any_address`). So does one whose pattern is empty once its wildcards and
-a trailing `^` are dropped (`^$image`, `*^`): Brave writes it as an empty
-expression, which WebKit refuses, and with it the whole rule set; here it
+(`any_address`). So does a filter whose expression comes out empty
+(`^$image`, `*^`, `^*`): Brave writes the empty expression, which WebKit
+refuses, and with it the whole rule set; here, only when it is empty, it
 is "any address" too (D125).
 
 ```rust

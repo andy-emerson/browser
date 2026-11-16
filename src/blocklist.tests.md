@@ -227,8 +227,8 @@ of a regular expression: it refuses an empty name, and escapes `\ { } . ?
 * $` before compiling, so `^`, `|`, `(`, `)` and `+` in a name are
 regular-expression syntax (WebKitGTK 2.52.6, `ContentExtensionParser.cpp`,
 `getDomainList`). Its escape table lists `[` twice and `]` never, so a `[`
-is escaped and then its escape's backslash escaped again: `\\[`, a literal
-backslash and a live `[`, which opens a class that WebKit's own trailing
+is escaped twice, to `\\[`: the second backslash escapes the first, and
+the `[` stays live, opening a class that WebKit's own trailing
 `[:/]` closes. So `[` is syntax too, refused (`a[z-a.com`) or misread
 (`a[b.com`). Ours skips a filter with
 such a site name (D120), a known difference from Brave, which writes it
@@ -499,7 +499,13 @@ fn element_hiding_alone_has_no_document_exception() {
 ## The current lists
 
 The whole of today's EasyList and EasyPrivacy must convert to the same rules
-as Brave's 0.13.5 writes for them, in the same order. The two lists and
+as Brave's 0.13.5 writes for them, in the same order, less the rules of
+filters with a site name WebKit can't read, which ours skips (D120).
+`readable_by_webkit` drops those from Brave's rules, and the test prints
+how many it dropped. Today that is EasyPrivacy's two `||0.0.0.0^` and
+`||[::]^` filters, whose `~[::1]` and `~[::]` WebKit reads as classes: it
+compiles them, but they never match a page. The other filters of the
+known differences (D117, D119, D125) occur in neither list. The two lists and
 Brave's rules for them are about 17 MB, too big to commit, so this test is
 ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
 lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.
@@ -509,6 +515,15 @@ This fails if the folder is missing (naming the script), or if any rule of
 either list differs, naming the first one that does. It also fails if a
 list converts to few rules, so a fixture that isn't really a list can't
 pass.
+
+```rust
+fn readable_by_webkit(rule: &Value) -> bool {
+    ["if-domain", "unless-domain"].iter().all(|key| match rule["trigger"].get(key) {
+        Some(Value::Array(names)) => names.iter().all(|n| n.as_str().is_some_and(webkit_reads_site_name)),
+        _ => true,
+    })
+}
+```
 
 ```rust
 #[test]
@@ -525,6 +540,8 @@ fn the_current_lists_convert_as_brave_does() {
             Value::Array(a) => a,
             other => panic!("Brave's rules for {name} aren't a list: {other}"),
         };
+        let all = brave.len();
+        let brave: Vec<Value> = brave.into_iter().filter(readable_by_webkit).collect();
         let ours = match ours(&[&list]) {
             Value::Array(a) => a,
             other => panic!("our rules for {name} aren't a list: {other}"),
@@ -534,7 +551,7 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {} rules, the same as Brave's", ours.len());
+        println!("{name}: {} rules, the same as Brave's less {} with a site name WebKit can't read", ours.len(), all - brave.len());
     }
 }
 ```
