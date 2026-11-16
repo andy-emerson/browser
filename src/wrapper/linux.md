@@ -762,11 +762,13 @@ A download goes where wry puts it, which is the system's Downloads folder
 (`user-dirs.dirs`). wry also takes the engine's suggested name for the
 file, numbers it if a file of that name is already there ("name (1).txt"),
 and hands the path to WebKit, which then writes the file. So wry's
-download-started hook (`download_hooks`) accepts the path wry chose:
-nothing is named or cleaned here (D94: the engine names the file), except
-that when the user's settings name no Downloads folder, or one that
-doesn't exist, the file goes to `~/Downloads` instead of wry's working
-folder (`in_downloads_folder`, in `wrapper/mod.md`, D112).
+download-started hook (`download_hooks`) accepts the path wry chose
+(D94: the engine names the file), with two exceptions, both in
+`in_downloads_folder` (`wrapper/mod.md`): when the user's settings name no
+Downloads folder, or one that doesn't exist, the file goes to
+`~/Downloads` instead of wry's working folder (D112); and a path wry put
+outside the folder, from a suggested name that isn't a plain file name,
+is put back in it as `download` (D123).
 
 ```rust
 pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, _downloads: &Downloads) -> WebViewBuilder<'a> {

@@ -528,29 +528,51 @@ fn refuse_new_window(to: &ViewSender) -> impl Fn(String, NewWindowFeatures) -> N
 ```
 
 A download goes to the system's Downloads folder (D94), which wry finds
-through the `dirs` crate (the XDG setting on Linux) and names the file in.
-When the system names no Downloads folder, or names one that doesn't
-exist, wry would save in the working folder, or fail. Instead the download
-goes to `~/Downloads`, created if need be (D112).
-`in_downloads_folder` is called by each platform's download hook with the
-path wry chose: it leaves the path as it is when the system's folder
-exists, and otherwise moves it into `~/Downloads`, keeping wry's file name
-and numbering it, as wry does, if that name is taken there. It says
-whether the download may go ahead: not when there is no home folder or
-`~/Downloads` can't be made, so that it never lands in the working folder.
+through the `dirs` crate (the XDG setting on Linux) and names the file in,
+numbering it if the name is taken. Each platform's download hook calls
+`in_downloads_folder` with the path wry chose, which makes sure of two
+things wry doesn't:
+
+- **There is a Downloads folder** (D112). When the system names none, or
+  names one that doesn't exist, wry would save in the working folder, or
+  fail. Instead the download goes to `~/Downloads`, created if need be.
+- **The file is in it** (D123). wry joins the site's suggested name to its
+  folder, so a name that isn't a plain file name (`..`, `.`, empty) ends up
+  in the folder above. Such a path no longer has wry's folder as its
+  parent, and that is how it is told apart: its file is named `download`
+  instead.
+
+A path that is a plain name in wry's folder, and wry's folder is the
+Downloads folder, is left as it is: wry's name and numbering stand.
+Otherwise the file gets wry's plain name, or `download`, in the Downloads
+folder, numbered there as wry numbers names (`numbered`). Last, the path is
+checked to be directly in the Downloads folder. The hook says whether the
+download may go ahead: not when there is no home folder or `~/Downloads`
+can't be made, so a download never lands anywhere else.
 
 ```rust
 pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
-    if dirs::download_dir().is_some_and(|d| d.is_dir()) {
+    let set = dirs::download_dir();
+    let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
+    let Some(folder) = set.filter(|d| d.is_dir()).or_else(home_downloads) else { return false };
+    let name = path.file_name().filter(|_| path.parent() == wry_folder.as_deref());
+    if name.is_some() && path.parent() == Some(folder.as_path()) {
         return true;
     }
-    let Some(folder) = dirs::home_dir().map(|h| h.join("Downloads")) else { return false };
-    let Some(name) = path.file_name() else { return false };
-    if std::fs::create_dir_all(&folder).is_err() {
-        return false;
-    }
-    *path = numbered(&folder, name);
-    true
+    let name = name.map_or_else(|| "download".into(), OsStr::to_os_string);
+    *path = numbered(&folder, &name);
+    path.parent() == Some(folder.as_path())
+}
+```
+
+`~/Downloads`, made if it isn't there, or `None` when there is no home
+folder or it can't be made.
+
+```rust
+fn home_downloads() -> Option<PathBuf> {
+    let folder = dirs::home_dir()?.join("Downloads");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
 }
 ```
 
