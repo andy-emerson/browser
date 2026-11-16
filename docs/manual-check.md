@@ -205,7 +205,7 @@ EOF
 cat > hop.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Hop</title>
 <p>Each time the pointer leaves this page, the page changes its address: <b id="n">0</b></p>
-<script>let k = 0; document.documentElement.addEventListener('mouseleave', () => { history.replaceState(null, '', '?left=' + (++k)); n.textContent = k; });</script>
+<script>let k = 0; document.addEventListener('mouseout', e => { if (e.relatedTarget === null) { history.replaceState(null, '', '?left=' + (++k)); n.textContent = k; } });</script>
 EOF
 cat > anchor.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Anchoring</title>
@@ -438,7 +438,7 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 | # | Do | Expect |
 |---|---|---|
 | 54 | Open `localhost:8000/test.pdf`, and a PDF on any public site. | Each displays (B11). |
-| 55 | Open `localhost:8000/close.html` alone in a row, and wait. Then pair `close.html` with another page, and select that row. | Changed by D113: a page goes when its window goes. Alone, the page closes itself within a second and its row goes with it, as if you had closed it. In the pair, it goes and leaves the other page in the row, unpaired. The browser goes on working. |
+| 55 | Click New and type `localhost:8000/close.html` into the launcher's row, and wait. Then open `example.com` in a row, click New, drag the launcher's pill onto the right half of the example.com row, click the launcher's half, and type `localhost:8000/close.html` there. | Changed by D113: a page goes when its window goes. WebKit lets a page close itself only if a script opened it or it has one page in its history, so it's opened from a launcher here. Alone, the page closes itself after half a second and its row goes with it, as if you had closed it. In the pair, it goes and leaves example.com in the row, unpaired. The browser goes on working. |
 | 56 | Open `localhost:8000/popup.html`. Click the link; go back to the pop-ups row and click the window.open button. Then click "window.open in 10 seconds" and wait. | Changed by D126: the link and the button each open "Arrived" as a new row right after the pop-ups row, shown and focused at once. No window of its own opens. The late one opens nothing and the page says "refused": only a click opens a page (D96). No banner or notice (D109). |
 | 57 | On the test index, click "download". | Changed by D94: `file.bin` is saved in your Downloads folder, and listed under the Downloads button (step 74). No notice. |
 | 58 | Open `localhost:8000/mic.html` and click both buttons. | Linux: "refused: NotAllowedError" for each, and no prompt (the engine refuses; prompts are M6). macOS: see "The microphone and camera" below. |
@@ -479,11 +479,11 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 |---|---|---|
 | 74 | Open `localhost:8000/downloads.html`. Click the Downloads button. Click it again. Then look at the bar with the empty view, a launcher and a terminal selected. | The list opens under the bar's buttons, the bar growing taller and the page moving down, and says "No downloads yet". The second click closes it. The Downloads button is in the same place whatever is selected: it never hides (D104). |
 | 75 | Click "file.bin" twice. Open the list. Hover each name. In a terminal, run `ls -l ~/Downloads/file*`. | Both are listed, newest first, each "Finished" (D104). The files are `file.bin` and a numbered one such as `file (1).bin`, each 100000 bytes and not executable (D94). Hovering a name shows its whole path. |
-| 76 | Click "A slow 20 MB download" and watch the list. Linux: click its Cancel. | The size counts up, "… of 20.0 MB" (D101). Linux: only Cancel is offered, no Pause; Cancel makes it "Cancelled" at once. Note what is left in `~/Downloads`: a partial file is left as WebKit leaves it (D113). |
-| 77 | macOS only. Start the slow download again. Click Pause; wait; click Resume; let it finish. Start it once more and click Cancel. | Pause makes it "Paused, … of 20.0 MB" with a Resume button. Resume goes on from where it paused, not from zero, and ends "Finished" with a 20000000-byte file. Cancel makes it "Cancelled" (D101). |
+| 76 | Click "A slow 20 MB download" and watch the list. Linux: click its Cancel. | The size counts up, "… of 19.1 MB" (the bar counts in units of 1,048,576 bytes; D101). Linux: only Cancel is offered, no Pause; Cancel makes it "Cancelled" at once. Note what is left in `~/Downloads`: a partial file is left as WebKit leaves it (D113). |
+| 77 | macOS only. Start the slow download again. Click Pause; wait; click Resume; let it finish. Start it once more and click Cancel. | Pause makes it "Paused, … of 19.1 MB" with a Resume button. Resume goes on from where it paused, not from zero, and ends "Finished" with a 20000000-byte file. Cancel makes it "Cancelled" (D101). |
 | 78 | Click "A 100 KB download cut off at 20 KB". macOS: then click its Resume. | It is never shown "Finished" (D128). Linux: "Failed". macOS: "Paused, 20 KB of 98 KB" with Resume; Resume asks the server for the rest, which this time it sends, and it ends "Finished" with a 100000-byte file. The server's log shows "asked for bytes=20000-" for a true resume; note it if WebKit asked for the whole file again. |
 | 79 | Click the downloads named `..` and `../../escape.txt`, and the one with a 304-byte name. Run `ls ~/Downloads` and `ls ~ ~/..`. | Every file lands in the Downloads folder, never above it (D123). `..` is saved as `download`; `../../escape.txt` as a plain name inside the folder. The long name is shortened: whole `é` characters, then `…`, then `.txt` (D136). |
-| 80 | Start the slow download, then close its page with the pill's close button. Then on `localhost:8000/popup.html` click "The downloads page in a new window", and download `file.bin` there. | The slow download goes on and stays listed after its page has gone. The download from the page opened in a new window is listed and saved like any other. |
+| 80 | Start the slow download, then close its page with the pill's close button. Then on `localhost:8000/popup.html` click "The downloads page in a new window", and download `file.bin` there. | The slow download goes on and stays listed after its page has gone: this is the only check that a download outlives its page. The download from the page opened in a new window is listed and saved like any other. |
 | 81 | On `downloads.html`, right-click "file.bin" and choose Download Linked File. | It downloads and is listed, as a click on it does (D142). |
 | 82 | Quit and restart. Open the list. | "No downloads yet": the list is this run's only (D104, D50). The files stay in the Downloads folder. |
 | 83 | Linux only. Quit. Run `mkdir -p ~/ub-xdg && echo 'XDG_DOWNLOAD_DIR="$HOME/no-such-folder"' > ~/ub-xdg/user-dirs.dirs`, then start the browser with `XDG_CONFIG_HOME=~/ub-xdg UB_DATA_DIR="$UB" cargo run`, and download `file.bin`. Quit, and `rm -r ~/ub-xdg`. | The system names a Downloads folder that doesn't exist, so the file goes to `~/Downloads`, made if need be (D112). Nothing is saved in the `code` folder, and `~/no-such-folder` isn't made. |
@@ -494,7 +494,7 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 |---|---|---|
 | 84 | Open `localhost:8000/signin.html` and click "Sign in with a pop-up". | "Sign-in window" opens as a new row right after the sign-in row, shown at once, not as a window of its own (D126). It shows the same `who=me-…` cookie the sign-in page shows: it shares its opener's logins (D96). "Link to the opener: kept". |
 | 85 | Click "Finish signing in". Then select the sign-in row. | The sign-in window closes itself and its row goes (D113). The sign-in page says "Result: signed in as who=me-…": the result reached it before the window closed. |
-| 86 | Open `localhost:8000/dialogs.html`. Click alert, confirm (once OK, once Cancel) and prompt. Then click "This page with an alert at load". Then go back and click "A page behind a sign-in box": once give any name and password, once cancel. | Each dialog shows over the page that asked, as WebKit shows it, never as a row; the page then says "confirm: true", "confirm: false", "prompt: typed". The alert at load shows though nobody clicked (D114). The sign-in box is the engine's own: with a name, "Signed in as" it; cancelled, "Not signed in". |
+| 86 | Linux only (on macOS, see "Dialogs" in the macOS section). Open `localhost:8000/dialogs.html`. Click alert, confirm (once OK, once Cancel) and prompt. Then click "This page with an alert at load". Then go back and click "A page behind a sign-in box": once give any name and password, once cancel. | Each dialog shows over the page that asked, as WebKit shows it, never as a row; the page then says "confirm: true", "confirm: false", "prompt: typed". The alert at load shows though nobody clicked (D114). The sign-in box is the engine's own: with a name, "Signed in as" it; cancelled, "Not signed in". |
 | 87 | On `localhost:8000/popup.html`, right-click "A link to a new window". Choose Open Link in New Window. Right-click it again and choose Copy Link, and paste it in the address field. | The menu is WebKit's own (Open Link, Open Link in New Window, Download Linked File, Copy Link and so on), with no item of ours (D142). Open Link in New Window makes a new row right after, shown at once (D126). Copy Link copies the link's address. |
 
 ### Drops (M4)
@@ -502,9 +502,9 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 | # | Do | Expect |
 |---|---|---|
 | 88 | Click New. From the file manager, drag `pixel.svg` onto the launcher. | The green square opens in the launcher's row (D97, D118). |
-| 89 | Click New. Select `pixel.svg`, `arrived.html` and `test.pdf` in the file manager and drag all three onto the launcher together. | The first opens in the launcher's row; each of the others in a new row of its own after it, in order (D143). |
+| 89 | Click New. Select `pixel.svg`, `arrived.html` and `test.pdf` in the file manager and drag all three onto the launcher together. | The first opens in the launcher's row; each of the others in a new row of its own after it (D143). Their order is the order the file manager hands them over, which depends on how you selected them: note it. |
 | 90 | Click New, and drag the `ub-test` folder onto the launcher. Click New again, select the text `example.com` in the text editor and drag it onto the launcher. | The folder opens as WebKit shows a folder (D143). Linux: `example.com` opens there, as if typed (D143). macOS: see "Drops" in the macOS section. |
-| 91 | Open `localhost:8000/drop.html`. Click New, and drag the launcher's pill onto the right half of the drop page's row. Drag "a web link" from the drop page onto the launcher. Make a new launcher in the pair the same way, and drag "a data link" onto it, then "a file link". | The web link opens example.com in the launcher's half. The data and file links are refused, with the notice "Refused: a page's link can't open a file, data or blob address here", and the launcher stays (D147). |
+| 91 | Open `localhost:8000/drop.html`. Click New, and drag the launcher's pill onto the right half of the drop page's row. Drag "a web link" from the drop page onto the launcher. Close the example.com half with its pill's close button (a row holds at most two pages), click New, drag the new launcher's pill onto the right half of the drop page's row, and drag "a data link" onto it, then "a file link". | The web link opens example.com in the launcher's half. The data and file links are refused, with the notice "Refused: a page's link can't open a file, data or blob address here", and the launcher stays (D147). |
 | 92 | On `drop.html`, drag `pixel.svg` from the file manager onto the Drop zone. Then drag selected text from the text editor onto it. | The page stays `drop.html` both times. The file: macOS, "files: pixel.svg" (D97); Linux, "no files", since WebKitGTK never gives a page a dropped file (D143). The text: "text: …" with what you dragged, on both. |
 | 93 | Drag `pixel.svg`, then the text `example.com`, onto `drop.html` below the zone ("No drop zone here"). Then click its "a web link". | Neither drop does anything: the page stays `drop.html` and opens neither the file nor the address (D97, D144). The click on the link still opens it. |
 | 94 | Drag `pixel.svg` onto `example.com`, a page with no drop zone. | Nothing happens; the page stays (D97, D144). |
@@ -527,7 +527,7 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 | 101 | Open `example.com`. Look at the shield and hover it. Then look at it with the empty view, a launcher, a terminal, `file:///etc/hosts` and `data:text/html,hi` focused. | On example.com the shield is inside the address field, at its left end, filled, with no colour, and says "Blocking: click to trust this site" (D106, D130, D131). On the others it is in the same place, greyed out, says "Nothing here to trust", and a click does nothing: only http and https pages have a site to trust (D111, D121). |
 | 102 | On example.com, click the shield. Run `cat "$UB/trust.toml"`. Click it again, and look at the file again. | The shield becomes an empty outline, "Trusted: click to block again", and the file holds `trusted = ["https://example.com"]` (D111). The second click fills it again and the file lists nothing. |
 | 103 | Trust example.com. Pair it with `en.wikipedia.org`. Click each page in turn. | The shield always shows the focused page's site: empty for example.com, filled for Wikipedia (D106). |
-| 104 | Open `localhost:8000/hop.html`. Move the pointer from the page straight onto the shield and click at once. Then keep the pointer still on the shield for a second and click again. Then click once more. | Leaving the page changes its address (the page's count goes up). Just after that change the shield is faded, and fades back in over half a second; a click then doesn't trust the site: the shield stays filled (D130). A second later the click trusts it. Untrusting with the last click works at once: it is never held back (D130). |
+| 104 | Open `localhost:8000/hop.html`. Move the pointer from the page straight onto the shield and click at once. Then keep the pointer still on the shield for a second and click again. Then move the pointer back onto the page, and again straight onto the shield, and click at once. | Leaving the page for the bar changes its address (the page's count goes up). Just after that change the shield is faded, and fades back in over half a second; the first click then doesn't trust the site: the shield stays filled (D130). A second later the second click trusts it. The third click, just after another change, untrusts it at once: untrusting is never held back (D130). |
 | 105 | Trust `localhost:8000`. Quit and restart, and select its row. | The shield is still empty: trust is remembered, by site, and `trust.toml` lists `http://localhost:8000` (D111). |
 | 106 | Quit. Add a line `oops` to `"$UB/trust.toml"`, and restart. | The pane says your trusted sites couldn't be read and names the copy it kept (`trust.toml.damaged-…`). Nothing is trusted: every shield is filled (D111, D31). |
 
@@ -537,17 +537,44 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 |---|---|---|
 | 107 | Reset the data folder and start the browser. Open `localhost:8000/ads.html` at once. Wait until `ls "$UB/block-lists"` shows `installed.toml` (about a minute), then reload the page. | Before the lists are ready, the page may say "loaded" for all three: pages load unblocked until the first lists are downloaded and compiled (D103). After: the ad and the tracker say "BLOCKED", and the script on no list "loaded" (D102). If the script on no list fails too, the network is down and the step can't be judged. |
 | 108 | Trust `localhost:8000` with the shield, and reload. Then untrust it and reload. | Trusted, all three say "loaded": a trusted site isn't blocked (D107). Untrusted again, the ad and the tracker are blocked again. |
-| 109 | Trust `localhost:8000`. In the same row, type `127.0.0.1:8000/ads.html`. Click its "on localhost" link, then on that page its "on 127.0.0.1" link. | `127.0.0.1:8000` is another site, untrusted: blocked. The localhost page: loaded. Back on 127.0.0.1: blocked. Going between a trusted and an untrusted site in one row never leaves the untrusted one unblocked (D149). |
+| 109 | Trust `localhost:8000`. In the same row, type `127.0.0.1:8000/ads.html`. Click its "on localhost" link, then on that page its "on 127.0.0.1" link. | `127.0.0.1:8000` is another site, untrusted: blocked. The localhost page, reached by a link, is unblocked only once it commits (D149), so its first scripts may still say "BLOCKED"; reload it, and "loaded" is the pass. Back on 127.0.0.1: blocked. Going between a trusted and an untrusted site in one row never leaves the untrusted one unblocked (D149). macOS: see "Trust across page changes" in the macOS section. |
 | 110 | Quit and restart. Open `localhost:8000/ads.html` and `127.0.0.1:8000/ads.html` in two rows, without waiting. | At once, with no wait for a download: 127.0.0.1 blocked, localhost loaded. The rules and the trust are both kept across a relaunch (D103, D111). |
 
 ### Waking from sleep (M4)
 
-These need a real sleep: macOS, Apple menu › Sleep; Linux, `systemctl suspend`. Wake the computer as you usually do.
+These need a real sleep: macOS, Apple menu › Sleep; Linux, `systemctl suspend`. Wake the computer as you usually do. The commands the steps name:
+
+Command A, which makes the lists expire two minutes from now:
+
+```sh
+f="$(ls "$UB"/block-lists/lists-*/checks.toml)"
+e=$(grep -m1 '^expires' "$f" | tr -dc 0-9)
+sed -i.bak "s/^checked = .*/checked = $(( $(date +%s) - e + 120 )).0/" "$f"
+grep checked "$f"
+```
+
+Command B, which shows the time now and when the lists were last checked:
+
+```sh
+date +%s; grep checked "$UB"/block-lists/lists-*/checks.toml
+```
+
+Command C, from the `code` folder, a build with test hooks that logs its triggers:
+
+```sh
+UB_TEST_LIFECYCLE=first,second UB_TEST_LOG="$HOME/ub-log.jsonl" UB_DATA_DIR="$UB" cargo run --features test-hooks
+```
+
+Command D, which shows what it logged:
+
+```sh
+grep -E '"(wake-source|lifecycle|blocklist-update)"' ~/ub-log.jsonl
+```
 
 | # | Do | Expect |
 |---|---|---|
-| 111 | After step 110, quit. Make the lists expire two minutes from now: run `f="$(ls "$UB"/block-lists/lists-*/checks.toml)"; e=$(grep -m1 '^expires' "$f" \| tr -dc 0-9); sed -i.bak "s/^checked = .*/checked = $(( $(date +%s) - e + 120 )).0/" "$f"; grep checked "$f"`. Start the browser and select no row, so no page loads. After two minutes, put the computer to sleep for a minute, and wake it. Run `date +%s; grep checked "$UB"/block-lists/lists-*/checks.toml`. Then open `127.0.0.1:8000/ads.html`. | The `checked` times are those you set until the wake, and then within a few seconds of the wake: the lists, expired, were checked on waking, with no timer and no page load (D103, D108, D150). The page is still blocked: the lists were never off (D120). |
-| 112 | Quit. Start a build with test hooks: `UB_TEST_LIFECYCLE=first,second UB_TEST_LOG="$HOME/ub-log.jsonl" UB_DATA_DIR="$UB" cargo run --features test-hooks`. Leave it a minute. Put the computer to sleep and wake it, twice. Run `grep -E '"(wake-source\|lifecycle\|blocklist-update)"' ~/ub-log.jsonl`. Quit, `rm ~/ub-log.jsonl`, and go back to the plain `cargo run`. | `wake-source` once (`nsworkspace` on macOS, `logind` on Linux). At launch, `lifecycle` once for `first` and once for `second`, and `blocklist-update` once, each with trigger `launch`. Then for each wake the same three, once each, with trigger `wake`, and nothing between wakes (D108, D115). |
+| 111 | After step 110, quit. Run command A. Start the browser and select no row, so no page loads. After two minutes, put the computer to sleep for a minute, and wake it. Run command B. Then open `127.0.0.1:8000/ads.html`. | The `checked` times are those you set until the wake, and then within a few seconds of the wake: the lists, expired, were checked on waking, with no timer and no page load (D103, D108, D150). The page is still blocked: the lists were never off (D120). |
+| 112 | Quit. Start the browser with command C. Leave it a minute. Put the computer to sleep and wake it, twice. Run command D. Quit, `rm ~/ub-log.jsonl`, and go back to the plain `cargo run`. | `wake-source` once (`nsworkspace` on macOS, `logind` on Linux). At launch, `lifecycle` once for `first` and once for `second`, and `blocklist-update` once, each with trigger `launch`. Then for each wake the same three, once each, with trigger `wake`, and nothing between wakes (D108, D115). |
 
 ### What's under the pointer stays still (M4)
 
@@ -568,7 +595,7 @@ For each item, note what you saw.
 
 ### M4
 
-M4's macOS code was written to match the Linux code, from reading. It has been compiled on a Mac branch by branch (`cargo check`, 2026-11-16), but never run, and the merged code has never been compiled there. The integration tests that check M4 are Linux's.
+M4's macOS code was written to match the Linux code, from reading, and none of it has been run. On 2026-11-16, `cargo check` passed on a Mac for the branches m4/t2, t3, t4, t8, t9 and t15; m4/t10 failed then (fixed since, not yet compiled there); t5, t6, t11 and t12, and the merged code, weren't in that run. The integration tests that check M4 are Linux's.
 
 - **Build.** On the merged code, `cargo build` and `cargo build --features test-hooks` have no warnings, and `cargo test` passes, apart from the Linux-only tests named under "From M1 to Simplify". Note every error.
 - **Downloads (steps 74 to 83).** Everything beyond wry's two hooks comes from our own piece in front of wry's delegates (D124), never run.
@@ -583,6 +610,10 @@ M4's macOS code was written to match the Linux code, from reading. It has been c
   - Blocking works in a page opened by another (open `ads.html` from a `target=_blank` link): the content rules are attached again to a controller the opener shares; note anything odd.
   - Anchoring works in a page opened by another, once (step 116): the new page shares its opener's script, which is deliberately not added again.
   - Downloads from a page opened by another are listed (step 80).
+- **The launcher (steps 72, 73).** A view of our own, built like the bar and the pane. Note whether it lands in its row's place, whether the cursor is really in the bar's address field so typing needs no click (the focus hold is Linux-only), and whether the Terminal button works.
+- **Dialogs (step 86): a known gap, for the Human.** wry 0.57.1's delegates show no alert, confirm or prompt panel and answer no sign-in challenge, and our piece in front of them adds none. So on a Mac an alert shows nothing, confirm gives false, prompt gives null, and `/auth` shows its "Not signed in" page with no sign-in box. Run step 86 to confirm this, and note what you see.
+- **WebKit's link menu (steps 81, 87).** Note whether right-clicking a link shows WebKit's own menu with Open Link in New Window, Download Linked File and Copy Link; whether Open Link in New Window makes a new row after the page (it goes through the same new-window path as `target=_blank`); and whether Download Linked File is listed like any download.
+- **Trust across page changes (step 109, D149): a known gap.** Until the Mac session, the macOS code doesn't end the old page before switching the rules, so typing a trusted address over an untrusted page lifts blocking for the untrusted page in the moment before the new page commits. Step 109's results are expected to match Linux's as written; a brief unblocking of the old page can't be seen by eye, so record only what the step shows.
 - **A page closing itself (step 55, D113).** Heard only through our delegate piece. Note whether the page and its row go, or the page goes blank, or the browser crashes.
 - **Drops (steps 88 to 95).** wry's drop handler gives only the paths of dropped files, and nothing of where a drag started.
   - On the launcher only files and folders are taken; a link or text dropped there is expected to do nothing (step 90). Note what happens.
@@ -600,7 +631,7 @@ M4's macOS code was written to match the Linux code, from reading. It has been c
 
 These items were written before the first Mac run, from reading; `HOW.md` records what that run found. Run them again on the merged code.
 
-- **Build.** `cargo build` has no warnings, and `cargo test` passes. `src/wrapper/macos.md` has never been compiled, including its full screen, its loading watch and its signal handling: note every error. The shell tests in `src/viewer.tests.md` read Linux's `/proc` and are expected to fail on a Mac: note which fail. The master-handle tests there are compiled only on Linux. Don't run `tests/integration/run.py`; it needs Linux.
+- **Build.** `cargo build` has no warnings, and `cargo test` passes: note every error. The shell tests in `src/viewer.tests.md` read Linux's `/proc` and are expected to fail on a Mac: note which fail. The master-handle tests there are compiled only on Linux. Don't run `tests/integration/run.py`; it needs Linux.
 - **Content rules.** If WebKit can't compile the rules' regex groups, the browser exits at launch with "content rules failed to compile" in the terminal. If it starts, steps 44 to 47 check the rules work. WebKit keeps the compiled rules itself, not in `$UB`, so expect no `content-rules` there; a compiled rule list may appear under `~/Library/WebKit`.
 - **Typed `file:` URLs.** wry loads every URL with `loadRequest`, and WKWebView normally needs `loadFileURL` for files, so a typed `file:` URL may fail. Steps 13, 44 and 45 depend on it; if it fails, note how, and steps 44 and 45 can't be run.
 - **Local network permission.** macOS 15 asks before an app reaches devices on the local network, and may block step 16's machine address and the router. Note whether it asks, and what happens if you refuse.
