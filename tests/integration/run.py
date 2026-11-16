@@ -7102,6 +7102,11 @@ def scenario_downloads():
           file_text(folder / "cancel.bin") != dl_body("C", SLOW), (folder / "cancel.bin").exists())
     broken = out["items"].get("broken") or {}
     check(f"{label}: a download cut off is listed failed", broken.get("state") == "failed", broken)
+    bid = broken.get("id") or next((i.get("id") for d in lists for i in dl_items(d) if i.get("name") == "broken.bin"),
+                                   None)
+    shown = [i.get("state") for d in lists for i in dl_items(d) if bid and i.get("id") == bid]
+    check(f"{label}: a download cut off is never shown finished (D128: fewer bytes than promised)",
+          bid is not None and "finished" not in shown, sorted(set(shown)))
 
     # 8. A relaunch: the list is empty, the files stay.
     kept = sorted(x.name for x in folder.iterdir())
