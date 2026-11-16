@@ -44,12 +44,12 @@
     links = linksOf(el);
   };
   // After the user's own wheel or keys, what is under the pointer is taken
-  // again, at the pointer's place, as the scroll goes on and once it has
-  // ended (the engine's scroll and scrollend), or at the key's release when
-  // it scrolled nothing; meanwhile the engine's events at the same place
-  // teach too. A scroll the page makes is no reason.
+  // again, at the pointer's place, at the key's release, as a scroll goes
+  // on and once it has ended (the engine's scroll and scrollend);
+  // meanwhile the engine's events at the same place teach too. A key's
+  // scroll can start after its release, so only a scrollend, a move or a
+  // press ends it. A scroll the page makes is no reason.
   let userScroll = false;
-  let scrolled = false;
   const retake = () => {
     if (sx !== null) take(document.elementFromPoint(cx, cy));
   };
@@ -75,20 +75,15 @@
   const acted = (e) => {
     if (!e.isTrusted) return;
     userScroll = true;
-    scrolled = false;
     retake();
   };
   listen('wheel', acted);
   listen('keydown', acted);
   listen('keyup', (e) => {
-    if (!e.isTrusted) return;
-    retake();
-    if (!scrolled) userScroll = false;
+    if (e.isTrusted && userScroll) retake();
   });
   listen('scroll', () => {
-    if (!userScroll) return;
-    scrolled = true;
-    retake();
+    if (userScroll) retake();
   });
   listen('scrollend', () => {
     if (!userScroll) return;

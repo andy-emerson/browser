@@ -668,12 +668,13 @@ never gets a click through.
   `summary`, itself among them): a page that wraps it in a new link
   changes those.
 - After the user's own trusted `wheel` or `keydown`, the element is taken
-  again at the pointer's place (`elementFromPoint`): then, at each
-  `scroll` that follows, and at its `scrollend` (or at the key's `keyup`,
-  if it scrolled nothing), with the engine's same-place events teaching
-  meanwhile. The pointer moving or pressing ends that too, since a wheel
-  or a key that scrolls nothing has no `scrollend`. A scroll the page
-  makes itself is no reason to learn.
+  again at the pointer's place (`elementFromPoint`): then, at the key's
+  `keyup`, at each `scroll` that follows, and at its `scrollend`, with the
+  engine's same-place events teaching meanwhile. Only a `scrollend`, or
+  the pointer moving or pressing, ends that: a key's scroll can start
+  after its `keyup` (the anchoring scenario once saw it), and a wheel or a
+  key that scrolls nothing has no `scrollend`. A scroll the page makes
+  itself is no reason to learn.
 - A press, a release or a context menu from the pointer (`pointerdown`,
   `mousedown`, `pointerup`, `mouseup`, `contextmenu`) lands only on that
   element, still in the same links and buttons. A click (`click`,
@@ -696,8 +697,9 @@ The costs: the first click on a page or in a frame the pointer came into
 in a single motion is stopped (WebKit merges motions that come faster than
 the page takes them, so a quick move can arrive as one), and so is a click
 after anything the page did under a still pointer, until the pointer
-moves. While the user's scroll lasts, what the page changes under the
-pointer is learned with it. And a change of an element's own link or
+moves. While the user's scroll lasts, and after a key that scrolled
+nothing (typing, say) until the pointer moves or presses, what the page
+changes under the pointer is learned with it. And a change of an element's own link or
 handlers, with the element and its links and buttons the same, still gets
 the click (the Human to rule).
 
