@@ -266,11 +266,14 @@ since `main.rs` navigates it only later.
 A new page's view is built on its opener's (WebKitGTK's related view,
 which wry 0.57.1 needs for a view it hands back to WebKit): it shares the
 opener's web process, which keeps the page's link to its opener, and its
-site-data store (D126). A related view also shares the opener's settings
-object, so one page's settings would change the other's: full screen is
-allowed by a setting, for the focused page only (`allow_full_screen`). So
-the new view is given settings of its own, a copy of every setting the
-opener's has (`own_settings`), before it loads anything.
+site-data store (D126). It has settings of its own, as every view here
+must, since full screen is allowed by a setting, for the focused page only
+(`allow_full_screen`). WebKitGTK shares the opener's settings object only
+with a view made by `webkit_web_view_new_with_related_view`; wry 0.57.1
+makes the view with the related view and a content manager of its own,
+and no settings, and WebKit then gives it new ones. A probe built both
+ways and compared the settings objects: shared for the first, not for
+wry's. So nothing is added here.
 
 wry reports a load only when it commits and when it finishes, not when it
 fails (which includes a load the user stopped); then the mark of the
@@ -291,33 +294,11 @@ pub fn build_content(
         None => builder,
     };
     let view = container.build(builder)?;
-    if opener.is_some() {
-        own_settings(&view.webview());
-    }
     view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
         on_failed();
         false
     });
     Ok(view)
-}
-```
-
-`own_settings` gives a view a new settings object holding the values of
-every setting its present one has that can be both read and written.
-
-```rust
-fn own_settings(webview: &webkit2gtk::WebView) {
-    let Some(shared) = WebViewExt::settings(webview) else { return };
-    let own = webkit2gtk::Settings::new();
-    for spec in shared.list_properties().iter() {
-        let flags = spec.flags();
-        if flags.contains(glib::ParamFlags::READABLE) && flags.contains(glib::ParamFlags::WRITABLE)
-            && !flags.contains(glib::ParamFlags::CONSTRUCT_ONLY)
-        {
-            own.set_property_from_value(spec.name(), &shared.property_value(spec.name()));
-        }
-    }
-    webview.set_settings(&own);
 }
 ```
 

@@ -126,11 +126,16 @@ called, and a failed load leaves the user's mark until the next commit
 A new page's view (`opener`, D126) is built on the configuration WebKit
 gave for it, as wry 0.57.1 needs for a view it hands back: it shares the
 opener's process and site-data store, which keeps the page's link to its
-opener and its logins. As on Linux, it must not share the opener's
-settings, since full screen is allowed for the focused page only
-(`allow_full_screen`), so the configuration is given a copy of its
-preferences of its own before the view is built. Unchecked on a Mac:
-whether WebKit takes the configuration back with other preferences, and
+opener and its logins. It must not share the opener's settings, since
+full screen is allowed for the focused page only (`allow_full_screen`).
+Unlike Linux, where wry's way of building the view gives it settings of
+its own, here the configuration WebKit gives is a copy of the opener's,
+and a configuration's copy holds the same preferences object, not a copy
+of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
+page's preferences would reach the other's. So the configuration is given
+a copy of its preferences of its own before the view is built. Unchecked
+on a Mac: that the preferences are shared without this, whether WebKit
+takes the configuration back with other preferences, and
 whether the content rules, attached again to the user content controller
 the opener shares, are taken once.
 
