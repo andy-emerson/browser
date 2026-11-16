@@ -94,6 +94,8 @@ const CLOCK_ITEMS: &[(&str, &str)] = &[("src/ui.md", "Clock"), ("src/ui.md", "Mo
 const CLOCK_READERS: &[(&str, &str)] = &[
     ("src/main.md", "toggle_trust"),
     ("src/main.md", "bar_shown"),
+    // M4 T11: the lists' clock (D150), the one read the lists' expiry is judged by.
+    ("src/main.md", "lists_now"),
     ("src/ui.md", "set_aside"),
     ("src/testlog.md", "write"),
 ];

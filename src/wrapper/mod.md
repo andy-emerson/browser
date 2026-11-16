@@ -114,6 +114,34 @@ compiler then see at most that much too.
 pub const MAX_LIST_BYTES: usize = 32 * 1024 * 1024;
 ```
 
+### Checking a list again
+
+A list is checked again with a conditional request (D103): `fetch` sends
+back the validators the server gave with the list's last download, its
+`ETag` as `If-None-Match` and its `Last-Modified` as `If-Modified-Since`,
+each only if the server gave it, and nothing at a first download. Both
+platforms send them as they are, and read them from a 200 as they are.
+
+```rust
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Validators {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+```
+
+What a download that didn't fail gives: a changed list, its body and the
+validators the server gave with it (200), or the server's word that the
+list is as it was (304 Not Modified), with no body.
+
+```rust
+#[derive(Debug)]
+pub enum Fetched {
+    Changed { body: Vec<u8>, validators: Validators },
+    Unchanged,
+}
+```
+
 ### What the platforms report
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,
@@ -162,7 +190,8 @@ pub enum AppEvent {
 The block lists' progress (`main.md`, "Block lists"), each step a
 callback or a thread reports:
 
-- `Fetched`: one list's download ended, with its text or what went wrong;
+- `Fetched`: one list's download ended, with what it gave (`Fetched`,
+  above) or what went wrong;
   `fetch` is the number of the round of downloads it belongs to, and
   `list` which list it is.
 - `HelperEnded`: the compile helper with process id `pid` has ended and
@@ -176,7 +205,7 @@ callback or a thread reports:
 ```rust
 #[derive(Debug)]
 pub enum ListsEvent {
-    Fetched { fetch: u64, list: usize, result: Result<Vec<u8>, String> },
+    Fetched { fetch: u64, list: usize, result: Result<Fetched, String> },
     HelperEnded { pid: u32, set: u64, status: Option<std::process::ExitStatus>, output: Vec<u8> },
     Loaded,
 }

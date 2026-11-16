@@ -767,28 +767,50 @@ pub fn is_loading(view: &WebView) -> bool {
 
 `fetch` downloads one file with the system's networking: Foundation's
 shared `NSURLSession`, which keeps nothing of the web views' and sends no
-WebKit User-Agent. It returns at once; `done` is called with the body, or
-what went wrong, from the session's own queue, which is why it must be
-`Send` (it only sends an event to the event loop). A response other than
-HTTP 200 is a failure, and so are, as on Linux, a response whose final
-address isn't HTTPS and a body over `MAX_LIST_BYTES`. Both are judged
-once the task has ended, so unlike on Linux a redirect to HTTP has been
-followed by then and an oversized body has been held whole; stopping
-either sooner needs a session delegate, left for the Mac session. The
-completion block may be called only once, so `done` is taken out of it
-the first time. Unchecked on a Mac.
+WebKit User-Agent. It sends back the list's validators (`Validators`,
+`wrapper/mod.md`) as the headers of a conditional request, and the request
+ignores any copy the session's cache holds, so that a 304 is the server's
+own answer and reaches `done` as one, rather than being answered from the
+cache (expected of the URL loading system for a request that carries its
+own conditional headers; unchecked).
+It returns at once; `done` is called with what the server gave, or what
+went wrong, from the session's own queue, which is why it must be `Send`
+(it only sends an event to the event loop). A 304 is the list as it was
+(`Fetched::Unchanged`); a 200 is a changed list, with the `ETag` and
+`Last-Modified` the server gave. Any other response is a failure, and so
+are, as on Linux, a response whose final address isn't HTTPS and a body
+over `MAX_LIST_BYTES`. Both are judged once the task has ended, so unlike
+on Linux a redirect to HTTP has been followed by then and an oversized
+body has been held whole; stopping either sooner needs a session
+delegate, left for the Mac session. The completion block may be called
+only once, so `done` is taken out of it the first time. Unchecked on a
+Mac, the conditional request included.
 
 ```rust
-pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+pub fn fetch(
+    url: &str,
+    validators: &super::Validators,
+    done: impl FnOnce(Result<super::Fetched, String>) + Send + 'static,
+) {
     let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
         return done(Err(format!("not an address: {url}")));
     };
+    let request = objc2_foundation::NSMutableURLRequest::requestWithURL(&address);
+    request.setCachePolicy(objc2_foundation::NSURLRequestCachePolicy::ReloadIgnoringLocalCacheData);
+    if let Some(etag) = &validators.etag {
+        request.setValue_forHTTPHeaderField(Some(&NSString::from_str(etag)), ns_string!("If-None-Match"));
+    }
+    if let Some(modified) = &validators.last_modified {
+        request.setValue_forHTTPHeaderField(Some(&NSString::from_str(modified)), ns_string!("If-Modified-Since"));
+    }
     let done = std::sync::Mutex::new(Some(done));
     let block: RcBlock<dyn Fn(*mut NSData, *mut NSURLResponse, *mut NSError)> =
         RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
             let Some(done) = done.lock().ok().and_then(|mut d| d.take()) else { return };
             let response = unsafe { response.as_ref() };
-            let status = response.and_then(|r| r.downcast_ref::<NSHTTPURLResponse>()).map(|r| r.statusCode());
+            let http = response.and_then(|r| r.downcast_ref::<NSHTTPURLResponse>());
+            let status = http.map(|r| r.statusCode());
+            let header = |name: &NSString| http.and_then(|r| r.valueForHTTPHeaderField(name)).map(|v| v.to_string());
             let https = response
                 .and_then(|r| unsafe { r.URL() })
                 .and_then(|u| u.scheme())
@@ -796,14 +818,21 @@ pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'sta
             done(match (unsafe { data.as_ref() }, unsafe { error.as_ref() }, status) {
                 (_, Some(error), _) => Err(error.localizedDescription().to_string()),
                 _ if !https => Err("a redirect away from HTTPS".to_string()),
+                (_, None, Some(304)) => Ok(super::Fetched::Unchanged),
                 (Some(data), None, Some(200)) if data.len() > super::MAX_LIST_BYTES => {
                     Err(format!("the list is over {} bytes", super::MAX_LIST_BYTES))
                 }
-                (Some(data), None, Some(200)) => Ok(data.to_vec()),
+                (Some(data), None, Some(200)) => Ok(super::Fetched::Changed {
+                    body: data.to_vec(),
+                    validators: super::Validators {
+                        etag: header(ns_string!("ETag")),
+                        last_modified: header(ns_string!("Last-Modified")),
+                    },
+                }),
                 (_, None, status) => Err(format!("the server answered {status:?}")),
             });
         });
-    let task = unsafe { NSURLSession::sharedSession().dataTaskWithURL_completionHandler(&address, &*block) };
+    let task = unsafe { NSURLSession::sharedSession().dataTaskWithRequest_completionHandler(&request, &*block) };
     task.resume();
 }
 ```
