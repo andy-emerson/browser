@@ -172,12 +172,13 @@ fn a_document_filter_still_converts() {
 
 ## A pattern that reduces to nothing
 
-A pattern that is empty once its wildcards (`*`) and a trailing separator
-(`^`) are dropped matches any address. Brave writes it as an empty
-`url-filter`, which WebKit refuses, and with it the whole rule set. Ours
-writes "any address", `^https?://`, as it already does for a filter with no
-pattern at all (D125), a known difference from Brave; the rest of each rule
-is Brave's.
+Some patterns made only of wildcards (`*`) and separators (`^`) come out
+as an empty expression: the parser drops a leading and a trailing `*`, and
+the conversion a trailing `^`. Such a filter matches any address. Brave
+writes it as an empty `url-filter`, which WebKit refuses, and with it the
+whole rule set. Ours writes "any address", `^https?://`, as it already does
+for a filter with no pattern at all (D125), a known difference from Brave;
+the rest of each rule is Brave's.
 
 This fails if any of these gives an empty `url-filter`, or anything but
 Brave's rules with "any address" in it.
@@ -196,6 +197,21 @@ fn a_pattern_that_reduces_to_nothing_means_any_address() {
 }
 ```
 
+Only an empty expression changes. Patterns that leave an anchor or a
+wildcard behind keep Brave's expression: `|^` gives `^`, `^|` and `*^|`
+give `$`, and `**^` gives `.*`, each matching any address already. This
+fails if "any address" replaces more than the empty expression.
+
+```rust
+#[test]
+fn a_pattern_that_leaves_something_keeps_brave_expression() {
+    for (filter, url_filter) in [("|^", "^"), ("^|", "$"), ("*^|", "$"), ("**^", ".*")] {
+        let brave = format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{url_filter}"}}}},{FP_DOCUMENTS}]"#);
+        same_as_brave(&[filter], &brave);
+    }
+}
+```
+
 The first-party document exception every list with a network rule ends
 with, as Brave writes it.
 
@@ -207,10 +223,14 @@ const FP_DOCUMENTS: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigge
 
 WebKit compiles a rule set all or nothing, so one rule it refuses switches
 off all blocking. It reads each `if-domain` and `unless-domain` name as part
-of a regular expression: it refuses an empty name, and escapes only
-`\ { } [ . ? * $` before compiling, so `^`, `|`, `(`, `)` and `+` in a name
-are regular-expression syntax (WebKitGTK 2.52.6,
-`ContentExtensionParser.cpp`, `getDomainList`). Ours skips a filter with
+of a regular expression: it refuses an empty name, and escapes `\ { } . ?
+* $` before compiling, so `^`, `|`, `(`, `)` and `+` in a name are
+regular-expression syntax (WebKitGTK 2.52.6, `ContentExtensionParser.cpp`,
+`getDomainList`). Its escape table lists `[` twice and `]` never, so a `[`
+is escaped and then its escape's backslash escaped again: `\\[`, a literal
+backslash and a live `[`, which opens a class that WebKit's own trailing
+`[:/]` closes. So `[` is syntax too, refused (`a[z-a.com`) or misread
+(`a[b.com`). Ours skips a filter with
 such a site name (D120), a known difference from Brave, which writes it
 and makes WebKit refuse the whole set. These are the lines a reviewer found
 WebKitGTK refusing, and the same characters in other places.
@@ -237,9 +257,33 @@ fn a_filter_with_a_site_name_webkit_cant_read_is_skipped() {
 }
 ```
 
+A `[` in a site name, found in review: each of these lines alone makes
+WebKitGTK 2.52.6 refuse the whole set, or (the last two) compiles into a
+name that matches something else. A Unicode name is checked as the
+punycode it is written as (`é[a.com` is `xn--[a-9ia.com`). This fails if
+any of them converts to any rule.
+
+```rust
+#[test]
+fn a_filter_with_a_bracket_in_a_site_name_is_skipped() {
+    let filters = [
+        "a[z-a.com##.ad",
+        "||x^$domain=a[z-a.com",
+        "@@||x^$domain=a[z-a.com",
+        "x.com,a[b-a.com##.ad",
+        "é[a.com##.ad",
+        "ÉCOLE[a=com##.ad",
+        "a[b.com##.ad",
+        "a.com[##.ad",
+    ];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
 Characters WebKit escapes, or reads as themselves, are kept, so this fails
-if the check refuses more than it must: `a]b.com` (a lone `]` is literal)
-and `a_b.com` convert as Brave's do.
+if the check refuses more than it must: `a]b.com` (a `]` with no `[` is
+literal) and `a_b.com` convert as Brave's do.
 
 ```rust
 #[test]
