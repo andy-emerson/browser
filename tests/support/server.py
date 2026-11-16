@@ -256,18 +256,20 @@ document.addEventListener('drop', (e) => {
     files: Array.from(dt.files).map((f) => f.name + ':' + f.size).join(',') }));
 });
 </script>""",
-    # Two links a page offers to drag, for M4 T4 (D147), as a page's script
-    # can (text/uri-list and text/plain): at the page's bottom left, a
-    # file: address 120-60 px above the bottom and a data: address in the
-    # last 60 px. (WebKit starts no
-    # drag of an <a href="file:..."> on a web page, so a page's script is
-    # the way a page offers one.)
+    # Three links a page offers to drag, for M4 T4 (D147), as a page's
+    # script can (text/uri-list and text/plain), at the page's bottom left,
+    # 60 px each: a file: address 180-120 px above the bottom, a data:
+    # address under it, and a blob: address (one the page made) in the last
+    # 60 px. (WebKit starts no drag of an <a href="file:..."> on a web page,
+    # so a page's script is the way a page offers one.)
     "/drag-links": """<!doctype html><title>drag links</title>
 <style>html, body { margin: 0; height: 100%; background: #eef; }
 div { position: fixed; left: 0; width: 300px; height: 60px; line-height: 60px; }
-#f { bottom: 60px; } #d { bottom: 0; }</style>
-<div id="f" draggable="true">a file link</div><div id="d" draggable="true">a data link</div><script>
-for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dropped"]]) {
+#f { bottom: 120px; } #d { bottom: 60px; } #b { bottom: 0; }</style>
+<div id="f" draggable="true">a file link</div><div id="d" draggable="true">a data link</div>
+<div id="b" draggable="true">a blob link</div><script>
+const blob = URL.createObjectURL(new Blob(["<title>made</title>"], { type: "text/html" }));
+for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dropped"], ["b", blob]]) {
   document.getElementById(id).addEventListener("dragstart", (e) => {
     e.dataTransfer.setData("text/uri-list", uri);
     e.dataTransfer.setData("text/plain", uri);
