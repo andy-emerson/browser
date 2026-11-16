@@ -518,6 +518,7 @@ def beacon_page(tag, go):
             " }, 100);"
             "setTimeout(() => {"
             f" fetch({json.dumps('/report/beacon-go' + q)}, {{ keepalive: true }}).then(() => {{"
+            f" if (!{json.dumps(go)}) return;"
             " const a = document.createElement('a');"
             f" a.href = {json.dumps(go)}; document.body.appendChild(a); a.click(); }}); }}, 300);"
             "</script>")
