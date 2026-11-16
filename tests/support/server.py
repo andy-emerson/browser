@@ -867,7 +867,8 @@ PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px">
 # events: for sequences real input can't make happen (WebKit gives the page
 # no pointer motion while a wheel scroll it runs goes on). An event goes to
 # the script's capture listeners, then to the "page" (a function that may
-# cancel it), then to its other listeners, as on the window. Each
+# cancel it, or stop it: stopPropagation keeps it from the window's
+# other listeners), then to its other listeners, as on the window. Each
 # scenario's result is whether a press (pointerdown, mousedown, pointerup,
 # mouseup, click) on the given element went through all of it unstopped;
 # reported as anc-sim, seen=<JSON of the results by scenario>.
@@ -918,9 +919,10 @@ const env = () => {
       deltaX: 0, deltaY: 0, relatedTarget: null, defaultPrevented: false, stopped: false, target: body }, o);
     e.preventDefault = () => { e.defaultPrevented = true; };
     e.stopImmediatePropagation = () => { e.stopped = true; };
+    e.stopPropagation = () => { e.held = true; };
     for (const [t, f, c] of listeners.slice()) if (t === type && c && !e.stopped) f(e);
     if (page && !e.stopped) page(e);
-    for (const [t, f, c] of listeners.slice()) if (t === type && !c && !e.stopped) f(e);
+    for (const [t, f, c] of listeners.slice()) if (t === type && !c && !e.stopped && !e.held) f(e);
     return e;
   };
   const point = (el, x) => {
@@ -989,6 +991,40 @@ const sideways = (overflowX) => {
 };
 scenario('sideways_can', () => sideways('auto'));
 scenario('sideways_cannot', () => sideways('hidden'));
+// The review's three (round 6): a turn during the user's scroll leaves
+// nothing open after its scrollend; a page that cancels a turn and hides
+// it (stopPropagation, or stopImmediatePropagation) from the window's
+// bubble phase; a turn on a page whose scrolling is locked (overflow
+// hidden on html). Each followed by the page's own scroll.
+scenario('mid_scroll_turn_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), B = s.el('div'), C = s.el('div');
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  s.scrolled(A, 100);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  s.scrolled(B, 300);
+  s.fire('scrollend', {});
+  s.point(B);
+  pageScroll(s, C);
+  return s.press(C);
+});
+for (const stop of ['stopPropagation', 'stopImmediatePropagation']) {
+  scenario('hidden_cancel_' + stop + '_then_page_scroll', () => {
+    const s = env(), A = s.el('div'), C = s.el('div');
+    s.at = A; s.point(A);
+    s.fire('wheel', { target: A, deltaY: 100 }, (e) => { e.preventDefault(); e[stop](); });
+    pageScroll(s, C);
+    return s.press(C);
+  });
+}
+scenario('locked_page_turn_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), C = s.el('div');
+  s.body.parentElement.style.overflowY = 'hidden';
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  pageScroll(s, C);
+  return s.press(C);
+});
 fetch('/report/anc-sim?' + new URLSearchParams({ run, seen: JSON.stringify(results) }));
 })();
 </script>"""

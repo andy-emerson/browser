@@ -6912,7 +6912,7 @@ def anchor_run(mode, pointer="page", click=True, shape="", then=None):
 
 
 def wheel(wid, run, keys=False):
-    """A real wheel scroll down (three clicks of button 5) with the pointer
+    """A real wheel scroll down (one click of button 5) with the pointer
     on the button, or with `keys` a real Page Down, then the page's state
     once the scroll has ended (the engine's scrollend event: WebKitGTK
     animates a wheel scroll over several frames, and fires scrollend at its
@@ -6924,7 +6924,12 @@ def wheel(wid, run, keys=False):
         anchor_report(run, "scroll")
         xdo("keyup", "Next")
     else:
-        xdo("click", "--repeat", "3", "5")
+        # One turn: after a quick series of turns the engine can end one
+        # scroll and go on with the next turn's, and the user's scroll ends
+        # at the first scrollend after their last turn, so the click right
+        # after such a series may need a small move (D140's cost, the
+        # Human's option B, 2026-11-16).
+        xdo("click", "5")
     if not anchor_report(run, "scroll") or not anchor_report(run, "scrollend") or not release(run, "measure"):
         return {}
     return {"wheel_scrolls": len(anchor_reports(run, "scroll")), "measure": anchor_report(run, "measure")}
@@ -7348,6 +7353,18 @@ def scenario_anchoring():
                                                 "it put under the pointer is stopped"),
         ("sideways_cannot", False, "a sideways wheel over a panel that can't scroll sideways starts nothing: a press "
                                    "on what the page's own scroll then put under the pointer is stopped"),
+        ("mid_scroll_turn_then_page_scroll", False, "a turn during the user's scroll leaves nothing open after its "
+                                                    "scrollend: a press on what the page's own scroll then put under "
+                                                    "the pointer is stopped"),
+        ("hidden_cancel_stopPropagation_then_page_scroll", False,
+         "a turn the page cancels and hides from the window (stopPropagation) starts nothing: a press on what the "
+         "page's own scroll then put under the pointer is stopped"),
+        ("hidden_cancel_stopImmediatePropagation_then_page_scroll", False,
+         "a turn the page cancels and hides from the window (stopImmediatePropagation) starts nothing: a press on "
+         "what the page's own scroll then put under the pointer is stopped"),
+        ("locked_page_turn_then_page_scroll", False, "a turn on a page whose scrolling is locked (overflow hidden) "
+                                                     "starts nothing: a press on what the page's own scroll then put "
+                                                     "under the pointer is stopped"),
     ]:
         check(f"click guard, simulated: {what}", sim.get(name) is want, sim.get(name))
     swap_checks("document.open() under a never-moving pointer, with a link in the button's place",
