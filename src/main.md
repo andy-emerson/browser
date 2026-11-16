@@ -1652,16 +1652,33 @@ struct Lists {
 ```
 
 One round goes through these stages in turn, and back to `Idle` when it
-ends, however it ends. A round asked for while one is under way is
-dropped: the one under way will end with the newest lists the server
-had when it asked.
+ends, however it ends. A round asked for while one is downloading or
+loading is dropped: the one under way will end with the newest lists the
+server had when it asked. A round asked for while the helper is still
+compiling ends that helper instead, and starts afresh (`fetch_lists`): a
+helper that hangs mustn't hold up every round after it, and a round only
+starts at an event (T11's launch and waking), so no timer decides when a
+compile has taken too long.
 
 ```rust
 enum Stage {
     Idle,
     Downloading(Vec<Option<Vec<u8>>>),
-    Compiling,
+    Compiling(Helper),
     Loading(Kept),
+}
+```
+
+A running helper: its process id, and whether it has been reaped yet.
+The flag is shared with the thread that reaps it, and whoever holds its
+lock while it is false knows the process hasn't been reaped, so its id
+can't have been given to another process: only then is it signalled
+(`Helper::kill`, `Helper::end`).
+
+```rust
+struct Helper {
+    pid: u32,
+    reaped: std::sync::Arc<std::sync::Mutex<bool>>,
 }
 ```
 
@@ -1710,17 +1727,23 @@ fn list_base() -> String {
 `Lists::open` reads `installed.toml` and loads the set it names from the
 store, waiting for WebKit's answer (`wrapper::load_content_rules`): no
 content view exists yet, and the first page must find the rules in force.
-A file that can't be read names nothing. A set the store can't load is
-reported on standard error and not used, and the lists are downloaded
-again as at a first launch; its number is still kept, so the next set
-doesn't reuse it.
+A file that can't be read names nothing. A set recorded with more rules
+than WebKit takes (`MAX_RULES`) isn't loaded: the helper never compiles
+one, so the record is damaged. A set the store can't load, or won't be
+loaded, is reported on standard error and not used, and the lists are
+downloaded again as at a first launch; its number is still kept, so the
+next set doesn't reuse it.
 
 ```rust
 impl Lists {
     fn open(data: &Path) -> Lists {
         let dir = data.join("block-lists");
         let kept = std::fs::read_to_string(dir.join(KEPT_FILE)).ok().and_then(|t| toml::from_str::<Kept>(&t).ok());
-        let rules = kept.and_then(|k| match wrapper::load_content_rules(&dir, &set_id(k.set)) {
+        let usable = kept.filter(|k| k.rules <= MAX_RULES);
+        if let Some(k) = kept.filter(|k| k.rules > MAX_RULES) {
+            eprintln!("the kept block lists record {} rules, over WebKit's {MAX_RULES}: not used", k.rules);
+        }
+        let rules = usable.and_then(|k| match wrapper::load_content_rules(&dir, &set_id(k.set)) {
             Ok(rules) => {
                 testlog::event!("blocklist-installed", { "rules": k.rules });
                 Some(Rc::new(rules))
@@ -1773,11 +1796,19 @@ impl Browser {
 ### Downloading
 
 `fetch_lists` starts a round: both lists are downloaded at once, each
-answer sent to the event loop with the round's number.
+answer sent to the event loop with the round's number. A helper still
+compiling is killed first, logged as kept (`helper-killed`), and reaped
+by its thread as any other.
 
 ```rust
 impl Browser {
     fn fetch_lists(&mut self) {
+        if let Stage::Compiling(helper) = &self.lists.stage {
+            helper.kill();
+            let pid = helper.pid;
+            self.lists.drop_list_files();
+            self.lists_kept("helper-killed", format!("the helper {pid} was still running"));
+        }
         if !matches!(self.lists.stage, Stage::Idle) {
             return;
         }
@@ -1841,9 +1872,9 @@ helper: the browser's own program, run again with the helper's argument,
 the folder, the new set's identifier, and the lists' files ("The compile
 helper"). The helper inherits the browser's environment, and so, in a
 test-hooks build, the hooks it reads. Its process id is logged. A thread
-waits for it to end, reading what it writes, and so reaps it; the thread
-then sends its exit status and its output to the event loop. A wait that
-fails sends no status, and counts as a crash. A helper still running when the
+(`reap`) reads what it writes and waits for it to end, then reaps it and
+sends its exit status and its output to the event loop. A wait that fails
+sends no status, and counts as a crash. A helper still running when the
 browser quits finishes on its own; its answer has no one to go to, and
 the next launch, finding nothing new in `installed.toml`, uses what that
 names.
@@ -1873,24 +1904,119 @@ impl Browser {
         };
         let pid = child.id();
         testlog::event!("blocklist-helper", { "pid": pid });
-        self.lists.stage = Stage::Compiling;
+        let reaped = std::sync::Arc::new(std::sync::Mutex::new(false));
+        self.lists.stage = Stage::Compiling(Helper { pid, reaped: reaped.clone() });
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let (status, output) = match child.wait_with_output() {
-                Ok(o) => (Some(o.status), o.stdout),
-                Err(_) => (None, Vec::new()),
-            };
+            let (status, output) = reap(child, &reaped);
             let _ = proxy.send_event(AppEvent::Lists(ListsEvent::HelperEnded { pid, set, status, output }));
         });
     }
 }
 ```
 
-`helper_ended` logs the helper's end, then reads its answer, written only
-by a helper that exits with status 0 ("The compile helper"). Anything
-else (a signal, a non-zero exit, an answer it can't read) is a crash.
-Rules WebKit accepted are loaded from the store; every other answer keeps
-what is in force.
+The helper's answer is one short line, so what it writes is capped
+(`HELPER_OUTPUT_MAX`): past that it is read and thrown away, so the helper
+never blocks on a full pipe, and the answer counts as unreadable.
+
+```rust
+const HELPER_OUTPUT_MAX: usize = 64 * 1024;
+```
+
+`reap` reads the helper's output to its end, then waits for the helper to
+end without reaping it (`waitid` with `WNOWAIT`), and only then, holding
+the flag's lock, reaps it and marks it reaped: so while the flag is false
+under the lock, the process id is still the helper's. If the browser has
+already reaped it (`Helper::end`, at quit), there is nothing to reap and
+no status.
+
+```rust
+fn reap(mut child: std::process::Child, reaped: &std::sync::Mutex<bool>) -> (Option<std::process::ExitStatus>, Vec<u8>) {
+    use std::io::Read;
+    let mut output = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        let read = (&mut out).take(HELPER_OUTPUT_MAX as u64 + 1).read_to_end(&mut output);
+        if read.is_err() || output.len() > HELPER_OUTPUT_MAX {
+            output.clear();
+        }
+        let _ = std::io::copy(&mut out, &mut std::io::sink());
+    }
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    while unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) } != 0
+        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+    {}
+    let mut done = reaped.lock().unwrap_or_else(|e| e.into_inner());
+    if *done {
+        return (None, output);
+    }
+    *done = true;
+    (child.wait().ok(), output)
+}
+```
+
+`kill` ends a helper that hasn't been reaped (SIGKILL); its thread then
+reaps it as usual. `end`, at quit, kills it and reaps it at once, waiting
+for the process (which SIGKILL has ended) rather than for the thread, so
+the browser leaves no helper behind.
+
+```rust
+impl Helper {
+    fn kill(&self) {
+        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if !*reaped {
+            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+
+    fn end(&self) {
+        let mut reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if !*reaped {
+            unsafe {
+                libc::kill(self.pid as libc::pid_t, libc::SIGKILL);
+                libc::waitpid(self.pid as libc::pid_t, std::ptr::null_mut(), 0);
+            }
+            *reaped = true;
+        }
+    }
+}
+```
+
+When the browser ends, its `Lists` are dropped with it (see "The
+program"), and a helper still compiling is ended. The downloaded lists
+are deleted with it.
+
+```rust
+impl Drop for Lists {
+    fn drop(&mut self) {
+        if let Stage::Compiling(helper) = &self.stage {
+            helper.end();
+            self.drop_list_files();
+        }
+    }
+}
+```
+
+The downloaded lists are deleted once their compile is over, however it
+ended: only the compiled set is kept, and a failed set mustn't be read
+by mistake later.
+
+```rust
+impl Lists {
+    fn drop_list_files(&self) {
+        for name in LIST_NAMES {
+            let _ = std::fs::remove_file(self.dir.join(name));
+        }
+    }
+}
+```
+
+`helper_ended` logs the helper's end. A helper that was killed for a newer
+round (`fetch_lists`) has nothing more to say: its round has ended. For
+the helper of the round under way, the downloaded lists are deleted, and
+its answer is read, written only by a helper that exits with status 0
+("The compile helper"). Anything else (a signal, a non-zero exit, an
+answer it can't read) is a crash. Rules WebKit accepted are loaded from
+the store; every other answer keeps what is in force.
 
 ```rust
 impl Browser {
@@ -1898,6 +2024,10 @@ impl Browser {
         use std::os::unix::process::ExitStatusExt;
         let (code, signal) = (status.and_then(|s| s.code()), status.and_then(|s| s.signal()));
         testlog::event!("blocklist-helper-ended", { "pid": pid, "code": code, "signal": signal });
+        if !matches!(&self.lists.stage, Stage::Compiling(h) if h.pid == pid) {
+            return;
+        }
+        self.lists.drop_list_files();
         let answer = status
             .filter(|s| s.success())
             .and_then(|_| serde_json::from_slice::<Compiled>(output.trim_ascii()).ok());
@@ -2070,6 +2200,7 @@ The rule count is that of the rules converted from the lists.
 ```rust
 fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Compiled {
     crash_hook(texts);
+    hang_hook(texts);
     let lists: Vec<&str> = texts.iter().map(String::as_str).collect();
     let rules = viewer::blocklist::convert(&lists);
     if rules.is_empty() {
@@ -2087,10 +2218,11 @@ fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Compiled {
 }
 ```
 
-In a test-hooks build two hooks stand in for lists the tests can't
+In a test-hooks build three hooks stand in for lists the tests can't
 write. With `UB_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
-aborts (SIGABRT), as one whose compile crashed, hung or ran out of memory
-would end. With `UB_TEST_RULES_REFUSE_ON`, a helper whose lists hold that
+aborts (SIGABRT), as one whose compile crashed or ran out of memory would
+end. With `UB_TEST_HELPER_HANG_ON`, it never ends by itself, as one whose
+compile hangs. With `UB_TEST_RULES_REFUSE_ON`, a helper whose lists hold that
 text adds one rule WebKit can't compile to the set: a `url-filter` of
 `(`, an unbalanced group, which WebKitGTK refuses with the whole set, as
 it would a hostile line the converter let through. A plain build has
@@ -2102,6 +2234,21 @@ fn crash_hook(texts: &[String]) {
     if let Ok(mark) = std::env::var("UB_TEST_HELPER_CRASH_ON") {
         if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
             std::process::abort();
+        }
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = texts;
+}
+```
+
+```rust
+fn hang_hook(texts: &[String]) {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(mark) = std::env::var("UB_TEST_HELPER_HANG_ON") {
+        if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
+            loop {
+                std::thread::park();
+            }
         }
     }
     #[cfg(not(feature = "test-hooks"))]

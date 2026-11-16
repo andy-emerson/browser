@@ -99,6 +99,19 @@ mod macos;
 pub use macos::*;
 ```
 
+### The block lists' size
+
+`MAX_LIST_BYTES` caps each block list's download, on both platforms
+(`fetch`): 32 MiB. Today's EasyList and EasyPrivacy are about 2 to 3 MiB
+each, so the cap leaves room for the lists to grow more than tenfold,
+while a server that sends without end (or a hostile one in its place)
+can't make the browser hold more than that; the converter and WebKit's
+compiler then see at most that much too.
+
+```rust
+pub const MAX_LIST_BYTES: usize = 32 * 1024 * 1024;
+```
+
 ### What the platforms report
 
 `FullScreen` is what `main.rs` hears of full screen: a page entering it,

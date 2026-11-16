@@ -706,27 +706,37 @@ it is loading. `decide` answers, for an address, which lists' rules a page
 there gets: `main.rs` gives none for a trusted origin (level 2, D107) or
 before any lists are ready, and the rules in force otherwise.
 
-The view's address is WebKitGTK's `uri` property, and it changes, with a
-notification, when a load is asked for or the main frame starts loading
-one (a link, a redirect, a page's own navigation), and again at the
-commit: before the new page's subresources are requested. So each change
-is decided at once, in the notification itself, rather than once GTK is
-idle as the address watch does: rules changed later could miss the page's
-first requests. That the rules are in place in time is what the
-`blocklists` scenarios observe (a page's first listed requests are
-blocked, a trusted page's first requests aren't), not something
-WebKitGTK documents. A frame's
-navigation doesn't change the view's address, so a frame is judged by
-its top page, as the guard judges it. A change within the page
+A view's rules must hold for two pages while a load is under way: the
+page still showing, which goes on running (and asking for things) until
+the new one commits, and the page being loaded. So while the view is
+loading, it gets the lists' rules if either page gets them; once a page
+has committed, or the load has ended without one (a failed load, a 204),
+it gets what the committed page gets. A trusted site is unblocked only from
+its own commit, and an untrusted page stays blocked until it is gone.
+
+The page showing is the address WebKitGTK reports at the main frame's
+commit (`load-changed`, `Committed`); the page being loaded is the view's
+`uri` property. As observed while writing this, `uri` changes as soon as
+a load is asked for (an address typed in the bar), but for a link or a
+redirect only at the commit, never to a redirect's intermediate address.
+Each change is decided at once, in the signal's handler itself, rather
+than once GTK is idle as the address watch does, so the rules change
+before WebKit goes on. Every change of `uri`, every `load-changed` and
+every change of `is-loading` asks again. That the rules are in place in
+time is what the `blocklists` and `blocklists-navigation` scenarios
+observe, not something WebKitGTK documents; a trusted page that commits
+after an untrusted one may lose its very first requests to the rules
+still in place, since they come off only at its commit. A frame's
+navigation changes neither address, so a frame is judged by its top
+page, as the guard judges it. A change within the page
 (`history.pushState`, a hash) keeps the origin, so the answer is the same.
 
 The watch remembers the filter it attached, and when the answer differs
 takes it off and adds the new one; the guard's filter is never touched.
-`refresh` asks again for the view's current address: `main.rs` calls it on
+`refresh` asks again for the view's current pages: `main.rs` calls it on
 every page's view when new lists are in force and when the user changes a
-site's trust, which then holds for the page's next load. The notification's
-handler gets the view from GTK, and the watch keeps only a weak reference
-to it, so neither keeps the view alive.
+site's trust. The handlers get the view from GTK, and the watch keeps only
+a weak reference to it, so neither keeps the view alive.
 
 ```rust
 pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
@@ -742,6 +752,7 @@ pub struct BlockWatch {
 ```rust
 struct Blocking {
     decide: Decide,
+    committed: RefCell<Option<String>>,
     attached: RefCell<Option<Rc<ContentRules>>>,
 }
 ```
@@ -749,9 +760,16 @@ struct Blocking {
 ```rust
 pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
     let webview = view.webview();
-    let state = Rc::new(Blocking { decide, attached: RefCell::new(None) });
-    let on_uri = state.clone();
+    let state = Rc::new(Blocking { decide, committed: RefCell::new(None), attached: RefCell::new(None) });
+    let (on_uri, on_loading, on_load) = (state.clone(), state.clone(), state.clone());
     webview.connect_uri_notify(move |webview| on_uri.update(webview));
+    webview.connect_is_loading_notify(move |webview| on_loading.update(webview));
+    webview.connect_load_changed(move |webview, event| {
+        if event == webkit2gtk::LoadEvent::Committed {
+            *on_load.committed.borrow_mut() = webview.uri().map(|u| u.to_string());
+        }
+        on_load.update(webview);
+    });
     state.update(&webview);
     BlockWatch { view: webview.downgrade(), state }
 }
@@ -770,7 +788,13 @@ impl BlockWatch {
 ```rust
 impl Blocking {
     fn update(&self, webview: &webkit2gtk::WebView) {
-        let want = (self.decide)(&webview.uri().unwrap_or_default());
+        let loading_uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
+        let committed = self.committed.borrow().clone();
+        let want = match committed {
+            None => (self.decide)(&loading_uri),
+            Some(showing) if webview.is_loading() => (self.decide)(&showing).or_else(|| (self.decide)(&loading_uri)),
+            Some(showing) => (self.decide)(&showing),
+        };
         let mut attached = self.attached.borrow_mut();
         let same = match (&*attached, &want) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -1015,9 +1039,18 @@ pub fn is_loading(view: &WebView) -> bool {
 GLib's TLS and the system's certificates, as a session of its own that
 shares nothing with the web views (no cookies, no cache, and no
 User-Agent of WebKit's). It returns at once; `done` is called with the
-body, or what went wrong, from the GLib main context once the response
-has been read. A response other than 200 is a failure. The session and the
-message are kept by the callback until it has run.
+body, or what went wrong, from the GLib main context.
+
+Three things make a download fail:
+
+- **A response other than 200.**
+- **A redirect away from HTTPS.** libsoup follows redirects itself, and
+  emits `restarted` on the message before it sends the redirected request;
+  if that request's address isn't HTTPS, the download is cancelled there,
+  so nothing is asked for in the clear, and fails.
+- **A body over `MAX_LIST_BYTES`** (`wrapper/mod.md`). The body is read in
+  pieces as it arrives (`read_body`), and the download fails as soon as it
+  passes the cap, so a server can't make the browser hold more than that.
 
 ```rust
 pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
@@ -1026,15 +1059,55 @@ pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'sta
         Ok(m) => m,
         Err(e) => return done(Err(e.to_string())),
     };
+    let cancel = gio::Cancellable::new();
+    let insecure = Rc::new(Cell::new(false));
+    let (on_restart, flag) = (cancel.clone(), insecure.clone());
+    message.connect_restarted(move |m| {
+        if m.uri().map_or(true, |u| u.scheme() != "https") {
+            flag.set(true);
+            on_restart.cancel();
+        }
+    });
     let session = soup::Session::new();
-    let (kept, asked) = (session.clone(), message.clone());
-    session.send_and_read_async(&message, glib::Priority::DEFAULT, None::<&gio::Cancellable>, move |result| {
+    let (kept, asked, reading) = (session.clone(), message.clone(), cancel.clone());
+    session.send_async(&message, glib::Priority::DEFAULT, Some(&cancel), move |result| {
         let _session = kept;
-        done(match result {
-            Ok(body) if asked.status() == soup::Status::Ok => Ok(body.to_vec()),
-            Ok(_) => Err(format!("the server answered {:?}", asked.status())),
-            Err(e) => Err(e.to_string()),
-        });
+        match result {
+            _ if insecure.get() => done(Err("a redirect away from HTTPS".into())),
+            Err(e) => done(Err(e.to_string())),
+            Ok(_) if asked.status() != soup::Status::Ok => {
+                done(Err(format!("the server answered {:?}", asked.status())))
+            }
+            Ok(stream) => read_body(stream, reading, Vec::new(), Box::new(done)),
+        }
+    });
+}
+```
+
+`read_body` reads the next piece of the body, up to 64 KiB, and calls
+itself from the piece's callback until the body ends (an empty piece) or
+passes the cap. Each call is made from a callback, once GLib has the next
+piece: it never waits and never nests.
+
+```rust
+fn read_body(
+    stream: gio::InputStream,
+    cancel: gio::Cancellable,
+    mut body: Vec<u8>,
+    done: Box<dyn FnOnce(Result<Vec<u8>, String>)>,
+) {
+    let next = stream.clone();
+    stream.read_bytes_async(64 * 1024, glib::Priority::DEFAULT, Some(&cancel.clone()), move |piece| match piece {
+        Err(e) => done(Err(e.to_string())),
+        Ok(piece) if piece.is_empty() => done(Ok(body)),
+        Ok(piece) => {
+            body.extend_from_slice(&piece);
+            if body.len() > super::MAX_LIST_BYTES {
+                cancel.cancel();
+                return done(Err(format!("the list is over {} bytes", super::MAX_LIST_BYTES)));
+            }
+            read_body(next, cancel, body, done)
+        }
     });
 }
 ```

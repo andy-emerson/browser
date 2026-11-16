@@ -368,6 +368,11 @@ WKWebView's `URL`, followed by the same key-value observation as the
 address watch (`install_url_watch`), which reports synchronously, as the
 change happens. Unchecked on a Mac: that `URL` changes when a load starts,
 before the page's subresources are requested, as WebKitGTK's `uri` does.
+Not yet mirrored: Linux keeps the rules of the page still showing until
+the new one commits (`linux.md`), which needs the commit, and here that is
+reported only to wry's delegate; until the Mac session adds it, an
+untrusted page here is judged by the address being loaded alone, so a
+typed trusted address unblocks it before the new page commits.
 
 ```rust
 pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
@@ -765,8 +770,13 @@ shared `NSURLSession`, which keeps nothing of the web views' and sends no
 WebKit User-Agent. It returns at once; `done` is called with the body, or
 what went wrong, from the session's own queue, which is why it must be
 `Send` (it only sends an event to the event loop). A response other than
-HTTP 200 is a failure. The completion block may be called only once, so
-`done` is taken out of it the first time. Unchecked on a Mac.
+HTTP 200 is a failure, and so are, as on Linux, a response whose final
+address isn't HTTPS and a body over `MAX_LIST_BYTES`. Both are judged
+once the task has ended, so unlike on Linux a redirect to HTTP has been
+followed by then and an oversized body has been held whole; stopping
+either sooner needs a session delegate, left for the Mac session. The
+completion block may be called only once, so `done` is taken out of it
+the first time. Unchecked on a Mac.
 
 ```rust
 pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
@@ -777,11 +787,18 @@ pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'sta
     let block: RcBlock<dyn Fn(*mut NSData, *mut NSURLResponse, *mut NSError)> =
         RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
             let Some(done) = done.lock().ok().and_then(|mut d| d.take()) else { return };
-            let status = unsafe { response.as_ref() }
-                .and_then(|r| r.downcast_ref::<NSHTTPURLResponse>())
-                .map(|r| r.statusCode());
+            let response = unsafe { response.as_ref() };
+            let status = response.and_then(|r| r.downcast_ref::<NSHTTPURLResponse>()).map(|r| r.statusCode());
+            let https = response
+                .and_then(|r| unsafe { r.URL() })
+                .and_then(|u| u.scheme())
+                .is_some_and(|s| s.to_string() == "https");
             done(match (unsafe { data.as_ref() }, unsafe { error.as_ref() }, status) {
                 (_, Some(error), _) => Err(error.localizedDescription().to_string()),
+                _ if !https => Err("a redirect away from HTTPS".to_string()),
+                (Some(data), None, Some(200)) if data.len() > super::MAX_LIST_BYTES => {
+                    Err(format!("the list is over {} bytes", super::MAX_LIST_BYTES))
+                }
                 (Some(data), None, Some(200)) => Ok(data.to_vec()),
                 (_, None, status) => Err(format!("the server answered {status:?}")),
             });
