@@ -459,6 +459,9 @@ else ask();
 #   ask-pagescroll (D140) the page scrolls itself down by 300 px on that
 #                 release, so something else is under the still pointer;
 #   keys          as wheel, for a scroll made with the keyboard;
+#   type          (D140) a field (input#b) in the button's place: the first
+#                 letter typed into it shows a suggestion (#sugg) over it,
+#                 and the page reports anc-sugg;
 #   ask-cover     (D140) at load a frame whose body is a link sits below
 #                 the button (#ff, 370..490 px); on that release CSS moves it
 #                 over the button (absolute, z-index), under the still
@@ -731,6 +734,22 @@ if (location.pathname === '/anchor-frame') {
 }
 on(document, 'DOMContentLoaded', () => {
   built = dom();
+  if (mode === 'type') {
+    // A field in the button's place; the first letter typed into it shows
+    // a suggestion (#sugg) over it, under the still pointer.
+    const field = document.createElement('input');
+    field.id = 'b';
+    btn().replaceWith(field);
+    on(field, 'input', () => {
+      if (document.getElementById('sugg')) return;
+      const d = document.createElement('div');
+      d.id = 'sugg';
+      d.style.cssText = 'position: absolute; left: 0; top: 250px; width: 100%; height: 120px; background: #ff0; z-index: 10';
+      document.body.appendChild(d);
+      report('sugg');
+    });
+    built = dom();
+  }
   if (btn()) on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
   // wide=1 (the panel page): the panel's content is 3000 px wide and its
   // overflow-x hidden, so a sideways wheel turn can't scroll it, though

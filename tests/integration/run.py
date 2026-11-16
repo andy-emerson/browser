@@ -7266,6 +7266,35 @@ def scenario_anchoring():
     swap_checks("the page replaces the frame the pointer rests in",
                 anchor_swap_run("ask-swap-frame", shape="frame"), on="inframe")
     swap_checks("the button wrapped in a form under a still pointer", anchor_swap_run("ask-wrap-form"), on="b")
+    # Typing is the user's doing: once its key is released, what is under
+    # the still pointer is learned again (here a suggestion the field
+    # showed over itself as the letter was typed).
+    reset_server_log()
+    run = f"type-{time.time_ns()}"
+    typed = {}
+
+    def type_drive():
+        wid = window_id()
+        if not wid or not anchor_report(run, "ready") or not logged(loaded("e1"), "the anchoring page to load"):
+            return
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not arrive(wid, "", run) or not anchor_report(run, "over"):
+            return
+        xdo("click", "1")
+        typed["focus_click"] = anchor_report(run, "click")
+        xdo("key", "a")
+        typed["sugg"] = anchor_report(run, "sugg")
+        typed["keyup"] = anchor_report(run, "keyup")
+        xdo("click", "1")
+        typed["click"] = anchor_report(run, "click", after_n=1)
+    run_browser(f"https://public.test:8443/anchor?mode=type&run={run}", during=type_drive, stop_after=True)
+    print("     (reported) typing: " + json.dumps(typed))
+    check("typing: control: the click on the field landed, and the letter typed showed the suggestion under the "
+          "pointer", (typed.get("focus_click") or {}).get("on") == "b" and typed.get("sugg") is not None
+          and typed.get("keyup") is not None, typed)
+    check("typing: after the key's release, a still click lands on the suggestion now under the pointer",
+          (typed.get("click") or {}).get("on") == "sugg" and (typed.get("click") or {}).get("n") == "2", typed.get("click"))
+
     # Round 4: the user's action is one thing (a move during the user's
     # own scroll ends nothing of it). WebKit gives the page no pointer
     # motion while a wheel scroll it is running goes on (the move arrives
