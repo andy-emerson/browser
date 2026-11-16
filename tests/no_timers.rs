@@ -28,7 +28,10 @@
 //! `CLOCK_READERS`, each of which holds no loop and doesn't call itself or
 //! send an event. Comparing two `Moment`s is allowed anywhere: it reads no
 //! clock. GLib's one-shot idle callback (`idle_add_local_once`), which
-//! `linux.md` runs once per event, is not a wait either.
+//! `linux.md` runs once per event, is not a wait either, and nor is the
+//! name of logind's D-Bus signal `PrepareForSleep`, written as the string
+//! literal `"PrepareForSleep"` (`linux.md`, "Waking from sleep"): it names
+//! an event the browser listens for, so it is left out before the search.
 //!
 //! Controls: each form is found where it is written; each disguised wait
 //! is caught, written with `Instant` or with `Clock`; a comparison of
@@ -96,7 +99,8 @@ const CLOCK_READERS: &[(&str, &str)] = &[
 ];
 
 fn forms_in(code: &str, forms: &[&'static str]) -> Vec<&'static str> {
-    forms.iter().copied().filter(|f| regex::Regex::new(f).unwrap().is_match(code)).collect()
+    let code = code.replace("\"PrepareForSleep\"", "");
+    forms.iter().copied().filter(|f| regex::Regex::new(f).unwrap().is_match(&code)).collect()
 }
 
 fn all_forms() -> Vec<&'static str> {
@@ -281,8 +285,12 @@ fn the_timer_search_finds_each_form_and_leaves_out_what_isnt_shipped() {
                    performance.now(); new Date(); let t: Instant; let d: Duration; x.elapsed(); a.duration_since(b); \
                    SystemTime::now(); UNIX_EPOCH; use ui::Clock as C; type C = Clock;";
     assert_eq!(forms_in(snippet, &all_forms()), all_forms(), "control: every form is found in a snippet that has it");
-    assert_eq!(forms_in("iteration(true); glib::idle_add_local_once(f)", &all_forms()), Vec::<&str>::new(),
-               "control: a blocking iteration and a one-shot idle callback are not waits on a clock");
+    assert_eq!(forms_in("iteration(true); glib::idle_add_local_once(f); \
+                         bus.signal_subscribe(None, None, Some(\"PrepareForSleep\"), None, None, flags, f)", &all_forms()),
+               Vec::<&str>::new(),
+               "control: a blocking iteration, a one-shot idle callback and logind's signal name are not waits on a clock");
+    assert_eq!(forms_in("\"PrepareForSleep\"; std::thread::sleep(d)", &all_forms()), vec![r"(?i)sleep"],
+               "control: leaving out logind's signal name still finds a sleep beside it");
     assert!(!waits_in_rust("src/main.md", &tangled("src/main.md"), false).is_empty(),
             "control: main.md's test hooks hold timers, found when they are not left out");
     assert!(rust_of("src/wrapper/linux.md", true).contains("webkit_user_content_filter_store_save"),

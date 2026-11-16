@@ -31,6 +31,7 @@ const HOOKS: &[&str] = &[
     "UB_TEST_RULES_REFUSE_ON",
     // T10 review round 1: a helper that hangs.
     "UB_TEST_HELPER_HANG_ON",
+    "UB_TEST_LIFECYCLE",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

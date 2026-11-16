@@ -36,7 +36,9 @@ platform (D49). Each platform's document takes these in this order:
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
   a deadline and giving a content view fake capture devices;
 - **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
-  event loop hears about, so the browser can save and exit cleanly.
+  event loop hears about, so the browser can save and exit cleanly;
+- **waking from sleep**, the system's word for it turned into a call the
+  event loop hears about, for the lifecycle triggers (D108).
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -63,7 +65,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `is_loading`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
-`catch_termination` (with its `Termination`). Where a platform can't do
+`catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below.
@@ -132,11 +134,13 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-Besides the views' own, three events come from outside them: `Divider`, sent on every
+Besides the views' own, four events come from outside them: `Divider`, sent on every
 motion of a drag of the divider, with the pointer's x in the window;
 `Quit`, sent when the operating system asks the browser to end (a
-termination signal; see "The program" in `main.md`); and `Lists`, the
-block lists' progress (`ListsEvent`, below). A test-hooks build
+termination signal; see "The program" in `main.md`); `Lists`, the
+block lists' progress (`ListsEvent`, below); and `Wake`, sent when
+the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
+`main.md`). A test-hooks build
 has one more, `Step`: a step of the tests' live script (`main.md`, "Live
 steps"), a target and its message; a plain build has no such event.
 
@@ -149,6 +153,7 @@ pub enum AppEvent {
     Divider(f64),
     Quit,
     Lists(ListsEvent),
+    Wake,
     #[cfg(feature = "test-hooks")]
     Step(String, serde_json::Value),
 }
