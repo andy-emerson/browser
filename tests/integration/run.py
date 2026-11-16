@@ -6861,13 +6861,13 @@ def shield_placed(items):
     at_left = sx - fx <= 12 and sx + sw <= fx + fw / 4
     right = [ub for ub, (r, v) in items.items()
              if v is True and isinstance(ub, str) and not ub.startswith("shield ")
-             and (ub.startswith("button#") or ub in BAR_BUTTONS) and isinstance(r, list) and r[0] + r[2] > fx + 0.5]
+             and (ub.startswith("button#") or ub in BAR_UB_BUTTONS) and isinstance(r, list) and r[0] + r[2] > fx + 0.5]
     return inside and at_left and not right, {"field": field, "shield": shields[0], "right of the field": right}
 
 
 # The bar's buttons that carry a data-ub of their own (the rest are listed
 # as button#<id>).
-BAR_BUTTONS = {"downloads"}
+BAR_UB_BUTTONS = {"downloads"}
 
 
 class TrustDrive:
