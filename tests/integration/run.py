@@ -1607,8 +1607,9 @@ def with_setup(steps, drive, takes_steps=True):
 #   The launcher's Terminal button carries data-ub="terminal". Where in the
 #   launcher it sits is the build's.
 #   UB_TEST_CHROME_NAV (main.md, "Our views' navigation") is given to the
-#   launcher's view as it is built, as to a terminal's, so chrome-lock sees
-#   it refuse to leave its page (D7).
+#   launcher's view once its page says it is ready (as to the bar's and the
+#   pane's; a terminal's gets it as it is built), so chrome-lock sees it
+#   refuse to leave its page (D7).
 #
 # Ids (internal, not a claim to the user): the launcher's row takes its
 # page id as a New row did (page e3 in row e4 after one row), and what the
