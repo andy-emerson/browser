@@ -444,6 +444,18 @@ else ask();
 #                 /report/anc-nav?run=<run>): an ad swapped in under a still
 #                 pointer, with nothing moving;
 #   ask-none      nothing changes on that release;
+#   ask-swap-frame the button is replaced, on that release, by a same-origin
+#                 embedded frame of the same size whose whole body is a
+#                 link to /report/anc-nav?run=<run> with target=_top;
+#   ask-reopen    on that release the page rewrites itself with
+#                 document.open(), document.write(<this same page>),
+#                 document.close(); the script runs again on the same
+#                 window, now with mode=<then> (another mode of this list)
+#                 and its holds suffixed 2 (/hold/<run>-act2, ...), and
+#                 reports anc-ready again;
+#   ask-grow      the banner grows from 50 px to 350 px by a CSS transition
+#                 (0.3 s), with no change to the DOM after its start;
+#                 anc-settled comes two frames after its transitionend;
 #   wheel         nothing changes; on the release of /hold/<run>-measure the
 #                 page reports its state (anc-measure).
 # Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
@@ -457,7 +469,12 @@ else ask();
 #   anc-click     every click, in the capture phase, with on=<the target's
 #                 id, or its tag>, cx, cy, n=<clicks the page has seen,
 #                 this one included>, downs=<mousedowns seen>,
-#                 pdowns=<pointerdowns seen>, ups=<mouseups seen>;
+#                 pdowns=<pointerdowns seen>, ups=<mouseups seen>,
+#                 ctx=<contextmenus seen>, act_before=<whether the page had
+#                 seen user activation (navigator.userActivation.isActive,
+#                 watched every animation frame) before its first
+#                 mousedown>; for a click in ask-swap-frame's frame, the
+#                 frame's events are counted the same, with on=inframe;
 #   anc-nav       (not a report of the page's: the swapped-in link's target,
 #                 so a navigation to it is seen in the server's log);
 #   anc-scroll    every scroll event, numbered n;
@@ -507,7 +524,12 @@ ANCHOR_HEAD = """<!doctype html><title>anchor</title>
 const first = { win: Object.getOwnPropertyNames(window), keys: Object.keys(window),
   doc: Object.getOwnPropertyNames(document), webkit: 'webkit' in window };
 const q = new URLSearchParams(location.search);
-const mode = q.get('mode') || '', run = q.get('run') || '';
+// After ask-reopen's document.open(), this same script runs again in the
+// rewritten document, on the same window: it then takes its mode from
+// `then` and suffixes its holds with 2.
+const again = window.ancAgain === true;
+const mode = again ? (q.get('then') || '') : (q.get('mode') || ''), run = q.get('run') || '';
+const sfx = again ? '2' : '';
 const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
   gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
   json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys };
@@ -562,7 +584,7 @@ const pt = () => panel() ? { pt: stGet.call(panel()) } : {};
 const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
   ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
 const frames = (f) => F.raf(() => F.raf(f));
-const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
+const hold = (name) => F.fetch('/hold/' + run + '-' + name + sfx).then((r) => r.text());
 const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
 const change = () => {
   if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
@@ -573,6 +595,34 @@ const change = () => {
     const a = document.createElement('a');
     a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
     btn().replaceWith(a);
+  } else if (mode === 'ask-swap-frame') {
+    window.ancFrame = (what, e) => {
+      const r = F.gbcr.call(shown());
+      if (what === 'click') clicked(e, 'inframe', e.clientX + r.left, e.clientY + r.top);
+      else count(what);
+    };
+    const f = document.createElement('iframe');
+    f.id = 'swap';
+    f.srcdoc = "<body style='margin: 0'><a href='/report/anc-nav?run=" + encodeURIComponent(run) + "' target='_top' "
+      + "style='display: block; height: 120px; background: #f0f'>ad</a><script>"
+      + "for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu', 'click']) "
+      + "document.addEventListener(t, (e) => parent.ancFrame(e.type, e), true);</scr" + "ipt></body>";
+    btn().replaceWith(f);
+  } else if (mode === 'ask-reopen') {
+    F.fetch(location.href).then((r) => r.text()).then((html) => {
+      window.ancAgain = true;
+      document.open();
+      document.write(html);
+      document.close();
+    });
+    return;
+  } else if (mode === 'ask-grow') {
+    const banner = document.getElementById('banner');
+    banner.style.transition = 'height 0.3s linear';
+    F.gbcr.call(banner);
+    on(banner, 'transitionend', () => frames(() => report('settled', { what: mode })));
+    banner.style.height = '350px';
+    return;
   }
   frames(() => report('settled', { what: mode }));
 };
@@ -624,12 +674,25 @@ on(document, 'DOMContentLoaded', () => {
   built = dom();
   on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
 });
-let clicks = 0, downs = 0, pdowns = 0, ups = 0;
-on(document, 'mousedown', () => { downs++; }, true);
-on(document, 'pointerdown', () => { pdowns++; }, true);
-on(document, 'mouseup', () => { ups++; }, true);
-on(document, 'click', (e) => report('click', { on: e.target.id || e.target.tagName, cx: e.clientX, cy: e.clientY,
-  n: ++clicks, downs, pdowns, ups }), true);
+// What the page (or a frame of its, through ancFrame) has seen of presses,
+// and, at its first mousedown, whether it had seen user activation before
+// it (its own loop of animation frames watches navigator.userActivation).
+let clicks = 0, downs = 0, pdowns = 0, ups = 0, ctx = 0, everActive = false, actBefore = null;
+const watchActivation = () => {
+  if (navigator.userActivation && navigator.userActivation.isActive) everActive = true;
+  F.raf(watchActivation);
+};
+F.raf(watchActivation);
+const count = (type) => {
+  if (type === 'mousedown') { if (!downs++) actBefore = everActive; }
+  else if (type === 'pointerdown') pdowns++;
+  else if (type === 'mouseup') ups++;
+  else if (type === 'contextmenu') ctx++;
+};
+const clicked = (e, onWhat, cx, cy) => report('click', { on: onWhat, cx, cy, n: ++clicks, downs, pdowns, ups, ctx,
+  act_before: actBefore });
+for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu']) on(document, t, (e) => count(e.type), true);
+on(document, 'click', (e) => clicked(e, e.target.id || e.target.tagName, e.clientX, e.clientY), true);
 on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
