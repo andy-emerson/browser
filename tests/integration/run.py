@@ -4041,9 +4041,12 @@ def scenario_outside_drops():
     - a page that takes drops (/drop-target, e1: it calls preventDefault on
       dragover and drop) gets all four, the native file as a file, by its
       name and size, and stays: no load;
-    - a page that takes none (/drop-none, e3) is left as it is by each of
-      the four: no load and no navigation allowed, from its first drag to
-      a quiet span after its last, and the server asked for it once;
+    - a page that takes none (/drop-none, e3) follows the engine (D144,
+      which changed D97): the text leaves it as it is, and the link and
+      the native file each open there, in the order dropped (the file URI
+      a page offers is reported, not checked),
+      by WebKit's own navigation (no code of ours), and nothing more comes
+      of them in a quiet span after the last;
     - a native file dropped on a launcher (New's empty row, our own view, e7 in
       row e8) opens there: e7 loads that file's file:// URL, the file's page
       runs, the pane shows row e8 holding it, and navigator.toml records it.
@@ -4157,10 +4160,10 @@ def scenario_outside_drops():
                 drags("page", 300, 600)
                 wait_until(lambda: len([q for q in paths() if q.startswith("/report/drop?")]) >= 4,
                            "the page to report the four drops")
-            # 5. Onto a web page that takes none (T4, D97), once selected
-            # and loaded. Nothing may come of the drops: watched 5 s from
-            # the end of its last drag (a drop's navigation, if any, starts
-            # as the drop is made).
+            # 5. Onto a web page that takes none (T4, D144), once selected
+            # and loaded. Watched 5 s from the end of its last drag, so the
+            # last drop's navigation (which starts as the drop is made) and
+            # anything after it are seen.
             if handled(st, "pane", {"type": "select", "row": "e4"}) and wait_for(before, loaded("e3"), "e3 to load"):
                 drags("no-zone", 300, 600)
                 screenshot("drops-no-zone")
@@ -4325,35 +4328,46 @@ def scenario_outside_drops():
     check("T4: the page that takes drops stays: no load or navigation of e1 from its first drop to the run's end",
           page_t0 is not None and e1_after == [], e1_after)
 
-    # T4 (D97): a page without one is left as it is, by each of the three.
+    # T4 (D144, which changed D97): a page without a drop zone follows the
+    # engine. A drop's navigation can come after the next drag has begun,
+    # so the drops are matched to e3's navigations by order, not by window.
+    nz_t0 = window.get("no-zone/text", (None,))[0]
+    nz_file = window.get("no-zone/file", (None,))[0]
     nz_end = seen.get("no_zone_end")
-    kind_names = {"text": "text", "file": "file", "link": "link", "native": "native file"}
-    for kind in ("text", "file", "link", "native"):
-        t0, _ = window.get(f"no-zone/{kind}", (None, None))
-        nxt = window.get({"text": "no-zone/file", "file": "no-zone/link", "link": "no-zone/native"}.get(kind, ""),
-                         (nz_end,))[0]
-        kind = kind_names[kind]
-        if t0 is None or nxt is None:
-            check(f"T4: a {kind} dropped on a page that takes no drops leaves it as it is (the drag was made)",
-                  False, seen)
-            continue
-        during = [e for e in ev if t0 <= e["t"] < nxt and e["detail"].get("entry") == "e3"]
-        loads = [e["detail"] for e in during if e["event"] == "page-load"]
-        allowed = [e["detail"] for e in during if e["event"] == "navigation" and e["detail"].get("decision") == "Allow"]
-        check(f"T4: a {kind} dropped on a page that takes no drops loads nothing there (no page-load of e3)",
-              loads == [], loads)
-        check(f"T4: a {kind} dropped on a page that takes no drops starts no navigation (none allowed for e3)",
-              allowed == [], allowed)
-        refused_nav = [e["detail"] for e in during if e["event"] == "navigation" and e["detail"].get("decision") != "Allow"]
-        print(f"     (reported, not checked) navigations refused for e3 during the {kind} drop: {refused_nav}")
+    if nz_t0 is None or nz_file is None or nz_end is None:
+        check("T4: control: the four drags onto the page that takes no drops were made", False, seen)
+    else:
+        def e3(a, b=None):
+            return [e for e in ev if e["detail"].get("entry") == "e3" and e["t"] >= a and (b is None or e["t"] < b)]
+        allowed = lambda es: [e["detail"]["url"] for e in es
+                              if e["event"] == "navigation" and e["detail"].get("decision") == "Allow"]
+        check("T4: text dropped on a page that takes no drops leaves it as it is (no navigation of e3 before the "
+              "next drag)", allowed(e3(nz_t0, nz_file)) == [], allowed(e3(nz_t0, nz_file)))
+        # The file URI a web page offers (the source page's second item) is
+        # left out of the checks: across runs WebKit has asked to navigate
+        # to it (allowed, never committed) and has not asked at all. What it
+        # did is reported.
+        uri = "file:///etc/hostname"
+        want_navs = ["https://example.invalid/outside", dropped_url]
+        navs = allowed(e3(nz_t0, nz_end))
+        check("T4: the link and the native file dropped on a page that takes no drops each open there, as WebKit "
+              "does (D144): e3's navigations, allowed, in the order dropped, and no others",
+              [u for u in navs if u != uri] == want_navs, (navs, want_navs))
+        committed = [e["detail"]["url"] for e in e3(nz_t0, nz_end) if e["event"] == "page-load" and e["detail"]["started"]]
+        check("T4: each of the two commits in e3, in that order (the link's address with WebKit's own error page, "
+              "as example.invalid doesn't resolve)", [u for u in committed if u != uri] == want_navs,
+              (committed, want_navs))
+        print(f"     (reported, not checked) the file URI dropped on the page that takes no drops: navigation "
+              f"allowed {uri in navs}, committed {uri in committed}")
+        check("T4: the native file dropped on a page that takes no drops loads there (e3 finishes its file:// URL)",
+              any(e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == dropped_url
+                  for e in e3(nz_t0, nz_end)), [e["detail"] for e in e3(nz_t0, nz_end) if e["event"] == "page-load"])
+        later = [e["detail"] for e in e3(nz_end) if e["event"] == "page-load"
+                 or (e["event"] == "navigation" and e["detail"].get("decision") == "Allow")]
+        check("T4: nothing more comes of those drops: no load or allowed navigation of e3 after the quiet span",
+              later == [], later)
     print(f"     (reported, not checked) the source's dropEffect on the page without a drop zone: "
           f"{[(k, effects.get(('no-zone', k))) for k in item_ids]}")
-    nz_t0 = window.get("no-zone/text", (None,))[0]
-    e3_later = [e["detail"] for e in ev if nz_t0 is not None and e["t"] >= nz_t0
-                and e["event"] in ("page-load", "navigation") and e["detail"].get("entry") == "e3"
-                and (e["event"] == "page-load" or e["detail"].get("decision") == "Allow")]
-    check("T4: the page that takes no drops stays to the run's end: no load or allowed navigation of e3 after its "
-          "first drop", nz_t0 is not None and e3_later == [], e3_later)
     check("T4: the page that takes no drops was asked for once (no reload)",
           paths().count("/drop-none") == 1, paths().count("/drop-none"))
 
