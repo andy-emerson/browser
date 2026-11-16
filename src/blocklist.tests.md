@@ -329,9 +329,12 @@ fn site_names_webkit_reads_as_written_still_convert() {
 ## Exception names WebKit can't read
 
 In a filter's exceptions (`~name`, which become `unless-domain`), a name
-WebKit can't read is dropped and the filter kept (D134): WebKit could never
-match that name, so the filter behaves as Brave's rules do in WebKit,
-without making WebKit refuse the set. EasyPrivacy's `||0.0.0.0^` and
+WebKit can't read is dropped and the filter kept (D134). Such a name can't
+be a real host name, so Brave's own engine would never match it to a page
+either: dropping it gives what Brave's engine does, without making WebKit
+refuse the set. (WebKit itself would read some of these as patterns that
+match real hosts, `*a(b)c.com` matching `abc.com`; the `[` names, such as
+`[::1]`, it never matches.) EasyPrivacy's `||0.0.0.0^` and
 `||[::]^` filters are the case today: their `~[::1]` and `~[::]` go, and
 the rest of each rule is Brave's. If no exception is left, the rule has no
 `unless-domain` at all, since WebKit refuses an empty list. Once dropped,
@@ -372,6 +375,34 @@ fn an_exception_name_webkit_cant_read_is_dropped() {
         .map(|(filter, _)| *filter)
         .collect();
     assert!(differ.is_empty(), "these give other rules than shown: {differ:?}");
+}
+```
+
+A filter left with nothing usable once those names are dropped is still
+refused, as it would be without them: one whose other exceptions are all
+regular expressions (`$domain=~/re/`), or all entities (`~entity.*`). This
+fails if either converts: dropping the bad name must not turn it into a
+rule for every site.
+
+```rust
+#[test]
+fn a_filter_left_with_nothing_usable_is_refused() {
+    let filters = ["||x^$domain=~/re/|~a^b", "~entity.*,~a^b.com##.ad"];
+    let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
+    assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+}
+```
+
+A `#@#` filter never has `~` names: the parser refuses `~name#@#`, a
+double negation. So dropping never applies to a `#@#` filter. This fails if
+the parser starts accepting one.
+
+```rust
+#[test]
+fn an_exception_filter_with_a_negated_site_is_refused() {
+    assert_eq!(CosmeticFilter::parse("~x.com#@#.ad").err(), Some(CosmeticFilterError::DoubleNegation));
+    assert_eq!(CosmeticFilter::parse("x.com,~a^b.com#@#.ad").err(), Some(CosmeticFilterError::DoubleNegation));
+    assert!(convert(&["~a^b.com#@#.ad"]).is_empty());
 }
 ```
 
