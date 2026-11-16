@@ -561,12 +561,19 @@ the same as the last one sent. An address typed in the bar goes to
 views are arranged again, and the bar shows the pane's new state. A pane
 that opens is sent its state. The shield's toggle goes to `toggle_trust`
 (see "Trust"), and the bar's confirmation that it has applied a state to
-`bar_shown`. A bar page that starts again (`ready`) shows nothing it
+`bar_shown`. The confirmation comes with every state the bar is sent, not
+from the user, so the test log has it as `bar-shown`, apart from the
+bar's requests (`chrome-message`). A bar page that starts again (`ready`) shows nothing it
 confirmed (`ui::TrustHold::forget`).
 
 ```rust
 impl Browser {
     fn handle_chrome(&mut self, message: ChromeMessage) {
+        if let ChromeMessage::Shown { seq } = message {
+            testlog::event!("bar-shown", { "seq": seq });
+            self.bar_shown(seq);
+            return;
+        }
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
             ChromeMessage::Ready {} => {
@@ -581,7 +588,7 @@ impl Browser {
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
-            ChromeMessage::Shown { seq } => self.bar_shown(seq),
+            ChromeMessage::Shown { .. } => {}
         }
     }
 
