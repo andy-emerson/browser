@@ -71,7 +71,7 @@ browser's own clock (UB_EXIT_AFTER_MS), each because the time is what its
 checks observe, and each says so where it is: runs in which something
 must never happen from the start, with no step of the harness's to watch
 from (navigation's refused cases, the local frame in redirects-frames,
-the pop-up without a click, public-to-local, the download, the cookie
+the pop-up without a click, public-to-local, the cookie
 run's writes, the script that runs as its page commits, a relaunch that
 must start nothing); and test-hooks, whose subject is the exit time
 itself. On a slow enough machine such a run's time can run out before a
@@ -1398,19 +1398,24 @@ def scenario_attacks():
     check("a typed javascript: address doesn't run", "/JSRAN" not in paths(), paths())
     check("an address typed after it loads (the field was working)", "/after-js" in paths(), paths())
 
-    # 2. Downloads are refused until G9 is decided.
+    # 2. A download (D94) goes only to the system's Downloads folder: not
+    # to the working folder, where a launcher could pick it up, and it is
+    # not made executable.
     reset_server_log()
     cwd = WORK / "cwd-download"
     cwd.mkdir()
-    # Kept timed: that no file is ever written has no event to end on (a
-    # refusal logged while WebKit still wrote would be missed if the run
-    # ended at the refusal); the exit time bounds the observation: 4 s
-    # from start-up, as at 54ff932 (unchanged).
-    log = run_browser("https://public.test:8443/download", ms=4000, cwd=str(cwd))
+    home, folder = downloads_home()
+    DL_SEEN.clear()
+    steps_run(None, lambda st: (bar_ready() and download(st, "https://public.test:8443/download",
+                                                               "the .desktop file")),
+                    cwd=str(cwd), extra={"HOME": str(home)})
     written = [f for f in WORK.rglob("evil*.desktop")]
     check("the download was asked for (server reached)", "/download" in paths(), paths())
-    check("the download request was refused", any(e["event"] == "download-refused" for e in events(log)), [])
-    check("no downloaded file was written", written == [], written)
+    check("the download is saved only in the Downloads folder", written != [] and
+          all(f.parent == folder for f in written), written)
+    check("it is not executable", written != [] and not any(os.stat(f).st_mode & 0o111 for f in written),
+          [oct(os.stat(f).st_mode) for f in written])
+    check("nothing is written to the working folder", list(cwd.iterdir()) == [], list(cwd.iterdir()))
 
     # 3. window.close() can't destroy the content view.
     reset_server_log()
@@ -3181,7 +3186,8 @@ def scenario_test_hooks():
 #   shell-exited   {entry, how}; shell-failed {entry, error}
 #   page-load      {entry, started, user, url}
 #   navigation     {entry, url, user, redirect, form, decision}
-#   new-window-refused, download-refused {entry, url}
+#   new-window-refused {entry, url}; download-refused {entry, url} (until
+#                                 M4 T2: a download is now saved, see "M4")
 #   main-load-failed {entry}
 #   screen {entry, text}; paste {entry, accepted, ...}
 #   address        {url, domain, notice, terminal}   for the focused page
@@ -7899,9 +7905,532 @@ def scenario_logind_wake():
     check("logind wake: after losing the bus, the run ended by its own exit step", any(e["event"] == "exit" for e in ev), [])
 
 
+# ------------------------------------------------------------------ M4
+
+# M4 T2: downloads (D94, D101, D104). What the code is to provide for these
+# scenarios, emitted only in a test-hooks build like every event here:
+#
+#   downloads {open, items}
+#            the downloads list's state, logged each time it changes: a
+#            download added, its progress, its end, and the list opened or
+#            closed. It is the state sent to whatever shows the list (as
+#            `pane` is the pane's).
+#            open:  whether the list is on screen.
+#            items: this run's downloads, newest first (the order the list
+#                   shows them), each
+#                   {id, name, path, state, received, total}:
+#                   id        a string, unique in the run, that never changes
+#                   name      the file's name as saved (the last part of
+#                             path), null while path is
+#                   path      the absolute path it is saved to (null until
+#                             the engine has decided it)
+#                   state     "running", "finished", "failed" or
+#                             "cancelled" (and "paused" on macOS)
+#                   received  bytes received so far
+#                   total     bytes expected, or null if the server didn't say
+#   bar-rects {label, items}
+#            logged in answer to the step ["bar-rects", label]: pane-rects'
+#            script (main.md, "Live steps") run in the bar's view, so items
+#            are the bar's elements that carry a `data-ub` attribute, each
+#            {ub, rect, visible}. The Downloads button carries
+#            data-ub="downloads". The bar's view is at the window's top left,
+#            so its CSS pixels are window coordinates (BAR_BUTTONS).
+#
+# A step, as the list's cancel control would act:
+#   ["download-cancel", id]  cancels the running download `id` (the
+#            engine's cancel), as the list's own cancel control does.
+#
+# The list is opened by a real click on the Downloads button. Where the
+# list shows is the code's choice: the scenario reads only its state.
+
+DL_BUTTON = "downloads"  # the Downloads button's data-ub
+
+
+def downloads_home(folder="Fetched"):
+    """A HOME for a downloads run whose system Downloads folder is
+    $HOME/<folder>, as the user's XDG settings say (user-dirs.dirs), with a
+    name other than the usual "Downloads", so a download that lands there
+    was put where the system says, not where a guess would put it.
+    Returns (home, the Downloads folder)."""
+    home = WORK / f"dl-home-{time.time_ns()}"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="$HOME/{folder}"\n')
+    (home / folder).mkdir()
+    return home, home / folder
+
+
+def dl_url(kind, name, size=4096, fill="x", **q):
+    """The test server's download `kind` (/dl/file, /dl/slow, /dl/broken)
+    suggesting the file name `name`."""
+    from urllib.parse import urlencode
+    return f"https://public.test:8443/dl/{kind}?" + urlencode({"name": name, "size": size, "fill": fill, **q})
+
+
+def dl_noise(size):
+    """The bytes the server sends for a `noise=1` download of `size` bytes
+    (server.py's noise): bytes that don't compress."""
+    import hashlib
+    return b"".join(hashlib.sha256(str(i).encode()).digest() for i in range(size // 32 + 1))[:size]
+
+
+def dl_body(fill, size):
+    """The bytes the server sends for a download of `size` bytes filled with `fill`."""
+    return (fill.encode() * (size // len(fill) + 1))[:size]
+
+
+def dl_states(ev, a=None):
+    """The `downloads` events' details logged at or after time a."""
+    return [e["detail"] for e in ev if e["event"] == "downloads" and (a is None or e["t"] >= a)]
+
+
+def dl_items(detail):
+    items = detail.get("items") if detail else None
+    return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+
+
+def dl_latest(pred, what, after=None):
+    """Waits for a `downloads` event (at or after `after`) with an item
+    matching `pred`; returns that item, or None with a failed check."""
+    def hit(e):
+        return e["event"] == "downloads" and any(pred(i) for i in dl_items(e["detail"]))
+    e = logged(hit, what, after=after)
+    return next((i for i in dl_items(e["detail"]) if pred(i)), None) if e else None
+
+
+def bar_items_live(st, label):
+    """Sends ["bar-rects", label] and waits for its answer: {ub: (rect,
+    visible)}, or None with a failed check."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label,
+               f"the bar's elements ({label})", after=t)
+    if not e:
+        return None
+    items = e["detail"]["items"]
+    return {i.get("ub"): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
+            if isinstance(i, dict)}
+
+
+def button_seen(st, label, width, seen):
+    """Reads the bar's elements and records in `seen[label]` whether the
+    Downloads button is there, visible, and wholly inside the bar (width
+    `width`, its top 44 px): (ok, rect). Returns the rect, or None."""
+    items = bar_items_live(st, label)
+    item = (items or {}).get(DL_BUTTON)
+    r = item[0] if item else None
+    ok = bool(item and item[1] is True and isinstance(r, list) and len(r) == 4 and r[2] > 0 and r[3] > 0
+              and r[0] >= 0 and r[1] >= 0 and r[0] + r[2] <= width and r[1] + r[3] <= 44)
+    seen[label] = (ok, r if item else (sorted(items) if items is not None else None))
+    return r if ok else None
+
+
+def click_rect(wid, r):
+    """A real click in the middle of `r` (window coordinates), then the
+    pointer moved off it, so a hover doesn't linger."""
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "600", "500")
+
+
+def open_list(st, wid, label, seen):
+    """Opens the list by a real click on the Downloads button; returns the
+    first `downloads` state logged open after the click, or None."""
+    r = button_seen(st, label, 1200, seen)
+    if not r:
+        return None
+    t = time.time()
+    click_rect(wid, r)
+    e = logged(lambda e: e["event"] == "downloads" and e["detail"]["open"] is True,
+               f"the downloads list to open ({label})", after=t)
+    return e["detail"] if e else None
+
+
+def download(st, url, what, end=("finished",)):
+    """Asks the focused page (or a new page, with nothing selected) for
+    `url` through the bar, and waits for the list to hold its download in
+    one of the states `end`. Returns the item, or None."""
+    t = st.send("bar", {"type": "navigate", "input": url})
+    item = dl_latest(lambda i: i.get("state") in end and i.get("id") not in DL_SEEN,
+                     f"{what}: the download {'/'.join(end)} in the list", after=t)
+    if item:
+        DL_SEEN.add(item.get("id"))
+    return item
+
+
+DL_SEEN = set()  # the ids of the downloads a run has already waited for
+
+
+def file_text(p):
+    try:
+        return Path(p).read_bytes()
+    except (OSError, TypeError):
+        return None
+
+
+def under(p, folder):
+    """Whether path p (resolved) is directly inside `folder`."""
+    try:
+        return Path(p).resolve().parent == Path(folder).resolve()
+    except (OSError, TypeError):
+        return False
+
+
+def clean_name(n):
+    return isinstance(n, str) and n not in ("", ".", "..") and "/" not in n \
+        and not any(ord(c) < 32 or ord(c) == 127 for c in n)
+
+
+SLOW = 1 << 20  # a slow download's size
+SLOW_FIRST = 1 << 18  # what it sends before its gate
+
+
+def scenario_downloads():
+    """M4 T2, D94, D101, D104 on Linux: a download goes to the system's
+    Downloads folder (the XDG setting, here $HOME/Fetched), never to the
+    working folder or a guessed ~/Downloads. The Downloads button is on the
+    bar, visible and inside it in every state reached (the empty view, a
+    page, the list open, the pane open, a terminal focused, a narrow
+    window). A real click opens the list: this run's downloads, newest
+    first, with progress (bytes received of the total), and finished,
+    failed or cancelled shown. A name that clashes with a file already
+    there gets a new, numbered name, and neither file is overwritten. A
+    hostile name (a path out of the folder, control characters, either
+    raw or encoded) is saved inside the folder under a clean name. A
+    running download can be cancelled (Linux: cancel only, D101). After a
+    relaunch the list is empty (kept in memory only), and nothing the
+    data folder holds names a download; the files stay. With no Downloads
+    folder set, or one set that doesn't exist, a download goes to a newly
+    created $HOME/Downloads (D112). Pause and resume are macOS-only and in
+    the manual check."""
+    reset_server_log()
+    DL_SEEN.clear()
+    home, folder = downloads_home()
+    cwd = WORK / f"dl-cwd-{time.time_ns()}"
+    cwd.mkdir()
+    data = WORK / f"dl-data-{time.time_ns()}"
+    (folder / "same.txt").write_bytes(b"seeded\n")  # a file already there, which nothing may overwrite
+    out = {"items": {}, "button": {}}
+    hostile = [("../../ub-escape-raw.txt", "H1", {}),
+               ("ub\x01ctl\x1b[31m-red.txt", "H2", {}),
+               ("../../ub-escape-star.txt", "H3", {"star": "1"}),
+               ("..", "H4", {}),
+               (".", "H5", {}),
+               ("", "H6", {})]
+    # D123: a suggested name that isn't a plain file name ("..", ".", empty)
+    # is saved as "download", numbered as clashes are.
+    not_plain = {"H4", "H5", "H6"}
+    # D136: a name over 255 bytes keeps its extension, and the part before
+    # it is cut at a whole character and marked with "…", to fit.
+    long = [("L" * 300 + ".txt", "L1", {}, ".txt"),
+            ("\u3042" * 100 + ".txt", "L2", {"star": "1"}, ".txt"),
+            ("N" * 300, "L3", {}, "")]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        button_seen(st, "the empty view", 1200, out["button"])
+        # 1. A known file, then the list opened by a real click.
+        it = out["items"]["known"] = download(st, dl_url("file", "known.txt", 5000, "K"), "a known file")
+        if not it:
+            return
+        button_seen(st, "a page shown, after a download", 1200, out["button"])
+        out["opened"] = open_list(st, wid, "before opening the list", out["button"])
+        button_seen(st, "the list open", 1200, out["button"])
+        # 2. A clashing name, twice.
+        out["items"]["clash-a"] = download(st, dl_url("file", "same.txt", 3000, "A"), "a clashing name (1)")
+        out["items"]["clash-b"] = download(st, dl_url("file", "same.txt", 3000, "B"), "a clashing name (2)")
+        # 3. Hostile names.
+        for name, fill, q in hostile:
+            out["items"][fill] = download(st, dl_url("file", name, 2000, fill, **q), f"the hostile name {name!r}",
+                                          end=("finished", "failed"))
+        # 3b. Over-long names.
+        for name, fill, q, _ in long:
+            out["items"][fill] = download(st, dl_url("file", name, 2000, fill, **q), f"a name of {len(name.encode())} bytes",
+                                          end=("finished", "failed"))
+        # 4. Progress: caught part way, then let go.
+        t = st.send("bar", {"type": "navigate", "input": dl_url("slow", "slow.bin", SLOW, "S", first=SLOW_FIRST,
+                                                               gate="progress")})
+        part = dl_latest(lambda i: i.get("name") == "slow.bin" and i.get("state") == "running"
+                         and isinstance(i.get("received"), int) and i["received"] > 0,
+                         "the slow download's progress", after=t)
+        out["part"] = part
+        button_seen(st, "a download running", 1200, out["button"])
+        direct_get("https://public.test:8443/dl/release?gate=progress")
+        if part:
+            out["items"]["slow"] = dl_latest(lambda i: i.get("id") == part.get("id") and i.get("state") == "finished",
+                                             "the slow download to finish")
+        # 5. Cancel, part way.
+        t = st.send("bar", {"type": "navigate", "input": dl_url("slow", "cancel.bin", SLOW, "C", first=SLOW_FIRST,
+                                                               gate="cancel")})
+        part = dl_latest(lambda i: i.get("name") == "cancel.bin" and i.get("state") == "running"
+                         and isinstance(i.get("received"), int) and i["received"] > 0,
+                         "the download to cancel, running", after=t)
+        if part:
+            st.send("download-cancel", part.get("id"))
+            out["cancelled"] = dl_latest(lambda i: i.get("id") == part.get("id") and i.get("state") == "cancelled",
+                                         "the download to be cancelled")
+        direct_get("https://public.test:8443/dl/release?gate=cancel")
+        wait_server(lambda p: p.startswith("/dl/ended?gate=cancel"), "the cancelled response to be over")
+        out["cancel-id"] = part and part.get("id")
+        DL_SEEN.add(out["cancel-id"])
+        # 5b. Cancel by a real click on the list's Cancel button
+        # (data-ub="cancel-<id>"), while the download's progress keeps
+        # changing: the button is pressed, the list is shown a new state,
+        # and only then released, so a list that rebuilt its rows would lose
+        # the click.
+        t = st.send("bar", {"type": "navigate", "input": dl_url("trickle", "trickle.bin", 4 << 20, "T", gate="click")})
+        tp = dl_latest(lambda i: i.get("name") == "trickle.bin" and i.get("state") == "running"
+                       and isinstance(i.get("received"), int) and i["received"] > 0, "the trickling download", after=t)
+        if tp:
+            out["click-id"] = tp.get("id")
+            DL_SEEN.add(tp.get("id"))
+            r = (bar_items_live(st, "the trickling download's row") or {}).get(f"cancel-{tp.get('id')}")
+            out["click-button"] = r
+            if r and r[1] is True:
+                x, y = int(r[0][0] + r[0][2] / 2), int(r[0][1] + r[0][3] / 2)
+                xdo("mousemove", "--window", wid, str(x), str(y))
+                t = time.time()
+                xdo("mousedown", "1")
+                got = tp.get("received")
+                logged(lambda e: e["event"] == "downloads" and any(
+                    i.get("id") == tp.get("id") and (i.get("received") or 0) > got for i in dl_items(e["detail"])),
+                    "the list shown new progress while the button is held", after=t)
+                xdo("mouseup", "1")
+                xdo("mousemove", "--window", wid, "600", "500")
+                out["click-cancelled"] = dl_latest(lambda i: i.get("id") == tp.get("id")
+                                                   and i.get("state") == "cancelled", "the clicked download cancelled")
+        direct_get("https://public.test:8443/dl/release?gate=click")
+        # 6. A download that fails.
+        out["items"]["broken"] = download(st, dl_url("broken", "broken.bin", 100000, "F", first=20000),
+                                          "a download cut off", end=("failed",))
+        # 6b. Compressed downloads (D128): the promised length is of the
+        # compressed bytes, so it says nothing about the file's size. The
+        # slow download, waited for by id, is marked seen first, so that
+        # `download` waits for these.
+        DL_SEEN.add((out["items"].get("slow") or {}).get("id"))
+        out["items"]["gzip"] = download(st, dl_url("gzip", "packed.bin", 20000, noise="1"), "a gzip download, whole",
+                                        end=("finished", "failed"))
+        out["items"]["gzip-cut"] = download(st, dl_url("gzip", "packed-cut.txt", 200000, "Q", cut="1"),
+                                            "a gzip download cut off", end=("finished", "failed"))
+        # 7. The button in the other states.
+        handled(st, "bar", {"type": "toggle-pane"})
+        button_seen(st, "the pane open", 1200, out["button"])
+        # New (the pane's) makes a terminal, page e3 in row e4: the typed
+        # addresses all went to e1, the page the first one made.
+        if new_terminal(st, entry="e3"):
+            button_seen(st, "a terminal focused", 1200, out["button"])
+        t = time.time()
+        xdo("windowsize", wid, "480", "400")
+        if logged(lambda e: e["event"] == "layout" and e["detail"]["width"] == 480, "the views laid out at 480 wide",
+                  after=t):
+            button_seen(st, "a narrow window (480 wide)", 480, out["button"])
+
+    log = steps_run(None, drive, data_dir=data, cwd=str(cwd), extra={"HOME": str(home), "UB_TEST_SHELL": BASH})
+    ev = events(log)
+    p = paths()
+    lists = dl_states(ev)
+    last = lists[-1] if lists else None
+    items = dl_items(last)
+    label = "downloads"
+    check(f"{label}: control: the server was asked for the known file", any(x.startswith("/dl/file?name=known.txt")
+                                                                             for x in p), p[-5:])
+    print(f"     (reported, not checked) download events: "
+          f"{[e['event'] for e in ev if 'download' in e['event']][:6]}")
+
+    # Where it goes.
+    known = out["items"].get("known") or {}
+    check(f"{label}: a known file is listed finished, its size received",
+          known.get("state") == "finished" and known.get("received") == 5000 and known.get("total") == 5000, known)
+    check(f"{label}: it is saved in the system Downloads folder (XDG: $HOME/Fetched), whole",
+          file_text(folder / "known.txt") == dl_body("K", 5000), sorted(x.name for x in folder.iterdir()))
+    check(f"{label}: the list names the file where it is (path, name)",
+          known.get("path") and Path(known["path"]) == folder / "known.txt" and known.get("name") == "known.txt",
+          known)
+    check(f"{label}: nothing is written to the working folder", list(cwd.iterdir()) == [], list(cwd.iterdir()))
+    check(f"{label}: nothing is written to a guessed ~/Downloads", not (home / "Downloads").exists(),
+          list((home / "Downloads").iterdir()) if (home / "Downloads").exists() else None)
+
+    # The button.
+    for state in ["the empty view", "a page shown, after a download", "the list open", "a download running",
+                  "the pane open", "a terminal focused", "a narrow window (480 wide)"]:
+        ok, r = out["button"].get(state, (False, "not read"))
+        check(f"{label}: the Downloads button is on the bar and visible: {state}", ok, r)
+
+    # The list.
+    opened = out.get("opened")
+    check(f"{label}: a real click on the button opens the list, with the known file in it",
+          opened is not None and [i.get("name") for i in dl_items(opened)][:1] == ["known.txt"], opened)
+    started = []
+    for d in lists:
+        for i in dl_items(d):
+            if i.get("id") not in started:
+                started.append(i.get("id"))
+    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + len(long) + 6}), newest first",
+          len(started) == 3 + len(hostile) + len(long) + 6 and [i.get("id") for i in items] == started[::-1],
+          ([i.get("name") for i in items], started))
+    part = out.get("part") or {}
+    check(f"{label}: progress: a running download shows bytes received part way, of its total",
+          part.get("total") == SLOW and isinstance(part.get("received"), int) and 0 < part["received"] < SLOW, part)
+    slow = out["items"].get("slow") or {}
+    check(f"{label}: progress: then finished, everything received, the file whole",
+          slow.get("received") == SLOW and file_text(folder / "slow.bin") == dl_body("S", SLOW),
+          (slow, (folder / "slow.bin").exists()))
+
+    # A clashing name.
+    a, b = out["items"].get("clash-a") or {}, out["items"].get("clash-b") or {}
+    check(f"{label}: a clashing name: the file already there is untouched",
+          file_text(folder / "same.txt") == b"seeded\n", file_text(folder / "same.txt"))
+    names = [i.get("name") for i in (a, b)]
+    check(f"{label}: a clashing name: each download gets its own numbered name, in the folder",
+          all(isinstance(n, str) and n != "same.txt" and n.startswith("same") and re.search(r"\d", n)
+              for n in names) and len(set(names)) == 2 and all(under(i.get("path"), folder) for i in (a, b)),
+          names)
+    check(f"{label}: a clashing name: both saved whole, neither overwritten",
+          file_text(a.get("path")) == dl_body("A", 3000) and file_text(b.get("path")) == dl_body("B", 3000),
+          [x.name for x in folder.iterdir()])
+
+    # Hostile names.
+    for name, fill, q in hostile:
+        it = out["items"].get(fill) or {}
+        how = f"{name!r}{' (encoded)' if q else ''}"
+        check(f"{label}: the hostile name {how}: saved in the Downloads folder under a clean name, whole",
+              it.get("state") == "finished" and under(it.get("path"), folder) and clean_name(it.get("name"))
+              and Path(it["path"]).name == it.get("name") and file_text(it.get("path")) == dl_body(fill, 2000), it)
+    named = [(out["items"].get(f) or {}).get("name") for _, f, _ in hostile if f in not_plain]
+    check(f"{label}: a name that isn't a plain file name ('..', '.', empty) is saved as 'download', numbered (D123)",
+          len(named) == 3 and len(set(named)) == 3
+          and all(isinstance(n, str) and re.fullmatch(r"download( \(\d+\))?", n) for n in named), named)
+    # The run's XDG_RUNTIME_DIR (WORK/run) is left out: it holds sockets and
+    # the document portal's FUSE mount (run/doc), which can't be stat'ed
+    # once the portal has gone, and no download is written there.
+    stray = [str(x) for x in WORK.rglob("*") if WORK / "run" not in x.parents and x.is_file()
+             and x.parent != folder and any(f in x.name for f in ["ub-escape", "-red.txt"])]
+    check(f"{label}: no hostile name lands outside the Downloads folder", stray == [], stray)
+
+    # Over-long names (D136).
+    for name, fill, q, ext in long:
+        it = out["items"].get(fill) or {}
+        n = it.get("name")
+        stem = name[:len(name) - len(ext)] if ext else name
+        cut = n[:len(n) - len(ext)] if isinstance(n, str) and ext else n
+        check(f"{label}: a name of {len(name.encode())} bytes{' (multi-byte)' if q else ''}{'' if ext else ', no extension'}"
+              f": saved whole, in the folder, under a name of at most 255 bytes",
+              it.get("state") == "finished" and under(it.get("path"), folder) and isinstance(n, str)
+              and len(n.encode()) <= 255 and file_text(it.get("path")) == dl_body(fill, 2000), it)
+        check(f"{label}: a name of {len(name.encode())} bytes{' (multi-byte)' if q else ''}: it keeps its extension ({ext or 'none'}), and the part"
+              f" before it is cut at a whole character and ends with '…'",
+              isinstance(n, str) and n.endswith(ext) and isinstance(cut, str) and cut.endswith("…")
+              and stem.startswith(cut[:-1]) and len(cut) > 1, n)
+
+    # Cancel and failure.
+    cid = out.get("cancel-id")
+    check(f"{label}: cancel: a running download, cancelled, is listed cancelled", bool(out.get("cancelled")),
+          out.get("cancelled"))
+    ends = [i.get("state") for i in items if cid and i.get("id") == cid]
+    check(f"{label}: cancel: it stays cancelled after the server sends the rest", ends == ["cancelled"], ends)
+    check(f"{label}: cancel: the file is not there whole",
+          file_text(folder / "cancel.bin") != dl_body("C", SLOW), (folder / "cancel.bin").exists())
+    check(f"{label}: cancel by a real click: the list's Cancel button is there and visible",
+          bool(out.get("click-button")) and out["click-button"][1] is True, out.get("click-button"))
+    check(f"{label}: cancel by a real click: pressed while the progress changes, the download is cancelled",
+          bool(out.get("click-cancelled")), out.get("click-cancelled"))
+    broken = out["items"].get("broken") or {}
+    check(f"{label}: a download cut off is listed failed", broken.get("state") == "failed", broken)
+    gz = out["items"].get("gzip") or {}
+    check(f"{label}: a gzip download that arrived whole is listed finished, the file whole and decoded",
+          gz.get("state") == "finished" and file_text(gz.get("path")) == dl_noise(20000), gz)
+    gcut = out["items"].get("gzip-cut") or {}
+    for what, it in [("whole", gz), ("cut off", gcut)]:
+        shown = [i.get("total") for d in lists for i in dl_items(d) if it.get("id") and i.get("id") == it.get("id")]
+        check(f"{label}: a gzip download ({what}) shows no total: its promised length is of the compressed bytes",
+              it != {} and shown != [] and all(t is None for t in shown), sorted(set(map(str, shown))))
+    print(f"     (reported, not checked) a gzip download cut off ends {gcut.get('state')!r}, "
+          f"{gcut.get('received')} bytes, the file {'there' if gcut.get('path') and Path(gcut['path']).exists() else 'not there'}")
+    bid = broken.get("id") or next((i.get("id") for d in lists for i in dl_items(d) if i.get("name") == "broken.bin"),
+                                   None)
+    shown = [i.get("state") for d in lists for i in dl_items(d) if bid and i.get("id") == bid]
+    check(f"{label}: a download cut off is never shown finished (D128: fewer bytes than promised)",
+          bid is not None and "finished" not in shown, sorted(set(shown)))
+
+    # 8. A relaunch: the list is empty, the files stay.
+    kept = sorted(x.name for x in folder.iterdir())
+    relaunch = {"button": {}}
+
+    def again(st):
+        wid = window_id()
+        if wid and bar_ready():
+            relaunch["opened"] = open_list(st, wid, "after a relaunch", relaunch["button"])
+    steps_run(None, again, data_dir=data, cwd=str(cwd), extra={"HOME": str(home)})
+    opened = relaunch.get("opened")
+    check(f"{label}: after a relaunch, the list opens empty", opened is not None and dl_items(opened) == [] and
+          opened.get("items") == [], opened)
+    check(f"{label}: after a relaunch, the downloaded files are still there", "known.txt" in kept and
+          sorted(x.name for x in folder.iterdir()) == kept, kept)
+    named = [str(f.relative_to(data)) for f in data.rglob("*") if f.is_file()
+             and str(folder).encode() in f.read_bytes()]
+    check(f"{label}: nothing in the data folder names a download (the list is kept in memory only)",
+          data.exists() and named == [], named)
+
+    # 9. No Downloads folder (D112): with no XDG setting for it, or one
+    # naming a folder that doesn't exist, the browser creates ~/Downloads
+    # and saves there, never in the working folder (wry's fallback) or in
+    # the missing folder.
+    for case, setting in [("no XDG setting", None), ("the XDG setting names a missing folder", "Missing")]:
+        fhome = WORK / f"dl-nohome-{time.time_ns()}"
+        (fhome / ".config").mkdir(parents=True)
+        if setting:
+            (fhome / ".config" / "user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="$HOME/{setting}"\n')
+        fcwd = WORK / f"dl-nocwd-{time.time_ns()}"
+        fcwd.mkdir()
+        DL_SEEN.clear()
+        got = {}
+
+        def fallback(st):
+            if window_id() and bar_ready():
+                got["item"] = download(st, dl_url("file", "fallback.txt", 1500, "Z"), f"{case}: a download",
+                                       end=("finished", "failed", "cancelled"))
+        steps_run(None, fallback, cwd=str(fcwd), extra={"HOME": str(fhome)})
+        it = got.get("item") or {}
+        made = fhome / "Downloads"
+        check(f"{label}: {case}: the download is listed finished, saved in a new $HOME/Downloads",
+              it.get("state") == "finished" and it.get("path") and Path(it["path"]) == made / "fallback.txt", it)
+        check(f"{label}: {case}: $HOME/Downloads was created and holds the file whole",
+              file_text(made / "fallback.txt") == dl_body("Z", 1500),
+              sorted(x.name for x in made.iterdir()) if made.is_dir() else None)
+        check(f"{label}: {case}: nothing is written to the working folder", list(fcwd.iterdir()) == [],
+              list(fcwd.iterdir()))
+        if setting:
+            check(f"{label}: {case}: the missing folder is not created", not (fhome / setting).exists(),
+                  (fhome / setting).exists())
+
+    # 10. A download the browser refuses (no Downloads folder can be had: no
+    # XDG setting, and $HOME/Downloads is a file, so it can't be made) is
+    # listed failed, not cancelled: the user didn't cancel it.
+    rhome = WORK / f"dl-refuse-{time.time_ns()}"
+    (rhome / ".config").mkdir(parents=True)
+    (rhome / "Downloads").write_text("not a folder\n")
+    rcwd = WORK / f"dl-refusecwd-{time.time_ns()}"
+    rcwd.mkdir()
+    DL_SEEN.clear()
+    refused = {}
+
+    def refuse(st):
+        if window_id() and bar_ready():
+            refused["item"] = download(st, dl_url("file", "refused.txt", 1500, "R"), "a refused download",
+                                       end=("finished", "failed", "cancelled"))
+    steps_run(None, refuse, cwd=str(rcwd), extra={"HOME": str(rhome)})
+    it = refused.get("item") or {}
+    check(f"{label}: a download the browser refuses (no Downloads folder can be made) is listed failed",
+          it.get("state") == "failed", it)
+    check(f"{label}: a refused download writes nothing, in the working folder or the home folder",
+          list(rcwd.iterdir()) == [] and not [x for x in rhome.rglob("refused*")]
+          and (rhome / "Downloads").read_text() == "not a folder\n",
+          (list(rcwd.iterdir()), [str(x) for x in rhome.rglob("refused*")]))
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
+    "downloads": scenario_downloads,
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,

@@ -29,6 +29,9 @@ platform (D49). Each platform's document takes these in this order:
 - a page going **full screen** (only the shown, focused page, D20) and
   leaving it, the engine's own way (D66);
 - following a view's **address and history**;
+- **downloads**: following each one the engine makes, for the downloads
+  list, and cancelling, pausing and resuming one where the engine can
+  (D94, D101);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
   a deadline and giving a content view fake capture devices;
 - **termination signals** (SIGTERM, SIGINT, SIGHUP), turned into a call the
@@ -56,7 +59,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
 `in_own_full_screen_window`,
 `install_url_watch` and
-`UrlWatch`, `current_url`, `load_url`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_CANCEL` and `CAN_PAUSE`, `is_loading`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -110,8 +114,11 @@ sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
 
-Besides the views' own, three events come from outside them: `Divider`, sent on every
+Besides the views' own, four events come from outside them: `Divider`, sent on every
 motion of a drag of the divider, with the pointer's x in the window;
+`Download`, what the engine reports of a download, by the number
+`Downloads` gave it (`ui::DownloadEvent`), which is not a view's event
+because a download outlives the page that started it;
 `Quit`, sent when the operating system asks the browser to end (a
 termination signal; see "The program" in `main.md`); and `Wake`, sent when
 the system has woken from sleep (`watch_wake`; see "Lifecycle triggers" in
@@ -126,6 +133,7 @@ pub enum AppEvent {
     Pane(PaneMessage),
     View { key: ViewKey, event: ViewEvent },
     Divider(f64),
+    Download { id: u64, event: DownloadEvent },
     Quit,
     Wake,
     #[cfg(feature = "test-hooks")]
@@ -140,7 +148,7 @@ What a page's view or shell reports:
 - `PageLoad`: a page's load committed (`started`) or finished. For a
   commit, `user` says whether the navigator took it for the commit of a
   navigation the user started (`ViewNavigator::commit`).
-- `Refused`: a navigation, pop-up or download was refused; the notice says
+- `Refused`: a navigation or pop-up was refused; the notice says
   which.
 - `UrlChanged`: a page's address, its history, or whether it is loading
   changed, including changes made without loading (`history.pushState`, a
@@ -181,7 +189,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
   toolbar or the shell. Every navigation they make goes through the request
-  policy (D20, `viewer.md`), pop-ups and downloads are refused, and each has
+  policy (D20, `viewer.md`), pop-ups are refused, downloads go to the
+  Downloads folder (D94), and each has
   a site-data store of its own, in memory only (D46).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
@@ -189,8 +198,10 @@ the pane and the terminals are all built through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else.
 So every setting a content view's builder is given stays in the body of
-`build_content_view` itself, where that test reads it. The handlers' own
-work doesn't: it lives in `refuse_new_window`, `refuse_download`,
+`build_content_view` itself, where that test reads it, except the download
+hooks, which differ by platform (`wrapper::download_hooks`), and which it
+reads there. The handlers' own
+work doesn't: it lives in `refuse_new_window`,
 `pass_title` and `record_page_load`, and the bridge's
 in `deliver`. The test follows the calls: it reads `build_content_view`,
 each platform's `build_content`, and every function in the same file that
@@ -210,7 +221,8 @@ the viewer's checks.
 ```rust
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use tao::event_loop::EventLoopProxy;
@@ -218,7 +230,7 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use untitled::ui::{ChromeMessage, PaneMessage, ViewNavigator};
+use untitled::ui::{ChromeMessage, DownloadEvent, PaneMessage, ViewNavigator};
 use untitled::viewer::{Ended, TerminalMessage};
 use untitled::{ui, viewer};
 ```
@@ -466,30 +478,38 @@ in memory only (D46; spike T4). It is built with no URL: nothing loads
 until `main.rs` navigates it, after it has hardened the view and attached
 the content rules, and after the hooks below are in place.
 
-The builder is given, in order, the handlers below: new windows and
-downloads refused, titles passed on, page loads recorded, and every
-navigation judged. Every navigation, of the page and of its frames (the
+The builder is given, in order, the handlers below: new windows
+refused, titles passed on, page loads recorded, and every
+navigation judged. Last it is given wry's download hooks, by the platform
+(`wrapper::download_hooks`), with `downloads`, which follows every
+download of every content view (D94, D101). Every navigation, of the page and of its frames (the
 engine doesn't tell them apart), goes through wry's navigation handler to
 `judge`, except one WebKit reports with no request or no URL: wry 0.57.1
 then leaves the decision to WebKit's default, which allows it.
 
-Then the platform builds the view (`wrapper::build_content`), with what to
+Then the platform builds the view (`wrapper::build_content`), with the
+downloads to follow it for, and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
 in the navigator (`ui.md`). Last, clicks on the view are reported.
 
 ```rust
-pub fn build_content_view(container: &Container, to: &ViewSender, nav: Rc<RefCell<ViewNavigator>>) -> wry::Result<WebView> {
+pub fn build_content_view(
+    container: &Container,
+    to: &ViewSender,
+    nav: Rc<RefCell<ViewNavigator>>,
+    downloads: &Downloads,
+) -> wry::Result<WebView> {
     let judged = to.clone();
     let builder = WebViewBuilder::new()
         .with_incognito(true)
         .with_new_window_req_handler(refuse_new_window(to))
-        .with_download_started_handler(refuse_download(to))
         .with_document_title_changed_handler(pass_title(to))
         .with_on_page_load_handler(record_page_load(to, &nav))
         .with_navigation_handler(move |url| judge(&judged, url));
+    let builder = crate::wrapper::download_hooks(builder, downloads);
     let failed = to.clone();
-    let view = crate::wrapper::build_content(container, builder, move || {
+    let view = crate::wrapper::build_content(container, builder, downloads, move || {
         testlog::event!("main-load-failed", { "entry": failed.key.page });
         nav.borrow_mut().cancel();
     })?;
@@ -513,17 +533,124 @@ fn refuse_new_window(to: &ViewSender) -> impl Fn(String, NewWindowFeatures) -> N
 }
 ```
 
-A download is refused the same way, until open decision G9 settles where
-downloads go (milestone M4).
+A download goes to the system's Downloads folder (D94), which wry finds
+through the `dirs` crate (the XDG setting on Linux) and names the file in,
+numbering it if the name is taken. Each platform's download hook calls
+`in_downloads_folder` with the path wry chose, which makes sure of two
+things wry doesn't:
+
+- **There is a Downloads folder** (D112). When the system names none, or
+  names one that doesn't exist, wry would save in the working folder, or
+  fail. Instead the download goes to `~/Downloads`, created if need be.
+- **The file is in it** (D123). wry joins the site's suggested name to its
+  folder, so a name that isn't a plain file name (`..`, `.`, empty) ends up
+  in the folder above. Such a path no longer has wry's folder as its
+  parent, and that is how it is told apart: its file is named `download`
+  instead.
+
+A path that is wry's folder and a plain file name (`ui::plain_file_name`),
+written out exactly so, no longer than a file name may be (`MAX_NAME`),
+and wry's folder is the Downloads folder, is left
+as it is: wry's name and numbering stand. The comparison is of the text of
+the path, not of its parts, which would take `x/.` and `x/` for `x`.
+Otherwise the file gets wry's plain name, or `download`, in the Downloads
+folder, numbered there as wry numbers names (`numbered`). Last, the path is
+checked the same way to be a plain name directly in the Downloads folder
+(`directly_in`). The hook says whether the download may go ahead: not when
+there is no home folder or `~/Downloads` can't be made, nor when that last
+check fails, so a download never lands anywhere else. wry then cancels it,
+and the list shows it failed: the user didn't cancel it.
 
 ```rust
-fn refuse_download(to: &ViewSender) -> impl Fn(String, &mut PathBuf) -> bool + 'static {
-    let to = to.clone();
-    move |url, _path: &mut PathBuf| {
-        testlog::event!("download-refused", { "entry": to.key.page, "url": url });
-        to.send(ViewEvent::Refused("Refused: downloads aren't available yet"));
-        false
+pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
+    let set = dirs::download_dir();
+    let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
+    let Some(folder) = set.filter(|d| d.is_dir()).or_else(home_downloads) else { return false };
+    let name = wry_folder.as_deref().and_then(|w| directly_in(path, w)).map(OsStr::to_os_string);
+    let too_long = name.as_ref().is_some_and(|n| n.len() > MAX_NAME);
+    if name.is_none() || too_long || wry_folder.as_deref() != Some(folder.as_path()) {
+        *path = numbered(&folder, name.as_deref().unwrap_or(OsStr::new("download")));
     }
+    directly_in(path, &folder).is_some()
+}
+```
+
+`directly_in` is the path's file name when the path is exactly `folder`
+and that plain name, as text, and `None` otherwise.
+
+```rust
+fn directly_in<'a>(path: &'a Path, folder: &Path) -> Option<&'a OsStr> {
+    let name = path.file_name().filter(|n| ui::plain_file_name(n))?;
+    (path.as_os_str() == folder.join(name).as_os_str()).then_some(name)
+}
+```
+
+`~/Downloads`, made if it isn't there, or `None` when there is no home
+folder or it can't be made.
+
+```rust
+fn home_downloads() -> Option<PathBuf> {
+    let folder = dirs::home_dir()?.join("Downloads");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
+}
+```
+
+`numbered` is wry's own numbering, for the folder wry didn't look in: the
+name as it is if no file has it, and otherwise "name (1).ext", "name
+(2).ext" and so on, the number put before the first dot, as wry puts it.
+Each name it tries is fitted to the longest a file name may be
+(`fitted`, D136).
+
+```rust
+fn numbered(folder: &Path, name: &OsStr) -> PathBuf {
+    let name = name.to_string_lossy();
+    let (base, ext) = name.split_once('.').map_or((&*name, String::new()), |(b, e)| (b, format!(".{e}")));
+    let mut path = folder.join(fitted(&name, "", &format!("{base}{ext}")));
+    let mut n = 1;
+    while path.exists() {
+        let suffix = format!(" ({n})");
+        path = folder.join(fitted(&name, &suffix, &format!("{base}{suffix}{ext}")));
+        n += 1;
+    }
+    path
+}
+```
+
+A file name may be at most 255 bytes, on Linux's file systems and on
+macOS's. WebKitGTK writes a download to its name with `.wkdownload` added
+until it ends (seen in the `downloads` scenario), and a name within 255
+bytes but not within 255 with that added still fails: so the names given
+are kept that much shorter, which is short enough on macOS too.
+
+```rust
+const MAX_NAME: usize = 255 - ".wkdownload".len();
+```
+
+`fitted` is `whole`, the name tried (with its number `suffix`, if any),
+when it fits. Otherwise the name is shortened from `name`, the name
+before numbering, as D136 asks: its extension (from its last dot) is
+kept, and the part before it is cut at a whole character and marked with
+"…", followed by the number, so the whole fits. An "extension" too long to
+leave room for one character before it isn't kept: the name is then cut
+as if it had none.
+
+```rust
+fn fitted(name: &str, suffix: &str, whole: &str) -> String {
+    if whole.len() <= MAX_NAME {
+        return whole.to_string();
+    }
+    const MARK: &str = "…";
+    let fixed = MARK.len() + suffix.len();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && fixed + (name.len() - i) < MAX_NAME => name.split_at(i),
+        _ => (name, ""),
+    };
+    let mut end = (MAX_NAME - fixed - ext.len()).min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MARK}{suffix}{ext}", &stem[..end])
 }
 ```
 

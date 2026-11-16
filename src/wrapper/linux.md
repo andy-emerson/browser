@@ -30,8 +30,9 @@ on.
 
 ```rust
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_void, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::rc::Rc;
 
@@ -41,8 +42,8 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
-use untitled::ui::Rect;
-use webkit2gtk::{SettingsExt, WebViewExt};
+use untitled::ui::{DownloadEvent, DownloadState, Rect};
+use webkit2gtk::{DownloadExt, SettingsExt, URIResponseExt, WebContextExt, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
 use super::FullScreen;
@@ -258,8 +259,10 @@ impl Divider {
 
 `wrapper/mod.md` hands over a content view's builder, which already carries wry's
 navigation handler (every navigation is checked there, the same on every
-platform), and `on_failed`, what to do when the main frame's load fails.
-The view is built, then given the failure hook, before it loads anything,
+platform), the downloads to follow, and `on_failed`, what to do when the
+main frame's load fails.
+The view is built, then its downloads followed (`Downloads::watch`, under
+"Downloads") and given the failure hook, before it loads anything,
 since `main.rs` navigates it only later.
 
 wry reports a load only when it commits and when it finishes, not when it
@@ -273,9 +276,11 @@ handler returns `false`, which leaves the failure to WebKit's own handling
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
+    downloads: &Downloads,
     on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let view = container.build(builder)?;
+    downloads.watch(&view);
     view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
         on_failed();
         false
@@ -748,6 +753,182 @@ it whenever it shows the page.
 pub fn is_loading(view: &WebView) -> bool {
     view.webview().is_loading()
 }
+```
+
+## Downloads
+
+A download goes where wry puts it, which is the system's Downloads folder
+(D94): wry asks the `dirs` crate, which reads the user's XDG setting
+(`user-dirs.dirs`). wry also takes the engine's suggested name for the
+file, numbers it if a file of that name is already there ("name (1).txt"),
+and hands the path to WebKit, which then writes the file. So wry's
+download-started hook (`download_hooks`) accepts the path wry chose
+(D94: the engine names the file), with two exceptions, both in
+`in_downloads_folder` (`wrapper/mod.md`): when the user's settings name no
+Downloads folder, or one that doesn't exist, the file goes to
+`~/Downloads` instead of wry's working folder (D112); and a path wry put
+outside the folder, from a suggested name that isn't a plain file name,
+is put back in it as `download` (D123).
+
+```rust
+pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, _downloads: &Downloads) -> WebViewBuilder<'a> {
+    builder.with_download_started_handler(|_url, path: &mut PathBuf| super::in_downloads_folder(path))
+}
+```
+
+wry reports nothing more that the downloads list needs: not how much has
+arrived, nor which download ended (its completed hook names only the
+address, which two downloads can share), nor whether it ended because it
+was cancelled, and it has no way to cancel one. WebKitGTK's own download
+object has all of these, so `Downloads` follows each download through it.
+It holds:
+
+- `next`, the number the next download gets, unique in the run, since one
+  `Downloads` follows every content view's downloads;
+- `running`, the engine's object for each download not yet ended, by
+  number, so that it can be cancelled;
+- `cancelled`, the downloads the user cancelled (`cancel`, below): WebKit
+  reports one the same way as one wry cancelled because the browser
+  refused it (its hook said no, `in_downloads_folder`), which is failed,
+  not cancelled;
+- `report`, what to do with each event (`main.rs` sends it to the event
+  loop).
+
+```rust
+#[derive(Clone)]
+pub struct Downloads {
+    next: Rc<Cell<u64>>,
+    running: Rc<RefCell<HashMap<u64, webkit2gtk::Download>>>,
+    cancelled: Rc<RefCell<HashSet<u64>>>,
+    report: Rc<dyn Fn(u64, DownloadEvent)>,
+}
+```
+
+`watch` follows a content view's downloads: each view has a WebKit context
+of its own (it is incognito, D46), and the context announces every
+download it starts, from the page or from an address loaded in it.
+
+```rust
+impl Downloads {
+    pub fn new(report: impl Fn(u64, DownloadEvent) + 'static) -> Downloads {
+        let (running, cancelled) = (Rc::default(), Rc::default());
+        Downloads { next: Rc::new(Cell::new(1)), running, cancelled, report: Rc::new(report) }
+    }
+
+    fn watch(&self, view: &WebView) {
+        let Some(context) = view.webview().context() else { return };
+        let me = self.clone();
+        context.connect_download_started(move |_, download| me.follow(download));
+    }
+}
+```
+
+`follow` gives a download its number, reports it started, and reports
+from the download's own signals:
+
+- `created-destination`: the file it is saved to, once WebKit has made it.
+  WebKitGTK gives it as a `file:` URI, so it is turned back into a path.
+- `received-data`: how much has arrived, and how much the response said
+  it would be (`promised`, below).
+- `failed`: it ended early: cancelled if the error says it was cancelled
+  and the user cancelled it (`cancel`, below), and failed otherwise.
+- `finished`: it ended, after `failed` if it failed. It is finished only if
+  it didn't fail and all the bytes the response promised arrived: WebKitGTK
+  reports a download whose connection was cut as finished, and such a
+  download is failed instead (D128; Linux can't resume it). It is no longer
+  running either way.
+
+What the response promised is its length (`Content-Length`; 0 is WebKit's
+"not said"), and only when it has no `Content-Encoding`: the length is
+then the bytes the file will have. With an encoding (gzip, say) it is the
+length of the encoded bytes, while WebKit counts and writes the decoded
+ones, so it says nothing about the file: no total is shown, and the
+download ends as WebKit says. A known limit: a download with no length,
+or with an encoding, whose connection is cut can't be told from a whole
+one here, and is shown finished, as WebKit reports it.
+
+The handlers hold no reference to the download, which holds them, so
+nothing keeps it alive in a cycle: `running` holds it until it ends.
+
+```rust
+impl Downloads {
+    fn follow(&self, download: &webkit2gtk::Download) {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        self.running.borrow_mut().insert(id, download.clone());
+        (self.report)(id, DownloadEvent::Started);
+        let report = self.report.clone();
+        download.connect_created_destination(move |_, uri| {
+            if let Some(path) = gio::File::for_uri(uri).path() {
+                report(id, DownloadEvent::Saving(path));
+            }
+        });
+        let report = self.report.clone();
+        download.connect_received_data(move |d, _| {
+            report(id, DownloadEvent::Progress { received: d.received_data_length(), total: promised(d) });
+        });
+        let failed = Rc::new(Cell::new(false));
+        let (report, failing, asked) = (self.report.clone(), failed.clone(), self.cancelled.clone());
+        download.connect_failed(move |_, error| {
+            failing.set(true);
+            let cancelled =
+                error.matches(webkit2gtk::DownloadError::CancelledByUser) && asked.borrow_mut().remove(&id);
+            report(id, DownloadEvent::State(if cancelled { DownloadState::Cancelled } else { DownloadState::Failed }));
+        });
+        let (report, running) = (self.report.clone(), self.running.clone());
+        download.connect_finished(move |d| {
+            running.borrow_mut().remove(&id);
+            if !failed.get() {
+                let short = promised(d).is_some_and(|n| d.received_data_length() < n);
+                report(id, DownloadEvent::State(if short { DownloadState::Failed } else { DownloadState::Finished }));
+            }
+        });
+    }
+}
+```
+
+`promised` reads it from the response: the length, unless there is none
+or the response has a `Content-Encoding` other than `identity`.
+
+```rust
+fn promised(download: &webkit2gtk::Download) -> Option<u64> {
+    let response = download.response()?;
+    let encoding = response.http_headers().and_then(|h| h.one("Content-Encoding"));
+    let encoded = encoding.is_some_and(|e| !e.trim().is_empty() && !e.trim().eq_ignore_ascii_case("identity"));
+    Some(response.content_length()).filter(|n| *n > 0 && !encoded)
+}
+```
+
+`cancel` cancels a running download with the engine's own cancel, which
+reports it through `failed` and `finished` as above. A download that has
+ended, or a number never given, is ignored. The object is copied out of
+`running`, and the borrow ended, before it is cancelled, because
+cancelling may report at once, and `finished` then changes `running`
+itself. Whether the part already
+written stays on disk is WebKit's, kept as it is: WebKitGTK writes to
+`<name>.wkdownload` beside an empty `<name>`, and removes both when the
+download is cancelled. On Linux a download can be cancelled, and not
+paused (D101): `CAN_CANCEL` tells the list to offer cancelling, and
+`CAN_PAUSE` not to offer pausing, so `pause` and `resume`, which both
+platforms have, do nothing here.
+
+```rust
+impl Downloads {
+    pub fn cancel(&self, id: u64) {
+        let download = self.running.borrow().get(&id).cloned();
+        if let Some(d) = download {
+            self.cancelled.borrow_mut().insert(id);
+            d.cancel();
+        }
+    }
+
+    pub fn pause(&self, _id: u64) {}
+
+    pub fn resume(&self, _id: u64) {}
+}
+
+pub const CAN_CANCEL: bool = true;
+pub const CAN_PAUSE: bool = false;
 ```
 
 ## Stopping a load

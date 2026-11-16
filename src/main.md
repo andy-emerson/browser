@@ -223,7 +223,10 @@ once the loop has ended, when there is no one left to tell.
 - `trust`, the sites the user has trusted (`ui::Trust`, D106);
   `trust_file`, the file they are kept in (`ui::TrustFile`); and `hold`,
   when the address field last changed (`ui::TrustHold`, D130), all
-  described under "Trust".
+  described under "Trust"; and
+- `downloads`, which follows every content view's downloads and cancels
+  one (`wrapper::Downloads`); the list the bar shows of them is the UI's
+  (`ui.downloads`).
 
 ```rust
 struct Browser {
@@ -243,6 +246,7 @@ struct Browser {
     trust: ui::Trust,
     trust_file: ui::TrustFile,
     hold: ui::TrustHold,
+    downloads: wrapper::Downloads,
 }
 ```
 
@@ -346,7 +350,8 @@ site-data folder deleted, the content rules, and the navigator from its
 file (`ui::NavigatorFile::read`) and the trusted sites from theirs
 (`ui::TrustFile::read`), logging a damaged file of either set aside. Then
 it builds the bar, the pane and the divider, which sends each motion of a
-drag to the event loop. Generations start at 1.
+drag to the event loop, and the downloads, which send what the engine
+reports of each to the event loop. Generations start at 1.
 
 At launch nothing is selected and nothing runs: the empty view (D54). If
 reading either file left a notice, the pane opens so that the user sees
@@ -376,6 +381,10 @@ impl Browser {
         let divider = container.add_divider(move |x| {
             let _ = drag.send_event(AppEvent::Divider(x));
         });
+        let report = proxy.clone();
+        let downloads = wrapper::Downloads::new(move |id, event| {
+            let _ = report.send_event(AppEvent::Download { id, event });
+        });
         let mut browser = Browser {
             window,
             container,
@@ -393,6 +402,7 @@ impl Browser {
             trust,
             trust_file,
             hold: ui::TrustHold::default(),
+            downloads,
         };
         browser.arrange();
         browser
@@ -561,8 +571,9 @@ browser ends:
 - `Quit` does the same: so a termination signal saves the navigator and
   ends the browser with status 0, as closing the window does.
 - A resize rearranges the views (`resized`).
-- Messages from the bar and the pane go to their handlers, and a motion
-  of the divider to `drag_divider`.
+- Messages from the bar and the pane go to their handlers, a motion
+  of the divider to `drag_divider`, and a download's event to the
+  downloads list (`download_changed`).
 - An event from a page's view or shell is handled for the page its key
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
@@ -585,6 +596,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
+            Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
@@ -655,16 +667,21 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent. An address typed in the bar goes to
+the same as the last one sent, and the downloads list's. An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
 `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. A pane
-that opens is sent its state. The shield's toggle goes to `toggle_trust`
-(see "Trust"), and the bar's confirmation that it has applied a state to
-`bar_shown`. The confirmation comes with every state the bar is sent, not
-from the user, so the test log has it as `bar-shown`, apart from the
-bar's requests (`chrome-message`). A bar page that starts again (`ready`) shows nothing it
-confirmed (`ui::TrustHold::forget`).
+that opens is sent its state. The downloads list opens and closes the same
+way (`toggle_downloads`): it shows in the bar's view, which is taller while
+it is open (`ui::bar_height`). Cancelling, pausing or resuming a download
+names it by the id the list gave it (`ui::download_id`; the message was
+checked when parsed), and the platform does it (`wrapper::Downloads`).
+The shield's toggle goes to `toggle_trust` (see "Trust"), and the bar's
+confirmation that it has applied a state to `bar_shown`. The confirmation
+comes with every state the bar is sent, not from the user, so the test log
+has it as `bar-shown`, apart from the bar's requests (`chrome-message`). A
+bar page that starts again (`ready`) shows nothing it confirmed
+(`ui::TrustHold::forget`).
 
 ```rust
 impl Browser {
@@ -680,8 +697,21 @@ impl Browser {
                 self.ui.forget_bar();
                 self.hold.forget();
                 self.push_bar("");
+                self.push_downloads();
             }
             ChromeMessage::TogglePane {} => self.toggle_pane(),
+            ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
+            ChromeMessage::CancelDownload { id } => self.cancel_download(&id),
+            ChromeMessage::PauseDownload { id } => {
+                if let Some(n) = ui::download_id(&id) {
+                    self.downloads.pause(n);
+                }
+            }
+            ChromeMessage::ResumeDownload { id } => {
+                if let Some(n) = ui::download_id(&id) {
+                    self.downloads.resume(n);
+                }
+            }
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Back {} => self.user_load(WebView::go_back),
             ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
@@ -698,6 +728,33 @@ impl Browser {
         self.push_bar("");
         if open {
             self.push_pane();
+        }
+    }
+
+    fn toggle_downloads(&mut self) {
+        self.ui.downloads.toggle();
+        self.arrange();
+        self.push_downloads();
+    }
+
+    fn cancel_download(&self, id: &str) {
+        if let Some(n) = ui::download_id(id) {
+            self.downloads.cancel(n);
+        }
+    }
+}
+```
+
+A download's event (`AppEvent::Download`) changes its item in the list
+(`ui::DownloadList::apply`), and the bar is sent the list only if it
+changed. A download is not a page's: it goes on, and stays listed, after
+the page that started it is closed or navigated.
+
+```rust
+impl Browser {
+    fn download_changed(&mut self, id: u64, event: ui::DownloadEvent) {
+        if self.ui.downloads.apply(id, event) {
+            self.push_downloads();
         }
     }
 }
@@ -1091,7 +1148,7 @@ impl Browser {
     }
 
     fn content_view(&self, id: &str, to: &wrapper::ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> Option<WebView> {
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone()) {
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1539,6 +1596,23 @@ fn update_bar(bar: &WebView, script: &str, seq: u64) {
 }
 ```
 
+`push_downloads` sends the bar the downloads list's state
+(`ui::DownloadList::state`), with whether the platform can cancel a
+download (`wrapper::CAN_CANCEL`) and pause and resume one
+(`wrapper::CAN_PAUSE`), and logs it as `downloads`.
+
+```rust
+impl Browser {
+    fn push_downloads(&self) {
+        let state = self.ui.downloads.state(wrapper::CAN_CANCEL, wrapper::CAN_PAUSE);
+        testlog::event!("downloads", state);
+        if let Ok(json) = serde_json::to_string(&state) {
+            let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));
+        }
+    }
+}
+```
+
 `push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
 pages have a running view.
 
@@ -1826,6 +1900,8 @@ message goes through. The targets are:
   the message's milliseconds (`ui::Clock::step`).
 - `bar-acks`: with `false`, the bar's confirmations are ignored; with
   `true`, read again (`set_bar_acks`).
+- `download-cancel`: cancels a download by its id in the list, as the
+  list's own cancel control does.
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
 - `wake`: a wake from sleep, sent to the event loop exactly as the
@@ -1853,6 +1929,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
         "clock" => ui::Clock::step(message.as_u64().unwrap_or(0)),
         "bar-acks" => set_bar_acks(message.as_bool().unwrap_or(true)),
+        "download-cancel" => browser.cancel_download(message.as_str().unwrap_or("")),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);

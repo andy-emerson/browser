@@ -25,8 +25,10 @@ what it means:
    terminal's messages are the viewer's (`viewer.md`), read the same way.
 5. **The state sent back** to the bar and the pane is what they display
    (`ChromeState`, `PaneState`). `Ui` holds the rows with the rest of what
-   the user controls (the pane, the divider's split, the pane's notice) and
-   computes the layout and that state from it.
+   the user controls (the pane, the divider's split, the pane's notice, the
+   downloads list) and computes the layout and that state from it.
+   **The downloads list** (`DownloadList`) is this run's downloads, as the
+   engine reports them, kept in memory only (D104).
 6. **The user's navigation** is marked on each content view
    (`ViewNavigator`), so that main saves the navigator when a navigation the
    user started commits (D58).
@@ -876,11 +878,23 @@ for a usable page (220 pixels at the minimum width).
 
 ```rust
 pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
+    arrange_under(BAR_HEIGHT, window_width, window_height, pane_open, content)
+}
+```
+
+While the downloads list is open, it shows in the bar's own view, under
+the bar's buttons, so the bar's view is taller (`bar_height`) and
+everything else starts below it, as `arrange_under` lays it out: the same
+rules, with the bar `bar` pixels tall. It is never taller than half of what
+is below the bar at the minimum height, so `MIN_HEIGHT` still exceeds it.
+
+```rust
+fn arrange_under(bar: u32, window_width: u32, window_height: u32, pane_open: bool, content: Content) -> Arrangement {
     let width = window_width.max(MIN_WIDTH);
     let height = window_height.max(MIN_HEIGHT);
-    let below = height - BAR_HEIGHT;
+    let below = height - bar;
     let pane_width = if pane_open { PANE_WIDTH } else { 0 };
-    let area = Rect { x: pane_width, y: BAR_HEIGHT, width: width - pane_width, height: below };
+    let area = Rect { x: pane_width, y: bar, width: width - pane_width, height: below };
     let (left, divider, right) = match content {
         Content::None => (None, None, None),
         Content::Single => (Some(area), None, None),
@@ -889,8 +903,8 @@ pub fn arrange(window_width: u32, window_height: u32, pane_open: bool, content: 
             (Some(left), Some(divider), Some(right))
         }
     };
-    let bar = Rect { x: 0, y: 0, width, height: BAR_HEIGHT };
-    let pane = pane_open.then_some(Rect { x: 0, y: BAR_HEIGHT, width: PANE_WIDTH, height: below });
+    let pane = pane_open.then_some(Rect { x: 0, y: bar, width: PANE_WIDTH, height: below });
+    let bar = Rect { x: 0, y: 0, width, height: bar };
     Arrangement { bar, pane, area, left, divider, right }
 }
 ```
@@ -904,6 +918,21 @@ bar's view either clips the bar or shows a strip of empty view below it.
 
 ```rust
 pub const BAR_HEIGHT: u32 = 44;
+```
+
+The open downloads list adds up to `DOWNLOADS_HEIGHT` to the bar's view,
+and never more than half the height below the bar, so a short window keeps
+half of it for the pages. The bar's page fills whatever is below its
+buttons with the list (`assets/chrome/index.html`), so the two can't
+disagree.
+
+```rust
+pub const DOWNLOADS_HEIGHT: u32 = 240;
+
+pub fn bar_height(window_height: u32, downloads_open: bool) -> u32 {
+    let below = window_height.max(MIN_HEIGHT) - BAR_HEIGHT;
+    BAR_HEIGHT + if downloads_open { DOWNLOADS_HEIGHT.min(below / 2) } else { 0 }
+}
 ```
 
 When open, the menu pane is a fixed-width column on the left, below the bar.
@@ -1027,7 +1056,10 @@ typed is not yet a URL; turning it into one is `normalize_input`'s job.
 address the bar last confirmed it shows, so the bar can't be made to trust
 a site the user isn't looking at. The bar confirms each state it has
 applied (`shown`, with the state's number and nothing else), and a change
-holds the shield from then (D130).
+holds the shield from then (D130). It may also open or close the
+downloads list (`toggle-downloads`), and cancel, pause or resume a
+download by its id in the list (`cancel-download`, `pause-download`,
+`resume-download`, D101; pausing is macOS's).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1042,6 +1074,10 @@ pub enum ChromeMessage {
     Navigate { input: String },
     ToggleTrust {},
     Shown { seq: u64 },
+    ToggleDownloads {},
+    CancelDownload { id: String },
+    PauseDownload { id: String },
+    ResumeDownload { id: String },
 }
 ```
 
@@ -1079,17 +1115,21 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 Each view has its own parser, which reads the message with `parse_within`
 and then adds the checks its fields need. The bar's `navigate` is dropped
 if its input is longer than a URL may be (`MAX_URL`, the longest URL a
-page keeps), or is empty or only whitespace.
+page keeps), or is empty or only whitespace. A message naming a download
+is dropped unless its id has the form the list gives ids (`download_id`).
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
     let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    if let ChromeMessage::Navigate { input } = &message {
-        if input.len() > MAX_URL || input.trim().is_empty() {
-            return None;
+    match &message {
+        ChromeMessage::Navigate { input } if input.len() > MAX_URL || input.trim().is_empty() => None,
+        ChromeMessage::CancelDownload { id } | ChromeMessage::PauseDownload { id } | ChromeMessage::ResumeDownload { id }
+            if download_id(id).is_none() =>
+        {
+            None
         }
+        _ => Some(message),
     }
-    Some(message)
 }
 ```
 
@@ -1254,7 +1294,8 @@ bar's state are computed with:
   pages' ids, left first. The split is not part of the navigator, and is
   never saved (D39);
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
-  sent again.
+  sent again;
+- `downloads`, the downloads list (below), which main changes directly.
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
@@ -1267,6 +1308,7 @@ to be sent its state whatever it is.
 ```rust
 pub struct Ui {
     pub rows: Navigator,
+    pub downloads: DownloadList,
     pane_open: bool,
     pane_notice: String,
     ratio: f64,
@@ -1276,7 +1318,15 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(rows: Navigator, notice: String) -> Ui {
-        Ui { rows, pane_open: !notice.is_empty(), pane_notice: notice, ratio: 0.5, split_of: Vec::new(), last_bar: None }
+        Ui {
+            rows,
+            downloads: DownloadList::default(),
+            pane_open: !notice.is_empty(),
+            pane_notice: notice,
+            ratio: 0.5,
+            split_of: Vec::new(),
+            last_bar: None,
+        }
     }
 
     pub fn pane_open(&self) -> bool {
@@ -1299,6 +1349,7 @@ impl Ui {
 ```
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
+taller while the downloads list is open (`bar_height`),
 the pane if open, and the selected row's page, full width, or its two pages
 side by side at `ratio`, with the divider between them (D37, D39). The
 split starts at 50/50, and goes back to it whenever what is shown changes:
@@ -1325,7 +1376,8 @@ impl Ui {
             1 => Content::Single,
             _ => Content::Split { ratio: self.ratio },
         };
-        arrange(window_width, window_height, self.pane_open, content)
+        let bar = bar_height(window_height, self.downloads.is_open());
+        arrange_under(bar, window_width, window_height, self.pane_open, content)
     }
 
     pub fn drag_divider(&mut self, window_width: u32, x: f64) -> bool {
@@ -1430,6 +1482,189 @@ impl Ui {
             .collect();
         PaneState { rows, notice: self.pane_notice.clone() }
     }
+}
+```
+
+## The downloads list
+
+The downloads list is this run's downloads, newest first, each as the
+engine last reported it: where it is saved, how much has arrived of how
+much, and whether it is running, finished, failed or cancelled (D101,
+D104). The engine decides all of that; the list only keeps what it was
+told, and is shown on the bar (`assets/chrome/index.html`) behind a button
+that never hides. It is kept in memory only, so quitting clears it, and
+nothing of it is saved (D50: no history).
+
+The wrapper reports each download by a number it gives it, unique in the
+run, as `DownloadEvent`s:
+
+- `Started`: the engine has begun a download;
+- `Saving`: it decided the file the download is saved to;
+- `Progress`: how many bytes have arrived, and of how many, if the server
+  said;
+- `State`: it was paused or runs again (macOS), or it ended: finished,
+  failed or cancelled.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadEvent {
+    Started,
+    Saving(std::path::PathBuf),
+    Progress { received: u64, total: Option<u64> },
+    State(DownloadState),
+}
+```
+
+A download's state, as the bar shows it and the test log writes it:
+`running`, `paused` (macOS only, D101), `finished`, `failed` or
+`cancelled`. The last three are its end.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DownloadState {
+    Running,
+    Paused,
+    Finished,
+    Failed,
+    Cancelled,
+}
+
+impl DownloadState {
+    pub fn ended(self) -> bool {
+        matches!(self, DownloadState::Finished | DownloadState::Failed | DownloadState::Cancelled)
+    }
+}
+```
+
+An item of the list: its id (`d` and the wrapper's number), the file's
+name as saved and its whole path (both `None` until the engine has
+decided it), its state, the bytes received, and the bytes expected, `None`
+when the server didn't say.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DownloadItem {
+    pub id: String,
+    pub name: Option<String>,
+    pub path: Option<String>,
+    pub state: DownloadState,
+    pub received: u64,
+    pub total: Option<u64>,
+}
+```
+
+What the bar is sent: whether the list is open, whether a download can be
+cancelled here (`cancel`) and paused and resumed (`pause`), which the
+platform says, and the items, newest first.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DownloadsState {
+    pub open: bool,
+    pub cancel: bool,
+    pub pause: bool,
+    pub items: Vec<DownloadItem>,
+}
+```
+
+The list itself: whether it is open, and its items, newest first.
+
+```rust
+#[derive(Debug, Default)]
+pub struct DownloadList {
+    open: bool,
+    items: Vec<DownloadItem>,
+}
+```
+
+`apply` takes one of the wrapper's events for download `n`, and says
+whether the list changed, so main tells the bar only then. A started
+download goes first in the list. Any other event for a download the list
+doesn't hold changes nothing, and so does any event after a download's end:
+an ended download stays as it ended. A path names the item by its last
+part, as the file's name; a path without one (never given by the engine)
+keeps the name unset.
+
+```rust
+impl DownloadList {
+    pub fn apply(&mut self, n: u64, event: DownloadEvent) -> bool {
+        let id = format!("d{n}");
+        if event == DownloadEvent::Started {
+            if self.items.iter().any(|i| i.id == id) {
+                return false;
+            }
+            let item = DownloadItem { id, name: None, path: None, state: DownloadState::Running, received: 0, total: None };
+            self.items.insert(0, item);
+            return true;
+        }
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id && !i.state.ended()) else { return false };
+        let before = item.clone();
+        match event {
+            DownloadEvent::Started => {}
+            DownloadEvent::Saving(path) => {
+                item.name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                item.path = Some(path.to_string_lossy().into_owned());
+            }
+            DownloadEvent::Progress { received, total } => {
+                item.received = received;
+                item.total = total;
+            }
+            DownloadEvent::State(state) => item.state = state,
+        }
+        *item != before
+    }
+}
+```
+
+The list opens and closes with the bar's button (`toggle`, which says
+whether it is now open). `state` is what the bar is sent, with whether the
+platform can cancel a download, and pause and resume one.
+
+```rust
+impl DownloadList {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn toggle(&mut self) -> bool {
+        self.open = !self.open;
+        self.open
+    }
+
+    pub fn state(&self, cancel: bool, pause: bool) -> DownloadsState {
+        DownloadsState { open: self.open, cancel, pause, items: self.items.clone() }
+    }
+}
+```
+
+A download's id in a message from the bar is `d` followed by 1 to 19
+decimal digits, without a leading zero, the form `apply` gives ids;
+`download_id` gives its number, or `None` for any other text, so a message
+can't name anything else.
+
+```rust
+pub fn download_id(id: &str) -> Option<u64> {
+    let digits = id.strip_prefix('d')?;
+    let valid = (1..=19).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit()) && !digits.starts_with('0');
+    valid.then(|| digits.parse().ok()).flatten()
+}
+```
+
+A download's file name is plain when it names one file directly in its
+folder: not empty, not `.` or `..`, and with no path separator or NUL in
+it. The wrapper holds every download's final name to this (D123), since a
+path whose last part isn't plain can still read, part by part, as if it
+were in the folder (`x/.`, `x/`).
+
+```rust
+pub fn plain_file_name(name: &std::ffi::OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    !bytes.is_empty()
+        && name != "."
+        && name != ".."
+        && !bytes.contains(&0)
+        && !name.to_string_lossy().chars().any(std::path::is_separator)
 }
 ```
 
