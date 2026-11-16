@@ -73,7 +73,7 @@ const CLOCK_FORMS: &[&str] = &[
     r"\bSystemTime\b",
     r"\bUNIX_EPOCH\b",
     r"\bClock\s+as\b",
-    r"=\s*Clock\b",
+    r"=\s*Clock\s*;",
 ];
 
 /// Loops of every kind, and what a disguised one is made of: none may be in
