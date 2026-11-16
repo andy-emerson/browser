@@ -678,32 +678,24 @@ through.
   `summary`, `form`, itself among them): a page that wraps it in a new
   link or form changes those.
 - The user's own action that moves things under a still pointer is a
-  scroll they start: a trusted `wheel` turn, or a scrolling key (Page
-  Up or Down, the arrows, Home, End, Space; not in a field, nor Space on a
-  button), that something it is over can take in its direction (a
-  scrolling element whose `overflow-x` or `overflow-y`, by the turn's
-  axis, lets it scroll, or the page, with room left), and that the page
-  doesn't cancel. Whether the page cancels it is known only after the
-  page's own listeners: a listener the script adds while the event is in
-  its capture phase runs in the window's bubble phase after every one the
-  page had, and looks only at that event. The first `scroll` then begins
-  the action, and its `scrollend` ends it: what is under the pointer is
-  taken once, at the pointer's place (`elementFromPoint`), and learning
-  stops again. A turn or key that comes while the scroll goes on carries
-  the action past that `scrollend`, to the scroll it goes on with: WebKit
-  can end one scroll of a quick series of turns and then scroll on for
-  the next (the anchoring scenario's wheel run saw it, the next scroll
-  untaught, in one run of two). A move or a press during that scroll ends nothing of it;
-  before any scroll has begun, it ends the waiting, since nothing began.
-  A wheel turn that scrolls nothing teaches nothing, since nothing
-  moved; nor does a scroll the page makes itself. A key that scrolls
-  nothing (typing, or a key the page cancelled) is the user doing
-  something too: at its `keyup`, what is under the pointer is taken once
-  (a suggestion a field shows as the user types, say), unless the page
-  scrolled while the key was held. (The anchoring scenario checks a move during
-  the user's scroll in a simulation, `/anchor-sim`, which runs this
-  script against stand-in events: WebKit gives the page no pointer
-  motion while a wheel scroll it runs goes on.)
+  scroll they start, a turn: a trusted `wheel` turn, or a scrolling key
+  (Page Up or Down, the arrows, Home, End, Space; not in a field, nor
+  Space on a button), that something it is over can take in its
+  direction (a scrolling element whose `overflow-x` or `overflow-y`, by
+  the turn's axis, lets it scroll, or the page, with room left and its
+  own overflow not `hidden` or `clip`), and that reaches the window
+  uncancelled. That is known only after the page's own listeners: a
+  listener the script adds while the event is in its capture phase runs
+  in the window's bubble phase after every one the page had, and looks
+  only at that event; a turn the page cancels, or hides from the window
+  (`stopPropagation`), starts nothing. The scroll begins with the first
+  `scroll` after the turn, and ends at the first `scrollend` after the
+  user's last turn (the Human's option B): what is under the pointer is
+  taken once, at the pointer's place (`elementFromPoint`), and nothing
+  stays open. A turn with no scroll yet is over at the user's next input
+  or the next `scrollend`. A move or a press during the scroll ends
+  nothing of it. A wheel turn that scrolls nothing teaches nothing, since
+  nothing moved; nor does a scroll the page makes itself.
 - A press, a release or a context menu from the pointer (`pointerdown`,
   `mousedown`, `pointerup`, `mouseup`, `contextmenu`) lands only on that
   element, still in the same links and buttons. A click (`click`,
@@ -727,10 +719,14 @@ stopped until the pointer moves; so is the first click in a document the
 pointer came into in a single motion (WebKit merges motions that come
 faster than the page takes them, so a quick move can arrive as one), and
 in a menu the page shows on hover under a still pointer, which takes one
-small move before a click. Between the user's scrolling key or wheel
-turn and the first `scroll` it makes, a scroll the page makes is taken as
-the user's; so is one the page makes during the user's scroll. And a
-change of an
+small move before a click; so does the click right after a quick series
+of wheel turns, since the engine can end one scroll of the series and go
+on with the next turn's after the `scrollend` that ended the user's. A
+turn the page hides from the window without cancelling it, which the
+engine still scrolls, also leaves the click after it waiting for a move. Between the user's turn and
+the first `scroll` after it, a scroll the page makes is taken as the
+user's; so is one the page makes during the user's scroll. And a change
+of an
 element's own link or handlers, with the element and its links, buttons
 and forms the same, still gets the click (the Human to rule).
 

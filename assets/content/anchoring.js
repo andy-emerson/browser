@@ -58,40 +58,29 @@
   const frameElement = (el) => el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement
     || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement;
   // The user's own action that moves things under a still pointer is a
-  // scroll they start: a wheel turn, or a scrolling key, that something it
-  // is over (a scrolling element, or the page) can take in its direction,
-  // and that the page doesn't cancel. From then (expecting) the first
-  // scroll event begins it (scrolling), and its scrollend ends it: then
-  // what is under the pointer is taken once, at the pointer's place, and
-  // learning stops again. A move or a press during the scroll ends
-  // nothing of it (the move teaches as any move does); before any scroll
-  // has begun, it ends the expecting, since nothing began. A wheel turn
-  // that scrolls nothing teaches nothing, since nothing moved. A key that
-  // scrolls nothing (typing, or a key the page cancelled) is the user
-  // doing something too: once it is released, what is under the pointer
-  // is taken once, unless the page scrolled while it was held, since a
-  // scroll the page makes is no action of the user's.
-  // A turn or key that comes while the scroll goes on (more) carries the
-  // action past that scroll's scrollend: the engine can end one scroll and
-  // go on with the next turn's after it.
-  let expecting = false;
+  // scroll they start (a turn): a wheel turn, or a scrolling key, that
+  // something it is over (a scrolling element, or the page, unless its
+  // scrolling is locked) can take in its direction, that reaches the
+  // window uncancelled. Its scroll begins with the first scroll event
+  // after it and ends at the first scrollend after the user's last turn:
+  // then what is under the pointer is taken once, at the pointer's place,
+  // and nothing stays open. A turn that has no scroll yet is over at the
+  // user's next input or the next scrollend; one hidden from the window
+  // (its bubble phase never came) starts nothing. A move or a press during
+  // the scroll ends nothing of it (the move teaches as any move does). A
+  // wheel turn that scrolls nothing teaches nothing, since nothing moved.
+  // A key that scrolls nothing (typing, or a key the page cancelled) is
+  // the user doing something too: once it is released, what is under the
+  // pointer is taken once, unless the page scrolled while it was held,
+  // since a scroll the page makes is no action of the user's.
+  let turn = false;
+  let reached = false;
   let scrolling = false;
-  let more = false;
   const retake = () => {
     if (sx !== null && !away) take(document.elementFromPoint(cx, cy));
   };
-  const done = () => {
-    expecting = more;
-    more = false;
-    scrolling = false;
-    retake();
-  };
   const settle = () => {
-    if (!scrolling) expecting = false;
-  };
-  const cancelled = () => {
-    more = false;
-    settle();
+    if (!scrolling) turn = false;
   };
   const learn = (e) => {
     cx = e.clientX;
@@ -114,9 +103,16 @@
   });
   // Whether a turn (dx, dy) can scroll anything: an element from `from`
   // out that scrolls on that axis (overflow-x for a sideways turn,
-  // overflow-y otherwise), or the page, with room left in its direction.
+  // overflow-y otherwise), or the page, with room left in its direction,
+  // unless the page's own overflow (the root's, or the body's when the
+  // root's is visible) locks it.
   const room = (pos, size, view, d) => (d > 0 && pos + view < size - 1) || (d < 0 && pos > 0);
   const scrollsOn = (el, axis) => ['auto', 'scroll', 'overlay'].includes(getComputedStyle(el)[axis]);
+  const pageLocked = (axis) => {
+    let v = getComputedStyle(document.documentElement)[axis];
+    if (v === 'visible' && document.body) v = getComputedStyle(document.body)[axis];
+    return v === 'hidden' || v === 'clip';
+  };
   const canScroll = (from, dx, dy) => {
     for (let el = from instanceof Element ? from : null; el && el !== document.body && el !== document.documentElement;
       el = el.parentElement) {
@@ -124,8 +120,8 @@
         || (dx && scrollsOn(el, 'overflowX') && room(el.scrollLeft, el.scrollWidth, el.clientWidth, dx))) return true;
     }
     const page = document.scrollingElement || document.documentElement;
-    return (dy && room(window.scrollY, page.scrollHeight, window.innerHeight, dy))
-      || (dx && room(window.scrollX, page.scrollWidth, window.innerWidth, dx));
+    return (dy && !pageLocked('overflowY') && room(window.scrollY, page.scrollHeight, window.innerHeight, dy))
+      || (dx && !pageLocked('overflowX') && room(window.scrollX, page.scrollWidth, window.innerWidth, dx));
   };
   // The keys that scroll, by direction; not in a field, where they edit,
   // nor Space on a button, which presses it.
@@ -133,20 +129,22 @@
     Home: [0, -1], ArrowRight: [1, 0], ArrowLeft: [-1, 0] };
   const editing = (el, key) => el instanceof Element
     && el.closest(key === ' ' ? 'input, textarea, select, [contenteditable], button, summary' : 'input, textarea, select, [contenteditable]') !== null;
-  // Whether the page cancels the event is known only once its own
-  // listeners have run: a listener added during the capture phase runs
-  // in the window's bubble phase after every one the page had, and looks
-  // only at the event it was added for.
-  const unlessCancelled = (e) => {
-    window.addEventListener(e.type, (later) => {
-      if (later === e && e.defaultPrevented) cancelled();
-    }, { once: true });
-  };
+  // Whether the turn reaches the window uncancelled is known only once
+  // the page's own listeners have run: a listener added during the
+  // capture phase runs in the window's bubble phase after every one the
+  // page had, and looks only at the event it was added for. A turn the
+  // page cancels ends, unless its scroll is already going on.
   const start = (e, dx, dy) => {
-    if (!e.isTrusted || !canScroll(e.target, dx, dy)) return;
-    if (scrolling) more = true;
-    else expecting = true;
-    unlessCancelled(e);
+    if (!e.isTrusted) return;
+    settle();
+    if (!canScroll(e.target, dx, dy)) return;
+    turn = true;
+    reached = false;
+    window.addEventListener(e.type, (later) => {
+      if (later !== e) return;
+      if (e.defaultPrevented) settle();
+      else reached = true;
+    }, { once: true });
   };
   listen('wheel', (e) => start(e, Math.sign(e.deltaX), Math.sign(e.deltaY)));
   let keying = false;
@@ -155,20 +153,27 @@
     if (!e.isTrusted) return;
     if (!keying) pageScrolled = false;
     keying = true;
-    const turn = keyTurn[e.key];
-    if (turn && !editing(e.target, e.key)) start(e, turn[0], turn[1]);
+    const keyed = keyTurn[e.key];
+    if (keyed && !editing(e.target, e.key)) start(e, keyed[0], keyed[1]);
+    else settle();
   });
   listen('keyup', (e) => {
     if (!e.isTrusted || !keying) return;
     keying = false;
-    if (!expecting && !scrolling && !pageScrolled) retake();
+    if (!turn && !pageScrolled) retake();
   });
   listen('scroll', () => {
-    if (expecting) scrolling = true;
-    else if (keying) pageScrolled = true;
+    if (turn && !scrolling) {
+      if (reached) scrolling = true;
+      else turn = false;
+    }
+    if (!turn && keying) pageScrolled = true;
   });
   listen('scrollend', () => {
-    if (scrolling) done();
+    if (!turn) return;
+    if (scrolling) retake();
+    turn = false;
+    scrolling = false;
   });
   // A stopped press still gives the page user activation, which the
   // engine grants before any listener runs. A detached input's
