@@ -256,6 +256,12 @@ document.addEventListener('drop', (e) => {
     files: Array.from(dt.files).map((f) => f.name + ':' + f.size).join(',') }));
 });
 </script>""",
+    # Two links a page may offer to drag, for M4 T4 (D147): a file: link at
+    # the top left (0-60 px) and a data: link under it (60-120 px).
+    "/drag-links": """<!doctype html><title>drag links</title>
+<style>html, body { margin: 0; height: 100%; background: #eef; }
+a { display: block; width: 300px; height: 60px; line-height: 60px; }</style>
+<a id="f" href="file:///etc/hostname">a file link</a><a id="d" href="data:text/html,dropped">a data link</a>""",
     # A page that takes no drops (no drag or drop listener), for M4 T4
     # (D97, D144): text dropped on it does nothing, and the navigation
     # WebKit asks for to a link or file dropped on it is refused, for that

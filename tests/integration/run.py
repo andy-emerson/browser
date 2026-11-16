@@ -4002,6 +4002,8 @@ PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not l
 DROPPED_TITLE = "T4 dropped file"
 NOT_AN_ADDRESS = "Not an address. Type a web address, such as example.com"
 SCRIPT_REFUSED = "Refused: a typed address can't run a script"
+FROM_PAGE_REFUSED = "Refused: a page's link can't open a file or data address here"
+PAGE_LINKS = ["file:///etc/hostname", "data:text/html,dropped"]
 # The launcher page's test-hooks drag listener (src/wrapper/mod.md,
 # `launcher_test_hooks`): at load it sends {"type":"test-drag-hook"}, and on
 # any drag event it sees, {"type":"test-saw-drag"}; neither is a launcher
@@ -4072,7 +4074,11 @@ def scenario_outside_drops():
       launcher's row, as typed; a folder opens there as WebKit shows it (a
       content view, and its file:// URL allowed); text that isn't an
       address, a javascript: link and an over-long URL are refused there,
-      each with its reason in the bar, and the launcher stays.
+      each with its reason in the bar, and the launcher stays; (D147) a
+      file: and a data: link dragged from one of our web pages (e3, paired
+      beside the launcher, showing /drag-links) are refused there with
+      their reason, and the launcher stays, until a native file from
+      outside, dropped on it last, opens.
     - The launcher's page never sees a drag: in a test-hooks build it holds
       a listener that sends a message no launcher message parses
       (ipc-dropped) on any dragenter, dragover or drop, and another once at
@@ -4294,6 +4300,38 @@ def scenario_outside_drops():
                     drags("launcher-refused", 300, 600, kinds=(kind,))
                     wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == notice,
                              f"the bar's notice for the refused {kind} drop", after=t)
+            # 12. D147: links dragged from one of our own web pages. e3 is
+            # paired on the left of a new launcher's row, then shows
+            # /drag-links; each of its links is dragged onto the launcher
+            # (the right half), then the native file from outside.
+            got = launcher("from-page")
+            if got and handled(st, "pane", {"type": "pair", "page": "e3", "row": got[1], "side": "left"}):
+                arranged = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e3", got[0]]
+                                    and e["detail"]["right"], "e3 and the launcher side by side",
+                                    after=seen["launchers"]["from-page"][2])
+                t = time.time()
+                st.send("bar", {"type": "navigate", "input": "localhost:8080/drag-links"})
+                if arranged and wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                         and e["detail"]["entry"] == "e3"
+                                         and e["detail"]["url"] == "http://localhost:8080/drag-links",
+                                         "e3 to show /drag-links", after=t):
+                    lx, ly = arranged["detail"]["left"][:2]
+                    rx, ry, rw, rh = arranged["detail"]["right"]
+                    for n, uri in enumerate(PAGE_LINKS):
+                        t = time.time()
+                        ok = drag(*to(lx + 100, ly + 30 + 60 * n), *to(rx + rw // 2, ry + rh // 2))
+                        got_notice = wait_for(before, lambda e: e["event"] == "address"
+                                              and e["detail"]["notice"] == FROM_PAGE_REFUSED,
+                                              f"the bar's notice for the {uri[:5]} link dragged from a page", after=t)
+                        seen.setdefault("from_page", []).append((uri, ok, t))
+                        if got_notice:
+                            # Clear the notice so the next one is a change.
+                            st.send("bar", {"type": "navigate", "input": "hello"})
+                            wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == NOT_AN_ADDRESS,
+                                     "the bar's notice to change", after=t)
+                    seen["from_page_native"] = time.time()
+                    drags("launcher-from-page", rx + rw // 2, ry + rh // 2, kinds=("native",))
+                    finished(got[0], dropped_url, "the native file to open in the launcher beside the page")
             seen["launchers_end"] = time.time()
             # Nothing may reach the bar from the drops: watched 37 s from the
             # last Return on the address field (54ff932: at least 37 s of
@@ -4337,7 +4375,7 @@ def scenario_outside_drops():
         + [("no-zone", k) for k in ["text", "file", "link", "native"]] \
         + [("launcher", "native"), ("launcher-many", "natives"), ("launcher-link", "served"),
            ("launcher-address", "address"), ("launcher-folder", "folder"), ("launcher-refused", "text"),
-           ("launcher-refused", "js"), ("launcher-refused", "long")]
+           ("launcher-refused", "js"), ("launcher-refused", "long"), ("launcher-from-page", "native")]
     want.insert(want.index(("no-zone", "text")), ("page-again", "link"))
     check("outside drops: control: all twenty-nine drags were made (text, a file URI, a link and a native file onto "
           "each trusted view, onto a page with a drop zone, then the link again, and one without; the native file, "
@@ -4466,7 +4504,7 @@ def scenario_outside_drops():
           and saved_e8[0].get("url") == dropped_url and saved_e8[0].get("kind") == "page", saved_e8 or saved_rows)
     # T4 (D143): more drops on launchers.
     launchers = seen.get("launchers", {})
-    order = ["many", "link", "address", "folder", "refused"]
+    order = ["many", "link", "address", "folder", "refused", "from-page"]
     starts = {n: launchers[n][2] for n in order if n in launchers}
 
     def until(name):
@@ -4537,13 +4575,14 @@ def scenario_outside_drops():
               f"{(saved_by_row.get(row) or {}).get('left')}")
     if "refused" in launchers:
         entry, row, a = launchers["refused"]
-        b = seen.get("launchers_end")
+        b = until("refused")
         notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
                    and (b is None or e["t"] < b) and e["detail"]["notice"]]
         check("T4: drops the launcher refuses each say why in the bar, in order: text that isn't an address, a "
               "javascript: link, an over-long URL", notices == [NOT_AN_ADDRESS, SCRIPT_REFUSED, NOT_AN_ADDRESS],
               notices)
-        js = [e["detail"] for e in ev if e["event"] == "navigation" and e["t"] >= a and e["detail"].get("user") is True]
+        js = [e["detail"] for e in ev if e["event"] == "navigation" and e["t"] >= a and (b is None or e["t"] < b)
+              and e["detail"].get("user") is True]
         check("T4: the javascript: link dropped on the launcher is refused by the policy as typed (Refuse(Script))",
               len(js) == 1 and js[0]["url"].startswith("javascript:") and js[0]["decision"] == "Refuse(Script)", js)
         check("T4: the launcher that refused them stays a launcher (no content view built for it)",
@@ -4551,6 +4590,28 @@ def scenario_outside_drops():
         saved = (saved_by_row.get(row) or {}).get("left") or {}
         check("T4: navigator.toml still records it as a launcher (a page with no address)",
               saved.get("id") == entry and saved.get("url") == "" and saved.get("kind") == "page", saved)
+    if "from-page" in launchers:
+        entry, row, a = launchers["from-page"]
+        fp = seen.get("from_page", [])
+        n0 = seen.get("from_page_native")
+        check("T4: control: both links were dragged from e3 onto the launcher (each drag began and ended)",
+              [(u, ok) for u, ok, _ in fp] == [(u, True) for u in PAGE_LINKS], fp)
+        refusals = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("user") is True
+                    and e["t"] >= a and (n0 is None or e["t"] < n0)]
+        check("T4: a file: and a data: link dragged from one of our web pages onto the launcher are each refused, "
+              "by address (D147)", [r.get("url") for r in refusals] == PAGE_LINKS
+              and all(r.get("decision") == "Refuse(FromPage)" for r in refusals), refusals)
+        notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
+                   and (n0 is None or e["t"] < n0) and e["detail"]["notice"] == FROM_PAGE_REFUSED]
+        check("T4: the bar says why, for each of the two", len(notices) == 2, notices)
+        kinds = opened_as(entry, a)
+        before_native = [e["detail"]["kind"] for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == entry
+                         and e["t"] >= a and (n0 is None or e["t"] < n0)]
+        check("T4: the launcher stays a launcher while the page's links are refused", before_native == ["launcher"],
+              before_native)
+        check("T4: a native file from outside the browser, dropped on that launcher, still opens there (D147 leaves "
+              "it as it was)", n0 is not None and loads_of(entry, n0, None) == [dropped_url]
+              and kinds == ["launcher", "page"], (loads_of(entry, n0, None) if n0 else None, kinds))
     # The launcher's page never sees a drag (test-hooks listener, above).
     hook = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped" and e["detail"]["page"] == "/launcher.html"]
     n_launchers = len([e for e in ev if e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher"])
