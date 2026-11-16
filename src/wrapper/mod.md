@@ -544,7 +544,8 @@ things wry doesn't:
   instead.
 
 A path that is wry's folder and a plain file name (`ui::plain_file_name`),
-written out exactly so, and wry's folder is the Downloads folder, is left
+written out exactly so, no longer than a file name may be (`MAX_NAME`),
+and wry's folder is the Downloads folder, is left
 as it is: wry's name and numbering stand. The comparison is of the text of
 the path, not of its parts, which would take `x/.` and `x/` for `x`.
 Otherwise the file gets wry's plain name, or `download`, in the Downloads
@@ -560,7 +561,8 @@ pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
     let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
     let Some(folder) = set.filter(|d| d.is_dir()).or_else(home_downloads) else { return false };
     let name = wry_folder.as_deref().and_then(|w| directly_in(path, w)).map(OsStr::to_os_string);
-    if name.is_none() || wry_folder.as_deref() != Some(folder.as_path()) {
+    let too_long = name.as_ref().is_some_and(|n| n.len() > MAX_NAME);
+    if name.is_none() || too_long || wry_folder.as_deref() != Some(folder.as_path()) {
         *path = numbered(&folder, name.as_deref().unwrap_or(OsStr::new("download")));
     }
     directly_in(path, &folder).is_some()
@@ -591,18 +593,58 @@ fn home_downloads() -> Option<PathBuf> {
 `numbered` is wry's own numbering, for the folder wry didn't look in: the
 name as it is if no file has it, and otherwise "name (1).ext", "name
 (2).ext" and so on, the number put before the first dot, as wry puts it.
+Each name it tries is fitted to the longest a file name may be
+(`fitted`, D136).
 
 ```rust
 fn numbered(folder: &Path, name: &OsStr) -> PathBuf {
     let name = name.to_string_lossy();
     let (base, ext) = name.split_once('.').map_or((&*name, String::new()), |(b, e)| (b, format!(".{e}")));
-    let mut path = folder.join(&*name);
+    let mut path = folder.join(fitted(&name, "", &format!("{base}{ext}")));
     let mut n = 1;
     while path.exists() {
-        path = folder.join(format!("{base} ({n}){ext}"));
+        let suffix = format!(" ({n})");
+        path = folder.join(fitted(&name, &suffix, &format!("{base}{suffix}{ext}")));
         n += 1;
     }
     path
+}
+```
+
+A file name may be at most 255 bytes, on Linux's file systems and on
+macOS's. WebKitGTK writes a download to its name with `.wkdownload` added
+until it ends (seen in the `downloads` scenario), and a name within 255
+bytes but not within 255 with that added still fails: so the names given
+are kept that much shorter, which is short enough on macOS too.
+
+```rust
+const MAX_NAME: usize = 255 - ".wkdownload".len();
+```
+
+`fitted` is `whole`, the name tried (with its number `suffix`, if any),
+when it fits. Otherwise the name is shortened from `name`, the name
+before numbering, as D136 asks: its extension (from its last dot) is
+kept, and the part before it is cut at a whole character and marked with
+"…", followed by the number, so the whole fits. An "extension" too long to
+leave room for one character before it isn't kept: the name is then cut
+as if it had none.
+
+```rust
+fn fitted(name: &str, suffix: &str, whole: &str) -> String {
+    if whole.len() <= MAX_NAME {
+        return whole.to_string();
+    }
+    const MARK: &str = "…";
+    let fixed = MARK.len() + suffix.len();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && fixed + (name.len() - i) < MAX_NAME => name.split_at(i),
+        _ => (name, ""),
+    };
+    let mut end = (MAX_NAME - fixed - ext.len()).min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MARK}{suffix}{ext}", &stem[..end])
 }
 ```
 
