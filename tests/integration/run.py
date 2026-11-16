@@ -6958,6 +6958,11 @@ def scenario_downloads():
     # D123: a suggested name that isn't a plain file name ("..", ".", empty)
     # is saved as "download", numbered as clashes are.
     not_plain = {"H4", "H5", "H6"}
+    # D136: a name over 255 bytes keeps its extension, and the part before
+    # it is cut at a whole character and marked with "…", to fit.
+    long = [("L" * 300 + ".txt", "L1", {}, ".txt"),
+            ("\u3042" * 100 + ".txt", "L2", {"star": "1"}, ".txt"),
+            ("N" * 300, "L3", {}, "")]
 
     def drive(st):
         wid = window_id()
@@ -6977,6 +6982,10 @@ def scenario_downloads():
         # 3. Hostile names.
         for name, fill, q in hostile:
             out["items"][fill] = download(st, dl_url("file", name, 2000, fill, **q), f"the hostile name {name!r}",
+                                          end=("finished", "failed"))
+        # 3b. Over-long names.
+        for name, fill, q, _ in long:
+            out["items"][fill] = download(st, dl_url("file", name, 2000, fill, **q), f"a name of {len(name.encode())} bytes",
                                           end=("finished", "failed"))
         # 4. Progress: caught part way, then let go.
         t = st.send("bar", {"type": "navigate", "input": dl_url("slow", "slow.bin", SLOW, "S", first=SLOW_FIRST,
@@ -7069,8 +7078,8 @@ def scenario_downloads():
         for i in dl_items(d):
             if i.get("id") not in started:
                 started.append(i.get("id"))
-    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + 5}), newest first",
-          len(started) == 3 + len(hostile) + 5 and [i.get("id") for i in items] == started[::-1],
+    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + len(long) + 5}), newest first",
+          len(started) == 3 + len(hostile) + len(long) + 5 and [i.get("id") for i in items] == started[::-1],
           ([i.get("name") for i in items], started))
     part = out.get("part") or {}
     check(f"{label}: progress: a running download shows bytes received part way, of its total",
@@ -7110,6 +7119,21 @@ def scenario_downloads():
     stray = [str(x) for x in WORK.rglob("*") if WORK / "run" not in x.parents and x.is_file()
              and x.parent != folder and any(f in x.name for f in ["ub-escape", "-red.txt"])]
     check(f"{label}: no hostile name lands outside the Downloads folder", stray == [], stray)
+
+    # Over-long names (D136).
+    for name, fill, q, ext in long:
+        it = out["items"].get(fill) or {}
+        n = it.get("name")
+        stem = name[:len(name) - len(ext)] if ext else name
+        cut = n[:len(n) - len(ext)] if isinstance(n, str) and ext else n
+        check(f"{label}: a name of {len(name.encode())} bytes{' (multi-byte)' if q else ''}{'' if ext else ', no extension'}"
+              f": saved whole, in the folder, under a name of at most 255 bytes",
+              it.get("state") == "finished" and under(it.get("path"), folder) and isinstance(n, str)
+              and len(n.encode()) <= 255 and file_text(it.get("path")) == dl_body(fill, 2000), it)
+        check(f"{label}: a name of {len(name.encode())} bytes{' (multi-byte)' if q else ''}: it keeps its extension ({ext or 'none'}), and the part"
+              f" before it is cut at a whole character and ends with '…'",
+              isinstance(n, str) and n.endswith(ext) and isinstance(cut, str) and cut.endswith("…")
+              and stem.startswith(cut[:-1]) and len(cut) > 1, n)
 
     # Cancel and failure.
     cid = out.get("cancel-id")
