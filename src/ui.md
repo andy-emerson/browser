@@ -1553,8 +1553,9 @@ waits for the next save.
   refused if it is to exactly that address, and to no other
   (`refuses_drop`). The mark is used up by that next navigation, whatever
   it is, and ends when the user starts a navigation (`user_started`) or
-  presses a mouse button on the view (`pressed`), so a page that took the
-  drop can still be sent to that address by the user's click or typing.
+  gives the view any input, a mouse button or a key (`pressed`), so a page
+  that took the drop can still be sent to that address by the user's
+  click or keys.
 
 ```rust
 #[derive(Default)]

@@ -457,9 +457,10 @@ file or folder as its `file:` URL), or, if the drag offers no such list,
 the first line of a `_NETSCAPE_URL`, the address WebKit would load. At the
 drop, before WebKit's own handler, that address is marked; if the data
 for this drag hasn't come yet, it is marked when it comes. A drag that
-started in the view itself is left alone: WebKit loads nothing for it. A
-mouse button pressed on the view ends the mark (`ViewNavigator::pressed`),
-so the user can still click a link to the address the page took. None of
+started in the view itself is left alone: WebKit loads nothing for it. Any
+input the view gets, a mouse button or a key pressed, ends the mark
+(`ViewNavigator::pressed`), so the user can still click or Tab and Return
+to a link to the address the page took. None of
 these handlers stops the signal, so WebKit and the page see the drag as
 before.
 
@@ -499,8 +500,13 @@ pub fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>
         }
         false
     });
+    let keyed = nav.clone();
     webview.connect_button_press_event(move |_, _| {
         nav.borrow_mut().pressed();
+        glib::Propagation::Proceed
+    });
+    webview.connect_key_press_event(move |_, _| {
+        keyed.borrow_mut().pressed();
         glib::Propagation::Proceed
     });
 }

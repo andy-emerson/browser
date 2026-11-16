@@ -205,7 +205,7 @@ pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static, _takes: Op
 
 `watch_drops` does nothing on macOS: a drop on a page is seen only through
 wry's drag-and-drop handler, which `wrapper/mod.md` gives the content view
-for it (`watch_drop`), and no press ends the mark. Unchecked on a Mac.
+for it (`watch_drop`), and no press or key ends the mark. Unchecked on a Mac.
 
 ```rust
 pub fn watch_drops(_view: &WebView, _nav: Rc<std::cell::RefCell<untitled::ui::ViewNavigator>>) {}

@@ -580,12 +580,12 @@ A drop on a web page works only on an element that takes it (D97, D144):
 the view's next navigation is refused if it is to exactly the address
 dropped (`ViewNavigator::refuses_drop`, in `judge` below). The platform
 marks that address. On Linux `wrapper::watch_drops` does, from the drop's
-own data, and ends the mark when a mouse button is pressed on the view. On
+own data, and ends the mark when the view gets a mouse button or a key. On
 macOS wry's drag-and-drop handler is the only place a drop is seen, and it
 gives only file paths: `watch_drop` marks the first one's `file:` URL, and
 returns `false`, so the drop goes on to WebKit and the page as before. So
-on macOS a dropped link isn't marked, and no press ends a mark (the user's
-own navigation still does). All of the macOS part is unchecked on a Mac.
+on macOS a dropped link isn't marked, and no press or key ends a mark (the
+user's own navigation still does). All of the macOS part is unchecked on a Mac.
 
 ```rust
 #[cfg(target_os = "macos")]
