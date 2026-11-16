@@ -96,6 +96,12 @@ What we changed, and why:
   `esports.|gg`, `(x.com` and an empty one (from `~,##.ad`), and one such
   line makes WebKit refuse the whole set, switching blocking off. Here that
   filter is unconvertible (`SiteNameWebKitCantRead`).
+- **A pattern that reduces to nothing means any address** (D125). A
+  pattern that is empty once its wildcards and a trailing `^` are dropped
+  (`^$image`, `*^`, `^*`) gets an empty `url-filter` from Brave, which WebKit
+  refuses, and with it the whole set. Here it is written as "any address"
+  (`^https?://` for HTTP and HTTPS), as a filter with no pattern already
+  is; see `url_filter`.
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -1786,7 +1792,11 @@ fn scheme(v: &NetworkFilter) -> Result<Scheme, Unconvertible> {
 The URL filter, from the pattern, the hostname, the anchors and the
 schemes. Only a pattern with neither a hostname nor a start anchor writes
 its scheme into the expression; a hostname's expression already matches
-any scheme.
+any scheme. A filter with no pattern matches any address of its schemes
+(`any_address`). So does one whose pattern is empty once its wildcards and
+a trailing `^` are dropped (`^$image`, `*^`): Brave writes it as an empty
+expression, which WebKit refuses, and with it the whole rule set; here it
+is "any address" too (D125).
 
 ```rust
 fn url_filter(v: &NetworkFilter) -> Result<String, Unconvertible> {
@@ -1823,14 +1833,22 @@ fn url_filter(v: &NetworkFilter) -> Result<String, Unconvertible> {
             url_filter
         }
         (None, Some(hostname)) => format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(hostname)),
-        (None, None) => match scheme {
-            Scheme::HttpAndHttps => "^https?://",
-            Scheme::Http => "^http://",
-            Scheme::Https => "^https://",
-            Scheme::WebSocket => "^wss?://",
-        }
-        .to_string(),
+        (None, None) => String::new(),
     })
+    .map(|url_filter| if url_filter.is_empty() { any_address(scheme).to_string() } else { url_filter })
+}
+```
+
+Any address of a filter's schemes.
+
+```rust
+fn any_address(scheme: Scheme) -> &'static str {
+    match scheme {
+        Scheme::HttpAndHttps => "^https?://",
+        Scheme::Http => "^http://",
+        Scheme::Https => "^https://",
+        Scheme::WebSocket => "^wss?://",
+    }
 }
 ```
 
