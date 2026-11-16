@@ -19,8 +19,9 @@ platform (D49). Each platform's document takes these in this order:
   sized inside it, the dimming of an unfocused view, and the divider
   between the two pages of a pair;
 - **building a content view**, with the engine's report of the main
-  frame's load where it gives one, and a new page's view built for the
-  page that opened it (`created`);
+  frame's load where it gives one, a new page's view built for the page
+  that opened it (`created`), and the anchoring script in the engine's
+  isolated world (D127);
 - which view was **clicked**, keeping the **focus** on one view, and
   refusing **drags** from outside a trusted view, or taking them natively
   on the launcher;
@@ -584,7 +585,8 @@ downloads to follow it for, `opener` for a new page a page opened (D126,
 below), and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
-in the navigator (`ui.md`). Last, clicks on the view are reported.
+in the navigator (`ui.md`). The platform also gives the view the anchoring
+script, in an isolated world (below). Last, clicks on the view are reported.
 
 ```rust
 pub fn build_content_view(
@@ -848,6 +850,185 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
             false
         }
     }
+}
+```
+
+### Keeping what's under the pointer still
+
+Pages that load in parts move what the user is about to click, sometimes
+on purpose, so that the click lands on an ad. WebKit's own scroll
+anchoring is experimental, private on macOS, and anchors to what WebKit
+picks rather than to the pointer, so the browser does it itself (D127,
+refined by D132: if the mouse isn't moving, neither is the thing it's on).
+While the pointer is over anything on a page, clickable or not, content
+added or resized above it scrolls the page by the same amount, and the
+thing stays where it was on screen. Inside a scrolling panel it stays
+still whichever changed: content changing above it inside the panel
+scrolls the panel, and content changing above the panel scrolls the page.
+An embedded frame is one thing on its page, so the frame stays still.
+Content below moves nothing, and the user's own scrolling is left alone.
+And a click lands only on what was under the pointer when it last moved
+(D135): if the page removed, replaced or wrapped that thing under a still
+pointer (a button swapped for an ad, with nothing moving), the click is
+ignored, and any movement of the pointer learns what is under it again,
+as does the user's own scrolling (D140). A legitimate change costs at most
+one more click.
+
+It is done by a small script of the browser's,
+`assets/content/anchoring.js`, which every content view runs in every
+frame, from the start of each document, never in a trusted view: the
+click guard in every frame, the anchoring in the top-level frame only. It
+runs in the engine's isolated world, not the page's: on Linux a named
+WebKitGTK script world, on macOS a named `WKContentWorld`. The two worlds
+share the DOM, and nothing else: the page's scripts can't see the
+script's names, and anything the page puts on `window` or on the DOM's
+prototypes (its own wrappers of `getBoundingClientRect` or `scrollBy`, say)
+isn't what the script calls. The script has no message handler and sends
+nothing to the browser; it only reads the page's layout, scrolls it, and
+stops pointer events. This is the one exception to D7's "nothing of ours
+in a web page", and the reason it is narrow.
+
+Every listener of the script's is on the window, in the capture phase, so
+it runs before any listener of the page's. A page that rewrites itself
+with `document.open()` takes those listeners away, and WebKit then runs the
+script afresh for the rewritten document, so the script needs nothing of
+its own for it (the anchoring scenario's runs after `document.open()` show
+it; a copy that put its listeners back as well made two copies anchor,
+scrolling twice as far).
+
+How the anchoring works, all of it on the engine's own callbacks, with no
+clock:
+
+- When the pointer reaches an element (`mouseover`), the script holds that
+  element, whatever it is (an `iframe` element included), and takes its
+  places: one for each scrolling element around it (an element whose
+  `overflow-y` lets it scroll: `auto`, `scroll`, `hidden` or `overlay`),
+  innermost first, and one for the page. Each place is where the element,
+  or the next scrolling element out that holds it, sits in that scroller's
+  content: its top less the scroller's, plus the scroller's own scroll
+  (for the page, its top in the viewport plus the window's scroll). A
+  scroll doesn't change that; a change of layout above it, inside that
+  scroller, does.
+- After any change to the page (a `MutationObserver` on the whole document,
+  called as soon as the script that made the change has finished, and so
+  before the engine draws the change), after any change of size of an
+  element before the held one (a `ResizeObserver` on every earlier sibling
+  of the element and of each of its ancestors, called after the engine
+  lays out and before it draws: a CSS transition or animation, a web font,
+  an image or video taking its size, none of which changes the DOM), and
+  after any resource of the page finishes loading, each scroller,
+  innermost first, is scrolled by as much as its place moved, and the
+  places are taken again. So a change inside a panel scrolls the panel,
+  and one above the panel scrolls the page. A change made in the page's
+  own `mouseover` of the element is caught the same way, since the places
+  were taken before the page's listener ran. The `ResizeObserver` watches
+  only what it hasn't yet, so its first call for each element, which it
+  always makes, comes once.
+- After any scroll, the page's or an element's, the places are taken
+  again, so no scroll is undone by the next change. When the pointer
+  leaves the page, or the held element is no longer in the page, nothing
+  is held.
+
+How the click guard works, by D140's one rule: what the user does (moving
+the pointer, scrolling with the wheel, the trackpad or the keys) just
+happens, and what is under the pointer is learned again after it; what
+the page does under a still pointer (inserting, resizing, swapping,
+wrapping, scrolling itself, rewriting its document) never gets a click
+through.
+
+- What is under the pointer is what was there when it last stopped
+  (D140). It is learned from the engine's `mouseover` and `mousemove`,
+  only when the pointer is at a new place on the screen (`screenX`,
+  `screenY`): the engine sends the same events at the same place after the
+  page changes or scrolls under a still pointer, and those teach nothing.
+- A document that hasn't had the pointer for a while learns only the
+  place from its next event, wherever that is, and has nothing under the
+  pointer until the pointer moves in it: when the pointer leaves it (a
+  `mouseout` with no `relatedTarget`, which also forgets what it had) or
+  goes into a frame of it, since it may be moved or put under the pointer
+  after the pointer stopped (a frame moved over the thing by CSS, a frame
+  swapped in). A frame starts that way. So does a page the engine runs the
+  script in again after `document.open()`: the script leaves a mark on its
+  world's window, which the rewrite keeps and the page can't see, and
+  finding it means a restart, not a load (the anchoring scenario's run
+  under a never-moving pointer fails without it). A top-level page that
+  has just loaded can't know where the pointer stopped, so its first event
+  stands in for the stop and teaches what it reports.
+- With the element the script keeps the links, buttons and forms it is
+  in (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
+  `summary`, `form`, itself among them): a page that wraps it in a new
+  link or form changes those.
+- The user's own action that moves things under a still pointer is a
+  scroll they start, a turn: a trusted `wheel` turn, or a scrolling key
+  (Page Up or Down, the arrows, Home, End, Space; not in a field, nor
+  Space on a button), that something it is over can take in its
+  direction (a scrolling element whose `overflow-x` or `overflow-y`, by
+  the turn's axis, lets it scroll, or the page, with room left and its
+  own overflow not `hidden` or `clip`), and that reaches the window
+  uncancelled. That is known only after the page's own listeners: a
+  listener the script adds while the event is in its capture phase runs
+  in the window's bubble phase after every one the page had, and looks
+  only at that event; a turn the page cancels, or hides from the window
+  (`stopPropagation`), starts nothing. The scroll begins with the first
+  `scroll` after the turn, and ends at the first `scrollend` after the
+  user's last turn (the Human's option B): what is under the pointer is
+  taken once, at the pointer's place (`elementFromPoint`), and nothing
+  stays open. A turn with no scroll yet is over at the user's next input
+  or the next `scrollend`. A move or a press during the scroll ends
+  nothing of it. A wheel turn that scrolls nothing teaches nothing, since
+  nothing moved; nor does a scroll the page makes itself.
+- A press, a release or a context menu from the pointer (`pointerdown`,
+  `mousedown`, `pointerup`, `mouseup`, `contextmenu`) lands only on that
+  element, still in the same links and buttons. A click (`click`,
+  `auxclick`, `dblclick`) lands only after a press that landed, on that
+  element or on the nearest element holding both its press and its
+  release (a drag can make that an ancestor). Anything else is stopped
+  before any listener of the page's, and its default action prevented, so
+  neither the page's handlers nor, say, a link run. A click from the
+  keyboard (`detail` 0) and the page's own untrusted events are left
+  alone.
+- A stopped press still gives the page user activation: the engine grants
+  it before any listener runs, and the anchoring scenario's first runs
+  showed a page reading `navigator.userActivation.isActive` and writing to
+  the clipboard after one. So each stopped event spends it: a detached
+  `input`'s `showPicker()` needs activation and uses it up, and shows
+  nothing, since the input is in no page. Spending it in a frame spends
+  it for the whole page.
+
+The costs: a click after anything the page did under a still pointer is
+stopped until the pointer moves; so is the first click in a document the
+pointer came into in a single motion (WebKit merges motions that come
+faster than the page takes them, so a quick move can arrive as one), and
+in a menu the page shows on hover under a still pointer, which takes one
+small move before a click; so does the click right after a quick series
+of wheel turns, since the engine can end one scroll of the series and go
+on with the next turn's after the `scrollend` that ended the user's. A
+turn the page hides from the window without cancelling it, which the
+engine still scrolls, also leaves the click after it waiting for a move. Between the user's turn and
+the first `scroll` after it, a scroll the page makes is taken as the
+user's; so is one the page makes during the user's scroll. And a change
+of an
+element's own link or handlers, with the element and its links, buttons
+and forms the same, still gets the click (the Human to rule).
+
+What it doesn't do, each left open: an element held when it is removed or
+replaced is let go for anchoring, not followed to what replaced it (D132
+leaves it open; D135's guard covers the click); what moves inside an
+embedded frame's own page is not anchored (D132 leaves it for later); and
+after a scroll the script holds whatever the engine's own pointer events
+next report, nothing more.
+
+`tests/no_timers.rs` reads the script, since it is built in with
+`include_bytes!` from this file. The isolated world's name is the same on
+both platforms.
+
+```rust
+const ANCHORING_WORLD: &str = "untitled-anchoring";
+```
+
+```rust
+fn anchoring_script() -> &'static str {
+    std::str::from_utf8(include_bytes!("../../assets/content/anchoring.js")).expect("the anchoring script is UTF-8")
 }
 ```
 

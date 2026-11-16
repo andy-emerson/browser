@@ -123,10 +123,13 @@ through which every navigation is checked, and wry's download hooks
 (`download_hooks`, under "Downloads"). The view is built, and our piece put
 in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
-window is heard (`on_close`), a new page's view as well.
+window is heard (`on_close`), a new page's view as well. Then the
+anchoring script is added (below), except to a new page's view, whose
+user content controller is its opener's.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
-(`ui.md`, B9).
+(`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
+(D127).
 
 A new page's view (`opener`, D126) is built on the configuration WebKit
 gave for it, as wry 0.57.1 needs for a view it hands back: it shares the
@@ -142,7 +145,10 @@ a copy of its preferences of its own before the view is built. Unchecked
 on a Mac: that the preferences are shared without this, whether WebKit
 takes the configuration back with other preferences, and
 whether the content rules, attached again to the user content controller
-the opener shares, are taken once.
+the opener shares, are taken once. The anchoring script (D127) is not
+added to a new page's view: that controller already holds it from the
+opener's view, and a second copy would run twice in every page of both
+views. Unchecked on a Mac too.
 
 ```rust
 pub fn build_content(
@@ -166,6 +172,9 @@ pub fn build_content(
     };
     let view = container.build(builder)?;
     front_delegates(&view, downloads);
+    if opener.is_none() {
+        add_anchoring(&view)?;
+    }
     Ok(view)
 }
 ```
@@ -176,6 +185,37 @@ itself, as wry hands it back. Unchecked on a Mac.
 ```rust
 pub fn created(view: &WebView) -> wry::NewWindowResponse {
     wry::NewWindowResponse::Create { webview: Retained::into_super(view.webview()) }
+}
+```
+
+The anchoring script is a `WKUserScript` added to the view's user content
+controller (`view.manager()`, wry's handle on it), in a named
+`WKContentWorld` (`worldWithName:`), which WebKit keeps apart from the
+page's world. It is injected at document start, in every frame (not for
+the main frame only: the click guard runs in each, and the script anchors
+only in the top-level frame). No script message handler is added, in that
+world or any other.
+
+Unchecked on a Mac: this code has not been compiled or run, and needs the
+`WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
+(`Cargo.toml`). The integration tests that check it are Linux's.
+
+```rust
+fn add_anchoring(view: &WebView) -> wry::Result<()> {
+    use objc2_web_kit::{WKContentWorld, WKUserScript, WKUserScriptInjectionTime};
+    let mtm = MainThreadMarker::new().ok_or(wry::Error::InitScriptError)?;
+    unsafe {
+        let world = WKContentWorld::worldWithName(&NSString::from_str(super::ANCHORING_WORLD), mtm);
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            mtm.alloc::<WKUserScript>(),
+            &NSString::from_str(super::anchoring_script()),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+            &world,
+        );
+        view.manager().addUserScript(&script);
+    }
+    Ok(())
 }
 ```
 

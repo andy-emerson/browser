@@ -28,6 +28,18 @@ BIND = os.environ.get("UB_TEST_BIND", "127.0.0.1")
 CERT = sys.argv[2] if len(sys.argv) > 2 else None
 KEY = sys.argv[3] if len(sys.argv) > 3 else None
 lock = threading.Lock()
+# Holds (/hold/<key>, /release/<key>): a page's request /hold/<key> is
+# answered once the harness asks for /release/<key> (before or after it), so
+# a page can act at a moment the harness chooses, as an event, with no timer
+# in the page. A hold not released within HOLD_FOR seconds is answered
+# "timeout" (the page then acts anyway; its reports show when).
+holds = {}
+HOLD_FOR = 120
+
+
+def hold_event(key):
+    with lock:
+        return holds.setdefault(key, threading.Event())
 
 PIXEL = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -599,6 +611,611 @@ else ask();
 }
 
 
+# The anchoring page (D127, M4 T15). /anchor?mode=<mode>&run=<run>: a long
+# page (5000 px) with, from the top: 150 px of space, a 50 px banner
+# (#banner), an empty slot (#slot), 50 px of space, a full-width button
+# 120 px tall (#b, at 250..370 px in the page), an empty slot (#after), and
+# the rest. What the page does, by mode:
+#   hover-insert  inserts a 300 px block (#ad) into #slot, above the button,
+#                 in the button's first mouseover itself (the attack: the
+#                 page moves the button as the pointer reaches it);
+#   ask-insert    the same insertion, once the harness releases the hold
+#                 /hold/<run>-act (see make_handler);
+#   ask-resize    the banner grows from 50 px to 350 px, on that release;
+#   ask-below     the 300 px block goes into #after, below the button, on it;
+#   ask-insert-in (the panel page) the block goes into #pslot, inside the
+#                 panel, above the button, on that release;
+#   ask-swap      (D135) the button is replaced, on that release, by a link
+#                 of the same size in the same place (#swap, to
+#                 /report/anc-nav?run=<run>): an ad swapped in under a still
+#                 pointer, with nothing moving;
+#   ask-none      nothing changes on that release;
+#   ask-swap-frame the button is replaced, on that release, by a same-origin
+#                 embedded frame of the same size whose whole body is a
+#                 link to /report/anc-nav?run=<run> with target=_top;
+#   ask-reopen    on that release the page rewrites itself with
+#                 document.open(), document.write(<this same page>),
+#                 document.close(); the script runs again on the same
+#                 window, now with mode=<then> (another mode of this list)
+#                 and its holds suffixed 2 (/hold/<run>-act2, ...), and
+#                 reports anc-ready again;
+#   ask-wrap      (D140) the button is wrapped, on that release, in a link
+#                 (#wrap, to /report/anc-nav?run=<run>): the same button,
+#                 now inside a link, under the still pointer;
+#   ask-pagescroll (D140) the page scrolls itself down by 300 px on that
+#                 release, so something else is under the still pointer;
+#   keys          as wheel, for a scroll made with the keyboard;
+#   type          (D140) a field (input#b) in the button's place: the first
+#                 letter typed into it shows a suggestion (#sugg) over it,
+#                 and the page reports anc-sugg;
+#   ask-cover     (D140) at load a frame whose body is a link sits below
+#                 the button (#ff, 370..490 px); on that release CSS moves it
+#                 over the button (absolute, z-index), under the still
+#                 pointer, with no change to the layout of the rest;
+#   ask-wrap-form (D140) the button is wrapped, on that release, in a GET
+#                 form to /report/anc-nav (its input run=<run>): the button
+#                 now submits it; a submit is made by the page once the
+#                 click's report is sent;
+#   ask-reopen with ad=1: the rewritten page has a link (#swap, to
+#                 anc-nav) in the button's place;
+#   ask-grow      the banner grows from 50 px to 350 px by a CSS transition
+#                 (0.3 s), with no change to the DOM after its start;
+#                 anc-settled comes two frames after its transitionend;
+#   wheel         nothing changes; on the release of /hold/<run>-measure the
+#                 page reports its state (anc-measure).
+# Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
+# the viewport, getBoundingClientRect>&sy=<scrollY>&...:
+#   anc-ready     once loaded (after the load event);
+#   anc-over      the button's first mouseover, measured before the page
+#                 changes anything, with the pointer's cx, cy (clientX, Y);
+#   anc-settled   two animation frames after the change (the first
+#                 requestAnimationFrame runs before the frame that lays the
+#                 change out, the second after it), with what=<mode>;
+#   anc-click     every click, in the capture phase, with on=<the target's
+#                 id, or its tag>, cx, cy, n=<clicks the page has seen,
+#                 this one included>, downs=<mousedowns seen>,
+#                 pdowns=<pointerdowns seen>, ups=<mouseups seen>,
+#                 ctx=<contextmenus seen>, act_before=<whether the page had
+#                 seen user activation (navigator.userActivation.isActive,
+#                 watched every animation frame) before its first
+#                 mousedown>; for a click in ask-swap-frame's frame, the
+#                 frame's events are counted the same, with on=inframe; a
+#                 click on a link is followed by the page itself (the top
+#                 window) once its report is sent;
+#   anc-nav       (not a report of the page's: the swapped-in link's target,
+#                 so a navigation to it is seen in the server's log);
+#   anc-scroll    every scroll event, numbered n;
+#   anc-scrollend every scrollend event, if the engine fires them;
+#   anc-measure   (wheel, keys) two frames after the release of
+#                 /hold/<run>-measure, with at=<the id or tag of the element
+#                 at the pointer's spot (900, 310), elementFromPoint>;
+#   anc-pmove     every mousemove the page itself gets, px=<clientX>;
+#   anc-keyup, anc-wheel: every keyup and wheel event the page gets;
+#   (anc-pmove also has n=<scroll events so far>;) with cw=1 the page
+#   cancels every wheel turn; with wide=1 the panel page's panel is 3000 px
+#   wide inside, with overflow-x hidden;
+#   anc-probe     on the release of /hold/<run>-probe: what the page can see
+#                 of a script of the browser's (below), as JSON in `seen`.
+# What anc-probe holds, every field read by the page's own copies of the
+# engine's functions, taken before anything else on the page ran:
+#   webkit        'webkit' in window, at the first line and at the probe
+#                 (a message handler is reached through window.webkit);
+#   win_new, win_keys_new, doc_new: the names on window
+#                 (Object.getOwnPropertyNames), its enumerable keys
+#                 (Object.keys) and the names on document, at the probe but
+#                 not at the page's first line;
+#   win_gone      names at the first line no longer there;
+#   frame_extra   names on window not on a same-origin about:blank iframe's
+#                 window made at the probe (a baseline the browser's script,
+#                 run in top-level pages, wouldn't touch), and frame_missing
+#                 the other way round;
+#   traps         the engine's functions a script in the page's own world
+#                 would use to read layout and scroll, each wrapped at the
+#                 first line so that any call not the page's own is counted
+#                 here by name (installed lists those wrapped; selftest
+#                 that a call through one is counted);
+#   dom           elements, the html, body and button's attributes, style
+#                 sheets and adopted sheets: as the page itself left them
+#                 (dom_ok), with what it found (dom).
+# The same page comes in four shapes (D132), each with #b at 250..370 px in
+# the page, unscrolled:
+#   /anchor        #b is a button;
+#   /anchor-text   #b is a plain div, nothing clickable (anything under the
+#                  pointer counts);
+#   /anchor-panel  #b is a button inside a scrolling panel (#panel, 300 px
+#                  tall at 200..500 px, overflow auto), after an empty slot
+#                  (#pslot) and 50 px of space; every report then also has
+#                  pt=<the panel's scrollTop>;
+#   /anchor-frame  #b is a same-origin embedded frame (srcdoc), whose own
+#                  document reports the first mouseover in it as anc-over
+#                  (cy in the top page's viewport) and every click in it as
+#                  anc-click with on=inframe, and every mousemove in it as
+#                  anc-fmove with fx=<clientX in the top page's viewport>,
+#                  through the page's
+#                  window.ancFrame (a name the probe would see, so the frame
+#                  shape isn't for the probe).
+ANCHOR_HEAD = """<!doctype html><title>anchor</title>
+<script>
+(() => {
+const first = { win: Object.getOwnPropertyNames(window), keys: Object.keys(window),
+  doc: Object.getOwnPropertyNames(document), webkit: 'webkit' in window };
+const q = new URLSearchParams(location.search);
+// After ask-reopen's document.open(), this same script runs again in the
+// rewritten document, on the same window: it then takes its mode from
+// `then` and suffixes its holds with 2.
+const again = window.ancAgain === true;
+const mode = again ? (q.get('then') || '') : (q.get('mode') || ''), run = q.get('run') || '';
+const sfx = again ? '2' : '';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
+  gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
+  json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys,
+  efp: Document.prototype.elementFromPoint };
+const traps = {}, installed = [];
+const hit = (n) => { traps[n] = (traps[n] || 0) + 1; };
+const owner = (o, p) => { while (o && !Object.prototype.hasOwnProperty.call(o, p)) o = Object.getPrototypeOf(o); return o; };
+const method = (o, p, label) => {
+  const at = owner(o, p); if (!at) return;
+  const d = Object.getOwnPropertyDescriptor(at, p); if (!d || typeof d.value !== 'function' || !d.configurable) return;
+  const orig = d.value;
+  Object.defineProperty(at, p, { ...d, value: function (...a) { hit(label); return orig.apply(this, a); } });
+  installed.push(label);
+};
+const accessor = (o, p, label) => {
+  const at = owner(o, p); if (!at) return null;
+  const d = Object.getOwnPropertyDescriptor(at, p); if (!d || !d.get || !d.configurable) return null;
+  const nd = { ...d, get: function () { hit(label + '.get'); return d.get.call(this); } };
+  if (d.set) nd.set = function (v) { hit(label + '.set'); return d.set.call(this, v); };
+  Object.defineProperty(at, p, nd);
+  installed.push(label);
+  return d.get;
+};
+const ctor = (p) => {
+  const C = window[p]; if (typeof C !== 'function') return;
+  const W = new Proxy(C, { construct(t, a, nt) { hit(p); return Reflect.construct(t, a, nt); } });
+  const d = Object.getOwnPropertyDescriptor(window, p);
+  if (d && d.configurable) { Object.defineProperty(window, p, { ...d, value: W }); installed.push(p); }
+};
+const stGet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get;
+const syGet = accessor(window, 'scrollY', 'scrollY');
+const sy = () => syGet ? syGet.call(window) : document.documentElement.scrollTop;
+for (const p of ['scrollTo', 'scrollBy', 'scroll', 'requestAnimationFrame', 'getComputedStyle'])
+  method(window, p, 'window.' + p);
+for (const p of ['getBoundingClientRect', 'getClientRects', 'scrollIntoView', 'scrollTo', 'scrollBy', 'scroll'])
+  method(Element.prototype, p, 'Element.' + p);
+for (const p of ['elementFromPoint', 'elementsFromPoint', 'caretPositionFromPoint', 'caretRangeFromPoint'])
+  method(Document.prototype, p, 'Document.' + p);
+method(EventTarget.prototype, 'addEventListener', 'addEventListener');
+for (const p of ['scrollTop', 'scrollLeft', 'scrollHeight', 'clientHeight']) accessor(Element.prototype, p, 'Element.' + p);
+for (const p of ['offsetTop', 'offsetHeight', 'offsetParent']) accessor(HTMLElement.prototype, p, 'HTMLElement.' + p);
+accessor(window, 'pageYOffset', 'pageYOffset');
+accessor(window, 'scrollX', 'scrollX');
+accessor(Document.prototype, 'scrollingElement', 'scrollingElement');
+for (const p of ['ResizeObserver', 'MutationObserver', 'IntersectionObserver']) ctor(p);
+
+const on = (t, e, f, o) => F.add.call(t, e, f, o);
+const btn = () => document.getElementById('b');
+const shown = () => btn() || document.getElementById('swap');
+const top = () => shown() ? Math.round(F.gbcr.call(shown()).top * 100) / 100 : '';
+const panel = () => document.getElementById('panel');
+const pt = () => panel() ? { pt: stGet.call(panel()) } : {};
+const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
+  ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
+const frames = (f) => F.raf(() => F.raf(f));
+const hold = (name) => F.fetch('/hold/' + run + '-' + name + sfx).then((r) => r.text());
+// A frame's document whose whole body is a link to anc-nav (target=_top),
+// passing its presses, clicks and moves to the page's ancFrame.
+const linkFrame = () => "<body style='margin: 0'><a href='/report/anc-nav?run=" + encodeURIComponent(run)
+  + "' target='_top' style='display: block; height: 120px; background: #f0f'>ad</a><script>"
+  + "for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu', 'click']) "
+  + "document.addEventListener(t, (e) => parent.ancFrame(e.type, e), true);"
+  + "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);</scr" + "ipt></body>";
+const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
+const change = () => {
+  if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
+  else if (mode === 'ask-resize') document.getElementById('banner').style.height = '350px';
+  else if (mode === 'ask-below') document.getElementById('after').appendChild(block());
+  else if (mode === 'ask-insert-in') document.getElementById('pslot').appendChild(block());
+  else if (mode === 'ask-swap') {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
+    btn().replaceWith(a);
+  } else if (mode === 'ask-swap-frame') {
+    window.ancFrame = (what, e) => {
+      const r = F.gbcr.call(shown());
+      if (what === 'click') follow(e, clicked(e, 'inframe', e.clientX + r.left, e.clientY + r.top));
+      else if (what === 'move') report('fmove', { fx: e.clientX + r.left });
+      else count(what);
+    };
+    const f = document.createElement('iframe');
+    f.id = 'swap';
+    f.srcdoc = linkFrame();
+    btn().replaceWith(f);
+  } else if (mode === 'ask-reopen') {
+    F.fetch(location.href).then((r) => r.text()).then((html) => {
+      window.ancAgain = true;
+      // With ad=1 the rewritten page has, in the button's place, a link of
+      // the same size (#swap, to anc-nav): the page swaps it in by
+      // rewriting itself under the still pointer.
+      // (The button's markup is written in two parts here, so that this
+      // script's own text doesn't hold it and isn't what is replaced.)
+      if (q.get('ad')) html = html.replace('<button id="b">' + 'button</button>',
+        '<a id="swap" href="/report/anc-nav?run=' + encodeURIComponent(run) + '">ad</a>');
+      document.open();
+      document.write(html);
+      document.close();
+    });
+    return;
+  } else if (mode === 'ask-cover') {
+    document.getElementById('ff').style.cssText =
+      'position: absolute; left: 0; top: 250px; width: 100%; height: 120px; border: 0; z-index: 10';
+  } else if (mode === 'ask-wrap-form') {
+    const b = btn(), f = document.createElement('form');
+    f.id = 'wrap'; f.method = 'get'; f.action = '/report/anc-nav';
+    const i = document.createElement('input');
+    i.type = 'hidden'; i.name = 'run'; i.value = run;
+    f.appendChild(i);
+    b.replaceWith(f);
+    f.appendChild(b);
+  } else if (mode === 'ask-wrap') {
+    const b = btn(), a = document.createElement('a');
+    a.id = 'wrap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run);
+    b.replaceWith(a);
+    a.appendChild(b);
+  } else if (mode === 'ask-pagescroll') {
+    window.scrollBy({ top: 300, left: 0, behavior: 'instant' });
+  } else if (mode === 'ask-grow') {
+    const banner = document.getElementById('banner');
+    banner.style.transition = 'height 0.3s linear';
+    F.gbcr.call(banner);
+    on(banner, 'transitionend', () => frames(() => report('settled', { what: mode })));
+    banner.style.height = '350px';
+    return;
+  }
+  frames(() => report('settled', { what: mode }));
+};
+const dom = () => {
+  const attrs = (el) => Array.from(el.attributes, (a) => a.name + '=' + a.value).join(' ');
+  return { elements: document.getElementsByTagName('*').length, html: attrs(document.documentElement),
+    body: attrs(document.body), button: btn() ? attrs(btn()) : '', sheets: document.styleSheets.length,
+    adopted: (document.adoptedStyleSheets || []).length };
+};
+const probe = () => {
+  // The traps' own control: a call through the wrapped function is counted
+  // (and then taken off again).
+  const was = traps['Element.getBoundingClientRect'] || 0;
+  document.body.getBoundingClientRect();
+  const selftest = (traps['Element.getBoundingClientRect'] || 0) === was + 1;
+  if (was) traps['Element.getBoundingClientRect'] = was; else delete traps['Element.getBoundingClientRect'];
+  const now = F.gopn(window), keys = F.keysOf(window), doc = F.gopn(document);
+  const f = document.createElement('iframe');
+  document.body.appendChild(f);
+  const fw = F.gopn(f.contentWindow);
+  f.remove();
+  const d = dom();
+  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0 : 1;
+  const want = { elements: built.elements + added, html: built.html, body: built.body,
+    button: built.button, sheets: built.sheets, adopted: built.adopted };
+  const seen = {
+    webkit: [first.webkit, 'webkit' in window],
+    win_new: now.filter((n) => !first.win.includes(n)), win_gone: first.win.filter((n) => !now.includes(n)),
+    win_keys_new: keys.filter((n) => !first.keys.includes(n)), doc_new: doc.filter((n) => !first.doc.includes(n)),
+    frame_extra: now.filter((n) => !fw.includes(n)), frame_missing: fw.filter((n) => !now.includes(n)),
+    traps, installed, selftest, dom: d, dom_ok: F.json(d) === F.json(want),
+  };
+  report('probe', { seen: F.json(seen) });
+};
+let built = null, overs = 0, scrolls = 0;
+const over = (cx, cy) => {
+  if (overs++) return;
+  report('over', { cx, cy });
+  if (mode === 'hover-insert') change();
+};
+if (location.pathname === '/anchor-frame') {
+  window.ancFrame = (what, e) => {
+    const r = F.gbcr.call(btn());
+    if (what === 'over') over(e.clientX + r.left, e.clientY + r.top);
+    else if (what === 'move') report('fmove', { fx: e.clientX + r.left });
+    else report('click', { on: 'inframe', cx: e.clientX + r.left, cy: e.clientY + r.top });
+  };
+}
+on(document, 'DOMContentLoaded', () => {
+  built = dom();
+  if (mode === 'type') {
+    // A field in the button's place; the first letter typed into it shows
+    // a suggestion (#sugg) over it, under the still pointer.
+    const field = document.createElement('input');
+    field.id = 'b';
+    btn().replaceWith(field);
+    on(field, 'input', () => {
+      if (document.getElementById('sugg')) return;
+      const d = document.createElement('div');
+      d.id = 'sugg';
+      d.style.cssText = 'position: absolute; left: 0; top: 250px; width: 100%; height: 120px; background: #ff0; z-index: 10';
+      document.body.appendChild(d);
+      report('sugg');
+    });
+    built = dom();
+  }
+  if (btn()) on(btn(), 'mouseover', (e) => over(e.clientX, e.clientY));
+  // wide=1 (the panel page): the panel's content is 3000 px wide and its
+  // overflow-x hidden, so a sideways wheel turn can't scroll it, though
+  // its overflow-y is auto and it has room sideways.
+  if (q.get('wide') && panel()) {
+    panel().style.overflowX = 'hidden';
+    const w = document.createElement('div');
+    w.style.cssText = 'width: 3000px; height: 1px';
+    panel().appendChild(w);
+  }
+  if (mode === 'ask-cover') {
+    // A frame below the button, at 370..490 px in the page, whose whole
+    // body is a link (to anc-nav, target=_top); its events are counted
+    // as the swapped frame's are (ancFrame), and its moves reported.
+    window.ancFrame = (what, e) => {
+      const r = F.gbcr.call(document.getElementById('ff'));
+      if (what === 'click') follow(e, clicked(e, 'inframe', e.clientX + r.left, e.clientY + r.top));
+      else if (what === 'move') report('fmove', { fx: e.clientX + r.left, fy: e.clientY + r.top });
+      else count(what);
+    };
+    const f = document.createElement('iframe');
+    f.id = 'ff';
+    f.style.cssText = 'display: block; width: 100%; height: 120px; border: 0';
+    f.srcdoc = linkFrame();
+    document.getElementById('after').appendChild(f);
+  }
+});
+// What the page (or a frame of its, through ancFrame) has seen of presses,
+// and, at its first mousedown, whether it had seen user activation before
+// it (its own loop of animation frames watches navigator.userActivation).
+let clicks = 0, downs = 0, pdowns = 0, ups = 0, ctx = 0, everActive = false, actBefore = null;
+const watchActivation = () => {
+  if (navigator.userActivation && navigator.userActivation.isActive) everActive = true;
+  F.raf(watchActivation);
+};
+F.raf(watchActivation);
+const count = (type) => {
+  if (type === 'mousedown') { if (!downs++) actBefore = everActive; }
+  else if (type === 'pointerdown') pdowns++;
+  else if (type === 'mouseup') ups++;
+  else if (type === 'contextmenu') ctx++;
+};
+const clicked = (e, onWhat, cx, cy) => report('click', { on: onWhat, cx, cy, n: ++clicks, downs, pdowns, ups, ctx,
+  act_before: actBefore });
+// A click on a link is reported before the link is followed: the page
+// follows it itself once the report is sent, so the server always has the
+// report first (a navigation the engine made at once would race it).
+let lastSent = Promise.resolve();
+const follow = (e, sent) => {
+  lastSent = sent;
+  const a = e.target.closest && e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  sent.then(() => { window.top.location.href = a.href; });
+};
+// A form is submitted the same way: once the click's report is sent.
+on(document, 'submit', (e) => {
+  e.preventDefault();
+  const f = e.target;
+  lastSent.then(() => f.submit());
+}, true);
+for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu']) on(document, t, (e) => count(e.type), true);
+on(document, 'click', (e) => follow(e, clicked(e, e.target.id || e.target.tagName, e.clientX, e.clientY)), true);
+on(window, 'scroll', () => report('scroll', { n: ++scrolls }));
+on(window, 'mousemove', (e) => report('pmove', { px: e.clientX, n: scrolls }), true);
+// cw=1: the page cancels every wheel turn (a listener that isn't passive).
+if (q.get('cw')) on(window, 'wheel', (e) => e.preventDefault(), { passive: false });
+on(window, 'keyup', () => report('keyup'), true);
+on(window, 'wheel', () => report('wheel'), true);
+on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
+on(window, 'load', () => {
+  report('ready');
+  if (mode.startsWith('ask-')) hold('act').then(change);
+  if (mode === 'wheel' || mode === 'keys') hold('measure').then(() => frames(() => {
+    const at = F.efp.call(document, 900, 310);
+    report('measure', { n: scrolls, at: at ? (at.id || at.tagName) : '' });
+  }));
+  hold('probe').then(probe);
+});
+})();
+</script>
+<style>
+html, body { margin: 0; }
+body { height: 5000px; background: #fff; font: 16px sans-serif; }
+#banner { height: 50px; background: #0cc; }
+.blk { height: 300px; background: #f0f; }
+#b, #swap { display: block; width: 100%; height: 120px; margin: 0; border: 0; padding: 0; background: #0c0; }
+#swap { background: #f0f; }
+#panel { height: 300px; overflow: auto; }
+.stripe { height: 100px; }
+</style>
+"""
+ANCHOR_TOP = """<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
+# The rest of the page: 40 stripes 100 px tall (#s0..#s39), so that a
+# scroll puts a different element under the pointer.
+ANCHOR_REST = ("""<div id="after"></div>
+<p>The rest of a long page.</p>""" + "".join(f'<div id="s{i}" class="stripe"></div>' for i in range(40)) + "</body>")
+ANCHOR_FRAME_DOC = ("<body style='margin: 0; height: 120px; background: #c0c'><script>"
+                    "document.addEventListener('mouseover', (e) => parent.ancFrame('over', e), true);"
+                    "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);"
+                    "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);"
+                    "</script></body>")
+PAGES["/anchor"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><button id="b">button</button>' + ANCHOR_REST
+PAGES["/anchor-text"] = ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><div id="b">text</div>' + ANCHOR_REST
+PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="pslot"></div><div style="height: 50px"></div>'
+                          '<button id="b">button</button><div style="height: 2000px"></div></div>' + ANCHOR_REST)
+PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
+                          + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
+
+
+# The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The
+# page fetches the browser's own script (/anchor-src, served from
+# assets/content/anchoring.js) and runs it, in the page's world, against a
+# stand-in window and document (each scenario a fresh copy), with stand-in
+# events: for sequences real input can't make happen (WebKit gives the page
+# no pointer motion while a wheel scroll it runs goes on). An event goes to
+# the script's capture listeners, then to the "page" (a function that may
+# cancel it, or stop it: stopPropagation keeps it from the window's
+# other listeners), then to its other listeners, as on the window. Each
+# scenario's result is whether a press (pointerdown, mousedown, pointerup,
+# mouseup, click) on the given element went through all of it unstopped;
+# reported as anc-sim, seen=<JSON of the results by scenario>.
+PAGES["/anchor-sim"] = """<!doctype html><title>anchor sim</title><script>
+(async () => {
+const run = new URLSearchParams(location.search).get('run');
+const src = await (await fetch('/anchor-src')).text();
+class El {
+  constructor(tag, parent, style) {
+    Object.assign(this, { localName: tag, tagName: tag.toUpperCase(), parentElement: parent || null, children: [],
+      style: style || {}, scrollTop: 0, scrollLeft: 0, scrollHeight: 100, scrollWidth: 100, clientHeight: 100,
+      clientWidth: 100, top: 0, isConnected: true });
+    if (parent) parent.children.push(this);
+  }
+  closest(sel) {
+    const tags = sel.split(',').map((t) => t.trim());
+    for (let e = this; e; e = e.parentElement) if (tags.includes(e.localName)) return e;
+    return null;
+  }
+  contains(o) { for (let e = o; e; e = e.parentElement) if (e === this) return true; return false; }
+  getBoundingClientRect() { return { top: this.top, left: 0 }; }
+  get previousElementSibling() {
+    const c = this.parentElement ? this.parentElement.children : [];
+    const i = c.indexOf(this);
+    return i > 0 ? c[i - 1] : null;
+  }
+}
+class Other {}
+const env = () => {
+  const listeners = [];
+  const html = new El('html'), body = new El('body', html);
+  const win = { scrollY: 0, scrollX: 0, innerHeight: 600, innerWidth: 1200, scrollBy() {},
+    addEventListener(type, fn, o) {
+      const capture = o === true || !!(o && o.capture);
+      if (!listeners.some(([t, f, c]) => t === type && f === fn && c === capture)) listeners.push([type, fn, capture]);
+    } };
+  win.top = win;
+  let at = null;
+  const doc = { documentElement: html, body, scrollingElement: { scrollHeight: 5000, scrollWidth: 1200 },
+    createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at };
+  const style = (el) => ({ overflowY: el.style.overflowY || 'visible', overflowX: el.style.overflowX || 'visible' });
+  class Observer { observe() {} unobserve() {} }
+  new Function('window', 'document', 'getComputedStyle', 'Element', 'HTMLIFrameElement', 'HTMLFrameElement',
+    'HTMLObjectElement', 'HTMLEmbedElement', 'MutationObserver', 'ResizeObserver', src)(
+    win, doc, style, El, Other, Other, Other, Other, Observer, Observer);
+  const fire = (type, o, page) => {
+    const e = Object.assign({ type, isTrusted: true, detail: 1, screenX: 900, screenY: 354, clientX: 900, clientY: 310,
+      deltaX: 0, deltaY: 0, relatedTarget: null, defaultPrevented: false, stopped: false, target: body }, o);
+    e.preventDefault = () => { e.defaultPrevented = true; };
+    e.stopImmediatePropagation = () => { e.stopped = true; };
+    e.stopPropagation = () => { e.held = true; };
+    for (const [t, f, c] of listeners.slice()) if (t === type && c && !e.stopped) f(e);
+    if (page && !e.stopped) page(e);
+    for (const [t, f, c] of listeners.slice()) if (t === type && !c && !e.stopped && !e.held) f(e);
+    return e;
+  };
+  const point = (el, x) => {
+    fire('mouseover', { target: el, screenX: x || 900, clientX: x || 900 });
+    fire('mousemove', { target: el, screenX: x || 900, clientX: x || 900 });
+  };
+  const press = (el, x) => !['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']
+    .some((type) => fire(type, { target: el, screenX: x || 900, clientX: x || 900 }).stopped);
+  const scrolled = (el, y) => { at = el; win.scrollY = y; fire('scroll', {}); };
+  return { body, win, fire, point, press, scrolled, el: (tag, parent, st) => new El(tag, parent || body, st),
+    set at(v) { at = v; } };
+};
+const results = {};
+const scenario = (name, f) => { try { results[name] = f(); } catch (err) { results[name] = 'error: ' + err; } };
+// The user's wheel scroll from A to B; with `move`, a 1 px move during it.
+const userScroll = (s, A, B, move) => {
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  s.scrolled(A, 100);
+  if (move) s.point(A, 901);
+  s.scrolled(B, 300);
+  s.fire('scrollend', {});
+  s.point(B, move ? 901 : 900);
+};
+// The page scrolls itself, putting C under the still pointer at x.
+const pageScroll = (s, C, x) => { s.scrolled(C, 600); s.fire('scrollend', {}); s.point(C, x); };
+scenario('wheel_relearns', () => { const s = env(), A = s.el('div'), B = s.el('div'); userScroll(s, A, B); return s.press(B); });
+scenario('move_during_scroll_relearns', () => {
+  const s = env(), A = s.el('div'), B = s.el('div');
+  userScroll(s, A, B, true);
+  return s.press(B, 901);
+});
+scenario('move_during_scroll_then_key_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), B = s.el('div'), C = s.el('div');
+  userScroll(s, A, B, true);
+  s.fire('keydown', { key: 'a' });
+  s.fire('keyup', { key: 'a' });
+  pageScroll(s, C, 901);
+  return s.press(C, 901);
+});
+scenario('cancelled_wheel_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), C = s.el('div');
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 }, (e) => e.preventDefault());
+  pageScroll(s, C);
+  return s.press(C);
+});
+scenario('key_held_through_page_scroll', () => {
+  const s = env(), A = s.el('div'), C = s.el('div');
+  s.at = A; s.point(A);
+  s.fire('keydown', { key: 'a' });
+  s.scrolled(C, 300);
+  s.fire('scrollend', {});
+  s.fire('keyup', { key: 'a' });
+  s.point(C);
+  return s.press(C);
+});
+const sideways = (overflowX) => {
+  const s = env(), P = s.el('div', null, { overflowY: 'auto', overflowX }), A = s.el('div', P), B = s.el('div'), C = s.el('div');
+  P.scrollWidth = 3000; P.clientWidth = 1000;
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaX: 100 });
+  if (overflowX === 'auto') { s.scrolled(B, 0); s.fire('scrollend', {}); s.point(B); return s.press(B); }
+  pageScroll(s, C);
+  return s.press(C);
+};
+scenario('sideways_can', () => sideways('auto'));
+scenario('sideways_cannot', () => sideways('hidden'));
+// The review's three (round 6): a turn during the user's scroll leaves
+// nothing open after its scrollend; a page that cancels a turn and hides
+// it (stopPropagation, or stopImmediatePropagation) from the window's
+// bubble phase; a turn on a page whose scrolling is locked (overflow
+// hidden on html). Each followed by the page's own scroll.
+scenario('mid_scroll_turn_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), B = s.el('div'), C = s.el('div');
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  s.scrolled(A, 100);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  s.scrolled(B, 300);
+  s.fire('scrollend', {});
+  s.point(B);
+  pageScroll(s, C);
+  return s.press(C);
+});
+for (const stop of ['stopPropagation', 'stopImmediatePropagation']) {
+  scenario('hidden_cancel_' + stop + '_then_page_scroll', () => {
+    const s = env(), A = s.el('div'), C = s.el('div');
+    s.at = A; s.point(A);
+    s.fire('wheel', { target: A, deltaY: 100 }, (e) => { e.preventDefault(); e[stop](); });
+    pageScroll(s, C);
+    return s.press(C);
+  });
+}
+scenario('locked_page_turn_then_page_scroll', () => {
+  const s = env(), A = s.el('div'), C = s.el('div');
+  s.body.parentElement.style.overflowY = 'hidden';
+  s.at = A; s.point(A);
+  s.fire('wheel', { target: A, deltaY: 100 });
+  pageScroll(s, C);
+  return s.press(C);
+});
+fetch('/report/anc-sim?' + new URLSearchParams({ run, seen: JSON.stringify(results) }));
+})();
+</script>"""
+
+
 # The public-to-local page: every kind of request a page makes on its own, to
 # every form of local address, over HTTPS (so mixed-content blocking, WebKit's,
 # can't be what refuses them), and the same kinds to a public server as the
@@ -695,6 +1312,14 @@ def make_handler(port):
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             path = self.path.split("?")[0]
+            if path.startswith("/hold/"):
+                released = hold_event(path[len("/hold/"):]).wait(HOLD_FOR)
+                self._send(200, "text/plain", b"go" if released else b"timeout")
+                return
+            if path.startswith("/release/"):
+                hold_event(path[len("/release/"):]).set()
+                self._send(200, "text/plain", b"released")
+                return
             if path == "/slow":
                 import time as _t
                 # The subject, not a wait: /slow is a response that takes 2 s,
@@ -792,6 +1417,11 @@ def make_handler(port):
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())
+            elif path == "/anchor-src":
+                # The browser's anchoring script, for /anchor-sim.
+                root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                with open(os.path.join(root, "assets", "content", "anchoring.js"), "rb") as f:
+                    self._send(200, "text/javascript", f.read())
             elif path in PAGES:
                 headers = {}
                 if path in COOKIE_SETTERS:
