@@ -2,7 +2,8 @@
 
 The tests of the UI part (`ui.md`), in the order of its sections: the
 navigator, the address field, the layout, the messages, the state sent to
-the views, the UI's state, the user's navigation, and the file. They are
+the views, the UI's state, the user's navigation, the file, and trust
+(written before its code, M4 T9). They are
 the body of the `tests` module inside `ui`, so `super::*` is the UI module,
 private items included.
 
@@ -3575,5 +3576,898 @@ fn a_failed_save_is_reported_once_and_tried_again() {
     assert!(matches!(file.save(&n), Saved::Written));
     assert_eq!(nav_text(&dir).unwrap(), n.to_toml());
     std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+## Trust
+
+These tests check the trust store (D106): which sites the user has moved
+from level 3 (untrusted, the default) to level 2 (trusted), kept by origin
+and saved in its own file, `trust.toml`, beside `navigator.toml`. They are
+written before the code (M4, T9), against the shape D111 sets:
+
+- `Trust` is the set of trusted origins. `Trust::new()` trusts nothing.
+  `Trust::origin_of(url)` is the origin a page's URL is trusted by: its
+  scheme, host and port, in the URL standard's ASCII serialisation
+  (`Url::origin().ascii_serialization()`: lower case, the host in
+  punycode, a default port left out), for `http` and `https` URLs only;
+  `None` for anything else (`file:`, `about:`, `data:`, text that isn't a
+  URL), which then has no toggle. `is_trusted(url)` says whether a URL's
+  origin is trusted. `toggle(url)` moves the URL's origin from untrusted to
+  trusted or back and returns the new state, or `None`, changing nothing,
+  for a URL with no origin.
+- The file: `version = 1`, then `trusted`, a list of origins as strings,
+  each as `origin_of` writes it; `trusted` may be left out, and is then
+  empty. `to_toml` writes it; the text depends only on which origins are
+  trusted, not on the order they were toggled in. `from_toml` reads it.
+  An entry that is an origin written another way (capitals, a trailing
+  `/`, the scheme's default port, a Unicode host) or repeated is tidied
+  quietly into the standard form: read as that origin, not damaged, and
+  written tidy by the next save (D111). Refused as `Damaged`: text that
+  isn't TOML, another version, an unknown key, an entry that isn't a
+  string, and an entry that isn't an origin at all: not `http` or `https`,
+  not a URL, or a URL with more than an origin (a path other than `/`, a
+  query, a fragment, a user name or password).
+- `TrustFile` reads and saves the file as `NavigatorFile` does the
+  navigator's (D31): `read(dir)` gives the file, the trust, and a
+  `SetAside` when a damaged file was renamed `trust.toml.damaged-<stamp>`
+  beside the new one; reading alone writes nothing, an untidy file
+  included. `save(&trust)` gives `Saved`, and writes only when the text
+  changed. Whether a save of an unchanged trust rewrites an untidy file is
+  left open; a save after a change writes the whole file tidy.
+- The bar's toggle message is `{"type":"toggle-trust"}`, with no fields:
+  the bar never names the origin; Rust toggles the focused page's.
+- The shield never hides (D121): with nothing to trust, the bar's state has
+  `trusted` `None`, and the shield is greyed out and can't be clicked.
+- A click just after a change can't trust (D130). `TrustHold` is when what
+  the address field shows last changed, as the bar drew it, by the
+  browser's one clock (`Clock`, `Moment`; D138). `sent(&state)` is told each
+  state sent to the bar and gives it its number; `shown(seq, now)` is the
+  bar confirming it has applied the state of that number (and so every one
+  before it); `forget()` is the bar's page starting again (`ready`), after
+  which the next state is a change. A change starts the hold only when the
+  bar confirms it, and until it does no click may trust. `may_trust(now)`
+  says whether a click arriving then may trust: only `TRUST_HOLD_MS` (500)
+  or more after the last confirmed change, with no change waiting. Only
+  changes the user didn't make there count (D140's spirit): what the field
+  shows (the address, and whether it is a terminal, the empty view or an
+  empty page) and a notice appearing, the same notice again included. The
+  user's own editing of the field, and a notice the user's action hides,
+  are not told at all. `shown_url()` is the address the bar last confirmed,
+  the only one a click may toggle. Untrusting is never held; that is
+  main's to apply, and the integration scenario `trust-hold` checks it.
+- `Clock` is the one place the shipped browser reads a clock
+  (`tests/no_timers.rs`): `Clock::now()` is a `Moment` on the steady
+  clock; `Moment::millis_since` compares two, counting a later one as none;
+  `Moment::plus_millis` makes one later, for the tests and the clock hook;
+  `Clock::unix_nanos()` and `Clock::unix_secs()` are wall-clock stamps.
+
+The integration scenarios `trust-focus`, `trust-relaunch`,
+`trust-damaged` and `trust-hold` check the same through main.
+
+### Fixtures
+
+The URLs the tests trust: a public site with a path, query and fragment, a
+local app on a port, and the same local app by its address.
+
+```rust
+const SITE: &str = "https://site.example/a/b?c=d#e";
+```
+
+```rust
+const LOCAL_APP: &str = "http://localhost:5173/app";
+```
+
+```rust
+const LOCAL_IP: &str = "http://127.0.0.1:5173/app";
+```
+
+`trusted_list` is what a trust file's text holds: its version and its
+`trusted` origins, sorted, read with the TOML parser itself rather than
+`from_toml`, so a test can check what was written without trusting the
+reader under test.
+
+```rust
+fn trusted_list(text: &str) -> (i64, Vec<String>) {
+    let table: toml::Table = toml::from_str(text).unwrap_or_else(|e| panic!("{e} in\n{text}"));
+    let version = table.get("version").and_then(toml::Value::as_integer).expect("a version");
+    let mut origins: Vec<String> = match table.get("trusted") {
+        None => Vec::new(),
+        Some(v) => v.as_array().expect("trusted is a list").iter().map(|o| o.as_str().expect("an origin").to_string()).collect(),
+    };
+    origins.sort();
+    (version, origins)
+}
+```
+
+### Nothing is trusted unless the user puts it there
+
+A new store trusts nothing: not a public site, and not a local app, by
+name or address, plain HTTP or not (D106: local apps are level 3 by
+default). This fails if anything is trusted by default.
+
+```rust
+#[test]
+fn nothing_is_trusted_by_default() {
+    let t = Trust::new();
+    for url in [SITE, LOCAL_APP, LOCAL_IP, "http://[::1]:8080/", "https://localhost/", "http://192.168.1.2/", "file:///tmp/a.html"] {
+        assert!(!t.is_trusted(url), "{url}");
+    }
+    assert_eq!(trusted_list(&t.to_toml()), (1, vec![]));
+}
+```
+
+### Trust is by origin
+
+A URL's origin is its scheme, host and port, written as the URL standard
+writes it: no path, query, fragment or user name; lower case; the host in
+punycode; the scheme's default port left out. This fails if the key keeps
+more than the origin, or two spellings of one origin give two keys.
+
+```rust
+#[test]
+fn the_origin_is_scheme_host_and_port() {
+    let cases = [
+        (SITE, "https://site.example"),
+        ("https://site.example", "https://site.example"),
+        ("https://site.example:443/", "https://site.example"),
+        ("HTTPS://Site.EXAMPLE/x", "https://site.example"),
+        ("https://user:secret@site.example/", "https://site.example"),
+        ("https://site.example:8443/", "https://site.example:8443"),
+        ("http://site.example/", "http://site.example"),
+        ("http://site.example:80/", "http://site.example"),
+        ("https://bücher.example/", "https://xn--bcher-kva.example"),
+        (LOCAL_APP, "http://localhost:5173"),
+        (LOCAL_IP, "http://127.0.0.1:5173"),
+        ("http://[::1]:8080/", "http://[::1]:8080"),
+    ];
+    for (url, origin) in cases {
+        assert_eq!(Trust::origin_of(url).as_deref(), Some(origin), "{url}");
+    }
+}
+```
+
+A page with no origin to trust has no key, so it gets no toggle: a local
+file, a blank or data page, a script URL, nothing, and text that isn't a
+URL. This fails if any of them can be trusted.
+
+```rust
+#[test]
+fn a_url_without_an_origin_has_none() {
+    for url in ["", "about:blank", "file:///tmp/a.html", "data:text/html,hi", "javascript:alert(1)", "not a url", "site.example"] {
+        assert_eq!(Trust::origin_of(url), None, "{url}");
+    }
+}
+```
+
+Toggling trusts the URL's whole origin, so another page of the same site
+is trusted too, and nothing else is: not the same host on another port or
+scheme, not a subdomain, not the parent domain. Toggling again, from any
+page of the site, untrusts it. Each toggle returns the new state. This
+fails if trust is kept by URL, by host alone, or by domain.
+
+```rust
+#[test]
+fn toggling_trusts_and_untrusts_the_whole_origin() {
+    let mut t = Trust::new();
+    assert_eq!(t.toggle(SITE), Some(true));
+    assert!(t.is_trusted(SITE) && t.is_trusted("https://site.example/other") && t.is_trusted("https://SITE.example:443/"));
+    for other in ["http://site.example/", "https://site.example:8443/", "https://www.site.example/", "https://example/", "https://other.example/"] {
+        assert!(!t.is_trusted(other), "{other}");
+    }
+    assert_eq!(t.toggle("https://site.example/other?x"), Some(false));
+    assert!(!t.is_trusted(SITE));
+    assert_eq!(trusted_list(&t.to_toml()), (1, vec![]));
+}
+```
+
+A local app is trusted only when the user toggles it, and then only on its
+own origin: by name and by address are two origins. This fails if trusting
+one trusts the other, or local apps share one key.
+
+```rust
+#[test]
+fn a_local_app_is_trusted_only_on_its_own_origin() {
+    let mut t = Trust::new();
+    assert_eq!(t.toggle(LOCAL_APP), Some(true));
+    assert!(t.is_trusted("http://localhost:5173/other"));
+    assert!(!t.is_trusted(LOCAL_IP) && !t.is_trusted("http://localhost:3000/") && !t.is_trusted("https://localhost:5173/"));
+}
+```
+
+A toggle of a URL with no origin changes nothing and says so. This fails
+if a page with no toggle can still change what is trusted.
+
+```rust
+#[test]
+fn a_toggle_without_an_origin_changes_nothing() {
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    let text = t.to_toml();
+    for url in ["", "about:blank", "file:///tmp/a.html", "not a url"] {
+        assert_eq!(t.toggle(url), None, "{url}");
+        assert_eq!(t.to_toml(), text, "{url}");
+    }
+}
+```
+
+### The file
+
+What is written is the version and the trusted origins, each as
+`origin_of` writes it, and it reads back to the same trust. This fails if
+the file holds URLs rather than origins, or drops or adds one.
+
+```rust
+#[test]
+fn the_trusted_origins_survive_the_file() {
+    let mut t = Trust::new();
+    for url in [SITE, LOCAL_APP, "https://site.example:8443/x"] {
+        t.toggle(url);
+    }
+    let text = t.to_toml();
+    let want = vec!["http://localhost:5173".to_string(), "https://site.example".into(), "https://site.example:8443".into()];
+    assert_eq!(trusted_list(&text), (1, want));
+    let again = Trust::from_toml(&text).unwrap_or_else(|e| panic!("{e:?} reading\n{text}"));
+    assert!(again.is_trusted(SITE) && again.is_trusted(LOCAL_APP) && again.is_trusted("https://site.example:8443/"));
+    assert!(!again.is_trusted(LOCAL_IP));
+    assert_eq!(again.to_toml(), text);
+}
+```
+
+The text depends only on which origins are trusted: toggled in another
+order, or trusted, untrusted and trusted again, it is the same. Main saves
+when the text changes, so this is what keeps an unchanged trust from being
+rewritten. This fails if the order of toggles reaches the file.
+
+```rust
+#[test]
+fn the_text_depends_only_on_what_is_trusted() {
+    let mut a = Trust::new();
+    for url in [SITE, LOCAL_APP, LOCAL_IP] {
+        a.toggle(url);
+    }
+    let mut b = Trust::new();
+    for url in [LOCAL_IP, SITE, LOCAL_APP, SITE, SITE] {
+        b.toggle(url);
+    }
+    assert_eq!(a.to_toml(), b.to_toml());
+    assert_ne!(a.to_toml(), Trust::new().to_toml());
+}
+```
+
+A file written by hand in the proposed shape reads: two origins, and a
+file of only the version, which trusts nothing. This fails if the format
+drifts from the shape above, and is the positive control for the next
+test.
+
+```rust
+#[test]
+fn a_hand_written_trust_file_reads() {
+    let t = Trust::from_toml("version = 1\ntrusted = [\"https://site.example\", \"http://localhost:5173\"]\n").unwrap();
+    assert!(t.is_trusted(SITE) && t.is_trusted(LOCAL_APP) && !t.is_trusted(LOCAL_IP));
+    let t = Trust::from_toml("version = 1\n").unwrap();
+    assert!(!t.is_trusted(SITE));
+    let t = Trust::from_toml("version = 1\ntrusted = []\n").unwrap();
+    assert!(!t.is_trusted(SITE));
+}
+```
+
+Each of these is reported as damaged, with a reason: text that isn't TOML;
+no, an unknown or a mistyped version; an unknown key; `trusted` that isn't
+a list, or holds something other than strings, or tables; and an entry
+that isn't an origin at all (D111): a path other than `/`, a query, a
+fragment, a user name or password, no scheme, a scheme other than `http`
+and `https`, an opaque origin, an empty string, text that isn't a URL. A
+damaged file is set aside whole, as D31 does, rather than half read. An
+origin written another way is not damaged; that is the next test's. This
+fails if any of these is read as trust, or refused with no reason.
+
+```rust
+#[test]
+fn damaged_trust_files_are_reported() {
+    let list = |entries: &str| format!("version = 1\ntrusted = [{entries}]\n");
+    let cases: Vec<(&str, String)> = vec![
+        ("not TOML", "not toml at all [".into()),
+        ("empty text", String::new()),
+        ("no version", "trusted = [\"https://site.example\"]\n".into()),
+        ("version 0", list("").replace("version = 1", "version = 0")),
+        ("version 2", list("").replace("version = 1", "version = 2")),
+        ("version -1", list("").replace("version = 1", "version = -1")),
+        ("version as text", list("").replace("version = 1", "version = \"1\"")),
+        ("unknown key", format!("{}surprise = 1\n", list(""))),
+        ("a navigator's rows", format!("{}[[row]]\nid = \"e1\"\n", list(""))),
+        ("trusted as text", "version = 1\ntrusted = \"https://site.example\"\n".into()),
+        ("an entry as a number", list("1")),
+        ("an entry as a table", "version = 1\n[[trusted]]\norigin = \"https://site.example\"\n".into()),
+        ("a path", list("\"https://site.example/a\"")),
+        ("a user name", list("\"https://user@site.example\"")),
+        ("a password", list("\"https://user:pw@site.example\"")),
+        ("a path and a slash", list("\"https://site.example/a/\"")),
+        ("a query", list("\"https://site.example/?q=1\"")),
+        ("an empty query", list("\"https://site.example?\"")),
+        ("a fragment", list("\"https://site.example/#top\"")),
+        ("a path on a local app", list("\"http://localhost:5173/app\"")),
+        ("not a URL", list("\"https://\"")),
+        ("a data URL", list("\"data:text/html,hi\"")),
+        ("no scheme", list("\"site.example\"")),
+        ("a file URL", list("\"file:///tmp\"")),
+        ("a blank page", list("\"about:blank\"")),
+        ("an opaque origin", list("\"null\"")),
+        ("an empty entry", list("\"\"")),
+    ];
+    for (what, text) in cases {
+        match Trust::from_toml(&text) {
+            Err(Damaged(why)) => assert!(!why.is_empty(), "{what}: no reason given"),
+            Ok(t) => panic!("{what} was read as trust (site trusted: {}) from\n{text}", t.is_trusted(SITE)),
+        }
+    }
+}
+```
+
+### An origin written another way is tidied quietly (D111)
+
+Each of these entries is an origin written another way, and reads as that
+origin, with no damage: capitals in the scheme or the host, a trailing
+`/`, the scheme's default port, both together, and a Unicode host, which
+is read as its punycode. A repeated origin, written the same way or
+another way, is one origin. What `to_toml` then writes is the standard
+form only. This fails if any of them is refused as damaged, read as an
+origin other than its own, or written back as it was.
+
+```rust
+#[test]
+fn an_origin_written_another_way_is_tidied() {
+    let cases = [
+        ("\"HTTPS://Site.EXAMPLE\"", "https://site.example"),
+        ("\"https://site.example/\"", "https://site.example"),
+        ("\"https://site.example:443\"", "https://site.example"),
+        ("\"http://site.example:80/\"", "http://site.example"),
+        ("\"https://Site.example:443/\"", "https://site.example"),
+        ("\"https://site.example:8443/\"", "https://site.example:8443"),
+        ("\"http://LOCALHOST:5173/\"", "http://localhost:5173"),
+        ("\"https://bücher.example\"", "https://xn--bcher-kva.example"),
+        ("\"https://site.example\", \"https://site.example\"", "https://site.example"),
+        ("\"https://site.example\", \"HTTPS://site.example:443/\"", "https://site.example"),
+    ];
+    for (entries, origin) in cases {
+        let text = format!("version = 1\ntrusted = [{entries}]\n");
+        let t = Trust::from_toml(&text).unwrap_or_else(|e| panic!("{entries} refused as {e:?}"));
+        assert!(t.is_trusted(&format!("{origin}/any/page")), "{entries} is not read as {origin}");
+        assert_eq!(trusted_list(&t.to_toml()), (1, vec![origin.to_string()]), "{entries}");
+    }
+}
+```
+
+A tidied file keeps the origins written the standard way beside the
+others, and trusts nothing it didn't name: the same host on another port
+or scheme stays untrusted. This fails if tidying widens what is trusted.
+
+```rust
+#[test]
+fn tidying_trusts_no_more_than_the_file_names() {
+    let t = Trust::from_toml("version = 1\ntrusted = [\"https://Site.example/\", \"http://localhost:5173\"]\n").unwrap();
+    assert!(t.is_trusted(SITE) && t.is_trusted(LOCAL_APP));
+    for other in ["http://site.example/", "https://site.example:8443/", "https://www.site.example/", LOCAL_IP] {
+        assert!(!t.is_trusted(other), "{other}");
+    }
+    let want = vec!["http://localhost:5173".to_string(), "https://site.example".into()];
+    assert_eq!(trusted_list(&t.to_toml()), (1, want));
+}
+```
+
+Reading an untidy file writes nothing, sets nothing aside and says
+nothing; it is the trust it names. The next save, after a toggle, writes
+the whole file in the standard form, the untouched entries tidied too.
+This fails if reading rewrites the file, an untidy file is set aside, or
+a save keeps an entry as it was written.
+
+```rust
+#[test]
+fn an_untidy_trust_file_is_read_quietly_and_saved_tidy() {
+    let dir = folder("trust-untidy");
+    let untidy = "version = 1\ntrusted = [\"HTTPS://Site.example:443/\", \"https://site.example\", \"http://LOCALHOST:5173/\"]\n";
+    std::fs::write(dir.join("trust.toml"), untidy).unwrap();
+    let (mut file, mut trust, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none(), "an untidy file is not damaged");
+    assert!(kept_aside(&dir).is_empty());
+    assert!(trust.is_trusted(SITE) && trust.is_trusted(LOCAL_APP));
+    assert_eq!(trust_text(&dir).unwrap(), untidy, "reading alone writes nothing");
+    assert_eq!(trust.toggle("https://other.example/"), Some(true));
+    assert!(matches!(file.save(&trust), Saved::Written));
+    let want = vec!["http://localhost:5173".to_string(), "https://other.example".into(), "https://site.example".into()];
+    assert_eq!(trusted_list(&trust_text(&dir).unwrap()), (1, want));
+    assert_eq!(trust_text(&dir).unwrap(), trust.to_toml());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+### Reading and saving the trust file
+
+`trust_text` reads the trust file in a folder; the folders are `folder`'s,
+above, each test with its own tag.
+
+```rust
+fn trust_text(dir: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(dir.join("trust.toml"))
+}
+```
+
+`kept_aside` lists the trust files set aside in a folder.
+
+```rust
+fn kept_aside(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut kept: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("trust.toml.damaged-"))
+        .collect();
+    kept.sort();
+    kept
+}
+```
+
+No file trusts nothing, with nothing set aside, and reading writes
+nothing; the first save of a change writes `trust.toml`, and saving the
+same trust again writes nothing. A file that reads is the trust it holds,
+and saving that writes nothing either. The navigator's file beside it is
+not touched. This fails if a missing file is taken as damaged, the store
+writes a file nobody changed, or writes over the navigator's.
+
+```rust
+#[test]
+fn the_trust_file_is_written_only_when_trust_changes() {
+    let dir = folder("trust-none");
+    std::fs::write(dir.join("navigator.toml"), "version = 2\n").unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none() && !trust.is_trusted(SITE) && !trust.is_trusted(LOCAL_APP));
+    assert!(trust_text(&dir).is_err(), "reading writes nothing");
+    assert!(matches!(file.save(&trust), Saved::Unchanged), "nothing trusted, nothing to write");
+    assert!(trust_text(&dir).is_err(), "an unchanged trust writes nothing");
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Written));
+    assert_eq!(trust_text(&dir).unwrap(), t.to_toml());
+    assert!(matches!(file.save(&t), Saved::Unchanged));
+
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none() && trust.is_trusted(SITE));
+    assert!(matches!(file.save(&trust), Saved::Unchanged));
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Written), "untrusting is a change too");
+    assert_eq!(trusted_list(&trust_text(&dir).unwrap()), (1, vec![]));
+    assert_eq!(std::fs::read_to_string(dir.join("navigator.toml")).unwrap(), "version = 2\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A damaged file is set aside, not lost (D31): it is renamed
+`trust.toml.damaged-<stamp>` beside the new one, unchanged; nothing is
+trusted; the notice names where it was kept; and saving goes on, so the
+next toggle writes a new `trust.toml`. The navigator's file beside it is
+not touched. This fails if a damaged file is lost, half read, written
+over, or set aside under the navigator's name.
+
+```rust
+#[test]
+fn a_damaged_trust_file_is_set_aside() {
+    let dir = folder("trust-damaged");
+    let damaged = "version = 1\ntrusted = [\"https://site.example/a\"]\n";
+    std::fs::write(dir.join("trust.toml"), damaged).unwrap();
+    std::fs::write(dir.join("navigator.toml"), "version = 2\n").unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!trust.is_trusted(SITE) && aside.saving);
+    assert_eq!(kept_aside(&dir), vec![aside.kept.clone()]);
+    assert_eq!(std::fs::read_to_string(&aside.kept).unwrap(), damaged, "kept unchanged");
+    assert!(!dir.join("trust.toml").exists());
+    assert!(aside.notice.contains(aside.kept.file_name().unwrap().to_str().unwrap()), "{}", aside.notice);
+    let mut t = Trust::new();
+    t.toggle(LOCAL_APP);
+    assert!(matches!(file.save(&t), Saved::Written));
+    assert_eq!(trusted_list(&trust_text(&dir).unwrap()), (1, vec!["http://localhost:5173".to_string()]));
+    assert_eq!(std::fs::read_to_string(dir.join("navigator.toml")).unwrap(), "version = 2\n");
+    assert!(!dir.read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("navigator.toml.damaged")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A file that can't be read (here a folder in its place) is set aside too.
+This fails if a read error other than a missing file is taken as no file.
+
+```rust
+#[test]
+fn an_unreadable_trust_file_is_set_aside() {
+    let dir = folder("trust-unreadable");
+    std::fs::create_dir(dir.join("trust.toml")).unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!trust.is_trusted(SITE) && aside.saving);
+    assert!(aside.kept.is_dir() && !dir.join("trust.toml").exists());
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Written));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+A file that can't be read and can't be moved aside turns saving off, so it
+is never written over. As for the navigator, the data folder is a file,
+then replaced by a folder where a save could be written, and none is. This
+fails if saving stays on.
+
+```rust
+#[test]
+fn a_trust_file_that_cannot_be_moved_aside_turns_saving_off() {
+    let base = folder("trust-unmovable");
+    let dir = base.join("data");
+    std::fs::write(&dir, "").unwrap();
+    let (mut file, trust, aside) = TrustFile::read(&dir);
+    let aside = aside.expect("set aside");
+    assert!(!trust.is_trusted(SITE));
+    assert!(!aside.saving && aside.notice.contains("moved aside"), "{}", aside.notice);
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Unchanged));
+    assert!(trust_text(&dir).is_err(), "nothing written");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+A save that fails reports the failure, with a notice the first time only,
+and keeps the change unsaved, so the next save tries again and writes it.
+This fails if a failed write is reported as written, the notice is given
+every time or never, or a failure is taken as saved.
+
+```rust
+#[test]
+fn a_failed_trust_save_is_reported_once_and_tried_again() {
+    let base = folder("trust-failing");
+    let dir = base.join("data");
+    let (mut file, _, aside) = TrustFile::read(&dir);
+    assert!(aside.is_none());
+    std::fs::write(&dir, "").unwrap();
+    let mut t = Trust::new();
+    t.toggle(SITE);
+    assert!(matches!(file.save(&t), Saved::Failed { notice: Some(_), .. }), "the first failure");
+    assert!(matches!(file.save(&t), Saved::Failed { notice: None, .. }), "reported once");
+    std::fs::remove_file(&dir).unwrap();
+    assert!(matches!(file.save(&t), Saved::Written));
+    assert_eq!(trust_text(&dir).unwrap(), t.to_toml());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+```
+
+### The bar's toggle
+
+The bar's shield sends `toggle-trust`, which names nothing: which origin
+it toggles is Rust's to say, from the focused page, so the bar can't
+trust a site the user isn't looking at. A message naming an origin, a URL
+or a state is dropped. This fails if the message takes fields.
+
+```rust
+#[test]
+fn the_toggle_message_names_no_origin() {
+    assert_eq!(parse(r#"{"type":"toggle-trust"}"#), Some(ChromeMessage::ToggleTrust {}));
+    for raw in [
+        r#"{"type":"toggle-trust","origin":"https://evil.example"}"#,
+        r#"{"type":"toggle-trust","url":"https://evil.example/"}"#,
+        r#"{"type":"toggle-trust","trusted":true}"#,
+        r#"{"type":"toggle-trust","level":1}"#,
+        r#"{"type":"trust","origin":"https://evil.example"}"#,
+    ] {
+        assert_eq!(parse(raw), None, "{raw}");
+    }
+}
+```
+
+### Nothing to trust: a greyed shield (D121)
+
+The bar's state has no trust for a terminal, the empty view or an empty
+page, and has it for a web page by its origin: `trusted` is what main
+gives in `BarPage`, and `None` there is the greyed shield. This fails if a
+page with nothing to trust is given a shield state.
+
+```rust
+#[test]
+fn nothing_to_trust_is_no_trust_state() {
+    assert_eq!(bar_of(Some("r1"), BarPage::default()).trusted, None, "a terminal");
+    assert_eq!(bar_of(None, BarPage::default()).trusted, None, "the empty view");
+    assert_eq!(bar_of(Some("r4"), BarPage::default()).trusted, None, "an empty page");
+    let page = BarPage { url: SITE.into(), trusted: Some(false), ..BarPage::default() };
+    assert_eq!(bar_of(Some("r4"), page).trusted, Some(false));
+    let page = BarPage { url: SITE.into(), trusted: Some(true), ..BarPage::default() };
+    assert_eq!(bar_of(Some("r4"), page).trusted, Some(true));
+}
+```
+
+### The clock (D138)
+
+A moment later by some milliseconds is that many after it; an earlier
+moment is none after. The clock never goes back between two reads. The
+wall-clock stamps are after 2020. This fails if `Moment`'s arithmetic is
+wrong or a stamp is read from the wrong epoch.
+
+```rust
+#[test]
+fn moments_compare_by_milliseconds() {
+    let t0 = Clock::now();
+    assert_eq!(t0.plus_millis(1_234).millis_since(t0), 1_234);
+    assert_eq!(t0.millis_since(t0.plus_millis(1_234)), 0, "an earlier moment is none after");
+    assert_eq!(t0.millis_since(t0), 0);
+    let t1 = Clock::now();
+    assert!(t1 >= t0);
+    assert!(Clock::unix_secs() > 1_577_836_800.0, "{}", Clock::unix_secs());
+    assert!(Clock::unix_nanos() > 1_577_836_800_000_000_000);
+}
+```
+
+### A click just after a change can't trust (D130)
+
+`field_state` is the bar's state for what `ui` has selected, with the page
+as given, sent whether or not it is the same as the last one. `at` is a
+moment `ms` milliseconds after `t0`.
+
+```rust
+fn field_state(ui: &mut Ui, page: BarPage) -> ChromeState {
+    ui.forget_bar();
+    ui.bar(page, "").expect("sent")
+}
+```
+
+```rust
+fn at(t0: Moment, ms: u64) -> Moment {
+    t0.plus_millis(ms)
+}
+```
+
+`site` is the bar's page for `url`, untrusted.
+
+```rust
+fn site(url: &str) -> BarPage {
+    BarPage { url: url.into(), trusted: Some(false), ..BarPage::default() }
+}
+```
+
+`drawn` sends a state and has the bar confirm it at once, at `ms`.
+
+```rust
+fn drawn(hold: &mut TrustHold, state: &ChromeState, t0: Moment, ms: u64) {
+    let seq = hold.sent(state);
+    hold.shown(seq, at(t0, ms));
+}
+```
+
+Nothing drawn yet means nothing shown, so nothing can be trusted. A
+change starts the hold when the bar confirms it: a click 499 ms after the
+confirmation can't trust, one at 500 ms can. This fails if the window is
+shorter or longer than 500 ms, or counts from anything but the change the
+bar drew.
+
+```rust
+#[test]
+fn a_click_within_500_ms_of_a_drawn_change_cannot_trust() {
+    assert_eq!(TRUST_HOLD_MS, 500);
+    let t0 = Clock::now();
+    let mut hold = TrustHold::default();
+    assert!(!hold.may_trust(at(t0, 10_000)), "nothing shown yet");
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 10_000);
+    for ms in [10_000, 10_001, 10_250, 10_499] {
+        assert!(!hold.may_trust(at(t0, ms)), "{ms}");
+    }
+    for ms in [10_500, 10_501, 20_000] {
+        assert!(hold.may_trust(at(t0, ms)), "{ms}");
+    }
+}
+```
+
+Until the bar confirms a change, no click may trust, however long it
+takes; the hold then runs from the confirmation. States are numbered in
+the order sent, and a confirmation is of that state and every one before
+it, since the bar applies them in order: an older one settles nothing
+newer, and a newer one, even of a state that changed nothing, settles the
+change before it. This fails if the hold starts when Rust sends a change
+rather than when the bar has drawn it.
+
+```rust
+#[test]
+fn until_the_bar_confirms_a_change_no_click_trusts() {
+    let t0 = Clock::now();
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 0);
+    assert!(hold.may_trust(at(t0, 1_000)));
+    let first = hold.sent(&field_state(&mut ui, site("https://other.example/")));
+    for ms in [1_000, 5_000, 60_000] {
+        assert!(!hold.may_trust(at(t0, ms)), "unconfirmed at {ms}");
+    }
+    hold.shown(first - 1, at(t0, 60_000));
+    assert!(!hold.may_trust(at(t0, 61_000)), "an older confirmation settles nothing newer");
+    hold.shown(first, at(t0, 61_000));
+    assert!(!hold.may_trust(at(t0, 61_499)));
+    assert!(hold.may_trust(at(t0, 61_500)));
+    let change = hold.sent(&field_state(&mut ui, site("https://third.example/")));
+    let after = hold.sent(&field_state(&mut ui, BarPage { loading: true, ..site("https://third.example/") }));
+    assert!(after > change, "numbered in order");
+    hold.shown(after, at(t0, 70_000));
+    assert!(!hold.may_trust(at(t0, 70_499)));
+    assert!(hold.may_trust(at(t0, 70_500)), "a later confirmation settles the change before it");
+}
+```
+
+Each change of the address starts the window again: a page changing its
+own address every 400 ms (`history.pushState`) can never be trusted. The
+same address sent again, or a change to the rest of the state only
+(loading, back and forward, the shield itself), is not a change. This
+fails if a page can keep its shield clickable by changing its address, or
+if a state that leaves the field as it was holds the shield back.
+
+```rust
+#[test]
+fn only_a_change_to_the_address_field_starts_the_window() {
+    let t0 = Clock::now();
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 0);
+    for n in 1..20u64 {
+        assert!(!hold.may_trust(at(t0, n * 400)), "before change {n}");
+        drawn(&mut hold, &field_state(&mut ui, site(&format!("https://site.example/push?{n}"))), t0, n * 400);
+        assert!(!hold.may_trust(at(t0, n * 400 + 399)), "after change {n}");
+    }
+    let mut hold = TrustHold::default();
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 0);
+    let others = [
+        BarPage { loading: true, ..site(SITE) },
+        BarPage { can_go_back: true, can_go_forward: true, ..site(SITE) },
+        BarPage { trusted: Some(true), ..site(SITE) },
+        site(SITE),
+    ];
+    for (i, p) in others.into_iter().enumerate() {
+        drawn(&mut hold, &field_state(&mut ui, p), t0, 300 + i as u64);
+    }
+    assert!(hold.may_trust(at(t0, 500)), "the field never changed after 0");
+}
+```
+
+The field is also whether it shows a terminal, the empty view or an empty
+page: moving between them, or from one of them to a page, is a change.
+This fails if switching to a page from a terminal or the empty view leaves
+the shield clickable at once.
+
+```rust
+#[test]
+fn switching_what_the_field_shows_is_a_change() {
+    let t0 = Clock::now();
+    let mut hold = TrustHold::default();
+    let mut ui = sample_ui();
+    let steps: [(Option<&str>, BarPage); 4] =
+        [(None, BarPage::default()), (Some("r1"), BarPage::default()), (Some("r4"), BarPage::default()), (Some("r4"), site(SITE))];
+    for (i, (row, page)) in steps.into_iter().enumerate() {
+        match row {
+            Some(r) => assert!(ui.rows.select(r)),
+            None => assert!(ui.rows.selected().is_none()),
+        }
+        let ms = 1_000 * (i as u64 + 1);
+        drawn(&mut hold, &field_state(&mut ui, page), t0, ms);
+        assert!(!hold.may_trust(at(t0, ms + 499)), "step {i}");
+        assert!(hold.may_trust(at(t0, ms + 500)), "step {i}");
+    }
+}
+```
+
+A notice appearing is a change: a state sent with one, and the same notice
+sent again, which the bar shows afresh. A state with no notice is not.
+This fails if a notice appearing leaves the shield clickable at once.
+
+```rust
+#[test]
+fn a_notice_appearing_is_a_change() {
+    let t0 = Clock::now();
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 0);
+    for n in 1..4u64 {
+        let ms = n * 1_000;
+        let s = ui.bar(site(SITE), "Refused: a typed address can't run a script").expect("a notice is always sent");
+        drawn(&mut hold, &s, t0, ms);
+        assert!(!hold.may_trust(at(t0, ms + 499)), "notice {n}");
+        assert!(hold.may_trust(at(t0, ms + 500)), "notice {n}");
+    }
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 5_000);
+    assert!(hold.may_trust(at(t0, 5_000)), "no notice is no change");
+}
+```
+
+The bar's page starting again (`forget`) leaves nothing shown: no click
+may trust until a state is drawn, and that state is a change, even if it
+is the same as before. This fails if a reloaded bar's first state lets a
+click through at once.
+
+```rust
+#[test]
+fn a_bar_that_starts_again_shows_a_change() {
+    let t0 = Clock::now();
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 0);
+    assert!(hold.may_trust(at(t0, 1_000)));
+    hold.forget();
+    assert!(!hold.may_trust(at(t0, 2_000)));
+    assert_eq!(hold.shown_url(), None);
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 2_000);
+    assert!(!hold.may_trust(at(t0, 2_499)));
+    assert!(hold.may_trust(at(t0, 2_500)));
+}
+```
+
+The address a click may toggle is the one the bar last confirmed: never
+one sent but not yet drawn, and none for a terminal or the empty view.
+This fails if the toggle can reach an address the bar hasn't shown.
+
+```rust
+#[test]
+fn a_click_toggles_the_address_last_drawn() {
+    let t0 = Clock::now();
+    let mut ui = sample_ui();
+    let mut hold = TrustHold::default();
+    assert_eq!(hold.shown_url(), None, "nothing drawn");
+    drawn(&mut hold, &field_state(&mut ui, BarPage::default()), t0, 0);
+    assert_eq!(hold.shown_url(), None, "the empty view");
+    assert!(ui.rows.select("r1"));
+    drawn(&mut hold, &field_state(&mut ui, BarPage::default()), t0, 0);
+    assert_eq!(hold.shown_url(), None, "a terminal");
+    assert!(ui.rows.select("r4"));
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 0);
+    assert_eq!(hold.shown_url(), Some(SITE));
+    let next = hold.sent(&field_state(&mut ui, site("https://other.example/")));
+    assert_eq!(hold.shown_url(), Some(SITE), "sent, not yet drawn");
+    hold.shown(next, at(t0, 10));
+    assert_eq!(hold.shown_url(), Some("https://other.example/"));
+}
+```
+
+A moment earlier than the confirmed change (a click whose moment was read
+before it) holds the shield rather than letting the click through. This
+fails if a moment before the change opens the window.
+
+```rust
+#[test]
+fn a_moment_before_the_change_holds_the_shield() {
+    let t0 = Clock::now();
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    let mut hold = TrustHold::default();
+    drawn(&mut hold, &field_state(&mut ui, site(SITE)), t0, 50_000);
+    assert!(!hold.may_trust(at(t0, 1_000)));
+    assert!(!hold.may_trust(t0));
+}
+```
+
+The bar confirms each state it has applied with `shown`, carrying the
+state's number and nothing else: no site, no text. `field-changed`, which
+reported the user's own editing, is gone: the user's own actions don't
+hold the shield. This fails if `shown` takes other fields, or the old
+message is still read.
+
+```rust
+#[test]
+fn the_shown_message_carries_only_a_number() {
+    assert_eq!(parse(r#"{"type":"shown","seq":7}"#), Some(ChromeMessage::Shown { seq: 7 }));
+    for raw in [
+        r#"{"type":"shown"}"#,
+        r#"{"type":"shown","seq":-1}"#,
+        r#"{"type":"shown","seq":"7"}"#,
+        r#"{"type":"shown","seq":7,"url":"https://evil.example/"}"#,
+        r#"{"type":"field-changed"}"#,
+    ] {
+        assert_eq!(parse(raw), None, "{raw}");
+    }
 }
 ```
