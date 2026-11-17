@@ -8256,8 +8256,7 @@ def scenario_blocklists_real_host():
 #   UB_TEST_HELPER_HANG_ON  text (test-hooks only): the compile helper,
 #            when the lists it is given contain this text, never ends by
 #            itself (it stands in for a compile that hangs).
-#   One round at a time (D153, replacing this round's first rule, that a
-#            fetch kills a running helper): a trigger (launch, a wake, a
+#   One round at a time (D153): a trigger (launch, a wake, a
 #            page load, or the blocklists-fetch step) that comes while a
 #            round is under way, downloading or compiling, asks nothing and
 #            ends nothing, and that round's result then takes over. A
@@ -8291,7 +8290,7 @@ def installed_after(t):
 
 
 def scenario_blocklists_hang():
-    """T10 review 1, item 1, as D153 changed it: one round at a time.
+    """T10 review 1, item 1, and D153: one round at a time.
 
     Part A, a round downloading: with the lists' clock five days on (both
     due), changed lists (SECOND_FILTER) are served held, and the
@@ -8306,7 +8305,7 @@ def scenario_blocklists_hang():
     EasyPrivacy's 304 restarts its expiry, and EasyList, changed, compiles
     and stays due until its set is in force. While it compiles, a
     blocklists-fetch, a wake and a page load each ask nothing and end
-    nothing: no request, no blocklist-kept (helper-killed), the helper still
+    nothing: no request, no blocklist-kept, the helper still
     running, and the rules in force (part A's) still block. Quitting with
     the hung helper leaves no process."""
     reset_server_log()
@@ -8400,6 +8399,7 @@ def scenario_blocklists_hang():
               bool(hung) and r.get("hung running") == "running" and helper_state(hung["detail"]["pid"]) == "gone",
               (hung, r.get("hung running"), hung and helper_state(hung["detail"]["pid"])))
         no_real_requests(real, label)
+
 
 def scenario_blocklists_limits():
     """T10 review 1, items 2, 3, 5 and 6: an oversized list and a redirect
