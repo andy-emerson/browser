@@ -12010,6 +12010,74 @@ def scenario_blocklists_popup_races():
         no_real_requests(real, label)
 
 
+def scenario_blocklists_typed_while_loading():
+    """D151, review round 2: an address typed while a load is under way. The
+    old page is ended by the blank page's own load, never by the end of the
+    load the typing stopped.
+
+    The opener A shows an untrusted pair page U (public.test) with an
+    untrusted pop-up B; A follows a link to an untrusted /held-page U2
+    (answered at once, its body held, so its load is under way); B is
+    closed. Then a trusted address T (other.test, a /held-page too) is typed
+    into A while U2 still loads. No listed request from U reaches the server
+    after that: the stopped load's end isn't taken for the blank page's, so
+    A doesn't count as T before U has gone."""
+    reset_server_log()
+    label = "blocklists typed while loading"
+    name = f"btl-{time.time_ns()}"
+    write_lists(name)
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    pub = "https://public.test:8443"
+    from urllib.parse import quote
+    got = {}
+    gate1, gate2 = f"twl1-{time.time_ns()}", f"twl2-{time.time_ns()}"
+
+    def drive(st):
+        try:
+            if not installed_after(0):
+                return
+            t = got["click"] = select_opener_and_click(st, "the opener w1")
+            if t is None:
+                return
+            got["popup"] = wait_server(lambda p: p.startswith("/report/pair-ready?tag=w1p&"), "the pop-up to run",
+                                       after=t)
+            row = new_row(events(CURRENT["log"]), after=t)
+            popup = got["popup"] and row and row[2]["id"]
+            if not popup:
+                return
+            got["go"] = wait_server(lambda p: p == "/report/pair-go?tag=w1", "the opener to follow its link")
+            got["answered"] = wait_server(lambda p: p == "/held-page-answered?tag=w1u",
+                                          "U2 to be answered (its body held)")
+            if not got["answered"]:
+                return
+            closed = handled(st, "pane", {"type": "close", "page": popup})
+            if not closed or not handled(st, "pane", {"type": "select", "row": "e2"}):
+                return
+            got["closed"] = closed["t"]
+            typed = handled(st, "bar", {"type": "navigate", "input": held_page_url(OTHER_ORIGIN, "w1t", gate2)})
+            if not typed:
+                return
+            got["typed"] = typed["t"]
+            watch_on(typed["t"], 2.0)  # twenty of U's rounds of requests, had it gone on running unblocked
+            got["end"] = time.time()
+        finally:
+            direct_get(f"http://127.0.0.1:8080/release/{gate1}")
+            direct_get(f"http://127.0.0.1:8080/release/{gate2}")
+    opener = pair_page_url(pub, "w1", pair_page_url(pub, "w1p")) + "&go=" + \
+        quote(held_page_url(pub, "w1u", gate1), safe="")
+    with RealListHosts() as real:
+        steps_run(None, drive, data_dir=popup_trust_data(opener), extra=hooks)
+        t = got.get("typed")
+        check(f"{label}: control: U2 was answered and still loading, the pop-up closed, and T typed",
+              bool(got.get("answered")) and bool(got.get("closed")) and t is not None, got)
+        check(f"{label}: control: U ran until then (its unlisted requests reached the server)",
+              t is not None and bool(pair_requests("unlisted", "w1", before=t)), None)
+        late = t is not None and pair_requests("listed", "w1", after=t + 0.3)
+        check(f"{label}: no listed request from the old untrusted page reaches the server after the typing",
+              t is not None and late == [], (late or [])[:5])
+        no_real_requests(real, label)
+
+
 def scenario_blocklists_back_list():
     """D151: the blank page that ends the old page, when an address of the
     other trust level is typed, is the browser's own step and no page of the
@@ -12158,6 +12226,7 @@ SCENARIOS = {
     "blocklists-popups": scenario_blocklists_popups,
     "blocklists-back-list": scenario_blocklists_back_list,
     "blocklists-popup-races": scenario_blocklists_popup_races,
+    "blocklists-typed-while-loading": scenario_blocklists_typed_while_loading,
 }
 
 
