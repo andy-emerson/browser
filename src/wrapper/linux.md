@@ -1143,9 +1143,12 @@ impl Drop for BlockWatch {
 ```
 
 The state: the group, the page's number in it and whether it is tied to
-others, the address of the page that last committed, the address waiting
-for the blank page to finish (`pending`), and the watch's own
-`load-changed` handler, which stays unblocked while the blank page loads.
+others, the address of the page that last committed, an untrusted page
+counted at its response and not yet committed or failed (`answered`), the
+address waiting for the blank page to finish (`pending`), whether the
+blank page itself has committed (`blank_committed`), and the watch's own
+`load-changed` and `load-failed` handlers, which stay unblocked while the
+blank page loads.
 
 ```rust
 struct Blocking {
@@ -1153,10 +1156,26 @@ struct Blocking {
     id: u64,
     tied: bool,
     committed: RefCell<Option<String>>,
+    answered: RefCell<Option<String>>,
     pending: RefCell<Option<String>>,
-    own: RefCell<Option<glib::SignalHandlerId>>,
+    blank_committed: Cell<bool>,
+    own: RefCell<Vec<(&'static std::ffi::CStr, glib::SignalHandlerId)>>,
 }
 ```
+
+While the blank page is pending, the view's loads are told apart by whose
+they are: the load `prepare` stopped may still report its end (WebKitGTK
+reports a stopped load's `Finished`, or its failure, after the stop, and
+may report the failure inside `stop_loading` itself), and that is not the
+blank page's. So the blank page is known by its own load: its commit, of
+`about:blank` (`blank_committed`), and then its `Finished`, which alone
+ends it (`blank_finished`); a failure of `about:blank` ends it too, so the
+address still loads. Every other load event while pending is the stopped
+load's, and is ignored here and hidden from the other handlers: wry's,
+and the `load-failed` handler `build_content` connects, so the stopped
+load's failure doesn't end the mark of the navigation the user asked for
+(`ui.md`). The handlers are hidden before the load is stopped, so a
+failure reported inside `stop_loading` is hidden too.
 
 ```rust
 pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
@@ -1168,31 +1187,49 @@ pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
         id,
         tied,
         committed: RefCell::new(None),
+        answered: RefCell::new(None),
         pending: RefCell::new(None),
-        own: RefCell::new(None),
+        blank_committed: Cell::new(false),
+        own: RefCell::new(Vec::new()),
     });
-    let (on_response, on_load, on_loading) = (state.clone(), state.clone(), state.clone());
+    let (on_response, on_load, on_loading, on_failed) = (state.clone(), state.clone(), state.clone(), state.clone());
     webview.connect_decide_policy(move |_, decision, kind| {
         if kind == webkit2gtk::PolicyDecisionType::Response {
             on_response.response(decision);
         }
         false
     });
-    let own = webview.connect_load_changed(move |webview, event| {
+    let changed = webview.connect_load_changed(move |webview, event| {
         if on_load.pending.borrow().is_some() {
-            if event == webkit2gtk::LoadEvent::Finished {
-                on_load.blank_finished(webview);
+            match event {
+                webkit2gtk::LoadEvent::Committed if webview.uri().as_deref() == Some("about:blank") => {
+                    on_load.blank_committed.set(true)
+                }
+                webkit2gtk::LoadEvent::Finished if on_load.blank_committed.get() => on_load.blank_finished(webview),
+                _ => {}
             }
             return;
         }
         if event == webkit2gtk::LoadEvent::Committed {
+            *on_load.answered.borrow_mut() = None;
             *on_load.committed.borrow_mut() = webview.uri().map(|u| u.to_string());
             on_load.judge_page(webview);
         }
     });
-    *state.own.borrow_mut() = Some(own);
+    let failed = webview.connect_load_failed(move |webview, _event, uri, _error| {
+        if on_failed.pending.borrow().is_some() {
+            if uri == "about:blank" {
+                on_failed.blank_finished(webview);
+            }
+            return false;
+        }
+        *on_failed.answered.borrow_mut() = None;
+        false
+    });
+    *state.own.borrow_mut() = vec![(c"load-changed", changed), (c"load-failed", failed)];
     webview.connect_is_loading_notify(move |webview| {
         if !webview.is_loading() && on_loading.pending.borrow().is_none() {
+            *on_loading.answered.borrow_mut() = None;
             on_loading.judge_page(webview);
         }
     });
@@ -1213,9 +1250,10 @@ impl BlockWatch {
             return true;
         }
         *self.state.pending.borrow_mut() = Some(url.to_string());
+        self.state.blank_committed.set(false);
         crate::testlog::event!("blank-page", { "url": url });
-        webview.stop_loading();
         self.state.hide_loads(&webview, true);
+        webview.stop_loading();
         webview.load_html("", None);
         false
     }
@@ -1229,8 +1267,10 @@ impl BlockWatch {
 ```
 
 `response` reads a response decision: for the main frame's own page, an
-untrusted one counts now, whatever the group's setting. It never answers
-the decision, and never lifts rules. While the blank page loads it does
+untrusted one counts now, whatever the group's setting, and stays counted
+(`answered`) until it commits or its load ends without a commit, whatever
+asks for the page to be judged meanwhile (`refresh`, a trust change). It
+never answers the decision, and never lifts rules. While the blank page loads it does
 nothing: the page counts once it has finished.
 
 ```rust
@@ -1243,6 +1283,7 @@ impl Blocking {
         }
         let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
         if (self.group.decide)(&url).is_some() {
+            *self.answered.borrow_mut() = Some(url.to_string());
             self.group.judge(self.id, &url);
         }
     }
@@ -1254,13 +1295,15 @@ last committed, not the view's address, which during a load may already
 be the address being loaded. A page ended by `prepare` counts as replaced
 by the address it was ended for, which is the only page that can come.
 Before anything has committed, it is the view's address, except for a page
-tied to others, which counts as untrusted (no address) until then.
+tied to others, which counts as untrusted (no address) until then. An
+untrusted page answered and not yet committed counts in its place.
 
 ```rust
 impl Blocking {
     fn judge_page(&self, webview: &webkit2gtk::WebView) {
         let before = || if self.tied { None } else { webview.uri().map(|u| u.to_string()) };
-        let page = self.committed.borrow().clone().or_else(before);
+        let answered = self.answered.borrow().clone();
+        let page = answered.or_else(|| self.committed.borrow().clone()).or_else(before);
         self.group.judge(self.id, &page.unwrap_or_default());
     }
 }
@@ -1269,13 +1312,16 @@ impl Blocking {
 `blank_finished` is the end of the blank page that ended the old one: the
 other handlers hear the view's loads again, the address it was loaded for
 counts as the page showing (the only page that can come), the group's
-setting is applied, and the address is loaded.
+setting is applied, and the address is loaded. What the stopped load was
+answered with is forgotten: that load is over.
 
 ```rust
 impl Blocking {
     fn blank_finished(&self, webview: &webkit2gtk::WebView) {
         let Some(url) = self.pending.borrow_mut().take() else { return };
+        self.blank_committed.set(false);
         self.hide_loads(webview, false);
+        *self.answered.borrow_mut() = None;
         *self.committed.borrow_mut() = Some(url.clone());
         self.group.judge(self.id, &url);
         webview.load_uri(&url);
@@ -1284,42 +1330,50 @@ impl Blocking {
 ```
 
 `hide_loads` blocks, or unblocks, every handler of the view's
-`load-changed` signal but the watch's own. GLib blocks by count, so the
-watch's own handler is blocked along with the rest and then unblocked by
-itself when hiding, and blocked by itself again before the rest are
-unblocked, leaving every count as it was.
+`load-changed` and `load-failed` signals but the watch's own. GLib blocks
+by count, so the watch's own handler is blocked along with the rest and
+then unblocked by itself when hiding, and blocked by itself again before
+the rest are unblocked, leaving every count as it was.
 
 ```rust
 impl Blocking {
     fn hide_loads(&self, webview: &webkit2gtk::WebView, hide: bool) {
-        let own = self.own.borrow();
-        let Some(own) = own.as_ref() else { return };
-        let instance = webview.as_ptr() as *mut gtk::glib::gobject_ffi::GObject;
-        let matching = |block: bool| unsafe {
-            let signal =
-                gtk::glib::gobject_ffi::g_signal_lookup(c"load-changed".as_ptr(), webkit2gtk_sys::webkit_web_view_get_type());
-            let all = if block {
-                gtk::glib::gobject_ffi::g_signal_handlers_block_matched
-            } else {
-                gtk::glib::gobject_ffi::g_signal_handlers_unblock_matched
-            };
-            all(
-                instance as *mut _,
-                gtk::glib::gobject_ffi::G_SIGNAL_MATCH_ID,
-                signal,
-                0,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-        };
-        if hide {
-            matching(true);
-            webview.unblock_signal(own);
-        } else {
-            webview.block_signal(own);
-            matching(false);
+        for (name, own) in self.own.borrow().iter() {
+            hide_signal(webview, name, own, hide);
         }
+    }
+}
+```
+
+`hide_signal` does it for one signal, by its id
+(`g_signal_handlers_block_matched` and its unblocking twin).
+
+```rust
+fn hide_signal(webview: &webkit2gtk::WebView, name: &std::ffi::CStr, own: &glib::SignalHandlerId, hide: bool) {
+    let instance = webview.as_ptr() as *mut gtk::glib::gobject_ffi::GObject;
+    let matching = |block: bool| unsafe {
+        let signal = gtk::glib::gobject_ffi::g_signal_lookup(name.as_ptr(), webkit2gtk_sys::webkit_web_view_get_type());
+        let all = if block {
+            gtk::glib::gobject_ffi::g_signal_handlers_block_matched
+        } else {
+            gtk::glib::gobject_ffi::g_signal_handlers_unblock_matched
+        };
+        all(
+            instance as *mut _,
+            gtk::glib::gobject_ffi::G_SIGNAL_MATCH_ID,
+            signal,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+    };
+    if hide {
+        matching(true);
+        webview.unblock_signal(own);
+    } else {
+        webview.block_signal(own);
+        matching(false);
     }
 }
 ```
