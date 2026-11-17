@@ -1362,6 +1362,15 @@ def pair_page(tag, open_url):
             "</script>")
 
 
+# M4 merge (D151): reports the length of its view's session history as it
+# loads, as /report/history?tag=T&len=<history.length>.
+def history_page(tag):
+    from urllib.parse import quote
+    return ("<!doctype html><title>history page</title><body>history page<script>"
+            f"fetch({json.dumps('/report/history?tag=' + quote(tag, safe=''))} + '&len=' + history.length);"
+            "</script>")
+
+
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
@@ -1454,6 +1463,11 @@ def make_handler(port):
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
                 self._send(200, "text/html", beacon_page(qs.get("tag", [""])[0], qs.get("go", [""])[0]).encode())
+                return
+            if path == "/history-page":
+                from urllib.parse import parse_qs, urlsplit
+                tag = parse_qs(urlsplit(self.path).query).get("tag", [""])[0]
+                self._send(200, "text/html", history_page(tag).encode())
                 return
             if path == "/pair-page":
                 from urllib.parse import parse_qs, urlsplit

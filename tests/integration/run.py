@@ -11830,6 +11830,76 @@ def scenario_blocklists_popups():
         no_real_requests(real, label)
 
 
+
+def scenario_blocklists_back_list():
+    """D151: the blank page that ends the old page, when an address of the
+    other trust level is typed, is the browser's own step and no page of the
+    view's history. In one view: a page is loaded by typing its address;
+    then an address of the other trust level is typed; then Back. Back lands
+    on the page before, never on a blank page (no commit of about:blank,
+    and the first commit after Back is the page before, which loads again),
+    and the typed page's history.length is one more than the page before's.
+    Both ways: untrusted (public.test) to trusted (other.test), and trusted
+    to untrusted."""
+    reset_server_log()
+    label = "blocklists back list"
+    name = f"bbl-{time.time_ns()}"
+    write_lists(name)
+    pub = "https://public.test:8443"
+    page = lambda origin, tag: f"{origin}/history-page?tag={tag}"  # noqa: E731
+    cases = [("untrusted to trusted", "h1", pub, OTHER_ORIGIN), ("trusted to untrusted", "h3", OTHER_ORIGIN, pub)]
+    r = {}
+
+    def history(tag, after):
+        got = wait_server(lambda p: p.startswith(f"/report/history?tag={tag}&"), f"the page {tag} to report", after=after)
+        return got and int(got["path"].rsplit("len=", 1)[1])
+
+    with RealListHosts() as real:
+        for what, tag, first, second in cases:
+            got = r[tag] = {}
+
+            def drive(st, tag=tag, first=first, second=second, got=got):
+                if not (installed_after(0) and bar_ready()):
+                    return
+                # With nothing selected, the bar's navigate makes a new page: the view's first page.
+                t = handled(st, "bar", {"type": "navigate", "input": page(first, tag)})
+                if not t:
+                    return
+                got["before"] = history(tag, t["t"])
+                t2 = handled(st, "bar", {"type": "navigate", "input": page(second, tag + "b")})
+                if not t2:
+                    return
+                got["typed"] = history(tag + "b", t2["t"])
+                back = handled(st, "bar", {"type": "back"})
+                if not back:
+                    return
+                got["again"] = wait_server(lambda p: p.startswith(f"/report/history?tag={tag}&"),
+                                           f"the page before ({tag}) to load again after Back", after=back["t"])
+                watch_on(back["t"], 1.0)  # any later commit of a blank page
+                log = CURRENT.get("log")
+                got["commits after back"] = [e["detail"]["url"] for e in events(log) if e["event"] == "page-load"
+                                             and e["detail"]["started"] is True and e["t"] >= back["t"]]
+                got["blank commits"] = commits(log, lambda u: u.startswith("about:blank"))
+            data = WORK / f"blocklists-back-{tag}-{time.time_ns()}"
+            data.mkdir()
+            (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}"]\n')
+            steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        for what, tag, _first, _second in cases:
+            got = r.get(tag) or {}
+            check(f"{label}: {what}: control: both pages loaded and reported their history",
+                  got.get("before") is not None and got.get("typed") is not None, got)
+            check(f"{label}: {what}: the typed page's history is one longer than the page before's (no blank entry "
+                  "between them)", got.get("before") is not None and got.get("typed") == got["before"] + 1, got)
+            commits_after = got.get("commits after back") or []
+            check(f"{label}: {what}: Back lands on the page before (its first commit after Back), which loads again",
+                  bool(got.get("again")) and bool(commits_after) and commits_after[0].startswith(
+                      page(_first, tag)), commits_after)
+            check(f"{label}: {what}: ... never on a blank page (no commit of about:blank)",
+                  got.get("blank commits") == [] and not any(u.startswith("about:blank") for u in commits_after),
+                  (got.get("blank commits"), commits_after))
+        no_real_requests(real, label)
+
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -11903,6 +11973,7 @@ SCENARIOS = {
     "blocklists-limits": scenario_blocklists_limits,
     "blocklists-navigation": scenario_blocklists_navigation,
     "blocklists-popups": scenario_blocklists_popups,
+    "blocklists-back-list": scenario_blocklists_back_list,
 }
 
 
