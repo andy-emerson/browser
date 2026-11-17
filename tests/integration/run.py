@@ -11631,17 +11631,17 @@ def scenario_blocklists_navigation():
 
 # ------------------------- M4 merge: a page opened from another page (D151)
 #
-# Written before the code (the M4 merge's stop; D151, changing D149). A page
-# opened from another page shares its opener's web process (Linux) and, as
-# T3 built it, its rule set (macOS), so it can keep its opener (D126). D151:
-#   - Every page has its own rules, a page opened from another page
-#     included: it starts with blocking on, from its first request, and
-#     blocking lifts when its first page arrives (commits) if that site is
-#     trusted (D149's rule for links). Its opener's rules are its own.
-#   - An address typed (or a saved row) of the other trust level ends the old
-#     page by loading a blank page, then sets the new page's rules, then loads
-#     the new page, on both systems. No process is ended, so the other page
-#     of a pair goes on running, and window.opener still works.
+# D151 (changing D149). A page opened from another page shares its
+# opener's web process (Linux) and, as WebKitGTK applies them, its rules:
+# pages tied by an opener share one blocking setting. Blocking is on unless
+# every page in the group is trusted, and it is decided again whenever one
+# of them changes page, opens or closes. A page opened from another page
+# starts with blocking on, from its first request. A pop-up whose opener has
+# gone stays tied, as WebKit keeps it. An address typed (or a saved row) that
+# changes the group's setting ends the old page by loading a blank page,
+# then sets the rules, then loads the new page, on both systems. No process
+# is ended, so the other page of a pair goes on running, and window.opener
+# still works.
 #
 # The pages are server.py's /pair-page (an opener that opens its pop-up on a
 # click, and the pop-up), which ask other.test for a listed tracker and an
@@ -11678,29 +11678,32 @@ def popup_trust_data(opener_url):
 
 
 def scenario_blocklists_popups():
-    """D151: a page opened from another page gets its own blocking.
+    """D151: pages tied by an opener share one blocking setting, on unless
+    every one of them is trusted, decided again as one changes page, opens
+    or closes.
 
     Run 1: a trusted opener (other.test) opens, on a click, an untrusted
     /blocklist-page (public.test): the pop-up is blocked from its first
-    request, while the trusted opener is not.
+    request, and the trusted opener's new loads are blocked while it is
+    open. Once the pop-up is closed (its row), the opener's next new loads
+    are unblocked again.
 
     Run 2: an untrusted opener (public.test) opens a trusted pop-up
-    (LONG_HOST): the pop-up is unblocked once its page arrives (its later
-    listed requests reach the server), and the opener stays blocked. Then,
-    each time with the other page of the pair left running:
-      a. an untrusted address typed into the pop-up (public.test);
+    (LONG_HOST): both stay blocked. Then typed addresses re-decide the group,
+    each time with the other page of the pair left running and
+    window.opener still working:
+      a. an untrusted address typed into the pop-up (public.test): both
+         blocked;
       b. a trusted address typed into the opener, its row selected
-         (LONG_HOST);
+         (LONG_HOST): the pop-up is still untrusted, so both stay blocked;
       c. a trusted address typed into the pop-up, its row selected again
-         (LONG_HOST).
-    After each, the other page goes on running (its unlisted requests go on
-    reaching the server), and window.opener still works: the new page has
-    an opener, and the opener's page hears the pop-up's messages. A typed
-    address of the other trust level gets no unblocked request from the old
-    page: the old untrusted page's listed requests never reach the server,
-    it asks for nothing more once the new page is asked for (the blank page
-    came first), and the new trusted page has its own rules from its first
-    request (its first listed request, n=1, reaches the server)."""
+         (LONG_HOST): every page is trusted now, so both are unblocked; the
+         old untrusted page gets no unblocked request (it asks for nothing
+         once the new page is asked for: the blank page came first), and
+         the new page's first listed request (n=1) reaches the server.
+    Then the opener's page is closed, and the pop-up stays tied for this
+    rule: d. an untrusted address typed into the pop-up is blocked;
+    e. a trusted one after it is unblocked from its first request."""
     reset_server_log()
     label = "blocklists pop-ups"
     name = f"bpop-{time.time_ns()}"
@@ -11708,27 +11711,55 @@ def scenario_blocklists_popups():
     hooks = {"UB_TEST_LIST_BASE": list_base(name)}
     pub = "https://public.test:8443"
     with RealListHosts() as real:
-        # Run 1: a trusted opener, an untrusted pop-up.
+        # Run 1: a trusted opener, an untrusted pop-up, which is then closed.
         a = {}
 
         def drive1(st):
             if not installed_after(0):
                 return
-            t = a["click"] = select_opener_and_click(st, "the trusted opener")
-            if t is None:
+            sel = handled(st, "pane", {"type": "select", "row": "e2"})
+            wid = window_id()
+            if not sel or not wid:
                 return
+            # Control first: the trusted opener's listed requests reach the server before its pop-up.
+            a["before"] = wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=a1&"),
+                                      "the trusted opener's first listed request", after=sel["t"])
+            if not a["before"]:
+                return
+            t = a["click"] = time.time()
+            xdo("mousemove", "--window", wid, "600", "400", "click", "1")
             a["opened"] = wait_server(lambda p: p.startswith("/report/pair-opened?tag=a1&"),
                                       "the trusted opener to open its pop-up", after=t)
             a["new"] = settled_page("a1p")
-            watch_on(t, 1.0)  # ten of the opener's rounds of requests
+            row = new_row(events(CURRENT["log"]), after=t)
+            page = row and row[2]["id"]
+            if not (a["opened"] and page):
+                return
+            watch_on(a["opened"]["t"], 1.5)  # fifteen of the opener's rounds of requests, the pop-up open
+            closed = handled(st, "pane", {"type": "close", "page": page})
+            if not closed:
+                return
+            a["closed"] = closed["t"]
+            watch_on(closed["t"], 2.0)  # the opener's rounds, now off screen and maybe slowed
+            a["end"] = time.time()
         opener1 = pair_page_url(OTHER_ORIGIN, "a1", blocklist_page("public.test", "a1p"))
         steps_run(None, drive1, data_dir=popup_trust_data(opener1), extra=hooks)
+        opened = a.get("opened")
         check(f"{label}: control: a trusted opener opened a pop-up on a click, keeping its link",
-              bool(a.get("opened")) and a["opened"]["path"].endswith("handle=1"), a.get("opened"))
-        check(f"{label}: control: the trusted opener isn't blocked (its listed requests reach the server)",
-              bool(pair_requests("listed", "a1")), pair_requests("listed", "a1")[:3])
+              bool(opened) and opened["path"].endswith("handle=1"), opened)
+        check(f"{label}: control: before its pop-up, the trusted opener isn't blocked",
+              bool(a.get("before")), a.get("before"))
         check(f"{label}: a pop-up opened by a trusted page onto an untrusted site is blocked from its first "
               "request (the guard still holds)", blocked_ok(a.get("new")), a.get("new"))
+        during = opened and a.get("closed") and pair_requests("listed", "a1", after=opened["t"] + 0.3,
+                                                                before=a["closed"])
+        check(f"{label}: ... and the trusted opener's new loads are blocked while the pop-up is open",
+              bool(a.get("closed")) and during == [] and bool(pair_requests("unlisted", "a1", after=opened["t"] + 0.3,
+                                                                            before=a["closed"])),
+              (during or [])[:3])
+        after = a.get("closed") and pair_requests("listed", "a1", after=a["closed"] + 0.3, before=a.get("end"))
+        check(f"{label}: once the pop-up is closed, the opener's next new loads are unblocked again", bool(after),
+              (a.get("closed"), (after or [])[:3]))
 
         # Run 2: an untrusted opener, a trusted pop-up, then typed addresses.
         r = {}
@@ -11785,24 +11816,43 @@ def scenario_blocklists_popups():
                                           "the opener's page to hear from the pop-up's new page", after=r["c"]["t"])
             watch_on(r["c"]["t"], 2.5)
             r["c"]["end"] = time.time()
+            # The opener's page closes; the pop-up stays tied.
+            closed = handled(st, "pane", {"type": "close", "page": "e1"})
+            if not closed:
+                return
+            r["closed"] = closed["t"]
+            if not handled(st, "pane", {"type": "select", "row": r["row"]}):
+                return
+            r["d"] = typed(st, "b1s", pair_page_url(pub, "b1s"), "the pop-up, its opener gone")
+            if not r["d"]:
+                return
+            watch_on(r["d"]["t"], 2.0)
+            r["d"]["end"] = time.time()
+            r["e"] = typed(st, "b1t", pair_page_url(SAME_SITE_ORIGIN, "b1t"), "the pop-up, its opener gone")
+            if not r["e"]:
+                return
+            watch_on(r["e"]["t"], 2.0)
+            r["e"]["end"] = time.time()
         opener2 = pair_page_url(pub, "b1", pair_page_url(SAME_SITE_ORIGIN, "b1p"))
         steps_run(None, drive2, data_dir=popup_trust_data(opener2), extra=hooks)
         ready = r.get("p ready")
         check(f"{label}: control: an untrusted opener opened a trusted pop-up, which has its opener",
               bool(ready) and ready["path"].endswith("opener=1") and bool(r.get("heard p")), (ready, r.get("heard p")))
-        check(f"{label}: a pop-up opened by an untrusted page onto a trusted site is unblocked once its page "
-              "arrives (its later listed requests reach the server)",
-              bool(ready) and bool(pair_requests("listed", "b1p", after=ready["t"] + 0.5)),
-              ready and pair_requests("listed", "b1p")[:3])
-        check(f"{label}: ... and the opener stays blocked (none of its listed requests reach the server)",
+        a_t = r.get("a") and r["a"]["t"]
+        check(f"{label}: a pop-up opened by an untrusted page onto a trusted site stays blocked (none of its listed "
+              "requests reach the server; its unlisted ones do)",
+              bool(ready) and pair_requests("listed", "b1p") == [] and bool(pair_requests("unlisted", "b1p")),
+              pair_requests("listed", "b1p")[:3])
+        check(f"{label}: ... and so does its untrusted opener",
               bool(ready) and pair_requests("listed", "b1") == [] and bool(pair_requests("unlisted", "b1")),
               (pair_requests("listed", "b1")[:3], len(pair_requests("unlisted", "b1"))))
+        # (key, what, the old page, the new page, the other page, the group trusted after, the old page untrusted)
         cases = [
-            ("a", "an untrusted address typed into the pop-up", "b1p", "b1q", "b1", False),
-            ("b", "a trusted address typed into the opener", "b1", "b2", "b1q", True),
-            ("c", "a trusted address typed into the pop-up", "b1q", "b1r", "b2", True),
+            ("a", "an untrusted address typed into the pop-up", "b1p", "b1q", "b1", False, False),
+            ("b", "a trusted address typed into the opener, the pop-up untrusted", "b1", "b2", "b1q", False, True),
+            ("c", "a trusted address typed into the pop-up, every page trusted now", "b1q", "b1r", "b2", True, True),
         ]
-        for key, what, old, new, other, to_trusted in cases:
+        for key, what, old, new, other, trusted, old_untrusted in cases:
             got = r.get(key)
             alive = got and pair_requests("unlisted", other, after=got["t"] + 1.0, before=got.get("end"))
             check(f"{label}: {what}: the other page of the pair goes on running", bool(alive),
@@ -11813,22 +11863,37 @@ def scenario_blocklists_popups():
             check(f"{label}: {what}: ... and window.opener still works (the pop-up's page has its opener, and the "
                   "opener's page hears it)", bool(got) and bool(got.get("ready")) and has and bool(got.get("heard")),
                   got)
-            if not to_trusted:
-                check(f"{label}: {what}: the new untrusted page is blocked",
+            if old_untrusted:
+                check(f"{label}: {what}: the old untrusted page gets no unblocked request (none of its listed "
+                      "requests reach the server)", pair_requests("listed", old) == [],
+                      pair_requests("listed", old)[:3])
+            if not trusted:
+                check(f"{label}: {what}: the group is re-decided: blocking stays on, for the new page "
+                      f"({new}) and the other page ({other})",
                       bool(got) and bool(got.get("ready")) and pair_requests("listed", new) == []
-                      and bool(pair_requests("unlisted", new)), got and pair_requests("listed", new)[:3])
+                      and pair_requests("listed", other, after=got["t"], before=got.get("end")) == [],
+                      got and (pair_requests("listed", new)[:3],
+                               pair_requests("listed", other, after=got["t"], before=got.get("end"))[:3]))
                 continue
             asked = got and doc_asked(f"/pair-page?tag={new}", after=got["t"])
             late = got and asked and pair_requests("unlisted", old, after=asked + 0.2)
-            check(f"{label}: {what}: the old untrusted page gets no unblocked request (none of its listed "
-                  "requests reach the server)", pair_requests("listed", old) == [], pair_requests("listed", old)[:3])
             check(f"{label}: {what}: ... the blank page comes first: once the new page is asked for, the old page "
                   "asks for nothing more", bool(asked) and late == [], (asked, late))
             first = [n for _, n in pair_requests("listed", new)]
-            check(f"{label}: {what}: ... and the new trusted page has its own rules from its first request "
+            check(f"{label}: {what}: the group is re-decided: the new page is unblocked from its first request "
                   "(its first listed request reaches the server)", 1 in first, sorted(first)[:3])
+            later = got and pair_requests("listed", other, after=got["t"] + 1.0, before=got.get("end"))
+            check(f"{label}: {what}: ... and so is the other page's next new loads", bool(later), (later or [])[:3])
+        d, e = r.get("d"), r.get("e")
+        check(f"{label}: control: the opener's page was closed and the pop-up's view went on",
+              bool(r.get("closed")) and bool(d) and bool(d.get("ready")), (r.get("closed"), d))
+        check(f"{label}: its opener gone, the pop-up stays tied: an untrusted address typed into it is blocked",
+              bool(d) and bool(d.get("ready")) and pair_requests("listed", "b1s") == []
+              and bool(pair_requests("unlisted", "b1s")), pair_requests("listed", "b1s")[:3])
+        first = [n for _, n in pair_requests("listed", "b1t")]
+        check(f"{label}: ... and a trusted one after it is unblocked from its first request",
+              bool(e) and bool(e.get("ready")) and 1 in first, (e, sorted(first)[:3]))
         no_real_requests(real, label)
-
 
 
 def scenario_blocklists_back_list():
