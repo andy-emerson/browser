@@ -282,7 +282,11 @@ can't be reached. So what building a content view takes is kept apart, in
   gets its id at once;
 - `next_gen`, the generation the next view gets, for every view;
 - `born`, the new pages' views built and not yet given a row, which
-  `Browser::adopt` takes.
+  `Browser::adopt` takes;
+- `trust` and `lists`, the trusted sites and the block lists' rules in
+  force, shared with the browser's own (under "Trust" and "Block lists"),
+  so that a view's block watch is made with the view, a new page's too
+  (`block_watch`, under "Block lists"; D151).
 
 A copy shares all of these.
 
@@ -296,12 +300,14 @@ struct Maker {
     ids: ui::Ids,
     next_gen: Rc<std::cell::Cell<u64>>,
     born: Rc<RefCell<Vec<Born>>>,
+    trust: Rc<RefCell<ui::Trust>>,
+    lists: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
 }
 ```
 
 A new page's view, built and kept until it is given a row: its page's id,
 the opener's, the address it was opened with, and what a running page
-holds of its view.
+holds of its view, its block watch included.
 
 ```rust
 struct Born {
@@ -312,6 +318,7 @@ struct Born {
     to: wrapper::ViewSender,
     view: WebView,
     nav: Rc<RefCell<ViewNavigator>>,
+    blocking: wrapper::BlockWatch,
 }
 ```
 
@@ -485,6 +492,7 @@ impl Browser {
         });
         let container = Rc::new(container);
         let ui = ui::Ui::new(rows, notice);
+        let trust = Rc::new(RefCell::new(trust));
         let maker = Maker {
             container: container.clone(),
             rules: Rc::new(rules),
@@ -493,6 +501,8 @@ impl Browser {
             ids: ui.rows.ids(),
             next_gen: Rc::new(std::cell::Cell::new(1)),
             born: Rc::default(),
+            trust: trust.clone(),
+            lists: lists.installed.clone(),
         };
         let mut browser = Browser {
             window,
@@ -510,7 +520,7 @@ impl Browser {
             may_full_screen: Rc::default(),
             maker,
             file,
-            trust: Rc::new(RefCell::new(trust)),
+            trust,
             trust_file,
             hold: ui::TrustHold::default(),
             downloads,
@@ -1365,7 +1375,7 @@ hardened (`wrapper::harden_content_view`) and given the content rules; a
 view the rules can't be applied to is not used. Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations. Its block watch is in place before
-it loads anything too (`block_watch`, under "Block lists").
+it loads anything too (`Maker::block_watch`, under "Block lists").
 
 ```rust
 impl Browser {
@@ -1376,7 +1386,7 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
-            blocking: self.block_watch(&view),
+            blocking: self.maker.block_watch(&view),
             gen,
             view,
             nav,
@@ -1557,7 +1567,9 @@ in New Window" in the link menu (D142). Each content view's new-window
 handler is `Maker::new_window`, for the page `opener`. It builds the new
 page's view on the opener's (`Maker::content_view` with what the engine
 gave, `features`), with a new id from the navigator's own counter and a
-new generation, keeps it in `born`, tells the event loop (`AppEvent::Born`)
+new generation, gives it its block watch before it asks for anything
+(D151: a new page starts blocked, and its first page lifts that if its
+site is trusted, as a link's does), keeps it in `born`, tells the event loop (`AppEvent::Born`)
 and answers the engine with the view (`wrapper::created`), which then
 loads the page in it. A view that couldn't be built is refused, and
 logged.
@@ -1577,9 +1589,10 @@ impl Maker {
             testlog::event!("new-window-refused", { "entry": opener, "url": url });
             return NewWindowResponse::Deny;
         };
+        let blocking = self.block_watch(&view);
         nav.borrow_mut().user_started();
         let response = wrapper::created(&view);
-        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav });
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, blocking });
         let _ = self.proxy.send_event(AppEvent::Born);
         response
     }
@@ -1605,7 +1618,7 @@ impl Browser {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
-                blocking: self.block_watch(&b.view),
+                blocking: b.blocking,
                 gen: b.gen,
                 view: b.view,
                 nav: b.nav,
@@ -1658,8 +1671,9 @@ for an address. First the page's block watch is told where it is going
 (`prepare`): an address of the other trust level removes the page showing
 and switches the rules before anything is asked for (D149, "Block
 lists"); the mark comes after, since removing the page may end a load and
-with it a mark. Where ending the page takes a commit of its own (macOS),
-the watch loads the address itself once it has, and says so.
+with it a mark. Ending the page takes a blank page's load of its own
+(D151), so then the watch loads the address itself once it has, and says
+so.
 
 ```rust
 impl Browser {
@@ -2285,7 +2299,8 @@ impl Lists {
 
 ### Each page's view
 
-`block_watch` gives a page's view its block watch
+`block_watch` gives a page's view its block watch, as the view is made
+(`Maker`, so a new page's view has its own from its first request, D151)
 (`wrapper::watch_blocking`), with the answer the browser gives for an
 address: no lists' rules for a trusted origin (D107), and otherwise the
 rules in force, if any. A page is judged by its own origin, whatever page
@@ -2293,11 +2308,13 @@ the view showed before, and a page change of the other trust level never
 unblocks an untrusted page (D149, `wrapper/linux.md`): an address the
 browser loads itself is decided before it is asked for (`load_user`), and
 any other page change lifts the rules only when the new page commits.
+A view that has shown nothing yet is judged by its address, which for a
+new page is none: it starts with the rules in force (D151).
 
 ```rust
-impl Browser {
+impl Maker {
     fn block_watch(&self, view: &WebView) -> wrapper::BlockWatch {
-        let (trust, lists) = (self.trust.clone(), self.lists.installed.clone());
+        let (trust, lists) = (self.trust.clone(), self.lists.clone());
         let decide: wrapper::Decide =
             Rc::new(move |url: &str| if trust.borrow().is_trusted(url) { None } else { lists.borrow().clone() });
         wrapper::watch_blocking(view, decide)

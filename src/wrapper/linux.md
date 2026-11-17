@@ -287,7 +287,11 @@ with a view made by `webkit_web_view_new_with_related_view`; wry 0.57.1
 makes the view with the related view and a content manager of its own,
 and no settings, and WebKit then gives it new ones. A probe built both
 ways and compared the settings objects: shared for the first, not for
-wry's. So nothing is added here.
+wry's. So nothing is added here. The same holds of its user content
+manager, which holds its content rules: wry gives the view a new one
+together with the related view, and a probe at the M4 merge compared the
+new page's manager with its opener's: not the same. So each page has its
+own rules (D151), with nothing added here.
 
 A new page's view shares its opener's WebKit context too: WebKitGTK gives
 a related view the related view's context, and wry 0.57.1 then sets no
@@ -927,11 +931,13 @@ untrusted page (D149, A narrowed), and never asks for a page twice:
 
 - **An address `main.rs` loads** (one typed, or a saved row selected) is
   known before anything is asked for. `prepare` is called first: if the
-  address is of the other trust level, the old page is ended, the rules
-  are set for the new one, and then `main.rs` loads it, once (`prepare`
-  returns true: here it always leaves the load to `main.rs`; on macOS it
-  may load the address itself). The new page
-  has its own rules from its first request.
+  address is of the other trust level and the view shows a page, the old
+  page is ended by loading a blank page, the rules are set for the new
+  address once the blank page has finished, and only then is the address
+  loaded, once, by the watch itself (`prepare` returns false, so
+  `main.rs` doesn't load it too; D151). Otherwise the rules are set at
+  once and `main.rs` loads it (`prepare` returns true). The new page has
+  its own rules from its first request.
 - **Every other page change** (a link, a page's script, back and forward,
   a redirect, a form's POST) is only known to be the main frame's once
   WebKitGTK reports it: WebKitGTK doesn't tell a page's navigation from a
@@ -947,18 +953,26 @@ untrusted page (D149, A narrowed), and never asks for a page twice:
   blocked from its first request.
 - **A load that ends without a new page** (a download, a 204, a failure)
   leaves the page showing; once the view stops loading, the rules are set
-  again for the page it shows.
+  again for the page it shows (not while the blank page is under way).
 - **Back and forward** load the page again: the page cache is off
   (`harden_content_view`), so no page is woken before its rules are set.
 
-Ending the old page means ending its web process
-(`webkit_web_view_terminate_web_process`), after stopping any load:
-WebKitGTK has no other way to end a document without a commit of another
-page, which would show in the history and the bar. wry builds every
-content view with a web context of its own (incognito), so the process
-holds this view's pages only. The load that follows starts a new
-process, which gets the view's rules as they are then. The view's history
-stays with the view.
+Ending the old page means loading a blank page in its place, after
+stopping any load (D151): the blank page's commit ends the old document,
+as any page change does, and nothing of the old page runs once it has.
+No web process is ended: a page opened from another page shares its
+opener's process (D126, "Building a content view"), and ending it would
+end the other page of the pair too. The blank page is the browser's own
+step, not a page change of the user's or the page's, so wry's load
+handlers don't hear of it: while it loads, every other handler of the
+view's `load-changed` signal (wry's page-load report to `main.rs`, and its
+pending-script runner) is blocked (`g_signal_handlers_block_matched`, by
+the signal's id), and this watch's own handler is left unblocked; they
+are unblocked again once it has finished. So `main.rs` never sees the
+blank page commit: its address and the user's mark stay with the
+navigation the user asked for. The bar goes on showing the old page's
+address until the new page commits (`ui::ViewNavigator::shown`, which
+never shows `about:blank`).
 
 A frame's navigation never changes the view's rules: a frame is judged by
 its top page, as the guard judges it. wry's own `decide-policy` handler
@@ -983,18 +997,31 @@ pub struct BlockWatch {
 }
 ```
 
+The state: `decide`, the address of the page that last committed, the
+rules attached, the address waiting for the blank page to finish
+(`pending`), and the watch's own `load-changed` handler, which stays
+unblocked while the blank page loads.
+
 ```rust
 struct Blocking {
     decide: Decide,
     committed: RefCell<Option<String>>,
     attached: RefCell<Option<Rc<ContentRules>>>,
+    pending: RefCell<Option<String>>,
+    own: RefCell<Option<glib::SignalHandlerId>>,
 }
 ```
 
 ```rust
 pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
     let webview = view.webview();
-    let state = Rc::new(Blocking { decide, committed: RefCell::new(None), attached: RefCell::new(None) });
+    let state = Rc::new(Blocking {
+        decide,
+        committed: RefCell::new(None),
+        attached: RefCell::new(None),
+        pending: RefCell::new(None),
+        own: RefCell::new(None),
+    });
     let (on_response, on_load, on_loading) = (state.clone(), state.clone(), state.clone());
     webview.connect_decide_policy(move |webview, decision, kind| {
         if kind == webkit2gtk::PolicyDecisionType::Response {
@@ -1002,14 +1029,21 @@ pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
         }
         false
     });
-    webview.connect_load_changed(move |webview, event| {
+    let own = webview.connect_load_changed(move |webview, event| {
+        if on_load.pending.borrow().is_some() {
+            if event == webkit2gtk::LoadEvent::Finished {
+                on_load.blank_finished(webview);
+            }
+            return;
+        }
         if event == webkit2gtk::LoadEvent::Committed {
             *on_load.committed.borrow_mut() = webview.uri().map(|u| u.to_string());
             on_load.set(webview, on_load.for_page(webview));
         }
     });
+    *state.own.borrow_mut() = Some(own);
     webview.connect_is_loading_notify(move |webview| {
-        if !webview.is_loading() {
+        if !webview.is_loading() && on_loading.pending.borrow().is_none() {
             on_loading.set(webview, on_loading.for_page(webview));
         }
     });
@@ -1023,12 +1057,16 @@ impl BlockWatch {
     pub fn prepare(&self, url: &str) -> bool {
         let Some(webview) = self.view.upgrade() else { return true };
         let want = (self.state.decide)(url);
-        if self.state.changes_level(&want) {
-            self.state.remove_page(&webview);
-            *self.state.committed.borrow_mut() = Some(url.to_string());
+        let shows_page = webview.uri().is_some_and(|u| !u.is_empty());
+        if !self.state.changes_level(&want) || !shows_page {
+            self.state.set(&webview, want);
+            return true;
         }
-        self.state.set(&webview, want);
-        true
+        *self.state.pending.borrow_mut() = Some(url.to_string());
+        webview.stop_loading();
+        self.state.hide_loads(&webview, true);
+        webview.load_html("", None);
+        false
     }
 
     pub fn refresh(&self) {
@@ -1041,14 +1079,15 @@ impl BlockWatch {
 
 `response` reads a response decision: for the main frame's own page, an
 untrusted one gets the lists' rules now. It never answers the decision,
-and never lifts rules.
+and never lifts rules. While the blank page loads it does nothing: the
+rules are set once it has finished.
 
 ```rust
 impl Blocking {
     fn response(&self, webview: &webkit2gtk::WebView, decision: &webkit2gtk::PolicyDecision) {
         use webkit2gtk::{ResponsePolicyDecisionExt, URIResponseExt};
         let Some(decision) = decision.downcast_ref::<webkit2gtk::ResponsePolicyDecision>() else { return };
-        if !decision.is_main_frame_main_resource() {
+        if !decision.is_main_frame_main_resource() || self.pending.borrow().is_some() {
             return;
         }
         let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
@@ -1078,21 +1117,13 @@ impl Blocking {
 `changes_level` says whether rules of `want` are of the other trust level
 than those attached: lists' rules or none. Newer rules of the same level
 are no change of level: `set` swaps them without ending the page.
-`remove_page` stops the view's load and ends its web process, if it has
-shown anything. `set` attaches what it is given, taking off what was
-attached, and never touches the guard's filter.
+`set` attaches what it is given, taking off what was attached, and never
+touches the guard's filter.
 
 ```rust
 impl Blocking {
     fn changes_level(&self, want: &Option<Rc<ContentRules>>) -> bool {
         self.attached.borrow().is_some() != want.is_some()
-    }
-
-    fn remove_page(&self, webview: &webkit2gtk::WebView) {
-        webview.stop_loading();
-        if webview.uri().is_some_and(|u| !u.is_empty()) {
-            webview.terminate_web_process();
-        }
     }
 
     fn set(&self, webview: &webkit2gtk::WebView, want: Option<Rc<ContentRules>>) {
@@ -1113,6 +1144,64 @@ impl Blocking {
             new.add_to(&manager);
         }
         *attached = want;
+    }
+}
+```
+
+`blank_finished` is the end of the blank page that ended the old one: the
+other handlers hear the view's loads again, the address it was loaded for
+counts as the page showing (the only page that can come), its rules are
+set, and it is loaded.
+
+```rust
+impl Blocking {
+    fn blank_finished(&self, webview: &webkit2gtk::WebView) {
+        let Some(url) = self.pending.borrow_mut().take() else { return };
+        self.hide_loads(webview, false);
+        *self.committed.borrow_mut() = Some(url.clone());
+        self.set(webview, (self.decide)(&url));
+        webview.load_uri(&url);
+    }
+}
+```
+
+`hide_loads` blocks, or unblocks, every handler of the view's
+`load-changed` signal but the watch's own. GLib blocks by count, so the
+watch's own handler is blocked along with the rest and then unblocked by
+itself when hiding, and blocked by itself again before the rest are
+unblocked, leaving every count as it was.
+
+```rust
+impl Blocking {
+    fn hide_loads(&self, webview: &webkit2gtk::WebView, hide: bool) {
+        let own = self.own.borrow();
+        let Some(own) = own.as_ref() else { return };
+        let instance = webview.as_ptr() as *mut gtk::glib::gobject_ffi::GObject;
+        let matching = |block: bool| unsafe {
+            let signal =
+                gtk::glib::gobject_ffi::g_signal_lookup(c"load-changed".as_ptr(), webkit2gtk_sys::webkit_web_view_get_type());
+            let all = if block {
+                gtk::glib::gobject_ffi::g_signal_handlers_block_matched
+            } else {
+                gtk::glib::gobject_ffi::g_signal_handlers_unblock_matched
+            };
+            all(
+                instance as *mut _,
+                gtk::glib::gobject_ffi::G_SIGNAL_MATCH_ID,
+                signal,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+        };
+        if hide {
+            matching(true);
+            webview.unblock_signal(own);
+        } else {
+            webview.block_signal(own);
+            matching(false);
+        }
     }
 }
 ```

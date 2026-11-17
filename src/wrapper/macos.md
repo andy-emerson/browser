@@ -125,8 +125,8 @@ through which every navigation is checked, and wry's download hooks
 in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
 window is heard (`on_close`), a new page's view as well. Then the
-anchoring script is added (below), except to a new page's view, whose
-user content controller is its opener's.
+anchoring script is added (below), to every view, a new page's too, since
+each has a user content controller of its own.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
 (`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
@@ -142,14 +142,19 @@ its own, here the configuration WebKit gives is a copy of the opener's,
 and a configuration's copy holds the same preferences object, not a copy
 of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
 page's preferences would reach the other's. So the configuration is given
-a copy of its preferences of its own before the view is built. Unchecked
-on a Mac: that the preferences are shared without this, whether WebKit
-takes the configuration back with other preferences, and
-whether the content rules, attached again to the user content controller
-the opener shares, are taken once. The anchoring script (D127) is not
-added to a new page's view: that controller already holds it from the
-opener's view, and a second copy would run twice in every page of both
-views. Unchecked on a Mac too.
+a copy of its preferences of its own before the view is built. The same
+holds of its user content controller, which holds the content rules: a
+copy of the configuration shares the opener's, so the block lists' rules
+of one page (by its trust, D107) would be the other's. Every page has its
+own rules (D151), so the configuration is given a new, empty user content
+controller too. It carries the same scripts as any view's: wry adds its
+own (its initialization scripts and IPC handler) to a controller no other
+view of its uses, the browser adds the local-network guard's rules
+(`ContentRules::apply`, from `main.rs`) and the anchoring script, and the
+block watch the lists' rules. Unchecked on a Mac: that the preferences
+are shared without this, and whether WebKit takes a new page's view built
+on a configuration with other preferences and another user content
+controller, keeping the page's link to its opener.
 
 ```rust
 pub fn build_content(
@@ -167,15 +172,15 @@ pub fn build_content(
                 let shared: Retained<AnyObject> = msg_send![&*configuration, preferences];
                 let own: Retained<AnyObject> = msg_send![&*shared, copy];
                 let _: () = msg_send![&*configuration, setPreferences: &*own];
+                let controller: Retained<AnyObject> = msg_send![objc2::class!(WKUserContentController), new];
+                let _: () = msg_send![&*configuration, setUserContentController: &*controller];
             }
             builder.with_webview_configuration(configuration)
         }
     };
     let view = container.build(builder)?;
     front_delegates(&view, downloads);
-    if opener.is_none() {
-        add_anchoring(&view)?;
-    }
+    add_anchoring(&view)?;
     Ok(view)
 }
 ```
@@ -489,13 +494,14 @@ Mac:
   through `prepare` first. If it is of the other trust level and the view
   shows a page, the old page is ended, the rules are set for the new
   address, and only then is it loaded; `prepare` then loads it itself and
-  tells `main.rs` not to. WKWebView has no public way to end a view's web
-  process (Linux's `webkit_web_view_terminate_web_process`): the closest
-  public equivalent used here is to stop the view's load and load an empty
-  document (`loadHTMLString:baseURL:` with nothing), whose commit ends the
-  old document; the new address is loaded from that commit. That empty
-  page's commit isn't passed on to wry, so `main.rs` never hears of it;
-  whether it stays in the view's back list is unchecked.
+  tells `main.rs` not to. As on Linux (D151), the old page is ended by
+  stopping the view's load and loading an empty document
+  (`loadHTMLString:baseURL:` with nothing), whose commit ends the old
+  document; the new address is loaded from that commit. No web process is
+  ended, so a page opened from another page, which shares its process,
+  keeps its opener. That empty page's commit isn't passed on to wry, so
+  `main.rs` never hears of it; whether it stays in the view's back list is
+  unchecked.
 - **Every other page change** lifts the rules only at the new page's
   commit (`webView:didCommitNavigation:`), and adds them at once at the
   main frame's response (`webView:decidePolicyForNavigationResponse:`)
