@@ -18,8 +18,9 @@ typed and settles. That page asks, as it loads, for the four listed
 resources (two of EasyList's, two of EasyPrivacy's, BLOCK_RESOURCES in
 run.py). For each trial it counts how many of the four never reached the
 server: blocked in the instant of its commit, since nothing else blocks a
-trusted page. Prints one JSON object: each trial's count, and how many
-trials had each count.
+trusted page. Then the bar's Reload, which D151 names as the fix, and the
+same count for the reloaded page. Prints one JSON object: each trial's
+counts, and how many trials had each count.
 """
 import json
 import sys
@@ -41,7 +42,7 @@ def measure():
     data = R.WORK / f"commit-blocked-{time.time_ns()}"
     data.mkdir()
     (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{R.OTHER_ORIGIN}"]\n')
-    counts = []
+    counts, reloaded = [], []
 
     def drive(st):
         if not (R.installed_after(0) and R.bar_ready()):
@@ -52,6 +53,13 @@ def measure():
             if u is None or t is None:
                 return
             counts.append(len(R.LISTED - t))
+            again = R.handled(st, "bar", {"type": "reload"})
+            if not again or not R.wait_server(lambda p, i=i: p == f"/report/blocklist-settled?tag=cbt{i}",
+                                              "the reloaded page to settle", after=again["t"]):
+                return
+            got = {e["path"] for e in R.server_log() if e["t"] >= again["t"]}
+            reached = {n for n, p in R.BLOCK_RESOURCES.items() if f"{p}?tag=cbt{i}" in got}
+            reloaded.append(len(R.LISTED - reached))
     with R.RealListHosts():
         R.steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": R.list_base(name)})
     OUT.update({
@@ -59,6 +67,8 @@ def measure():
         "listed requests per page": len(R.LISTED),
         "blocked per trial": counts,
         "trials by blocked count": {str(k): v for k, v in sorted(Counter(counts).items())},
+        "blocked per trial after Reload": reloaded,
+        "trials by blocked count after Reload": {str(k): v for k, v in sorted(Counter(reloaded).items())},
     })
     R.check("measurement: every trial ran", len(counts) == TRIALS, len(counts))
 
