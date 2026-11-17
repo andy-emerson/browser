@@ -1368,6 +1368,25 @@ def pair_page(tag, open_url, go=""):
             "</script>")
 
 
+# M4 merge (D151, review round 3): a page slow to leave. It reports
+# /report/unload-ready?tag=T as it loads; when it is asked to go
+# (beforeunload, which WebKit runs before any load replaces it, the
+# browser's own blank page included) it reports /report/unloading?tag=T
+# with sendBeacon and then keeps its process busy for 1.5 s, so the load
+# replacing it is held that long before it starts: a window in which the
+# harness can act while the browser's blank page is under way. The busy
+# wait belongs to the test page, not to the browser.
+def unload_page(tag):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    return ("<!doctype html><title>unload page</title><body>unload page<script>"
+            f"fetch({json.dumps('/report/unload-ready' + q)});"
+            "window.addEventListener('beforeunload', () => {"
+            f" navigator.sendBeacon({json.dumps('/report/unloading' + q)});"
+            " const until = Date.now() + 1500; while (Date.now() < until) {} });"
+            "</script>")
+
+
 # M4 merge (D151): reports the length of its view's session history as it
 # loads, as /report/history?tag=T&len=<history.length>.
 def history_page(tag):
@@ -1497,6 +1516,11 @@ def make_handler(port):
                     self.wfile.write(body)
                 except OSError:
                     pass
+                return
+            if path == "/unload-page":
+                from urllib.parse import parse_qs, urlsplit
+                tag = parse_qs(urlsplit(self.path).query).get("tag", [""])[0]
+                self._send(200, "text/html", unload_page(tag).encode())
                 return
             if path == "/history-page":
                 from urllib.parse import parse_qs, urlsplit

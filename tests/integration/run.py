@@ -12072,9 +12072,102 @@ def scenario_blocklists_typed_while_loading():
               bool(got.get("answered")) and bool(got.get("closed")) and t is not None, got)
         check(f"{label}: control: U ran until then (its unlisted requests reached the server)",
               t is not None and bool(pair_requests("unlisted", "w1", before=t)), None)
-        late = t is not None and pair_requests("listed", "w1", after=t + 0.3)
-        check(f"{label}: no listed request from the old untrusted page reaches the server after the typing",
+        before = t is not None and pair_requests("listed", "w1", before=t)
+        check(f"{label}: control: before the typing, the untrusted page's listed requests were blocked",
+              t is not None and before == [], (before or [])[:5])
+        late = t is not None and pair_requests("listed", "w1", after=t)
+        check(f"{label}: no listed request from the old untrusted page reaches the server from the typing on",
               t is not None and late == [], (late or [])[:5])
+        no_real_requests(real, label)
+
+
+def scenario_blocklists_blank_interrupted():
+    """D151, review round 3: if the blank page doesn't arrive, however its
+    load ends, the typed address is dropped, and the view counts by the page
+    it shows. The old page is server.py's /unload-page, which holds the load
+    replacing it for 1.5 s once it is asked to go (its beforeunload), so the
+    harness can act while the blank page is under way.
+
+    In each run, one view: P0 (a /history-page, public.test) is typed, then
+    P1 (the /unload-page, public.test), then T (a /history-page on
+    other.test, the other trust level). Once P1 reports that it is being
+    asked to go:
+      Stop: the bar's Stop. The page that was showing (P1) stays: nothing
+        commits, and T is never asked for.
+      Back: the bar's Back. The view goes back to P0 (its next commit), and
+        T is never asked for.
+    Either way the view still takes a typed address afterwards (T2, which
+    loads and commits)."""
+    reset_server_log()
+    label = "blocklists blank interrupted"
+    name = f"bbi-{time.time_ns()}"
+    write_lists(name)
+    pub = "https://public.test:8443"
+    hist = lambda origin, tag: f"{origin}/history-page?tag={tag}"  # noqa: E731
+    r = {}
+    with RealListHosts() as real:
+        for how in ("stop", "back"):
+            got = r[how] = {}
+            tag = f"i{how[0]}"
+
+            def drive(st, how=how, tag=tag, got=got):
+                if not (installed_after(0) and bar_ready()):
+                    return
+                t0 = handled(st, "bar", {"type": "navigate", "input": hist(pub, tag + "0")})
+                if not (t0 and wait_server(lambda p: p.startswith(f"/report/history?tag={tag}0&"), "P0 to load",
+                                           after=t0["t"])):
+                    return
+                t1 = handled(st, "bar", {"type": "navigate", "input": f"{pub}/unload-page?tag={tag}1"})
+                if not (t1 and wait_server(lambda p: p == f"/report/unload-ready?tag={tag}1", "P1 to load",
+                                           after=t1["t"])):
+                    return
+                typed = handled(st, "bar", {"type": "navigate", "input": hist(OTHER_ORIGIN, tag + "t")})
+                if not typed:
+                    return
+                got["typed"] = typed["t"]
+                got["unloading"] = wait_server(lambda p: p == f"/report/unloading?tag={tag}1",
+                                               "P1 to be asked to go (the blank page under way)", after=typed["t"])
+                if not got["unloading"]:
+                    return
+                acted = handled(st, "bar", {"type": how})
+                if not acted:
+                    return
+                got["acted"] = acted["t"]
+                watch_on(got["unloading"]["t"], 3.0)  # P1's 1.5 s hold, and the blank page's end after it
+                log = CURRENT.get("log")
+                got["commits"] = [e["detail"]["url"] for e in events(log) if e["event"] == "page-load"
+                                  and e["detail"]["started"] is True and e["t"] >= typed["t"]]
+                got["blank"] = [e for e in events(log) if e["event"] == "blank-page" and e["t"] >= typed["t"]]
+                t2 = handled(st, "bar", {"type": "navigate", "input": hist(pub, tag + "2")})
+                if not t2:
+                    return
+                got["after"] = wait_server(lambda p: p.startswith(f"/report/history?tag={tag}2&"),
+                                           "a typed address to load afterwards", after=t2["t"])
+                got["after commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] is True
+                                             and e["detail"]["url"].startswith(hist(pub, tag + "2")),
+                                             "the address typed afterwards to commit", after=t2["t"])
+            data = WORK / f"blocklists-blank-{how}-{time.time_ns()}"
+            data.mkdir()
+            (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}"]\n')
+            steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        for how, what, lands in (("stop", "Stop", None), ("back", "Back", "0")):
+            got = r.get(how) or {}
+            tag = f"i{how[0]}"
+            check(f"{label}: {what}: control: the blank page was under way (blank-page logged, P1 asked to go) when "
+                  f"{what} was handled", bool(got.get("blank")) and bool(got.get("unloading")) and bool(got.get("acted"))
+                  and got["acted"] < got["unloading"]["t"] + 1.5, got)
+            asked = doc_asked(f"/history-page?tag={tag}t")
+            check(f"{label}: {what} during the blank page: the typed address is dropped (never asked for)",
+                  bool(got.get("acted")) and asked is None, asked)
+            commits_after = got.get("commits")
+            if lands is None:
+                check(f"{label}: Stop during the blank page: the page that was showing stays (nothing commits)",
+                      commits_after == [], commits_after)
+            else:
+                check(f"{label}: Back during the blank page: the view goes back to P0 (its next commit)",
+                      bool(commits_after) and commits_after[0].startswith(hist(pub, tag + "0")), commits_after)
+            check(f"{label}: {what}: ... and the view still takes a typed address afterwards (it loads and commits)",
+                  bool(got.get("after")) and bool(got.get("after commit")), (got.get("after"), got.get("after commit")))
         no_real_requests(real, label)
 
 
@@ -12227,6 +12320,7 @@ SCENARIOS = {
     "blocklists-back-list": scenario_blocklists_back_list,
     "blocklists-popup-races": scenario_blocklists_popup_races,
     "blocklists-typed-while-loading": scenario_blocklists_typed_while_loading,
+    "blocklists-blank-interrupted": scenario_blocklists_blank_interrupted,
 }
 
 
