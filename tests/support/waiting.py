@@ -257,6 +257,16 @@ class X:
         return any(rx < ax + aw and ax < rx + w and ry < ay + ah and ay < ry + h
                    for rx, ry, w, h in list(self.drawn)[len(self.drawn) - new:])
 
+    def drawn_within(self, since, area):
+        """Whether a rectangle drawn after the first `since` (a past
+        drawn_count) lies wholly inside `area`, (x, y, width, height) on the
+        screen: a drawing of that area itself, not one of something larger
+        that merely covers it."""
+        ax, ay, aw, ah = area
+        new = min(self.drawn_count - since, len(self.drawn))
+        return any(ax <= rx and ay <= ry and rx + w <= ax + aw and ry + h <= ay + ah
+                   for rx, ry, w, h in list(self.drawn)[len(self.drawn) - new:])
+
     def clipboard_owner(self):
         """The window that owns the CLIPBOARD selection now (0 for none)."""
         return self.x.XGetSelectionOwner(self.d, self.clipboard)

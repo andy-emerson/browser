@@ -3439,20 +3439,22 @@ def scenario_notices():
     def click_pane_entry(wid):
         # The browser tells the bar to hide its notice before it applies the
         # pane's select, then sends the bar its state: once the bar's page
-        # has run that state (bar_ran) it has run the hiding too. Nothing
-        # else draws the bar meanwhile, so the bar's first drawing since the
-        # click is the one that hid it, read once that is reported. (The X
-        # server reports the bar's drawings as the whole bar, 1200 x 44, so
-        # waiting for one that meets the notice's own rectangle would be the
-        # same wait.)
+        # has run that state (bar_ran) it has run the hiding too. The bar's
+        # own drawing after that is the one that hid it, read once that is
+        # reported. It is a drawing within the bar's area (the X server
+        # reports the bar's drawings as the whole bar, 1200 x 44): a drawing
+        # of the whole window also meets the bar's area, and may still show
+        # the notice, since it can come before the bar's redraw (B45).
         XCONN.drain()
-        since = XCONN.drawn_count
         t = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
         sel = logged(is_pane_msg("Select"), "the pane's select", after=t)
         sent = sel and logged(lambda e: e["event"] == "address", "the bar's state after the select", after=sel["t"])
         if sent and bar_ran(sent):
-            drawn_after(BAR_AREA, "the bar drawn after the select", since)
+            XCONN.drain()
+            since = XCONN.drawn_count
+            wait_until(lambda: XCONN.drawn_within(since, BAR_AREA), "the bar's own drawing after the select", x=True,
+                       alive=CURRENT.get("proc"))
 
     pane = notice_pixel_run(
         "bar-pane-click", BAR_NOTICE_POINT, ("bar", {"type": "navigate", "input": "http://public.test/"}),
@@ -11284,13 +11286,11 @@ def scenario_blocklists_real_host():
 #            (blocklist-kept {reason: "download-failed"}), and the rules in
 #            force stay. A redirect from HTTPS to plain HTTP is refused the
 #            same way, and the HTTP copy is never asked for.
-#   Within one view, a page change that changes the trust level never
-#            unblocks an untrusted page (D149, A narrowed): an address typed
-#            or a saved row is decided before anything is asked for (the old
-#            page ended, the rules set, the new page loaded once); a link,
-#            script, back/forward, redirect or POST switches the rules at the
-#            new page's commit. No page is asked for twice (scenario
-#            blocklists-navigation).
+#   Within one view, a page change never unblocks an untrusted page (D149,
+#            as D151 changed it): for every page change (an address typed or
+#            a saved row, a link, script, back/forward, redirect or POST)
+#            blocking goes on at once and comes off at the new page's commit.
+#            No page is asked for twice (scenario blocklists-navigation).
 #   At a relaunch, a kept set recorded with more rules than WebKit's
 #            150,000 isn't used (nothing is installed at launch; the lists
 #            are downloaded as at a first launch).
@@ -11448,16 +11448,10 @@ def scenario_blocklists_navigation():
     server.py's /beacon-page, which asks other.test for a listed tracker
     and an unlisted image every 100 ms.
 
-    An address typed in the bar (as a saved row selected) is decided
-    before anything is asked for: the old untrusted page is ended, the
-    rules set, and the new page loaded once. So the old page's listed
-    requests never reach the server, it asks for nothing once the new
-    page is asked for, and the new trusted page (/blocklist-page) has its
-    own rules from its first request: all its listed requests reach the
-    server.
-
-    A link, a server redirect, a page's script: the rules switch when the
-    new page commits, never earlier. The old untrusted page's listed
+    Every page change (D151, changing D149): an address typed in the bar
+    (as a saved row selected), a link, a server redirect, a page's script:
+    blocking goes on at once and comes off only when the new page commits;
+    no page is ended first. The old untrusted page's listed
     requests never reach the server; a trusted new page (a /beacon-page,
     which keeps asking) may lose its first listed requests, but its later
     ones reach the server (accepted, D149: no automatic retry); and an
@@ -11492,12 +11486,13 @@ def scenario_blocklists_navigation():
     pub = "https://public.test:8443"
     page = lambda origin, tag: f"{origin}/blocklist-page?tag={tag}d"  # noqa: E731
     beacon = lambda origin, tag: f"{origin}/beacon-page?tag={tag}d&go=%23stay"  # noqa: E731
-    # (what, tag, the old page's origin, where it goes, typed?, kind): "typed" (decided before the request),
-    # "to trusted" or "to untrusted" (switched at the commit), "same" (within a trust level)
+    # (what, tag, the old page's origin, where it goes, typed?, kind): "to trusted" or "to untrusted"
+    # (switched at the commit), "same" (within a trust level)
     cases = [
-        ("an address of a trusted site typed in the bar", "n4", pub, lambda t: page(OTHER_ORIGIN, t), True, "typed"),
+        ("an address of a trusted site typed in the bar", "n4", pub, lambda t: beacon(OTHER_ORIGIN, t), True,
+         "to trusted"),
         ("an address of a trusted origin of the same site typed in the bar", "n5", pub,
-         lambda t: page(SAME_SITE_ORIGIN, t), True, "typed"),
+         lambda t: beacon(SAME_SITE_ORIGIN, t), True, "to trusted"),
         ("a link to a trusted site", "n1", pub, lambda t: beacon(OTHER_ORIGIN, t), False, "to trusted"),
         ("a link to a trusted origin of the same site", "n6", pub, lambda t: beacon(SAME_SITE_ORIGIN, t), False,
          "to trusted"),
@@ -11603,12 +11598,6 @@ def scenario_blocklists_navigation():
                 after = got and [p for t, p in got["unlisted"] if t > got["go"]]
                 check(f"{label}: control: {what}: the untrusted page goes on running (its unlisted requests "
                       "go on reaching the server)", bool(after), got)
-            elif kind == "typed":
-                late = got and got["new asked"] and [p for t, p in got["unlisted"] if t > got["new asked"] + 0.2]
-                check(f"{label}: {what}: once the new page is asked for, the old page asks for nothing more",
-                      bool(got) and got["new asked"] is not None and late == [], (got and got.get("new asked"), late))
-                check(f"{label}: {what}: the new trusted page has its own rules from its first request",
-                      bool(got) and unblocked_ok(got.get("new")), got and got.get("new"))
             elif kind == "to trusted":
                 check(f"{label}: {what}: the rules switch when the new trusted page commits: its later listed "
                       "requests reach the server", bool(got) and bool(got["new listed"]), got and got["new listed"])
@@ -11637,11 +11626,12 @@ def scenario_blocklists_navigation():
 # every page in the group is trusted, and it is decided again whenever one
 # of them changes page, opens or closes. A page opened from another page
 # starts with blocking on, from its first request. A pop-up whose opener has
-# gone stays tied, as WebKit keeps it. An address typed (or a saved row) that
-# changes the group's setting ends the old page by loading a blank page,
-# then sets the rules, then loads the new page, on both systems. No process
-# is ended, so the other page of a pair goes on running, and window.opener
-# still works.
+# gone stays tied, as WebKit keeps it. For every page change of every kind
+# (a typed address, a link, a script, back and forward, a redirect),
+# blocking goes on at once and comes off only when the new page commits; no
+# page is ended first, so the other page of a pair goes on running, and
+# window.opener still works. Whatever the order of events, no request from
+# an untrusted page, old or new, reaches a listed host while it is showing.
 #
 # The pages are server.py's /pair-page (an opener that opens its pop-up on a
 # click, and the pop-up), which ask other.test for a listed tracker and an
@@ -11697,13 +11687,15 @@ def scenario_blocklists_popups():
       b. a trusted address typed into the opener, its row selected
          (LONG_HOST): the pop-up is still untrusted, so both stay blocked;
       c. a trusted address typed into the pop-up, its row selected again
-         (LONG_HOST): every page is trusted now, so both are unblocked; the
-         old untrusted page gets no unblocked request (it asks for nothing
-         once the new page is asked for: the blank page came first), and
-         the new page's first listed request (n=1) reaches the server.
+         (LONG_HOST): every page is trusted now, so once the new page has
+         committed both are unblocked; the old untrusted page gets no
+         unblocked request while it shows (until the new page commits).
     Then the opener's page is closed, and the pop-up stays tied for this
     rule: d. an untrusted address typed into the pop-up is blocked;
-    e. a trusted one after it is unblocked from its first request."""
+    e. a trusted one after it is unblocked once it has committed. A trusted
+    page's first requests may be blocked in the instant of its commit
+    (D151's accepted cost, measured by tests/measure/commit_blocked.py), so
+    only its later ones are checked."""
     reset_server_log()
     label = "blocklists pop-ups"
     name = f"bpop-{time.time_ns()}"
@@ -11879,13 +11871,10 @@ def scenario_blocklists_popups():
                       got and (pair_requests("listed", new, before=got.get("end"))[:3],
                                pair_requests("listed", other, after=got["t"], before=got.get("end"))[:3]))
                 continue
-            asked = got and doc_asked(f"/pair-page?tag={new}", after=got["t"])
-            late = got and asked and pair_requests("unlisted", old, after=asked + 0.2)
-            check(f"{label}: {what}: ... the blank page comes first: once the new page is asked for, the old page "
-                  "asks for nothing more", bool(asked) and late == [], (asked, late))
-            first = [n for _, n in pair_requests("listed", new)]
-            check(f"{label}: {what}: the group is re-decided: the new page is unblocked from its first request "
-                  "(its first listed request reaches the server)", 1 in first, sorted(first)[:3])
+            ready = got and got.get("ready")
+            later_new = ready and pair_requests("listed", new, after=ready["t"] + 0.5, before=got.get("end"))
+            check(f"{label}: {what}: the group is re-decided: once the new page has committed it is unblocked (its "
+                  "later listed requests reach the server)", bool(later_new), (later_new or [])[:3])
             later = got and pair_requests("listed", other, after=got["t"] + 1.0, before=got.get("end"))
             check(f"{label}: {what}: ... and so is the other page's next new loads", bool(later), (later or [])[:3])
         d, e = r.get("d"), r.get("e")
@@ -11894,9 +11883,9 @@ def scenario_blocklists_popups():
         check(f"{label}: its opener gone, the pop-up stays tied: an untrusted address typed into it is blocked",
               bool(d) and bool(d.get("ready")) and pair_requests("listed", "b1s") == []
               and bool(pair_requests("unlisted", "b1s")), pair_requests("listed", "b1s")[:3])
-        first = [n for _, n in pair_requests("listed", "b1t")]
-        check(f"{label}: ... and a trusted one after it is unblocked from its first request",
-              bool(e) and bool(e.get("ready")) and 1 in first, (e, sorted(first)[:3]))
+        later_t = e and e.get("ready") and pair_requests("listed", "b1t", after=e["ready"]["t"] + 0.5)
+        check(f"{label}: ... and a trusted one after it is unblocked once it has committed (its later listed "
+              "requests reach the server)", bool(later_t), (e, (later_t or [])[:3]))
         no_real_requests(real, label)
 
 
@@ -11915,11 +11904,11 @@ def scenario_blocklists_popup_races():
     U2 is blocked: U2 counted for A as soon as it was answered, so B's
     going left blocking on.
 
-    Run 2 (the old page is gone before the view counts as the new address):
-    A shows an untrusted pair page U (public.test) and opens an untrusted
-    pop-up B. The user types a trusted address T (other.test, a /held-page)
-    into A. B is closed while T loads. Nothing from U is unblocked: U was
-    ended by the blank page before A counted as T."""
+    Run 2 (blocking stays on until the new page commits): A shows an
+    untrusted pair page U (public.test) and opens an untrusted pop-up B.
+    The user types a trusted address T (other.test, a /held-page) into A. B
+    is closed while T loads. Nothing from U is unblocked: A counts as
+    untrusted while its page change is under way."""
     reset_server_log()
     label = "blocklists pop-up races"
     name = f"bpr-{time.time_ns()}"
@@ -12011,17 +12000,17 @@ def scenario_blocklists_popup_races():
 
 
 def scenario_blocklists_typed_while_loading():
-    """D151, review round 2: an address typed while a load is under way. The
-    old page is ended by the blank page's own load, never by the end of the
-    load the typing stopped.
+    """D151: an address typed while a load is under way. Blocking stays on
+    from the typing until the new page commits, whatever the load the
+    typing stopped reports.
 
     The opener A shows an untrusted pair page U (public.test) with an
     untrusted pop-up B; A follows a link to an untrusted /held-page U2
     (answered at once, its body held, so its load is under way); B is
     closed. Then a trusted address T (other.test, a /held-page too) is typed
-    into A while U2 still loads. No listed request from U reaches the server
-    after that: the stopped load's end isn't taken for the blank page's, so
-    A doesn't count as T before U has gone."""
+    into A while U2 still loads. No listed request from U reaches the server,
+    before or after the typing: the stopped load's end doesn't lift the
+    rules while U still shows."""
     reset_server_log()
     label = "blocklists typed while loading"
     name = f"btl-{time.time_ns()}"
@@ -12081,108 +12070,13 @@ def scenario_blocklists_typed_while_loading():
         no_real_requests(real, label)
 
 
-def scenario_blocklists_blank_interrupted():
-    """D151, review round 3: if the blank page doesn't arrive, however its
-    load ends, the typed address is dropped, and the view counts by the page
-    it shows. The old page is server.py's /unload-page, which holds the load
-    replacing it for 1.5 s once it is asked to go (its beforeunload), so the
-    harness can act while the blank page is under way.
-
-    In each run, one view: P0 (a /history-page, public.test) is typed, then
-    P1 (the /unload-page, public.test), then T (a /history-page on
-    other.test, the other trust level). Once P1 reports that it is being
-    asked to go:
-      Stop: the bar's Stop. The page that was showing (P1) stays: nothing
-        commits, and T is never asked for.
-      Back: the bar's Back. The view goes back to P0 (its next commit), and
-        T is never asked for.
-    Either way the view still takes a typed address afterwards (T2, which
-    loads and commits)."""
-    reset_server_log()
-    label = "blocklists blank interrupted"
-    name = f"bbi-{time.time_ns()}"
-    write_lists(name)
-    pub = "https://public.test:8443"
-    hist = lambda origin, tag: f"{origin}/history-page?tag={tag}"  # noqa: E731
-    r = {}
-    with RealListHosts() as real:
-        for how in ("stop", "back"):
-            got = r[how] = {}
-            tag = f"i{how[0]}"
-
-            def drive(st, how=how, tag=tag, got=got):
-                if not (installed_after(0) and bar_ready()):
-                    return
-                t0 = handled(st, "bar", {"type": "navigate", "input": hist(pub, tag + "0")})
-                if not (t0 and wait_server(lambda p: p.startswith(f"/report/history?tag={tag}0&"), "P0 to load",
-                                           after=t0["t"])):
-                    return
-                t1 = handled(st, "bar", {"type": "navigate", "input": f"{pub}/unload-page?tag={tag}1"})
-                if not (t1 and wait_server(lambda p: p == f"/report/unload-ready?tag={tag}1", "P1 to load",
-                                           after=t1["t"])):
-                    return
-                typed = handled(st, "bar", {"type": "navigate", "input": hist(OTHER_ORIGIN, tag + "t")})
-                if not typed:
-                    return
-                got["typed"] = typed["t"]
-                got["unloading"] = wait_server(lambda p: p == f"/report/unloading?tag={tag}1",
-                                               "P1 to be asked to go (the blank page under way)", after=typed["t"])
-                if not got["unloading"]:
-                    return
-                acted = handled(st, "bar", {"type": how})
-                if not acted:
-                    return
-                got["acted"] = acted["t"]
-                # P1's 1.5 s hold, the blank page's end after it, and for Back P1's second hold before P0 loads
-                watch_on(got["unloading"]["t"], 4.5)
-                log = CURRENT.get("log")
-                got["commits"] = [e["detail"]["url"] for e in events(log) if e["event"] == "page-load"
-                                  and e["detail"]["started"] is True and e["t"] >= typed["t"]]
-                got["loads"] = [e["detail"] for e in events(log) if e["event"] == "page-load" and e["t"] >= typed["t"]]
-                got["blank"] = [e for e in events(log) if e["event"] == "blank-page" and e["t"] >= typed["t"]]
-                t2 = handled(st, "bar", {"type": "navigate", "input": hist(pub, tag + "2")})
-                if not t2:
-                    return
-                got["after"] = wait_server(lambda p: p.startswith(f"/report/history?tag={tag}2&"),
-                                           "a typed address to load afterwards", after=t2["t"])
-                got["after commit"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] is True
-                                             and e["detail"]["url"].startswith(hist(pub, tag + "2")),
-                                             "the address typed afterwards to commit", after=t2["t"])
-            data = WORK / f"blocklists-blank-{how}-{time.time_ns()}"
-            data.mkdir()
-            (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}"]\n')
-            steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
-        for how, what, lands in (("stop", "Stop", None), ("back", "Back", "0")):
-            got = r.get(how) or {}
-            tag = f"i{how[0]}"
-            check(f"{label}: {what}: control: the blank page was under way (blank-page logged, P1 asked to go) when "
-                  f"{what} was handled", bool(got.get("blank")) and bool(got.get("unloading")) and bool(got.get("acted"))
-                  and got["acted"] < got["unloading"]["t"] + 1.5, got)
-            asked = doc_asked(f"/history-page?tag={tag}t")
-            check(f"{label}: {what} during the blank page: the typed address is dropped (never asked for)",
-                  bool(got.get("acted")) and asked is None, asked)
-            commits_after = got.get("commits")
-            if lands is None:
-                check(f"{label}: Stop during the blank page: the page that was showing stays (nothing commits)",
-                      commits_after == [], commits_after)
-                check(f"{label}: ... and main.rs hears nothing of the blank page (no page-load after the typing)",
-                      got.get("loads") == [], got.get("loads"))
-            else:
-                check(f"{label}: Back during the blank page: the view goes back to P0 (its next commit)",
-                      bool(commits_after) and commits_after[0].startswith(hist(pub, tag + "0")), commits_after)
-            check(f"{label}: {what}: ... and the view still takes a typed address afterwards (it loads and commits)",
-                  bool(got.get("after")) and bool(got.get("after commit")), (got.get("after"), got.get("after commit")))
-        no_real_requests(real, label)
-
-
 def scenario_blocklists_back_list():
-    """D151: the blank page that ends the old page, when an address of the
-    other trust level is typed, is the browser's own step and no page of the
-    view's history. In one view: a page is loaded by typing its address;
-    then an address of the other trust level is typed; then Back. Back lands
-    on the page before, never on a blank page (no commit of about:blank,
-    and the first commit after Back is the page before, which loads again),
-    and the typed page's history.length is one more than the page before's.
+    """D151: a typed address of the other trust level is a page change like
+    any other, and leaves the view's history as it would be. In one view: a
+    page is loaded by typing its address; then an address of the other
+    trust level is typed; then Back. Back lands on the page before (the
+    first commit after Back is the page before, which loads again), and the
+    typed page's history.length is one more than the page before's.
     Both ways: untrusted (public.test) to trusted (other.test), and trusted
     to untrusted."""
     reset_server_log()
@@ -12214,18 +12108,15 @@ def scenario_blocklists_back_list():
                 if not t2:
                     return
                 got["typed"] = history(tag + "b", t2["t"])
-                got["blank"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blank-page"
-                                and e["t"] >= t2["t"] and e["detail"].get("url") == page(second, tag + "b")]
                 back = handled(st, "bar", {"type": "back"})
                 if not back:
                     return
                 got["again"] = wait_server(lambda p: p.startswith(f"/report/history?tag={tag}&"),
                                            f"the page before ({tag}) to load again after Back", after=back["t"])
-                watch_on(back["t"], 1.0)  # any later commit of a blank page
+                watch_on(back["t"], 1.0)  # any later commit
                 log = CURRENT.get("log")
                 got["commits after back"] = [e["detail"]["url"] for e in events(log) if e["event"] == "page-load"
                                              and e["detail"]["started"] is True and e["t"] >= back["t"]]
-                got["blank commits"] = commits(log, lambda u: u.startswith("about:blank"))
             data = WORK / f"blocklists-back-{tag}-{time.time_ns()}"
             data.mkdir()
             (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}"]\n')
@@ -12234,17 +12125,12 @@ def scenario_blocklists_back_list():
             got = r.get(tag) or {}
             check(f"{label}: {what}: control: both pages loaded and reported their history",
                   got.get("before") is not None and got.get("typed") is not None, got)
-            check(f"{label}: {what}: control: the typed address ended the old page with a blank page (blank-page, "
-                  "logged for the typed address)", bool(got.get("blank")), got.get("blank"))
-            check(f"{label}: {what}: the typed page's history is one longer than the page before's (no blank entry "
+            check(f"{label}: {what}: the typed page's history is one longer than the page before's (no entry "
                   "between them)", got.get("before") is not None and got.get("typed") == got["before"] + 1, got)
             commits_after = got.get("commits after back") or []
             check(f"{label}: {what}: Back lands on the page before (its first commit after Back), which loads again",
                   bool(got.get("again")) and bool(commits_after) and commits_after[0].startswith(
                       page(_first, tag)), commits_after)
-            check(f"{label}: {what}: ... never on a blank page (no commit of about:blank)",
-                  got.get("blank commits") == [] and not any(u.startswith("about:blank") for u in commits_after),
-                  (got.get("blank commits"), commits_after))
         no_real_requests(real, label)
 
 
@@ -12324,7 +12210,6 @@ SCENARIOS = {
     "blocklists-back-list": scenario_blocklists_back_list,
     "blocklists-popup-races": scenario_blocklists_popup_races,
     "blocklists-typed-while-loading": scenario_blocklists_typed_while_loading,
-    "blocklists-blank-interrupted": scenario_blocklists_blank_interrupted,
 }
 
 
