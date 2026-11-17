@@ -1327,6 +1327,41 @@ def beacon_page(tag, go):
             "</script>")
 
 
+# M4 merge (D151): a page of a pair, an opener and the page it opens. Like
+# /beacon-page, it fetches a listed tracker and an unlisted image every
+# 100 ms (numbered: &n=1 is its first), with keepalive, so a check can read
+# which of them reached the server and whether the page still runs. It
+# reports /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has
+# an opener). With `open`, a click anywhere (a button filling the window)
+# opens `open` with window.open, keeping the link (no noopener), and
+# reports /report/pair-opened?tag=T&handle=0|1. While it has an opener it
+# posts {from: T} to it every 100 ms; the first message it receives from
+# each sender it reports as /report/pair-got?tag=T&from=<sender>. The
+# intervals belong to the test page, not to the browser.
+def pair_page(tag, open_url):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    button = ('<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>'
+              '<button id="b">open</button>') if open_url else ""
+    return ("<!doctype html><title>pair page</title><body>" + button + "<script>"
+            f"const tag = {json.dumps(tag)}, open = {json.dumps(open_url)};"
+            f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0), {{ keepalive: true }});"
+            "let n = 0;"
+            "setInterval(() => { n++;"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
+            " if (window.opener) { try { window.opener.postMessage({ from: tag }, '*'); } catch (e) {} }"
+            " }, 100);"
+            "const got = new Set();"
+            "window.addEventListener('message', (e) => { const from = e.data && e.data.from;"
+            " if (typeof from !== 'string' || got.has(from)) return; got.add(from);"
+            f" fetch({json.dumps('/report/pair-got' + q)} + '&from=' + encodeURIComponent(from), {{ keepalive: true }}); }});"
+            "if (open) document.getElementById('b').addEventListener('click', () => {"
+            " const w = window.open(open);"
+            f" fetch({json.dumps('/report/pair-opened' + q)} + '&handle=' + (w ? 1 : 0), {{ keepalive: true }}); }});"
+            "</script>")
+
+
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
@@ -1419,6 +1454,11 @@ def make_handler(port):
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
                 self._send(200, "text/html", beacon_page(qs.get("tag", [""])[0], qs.get("go", [""])[0]).encode())
+                return
+            if path == "/pair-page":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0]).encode())
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit
