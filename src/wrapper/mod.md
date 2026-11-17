@@ -28,9 +28,8 @@ platform (D49). Each platform's document takes these in this order:
 - the **content rules**: compiling the local-network guard's
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view; compiling the block lists' rules into a store, loading
-  them from it, and attaching them to a content view by the trust of the
-  page it is loading (D107), one setting for the pages tied by an opener
-  (D151);
+  them from it, and attaching them to a content view as it is made, while
+  the browser is untrusted (D154);
 - **engine settings** wry doesn't expose, which harden a content view;
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
@@ -67,7 +66,6 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
 `ContentRules` (with its `apply`), `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
-`watch_blocking`, `Decide`, `BlockGroup` (with its `new`) and `BlockWatch` (with its `prepare` and `refresh`),
 `harden_content_view`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
@@ -291,7 +289,8 @@ they call, directly or through each other, so that work is checked too.
 Two more layers sit outside this section. `main.rs` hardens each content view
 (`wrapper::harden_content_view`) and attaches the content-blocking rules
 that keep a public page's own requests off the local network
-(`wrapper::ContentRules`, D60), both before the view loads anything.
+(`wrapper::ContentRules`, D60), and, while the browser is untrusted, the
+block lists' (D154), all before the view loads anything.
 
 After the trusted views and the content views, the section names the
 views of pages by key, reports clicks on them, and last places views in

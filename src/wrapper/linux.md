@@ -290,8 +290,13 @@ ways and compared the settings objects: shared for the first, not for
 wry's. So nothing is added here. The same holds of its user content
 manager, which holds its content rules: wry gives the view a new one
 together with the related view, and a probe at the M4 merge compared the
-new page's manager with its opener's: not the same. So each page has its
-own rules (D151), with nothing added here.
+new page's manager with its opener's: not the same. WebKitGTK still
+applies the opener's rules to a page it opened, which shares its web
+process (`blocklists-popups` at the M4 merge, 9417d2b); with one trust
+switch (D154) every view made under the same setting has the same rules,
+so nothing is added here. (A new page whose opener was made before the
+first block lists were ready is the one case where the two differ:
+unchecked which rules it then follows.)
 
 A new page's view shares its opener's WebKit context too: WebKitGTK gives
 a related view the related view's context, and wry 0.57.1 then sets no
@@ -630,9 +635,10 @@ doesn't hold.
 The block lists' rules (D102, D103) are a second filter, compiled by a
 helper process into a store in the data folder (D137), and loaded from
 there by the browser. Each content view has its own user content manager
-(wry builds one per view), so each view carries the lists' filter or not,
-by the trust of the page it is loading (`watch_blocking`, D107), alongside
-the guard's, which every content view always has. WebKit applies each
+(wry builds one per view), and `main.rs` adds the lists' filter to it as
+the view is made, while the browser is untrusted (D154), alongside the
+guard's, which every content view always has. A filter added to a view is
+never taken off it. WebKit applies each
 filter on its own: a request is blocked if either filter blocks it, and an
 exception in the lists (`ignore-previous-rules`) never undoes the guard.
 
@@ -648,30 +654,20 @@ pub struct ContentRules {
 }
 ```
 
-`add_to` and `remove_from` add the filter to a user content manager and
-take it off again; WebKit keeps its own reference while it is added.
-`apply` adds it to a view's: `main.rs` calls it with the guard's rules on
-every content view before the view loads anything, so no request of the
-page escapes them, and gives the page no view if it fails.
+`apply` adds the filter to a view's user content manager; WebKit keeps
+its own reference while it is added. `main.rs` calls it with the guard's
+rules on every content view before the view loads anything, so no request
+of the page escapes them, and with the lists' while the browser is
+untrusted, and gives the page no view if it fails.
 
 ```rust
 impl ContentRules {
     pub fn apply(&self, view: &WebView) -> Result<(), String> {
         let manager = view.webview().user_content_manager().ok_or("no user content manager")?;
-        self.add_to(&manager);
+        unsafe {
+            webkit2gtk_sys::webkit_user_content_manager_add_filter(manager_ptr(&manager), self.filter);
+        }
         Ok(())
-    }
-
-    fn add_to(&self, manager: &webkit2gtk::UserContentManager) {
-        unsafe {
-            webkit2gtk_sys::webkit_user_content_manager_add_filter(manager_ptr(manager), self.filter);
-        }
-    }
-
-    fn remove_from(&self, manager: &webkit2gtk::UserContentManager) {
-        unsafe {
-            webkit2gtk_sys::webkit_user_content_manager_remove_filter(manager_ptr(manager), self.filter);
-        }
     }
 }
 ```
@@ -916,340 +912,11 @@ unsafe extern "C" fn on_removed(
 }
 ```
 
-### The lists' rules, by the page's trust
-
-`watch_blocking` keeps a content view's lists filter in step with its
-page and with the pages tied to it. `decide` answers, for an address,
-which lists' rules a page there gets: `main.rs` gives none for a trusted
-origin (level 2, D107) or before any lists are ready, and the rules in
-force otherwise.
-
-Pages tied by an opener share one blocking setting (D151): a page opened
-from another page shares its opener's web process, and WebKitGTK applies
-the opener's user content manager's rules to it, whatever manager wry
-gives its own view (the `blocklists-popups` scenario at the M4 merge,
-9417d2b). So `main.rs` puts a page and every page opened from it in one
-`BlockGroup`, and the group, not the view, holds the setting: blocking is
-on unless every page in the group is trusted, and it is decided again
-whenever one of them changes page, opens (`watch_blocking`) or closes
-(the watch dropped). Every view's manager in the group gets the same
-rules, and a closed page's manager is kept and set with the rest while
-the group has a live page: WebKit goes on applying an opener's manager to
-the pages it opened after the opener's view is gone (the same scenario at
-a301a19: a pop-up whose opener had closed followed the closed opener's
-last rules).
-
-A view's rules can't serve two pages of different trust at once: while a
-load is under way the page still showing goes on running, and asking for
-things, until the new one commits, and WebKit applies the view's rules to
-both. So for every page change of every kind (D151: an address typed or a
-saved row selected, a link, a page's script, back and forward, a redirect,
-a form's POST), blocking goes on at once and comes off only when the new
-page has arrived, its commit. No page is ended first, and there is no
-automatic retry: a trusted page whose first requests were blocked in the
-instant between its commit and the browser hearing of it is fixed by
-Reload. Each page counts in its group by the address it is judged by:
-
-- **While a page change is under way**, from the main frame's load
-  starting (`load-changed`, `Started`; WebKitGTK reports it for the main
-  frame only) until it commits or ends without a commit, the page counts
-  as untrusted. An address `main.rs` loads (one typed, or a saved row
-  selected) counts at once in `prepare`, before it is asked for, if it is
-  untrusted; `prepare` never lifts rules, and leaves the load to
-  `main.rs`.
-- **At the main frame's response** (`decide-policy`, a response decision
-  for the main frame's main resource, with the address it finally came
-  from), the page being loaded is kept as answered until it commits or
-  its load ends: an untrusted answered page counts in the view's place
-  whatever else asks for the page to be judged meanwhile (`refresh`, a
-  trust change), and a page whose trust is taken away between its
-  response and its commit counts as untrusted from then on.
-- **At the commit**, the page counts by the page that committed: rules
-  come off then, if every page in the group is trusted.
-- **A load that ends without a new page** (a download, a 204, a failure,
-  Stop) leaves the page showing; once the view stops loading, the page
-  counts by the page it shows again.
-- **Before it has shown anything**, a page counts by its view's address,
-  except that a page opened from another page (one that joins a group
-  that already has a page) counts as untrusted until its first commit.
-- **Back and forward** load the page again: the page cache is off
-  (`harden_content_view`), so no page is woken before its rules are set.
-
-A frame's navigation never changes the rules: a frame is judged by its top
-page, as the guard judges it. wry's own `decide-policy` handler answers
-navigation decisions and leaves response decisions to the next handler,
-this one, which only reads them.
-
-`refresh` judges the page the view shows again: `main.rs` calls it on
-every page's view when new lists are in force (the same trust level, newer
-rules) and when the user changes a site's trust, which then holds for the
-page and its next load. The handlers get the view from GTK, and the watch
-keeps only a weak reference to it, so neither keeps the view alive.
-
-```rust
-pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
-```
-
-A group holds `decide`, each page's address it is judged by (by a number
-the group gives it), the managers of every view that has been in it, with
-the rules attached to each, and the rules it last applied.
-
-```rust
-pub struct BlockGroup {
-    decide: Decide,
-    next: Cell<u64>,
-    pages: RefCell<Vec<(u64, String)>>,
-    managers: RefCell<Vec<(webkit2gtk::UserContentManager, Option<Rc<ContentRules>>)>>,
-    applied: RefCell<Option<Rc<ContentRules>>>,
-}
-```
-
-`join` adds a page, judged by `address`, and its view's manager, and
-applies the group's setting; it says whether the page is tied to others
-(the group had a page already). `leave` takes the page out and applies
-the setting again; its manager stays while the group has a live page, and
-once the last page has left the managers are let go. `answer` is the setting: the first page's
-answer that is rules (the lists' rules in force, the same for every
-untrusted page), and none only if every page is trusted. With `instead`,
-one page is judged by another address, for the setting it would make.
-
-```rust
-impl BlockGroup {
-    pub fn new(decide: Decide) -> Rc<BlockGroup> {
-        Rc::new(BlockGroup {
-            decide,
-            next: Cell::new(1),
-            pages: RefCell::default(),
-            managers: RefCell::default(),
-            applied: RefCell::default(),
-        })
-    }
-
-    fn join(&self, address: String, manager: webkit2gtk::UserContentManager) -> (u64, bool) {
-        let id = self.next.get();
-        self.next.set(id + 1);
-        let tied = !self.pages.borrow().is_empty();
-        self.pages.borrow_mut().push((id, if tied { String::new() } else { address }));
-        let mut managers = self.managers.borrow_mut();
-        if !managers.iter().any(|(m, _)| *m == manager) {
-            managers.push((manager, None));
-        }
-        drop(managers);
-        self.apply();
-        (id, tied)
-    }
-
-    fn leave(&self, id: u64) {
-        self.pages.borrow_mut().retain(|(p, _)| *p != id);
-        if self.pages.borrow().is_empty() {
-            self.managers.borrow_mut().clear();
-            *self.applied.borrow_mut() = None;
-            return;
-        }
-        self.apply();
-    }
-
-    fn answer(&self, instead: Option<(u64, &str)>) -> Option<Rc<ContentRules>> {
-        let pages = self.pages.borrow();
-        pages.iter().find_map(|(p, address)| match instead {
-            Some((id, url)) if id == *p => (self.decide)(url),
-            _ => (self.decide)(address),
-        })
-    }
-}
-```
-
-`judge` has a page counted by a new address and applies the setting.
-`apply` attaches the setting to every manager in the group, taking off
-what was attached, and never touches the guard's filter.
-
-```rust
-impl BlockGroup {
-    fn judge(&self, id: u64, address: &str) {
-        if let Some(page) = self.pages.borrow_mut().iter_mut().find(|(p, _)| *p == id) {
-            page.1 = address.to_string();
-        }
-        self.apply();
-    }
-
-    fn apply(&self) {
-        let want = self.answer(None);
-        for (manager, attached) in self.managers.borrow_mut().iter_mut() {
-            let same = match (&*attached, &want) {
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            };
-            if same {
-                continue;
-            }
-            if let Some(old) = attached.take() {
-                old.remove_from(manager);
-            }
-            if let Some(new) = &want {
-                new.add_to(manager);
-            }
-            *attached = want.clone();
-        }
-        *self.applied.borrow_mut() = want;
-    }
-}
-```
-
-The watch: the view, weakly, and its state. Dropping it (the page closed,
-or its view dropped) takes the page out of its group.
-
-```rust
-pub struct BlockWatch {
-    view: glib::WeakRef<webkit2gtk::WebView>,
-    state: Rc<Blocking>,
-}
-```
-
-```rust
-impl Drop for BlockWatch {
-    fn drop(&mut self) {
-        self.state.group.leave(self.state.id);
-    }
-}
-```
-
-The state: the group, the page's number in it and whether it is tied to
-others, the address of the page that last committed, the page answered
-and not yet committed or failed (`answered`), and whether a page change
-is under way (`loading`).
-
-```rust
-struct Blocking {
-    group: Rc<BlockGroup>,
-    id: u64,
-    tied: bool,
-    committed: RefCell<Option<String>>,
-    answered: RefCell<Option<String>>,
-    loading: Cell<bool>,
-}
-```
-
-```rust
-pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
-    let webview = view.webview();
-    let manager = webview.user_content_manager().expect("a content view has a user content manager");
-    let (id, tied) = group.join(webview.uri().map(|u| u.to_string()).unwrap_or_default(), manager);
-    let state = Rc::new(Blocking {
-        group: group.clone(),
-        id,
-        tied,
-        committed: RefCell::new(None),
-        answered: RefCell::new(None),
-        loading: Cell::new(false),
-    });
-    let (on_response, on_load, on_loading, on_failed) = (state.clone(), state.clone(), state.clone(), state.clone());
-    webview.connect_decide_policy(move |webview, decision, kind| {
-        if kind == webkit2gtk::PolicyDecisionType::Response {
-            on_response.response(webview, decision);
-        }
-        false
-    });
-    webview.connect_load_changed(move |webview, event| match event {
-        webkit2gtk::LoadEvent::Started => {
-            on_load.loading.set(true);
-            on_load.judge_page(webview);
-        }
-        webkit2gtk::LoadEvent::Committed => {
-            on_load.loading.set(false);
-            *on_load.answered.borrow_mut() = None;
-            *on_load.committed.borrow_mut() = webview.uri().map(|u| u.to_string());
-            on_load.judge_page(webview);
-        }
-        _ => {}
-    });
-    webview.connect_load_failed(move |webview, _event, _uri, _error| {
-        on_failed.ended(webview);
-        false
-    });
-    webview.connect_is_loading_notify(move |webview| {
-        if !webview.is_loading() {
-            on_loading.ended(webview);
-        }
-    });
-    BlockWatch { view: webview.downgrade(), state }
-}
-```
-
-`prepare` counts an untrusted address at once, before `main.rs` asks for
-it; a trusted one waits for its commit like any page change. `refresh`
-judges the page again.
-
-```rust
-impl BlockWatch {
-    pub fn prepare(&self, url: &str) {
-        if (self.state.group.decide)(url).is_some() {
-            self.state.group.judge(self.state.id, url);
-        }
-    }
-
-    pub fn refresh(&self) {
-        if let Some(webview) = self.view.upgrade() {
-            self.state.judge_page(&webview);
-        }
-    }
-}
-```
-
-`response` keeps the main frame's page as answered and judges the page
-again; it never answers the decision, and never lifts rules. `ended` is a
-load over without a commit: what it was answered with is forgotten, and
-the page counts by the page the view shows.
-
-```rust
-impl Blocking {
-    fn response(&self, webview: &webkit2gtk::WebView, decision: &webkit2gtk::PolicyDecision) {
-        use webkit2gtk::{ResponsePolicyDecisionExt, URIResponseExt};
-        let Some(decision) = decision.downcast_ref::<webkit2gtk::ResponsePolicyDecision>() else { return };
-        if !decision.is_main_frame_main_resource() {
-            return;
-        }
-        let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
-        *self.answered.borrow_mut() = Some(url.to_string());
-        self.judge_page(webview);
-    }
-
-    fn ended(&self, webview: &webkit2gtk::WebView) {
-        self.loading.set(false);
-        *self.answered.borrow_mut() = None;
-        self.judge_page(webview);
-    }
-}
-```
-
-`judge_page` has the page counted by what it is judged by now: an
-untrusted answered page; untrusted (no address) while a page change is
-under way; otherwise the page that last committed, or before any, the
-view's address, or none for a page tied to others.
-
-```rust
-impl Blocking {
-    fn judge_page(&self, webview: &webkit2gtk::WebView) {
-        let answered = self.answered.borrow().clone().filter(|a| (self.group.decide)(a).is_some());
-        let page = if let Some(a) = answered {
-            a
-        } else if self.loading.get() {
-            String::new()
-        } else {
-            let before = || if self.tied { None } else { webview.uri().map(|u| u.to_string()) };
-            self.committed.borrow().clone().or_else(before).unwrap_or_default()
-        };
-        self.group.judge(self.id, &page);
-    }
-}
-```
-
 ## Hardening a content view
 
 `main.rs` calls this on every content view right after building it, before
-it loads anything. It changes two things wry leaves as they are:
-
-- **`window.close()` can't destroy the view.** WebKit emits the view's
+it loads anything. It changes one thing wry leaves as it is:
+`window.close()` can't destroy the view. WebKit emits the view's
   `close` signal when a page asks to close its window and may (the page is
   script-closable), and wry answers that signal by destroying the view,
   out from under the browser. Here every handler of the view's `close`
@@ -1258,22 +925,15 @@ it loads anything. It changes two things wry leaves as they are:
   alone. Only handlers connected before this call are removed: the one the
   browser connects, which reports the close so that the page goes as if
   the user had closed it (D113, `on_close` below), is connected after.
-- **No page cache.** WebKit keeps a page the user leaves, running state and
-  all, and wakes it on back or forward without loading it; a page woken so
-  runs before its commit, which is when the block lists' rules follow a
-  page change (D149, "The lists' rules, by the page's trust"), so an
-  untrusted page could run for a moment under a trusted page's rules.
-  With the cache off (`enable-page-cache`), back and forward load the page
-  again, as any other page change, by the Human's priority: "I'd rather
-  not trust a trusted site than trust an untrusted one, even for a couple
-  of milliseconds."
+
+WebKit's page cache is left on, as WebKit sets it: it was turned off only
+so that back and forward couldn't wake a page under another page's rules
+(D149), and with one trust switch no rule changes inside a living view
+(D154).
 
 ```rust
 pub fn harden_content_view(view: &WebView) {
     let webview = view.webview();
-    if let Some(settings) = WebViewExt::settings(&webview) {
-        settings.set_enable_page_cache(false);
-    }
     unsafe {
         let instance: *mut gtk::glib::gobject_ffi::GObject = webview.as_ptr() as *mut _;
         let signal = gtk::glib::gobject_ffi::g_signal_lookup(

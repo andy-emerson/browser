@@ -234,11 +234,8 @@ once the loop has ended, when there is no one left to tell.
   "Saving the navigator";
 - `lists`, the block lists' rules and their progress (`Lists`, under
   "Block lists");
-- `trust`, the sites the user has trusted (`ui::Trust`, D106), shared
-  with each content view's block watch, which reads it as a load starts;
-  `trust_file`, the file they are kept in (`ui::TrustFile`); and `hold`,
-  when the address field last changed (`ui::TrustHold`, D130), all
-  described under "Trust"; and
+- `bar_seq`, the number of the last state sent to the bar, for the
+  tests (`push_bar`); and
 - `downloads`, which follows every content view's downloads and cancels
   one (`wrapper::Downloads`); the list the bar shows of them is the UI's
   (`ui.downloads`).
@@ -260,9 +257,7 @@ struct Browser {
     maker: Maker,
     file: ui::NavigatorFile,
     lists: Lists,
-    trust: Rc<RefCell<ui::Trust>>,
-    trust_file: ui::TrustFile,
-    hold: ui::TrustHold,
+    bar_seq: u64,
     downloads: wrapper::Downloads,
 }
 ```
@@ -283,14 +278,10 @@ can't be reached. So what building a content view takes is kept apart, in
 - `next_gen`, the generation the next view gets, for every view;
 - `born`, the new pages' views built and not yet given a row, which
   `Browser::adopt` takes;
-- `trust` and `lists`, the trusted sites and the block lists' rules in
-  force, shared with the browser's own (under "Trust" and "Block lists"),
-  so that a view's block watch is made with the view, a new page's too
-  (`block_watch`, under "Block lists"; D151);
-- `groups`, each running page's blocking group (`wrapper::BlockGroup`), by
-  page id, held weakly: a page opened from another page joins its opener's
-  (D151). A page's entry goes when its view is dropped (`stop`), and a
-  group goes with the last of its pages' watches.
+- `trusted`, the trust switch (D154, under "Trust"), and `lists`, the
+  block lists' rules in force (under "Block lists"), shared with the
+  browser's own, so that every content view, a new page's too, takes its
+  rules from the switch as it is made (`Maker::content_view`).
 
 A copy shares all of these.
 
@@ -304,15 +295,14 @@ struct Maker {
     ids: ui::Ids,
     next_gen: Rc<std::cell::Cell<u64>>,
     born: Rc<RefCell<Vec<Born>>>,
-    trust: Rc<RefCell<ui::Trust>>,
+    trusted: Rc<std::cell::Cell<bool>>,
     lists: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
-    groups: Rc<RefCell<HashMap<String, std::rc::Weak<wrapper::BlockGroup>>>>,
 }
 ```
 
 A new page's view, built and kept until it is given a row: its page's id,
 the opener's, the address it was opened with, and what a running page
-holds of its view, its block watch included.
+holds of its view.
 
 ```rust
 struct Born {
@@ -323,7 +313,6 @@ struct Born {
     to: wrapper::ViewSender,
     view: WebView,
     nav: Rc<RefCell<ViewNavigator>>,
-    blocking: wrapper::BlockWatch,
 }
 ```
 
@@ -393,9 +382,7 @@ A web page's running view holds:
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
   screen and leaving it (D20), and `_close`, which reports the page closing
-  its window (D113);
-- `blocking`, which gives the view the block lists' rules or not, by the
-  trust of the page it is loading ("Block lists").
+  its window (D113).
 
 ```rust
 struct PageView {
@@ -406,7 +393,6 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
-    blocking: wrapper::BlockWatch,
 }
 ```
 
@@ -453,15 +439,16 @@ struct TerminalView {
 this order: the container for the views, the data folder with the old
 site-data folder deleted, the content rules, the block lists' rules kept
 from before (`Lists::open`), and the navigator from its
-file (`ui::NavigatorFile::read`) and the trusted sites from theirs
-(`ui::TrustFile::read`), logging a damaged file of either set aside. Then
+file (`ui::NavigatorFile::read`), logging a damaged file set aside. The
+trust switch starts untrusted, at every launch: it is never stored (D154).
+Then
 it builds the bar, the pane and the divider, which sends each motion of a
 drag to the event loop, and the downloads, which send what the engine
 reports of each to the event loop. Generations start at 1.
 
 At launch nothing is selected and nothing runs: the empty view (D54). If
-reading either file left a notice, the pane opens so that the user sees
-it, both notices together if both did. The views are placed; the bar and the pane are sent their state when
+reading the file left a notice, the pane opens so that the user sees it.
+The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. With no lists' rules kept from before (a
 first launch, or one whose earlier compiles all failed), the lists are
 downloaded now (`fetch_lists`); pages load unblocked by them until they are
@@ -479,12 +466,7 @@ impl Browser {
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
         }
-        let (trust_file, trust, trust_aside) = ui::TrustFile::read(&data);
-        if let Some(a) = &trust_aside {
-            testlog::event!("trust-damaged", { "kept": a.kept, "saving": a.saving });
-        }
-        let notices: Vec<String> = [aside, trust_aside].into_iter().flatten().map(|a| a.notice).collect();
-        let notice = notices.join(" ");
+        let notice = aside.map(|a| a.notice).unwrap_or_default();
         let bar = wrapper::build_bar(&container, proxy.clone()).expect("navigation bar");
         let pane = wrapper::build_pane(&container, proxy.clone()).expect("menu pane");
         let drag = proxy.clone();
@@ -497,7 +479,6 @@ impl Browser {
         });
         let container = Rc::new(container);
         let ui = ui::Ui::new(rows, notice);
-        let trust = Rc::new(RefCell::new(trust));
         let maker = Maker {
             container: container.clone(),
             rules: Rc::new(rules),
@@ -506,9 +487,8 @@ impl Browser {
             ids: ui.rows.ids(),
             next_gen: Rc::new(std::cell::Cell::new(1)),
             born: Rc::default(),
-            trust: trust.clone(),
+            trusted: Rc::new(std::cell::Cell::new(false)),
             lists: lists.installed.clone(),
-            groups: Rc::default(),
         };
         let mut browser = Browser {
             window,
@@ -526,9 +506,7 @@ impl Browser {
             may_full_screen: Rc::default(),
             maker,
             file,
-            trust,
-            trust_file,
-            hold: ui::TrustHold::default(),
+            bar_seq: 0,
             downloads,
         };
         browser.arrange();
@@ -540,8 +518,8 @@ impl Browser {
 }
 ```
 
-The browser keeps its files (the navigator, the trusted sites, the compiled
-content rules and the block lists)
+The browser keeps its files (the navigator, the compiled content rules and
+the block lists)
 in the platform's data folder, under `untitled-browser`, or in the folder
 `UB_DATA_DIR` names. The integration tests set it so that each run starts
 from a folder of its own. Pages keep nothing there (D46).
@@ -812,27 +790,16 @@ way (`toggle_downloads`): it shows in the bar's view, which is taller while
 it is open (`ui::bar_height`). Cancelling, pausing or resuming a download
 names it by the id the list gave it (`ui::download_id`; the message was
 checked when parsed), and the platform does it (`wrapper::Downloads`).
-The shield's toggle goes to `toggle_trust` (see "Trust"), and the bar's
-confirmation that it has applied a state to `bar_shown`. The confirmation
-comes with every state the bar is sent, not from the user, so the test log
-has it as `bar-shown`, apart from the bar's requests (`chrome-message`). A
-bar page that starts again (`ready`) shows nothing it confirmed
-(`ui::TrustHold::forget`).
+The shield's toggle goes to `toggle_trust` (see "Trust").
 
 ```rust
 impl Browser {
     fn handle_chrome(&mut self, message: ChromeMessage) {
-        if let ChromeMessage::Shown { seq } = message {
-            testlog::event!("bar-shown", { "seq": seq });
-            self.bar_shown(seq);
-            return;
-        }
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
             ChromeMessage::Ready {} => {
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
-                self.hold.forget();
                 self.push_bar("");
                 self.push_downloads();
             }
@@ -855,7 +822,6 @@ impl Browser {
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
-            ChromeMessage::Shown { .. } => {}
         }
     }
 
@@ -962,8 +928,7 @@ bar is. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.ub.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
-opened) still shows. A notice the user's action hides is the user's, so it
-doesn't hold the shield (D130). This adds no message from the bar: the pane's message
+opened) still shows. This adds no message from the bar: the pane's message
 was validated by the UI (`ui.md`) like every other.
 
 ```rust
@@ -1302,9 +1267,6 @@ that is the window the page made full screen (on macOS it may be one the
 user chose, B30). The tests are told of each page or terminal stopped
 (`entry-stopped`). A launcher's view is dropped without that: it runs
 nothing, and its page goes on as what the user chose or typed there (D118).
-A stopped page's blocking group entry goes too (`Maker::groups`): with no
-view, it can't open a page, and its watch has left the group with the
-view (D151).
 
 ```rust
 impl Browser {
@@ -1326,7 +1288,6 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
-        self.maker.groups.borrow_mut().remove(id);
         if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
         }
@@ -1374,18 +1335,19 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 ### A web page
 
 A web page gets its own `ViewNavigator`, a content view, a URL watch, a
-full-screen watch, a close watch and a block watch. A page that already has an address (a saved page being
+full-screen watch and a close watch. A page that already has an address (a saved page being
 selected, or a typed one) loads it at once, as an address the user asked
 for: selecting a saved page is the user asking for it. A typed address
 was checked before it got here (`navigate_typed`); a saved one isn't
 checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
-hardened (`wrapper::harden_content_view`) and given the content rules; a
-view the rules can't be applied to is not used. Content views are built by
+hardened (`wrapper::harden_content_view`) and given the content rules: the
+local-network guard's, and, while the browser is untrusted, the block
+lists' in force (D154; "Block lists"), which it keeps for its life; a view
+the rules can't be applied to is not used. Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
-`maker.gen` hands out the generations. Its block watch is in place before
-it loads anything too (`Maker::block_watch`, under "Block lists").
+`maker.gen` hands out the generations.
 
 ```rust
 impl Browser {
@@ -1396,7 +1358,6 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
-            blocking: self.maker.block_watch(&view, id, None),
             gen,
             view,
             nav,
@@ -1438,6 +1399,12 @@ impl Maker {
         if let Err(e) = self.rules.apply(&view) {
             open_failed(id, "content rules failed to apply", e);
             return None;
+        }
+        if let Some(lists) = self.blocking() {
+            if let Err(e) = lists.apply(&view) {
+                open_failed(id, "the block lists' rules failed to apply", e);
+                return None;
+            }
         }
         Some(view)
     }
@@ -1577,10 +1544,8 @@ in New Window" in the link menu (D142). Each content view's new-window
 handler is `Maker::new_window`, for the page `opener`. It builds the new
 page's view on the opener's (`Maker::content_view` with what the engine
 gave, `features`), with a new id from the navigator's own counter and a
-new generation, gives it its block watch, in its opener's blocking group,
-before it asks for anything (D151: pages tied by an opener share one
-blocking setting, on unless every one of them is trusted; a new page counts
-as untrusted until its first page arrives), keeps it in `born`, tells the event loop (`AppEvent::Born`)
+new generation, its rules taken from the switch like any view's (D154),
+keeps it in `born`, tells the event loop (`AppEvent::Born`)
 and answers the engine with the view (`wrapper::created`), which then
 loads the page in it. A view that couldn't be built is refused, and
 logged.
@@ -1600,37 +1565,40 @@ impl Maker {
             testlog::event!("new-window-refused", { "entry": opener, "url": url });
             return NewWindowResponse::Deny;
         };
-        let blocking = self.block_watch(&view, &page, Some(opener));
         nav.borrow_mut().user_started();
         let response = wrapper::created(&view);
-        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, blocking });
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav });
         let _ = self.proxy.send_event(AppEvent::Born);
         response
     }
 }
 ```
 
-`adopt` gives each new page's view kept in `born` its row: a new row right
-after the opener's, shown at once (D126, `ui::Navigator::open_after`), and
-makes it a running page, as `open_page` does, with the address it was
-opened with already asked for. A view whose opener has gone since is
-dropped, with its blocking group entry. The change is applied as any other.
+`adopt` gives each new page's view kept in `born` its row (`take_born`)
+and applies the change as any other. `take_born` gives each its row: a new
+row right after the opener's, shown at once (D126,
+`ui::Navigator::open_after`), and makes it a running page, as `open_page`
+does, with the address it was opened with already asked for. A view whose
+opener has gone since is dropped.
 
 ```rust
 impl Browser {
     fn adopt(&mut self) {
+        self.take_born();
+        self.apply();
+    }
+
+    fn take_born(&mut self) {
         let born = std::mem::take(&mut *self.maker.born.borrow_mut());
         for b in born {
             if !self.ui.rows.open_after(&b.opener, b.page.clone(), &b.url) {
                 testlog::event!("new-window-refused", { "entry": b.opener, "url": b.url });
-                self.maker.groups.borrow_mut().remove(&b.page);
                 continue;
             }
             let running = PageView {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
-                blocking: b.blocking,
                 gen: b.gen,
                 view: b.view,
                 nav: b.nav,
@@ -1639,7 +1607,6 @@ impl Browser {
             self.running.insert(b.page.clone(), Running::Page(running));
             testlog::event!("entry-opened", { "entry": b.page, "kind": "page" });
         }
-        self.apply();
     }
 }
 ```
@@ -1679,16 +1646,12 @@ empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
 Loading marks the navigation as the user's in the page's navigator, so its
 commit saves the navigator (D58), and marks the page as having been asked
-for an address. First the page's block watch is told where it is going
-(`prepare`): an untrusted address counts in the page's blocking group at
-once, before anything is asked for, and the rules never come off before
-the new page commits (D151, "Block lists").
+for an address.
 
 ```rust
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.blocking.prepare(url);
         page.nav.borrow_mut().user_started();
         page.requested = true;
         let _ = wrapper::load_url(&page.view, url);
@@ -1935,14 +1898,11 @@ impl Browser {
 the UI says it is unchanged. What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
 is loading, and whether back and forward are possible; from its running
-view, whether it was asked for an address; and from the trusted sites,
-whether that address's origin is trusted, for the shield (`None` for an
-address with no origin to trust: no shield). The state reaches the bar's
-page as a script (`update_bar`, below), with its number from `hold`
-(`ui::TrustHold::sent`), which the bar confirms once it has applied it
-(`bar_shown`), so the shield is held from when a change was applied, and a
-click toggles what the bar last showed (D130). The test log's `address` event gives the shield as `trust`:
-`"trusted"`, `"untrusted"`, or `null` for nothing to trust.
+view, whether it was asked for an address. The shield shows the trust
+switch, whatever is focused (D154). The state reaches the bar's page as a
+script (`update_bar`, below), numbered for the tests (`bar_seq`). The test
+log's `address` event gives the shield as `trust`: `"trusted"` or
+`"untrusted"`.
 
 ```rust
 impl Browser {
@@ -1950,7 +1910,6 @@ impl Browser {
         let page = self.focused_view().map(|p| {
             let url = p.shown_url();
             ui::BarPage {
-                trusted: ui::Trust::origin_of(&url).map(|_| self.trust.borrow().is_trusted(&url)),
                 url,
                 loading: wrapper::is_loading(&p.view),
                 requested: p.requested,
@@ -1958,18 +1917,19 @@ impl Browser {
                 can_go_forward: p.view.can_go_forward().unwrap_or(false),
             }
         });
-        let Some(state) = self.ui.bar(page.unwrap_or_default(), notice) else { return };
-        let seq = self.hold.sent(&state);
+        let Some(state) = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice) else { return };
+        self.bar_seq += 1;
+        let seq = self.bar_seq;
         let Ok(json) = serde_json::to_string(&state) else { return };
         testlog::event!(
             "address",
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
                 "loading": state.loading, "seq": seq,
-                "trust": state.trusted.map(|t| if t { "trusted" } else { "untrusted" }),
+                "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
         );
-        update_bar(&self.bar, &format!("window.ub && window.ub.update({json}, {seq});"), seq);
+        update_bar(&self.bar, &format!("window.ub && window.ub.update({json});"), seq);
     }
 }
 ```
@@ -2037,9 +1997,7 @@ quit and on a termination signal. A change a page makes by itself (its
 address, its title) only changes the rows in memory, so it is written with
 the next save. An unchanged navigator is never rewritten. A write that
 fails is reported on standard error and in the test log, and the first
-failure of a run in the pane. Each save also saves the trusted sites
-(`save_trust`, under "Trust"), which writes nothing unless a toggle's save
-failed, so that one is tried again, at quit too.
+failure of a run in the pane.
 
 ```rust
 impl Browser {
@@ -2056,91 +2014,53 @@ impl Browser {
                 }
             }
         }
-        self.save_trust();
     }
 }
 ```
 
 ## Trust
 
-The shield at the left end of the address field shows whether the focused
-page's site is trusted, and its click sends `toggle-trust` (D106, D131).
-The message names no site (D111): `toggle_trust` toggles the origin of the
-address last sent to the bar (`ui::TrustHold::shown_url`), never the
-engine's live address, which may be a commit or redirect queued behind
-the click that the bar never showed (D130). With nothing to trust there
-(the empty view, a terminal, an address with no origin) the shield is
-greyed out (D121) and a toggle does nothing. A click that would trust, arriving
-within 500 ms of the last change to the address field, is held (D130):
-it is logged as `trust-held` and changes nothing; untrusting is never
-held. A toggle is logged with the origin and its new state, saved at once,
-and shown on the shield. In M4 the only other thing it changes is
-blocking (D107): every page's block watch is asked again
-(`refresh_blocking`), so a page of that site has the lists' rules or not
-from its next load. Nothing is reloaded.
+Trust is one switch for the whole open web, levels 2 and 3 (D154), shown
+by the shield at the left end of the address field, whose click sends
+`toggle-trust` (D131). The browser starts untrusted at every launch, and
+the switch is never stored. Each web page's view takes its rules from the
+switch once, when it is made (`Maker::content_view`): untrusted, the block
+lists' rules in force alongside the local-network guard's; trusted, the
+guard's only. No rule ever changes inside a living view.
+
+So `toggle_trust` flips the switch, logs it, and ends every web page:
+each web page's view is dropped (`stop`), which takes its web process
+with it, and the event loop's `apply` gives each page on screen a new
+view at once, loading the page's address as the navigator holds it; every
+other row waits unloaded until it is selected, as any row without a view
+does. Every web view goes together, so a pop-up and its opener, which
+share a web process, both go. A new page's view built and not yet given a
+row (`born`) is given its row first (`take_born`), so that it is ended
+too. Our own views (the bar, the pane, the launcher, a terminal) are left
+as they are, and so is a download under way: it isn't a page's. The
+shield changes only when the user clicks it: there is no hold, and it is
+never greyed out, whatever is focused.
 
 ```rust
 impl Browser {
     fn toggle_trust(&mut self) {
-        let Some(url) = self.hold.shown_url().map(str::to_string) else { return };
-        let Some(origin) = ui::Trust::origin_of(&url) else { return };
-        if !self.trust.borrow().is_trusted(&url) && !self.hold.may_trust(ui::Clock::now()) {
-            testlog::event!("trust-held", { "origin": origin });
-            return;
+        let trusted = !self.maker.trusted.get();
+        self.maker.trusted.set(trusted);
+        testlog::event!("trust-changed", { "trusted": trusted });
+        self.take_born();
+        let pages: Vec<String> =
+            self.running.iter().filter(|(_, r)| matches!(r, Running::Page(_))).map(|(id, _)| id.clone()).collect();
+        for id in pages {
+            self.stop(&id);
         }
-        let Some(trusted) = self.trust.borrow_mut().toggle(&url) else { return };
-        testlog::event!("trust-changed", { "origin": origin, "trusted": trusted });
-        self.save_trust();
-        self.refresh_blocking();
-        self.push_bar("");
-    }
-}
-```
-
-`bar_shown` is the bar confirming it has applied the state of number
-`seq`, and every one before it: a change it drew holds the shield from now
-(`ui::TrustHold::shown`; the moment from `ui::Clock`, the browser's one
-clock, D138). In a test-hooks build the tests can have confirmations
-ignored (the `bar-acks` step), as if the bar hadn't drawn what it was sent.
-
-```rust
-impl Browser {
-    fn bar_shown(&mut self, seq: u64) {
-        #[cfg(feature = "test-hooks")]
-        if !bar_acks_read() {
-            return;
-        }
-        self.hold.shown(seq, ui::Clock::now());
-    }
-}
-```
-
-`save_trust` writes the trusted sites to their file (`ui::TrustFile::save`)
-when they changed, and reports a failure as the navigator's save does.
-
-```rust
-impl Browser {
-    fn save_trust(&mut self) {
-        let saved = self.trust_file.save(&self.trust.borrow());
-        match saved {
-            ui::Saved::Unchanged => {}
-            ui::Saved::Written => testlog::event!("trust-saved", {}),
-            ui::Saved::Failed { error, notice } => {
-                eprintln!("trusted sites couldn't be saved: {error}");
-                testlog::event!("trust-save-failed", { "error": error.to_string() });
-                if let Some(notice) = notice {
-                    self.ui.set_pane_notice(notice);
-                    self.push_pane();
-                }
-            }
-        }
+        self.apply();
     }
 }
 ```
 
 ## Block lists
 
-The browser blocks ads and trackers on untrusted sites (level 3) with
+The browser blocks ads and trackers while it is untrusted (D154) with
 EasyList and EasyPrivacy, enforced by WebKit (D102, D103, D107). The lists
 are downloaded by the browser itself, with the system's networking
 (`wrapper::fetch`), converted to WebKit's rules by the converter
@@ -2175,8 +2095,8 @@ field now.
 `Lists` holds:
 
 - `dir`, the `block-lists` folder;
-- `installed`, the compiled rules in force, if any, shared with every
-  content view's block watch (`block_watch`);
+- `installed`, the compiled rules in force, if any, shared with `Maker`,
+  which gives them to every content view made while untrusted;
 - `kept`, what `installed.toml` names: the number of the set in force (or
   of the last one kept, if the store couldn't load it at launch) and how
   many rules it has;
@@ -2306,50 +2226,16 @@ impl Lists {
 
 ### Each page's view
 
-`block_watch` gives a page's view its block watch, as the view is made
-(`Maker`, so a new page's view has one from its first request), in a
-blocking group (D151): a new one for a page the user opened, its opener's
-for a page another page opened, found by the opener's id. Pages tied by an
-opener share one blocking setting: it is on unless every page in the group
-is trusted, and decided again as one of them changes page, opens or closes
-(`wrapper/linux.md`). The group is made with the answer the browser gives
-for an address: no lists' rules for a trusted origin (D107), and otherwise
-the rules in force, if any. A page is judged by its own origin, whatever
-page the view showed before, and a page change that changes the group's
-setting never unblocks an untrusted page (D149, `wrapper/linux.md`): an address the
-browser loads itself is decided before it is asked for (`load_user`), and
-any other page change lifts the rules only when the new page commits.
-A view that has shown nothing yet is judged by its address, which for a
-new page is none: it counts as untrusted (D151).
+`blocking` is the block lists' rules a content view made now takes
+(`content_view`): none while the browser is trusted (D154) or before any
+lists are ready, and the rules in force otherwise. A view keeps the rules
+it was made with for its life: a new set put in force reaches the views
+made after it (`lists_loaded`).
 
 ```rust
 impl Maker {
-    fn block_watch(&self, view: &WebView, id: &str, opener: Option<&str>) -> wrapper::BlockWatch {
-        let tied = opener.and_then(|o| self.groups.borrow().get(o).and_then(|g| g.upgrade()));
-        let group = tied.unwrap_or_else(|| {
-            let (trust, lists) = (self.trust.clone(), self.lists.clone());
-            wrapper::BlockGroup::new(Rc::new(move |url: &str| {
-                if trust.borrow().is_trusted(url) { None } else { lists.borrow().clone() }
-            }))
-        });
-        self.groups.borrow_mut().insert(id.to_string(), Rc::downgrade(&group));
-        wrapper::watch_blocking(view, &group)
-    }
-}
-```
-
-`refresh_blocking` asks every page's watch again, when new rules are in
-force or a site's trust changed: what each page loads from then on
-follows the new answer.
-
-```rust
-impl Browser {
-    fn refresh_blocking(&self) {
-        for running in self.running.values() {
-            if let Running::Page(p) = running {
-                p.blocking.refresh();
-            }
-        }
+    fn blocking(&self) -> Option<Rc<wrapper::ContentRules>> {
+        if self.trusted.get() { None } else { self.lists.borrow().clone() }
     }
 }
 ```
@@ -2640,9 +2526,9 @@ impl Browser {
 
 `lists_loaded` puts the loaded set in force: it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
-leaves one or the other), becomes the rules every page's watch gives, and
-every page's view is asked again, so each untrusted page's next request
-is blocked by it. Then the set it replaced is removed from the store, and
+leaves one or the other), and becomes the rules every content view made
+from then on takes while the browser is untrusted (`Maker::blocking`); a
+view already made keeps the rules it was made with (D154). Then the set it replaced is removed from the store, and
 the new set is logged. If `installed.toml` couldn't be written, the new
 set is still in force for this run, and the old one stays in the store
 for the next launch, which the file still names.
@@ -2662,7 +2548,6 @@ impl Browser {
         }
         *self.lists.installed.borrow_mut() = Some(Rc::new(rules));
         let old = self.lists.kept.replace(new);
-        self.refresh_blocking();
         if let (Ok(()), Some(old)) = (saved, old) {
             wrapper::forget_content_rules(&self.lists.dir, &set_id(old.set));
         }
@@ -2989,10 +2874,6 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
-- `clock`: stops the clock a shield click is judged by and moves it on by
-  the message's milliseconds (`ui::Clock::step`).
-- `bar-acks`: with `false`, the bar's confirmations are ignored; with
-  `true`, read again (`set_bar_acks`).
 - `download-cancel`: cancels a download by its id in the list, as the
   list's own cancel control does.
 - `ui-rects`: logs where the elements of each of our views on screen are
@@ -3025,8 +2906,6 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         }
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string()),
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
-        "clock" => ui::Clock::step(message.as_u64().unwrap_or(0)),
-        "bar-acks" => set_bar_acks(message.as_bool().unwrap_or(true)),
         "download-cancel" => browser.cancel_download(message.as_str().unwrap_or("")),
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
@@ -3114,25 +2993,6 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
         testlog::event!(event, { "label": label, "items": items });
     });
-}
-```
-
-Whether the bar's confirmations are read: by default they are; the
-`bar-acks` step turns that off and on, so a test can see that no click
-trusts until the bar confirms a change.
-
-```rust
-#[cfg(feature = "test-hooks")]
-static BAR_ACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-#[cfg(feature = "test-hooks")]
-fn set_bar_acks(on: bool) {
-    BAR_ACKS.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(feature = "test-hooks")]
-fn bar_acks_read() -> bool {
-    BAR_ACKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 ```
 

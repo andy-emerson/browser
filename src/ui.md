@@ -36,13 +36,11 @@ what it means:
 7. **The file** is `navigator.toml`, which the rows are saved in and read
    back from (`to_toml`, `from_toml`), and which `NavigatorFile` reads at
    launch, sets aside when damaged, and writes when the rows change.
-8. **Trust** is the set of sites the user has trusted (D106), by origin,
-   which the bar's shield shows and toggles for the focused page, kept in
-   `trust.toml` beside the navigator's file (`Trust`, `TrustFile`, D111),
-   and the hold on a click just after the address changed (`TrustHold`,
-   D130).
-9. **The clock** is the one place the browser reads the time (`Clock`,
-   `Moment`; D138).
+8. **The clock** is the one place the browser reads the time (`Clock`;
+   D138).
+
+Trust is one switch for the whole open web (D154), which main holds and
+flips; the UI only shows it, in the bar's shield (`ChromeState`).
 
 The sections below follow that order.
 
@@ -1178,14 +1176,10 @@ extra field.
 The navigation bar may say it has loaded and wants the current state
 (`ready`), ask for back, forward, reload or stop, open or close the menu
 pane (`toggle-pane`), ask to navigate to what the user typed
-(`navigate`, with the typed text as `input`), or toggle whether the focused
-page's site is trusted (`toggle-trust`, from the shield). What the user
+(`navigate`, with the typed text as `input`), or flip the trust switch
+(`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
-`toggle-trust` names no site (D111): which origin it toggles is that of the
-address the bar last confirmed it shows, so the bar can't be made to trust
-a site the user isn't looking at. The bar confirms each state it has
-applied (`shown`, with the state's number and nothing else), and a change
-holds the shield from then (D130). It may also open or close the
+It may also open or close the
 downloads list (`toggle-downloads`), and cancel, pause or resume a
 download by its id in the list (`cancel-download`, `pause-download`,
 `resume-download`, D101; pausing is macOS's).
@@ -1202,7 +1196,6 @@ pub enum ChromeMessage {
     TogglePane {},
     Navigate { input: String },
     ToggleTrust {},
-    Shown { seq: u64 },
     ToggleDownloads {},
     CancelDownload { id: String },
     PauseDownload { id: String },
@@ -1352,12 +1345,9 @@ page reads (`assets/chrome/index.html`).
   empty new page, so the address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
-- `trusted` is whether the focused page's site is trusted (D106), which the
-  shield at the left end of the address field shows (D131), or `null` when
-  there is nothing to trust: only an `http` or `https` page has an origin
-  (D111), so the empty view, a terminal and a page with no such address
-  have none. The shield never hides (D121): with `null` it is greyed out
-  and can't be clicked.
+- `trusted` is the trust switch (D154), which the shield at the left end
+  of the address field shows (D131), whatever is focused. The shield never
+  hides and is never greyed out (D121, D154).
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1374,7 +1364,7 @@ pub struct ChromeState {
     pub terminal: bool,
     pub empty_page: bool,
     pub nothing_shown: bool,
-    pub trusted: Option<bool>,
+    pub trusted: bool,
 }
 ```
 
@@ -1547,9 +1537,8 @@ impl Ui {
 
 What main reads of the focused page's view for the bar: the address to
 show (`ViewNavigator::shown`), whether it is loading, whether it was ever
-asked for an address, whether back and forward are possible, and whether
-the address's site is trusted (`None` when it has no origin to trust). With
-no web page focused, it is the default: nothing, and nothing to trust.
+asked for an address, and whether back and forward are possible. With no
+web page focused, it is the default: nothing.
 
 ```rust
 #[derive(Default)]
@@ -1559,13 +1548,13 @@ pub struct BarPage {
     pub requested: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
-    pub trusted: Option<bool>,
 }
 ```
 
 `bar` and `pane` are the state the bar and the pane are sent. `bar` is the
-bar's state, with a notice, or `None` when it is the same as the last one
-sent and has no notice, so it isn't sent again. A notice is always sent, so
+bar's state, with the trust switch (`trusted`) and a notice, or `None`
+when it is the same as the last one sent and has no notice, so it isn't
+sent again. A notice is always sent, so
 the same notice twice still shows. The address is split for display by
 `display`. Two states are for when there is no address to show:
 
@@ -1585,7 +1574,7 @@ has a running view, which only main knows (`running`).
 
 ```rust
 impl Ui {
-    pub fn bar(&mut self, page: BarPage, notice: &str) -> Option<ChromeState> {
+    pub fn bar(&mut self, page: BarPage, trusted: bool, notice: &str) -> Option<ChromeState> {
         let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = self.rows.selected().is_none();
         let state = ChromeState {
@@ -1599,7 +1588,7 @@ impl Ui {
             pane_open: self.pane_open,
             terminal,
             nothing_shown,
-            trusted: page.trusted,
+            trusted,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;
@@ -2153,7 +2142,7 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
 
 `NavigatorFile` is the file on disk, in the data folder main names: a
 `StoredFile` named `navigator.toml`, which holds what reading and saving a
-file of the browser's own takes, the trust file's included (below). The
+file of the browser's own takes. The
 library has no test log, so what happened is returned, and main logs it.
 
 ```rust
@@ -2327,327 +2316,14 @@ fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Res
 }
 ```
 
-## Trust
-
-Every site is untrusted, level 3, until the user trusts it, which moves it
-to level 2 (D106); our own interface is level 1, and nothing here can put
-anything there. `Trust` is the set of sites the user has trusted, kept by
-origin: the scheme, host and port, so trusting a page trusts every page of
-its site, and nothing else, not the same host on another port or scheme,
-not a subdomain. Local apps are no exception: each is trusted only when the
-user toggles it, by name and by address being two origins. In M4, being
-trusted changes nothing but the shield; what reads it (the blocking, D107)
-asks `is_trusted`.
-
-An origin is kept as the URL standard writes it
-(`Origin::ascii_serialization`: lower case, the host in punycode, the
-scheme's default port left out), so two spellings of one origin are one
-key. A set keeps them sorted, so the file written depends only on which
-origins are trusted, not the order they were toggled in, and an unchanged
-trust is never rewritten.
-
-```rust
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Trust {
-    trusted: std::collections::BTreeSet<String>,
-}
-```
-
-`origin_of` is the origin a page's URL is trusted by. Only `http` and
-`https` URLs have one (D111); anything else (a local file, a blank or data
-page, a script URL, text that isn't a URL) has none, and so no shield.
-
-```rust
-impl Trust {
-    pub fn new() -> Trust {
-        Trust::default()
-    }
-
-    pub fn origin_of(url: &str) -> Option<String> {
-        let url = Url::parse(url).ok()?;
-        matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
-    }
-}
-```
-
-`is_trusted` says whether a URL's origin is trusted; a URL with none never
-is. `toggle` moves the URL's origin from untrusted to trusted or back, and
-returns its new state, or `None`, changing nothing, for a URL with no
-origin.
-
-```rust
-impl Trust {
-    pub fn is_trusted(&self, url: &str) -> bool {
-        Trust::origin_of(url).is_some_and(|o| self.trusted.contains(&o))
-    }
-
-    pub fn toggle(&mut self, url: &str) -> Option<bool> {
-        let origin = Trust::origin_of(url)?;
-        if self.trusted.remove(&origin) {
-            return Some(false);
-        }
-        self.trusted.insert(origin);
-        Some(true)
-    }
-}
-```
-
-### A click just after a change can't trust
-
-What you click must be what you saw (D130): a click that arrives just
-after the address field changed, under a still pointer, was most likely on
-its way before the change could be seen. So for `TRUST_HOLD_MS` after a
-change the bar has applied, a click can't trust a site, and until the bar
-confirms it has applied the change (in the same script turn, before the next paint), no click can. Untrusting is never held
-back, since it only adds protection; main applies that. A page that keeps
-changing its own address can only stop itself being trusted.
-
-Only changes the user didn't make count (D140's spirit: what the user does
-simply happens): a new address or view in the field, and a notice
-appearing. The user's own editing of the field, and a notice the user's
-own action hides (the shield's click included), are the user's, so the
-bar doesn't report them and they hold nothing. The bar's stylesheet greys
-the shield over the same 500 ms on the same changes, run by the engine.
-Moments come from the browser's one clock (`Clock`, below), only to be
-compared.
-
-```rust
-pub const TRUST_HOLD_MS: u64 = 500;
-```
-
-`TrustHold` numbers each state sent to the bar and keeps what the field
-was last sent showing (`latest`), the latest change sent and not yet
-confirmed (`pending`, with its number), what the bar last confirmed it
-shows (`shown`), and when it confirmed that change. Main tells it:
-
-- `sent`, of each state sent to the bar, which it numbers (1 and up). It
-  is a change when what the field shows differs from the last state sent,
-  or when it carries a notice, since the bar shows a notice afresh each
-  time, the same one included.
-- `shown`, of the bar's confirmation that it has applied the state of that
-  number. The bar applies states in the order sent, so a confirmation is
-  also of every state before it: a change waiting is settled by its own
-  number or any later one, and an older one settles nothing. The hold
-  runs from the confirmation. Numbers rather than counting confirmations,
-  since a state sent before the bar's page is ready is never applied, and
-  so never confirmed.
-- `forget`, when the bar's page starts again (`ready`): it shows nothing
-  until it confirms a state, and its first state is a change.
-
-`may_trust` says whether a click arriving at `now` may trust: only with
-something shown, no change waiting for the bar, and `TRUST_HOLD_MS` or
-more since the last confirmed change (a moment before it counts as
-none). `shown_url` is the address the bar last confirmed, the only one a
-click may toggle: never one sent but not yet applied, nor the engine's live
-address, which may be a commit or redirect queued behind the click. A
-terminal, the empty view and an empty page have none.
-
-```rust
-#[derive(Default)]
-pub struct TrustHold {
-    last_seq: u64,
-    latest: Option<Field>,
-    pending: Option<(u64, Field)>,
-    shown: Option<Field>,
-    changed_at: Option<Moment>,
-}
-
-impl TrustHold {
-    pub fn sent(&mut self, state: &ChromeState) -> u64 {
-        self.last_seq += 1;
-        let field = Field::of(state);
-        if self.latest.as_ref() != Some(&field) || !state.notice.is_empty() {
-            self.pending = Some((self.last_seq, field.clone()));
-        }
-        self.latest = Some(field);
-        self.last_seq
-    }
-
-    pub fn shown(&mut self, seq: u64, now: Moment) {
-        if self.pending.as_ref().is_some_and(|(waiting, _)| seq >= *waiting) {
-            self.shown = self.pending.take().map(|(_, field)| field);
-            self.changed_at = Some(now);
-        }
-    }
-
-    pub fn forget(&mut self) {
-        self.latest = None;
-        self.pending = None;
-        self.shown = None;
-        self.changed_at = None;
-    }
-
-    pub fn may_trust(&self, now: Moment) -> bool {
-        self.pending.is_none()
-            && self.shown.is_some()
-            && self.changed_at.is_some_and(|at| now.millis_since(at) >= TRUST_HOLD_MS)
-    }
-
-    pub fn shown_url(&self) -> Option<&str> {
-        self.shown.as_ref().map(|f| f.url.as_str()).filter(|u| !u.is_empty())
-    }
-}
-```
-
-What the address field shows: the address, and whether the field shows a
-terminal's hint, the empty view's or an empty page's. A notice is told by
-`sent` itself, above. The rest of the bar's state (loading, back and
-forward, the pane, the shield itself) is not the field. The bar's page
-restarts the shield's fading on the same changes.
-
-```rust
-#[derive(Clone, PartialEq, Eq)]
-struct Field {
-    url: String,
-    terminal: bool,
-    nothing_shown: bool,
-    empty_page: bool,
-}
-
-impl Field {
-    fn of(s: &ChromeState) -> Field {
-        Field { url: s.url.clone(), terminal: s.terminal, nothing_shown: s.nothing_shown, empty_page: s.empty_page }
-    }
-}
-```
-
-### The trust file
-
-`trust.toml` is `version = 1`, then `trusted`, the list of origins, each
-as `origin_of` writes it (D111). `trusted` may be left out, and is then
-empty; any other key is refused.
-
-```rust
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TrustToml {
-    version: i64,
-    #[serde(default)]
-    trusted: Vec<String>,
-}
-```
-
-The version written, and the only one read.
-
-```rust
-pub const TRUST_VERSION: i64 = 1;
-```
-
-`to_toml` writes the version and the origins, sorted. The data is a number
-and strings, so the `expect` treats a failure as a bug.
-
-```rust
-impl Trust {
-    pub fn to_toml(&self) -> String {
-        let file = TrustToml { version: TRUST_VERSION, trusted: self.trusted.iter().cloned().collect() };
-        toml::to_string(&file).expect("trust serializes")
-    }
-}
-```
-
-`from_toml` reads the file whole or not at all: text that isn't TOML of
-that shape, another version, or an entry that isn't an origin
-(`tidy_origin`) makes it `Damaged`, and `TrustFile` sets it aside (D31).
-Entries written another way, or repeated, become one origin each.
-
-```rust
-impl Trust {
-    pub fn from_toml(text: &str) -> Result<Trust, Damaged> {
-        let file: TrustToml = toml::from_str(text).map_err(damaged)?;
-        if file.version != TRUST_VERSION {
-            return Err(Damaged(format!("unknown trust file version {}", file.version)));
-        }
-        let trusted = file.trusted.iter().map(|e| tidy_origin(e)).collect::<Result<_, _>>()?;
-        Ok(Trust { trusted })
-    }
-}
-```
-
-`tidy_origin` reads an entry as an origin (D111). One written another way
-(capitals, a trailing `/`, the scheme's default port, a Unicode host) is
-clearly meant as that origin, so it is tidied quietly into the standard
-form, which the next save writes. An entry that is more than an origin (a
-path other than `/`, a query or fragment, even an empty one, a user name or
-password), or not one at all (not `http` or `https`, not a URL), is not
-guessed at: it is damage.
-
-```rust
-fn tidy_origin(entry: &str) -> Result<String, Damaged> {
-    let not = |why: &str| Damaged(format!("{entry:?} in trusted isn't an origin ({why})"));
-    let url = Url::parse(entry).map_err(|e| not(&e.to_string()))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(not("not http or https"));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(not("it has a user name or password"));
-    }
-    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-        return Err(not("it has a path, query or fragment"));
-    }
-    Ok(url.origin().ascii_serialization())
-}
-```
-
-### Reading and saving the trust file
-
-`TrustFile` is `trust.toml` in the data folder, read and saved as the
-navigator's file is (D31), as a `StoredFile` of its own.
-
-```rust
-pub struct TrustFile(StoredFile);
-```
-
-`read` reads the trust from `trust.toml`. No file trusts nothing, which is
-the default, so nothing is written until the user trusts a site (D111):
-the empty trust counts as saved. A file that reads is saved as its tidy
-text, so reading an untidy file writes nothing, and the next change writes
-it whole and tidy. A file that can't be read, or is damaged, is set aside
-as the navigator's is, nothing is trusted, and the pane says so.
-
-```rust
-impl TrustFile {
-    pub fn read(dir: &Path) -> (TrustFile, Trust, Option<SetAside>) {
-        let file = |saved: &Trust, saving| {
-            TrustFile(StoredFile::new(dir, saving, "trust.toml", "Your trusted sites", Some(saved.to_toml())))
-        };
-        let why = match std::fs::read_to_string(dir.join("trust.toml")).map(|text| Trust::from_toml(&text)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(&Trust::new(), true), Trust::new(), None),
-            Err(e) => e.to_string(),
-            Ok(Err(damaged)) => damaged.0,
-            Ok(Ok(trust)) => return (file(&trust, true), trust, None),
-        };
-        let aside = set_aside(dir, "trust.toml", &why, "Your trusted sites", "no site is trusted");
-        (file(&Trust::new(), aside.saving), Trust::new(), Some(aside))
-    }
-
-    pub fn save(&mut self, trust: &Trust) -> Saved {
-        self.0.save(trust.to_toml())
-    }
-}
-```
-
 ## The clock
 
 The browser reads a clock only to know the time, never to wait on it
 (D57, D138), and every read is here, in this one small item, so that a
 wait can't be written with a clock read anywhere else
 (`tests/no_timers.rs` checks it, and lists the few functions that call
-these reads). A `Moment` is a reading of the steady clock, which never
-jumps; two are compared with `millis_since`, which counts a later one as
-none, and `plus_millis` makes a later one, for the tests and the clock
-hook. `unix_nanos` and `unix_secs` are wall-clock stamps since the Unix
-epoch (0 for a clock set before it), for file names and the test log.
-
-In a test-hooks build the tests can stop the steady clock and move it by
-hand (`Clock::step`, the `clock` step in main), so whether a click comes
-within 500 ms of a change is decided by the test's steps, not by how long
-it took: the first step stops it where it then is, each moves it on by its
-milliseconds, and `now` then reads it.
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Moment(std::time::Instant);
-```
+these reads). `unix_nanos` and `unix_secs` are wall-clock stamps since the
+Unix epoch (0 for a clock set before it), for file names and the test log.
 
 ```rust
 pub struct Clock;
@@ -2655,45 +2331,12 @@ pub struct Clock;
 
 ```rust
 impl Clock {
-    pub fn now() -> Moment {
-        #[cfg(feature = "test-hooks")]
-        if let Some(stopped) = Clock::stopped().lock().ok().and_then(|c| *c) {
-            return stopped;
-        }
-        Moment(std::time::Instant::now())
-    }
-
     pub fn unix_nanos() -> u128 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
     }
 
     pub fn unix_secs() -> f64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
-    }
-
-    #[cfg(feature = "test-hooks")]
-    pub fn step(ms: u64) {
-        if let Ok(mut c) = Clock::stopped().lock() {
-            *c = Some(c.unwrap_or_else(|| Moment(std::time::Instant::now())).plus_millis(ms));
-        }
-    }
-
-    #[cfg(feature = "test-hooks")]
-    fn stopped() -> &'static std::sync::Mutex<Option<Moment>> {
-        static STOPPED: std::sync::Mutex<Option<Moment>> = std::sync::Mutex::new(None);
-        &STOPPED
-    }
-}
-```
-
-```rust
-impl Moment {
-    pub fn millis_since(self, earlier: Moment) -> u64 {
-        u64::try_from(self.0.saturating_duration_since(earlier.0).as_millis()).unwrap_or(u64::MAX)
-    }
-
-    pub fn plus_millis(self, ms: u64) -> Moment {
-        Moment(self.0 + std::time::Duration::from_millis(ms))
     }
 }
 ```

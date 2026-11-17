@@ -25,19 +25,14 @@ button { width: 34px; height: 34px; display: flex; align-items: center; justify-
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.35; cursor: default; }
 #menu[aria-expanded="true"] { background: var(--hover); }
-/* The shield (D106, D130, D131), at the left end of the address field:
-   filled while blocking is on (the site untrusted, the default), empty when
-   the user has trusted the site; greyed out and disabled with nothing to
-   trust (D121). No colour. For 500 ms after the field changes it is greyed
-   and fades back in, run by the engine: Rust holds a click that would trust
-   for the same 500 ms. */
+/* The shield (D130, D131, D154), at the left end of the address field: the
+   trust switch, filled while blocking is on (untrusted, the default), empty
+   when the user has trusted the open web. Never greyed out; no colour. */
 #shield { position: absolute; left: 3px; top: 50%; transform: translateY(-50%); z-index: 1;
   width: 26px; height: 26px; border-radius: 6px; }
 #shield svg { width: 16px; height: 16px; }
 #shield .outline { fill: currentColor; }
-#shield[aria-pressed="true"] .outline, #shield:disabled .outline { fill: none; }
-#shield.held:not(:disabled) { animation: shield-held 500ms linear; }
-@keyframes shield-held { from { opacity: 0.35; } to { opacity: 1; } }
+#shield[aria-pressed="true"] .outline { fill: none; }
 .field #display, .field #input { padding-left: 32px; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .field { position: relative; flex: 1; min-width: 0; height: 32px; margin-left: 4px; }
@@ -91,7 +86,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     <div id="display" data-ub="address-field" role="button" tabindex="0" aria-label="Address"><span class="muted"></span><span class="domain"></span><span class="tail"></span></div>
     <input id="input" type="text" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off" hidden>
     <div id="notice" role="status" hidden></div>
-    <button id="shield" type="button" aria-label="Nothing here to trust" aria-pressed="false" data-ub="shield none" disabled>
+    <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false" data-ub="shield untrusted">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
     </button>
   </div>
@@ -108,7 +103,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   const display = $("display"), input = $("input"), notice = $("notice");
   const [before, domain, after] = display.children;
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
-    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: null };
+    notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: false };
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
   const NOTHING_SHOWN_HINT = "Type an address, or click New in the menu";
 
@@ -154,30 +149,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     // one did nothing, so Stop never showed. The attribute itself is set.
     $("reload-icon").toggleAttribute("hidden", state.loading);
     $("stop-icon").toggleAttribute("hidden", !state.loading);
-    // The shield never hides (D121): with nothing to trust (null) it is
-    // greyed out and can't be clicked.
-    const shield = $("shield"), trusted = state.trusted === true, none = state.trusted !== true && state.trusted !== false;
-    shield.disabled = none;
+    // The trust switch (D154): it never hides and is never greyed out.
+    const shield = $("shield"), trusted = state.trusted === true;
     shield.setAttribute("aria-pressed", String(trusted));
-    const label = none ? "Nothing here to trust" : trusted ? "Trusted: click to block again" : "Blocking: click to trust this site";
+    const label = trusted ? "Trusted: click to block again" : "Blocking: click to trust the web";
     shield.setAttribute("aria-label", label);
     shield.title = label;
-    shield.dataset.ub = none ? "shield none" : trusted ? "shield trusted" : "shield untrusted";
-  }
-
-  // What the address field shows (ui.md, `Field`), and a notice appearing:
-  // when either changes, the shield's fading starts again (D130), on the
-  // same changes Rust holds a click by. The user's own editing, and a
-  // notice the user's action hides, are the user's: they don't fade it.
-  const fieldOf = (s) => [s.url, s.terminal, s.nothingShown, s.emptyPage].join("\n");
-  function fade() {
-    const shield = $("shield");
-    shield.classList.remove("held");
-    void shield.offsetWidth;
-    shield.classList.add("held");
-  }
-  function restartHold(before, after) {
-    if (fieldOf(before) !== fieldOf(after) || after.notice) fade();
+    shield.dataset.ub = trusted ? "shield trusted" : "shield untrusted";
   }
 
   function activate() {
@@ -263,11 +241,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     downloads(list) { renderDownloads(list); },
     // The user acted elsewhere (in the side pane): the notice goes.
     clearNotice() { notice.hidden = true; },
-    // The bar's state (`ui::ChromeState`), and its number, which this page
-    // confirms once it has applied it (`shown`, D130): the shield's hold
-    // starts from what was drawn, not from what was sent.
-    update(next, seq) {
-      restartHold(state, next);
+    // The bar's state (`ui::ChromeState`).
+    update(next) {
       state = next;
       render();
       if (state.notice) {
@@ -279,7 +254,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       // closes, unless the user is typing in it.
       if (state.emptyPage && input.hidden) activate();
       else if (!state.emptyPage && !input.hidden && !document.hasFocus()) deactivate();
-      if (Number.isInteger(seq)) send({ type: "shown", seq });
     },
   };
 
@@ -297,7 +271,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));
-  // Names no site: Rust toggles the focused page's (D111).
+  // Names nothing: it flips the one switch (D154).
   $("shield").addEventListener("click", () => send({ type: "toggle-trust" }));
   display.addEventListener("click", activate);
   display.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); } });

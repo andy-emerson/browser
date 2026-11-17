@@ -146,18 +146,17 @@ of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
 page's preferences would reach the other's. So the configuration is given
 a copy of its preferences of its own before the view is built. The same
 holds of its user content controller, which holds the scripts and the
-content rules: a copy of the configuration shares the opener's. The block
-lists' rules don't need a controller of the new page's own, since pages
-tied by an opener share one blocking setting (D151, applied by their
-`BlockGroup` to every controller in the group); the scripts do: shared,
+content rules: a copy of the configuration shares the opener's. Shared,
 the anchoring script added for every view (D127) would run twice in every
-page of both views, and wry would add none of its own to the new view. So
-the configuration is given a new, empty user content controller, which
-carries the same scripts as any view's: wry adds its
-own (its initialization scripts and IPC handler) to a controller no other
-view of its uses, the browser adds the local-network guard's rules
-(`ContentRules::apply`, from `main.rs`) and the anchoring script, and the
-block watch's group the lists' rules. Unchecked on a Mac: that the preferences
+page of both views, wry would add none of its own to the new view, and
+the content rules added for the new view would be added to the opener's
+controller a second time. So the configuration is given a new, empty user
+content controller, which carries the same scripts and rules as any
+view's: wry adds its own (its initialization scripts and IPC handler) to a
+controller no other view of its uses, and the browser adds the
+local-network guard's rules and, while it is untrusted, the block lists'
+(`ContentRules::apply`, from `main.rs`, D154), and the anchoring script.
+Unchecked on a Mac: that the preferences
 are shared without this, and whether WebKit takes a new page's view built
 on a configuration with other preferences and another user content
 controller, keeping the page's link to its opener.
@@ -341,8 +340,8 @@ As on Linux, the local-network guard's content-blocking rules (D20, D60,
 `viewer.md`) are compiled once at launch and added to every content
 view before it loads anything, and the browser exits if they don't compile.
 The block lists' rules are compiled by the helper process into the same
-store (D137) and attached to each view by the trust of the page it is
-loading (`watch_blocking`, D107). Everything under this heading mirrors
+store (D137) and attached to each view as it is made, while the browser
+is untrusted (D154), never to be taken off. Everything under this heading mirrors
 `linux.md` and is unchecked on a Mac.
 
 ### The compiled rules
@@ -487,287 +486,6 @@ pub fn forget_content_rules(_store_dir: &Path, identifier: &str) {
     let Ok(store) = store() else { return };
     let block: RcBlock<dyn Fn(*mut NSError)> = RcBlock::new(|_error: *mut NSError| {});
     unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(identifier)), Some(&*block)) };
-}
-```
-
-### The lists' rules, by the page's trust
-
-As on Linux (`linux.md`, the same heading), pages tied by an opener share
-one blocking setting (D151), held by their `BlockGroup` and applied to
-every view's user content controller in the group, a closed page's kept
-too while the group has a live page; and for every page change of every
-kind blocking goes on at once and comes off only when the new page
-commits, with no page ended first and no automatic retry. None of this
-is checked on a Mac:
-
-- **While a page change is under way**, from the main frame's
-  provisional navigation starting (`webView:didStartProvisionalNavigation:`)
-  until it commits or fails, the page counts as untrusted. An address
-  `main.rs` loads counts at once in `prepare` if it is untrusted;
-  `prepare` never lifts rules.
-- **At the main frame's response**
-  (`webView:decidePolicyForNavigationResponse:`), the page being loaded is
-  kept as answered until it commits or fails; an untrusted answered page
-  counts in the view's place, as on Linux.
-- **At the commit** (`webView:didCommitNavigation:`), the page counts by
-  the page that committed.
-- **A load that ends without a page** (a failure, provisional or not, or
-  the view no longer loading: WKWebView's `loading`, followed by the
-  address watch's key-value observation) leaves the page showing, which
-  the page counts by again.
-- **The page cache** can't be turned off: WKWebView has no public setting
-  for it (Linux turns it off, `harden_content_view`). A page woken from it
-  by back or forward starts a provisional navigation and is committed
-  (expected, unchecked), so blocking is on from its start, but the page
-  may run for a moment under the rules of the page it replaces.
-
-wry is the view's navigation delegate and keeps WebKit's provisional
-start, response, commit and failure calls to itself. So, as D124 asks,
-the view's one piece in front of wry's delegates (`FrontDelegate`, under
-"In front of wry's delegates") handles those calls first and then passes
-them on to wry (`did_start`, `decide_response`, `did_commit`, `did_fail`
-and `did_fail_provisional` there). `watch_blocking` puts nothing of its
-own in front: it finds the view's front piece and gives it the view's
-blocking state, as `on_close` gives it its callback. The front piece
-holds the state weakly: the state holds the view, and the view holds its
-front piece, so a strong hold would keep all three alive.
-
-```rust
-pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
-```
-
-The group, as on Linux: `decide`, each page's address it is judged by,
-the controllers of every view that has been in it (one controller counted
-once), with the rules attached to each, and the rules it last applied.
-
-```rust
-pub struct BlockGroup {
-    decide: Decide,
-    next: Cell<u64>,
-    pages: RefCell<Vec<(u64, String)>>,
-    managers: RefCell<Vec<(Retained<objc2_web_kit::WKUserContentController>, Option<Rc<ContentRules>>)>>,
-    applied: RefCell<Option<Rc<ContentRules>>>,
-}
-```
-
-`join`, `leave`, `answer`, `judge` and `apply` are Linux's: a page that
-joins a group with a page already counts as untrusted until its first
-commit, and the managers are let go when the last page leaves.
-
-```rust
-impl BlockGroup {
-    pub fn new(decide: Decide) -> Rc<BlockGroup> {
-        Rc::new(BlockGroup {
-            decide,
-            next: Cell::new(1),
-            pages: RefCell::default(),
-            managers: RefCell::default(),
-            applied: RefCell::default(),
-        })
-    }
-
-    fn join(&self, address: String, manager: Retained<objc2_web_kit::WKUserContentController>) -> (u64, bool) {
-        let id = self.next.get();
-        self.next.set(id + 1);
-        let tied = !self.pages.borrow().is_empty();
-        self.pages.borrow_mut().push((id, if tied { String::new() } else { address }));
-        let mut managers = self.managers.borrow_mut();
-        if !managers.iter().any(|(m, _)| Retained::as_ptr(m) == Retained::as_ptr(&manager)) {
-            managers.push((manager, None));
-        }
-        drop(managers);
-        self.apply();
-        (id, tied)
-    }
-
-    fn leave(&self, id: u64) {
-        self.pages.borrow_mut().retain(|(p, _)| *p != id);
-        if self.pages.borrow().is_empty() {
-            self.managers.borrow_mut().clear();
-            *self.applied.borrow_mut() = None;
-            return;
-        }
-        self.apply();
-    }
-
-    fn answer(&self, instead: Option<(u64, &str)>) -> Option<Rc<ContentRules>> {
-        let pages = self.pages.borrow();
-        pages.iter().find_map(|(p, address)| match instead {
-            Some((id, url)) if id == *p => (self.decide)(url),
-            _ => (self.decide)(address),
-        })
-    }
-}
-```
-
-```rust
-impl BlockGroup {
-    fn judge(&self, id: u64, address: &str) {
-        if let Some(page) = self.pages.borrow_mut().iter_mut().find(|(p, _)| *p == id) {
-            page.1 = address.to_string();
-        }
-        self.apply();
-    }
-
-    fn apply(&self) {
-        let want = self.answer(None);
-        for (manager, attached) in self.managers.borrow_mut().iter_mut() {
-            let same = match (&*attached, &want) {
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            };
-            if same {
-                continue;
-            }
-            if let Some(old) = attached.take() {
-                unsafe { manager.removeContentRuleList(&old.list) };
-            }
-            if let Some(new) = &want {
-                unsafe { manager.addContentRuleList(&new.list) };
-            }
-            *attached = want.clone();
-        }
-        *self.applied.borrow_mut() = want;
-    }
-}
-```
-
-The watch: its state, and the address watch that tells it when the view
-stops loading. Dropping it takes the page out of its group.
-
-```rust
-pub struct BlockWatch {
-    state: Rc<Blocking>,
-    _watch: UrlWatch,
-}
-```
-
-```rust
-impl Drop for BlockWatch {
-    fn drop(&mut self) {
-        self.state.group.leave(self.state.id);
-    }
-}
-```
-
-The state: the view, the group, the page's number in it and whether it is
-tied to others, the address of the page that last committed, the page
-answered and not yet committed or failed (`answered`), and whether a page
-change is under way (`loading`).
-
-```rust
-struct Blocking {
-    webview: Retained<WKWebView>,
-    group: Rc<BlockGroup>,
-    id: u64,
-    tied: bool,
-    committed: RefCell<Option<String>>,
-    answered: RefCell<Option<String>>,
-    loading: Cell<bool>,
-}
-```
-
-```rust
-pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
-    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let (id, tied) = group.join(current_address(&webview), view.manager());
-    let state = Rc::new(Blocking {
-        webview: webview.clone(),
-        group: group.clone(),
-        id,
-        tied,
-        committed: RefCell::new(None),
-        answered: RefCell::new(None),
-        loading: Cell::new(false),
-    });
-    let front = unsafe {
-        objc2::ffi::objc_getAssociatedObject(Retained::as_ptr(&webview) as *const AnyObject, FRONT_KEY.as_ptr().cast())
-    } as *const FrontDelegate;
-    if let Some(front) = unsafe { front.as_ref() } {
-        *front.ivars().blocking.borrow_mut() = Rc::downgrade(&state);
-    }
-    let on_change = state.clone();
-    let watch = install_url_watch(view, move || on_change.settled());
-    BlockWatch { state, _watch: watch }
-}
-```
-
-`prepare` counts an untrusted address at once, before `main.rs` asks for
-it, as on Linux; `refresh` judges the page again.
-
-```rust
-impl BlockWatch {
-    pub fn prepare(&self, url: &str) {
-        if (self.state.group.decide)(url).is_some() {
-            self.state.group.judge(self.state.id, url);
-        }
-    }
-
-    pub fn refresh(&self) {
-        self.state.judge_page();
-    }
-}
-```
-
-`judge_page` has the page counted by what it is judged by now, as on
-Linux: an untrusted answered page; untrusted while a page change is under
-way; otherwise the page that last committed (or, before any, the view's
-address, or none for a page tied to others). `started` is a provisional
-navigation starting; `committed` a commit; `response` keeps the main
-frame's page as answered; `ended` is a load over without a commit, and
-`settled` is the view no longer loading.
-
-```rust
-impl Blocking {
-    fn judge_page(&self) {
-        let answered = self.answered.borrow().clone().filter(|a| (self.group.decide)(a).is_some());
-        let page = if let Some(a) = answered {
-            a
-        } else if self.loading.get() {
-            String::new()
-        } else {
-            let before = || if self.tied { String::new() } else { current_address(&self.webview) };
-            self.committed.borrow().clone().unwrap_or_else(before)
-        };
-        self.group.judge(self.id, &page);
-    }
-
-    fn started(&self) {
-        self.loading.set(true);
-        self.judge_page();
-    }
-
-    fn committed(&self) {
-        self.loading.set(false);
-        *self.answered.borrow_mut() = None;
-        *self.committed.borrow_mut() = Some(current_address(&self.webview));
-        self.judge_page();
-    }
-
-    fn response(&self, url: &str) {
-        *self.answered.borrow_mut() = Some(url.to_string());
-        self.judge_page();
-    }
-
-    fn ended(&self) {
-        self.loading.set(false);
-        *self.answered.borrow_mut() = None;
-        self.judge_page();
-    }
-
-    fn settled(&self) {
-        if !unsafe { self.webview.isLoading() } {
-            self.ended();
-        }
-    }
-}
-```
-
-```rust
-fn current_address(webview: &WKWebView) -> String {
-    let url = unsafe { webview.URL() };
-    url.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
 }
 ```
 
@@ -1449,11 +1167,7 @@ hands every other call on to wry's. Unchecked on a Mac: never compiled.
 
 It also answers the UI delegate's `webViewDidClose:`, a page closing its
 window (D113), with the callback `on_close` gives it ("A page closing its
-window"); until then, it does nothing with it. And it answers the
-navigation delegate's main-frame start, response, commit and failures for
-the block lists' rules, with the view's blocking state `watch_blocking`
-gives it ("The lists' rules, by the page's trust"), and then passes them
-on to wry; until it has a state, it only passes them on.
+window"); until then, it does nothing with it.
 
 It is installed by `build_content`, before the view loads anything, as
 both the view's navigation delegate and its UI delegate, holding wry's
@@ -1478,7 +1192,6 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
         download: RefCell::new(None),
         downloads: downloads.clone(),
         on_close: RefCell::new(None),
-        blocking: RefCell::new(std::rc::Weak::new()),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1503,9 +1216,8 @@ static FRONT_KEY: [u8; 1] = [0];
 ```
 
 The front holds wry's two delegates, wry's download delegate once it has
-seen one, the downloads it hands new downloads to, what to do when
-the page closes its window, once `on_close` has said, and the view's
-blocking state, held weakly, once `watch_blocking` has given it.
+seen one, the downloads it hands new downloads to, and what to do when
+the page closes its window, once `on_close` has said.
 
 ```rust
 struct FrontDelegateIvars {
@@ -1514,14 +1226,11 @@ struct FrontDelegateIvars {
     download: RefCell<Option<Retained<AnyObject>>>,
     downloads: Downloads,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
-    blocking: RefCell<std::rc::Weak<Blocking>>,
 }
 ```
 
 `inner_for` is whichever of wry's delegates answers a message, as a new
-reference to it; `wry_answers` is wry's navigation delegate, if it answers
-a message the front answers itself and passes on (a navigation's start
-or failure, which wry may not answer).
+reference to it.
 
 ```rust
 impl FrontDelegate {
@@ -1532,12 +1241,6 @@ impl FrontDelegate {
             .into_iter()
             .flatten()
             .find(|i| unsafe { msg_send![&**i, respondsToSelector: selector] })
-    }
-
-    fn wry_answers(&self, selector: Sel) -> Option<Retained<AnyObject>> {
-        let wry = self.ivars().navigation.clone()?;
-        let answers: bool = unsafe { msg_send![&*wry, respondsToSelector: selector] };
-        answers.then_some(wry)
     }
 }
 ```
@@ -1583,8 +1286,7 @@ fn plain_response(navigation_response: &AnyObject) -> bool {
 }
 ```
 
-The calls answered here are, besides the navigation calls below, WebKit
-telling the navigation delegate that a navigation became a download, from its response or from its action, a
+The calls answered here are WebKit telling the navigation delegate that a navigation became a download, from its response or from its action, a
 download's delegate that it ended early, and the UI delegate that the page
 closed its window. A new download is passed on to
 wry's first, which gives the download wry's download delegate, and then
@@ -1593,19 +1295,9 @@ A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
 passes it over; wry hears of it either way. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
-doesn't answer that call, so it isn't passed on.
-
-A main-frame navigation's start, its response, its commit and its
-failures go to the view's blocking state first, if `watch_blocking` has
-given one and it is still there: the start puts blocking on
-(`Blocking::started`); at a response for a page the view will show (the
-main frame's, of a type it can show), the page is kept as answered
-(`Blocking::response`); a commit has the page counted by the page that
-committed (`Blocking::committed`); a failure ends the page change
-(`Blocking::ended`). Each call is then passed on to wry's navigation
-delegate: the response always (or, with no delegate, the response is
-allowed), the commit always, and the start and failures if wry answers
-them.
+doesn't answer that call, so it isn't passed on. Every other call, the
+navigation's start, response, commit and failures among them, goes
+straight to wry's (`forwardingTargetForSelector:`).
 
 ```rust
 define_class!(
@@ -1637,76 +1329,6 @@ define_class!(
             let wry = self.ivars().download.borrow().clone();
             if let Some(wry) = wry {
                 let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
-            }
-        }
-
-        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
-        fn decide_response(
-            &self,
-            webview: &WKWebView,
-            response: &objc2_web_kit::WKNavigationResponse,
-            handler: &block2::DynBlock<dyn Fn(objc2_web_kit::WKNavigationResponsePolicy)>,
-        ) {
-            let state = self.ivars().blocking.borrow().upgrade();
-            if let Some(state) = state {
-                if unsafe { response.isForMainFrame() && response.canShowMIMEType() } {
-                    if let Some(url) = unsafe { response.response() }.URL().and_then(|u| u.absoluteString()) {
-                        state.response(&url.to_string());
-                    }
-                }
-            }
-            match &self.ivars().navigation {
-                Some(wry) => unsafe {
-                    let _: () = msg_send![&**wry, webView: webview, decidePolicyForNavigationResponse: response, decisionHandler: handler];
-                },
-                None => handler.call((objc2_web_kit::WKNavigationResponsePolicy::Allow,)),
-            }
-        }
-
-        #[unsafe(method(webView:didStartProvisionalNavigation:))]
-        fn did_start(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>) {
-            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
-                state.started();
-            }
-            if let Some(wry) = self.wry_answers(sel!(webView:didStartProvisionalNavigation:)) {
-                let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
-            }
-        }
-
-        #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>) {
-            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
-                state.committed();
-            }
-            if let Some(wry) = &self.ivars().navigation {
-                let _: () = unsafe { msg_send![&**wry, webView: webview, didCommitNavigation: navigation] };
-            }
-        }
-
-        #[unsafe(method(webView:didFailNavigation:withError:))]
-        fn did_fail(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>, error: &NSError) {
-            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
-                state.ended();
-            }
-            if let Some(wry) = self.wry_answers(sel!(webView:didFailNavigation:withError:)) {
-                let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
-            }
-        }
-
-        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn did_fail_provisional(
-            &self,
-            webview: &WKWebView,
-            navigation: Option<&objc2_web_kit::WKNavigation>,
-            error: &NSError,
-        ) {
-            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
-                state.ended();
-            }
-            if let Some(wry) = self.wry_answers(sel!(webView:didFailProvisionalNavigation:withError:)) {
-                let _: () = unsafe {
-                    msg_send![&*wry, webView: webview, didFailProvisionalNavigation: navigation, withError: error]
-                };
             }
         }
 
