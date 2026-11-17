@@ -2029,8 +2029,10 @@ lists' rules in force alongside the local-network guard's; trusted, the
 guard's only. No rule ever changes inside a living view.
 
 So `toggle_trust` flips the switch, logs it, and ends every web page:
-each web page's view is dropped (`stop`), which takes its web process
-with it, and the event loop's `apply` gives each page on screen a new
+each web page's view is dropped (`stop`), and from then on the page sends
+nothing (the `trust-switch-loads` scenario: no listed request of a
+running page reaches the server after its view is dropped, and a page
+mid-load at the flip sends none), and the event loop's `apply` gives each page on screen a new
 view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which

@@ -916,15 +916,15 @@ unsafe extern "C" fn on_removed(
 
 `main.rs` calls this on every content view right after building it, before
 it loads anything. It changes one thing wry leaves as it is:
-`window.close()` can't destroy the view. WebKit emits the view's
-  `close` signal when a page asks to close its window and may (the page is
-  script-closable), and wry answers that signal by destroying the view,
-  out from under the browser. Here every handler of the view's `close`
-  signal is disconnected, wry's included. This is done through GLib's
-  `g_signal_handlers_disconnect_matched`, matching on the signal's id
-  alone. Only handlers connected before this call are removed: the one the
-  browser connects, which reports the close so that the page goes as if
-  the user had closed it (D113, `on_close` below), is connected after.
+`window.close()` can't destroy the view. WebKit emits the view's `close`
+signal when a page asks to close its window and may (the page is
+script-closable), and wry answers that signal by destroying the view, out
+from under the browser. Here every handler of the view's `close` signal is
+disconnected, wry's included. This is done through GLib's
+`g_signal_handlers_disconnect_matched`, matching on the signal's id alone.
+Only handlers connected before this call are removed: the one the browser
+connects, which reports the close so that the page goes as if the user had
+closed it (D113, `on_close` below), is connected after.
 
 WebKit's page cache is left on, as WebKit sets it: it was turned off only
 so that back and forward couldn't wake a page under another page's rules

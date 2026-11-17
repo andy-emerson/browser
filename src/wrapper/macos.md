@@ -892,8 +892,21 @@ A running download: its number, its address (wry's hooks name a download
 only by that), whether wry has said where it is saved, whether its
 response's length is known to be the file's (`plain`: an HTTP response
 with no `Content-Encoding`, as on Linux; D128), WebKit's object for it
-(the latest, once resumed), its progress watch while it runs, and its
-resume data while it is paused.
+(the latest, once resumed), its delegate, its progress watch while it
+runs, and its resume data while it is paused.
+
+The delegate is the front piece of the view that started the download
+(`FrontDelegate`, under "In front of wry's delegates"), which passes the
+download's calls on to wry's download delegate. WebKit holds a download's
+delegate weakly, and the view holds its front piece, so once the view is
+gone (a flip of the trust switch ends every web page, D154, or the page is
+closed) nothing would hold it, and the download's end would reach no one.
+So the download's entry holds it, for as long as the download is followed:
+until it ends, or is cancelled. The front piece holds wry's download
+delegate, which so lives as long too. Unchecked on a Mac, as is that
+WebKit holds the delegate for the length of each call it makes to it, so
+that the entry going in wry's end hook, inside that call, frees nothing
+still in use.
 
 ```rust
 struct Running {
@@ -902,6 +915,7 @@ struct Running {
     saving: bool,
     plain: bool,
     download: Retained<WKDownload>,
+    delegate: Retained<NSObject>,
     progress: Option<ProgressWatch>,
     paused: Option<Retained<NSData>>,
 }
@@ -916,12 +930,12 @@ impl Downloads {
 ```
 
 `follow` takes a download the front piece was handed, with whether its
-response is plain: it gets a number, is reported started, and its
-progress is followed.
+response is plain and the front piece itself, its delegate: it gets a
+number, is reported started, and its progress is followed.
 
 ```rust
 impl Downloads {
-    fn follow(&self, download: &WKDownload, plain: bool) {
+    fn follow(&self, download: &WKDownload, plain: bool, delegate: Retained<NSObject>) {
         let id = self.next.get();
         self.next.set(id + 1);
         let url = unsafe { download.originalRequest() }
@@ -931,7 +945,7 @@ impl Downloads {
             .unwrap_or_default();
         let progress = Some(self.watch_progress(id, download, plain));
         let download = download.retain();
-        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, progress, paused: None });
+        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, delegate, progress, paused: None });
         (self.report)(id, DownloadEvent::Started);
     }
 }
@@ -986,7 +1000,11 @@ it with resume data, which WebKit hands back later; until then, and if it
 gives none, the download is reported paused, and stays so (resuming
 needs the data). `resume` asks the view that started the download to go
 on from the data, and the new `WKDownload` takes the old one's place,
-with wry's download delegate and its progress followed. A number not
+with the same delegate (the front piece the entry holds, in front of wry's
+download delegate) and its progress followed. A download whose view has
+gone since it paused can't be resumed: WebKit resumes a download through
+a view, and the old download's view is then none, so Resume does nothing
+(unchecked on a Mac). A number not
 running is ignored. Whether a cancelled download's part stays on disk is
 WebKit's.
 
@@ -1049,18 +1067,17 @@ impl Downloads {
 ```rust
 impl Downloads {
     pub fn resume(&self, id: u64) {
-        let (old, data) = {
+        let (old, data, delegate) = {
             let running = self.running.borrow();
             let Some(r) = running.iter().find(|r| r.id == id) else { return };
             let Some(data) = r.paused.clone().filter(|d| d.length() > 0) else { return };
-            (r.download.clone(), data)
+            (r.download.clone(), data, r.delegate.clone())
         };
         let Some(webview): Option<Retained<WKWebView>> = (unsafe { msg_send![&*old, webView] }) else { return };
         let me = self.clone();
         let resumed = RcBlock::new(move |new: NonNull<WKDownload>| {
             let new = unsafe { new.as_ref() };
-            let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*old, delegate] };
-            let _: () = unsafe { msg_send![new, setDelegate: delegate.as_deref()] };
+            let _: () = unsafe { msg_send![new, setDelegate: &*delegate] };
             let mut running = me.running.borrow_mut();
             if let Some(r) = running.iter_mut().find(|r| r.id == id) {
                 let progress = Some(me.watch_progress(id, new, r.plain));
@@ -1179,7 +1196,9 @@ ones answered here, and whatever wry's answer"; a message it doesn't
 answer itself goes to whichever of wry's answers it
 (`forwardingTargetForSelector:`); the navigation and UI protocols share
 no message, and neither does the download delegate's. A view holds its delegates weakly, so the view keeps this one
-as an associated object, and it goes with the view.
+as an associated object, and it goes with the view, unless a download it
+started is still followed: that download's entry keeps it too
+(`Downloads::follow`).
 
 ```rust
 fn front_delegates(view: &WebView, downloads: &Downloads) {
@@ -1247,7 +1266,9 @@ impl FrontDelegate {
 
 `take_download` puts the front in front of the delegate wry just gave a
 new download, keeping wry's, then hands the download to
-`Downloads::follow`, with whether its response is plain.
+`Downloads::follow`, with whether its response is plain and itself, which
+the download's entry keeps alive (WebKit holds a download's delegate only
+weakly).
 
 ```rust
 impl FrontDelegate {
@@ -1258,7 +1279,7 @@ impl FrontDelegate {
             *self.ivars().download.borrow_mut() = Some(wry);
         }
         let _: () = unsafe { msg_send![download, setDelegate: self] };
-        self.ivars().downloads.follow(download, plain);
+        self.ivars().downloads.follow(download, plain, Retained::into_super(self.retain()));
     }
 }
 ```

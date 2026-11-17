@@ -36,8 +36,8 @@ what it means:
 7. **The file** is `navigator.toml`, which the rows are saved in and read
    back from (`to_toml`, `from_toml`), and which `NavigatorFile` reads at
    launch, sets aside when damaged, and writes when the rows change.
-8. **The clock** is the one place the browser reads the time (`Clock`;
-   D138).
+8. **The clock** is the one place the browser reads the time: the
+   wall-clock stamps for file names and the test log (`Clock`).
 
 Trust is one switch for the whole open web (D154), which main holds and
 flips; the UI only shows it, in the bar's shield (`ChromeState`).
@@ -2140,32 +2140,26 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
 
 ### Reading and saving the file
 
-`NavigatorFile` is the file on disk, in the data folder main names: a
-`StoredFile` named `navigator.toml`, which holds what reading and saving a
-file of the browser's own takes. The
-library has no test log, so what happened is returned, and main logs it.
+`NavigatorFile` is the file on disk, `navigator.toml` in the data folder
+main names. The library has no test log, so what happened is returned, and
+main logs it. It holds the folder, or `None` when saving is off for this
+run (a damaged file that couldn't be moved aside, so it is never written
+over); `saved`, the text as the file last held it, read at launch or
+written since, so an unchanged file is never rewritten; and whether a
+failed save has been reported yet.
 
 ```rust
 use std::path::{Path, PathBuf};
 
-pub struct NavigatorFile(StoredFile);
-```
-
-A `StoredFile` holds the folder, or `None` when saving is off for this run
-(a damaged file that couldn't be moved aside, so it is never written over);
-the file's name; what it holds, as the start of a sentence for a notice
-("The navigator"); `saved`, the text as the file last held it, read at
-launch or written since, so an unchanged file is never rewritten; and
-whether a failed save has been reported yet.
-
-```rust
-struct StoredFile {
+pub struct NavigatorFile {
     dir: Option<PathBuf>,
-    name: &'static str,
-    what: &'static str,
     saved: Option<String>,
     failure_reported: bool,
 }
+```
+
+```rust
+const NAVIGATOR_FILE: &str = "navigator.toml";
 ```
 
 A damaged file that was set aside: where it was kept, whether saving is
@@ -2189,49 +2183,38 @@ aside, saving is off, so the file is never written over.
 ```rust
 impl NavigatorFile {
     pub fn read(dir: &Path) -> (NavigatorFile, Navigator, Option<SetAside>) {
-        let file = |saved, saving| {
-            NavigatorFile(StoredFile::new(dir, saving, "navigator.toml", "The navigator", saved))
-        };
-        let why = match std::fs::read_to_string(dir.join("navigator.toml")).map(|text| Navigator::from_toml(&text)) {
+        let file = |saved, saving: bool| NavigatorFile { dir: saving.then(|| dir.to_path_buf()), saved, failure_reported: false };
+        let why = match std::fs::read_to_string(dir.join(NAVIGATOR_FILE)).map(|text| Navigator::from_toml(&text)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (file(None, true), Navigator::new(), None),
             Err(e) => e.to_string(),
             Ok(Err(damaged)) => damaged.0,
             Ok(Ok(rows)) => return (file(Some(rows.to_toml()), true), rows, None),
         };
-        let aside = set_aside(dir, "navigator.toml", &why, "Your saved navigator", "the navigator starts empty");
+        let aside = set_aside(dir, &why);
         (file(None, aside.saving), Navigator::new(), Some(aside))
     }
 }
 ```
 
-`StoredFile::new` is a file in `dir`, or with saving off, none, holding
-`saved` as far as is known.
+`set_aside` renames a damaged file `navigator.toml.damaged-<stamp>`, and
+gives the notice for it: that it couldn't be read and why, where it was
+kept, and that the navigator starts empty. When the rename fails, saving
+goes off, and the notice says that it couldn't be moved aside either.
 
 ```rust
-impl StoredFile {
-    fn new(dir: &Path, saving: bool, name: &'static str, what: &'static str, saved: Option<String>) -> StoredFile {
-        StoredFile { dir: saving.then(|| dir.to_path_buf()), name, what, saved, failure_reported: false }
-    }
-}
-```
-
-`set_aside` renames a damaged file `<name>.damaged-<stamp>`, and gives the
-notice for it: that `what` couldn't be read and why, where it was kept,
-and what the browser does instead (`instead`). When the rename fails,
-saving goes off, and the notice says that it couldn't be moved aside
-either.
-
-```rust
-fn set_aside(dir: &Path, name: &str, why: &str, what: &str, instead: &str) -> SetAside {
+fn set_aside(dir: &Path, why: &str) -> SetAside {
     let stamp = Clock::unix_nanos();
-    let kept_name = format!("{name}.damaged-{stamp}");
+    let kept_name = format!("{NAVIGATOR_FILE}.damaged-{stamp}");
     let kept = dir.join(&kept_name);
-    let (notice, saving) = match std::fs::rename(dir.join(name), &kept) {
-        Ok(()) => (format!("{what} couldn't be read ({why}). The file was kept as {kept_name}, and {instead}."), true),
+    let (notice, saving) = match std::fs::rename(dir.join(NAVIGATOR_FILE), &kept) {
+        Ok(()) => (
+            format!("Your saved navigator couldn't be read ({why}). The file was kept as {kept_name}, and the navigator starts empty."),
+            true,
+        ),
         Err(e) => (
             format!(
-                "{what} couldn't be read ({why}) or moved aside ({e}): \
-                 {instead}, and changes won't be saved until the browser restarts."
+                "Your saved navigator couldn't be read ({why}) or moved aside ({e}): \
+                 the navigator starts empty, and changes won't be saved until the browser restarts."
             ),
             false,
         ),
@@ -2252,34 +2235,25 @@ pub enum Saved {
 }
 ```
 
-`save` writes the rows only when they changed (`StoredFile::save`).
-
-```rust
-impl NavigatorFile {
-    pub fn save(&mut self, rows: &Navigator) -> Saved {
-        self.0.save(rows.to_toml())
-    }
-}
-```
-
-`StoredFile::save` writes the text only when it changed: it is compared
+`save` writes the rows only when they changed: their text is compared
 with `saved`. A write that fails leaves the change unsaved in memory, and
 the next save tries again.
 
 ```rust
-impl StoredFile {
-    fn save(&mut self, text: String) -> Saved {
+impl NavigatorFile {
+    pub fn save(&mut self, rows: &Navigator) -> Saved {
+        let text = rows.to_toml();
         let Some(dir) = &self.dir else { return Saved::Unchanged };
         if self.saved.as_ref() == Some(&text) {
             return Saved::Unchanged;
         }
-        match write_file(dir, self.name, &text) {
+        match write_file(dir, NAVIGATOR_FILE, &text) {
             Ok(()) => {
                 self.saved = Some(text);
                 Saved::Written
             }
             Err(error) => {
-                let notice = (!self.failure_reported).then(|| format!("{} couldn't be saved ({error}).", self.what));
+                let notice = (!self.failure_reported).then(|| format!("The navigator couldn't be saved ({error})."));
                 self.failure_reported = true;
                 Saved::Failed { error, notice }
             }
@@ -2319,7 +2293,7 @@ fn replace_file(dir: &Path, tmp: &Path, path: &Path, text: &str) -> std::io::Res
 ## The clock
 
 The browser reads a clock only to know the time, never to wait on it
-(D57, D138), and every read is here, in this one small item, so that a
+(D57), and every read is here, in this one small item, so that a
 wait can't be written with a clock read anywhere else
 (`tests/no_timers.rs` checks it, and lists the few functions that call
 these reads). `unix_nanos` and `unix_secs` are wall-clock stamps since the
