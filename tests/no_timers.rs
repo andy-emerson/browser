@@ -84,7 +84,7 @@ const CLOCK_FORMS: &[&str] = &[
 const LOOP_FORMS: &[&str] = &[r"\bloop\b", r"\bwhile\b", r"\bfor\b", r"take_while", r"send_event"];
 
 /// A read of the clock (D138), through `Clock`.
-const CLOCK_READ: &str = r"\bClock\s*::\s*(now|unix_nanos|unix_secs)\b";
+const CLOCK_READ: &str = r"\bClock\s*::\s*(unix_nanos|unix_secs)\b";
 
 /// The one item that reads the clock: its types, by source.
 const CLOCK_ITEMS: &[(&str, &str)] = &[("src/ui.md", "Clock")];

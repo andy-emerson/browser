@@ -3883,8 +3883,11 @@ The integration scenarios `trust-switch`, `trust-switch-popups` and
 ### The shield shows the switch, whatever is focused
 
 The bar's state carries the switch for every kind of focused page, and for
-none: the shield is never greyed (D154). This fails if the switch is lost
-for any of them, or given as something other than the switch.
+none, as the bar's page reads it: a JSON `true` or `false` in `trusted`,
+never `null`, which the page took for a greyed shield (D121, now gone,
+D154). A web page's own address, http or not, changes nothing of it. This
+fails if the switch is lost or derived from what is focused for any of
+them, or sent as anything but a boolean.
 
 ```rust
 #[test]
@@ -3904,6 +3907,8 @@ fn the_shield_shows_the_switch_whatever_is_focused() {
             }
             let state = ui.bar(page, trusted, "").expect("the first state is sent");
             assert_eq!(state.trusted, trusted, "{what}");
+            let sent = serde_json::to_value(&state).expect("the state serializes");
+            assert_eq!(sent["trusted"], serde_json::Value::Bool(trusted), "{what}: {sent}");
         }
     }
 }

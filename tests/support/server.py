@@ -1294,41 +1294,28 @@ def blocklist_page(tag):
             + "\n".join(js) + "</script>")
 
 
-# M4 merge (D151): a page of a pair, an opener and the page it opens. It
-# fetches a listed tracker and an unlisted image every
-# 100 ms (numbered: &n=1 is its first), with keepalive, so a check can read
-# which of them reached the server and whether the page still runs. It
-# reports /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has
-# an opener). With `open`, a click anywhere (a button filling the window)
+# M4 T17 (D154): a page that runs, an opener and the page it opens. It
+# fetches a listed tracker and an unlisted image every 100 ms (numbered:
+# &n=1 is its first), with keepalive, so a check can read which of them
+# reached the server and whether the page still runs. It reports
+# /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has an
+# opener). With `open`, a click anywhere (a button filling the window)
 # opens `open` with window.open, keeping the link (no noopener), and
-# reports /report/pair-opened?tag=T&handle=0|1. While it has an opener it
-# posts {from: T} to it every 100 ms; the first message it receives from
-# each sender it reports as /report/pair-got?tag=T&from=<sender>. With
-# `go`, once it has first heard from another page (the pop-up it opened),
-# it reports /report/pair-go?tag=T and follows a link (an anchor's click())
-# to `go`. The
-# intervals belong to the test page, not to the browser.
-def pair_page(tag, open_url, go=""):
+# reports /report/pair-opened?tag=T&handle=0|1. The interval belongs to the
+# test page, not to the browser.
+def pair_page(tag, open_url):
     from urllib.parse import quote
     q = "?tag=" + quote(tag, safe="")
     button = ('<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>'
               '<button id="b">open</button>') if open_url else ""
     return ("<!doctype html><title>pair page</title><body>" + button + "<script>"
-            f"const tag = {json.dumps(tag)}, open = {json.dumps(open_url)}, go = {json.dumps(go)};"
+            f"const open = {json.dumps(open_url)};"
             f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0), {{ keepalive: true }});"
             "let n = 0;"
             "setInterval(() => { n++;"
             f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
             f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
-            " if (window.opener) { try { window.opener.postMessage({ from: tag }, '*'); } catch (e) {} }"
             " }, 100);"
-            "const got = new Set();"
-            "window.addEventListener('message', (e) => { const from = e.data && e.data.from;"
-            " if (typeof from !== 'string' || got.has(from)) return; got.add(from);"
-            f" fetch({json.dumps('/report/pair-got' + q)} + '&from=' + encodeURIComponent(from), {{ keepalive: true }});"
-            " if (go && got.size === 1) {"
-            f" fetch({json.dumps('/report/pair-go' + q)}, {{ keepalive: true }}).finally(() => {{"
-            " const a = document.createElement('a'); a.href = go; document.body.appendChild(a); a.click(); }); } });"
             "if (open) document.getElementById('b').addEventListener('click', () => {"
             " const w = window.open(open);"
             f" fetch({json.dumps('/report/pair-opened' + q)} + '&handle=' + (w ? 1 : 0), {{ keepalive: true }}); }});"
@@ -1420,7 +1407,7 @@ def make_handler(port):
                 self.end_headers()
                 return
             if path == "/held-page":
-                # M4 merge (D151): a /blocklist-page whose response headers
+                # M4 T17 (D154): a /blocklist-page whose response headers
                 # come at once and whose body waits until the harness asks
                 # for /release/<gate>: the page is answered (the engine's
                 # response decision) but not committed until then. The
@@ -1450,8 +1437,7 @@ def make_handler(port):
             if path == "/pair-page":
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
-                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0],
-                                                       qs.get("go", [""])[0]).encode())
+                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0]).encode())
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit

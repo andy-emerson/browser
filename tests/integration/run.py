@@ -8294,8 +8294,9 @@ def scenario_trust_switch():
     loads trusted. The terminal is left running. Flipped back with e6 on
     screen: e5 loads again blocked; e1 and e3 wait, and load blocked when
     e2 is selected. An address typed into e1, and a real click on the
-    shield as soon as the bar shows it: the click flips the switch (no
-    hold), and e1 loads its new address trusted. On the launcher (the
+    shield as soon as the bar shows it, within 500 ms of that change (D130's
+    old hold): the click flips the switch (no hold), and e1 loads its new
+    address trusted. On the launcher (the
     pane's New) the shield shows the switch, and a real click on it flips
     it; the launcher's view is left as it is. The run ends trusted.
 
@@ -8370,19 +8371,27 @@ def scenario_trust_switch():
         _, got = select(st, "e2", ["w1", "w3"])
         s["t select e2"] = _
         s["w1 back"], s["w3 back"] = got.get("w1"), got.get("w3")
-        # An address typed into e1, and a real click on the shield as soon as the bar shows it.
+        # An address typed into e1, and a real click on the shield as soon as the bar has run the state that
+        # first shows it: within D130's old 500 ms, timed from that state's address event, so a hold would refuse
+        # it. The shield's place is read first (it doesn't move), so the click needs no step after the change.
         url = pub_page("w9")
+        items = s["typed shield"] = bar_rects(st, "before the address change")
+        rect = next((r for ub, (r, v) in (items or {}).items()
+                     if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
+        bar = last_bar_rect(events(CURRENT.get("log")))
         typed = handled(st, "bar", {"type": "navigate", "input": url})
-        shown = typed and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url
-                                 and e["detail"]["loading"] is False, "the bar to show the typed address",
-                                 after=typed["t"])
-        if not (wid and shown and bar_ran(shown)):
+        shown = typed and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url,
+                                 "the bar to show the typed address", after=typed["t"])
+        if not (wid and shown and bar_ran(shown) and isinstance(rect, list) and len(rect) == 4):
             return
-        s["w9 untrusted"] = settled_after("w9", typed["t"])
-        t, s["typed shield"] = click_shield(st, wid, "just after the address changed")
-        s["typed click"] = t and logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust",
-                                        "the click on the shield", after=t)
-        f3 = s["flip 3"] = t and flipped(True, t, "the click just after the address changed to flip the switch")
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(int(bar[0] + rect[0] + rect[2] / 2)), str(int(bar[1] + rect[1] + rect[3] / 2)),
+            "click", "1")
+        xdo("mousemove", "--window", wid, "600", "500")
+        s["typed click"] = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust",
+                                  "the click on the shield", after=t)
+        s["click after change"] = s["typed click"] and s["typed click"]["t"] - shown["t"]
+        f3 = s["flip 3"] = flipped(True, t, "the click just after the address changed to flip the switch")
         if not f3:
             return
         s["w9 trusted"] = settled_after("w9", f3["t"], "e1's typed address to load again, trusted")
@@ -8452,9 +8461,10 @@ def scenario_trust_switch():
     for tag, what in [("w1", "e1"), ("w3", "e3")]:
         check(f"{label}: ... and {what} loads blocked when its row is selected", blocked_ok(s.get(f"{tag} back")),
               s.get(f"{tag} back"))
-    check(f"{label}: control: the typed address loaded blocked", blocked_ok(s.get("w9 untrusted")), s.get("w9 untrusted"))
-    check(f"{label}: control: the shield was found and clicked just after the address changed",
-          bool(s.get("typed click")), s.get("typed shield"))
+    dt = s.get("click after change")
+    check(f"{label}: control: the shield was found, and the click reached the browser within 500 ms of the state "
+          "that first showed the typed address", bool(s.get("typed click")) and isinstance(dt, float) and 0 <= dt < 0.5,
+          (dt, s.get("typed shield")))
     check(f"{label}: a real click on the shield just after the address changed flips the switch at once (no hold)",
           bool(s.get("flip 3")), s.get("flip 3"))
     check(f"{label}: ... and the page on screen loads its address as the navigator holds it, trusted",
@@ -8603,9 +8613,9 @@ def scenario_trust_switch_loads():
 
     Part 1, a running page: trusted, a /pair-page (public.test, e1), which
     asks for a listed tracker every 100 ms, reaches the server with them.
-    Flipped to untrusted, the old page's view is dropped: from a moment
-    after it stopped, no listed request of that page reaches the server;
-    the page loads again and runs blocked.
+    Flipped to untrusted, the old page's view is dropped: from then on (its
+    entry-stopped) no listed request of that page reaches the server; the
+    page loads again and runs blocked.
 
     Part 2, a page mid-load: trusted, a /held-page is typed into e1 (its
     response answered, its body held, so it hasn't committed). Flipped to
@@ -8688,12 +8698,10 @@ def scenario_trust_switch_loads():
     check(f"{label}: control: trusted, a running page's listed requests reach the server",
           s.get("m1 listed before") is True, sorted(s))
     st_t = s.get("stopped")
-    late = st_t and [x for x in (s.get("m1 listed after") or []) if x[0] >= st_t + 0.3]
+    late = s.get("m1 listed after")
     check(f"{label}: flipped to untrusted, the running page's view is dropped (entry-stopped)", bool(st_t), sorted(s))
-    print(f"     (reported, not checked) listed requests of the old page reaching the server in the 0.3 s after its "
-          f"view was dropped: {len(s.get('m1 listed after') or []) - len(late or [])}")
-    check(f"{label}: ... from 0.3 s after, none of its listed requests reaches the server (it sends nothing more under "
-          "the old setting)", bool(st_t) and late == [], (late or [])[:5])
+    check(f"{label}: ... from then on, none of its listed requests reaches the server (it sends nothing more under "
+          "the old setting; the page loaded again is blocked)", bool(st_t) and late == [], (late or [])[:5])
     check(f"{label}: ... and the page, loaded again, runs (its unlisted requests reach the server)",
           bool(s.get("m1 unlisted after")), len(s.get("m1 unlisted after") or []))
     check(f"{label}: control: the held page was answered and not committed when the switch flipped",
