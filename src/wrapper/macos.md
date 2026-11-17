@@ -341,7 +341,8 @@ As on Linux, the local-network guard's content-blocking rules (D20, D60,
 view before it loads anything, and the browser exits if they don't compile.
 The block lists' rules are compiled by the helper process into the same
 store (D137) and attached to each view as it is made, while the browser
-is untrusted (D154), never to be taken off. Everything under this heading mirrors
+is untrusted (D154); a newer set is swapped into every living untrusted
+view, added before the older is taken off. Everything under this heading mirrors
 `linux.md` and is unchecked on a Mac.
 
 ### The compiled rules
@@ -354,14 +355,20 @@ pub struct ContentRules {
 }
 ```
 
-`apply` adds the list to the view's user content controller.
-`view.manager()` is wry's handle on the view's live controller.
+`apply` adds the list to the view's user content controller, and
+`remove` takes it off again: `main.rs` takes an older set of the lists off
+a living view once the newer one is added (D154). `view.manager()` is
+wry's handle on the view's live controller.
 
 ```rust
 impl ContentRules {
     pub fn apply(&self, view: &WebView) -> Result<(), String> {
         unsafe { view.manager().addContentRuleList(&self.list) };
         Ok(())
+    }
+
+    pub fn remove(&self, view: &WebView) {
+        unsafe { view.manager().removeContentRuleList(&self.list) };
     }
 }
 ```

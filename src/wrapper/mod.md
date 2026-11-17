@@ -29,7 +29,8 @@ platform (D49). Each platform's document takes these in this order:
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view; compiling the block lists' rules into a store, loading
   them from it, and attaching them to a content view as it is made, while
-  the browser is untrusted (D154);
+  the browser is untrusted, and swapping a newer set into a living view
+  (D154);
 - **engine settings** wry doesn't expose, which harden a content view;
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
@@ -64,7 +65,7 @@ Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
-`ContentRules` (with its `apply`), `compile_content_rules`,
+`ContentRules` (with its `apply` and `remove`), `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `harden_content_view`,
 `on_close` and `CloseWatch`,

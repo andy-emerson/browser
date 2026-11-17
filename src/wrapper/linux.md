@@ -294,9 +294,10 @@ new page's manager with its opener's: not the same. WebKitGTK still
 applies the opener's rules to a page it opened, which shares its web
 process (`blocklists-popups` at the M4 merge, 9417d2b); with one trust
 switch (D154) every view made under the same setting has the same rules,
-so nothing is added here. (A new page whose opener was made before the
-first block lists were ready is the one case where the two differ:
-unchecked which rules it then follows.)
+so nothing is added here. When a newer set is swapped in, both views get
+it (`main.md`, `refresh_blocking`); the `blocklists-first-launch` scenario
+shows a pop-up of an opener made before the first set blocked once it is
+in force.
 
 A new page's view shares its opener's WebKit context too: WebKitGTK gives
 a related view the related view's context, and wry 0.57.1 then sets no
@@ -637,8 +638,9 @@ helper process into a store in the data folder (D137), and loaded from
 there by the browser. Each content view has its own user content manager
 (wry builds one per view), and `main.rs` adds the lists' filter to it as
 the view is made, while the browser is untrusted (D154), alongside the
-guard's, which every content view always has. A filter added to a view is
-never taken off it. WebKit applies each
+guard's, which every content view always has. A newer set of the lists
+is swapped into every living untrusted view, added before the older set
+is taken off; the guard's filter is never taken off. WebKit applies each
 filter on its own: a request is blocked if either filter blocks it, and an
 exception in the lists (`ignore-previous-rules`) never undoes the guard.
 
@@ -658,7 +660,11 @@ pub struct ContentRules {
 its own reference while it is added. `main.rs` calls it with the guard's
 rules on every content view before the view loads anything, so no request
 of the page escapes them, and with the lists' while the browser is
-untrusted, and gives the page no view if it fails.
+untrusted, and gives the page no view if it fails. `remove` takes a
+filter off a view's manager again: `main.rs` takes an older set of the
+lists off a living view once a newer one has been added (D154). WebKit
+removes a filter by its identifier, and each set of the lists has its own
+(`main.md`, `set_id`), so the newer set, added first, stays.
 
 ```rust
 impl ContentRules {
@@ -668,6 +674,12 @@ impl ContentRules {
             webkit2gtk_sys::webkit_user_content_manager_add_filter(manager_ptr(&manager), self.filter);
         }
         Ok(())
+    }
+
+    pub fn remove(&self, view: &WebView) {
+        if let Some(manager) = view.webview().user_content_manager() {
+            unsafe { webkit2gtk_sys::webkit_user_content_manager_remove_filter(manager_ptr(&manager), self.filter) };
+        }
     }
 }
 ```

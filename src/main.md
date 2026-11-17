@@ -302,7 +302,7 @@ struct Maker {
 
 A new page's view, built and kept until it is given a row: its page's id,
 the opener's, the address it was opened with, and what a running page
-holds of its view.
+holds of its view, the block lists' rules on it included.
 
 ```rust
 struct Born {
@@ -313,6 +313,7 @@ struct Born {
     to: wrapper::ViewSender,
     view: WebView,
     nav: Rc<RefCell<ViewNavigator>>,
+    lists: Option<Rc<wrapper::ContentRules>>,
 }
 ```
 
@@ -382,7 +383,9 @@ A web page's running view holds:
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
   screen and leaving it (D20), and `_close`, which reports the page closing
-  its window (D113).
+  its window (D113);
+- `lists`, the block lists' rules on the view, if any: none for a view
+  made while trusted, or before any lists were ready ("Block lists").
 
 ```rust
 struct PageView {
@@ -393,6 +396,7 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
+    lists: Option<Rc<wrapper::ContentRules>>,
 }
 ```
 
@@ -452,7 +456,8 @@ The views are placed; the bar and the pane are sent their state when
 their pages say they are ready. With no lists' rules kept from before (a
 first launch, or one whose earlier compiles all failed), the lists are
 downloaded now (`fetch_lists`); pages load unblocked by them until they are
-ready (D103).
+ready (D103), and once they are, every living untrusted page is blocked by
+them from its next request (`refresh_blocking`, D154).
 
 ```rust
 impl Browser {
@@ -1344,8 +1349,9 @@ navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules: the
 local-network guard's, and, while the browser is untrusted, the block
-lists' in force (D154; "Block lists"), which it keeps for its life; a view
-the rules can't be applied to is not used. Content views are built by
+lists' in force (D154; "Block lists"), which only a newer set of lists
+replaces (`refresh_blocking`); a view the rules can't be applied to is not
+used. `content_view` returns the view with the lists' rules it was given. Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations.
 
@@ -1353,11 +1359,12 @@ the rules can't be applied to is not used. Content views are built by
 impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
-        let Some(view) = self.maker.content_view(id, to, &nav, None) else { return false };
+        let Some((view, lists)) = self.maker.content_view(id, to, &nav, None) else { return false };
         let running = PageView {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
+            lists,
             gen,
             view,
             nav,
@@ -1386,7 +1393,7 @@ impl Maker {
         to: &wrapper::ViewSender,
         nav: &Rc<RefCell<ViewNavigator>>,
         opener: Option<&NewWindowFeatures>,
-    ) -> Option<WebView> {
+    ) -> Option<(WebView, Option<Rc<wrapper::ContentRules>>)> {
         let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, opener, self.new_window(id)) {
             Ok(v) => v,
             Err(e) => {
@@ -1400,13 +1407,14 @@ impl Maker {
             open_failed(id, "content rules failed to apply", e);
             return None;
         }
-        if let Some(lists) = self.blocking() {
+        let lists = self.blocking();
+        if let Some(lists) = &lists {
             if let Err(e) = lists.apply(&view) {
                 open_failed(id, "the block lists' rules failed to apply", e);
                 return None;
             }
         }
-        Some(view)
+        Some((view, lists))
     }
 }
 ```
@@ -1561,13 +1569,13 @@ impl Maker {
         let (page, gen) = (self.ids.take(), self.gen());
         let to = wrapper::ViewSender::new(&page, gen, self.proxy.clone());
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
-        let Some(view) = self.content_view(&page, &to, &nav, Some(features)) else {
+        let Some((view, lists)) = self.content_view(&page, &to, &nav, Some(features)) else {
             testlog::event!("new-window-refused", { "entry": opener, "url": url });
             return NewWindowResponse::Deny;
         };
         nav.borrow_mut().user_started();
         let response = wrapper::created(&view);
-        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav });
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, lists });
         let _ = self.proxy.send_event(AppEvent::Born);
         response
     }
@@ -1599,6 +1607,7 @@ impl Browser {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
+                lists: b.lists,
                 gen: b.gen,
                 view: b.view,
                 nav: b.nav,
@@ -2026,7 +2035,9 @@ by the shield at the left end of the address field, whose click sends
 the switch is never stored. Each web page's view takes its rules from the
 switch once, when it is made (`Maker::content_view`): untrusted, the block
 lists' rules in force alongside the local-network guard's; trusted, the
-guard's only. No rule ever changes inside a living view.
+guard's only. No trust change happens inside a living view. The one change
+inside a living view is a newer set of lists, swapped into every living
+untrusted view (`refresh_blocking`, under "Block lists").
 
 So `toggle_trust` flips the switch, logs it, and ends every web page:
 each web page's view is dropped (`stop`), and from then on the page sends
@@ -2078,7 +2089,8 @@ the data folder's `block-lists` folder, and `installed.toml` there names
 it, so the next launch loads it from the store before any page loads, and
 blocks from its first page. A first launch has nothing kept: the lists
 are downloaded at once, and pages load unblocked by them until the first
-set is ready (D103's known risk). Checking the lists again once their
+set is ready (D103's known risk); from then on they are blocked, living
+untrusted pages included (D154). Checking the lists again once their
 expiry has passed is T11's; here a download happens only at a launch with
 nothing kept, and in a test-hooks build on the `blocklists-fetch` step.
 
@@ -2098,7 +2110,8 @@ field now.
 
 - `dir`, the `block-lists` folder;
 - `installed`, the compiled rules in force, if any, shared with `Maker`,
-  which gives them to every content view made while untrusted;
+  which gives them to every content view made while untrusted, and
+  swapped into the living ones (`refresh_blocking`);
 - `kept`, what `installed.toml` names: the number of the set in force (or
   of the last one kept, if the store couldn't load it at launch) and how
   many rules it has;
@@ -2230,15 +2243,57 @@ impl Lists {
 
 `blocking` is the block lists' rules a content view made now takes
 (`content_view`): none while the browser is trusted (D154) or before any
-lists are ready, and the rules in force otherwise. A view keeps the rules
-it was made with for its life: a new set put in force reaches the views
-made after it (`lists_loaded`).
+lists are ready, and the rules in force otherwise.
 
 ```rust
 impl Maker {
     fn blocking(&self) -> Option<Rc<wrapper::ContentRules>> {
         if self.trusted.get() { None } else { self.lists.borrow().clone() }
     }
+}
+```
+
+`refresh_blocking` swaps the set in force into every living web page's
+view, a new page's not yet given a row (`born`) included, when a newer set
+comes into force (D154's one change inside a living view). It does nothing
+while the browser is trusted: every living web view was then made trusted
+(a flip ends every web page), and is left alone, as our own views always
+are. A view made before the first set had none, and is blocked from its
+next request. In each view the new set is added before the old is taken
+off, so blocking never lifts (`swap_lists`); a view whose new set can't be
+added keeps its old one, and the failure is reported on standard error. A
+page opened from another page follows its opener's rules on Linux
+(`wrapper/linux.md`), and both views are swapped.
+
+```rust
+impl Browser {
+    fn refresh_blocking(&mut self) {
+        let Some(new) = self.maker.blocking() else { return };
+        for running in self.running.values_mut() {
+            if let Running::Page(p) = running {
+                swap_lists(&p.view, &mut p.lists, &new);
+            }
+        }
+        for b in self.maker.born.borrow_mut().iter_mut() {
+            swap_lists(&b.view, &mut b.lists, &new);
+        }
+    }
+}
+```
+
+```rust
+fn swap_lists(view: &WebView, on: &mut Option<Rc<wrapper::ContentRules>>, new: &Rc<wrapper::ContentRules>) {
+    if on.as_ref().is_some_and(|old| Rc::ptr_eq(old, new)) {
+        return;
+    }
+    if let Err(e) = new.apply(view) {
+        eprintln!("the block lists' new rules couldn't be added to a view, which keeps its old ones: {e}");
+        return;
+    }
+    if let Some(old) = on.take() {
+        old.remove(view);
+    }
+    *on = Some(new.clone());
 }
 ```
 
@@ -2529,8 +2584,9 @@ impl Browser {
 `lists_loaded` puts the loaded set in force: it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
 leaves one or the other), and becomes the rules every content view made
-from then on takes while the browser is untrusted (`Maker::blocking`); a
-view already made keeps the rules it was made with (D154). Then the set it replaced is removed from the store, and
+from then on takes while the browser is untrusted (`Maker::blocking`), and
+is swapped into every living untrusted view (`refresh_blocking`, D154).
+Then the set it replaced is removed from the store, and
 the new set is logged. If `installed.toml` couldn't be written, the new
 set is still in force for this run, and the old one stays in the store
 for the next launch, which the file still names.
@@ -2550,6 +2606,7 @@ impl Browser {
         }
         *self.lists.installed.borrow_mut() = Some(Rc::new(rules));
         let old = self.lists.kept.replace(new);
+        self.refresh_blocking();
         if let (Ok(()), Some(old)) = (saved, old) {
             wrapper::forget_content_rules(&self.lists.dir, &set_id(old.set));
         }
