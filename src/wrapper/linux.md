@@ -939,8 +939,10 @@ opener's view is gone (the same scenario at a301a19: a pop-up whose
 opener had closed followed the closed opener's last rules).
 
 Each page counts in its group by the address it is judged by: before it
-has shown anything, its view's address, which for a page opened from
-another page is none, so it starts with blocking on; then as below. A
+has shown anything, its view's address, except that a page opened from
+another page (one that joins a group that already has a page) counts as
+untrusted until its first commit, whatever it is loading (D151); then as
+below. A
 view's rules can't serve two pages of different trust at once: while a
 load is under way the page still showing goes on running, and asking for
 things, until the new one commits, and WebKit applies the view's rules to
@@ -949,13 +951,19 @@ untrusted page (D149, A narrowed), and never asks for a page twice:
 
 - **An address `main.rs` loads** (one typed, or a saved row selected) is
   known before anything is asked for. `prepare` is called first: if the
-  address changes the group's setting and the view shows a page, the old
-  page is ended by loading a blank page, the address counts for the page
-  once the blank page has finished (and the rules are set by it), and only
-  then is the address loaded, once, by the watch itself (`prepare` returns
-  false, so `main.rs` doesn't load it too; D151). Otherwise the address
-  counts at once and `main.rs` loads it (`prepare` returns true). The new
-  page has the group's rules from its first request.
+  view shows a page, the old page is ended by loading a blank page,
+  whatever the trust of either page, the address counts for the page once
+  the blank page has finished (and the group's setting is applied), and
+  only then is the address loaded, once, by the watch itself (`prepare`
+  returns false, so `main.rs` doesn't load it too; D151: no conditions).
+  So the old page is gone before the view counts as the new address. A
+  view that shows no page has nothing to end: the address counts at once
+  and `main.rs` loads it (`prepare` returns true). A second address asked
+  for while the blank page loads takes the first one's place: the blank
+  page already loading serves for it, and it is the address loaded once
+  the blank page has finished. The new page has the group's rules from its
+  first request. Each blank page is logged (`blank-page`, with the address
+  it is for), for the tests.
 - **Every other page change** (a link, a page's script, back and forward,
   a redirect, a form's POST) is only known to be the main frame's once
   WebKitGTK reports it: WebKitGTK doesn't tell a page's navigation from a
@@ -966,9 +974,10 @@ untrusted page (D149, A narrowed), and never asks for a page twice:
   there is no automatic retry). Rules are added as early as WebKitGTK says
   what is coming: at the main frame's response (`decide-policy`, a
   response decision for the main frame's main resource, with the address
-  it finally came from), a page of an untrusted origin counts at once when
-  blocking is off, which only holds back the trusted pages still showing,
-  so an untrusted page is blocked from its first request.
+  it finally came from), a page of an untrusted origin counts at once,
+  whatever the group's setting then, which only holds back the trusted
+  pages still showing, so an untrusted page is blocked from its first
+  request, even if the page that kept blocking on goes before it commits.
 - **A load that ends without a new page** (a download, a 204, a failure)
   leaves the page showing; once the view stops loading, the page counts by
   the page it shows again (not while the blank page is under way).
@@ -1024,8 +1033,10 @@ pub struct BlockGroup {
 ```
 
 `join` adds a page, judged by `address`, and its view's manager, and
-applies the group's setting; `leave` takes the page out (its manager
-stays) and applies it again. `answer` is the setting: the first page's
+applies the group's setting; it says whether the page is tied to others
+(the group had a page already). `leave` takes the page out and applies
+the setting again; its manager stays while the group has a live page, and
+once the last page has left the managers are let go. `answer` is the setting: the first page's
 answer that is rules (the lists' rules in force, the same for every
 untrusted page), and none only if every page is trusted. With `instead`,
 one page is judged by another address, for the setting it would make.
@@ -1042,21 +1053,27 @@ impl BlockGroup {
         })
     }
 
-    fn join(&self, address: String, manager: webkit2gtk::UserContentManager) -> u64 {
+    fn join(&self, address: String, manager: webkit2gtk::UserContentManager) -> (u64, bool) {
         let id = self.next.get();
         self.next.set(id + 1);
-        self.pages.borrow_mut().push((id, address));
+        let tied = !self.pages.borrow().is_empty();
+        self.pages.borrow_mut().push((id, if tied { String::new() } else { address }));
         let mut managers = self.managers.borrow_mut();
         if !managers.iter().any(|(m, _)| *m == manager) {
             managers.push((manager, None));
         }
         drop(managers);
         self.apply();
-        id
+        (id, tied)
     }
 
     fn leave(&self, id: u64) {
         self.pages.borrow_mut().retain(|(p, _)| *p != id);
+        if self.pages.borrow().is_empty() {
+            self.managers.borrow_mut().clear();
+            *self.applied.borrow_mut() = None;
+            return;
+        }
         self.apply();
     }
 
@@ -1125,15 +1142,16 @@ impl Drop for BlockWatch {
 }
 ```
 
-The state: the group and the page's number in it, the address of the page
-that last committed, the address waiting for the blank page to finish
-(`pending`), and the watch's own `load-changed` handler, which stays
-unblocked while the blank page loads.
+The state: the group, the page's number in it and whether it is tied to
+others, the address of the page that last committed, the address waiting
+for the blank page to finish (`pending`), and the watch's own
+`load-changed` handler, which stays unblocked while the blank page loads.
 
 ```rust
 struct Blocking {
     group: Rc<BlockGroup>,
     id: u64,
+    tied: bool,
     committed: RefCell<Option<String>>,
     pending: RefCell<Option<String>>,
     own: RefCell<Option<glib::SignalHandlerId>>,
@@ -1144,10 +1162,11 @@ struct Blocking {
 pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
     let webview = view.webview();
     let manager = webview.user_content_manager().expect("a content view has a user content manager");
-    let id = group.join(webview.uri().map(|u| u.to_string()).unwrap_or_default(), manager);
+    let (id, tied) = group.join(webview.uri().map(|u| u.to_string()).unwrap_or_default(), manager);
     let state = Rc::new(Blocking {
         group: group.clone(),
         id,
+        tied,
         committed: RefCell::new(None),
         pending: RefCell::new(None),
         own: RefCell::new(None),
@@ -1185,14 +1204,16 @@ pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
 impl BlockWatch {
     pub fn prepare(&self, url: &str) -> bool {
         let Some(webview) = self.view.upgrade() else { return true };
-        let (group, id) = (&self.state.group, self.state.id);
-        let changes = group.answer(Some((id, url))).is_some() != group.applied.borrow().is_some();
-        let shows_page = webview.uri().is_some_and(|u| !u.is_empty());
-        if !changes || !shows_page {
-            group.judge(id, url);
+        if let Some(waiting) = self.state.pending.borrow_mut().as_mut() {
+            *waiting = url.to_string();
+            return false;
+        }
+        if !webview.uri().is_some_and(|u| !u.is_empty()) {
+            self.state.group.judge(self.state.id, url);
             return true;
         }
         *self.state.pending.borrow_mut() = Some(url.to_string());
+        crate::testlog::event!("blank-page", { "url": url });
         webview.stop_loading();
         self.state.hide_loads(&webview, true);
         webview.load_html("", None);
@@ -1208,8 +1229,8 @@ impl BlockWatch {
 ```
 
 `response` reads a response decision: for the main frame's own page, an
-untrusted one counts now, if blocking is off. It never answers the
-decision, and never lifts rules. While the blank page loads it does
+untrusted one counts now, whatever the group's setting. It never answers
+the decision, and never lifts rules. While the blank page loads it does
 nothing: the page counts once it has finished.
 
 ```rust
@@ -1221,7 +1242,7 @@ impl Blocking {
             return;
         }
         let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
-        if (self.group.decide)(&url).is_some() && self.group.applied.borrow().is_none() {
+        if (self.group.decide)(&url).is_some() {
             self.group.judge(self.id, &url);
         }
     }
@@ -1232,12 +1253,14 @@ impl Blocking {
 last committed, not the view's address, which during a load may already
 be the address being loaded. A page ended by `prepare` counts as replaced
 by the address it was ended for, which is the only page that can come.
-Before anything has committed, it is the view's address.
+Before anything has committed, it is the view's address, except for a page
+tied to others, which counts as untrusted (no address) until then.
 
 ```rust
 impl Blocking {
     fn judge_page(&self, webview: &webkit2gtk::WebView) {
-        let page = self.committed.borrow().clone().or_else(|| webview.uri().map(|u| u.to_string()));
+        let before = || if self.tied { None } else { webview.uri().map(|u| u.to_string()) };
+        let page = self.committed.borrow().clone().or_else(before);
         self.group.judge(self.id, &page.unwrap_or_default());
     }
 }

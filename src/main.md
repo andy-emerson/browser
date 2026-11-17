@@ -287,9 +287,10 @@ can't be reached. So what building a content view takes is kept apart, in
   force, shared with the browser's own (under "Trust" and "Block lists"),
   so that a view's block watch is made with the view, a new page's too
   (`block_watch`, under "Block lists"; D151);
-- `groups`, each page's blocking group (`wrapper::BlockGroup`), by page
-  id, held weakly: a page opened from another page joins its opener's
-  (D151), and a group goes with the last of its pages' watches.
+- `groups`, each running page's blocking group (`wrapper::BlockGroup`), by
+  page id, held weakly: a page opened from another page joins its opener's
+  (D151). A page's entry goes when its view is dropped (`stop`), and a
+  group goes with the last of its pages' watches.
 
 A copy shares all of these.
 
@@ -1301,6 +1302,9 @@ that is the window the page made full screen (on macOS it may be one the
 user chose, B30). The tests are told of each page or terminal stopped
 (`entry-stopped`). A launcher's view is dropped without that: it runs
 nothing, and its page goes on as what the user chose or typed there (D118).
+A stopped page's blocking group entry goes too (`Maker::groups`): with no
+view, it can't open a page, and its watch has left the group with the
+view (D151).
 
 ```rust
 impl Browser {
@@ -1322,6 +1326,7 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        self.maker.groups.borrow_mut().remove(id);
         if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
         }
@@ -1609,7 +1614,7 @@ impl Maker {
 after the opener's, shown at once (D126, `ui::Navigator::open_after`), and
 makes it a running page, as `open_page` does, with the address it was
 opened with already asked for. A view whose opener has gone since is
-dropped. The change is applied as any other.
+dropped, with its blocking group entry. The change is applied as any other.
 
 ```rust
 impl Browser {
@@ -1618,6 +1623,7 @@ impl Browser {
         for b in born {
             if !self.ui.rows.open_after(&b.opener, b.page.clone(), &b.url) {
                 testlog::event!("new-window-refused", { "entry": b.opener, "url": b.url });
+                self.maker.groups.borrow_mut().remove(&b.page);
                 continue;
             }
             let running = PageView {

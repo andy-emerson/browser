@@ -497,21 +497,27 @@ too; and a page change that changes the group's setting never unblocks an
 untrusted page (D149, A narrowed). None of this is checked on a Mac:
 
 - **An address `main.rs` loads** (typed, or a saved row selected) goes
-  through `prepare` first. If it changes the group's setting and the view
-  shows a page, the old page is ended, the address counts for the page
-  (and the rules are set by it), and only then is it loaded; `prepare` then loads it itself and
+  through `prepare` first. If the view shows a page, whatever the trust of
+  either page (D151: no conditions), the old page is ended, the address
+  counts for the page (and the group's setting is applied), and only then
+  is it loaded; a second address asked for meanwhile takes the first one's
+  place, as on Linux; each blank page is logged (`blank-page`); `prepare` then loads it itself and
   tells `main.rs` not to. As on Linux (D151), the old page is ended by
   stopping the view's load and loading an empty document
   (`loadHTMLString:baseURL:` with nothing), whose commit ends the old
   document; the new address is loaded from that commit. No web process is
   ended, so a page opened from another page, which shares its process,
-  keeps its opener. That empty page's commit isn't passed on to wry, so
-  `main.rs` never hears of it; whether it stays in the view's back list is
-  unchecked.
+  keeps its opener. Nothing of the empty page is passed on to wry, so
+  `main.rs` never hears of it: not its commit, nor its finish or failure
+  (known by its `WKNavigation`), nor the cancelled provisional failure of
+  the load `prepare` stopped (hidden from `prepare` until the empty page
+  has finished or failed). Whether it stays in the view's back list is
+  unchecked on a Mac.
 - **Every other page change** counts only at the new page's commit
   (`webView:didCommitNavigation:`), so rules are lifted no earlier, and an
   untrusted page counts at once at the main frame's response
-  (`webView:decidePolicyForNavigationResponse:`) when blocking is off.
+  (`webView:decidePolicyForNavigationResponse:`), whatever the group's
+  setting.
 - **A load that ends without a page** leaves the page showing; once the
   view stops loading (WKWebView's `loading`, followed by the address
   watch's key-value observation), the page counts by the page it shows
@@ -550,7 +556,9 @@ pub struct BlockGroup {
 }
 ```
 
-`join`, `leave`, `answer`, `judge` and `apply` are Linux's.
+`join`, `leave`, `answer`, `judge` and `apply` are Linux's: a page that
+joins a group with a page already counts as untrusted until its first
+commit, and the managers are let go when the last page leaves.
 
 ```rust
 impl BlockGroup {
@@ -564,21 +572,27 @@ impl BlockGroup {
         })
     }
 
-    fn join(&self, address: String, manager: Retained<objc2_web_kit::WKUserContentController>) -> u64 {
+    fn join(&self, address: String, manager: Retained<objc2_web_kit::WKUserContentController>) -> (u64, bool) {
         let id = self.next.get();
         self.next.set(id + 1);
-        self.pages.borrow_mut().push((id, address));
+        let tied = !self.pages.borrow().is_empty();
+        self.pages.borrow_mut().push((id, if tied { String::new() } else { address }));
         let mut managers = self.managers.borrow_mut();
         if !managers.iter().any(|(m, _)| Retained::as_ptr(m) == Retained::as_ptr(&manager)) {
             managers.push((manager, None));
         }
         drop(managers);
         self.apply();
-        id
+        (id, tied)
     }
 
     fn leave(&self, id: u64) {
         self.pages.borrow_mut().retain(|(p, _)| *p != id);
+        if self.pages.borrow().is_empty() {
+            self.managers.borrow_mut().clear();
+            *self.applied.borrow_mut() = None;
+            return;
+        }
         self.apply();
     }
 
@@ -643,30 +657,39 @@ impl Drop for BlockWatch {
 }
 ```
 
-The state: the view, the group and the page's number in it, the address
-of the page that last committed, and an address waiting for the old page
-to end.
+The state: the view, the group, the page's number in it and whether it is
+tied to others, the address of the page that last committed, an address
+waiting for the old page to end, the empty page's navigation while it is
+under way (`blank`), and whether `prepare` has stopped a load whose
+cancelled failure is still to be hidden (`ending`, until the empty page
+has finished or failed).
 
 ```rust
 struct Blocking {
     webview: Retained<WKWebView>,
     group: Rc<BlockGroup>,
     id: u64,
+    tied: bool,
     committed: RefCell<Option<String>>,
     pending: RefCell<Option<String>>,
+    blank: RefCell<Option<Retained<objc2_web_kit::WKNavigation>>>,
+    ending: Cell<bool>,
 }
 ```
 
 ```rust
 pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let id = group.join(current_address(&webview), view.manager());
+    let (id, tied) = group.join(current_address(&webview), view.manager());
     let state = Rc::new(Blocking {
         webview: webview.clone(),
         group: group.clone(),
         id,
+        tied,
         committed: RefCell::new(None),
         pending: RefCell::new(None),
+        blank: RefCell::new(None),
+        ending: Cell::new(false),
     });
     let front = unsafe {
         objc2::ffi::objc_getAssociatedObject(Retained::as_ptr(&webview) as *const AnyObject, FRONT_KEY.as_ptr().cast())
@@ -688,18 +711,22 @@ committed again.
 ```rust
 impl BlockWatch {
     pub fn prepare(&self, url: &str) -> bool {
-        let (group, id) = (&self.state.group, self.state.id);
-        let changes = group.answer(Some((id, url))).is_some() != group.applied.borrow().is_some();
-        let shows_page = self.state.committed.borrow().is_some();
-        if !changes || !shows_page {
-            group.judge(id, url);
+        if let Some(waiting) = self.state.pending.borrow_mut().as_mut() {
+            *waiting = url.to_string();
+            return false;
+        }
+        if self.state.committed.borrow().is_none() {
+            self.state.group.judge(self.state.id, url);
             return true;
         }
         *self.state.pending.borrow_mut() = Some(url.to_string());
-        unsafe {
+        crate::testlog::event!("blank-page", { "url": url });
+        self.state.ending.set(true);
+        let blank = unsafe {
             self.state.webview.stopLoading();
-            self.state.webview.loadHTMLString_baseURL(ns_string!(""), None);
-        }
+            self.state.webview.loadHTMLString_baseURL(ns_string!(""), None)
+        };
+        *self.state.blank.borrow_mut() = blank;
         false
     }
 
@@ -710,7 +737,7 @@ impl BlockWatch {
 ```
 
 `judge_page` has the page counted by the page that last committed (or,
-before any, the view's address); `settled` does it once the view has
+before any, the view's address, or none for a page tied to others); `settled` does it once the view has
 stopped loading; `committed` handles a commit, the empty page's included;
 `response` has an untrusted page about to be shown count at once, if
 blocking is off.
@@ -718,7 +745,8 @@ blocking is off.
 ```rust
 impl Blocking {
     fn judge_page(&self) {
-        let page = self.committed.borrow().clone().unwrap_or_else(|| current_address(&self.webview));
+        let before = || if self.tied { String::new() } else { current_address(&self.webview) };
+        let page = self.committed.borrow().clone().unwrap_or_else(before);
         self.group.judge(self.id, &page);
     }
 
@@ -741,9 +769,32 @@ impl Blocking {
     }
 
     fn response(&self, url: &str) {
-        if self.pending.borrow().is_none() && (self.group.decide)(url).is_some() && self.group.applied.borrow().is_none() {
+        if self.pending.borrow().is_none() && (self.group.decide)(url).is_some() {
             self.group.judge(self.id, url);
         }
+    }
+}
+```
+
+`hides` says whether a navigation's end is the browser's own, to be kept
+from wry: the empty page's finish or failure (by its navigation, which is
+then forgotten, and `ending` with it), or, while `ending`, a provisional
+failure that is a cancel (`NSURLErrorCancelled`), the load `prepare`
+stopped.
+
+```rust
+impl Blocking {
+    fn hides(&self, navigation: Option<&objc2_web_kit::WKNavigation>, cancelled: bool) -> bool {
+        let is_blank = match (&*self.blank.borrow(), navigation) {
+            (Some(b), Some(n)) => std::ptr::eq(Retained::as_ptr(b), n),
+            _ => false,
+        };
+        if is_blank {
+            *self.blank.borrow_mut() = None;
+            self.ending.set(false);
+            return true;
+        }
+        self.ending.get() && cancelled
     }
 }
 ```
@@ -1523,7 +1574,9 @@ struct FrontDelegateIvars {
 ```
 
 `inner_for` is whichever of wry's delegates answers a message, as a new
-reference to it.
+reference to it; `wry_answers` is wry's navigation delegate, if it answers
+a message the front answers itself and passes on (a navigation's finish
+or failure, which wry may not answer).
 
 ```rust
 impl FrontDelegate {
@@ -1534,6 +1587,12 @@ impl FrontDelegate {
             .into_iter()
             .flatten()
             .find(|i| unsafe { msg_send![&**i, respondsToSelector: selector] })
+    }
+
+    fn wry_answers(&self, selector: Sel) -> Option<Retained<AnyObject>> {
+        let wry = self.ivars().navigation.clone()?;
+        let answers: bool = unsafe { msg_send![&*wry, respondsToSelector: selector] };
+        answers.then_some(wry)
     }
 }
 ```
@@ -1599,7 +1658,10 @@ the call is then
 passed on to wry's navigation delegate, or, with none, the response is
 allowed. A commit has the page counted by the page that committed and is
 passed on to wry, except the empty page's that ends an old page
-(`Blocking::committed`), which wry never hears of.
+(`Blocking::committed`), which wry never hears of. A navigation's finish,
+failure and provisional failure are passed on to wry, if wry answers them,
+except those `Blocking::hides` keeps: the empty page's, and the cancel of
+the load `prepare` stopped.
 
 ```rust
 define_class!(
@@ -1665,6 +1727,46 @@ define_class!(
             }
             if let Some(wry) = &self.ivars().navigation {
                 let _: () = unsafe { msg_send![&**wry, webView: webview, didCommitNavigation: navigation] };
+            }
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>) {
+            let state = self.ivars().blocking.borrow().upgrade();
+            if state.is_some_and(|s| s.hides(navigation, false)) {
+                return;
+            }
+            if let Some(wry) = self.wry_answers(sel!(webView:didFinishNavigation:)) {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, didFinishNavigation: navigation] };
+            }
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>, error: &NSError) {
+            let state = self.ivars().blocking.borrow().upgrade();
+            if state.is_some_and(|s| s.hides(navigation, false)) {
+                return;
+            }
+            if let Some(wry) = self.wry_answers(sel!(webView:didFailNavigation:withError:)) {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
+            }
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(
+            &self,
+            webview: &WKWebView,
+            navigation: Option<&objc2_web_kit::WKNavigation>,
+            error: &NSError,
+        ) {
+            let state = self.ivars().blocking.borrow().upgrade();
+            if state.is_some_and(|s| s.hides(navigation, error.code() == -999)) {
+                return;
+            }
+            if let Some(wry) = self.wry_answers(sel!(webView:didFailProvisionalNavigation:withError:)) {
+                let _: () = unsafe {
+                    msg_send![&*wry, webView: webview, didFailProvisionalNavigation: navigation, withError: error]
+                };
             }
         }
 
