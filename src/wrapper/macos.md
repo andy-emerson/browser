@@ -493,52 +493,42 @@ pub fn forget_content_rules(_store_dir: &Path, identifier: &str) {
 As on Linux (`linux.md`, the same heading), pages tied by an opener share
 one blocking setting (D151), held by their `BlockGroup` and applied to
 every view's user content controller in the group, a closed page's kept
-too; and a page change that changes the group's setting never unblocks an
-untrusted page (D149, A narrowed). None of this is checked on a Mac:
+too while the group has a live page; and for every page change of every
+kind blocking goes on at once and comes off only when the new page
+commits, with no page ended first and no automatic retry. None of this
+is checked on a Mac:
 
-- **An address `main.rs` loads** (typed, or a saved row selected) goes
-  through `prepare` first. Whatever the view shows and whatever the trust
-  of either page (D151: no conditions), the old page is ended, the address
-  counts for the page (and the group's setting is applied), and only then
-  is it loaded, by the watch itself (`main.rs` is told not to); a second
-  address asked for meanwhile takes the first one's place, as on Linux;
-  each blank page is logged (`blank-page`). As on Linux (D151), the old
-  page is ended by stopping the view's load and loading an empty document
-  (`loadHTMLString:baseURL:` with nothing), whose commit ends the old
-  document; the address is loaded once the empty page has finished, the
-  same point as on Linux. If the empty page doesn't arrive, however its
-  load ends, the typed address is dropped, and the view counts by the page
-  it shows. No web process is ended, so a page opened from another page,
-  which shares its process, keeps its opener. Nothing of the empty page is
-  passed on to wry, so `main.rs` never hears of it: not its commit, nor
-  its finish or failure (known by its `WKNavigation`), nor the cancelled
-  provisional failure of the load `prepare` stopped (hidden from `prepare`
-  until the empty page has finished or failed). Whether it stays in the
-  view's back list is unchecked on a Mac.
-- **Every other page change** counts only at the new page's commit
-  (`webView:didCommitNavigation:`), so rules are lifted no earlier, and an
-  untrusted page counts at once at the main frame's response
-  (`webView:decidePolicyForNavigationResponse:`), whatever the group's
-  setting.
-- **A load that ends without a page** leaves the page showing; once the
-  view stops loading (WKWebView's `loading`, followed by the address
-  watch's key-value observation), the page counts by the page it shows
-  again.
+- **While a page change is under way**, from the main frame's
+  provisional navigation starting (`webView:didStartProvisionalNavigation:`)
+  until it commits or fails, the page counts as untrusted. An address
+  `main.rs` loads counts at once in `prepare` if it is untrusted;
+  `prepare` never lifts rules.
+- **At the main frame's response**
+  (`webView:decidePolicyForNavigationResponse:`), the page being loaded is
+  kept as answered until it commits or fails; an untrusted answered page
+  counts in the view's place, as on Linux.
+- **At the commit** (`webView:didCommitNavigation:`), the page counts by
+  the page that committed.
+- **A load that ends without a page** (a failure, provisional or not, or
+  the view no longer loading: WKWebView's `loading`, followed by the
+  address watch's key-value observation) leaves the page showing, which
+  the page counts by again.
 - **The page cache** can't be turned off: WKWebView has no public setting
   for it (Linux turns it off, `harden_content_view`). A page woken from it
-  by back or forward is committed with `webView:didCommitNavigation:`
-  (expected, unchecked), so its rules are set there, but it may run for a
-  moment before.
+  by back or forward starts a provisional navigation and is committed
+  (expected, unchecked), so blocking is on from its start, but the page
+  may run for a moment under the rules of the page it replaces.
 
-wry is the view's navigation delegate and keeps WebKit's commit and
-response calls to itself. So, as D124 asks, the view's one piece in front
-of wry's delegates (`FrontDelegate`, under "In front of wry's delegates")
-handles those two calls first and then passes them on to wry
-(`decide_response` and `did_commit` there). `watch_blocking` puts nothing
-of its own in front: it finds the view's front piece and gives it the
-view's blocking state, as `on_close` gives it its callback. The front
-piece holds the state weakly: the state holds the view, and the view
-holds its front piece, so a strong hold would keep all three alive.
+wry is the view's navigation delegate and keeps WebKit's provisional
+start, response, commit and failure calls to itself. So, as D124 asks,
+the view's one piece in front of wry's delegates (`FrontDelegate`, under
+"In front of wry's delegates") handles those calls first and then passes
+them on to wry (`did_start`, `decide_response`, `did_commit`, `did_fail`
+and `did_fail_provisional` there). `watch_blocking` puts nothing of its
+own in front: it finds the view's front piece and gives it the view's
+blocking state, as `on_close` gives it its callback. The front piece
+holds the state weakly: the state holds the view, and the view holds its
+front piece, so a strong hold would keep all three alive.
 
 ```rust
 pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
@@ -660,13 +650,9 @@ impl Drop for BlockWatch {
 ```
 
 The state: the view, the group, the page's number in it and whether it is
-tied to others, the address of the page that last committed, an untrusted
-page counted at its response and not yet committed or failed (`answered`,
-as on Linux), an address waiting for the old page to end, the empty
-page's navigation while it is under way (`blank`), and whether `prepare`
-has stopped a load whose cancelled failure is still to be hidden
-(`ending`). `blank` and `ending` are cleared when the empty page has
-finished or failed, and at the next page's commit at the latest.
+tied to others, the address of the page that last committed, the page
+answered and not yet committed or failed (`answered`), and whether a page
+change is under way (`loading`).
 
 ```rust
 struct Blocking {
@@ -676,10 +662,7 @@ struct Blocking {
     tied: bool,
     committed: RefCell<Option<String>>,
     answered: RefCell<Option<String>>,
-    pending: RefCell<Option<String>>,
-    blank: RefCell<Option<Retained<objc2_web_kit::WKNavigation>>>,
-    blank_committed: Cell<bool>,
-    ending: Cell<bool>,
+    loading: Cell<bool>,
 }
 ```
 
@@ -694,10 +677,7 @@ pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
         tied,
         committed: RefCell::new(None),
         answered: RefCell::new(None),
-        pending: RefCell::new(None),
-        blank: RefCell::new(None),
-        blank_committed: Cell::new(false),
-        ending: Cell::new(false),
+        loading: Cell::new(false),
     });
     let front = unsafe {
         objc2::ffi::objc_getAssociatedObject(Retained::as_ptr(&webview) as *const AnyObject, FRONT_KEY.as_ptr().cast())
@@ -711,36 +691,15 @@ pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
 }
 ```
 
-`prepare` returns whether `main.rs` is to load the address itself: never,
-since the old page is always ended first and the address is then loaded
-from the empty page's finish. Every typed address goes through the empty
-page, whatever the view shows (D151: no conditions), as on Linux. If
-WebKit doesn't start the empty page (`loadHTMLString:baseURL:` gives no
-navigation), the typed address is dropped. `refresh` judges the page that last
-committed again.
+`prepare` counts an untrusted address at once, before `main.rs` asks for
+it, as on Linux; `refresh` judges the page again.
 
 ```rust
 impl BlockWatch {
-    pub fn prepare(&self, url: &str) -> bool {
-        if let Some(waiting) = self.state.pending.borrow_mut().as_mut() {
-            *waiting = url.to_string();
-            return false;
+    pub fn prepare(&self, url: &str) {
+        if (self.state.group.decide)(url).is_some() {
+            self.state.group.judge(self.state.id, url);
         }
-        *self.state.pending.borrow_mut() = Some(url.to_string());
-        self.state.blank_committed.set(false);
-        crate::testlog::event!("blank-page", { "url": url });
-        self.state.ending.set(true);
-        let blank = unsafe {
-            self.state.webview.stopLoading();
-            self.state.webview.loadHTMLString_baseURL(ns_string!(""), None)
-        };
-        if blank.is_none() {
-            self.state.ending.set(false);
-            self.state.drop_address();
-            return false;
-        }
-        *self.state.blank.borrow_mut() = blank;
-        false
     }
 
     pub fn refresh(&self) {
@@ -749,136 +708,55 @@ impl BlockWatch {
 }
 ```
 
-`judge_page` has the page counted by an untrusted page answered and not
-yet committed, if there is one, and otherwise by the page that last
-committed (or, before any, the view's address, or none for a page tied to
-others); `settled` does it once the view has stopped loading, the answered
-page forgotten (its load is over); `committed` handles a commit: while
-the empty page is pending, the empty page's own (its navigation is
-`blank`) is noted and kept from wry, and any other commit means the empty
-page won't arrive: the typed address is dropped and the commit is
-handled as any other; `response` keeps the main frame's page as answered
-until it commits or fails (`failed`), and an answered page that is
-untrusted counts in its view's place meanwhile, whatever the group's
-setting or a trust change, as on Linux.
+`judge_page` has the page counted by what it is judged by now, as on
+Linux: an untrusted answered page; untrusted while a page change is under
+way; otherwise the page that last committed (or, before any, the view's
+address, or none for a page tied to others). `started` is a provisional
+navigation starting; `committed` a commit; `response` keeps the main
+frame's page as answered; `ended` is a load over without a commit, and
+`settled` is the view no longer loading.
 
 ```rust
 impl Blocking {
     fn judge_page(&self) {
-        let before = || if self.tied { String::new() } else { current_address(&self.webview) };
         let answered = self.answered.borrow().clone().filter(|a| (self.group.decide)(a).is_some());
-        let page = answered.or_else(|| self.committed.borrow().clone()).unwrap_or_else(before);
+        let page = if let Some(a) = answered {
+            a
+        } else if self.loading.get() {
+            String::new()
+        } else {
+            let before = || if self.tied { String::new() } else { current_address(&self.webview) };
+            self.committed.borrow().clone().unwrap_or_else(before)
+        };
         self.group.judge(self.id, &page);
     }
 
-    fn settled(&self) {
-        if !unsafe { self.webview.isLoading() } && self.pending.borrow().is_none() {
-            *self.answered.borrow_mut() = None;
-            self.judge_page();
-        }
+    fn started(&self) {
+        self.loading.set(true);
+        self.judge_page();
     }
 
-    fn committed(&self, navigation: Option<&objc2_web_kit::WKNavigation>) -> bool {
-        if self.pending.borrow().is_some() {
-            if self.is_blank(navigation) {
-                self.blank_committed.set(true);
-                *self.committed.borrow_mut() = Some("about:blank".into());
-                return true;
-            }
-            self.drop_address();
-        }
-        *self.blank.borrow_mut() = None;
-        self.ending.set(false);
+    fn committed(&self) {
+        self.loading.set(false);
         *self.answered.borrow_mut() = None;
         *self.committed.borrow_mut() = Some(current_address(&self.webview));
         self.judge_page();
-        false
     }
 
     fn response(&self, url: &str) {
-        if self.pending.borrow().is_none() {
-            *self.answered.borrow_mut() = Some(url.to_string());
-            self.judge_page();
-        }
+        *self.answered.borrow_mut() = Some(url.to_string());
+        self.judge_page();
     }
 
-    fn failed(&self) {
-        if self.pending.borrow().is_none() && self.answered.borrow_mut().take().is_some() {
-            self.judge_page();
-        }
-    }
-}
-```
-
-`finished` and `failed_load` say whether a navigation's end is the
-browser's own, to be kept from wry, and act on it. The empty page's
-finish (known by its navigation), once it has committed, is the one step
-that loads the typed address (`blank_finished`), on both systems at the
-same point. Any other end of the empty page, its failure (the user's
-Stop, Back, a script or meta redirect of the old page, a page tied to it
-setting `opener.location`), or a finish without its commit, drops the
-typed address (`drop_address`). Either way the navigation is forgotten,
-and `ending` with it. While `ending`, a provisional failure that is a
-cancel (`NSURLErrorCancelled`) is the load `prepare` stopped, and is kept
-from wry too. `is_blank` says whether a navigation is the empty page's.
-
-```rust
-impl Blocking {
-    fn is_blank(&self, navigation: Option<&objc2_web_kit::WKNavigation>) -> bool {
-        match (&*self.blank.borrow(), navigation) {
-            (Some(b), Some(n)) => std::ptr::eq(Retained::as_ptr(b), n),
-            _ => false,
-        }
-    }
-
-    fn finished(&self, navigation: Option<&objc2_web_kit::WKNavigation>) -> bool {
-        if !self.is_blank(navigation) {
-            return false;
-        }
-        *self.blank.borrow_mut() = None;
-        self.ending.set(false);
-        if self.blank_committed.replace(false) {
-            self.blank_finished();
-        } else {
-            self.drop_address();
-        }
-        true
-    }
-
-    fn failed_load(&self, navigation: Option<&objc2_web_kit::WKNavigation>, cancelled: bool) -> bool {
-        if self.is_blank(navigation) {
-            *self.blank.borrow_mut() = None;
-            self.ending.set(false);
-            self.drop_address();
-            return true;
-        }
-        if self.ending.get() && cancelled {
-            return true;
-        }
-        self.failed();
-        false
-    }
-}
-```
-
-`blank_finished` loads the typed address, counted for the page; it is the
-only step that does. `drop_address` drops it: the page counts by the page
-the view shows.
-
-```rust
-impl Blocking {
-    fn blank_finished(&self) {
-        let Some(url) = self.pending.borrow_mut().take() else { return };
+    fn ended(&self) {
+        self.loading.set(false);
         *self.answered.borrow_mut() = None;
-        *self.committed.borrow_mut() = Some(url.clone());
-        self.group.judge(self.id, &url);
-        load_in(&self.webview, &url);
+        self.judge_page();
     }
 
-    fn drop_address(&self) {
-        if self.pending.borrow_mut().take().is_some() {
-            self.blank_committed.set(false);
-            self.judge_page();
+    fn settled(&self) {
+        if !unsafe { self.webview.isLoading() } {
+            self.ended();
         }
     }
 }
@@ -888,26 +766,6 @@ impl Blocking {
 fn current_address(webview: &WKWebView) -> String {
     let url = unsafe { webview.URL() };
     url.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
-}
-```
-
-`load_in` loads an address in the view, as `load_url` does, for the load
-that follows the empty page.
-
-```rust
-fn load_in(webview: &WKWebView, url: &str) {
-    let path = url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
-    let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else { return };
-    match path.as_ref().and_then(|p| p.parent()).and_then(|f| f.to_str()) {
-        Some(folder) => {
-            let folder = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(folder), true);
-            unsafe { webview.loadFileURL_allowingReadAccessToURL(&address, &folder) };
-        }
-        None => {
-            let request = objc2_foundation::NSURLRequest::requestWithURL(&address);
-            unsafe { webview.loadRequest(&request) };
-        }
-    }
 }
 ```
 
@@ -1590,10 +1448,10 @@ hands every other call on to wry's. Unchecked on a Mac: never compiled.
 It also answers the UI delegate's `webViewDidClose:`, a page closing its
 window (D113), with the callback `on_close` gives it ("A page closing its
 window"); until then, it does nothing with it. And it answers the
-navigation delegate's main-frame response and commit for the block lists'
-rules, with the view's blocking state `watch_blocking` gives it ("The
-lists' rules, by the page's trust"), and then passes both on to wry;
-until it has a state, it only passes them on.
+navigation delegate's main-frame start, response, commit and failures for
+the block lists' rules, with the view's blocking state `watch_blocking`
+gives it ("The lists' rules, by the page's trust"), and then passes them
+on to wry; until it has a state, it only passes them on.
 
 It is installed by `build_content`, before the view loads anything, as
 both the view's navigation delegate and its UI delegate, holding wry's
@@ -1660,7 +1518,7 @@ struct FrontDelegateIvars {
 
 `inner_for` is whichever of wry's delegates answers a message, as a new
 reference to it; `wry_answers` is wry's navigation delegate, if it answers
-a message the front answers itself and passes on (a navigation's finish
+a message the front answers itself and passes on (a navigation's start
 or failure, which wry may not answer).
 
 ```rust
@@ -1723,8 +1581,8 @@ fn plain_response(navigation_response: &AnyObject) -> bool {
 }
 ```
 
-The calls answered here are WebKit telling the navigation delegate that a
-navigation became a download, from its response or from its action, a
+The calls answered here are, besides the navigation calls below, WebKit
+telling the navigation delegate that a navigation became a download, from its response or from its action, a
 download's delegate that it ended early, and the UI delegate that the page
 closed its window. A new download is passed on to
 wry's first, which gives the download wry's download delegate, and then
@@ -1735,20 +1593,17 @@ passes it over; wry hears of it either way. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
 doesn't answer that call, so it isn't passed on.
 
-The main frame's response and a commit go to the view's blocking state
-first, if `watch_blocking` has given one and it is still there. At a
-response for a page the view will show (the main frame's, of a type it can
-show), an untrusted page counts in its group at once (`Blocking::response`);
-the call is then
-passed on to wry's navigation delegate, or, with none, the response is
-allowed. A commit has the page counted by the page that committed and is
-passed on to wry, except the empty page's own, which ends the old page
-(`Blocking::committed`); any other commit while it is pending drops the
-typed address and is passed on as usual. A provisional failure not
-kept from wry also ends an answered page's count (`Blocking::failed`). A navigation's finish,
-failure and provisional failure are passed on to wry, if wry answers them,
-except those `Blocking::finished` and `Blocking::failed_load` keep: the empty page's, and the cancel of
-the load `prepare` stopped.
+A main-frame navigation's start, its response, its commit and its
+failures go to the view's blocking state first, if `watch_blocking` has
+given one and it is still there: the start puts blocking on
+(`Blocking::started`); at a response for a page the view will show (the
+main frame's, of a type it can show), the page is kept as answered
+(`Blocking::response`); a commit has the page counted by the page that
+committed (`Blocking::committed`); a failure ends the page change
+(`Blocking::ended`). Each call is then passed on to wry's navigation
+delegate: the response always (or, with no delegate, the response is
+allowed), the commit always, and the start and failures if wry answers
+them.
 
 ```rust
 define_class!(
@@ -1806,33 +1661,30 @@ define_class!(
             }
         }
 
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>) {
+            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
+                state.started();
+            }
+            if let Some(wry) = self.wry_answers(sel!(webView:didStartProvisionalNavigation:)) {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
+            }
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>) {
-            let state = self.ivars().blocking.borrow().upgrade();
-            if state.is_some_and(|s| s.committed(navigation)) {
-                return;
+            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
+                state.committed();
             }
             if let Some(wry) = &self.ivars().navigation {
                 let _: () = unsafe { msg_send![&**wry, webView: webview, didCommitNavigation: navigation] };
             }
         }
 
-        #[unsafe(method(webView:didFinishNavigation:))]
-        fn did_finish(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>) {
-            let state = self.ivars().blocking.borrow().upgrade();
-            if state.is_some_and(|s| s.finished(navigation)) {
-                return;
-            }
-            if let Some(wry) = self.wry_answers(sel!(webView:didFinishNavigation:)) {
-                let _: () = unsafe { msg_send![&*wry, webView: webview, didFinishNavigation: navigation] };
-            }
-        }
-
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn did_fail(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>, error: &NSError) {
-            let state = self.ivars().blocking.borrow().upgrade();
-            if state.is_some_and(|s| s.failed_load(navigation, false)) {
-                return;
+            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
+                state.ended();
             }
             if let Some(wry) = self.wry_answers(sel!(webView:didFailNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
@@ -1846,9 +1698,8 @@ define_class!(
             navigation: Option<&objc2_web_kit::WKNavigation>,
             error: &NSError,
         ) {
-            let state = self.ivars().blocking.borrow().upgrade();
-            if state.is_some_and(|s| s.failed_load(navigation, error.code() == -999)) {
-                return;
+            if let Some(state) = self.ivars().blocking.borrow().upgrade() {
+                state.ended();
             }
             if let Some(wry) = self.wry_answers(sel!(webView:didFailProvisionalNavigation:withError:)) {
                 let _: () = unsafe {
