@@ -32,7 +32,7 @@ Start the browser, every time this check says so, from the `code` folder with:
 UB_DATA_DIR="$UB" cargo run
 ```
 
-The browser keeps `navigator.toml` (your rows) here; `trust.toml` (the sites you trust), once you trust one; `block-lists` (EasyList and EasyPrivacy and the rules made from them, downloaded at first launch); and on Linux also `content-rules` (the local-network rules, compiled at launch). Pages keep nothing here. To reset it, quit the browser and run `rm -rf "${UB:?set UB first}"`, which does nothing if `UB` isn't set. Start from a reset folder.
+The browser keeps `navigator.toml` (your rows) here; `block-lists` (EasyList and EasyPrivacy and the rules made from them, downloaded at first launch); and on Linux also `content-rules` (the local-network rules, compiled at launch). Pages keep nothing here. To reset it, quit the browser and run `rm -rf "${UB:?set UB first}"`, which does nothing if `UB` isn't set. Start from a reset folder.
 
 ### Test pages
 
@@ -345,7 +345,7 @@ Its log is how you see what reached the server: each request is a line such as `
 
 A probe page opened as a file counts as a public page for the local-network guard, so it stands in for a public site trying to reach your machine.
 
-The test pages are untrusted (level 3) until you trust them with the shield (D106), like every site, local ones included. To the shield, `localhost:8000` and `127.0.0.1:8000` are two different sites, which steps 109 and 110 use. For the drop, upload and drag-out steps, keep a file manager (Finder on macOS) open on `~/ub-test`, and a plain text editor.
+The browser starts untrusted at every launch: the shield is one switch for the whole open web, local pages included (D154). For the drop, upload and drag-out steps, keep a file manager (Finder on macOS) open on `~/ub-test`, and a plain text editor.
 
 ## Steps
 
@@ -353,7 +353,7 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 
 | # | Do | Expect |
 |---|---|---|
-| 1 | Start the browser with a reset data folder. | One window: the bar at the top and nothing below it. The bar holds, left to right, the menu button, back, forward, reload, the Downloads button, and the address field, with the shield inside the field at its left end, greyed out; no button is right of the field (D104, D121, D131). The address field shows the hint "Type an address, or click New in the menu". The pane is closed. |
+| 1 | Start the browser with a reset data folder. | One window: the bar at the top and nothing below it. The bar holds, left to right, the menu button, back, forward, reload, the Downloads button, and the address field, with the shield inside the field at its left end, filled (untrusted); no button is right of the field (D104, D131, D154). The address field shows the hint "Type an address, or click New in the menu". The pane is closed. |
 | 2 | In a terminal outside the browser, run `pgrep -l -P $(pgrep -nf target/debug/untitled-browser)`. (On macOS, `pgrep` leaves out its own ancestors, so run from a terminal inside the browser it finds nothing.) | No shell (such as `zsh` or `bash`) is listed: nothing runs until you choose (D54). On Linux, WebKit's own processes (`WebKitWebProcess`, `WebKitNetworkProcess`) may be listed, and for the first minute or so of a first launch the browser's own helper compiling the block lists (D137), a second `untitled-browser`; only a shell would be wrong. |
 | 3 | Make the window small, then large. | The bar always spans the top and nothing overlaps. The window doesn't shrink below its minimum size. |
 
@@ -408,7 +408,7 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 |---|---|---|
 | 39 | Reset the data folder. Open `localhost:8000/store.html` and click Remember me. Open the same address in a second row. | The second page shows "none" for both: each page has its own store (D46). |
 | 40 | Sign in to a real site in one page. Open the same site in another page. | The second page isn't signed in. |
-| 41 | Quit and restart. Open both pages again. | Nothing is remembered: store.html shows "none", and the site isn't signed in. The data folder holds only `navigator.toml`, `block-lists`, `trust.toml` if you trusted a site, and on Linux `content-rules`. |
+| 41 | Quit and restart. Open both pages again. | Nothing is remembered: store.html shows "none", and the site isn't signed in. The data folder holds only `navigator.toml`, `block-lists`, and on Linux `content-rules`. |
 | 42 | Quit. Run `mkdir -p "$UB/site-data" && touch "$UB/site-data/old-cookie"`. Start the browser. | The `site-data` folder is gone (D65). Nothing else in the folder changed. |
 | 43 | Drag text, a link and a file from another app onto the pane and onto a terminal. | Nothing reaches them: no text, no message. The source app doesn't report a move. |
 
@@ -470,7 +470,7 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 
 | # | Do | Expect |
 |---|---|---|
-| 72 | Reset the data folder and start the browser. Open the pane and click New. | A new row at the end, selected, showing the launcher: "New", "Type an address in the bar above, or open:", and a Terminal button. It has no address field of its own. The cursor is already in the bar's address field. The shield is greyed out (D118, D121). |
+| 72 | Reset the data folder and start the browser. Open the pane and click New. | A new row at the end, selected, showing the launcher: "New", "Type an address in the bar above, or open:", and a Terminal button. It has no address field of its own. The cursor is already in the bar's address field. The shield shows the switch, as everywhere (D118, D154). |
 | 73 | Without clicking anything, type `example.com` and press Return. | The page opens in the launcher's row, in its place. No other row is added (D118). |
 
 ### Downloads (M4)
@@ -524,21 +524,21 @@ The test pages are untrusted (level 3) until you trust them with the shield (D10
 
 | # | Do | Expect |
 |---|---|---|
-| 101 | Open `example.com`. Look at the shield and hover it. Then look at it with the empty view, a launcher, a terminal, `file:///etc/hosts` and `data:text/html,hi` focused. | On example.com the shield is inside the address field, at its left end, filled, with no colour, and says "Blocking: click to trust this site" (D106, D130, D131). On the others it is in the same place, greyed out, says "Nothing here to trust", and a click does nothing: only http and https pages have a site to trust (D111, D121). |
-| 102 | On example.com, click the shield. Run `cat "$UB/trust.toml"`. Click it again, and look at the file again. | The shield becomes an empty outline, "Trusted: click to block again", and the file holds `trusted = ["https://example.com"]` (D111). The second click fills it again and the file lists nothing. |
-| 103 | Trust example.com. Pair it with `en.wikipedia.org`. Click each page in turn. | The shield always shows the focused page's site: empty for example.com, filled for Wikipedia (D106). |
-| 104 | Open `localhost:8000/hop.html`. Move the pointer from the page straight onto the shield and click at once. Then keep the pointer still on the shield for a second and click again. Then move the pointer back onto the page, and again straight onto the shield, and click at once. | Leaving the page for the bar changes its address (the page's count goes up). Just after that change the shield is faded, and fades back in over half a second; the first click then doesn't trust the site: the shield stays filled (D130). A second later the second click trusts it. The third click, just after another change, untrusts it at once: untrusting is never held back (D130). |
-| 105 | Trust `localhost:8000`. Quit and restart, and select its row. | The shield is still empty: trust is remembered, by site, and `trust.toml` lists `http://localhost:8000` (D111). |
-| 106 | Quit. Add a line `oops` to `"$UB/trust.toml"`, and restart. | The pane says your trusted sites couldn't be read and names the copy it kept (`trust.toml.damaged-…`). Nothing is trusted: every shield is filled (D111, D31). |
+| 101 | Open `example.com`. Look at the shield and hover it. Then look at it with the empty view, a launcher, a terminal, `file:///etc/hosts` and `data:text/html,hi` focused. | Everywhere the shield is inside the address field, at its left end, filled, with no colour, and says "Blocking: click to trust the web". It is never greyed out, and a click works on every one of them (D131, D154). |
+| 102 | On example.com, click the shield. Run `ls "$UB"`. Click it again. | The page loads again at once, and the shield becomes an empty outline, "Trusted: click to block again". The data folder holds no `trust.toml`: the switch is never stored (D154). The second click fills it again, and the page loads again. |
+| 103 | Pair example.com with `en.wikipedia.org`. Open a third row with `example.org` and a terminal row, and type `echo kept` in the terminal. Select the pair, and click the shield. Then select the `example.org` row, then the terminal. | Both pages of the pair load again at once. The `example.org` page loads only when its row is selected: rows off screen wait unloaded. The terminal still shows `echo kept`: our own views are left as they are (D154). |
+| 104 | Open `localhost:8000/hop.html`. Move the pointer from the page straight onto the shield and click at once. | The click flips the switch at once: there is no fade and no hold, since the shield changes only when you click it (D154). |
+| 105 | Trust with the shield. Quit and restart, and select a row. | The shield is filled: the browser starts untrusted at every launch (D154). |
+| 106 | Start a download that takes a while (step 76's), and click the shield while it runs. | The page loads again, and the download goes on to the end, listed as usual (D154). |
 
 ### Blocking (M4)
 
 | # | Do | Expect |
 |---|---|---|
-| 107 | Reset the data folder and start the browser. Open `localhost:8000/ads.html` at once. Wait until `ls "$UB/block-lists"` shows `installed.toml` (about a minute), then reload the page. | Before the lists are ready, the page may say "loaded" for all three: pages load unblocked until the first lists are downloaded and compiled (D103). After: the ad and the tracker say "BLOCKED", and the script on no list "loaded" (D102). If the script on no list fails too, the network is down and the step can't be judged. |
-| 108 | Trust `localhost:8000` with the shield, and reload. Then untrust it and reload. | Trusted, all three say "loaded": a trusted site isn't blocked (D107). Untrusted again, the ad and the tracker are blocked again. |
-| 109 | Trust `localhost:8000`. In the same row, type `127.0.0.1:8000/ads.html`. Click its "on localhost" link, then on that page its "on 127.0.0.1" link. | `127.0.0.1:8000` is another site, untrusted: blocked. The localhost page, reached by a link, is unblocked only once it commits (D149), so its first scripts may still say "BLOCKED"; reload it, and "loaded" is the pass. Back on 127.0.0.1: blocked. Going between a trusted and an untrusted site in one row never leaves the untrusted one unblocked (D149). macOS: see "Trust across page changes" in the macOS section. |
-| 110 | Quit and restart. Open `localhost:8000/ads.html` and `127.0.0.1:8000/ads.html` in two rows, without waiting. | At once, with no wait for a download: 127.0.0.1 blocked, localhost loaded. The rules and the trust are both kept across a relaunch (D103, D111). |
+| 107 | Reset the data folder and start the browser. Open `localhost:8000/ads.html` at once. Wait until `ls "$UB/block-lists"` shows `installed.toml` (about a minute), then open the page again in a new row (New, and type its address). | Before the lists are ready, the page may say "loaded" for all three: pages load unblocked until the first lists are downloaded and compiled (D103). After, in the new row: the ad and the tracker say "BLOCKED", and the script on no list "loaded" (D102). A page's view keeps the rules it was made with, so Reload in the first row isn't the test (D154). If the script on no list fails too, the network is down and the step can't be judged. |
+| 108 | Click the shield (trusted). Then click it again (untrusted). | Trusted, the page loads again and all three say "loaded": nothing is blocked while trusted (D154). Untrusted again, it loads again and the ad and the tracker are blocked. |
+| 109 | Trusted, type `127.0.0.1:8000/ads.html` in the same row, and click its "on localhost" link. | Both say "loaded" for all three: trust is one switch for the whole web, not by site (D154). |
+| 110 | Quit and restart. Open `localhost:8000/ads.html` and `127.0.0.1:8000/ads.html` in two rows, without waiting. | At once, with no wait for a download, both blocked: the rules are kept across a relaunch, and the browser starts untrusted (D103, D154). |
 
 ### Waking from sleep (M4)
 
@@ -607,13 +607,12 @@ M4's macOS code was written to match the Linux code, from reading, and none of i
 - **New pages (steps 56, 80, 84 to 87, 116).** A new page's view is built on the settings WebKit gives for it, shared with its opener except for its preferences, which are copied.
   - The sign-in window shares its opener's cookie and link (step 84), and closes itself (step 85): its close reaches us through our own delegate piece (D124).
   - Pair the sign-in page with a page it opened, and repeat step 52 in the opener: a page that isn't focused is still refused full screen. If not, the two pages share their preferences.
-  - Blocking works in a page opened by another (open `ads.html` from a `target=_blank` link): the content rules are attached again to a controller the opener shares; note anything odd.
+  - Blocking works in a page opened by another (open `ads.html` from a `target=_blank` link): the new page's view has a controller of its own, given the content rules as it is made (D154); note anything odd.
   - Anchoring works in a page opened by another, once (step 116): the new page shares its opener's script, which is deliberately not added again.
   - Downloads from a page opened by another are listed (step 80).
 - **The launcher (steps 72, 73).** A view of our own, built like the bar and the pane. Note whether it lands in its row's place, whether the cursor is really in the bar's address field so typing needs no click (the focus hold is Linux-only), and whether the Terminal button works.
 - **Dialogs (step 86): a known gap, for the Human.** wry 0.57.1's delegates show no alert, confirm or prompt panel and answer no sign-in challenge, and our piece in front of them adds none. So on a Mac an alert shows nothing, confirm gives false, prompt gives null, and `/auth` shows its "Not signed in" page with no sign-in box. Run step 86 to confirm this, and note what you see.
 - **WebKit's link menu (steps 81, 87).** Note whether right-clicking a link shows WebKit's own menu with Open Link in New Window, Download Linked File and Copy Link; whether Open Link in New Window makes a new row after the page (it goes through the same new-window path as `target=_blank`); and whether Download Linked File is listed like any download.
-- **Trust across page changes (step 109, D149): a known gap.** Until the Mac session, the macOS code doesn't end the old page before switching the rules, so typing a trusted address over an untrusted page lifts blocking for the untrusted page in the moment before the new page commits. Step 109's results are expected to match Linux's as written; a brief unblocking of the old page can't be seen by eye, so record only what the step shows.
 - **A page closing itself (step 55, D113).** Heard only through our delegate piece. Note whether the page and its row go, or the page goes blank, or the browser crashes.
 - **Drops (steps 88 to 95).** wry's drop handler gives only the paths of dropped files, and nothing of where a drag started.
   - On the launcher only files and folders are taken; a link or text dropped there is expected to do nothing (step 90). Note what happens.
@@ -622,7 +621,7 @@ M4's macOS code was written to match the Linux code, from reading, and none of i
   - A file dropped on the zone reaches the page (step 92): this is the one platform where it should.
   - There is no dimming yet (step 95); check only that a drop on the unfocused half reaches it.
 - **The clipboard, dragging out and uploads (steps 96 to 100).** All WebKit's own, with no code of ours (D99, D100, D122): note anything different from Linux. ⌘C and ⌘V may not work (see "Copy and paste" below); use the right-click menu.
-- **The shield (steps 101 to 106).** The same bar as on Linux. The fade (step 104) is the bar's stylesheet, run by WebKit: note if the shield doesn't fade, or a click just after the page's change still trusts.
+- **The shield (steps 101 to 106).** The same bar as on Linux. A flip drops every web page's view and builds new ones, never run on a Mac: note a page that doesn't load again, a crash, or a download that stops (step 106).
 - **Blocking (steps 107 to 110).** The lists are compiled in a helper process, into a store in `$UB/block-lists` (D137). Note how long after a first launch `installed.toml` appears: it's the Mac's compile time, still to be measured (T12). If blocking never starts, run the browser from a terminal and note what it prints.
 - **Waking (steps 111, 112).** The wake comes from the system's own notification (`NSWorkspaceDidWakeNotification`), never run. Check a real sleep from the Apple menu, and also closing and opening the lid if it's a laptop.
 - **What's under the pointer (steps 113 to 116).** The script runs in a content world of its own, never run on a Mac. If nothing stays still, the script isn't running; if the page can see it, that's a security defect: note anything the page's own console shows.
