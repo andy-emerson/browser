@@ -25,9 +25,7 @@ seconds, so no thread outlives a failed run's checks for long.
 
 Review round 1 of T10: /lists-redirect/<set>/<name> answers 302 to the
 same list over plain HTTP (http://other.test:8080/lists/<set>/<name>), for
-the check that the browser refuses a redirect from HTTPS to HTTP;
-/no-content answers 204; and /beacon-page (below) keeps asking for a
-listed tracker while it navigates away.
+the check that the browser refuses a redirect from HTTPS to HTTP.
 
 It prints "ready" once it is listening on every port, so the harness waits
 for that line rather than for a time.
@@ -1258,12 +1256,6 @@ def request_html(kind, url):
     return f"<script>try {{ new WebSocket({json.dumps(ws)}); }} catch (e) {{}}</script>"
 
 
-# D130: a page that changes its own address every 400 ms (history.pushState),
-# so the shield's 500 ms after a change never runs out; the page's own timer.
-PAGES["/trust-push"] = ("<!doctype html><title>trust push</title>push<script>"
-                        "let n = 0; setInterval(() => history.pushState(null, '', '/trust-push?n=' + (++n)), 400);"
-                        "</script>")
-
 # M4 T10: a page that asks for what the test block lists list and don't
 # list, from another public site (third-party, as ads and trackers are), and
 # one thing on the local machine, which the local-network guard refuses
@@ -1302,33 +1294,8 @@ def blocklist_page(tag):
             + "\n".join(js) + "</script>")
 
 
-# M4 T10, review round 1: a page that keeps fetching a listed tracker and
-# an unlisted image (every 100 ms, numbered, the same way, with keepalive
-# so a navigation doesn't cancel them; the unlisted one is the control that
-# the page's requests went on), and 300 ms after it loads reports
-# /report/beacon-go?tag=T and follows a link (an anchor's click()) to `go`.
-# A check reads which of its requests reached the server while the view's
-# navigation was under way, and after a navigation that never commits. The
-# interval belongs to the test page, not to the browser.
-def beacon_page(tag, go):
-    from urllib.parse import quote
-    q = "?tag=" + quote(tag, safe="")
-    return ("<!doctype html><title>beacon page</title><body>beacon page<script>"
-            "let n = 0;"
-            "setInterval(() => { n++;"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
-            " }, 100);"
-            "setTimeout(() => {"
-            f" fetch({json.dumps('/report/beacon-go' + q)}, {{ keepalive: true }}).then(() => {{"
-            f" if (!{json.dumps(go)}) return;"
-            " const a = document.createElement('a');"
-            f" a.href = {json.dumps(go)}; document.body.appendChild(a); a.click(); }}); }}, 300);"
-            "</script>")
-
-
-# M4 merge (D151): a page of a pair, an opener and the page it opens. Like
-# /beacon-page, it fetches a listed tracker and an unlisted image every
+# M4 merge (D151): a page of a pair, an opener and the page it opens. It
+# fetches a listed tracker and an unlisted image every
 # 100 ms (numbered: &n=1 is its first), with keepalive, so a check can read
 # which of them reached the server and whether the page still runs. It
 # reports /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has
@@ -1365,15 +1332,6 @@ def pair_page(tag, open_url, go=""):
             "if (open) document.getElementById('b').addEventListener('click', () => {"
             " const w = window.open(open);"
             f" fetch({json.dumps('/report/pair-opened' + q)} + '&handle=' + (w ? 1 : 0), {{ keepalive: true }}); }});"
-            "</script>")
-
-
-# M4 merge (D151): reports the length of its view's session history as it
-# loads, as /report/history?tag=T&len=<history.length>.
-def history_page(tag):
-    from urllib.parse import quote
-    return ("<!doctype html><title>history page</title><body>history page<script>"
-            f"fetch({json.dumps('/report/history?tag=' + quote(tag, safe=''))} + '&len=' + history.length);"
             "</script>")
 
 
@@ -1461,15 +1419,6 @@ def make_handler(port):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if path == "/no-content":
-                self.send_response(204)
-                self.end_headers()
-                return
-            if path == "/beacon-page":
-                from urllib.parse import parse_qs, urlsplit
-                qs = parse_qs(urlsplit(self.path).query)
-                self._send(200, "text/html", beacon_page(qs.get("tag", [""])[0], qs.get("go", [""])[0]).encode())
-                return
             if path == "/held-page":
                 # M4 merge (D151): a /blocklist-page whose response headers
                 # come at once and whose body waits until the harness asks
@@ -1497,11 +1446,6 @@ def make_handler(port):
                     self.wfile.write(body)
                 except OSError:
                     pass
-                return
-            if path == "/history-page":
-                from urllib.parse import parse_qs, urlsplit
-                tag = parse_qs(urlsplit(self.path).query).get("tag", [""])[0]
-                self._send(200, "text/html", history_page(tag).encode())
                 return
             if path == "/pair-page":
                 from urllib.parse import parse_qs, urlsplit

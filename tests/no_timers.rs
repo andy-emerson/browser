@@ -20,14 +20,13 @@
 //! `loop` with a `break`, a block as a `while` condition, a helper
 //! function, an iterator's `take_while`, recursion, an event that sends
 //! itself again). So reading a clock is kept to one small item, reviewed
-//! once: `Clock` and `Moment` in `src/ui.md` (`CLOCK_ITEMS`), which hold no
-//! loop of any kind. Everywhere else the clock's types and reads
+//! once: `Clock` in `src/ui.md` (`CLOCK_ITEMS`), which holds no loop of any
+//! kind. Everywhere else the clock's types and reads
 //! (`Instant`, `Duration`, `elapsed`, `duration_since`, `SystemTime`,
 //! `UNIX_EPOCH`) are forms of waiting, as before D138, and a call of
 //! `Clock`'s reads is allowed only in the functions listed in
 //! `CLOCK_READERS`, each of which holds no loop and doesn't call itself or
-//! send an event. Comparing two `Moment`s is allowed anywhere: it reads no
-//! clock. GLib's one-shot idle callback (`idle_add_local_once`), which
+//! send an event. GLib's one-shot idle callback (`idle_add_local_once`), which
 //! `linux.md` runs once per event, is not a wait either, and nor is the
 //! name of logind's D-Bus signal `PrepareForSleep`, written as the string
 //! literal `"PrepareForSleep"` (`linux.md`, "Waking from sleep"): it names
@@ -35,8 +34,8 @@
 //! forms are looked for (`wait_forms`).
 //!
 //! Controls: each form is found where it is written; each disguised wait
-//! is caught, written with `Instant` or with `Clock`; a comparison of
-//! moments and a listed read are not; the test hooks' own timers in
+//! is caught, written with `Instant` or with `Clock`; a listed read is
+//! not; the test hooks' own timers in
 //! `main.md` are found when they are not left out; and the content rules'
 //! compile (`compile_content_rules` in `linux.md`, the wait D57 names) is
 //! still in the shipped code read, so leaving out too much can't make the
@@ -88,13 +87,11 @@ const LOOP_FORMS: &[&str] = &[r"\bloop\b", r"\bwhile\b", r"\bfor\b", r"take_whil
 const CLOCK_READ: &str = r"\bClock\s*::\s*(now|unix_nanos|unix_secs)\b";
 
 /// The one item that reads the clock: its types, by source.
-const CLOCK_ITEMS: &[(&str, &str)] = &[("src/ui.md", "Clock"), ("src/ui.md", "Moment")];
+const CLOCK_ITEMS: &[(&str, &str)] = &[("src/ui.md", "Clock")];
 
 /// The functions that may read the clock (`CLOCK_READ`), by source: each is
 /// reviewed, and holds no loop (`LOOP_FORMS`) and doesn't call itself.
 const CLOCK_READERS: &[(&str, &str)] = &[
-    ("src/main.md", "toggle_trust"),
-    ("src/main.md", "bar_shown"),
     ("src/ui.md", "set_aside"),
     ("src/testlog.md", "write"),
 ];
@@ -312,16 +309,21 @@ const DISGUISED_WAITS: &[(&str, &str)] = &[
     ("take_while", "fn f(t: Instant) { std::iter::repeat(()).take_while(|_| Instant::now() < t).count(); }"),
     ("recursion", "fn f(t: Instant) { if Instant::now() < t { f(t) } }"),
     ("an event sent again", "impl Browser { fn handle(&mut self, t: Instant) { if Instant::now() < t { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
-    ("loop and break, by Clock", "fn f(t: Moment) { loop { if Clock::now().millis_since(t) >= 500 { break; } } }"),
-    ("a block as a while condition, by Clock", "fn f(t: Moment) { while { let n = Clock::now(); n.millis_since(t) < 500 } {} }"),
-    ("a helper function, by Clock", "fn not_yet(t: Moment) -> bool { Clock::now().millis_since(t) < 500 } fn f(t: Moment) { while not_yet(t) {} }"),
-    ("take_while, by Clock", "fn f(t: Moment) { std::iter::repeat(()).take_while(|_| Clock::now().millis_since(t) < 500).count(); }"),
-    ("recursion, by Clock", "fn f(t: Moment) { if Clock::now().millis_since(t) < 500 { f(t) } }"),
-    ("an event sent again, by Clock", "impl Browser { fn handle(&mut self, t: Moment) { if Clock::now().millis_since(t) < 500 { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
-    ("a listed reader that loops", "impl Browser { fn toggle_trust(&mut self, t: Moment) { loop { if Clock::now().millis_since(t) >= 500 { break; } } } }"),
-    ("a listed reader that calls itself", "impl Browser { fn toggle_trust(&mut self, t: Moment) { if Clock::now().millis_since(t) < 500 { self.toggle_trust(t) } } }"),
-    ("a listed reader that resends an event", "impl Browser { fn bar_shown(&mut self, t: Moment) { if Clock::now().millis_since(t) < 500 { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
-    ("Clock renamed", "use untitled::ui::Clock as C; fn f(t: Moment) { loop { if C::now().millis_since(t) >= 500 { break; } } }"),
+    ("loop and break, by Clock", "fn f(t: f64) { loop { if Clock::unix_secs() >= t { break; } } }"),
+    ("a block as a while condition, by Clock", "fn f(t: f64) { while { let n = Clock::unix_secs(); n < t } {} }"),
+    ("a helper function, by Clock", "fn not_yet(t: f64) -> bool { Clock::unix_secs() < t } fn f(t: f64) { while not_yet(t) {} }"),
+    ("take_while, by Clock", "fn f(t: f64) { std::iter::repeat(()).take_while(|_| Clock::unix_secs() < t).count(); }"),
+    ("recursion, by Clock", "fn f(t: f64) { if Clock::unix_secs() < t { f(t) } }"),
+    ("an event sent again, by Clock", "impl Browser { fn handle(&mut self, t: f64) { if Clock::unix_secs() < t { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
+    ("Clock renamed", "use untitled::ui::Clock as C; fn f(t: f64) { loop { if C::unix_secs() >= t { break; } } }"),
+];
+
+/// The same, in a listed reader (`set_aside`, in `src/ui.md`): a reader may
+/// read the clock, but not loop, call itself or send an event.
+const LISTED_READER_WAITS: &[(&str, &str)] = &[
+    ("a listed reader that loops", "fn set_aside(t: u128) { loop { if Clock::unix_nanos() >= t { break; } } }"),
+    ("a listed reader that calls itself", "fn set_aside(t: u128) { if Clock::unix_nanos() < t { set_aside(t) } }"),
+    ("a listed reader that resends an event", "impl Files { fn set_aside(&self, t: u128) { if Clock::unix_nanos() < t { let _ = self.proxy.send_event(AppEvent::Tick(t)); } } }"),
 ];
 
 #[test]
@@ -329,25 +331,25 @@ fn every_disguised_wait_is_caught() {
     for (what, code) in DISGUISED_WAITS {
         assert!(!waits_in_rust("src/main.md", code, true).is_empty(), "control: a disguised wait is caught: {what}: {code}");
     }
-    let clock_loops = "impl Clock { pub fn now() -> Moment { loop { break Moment(Instant::now()); } } }";
+    for (what, code) in LISTED_READER_WAITS {
+        assert!(!waits_in_rust("src/ui.md", code, true).is_empty(), "control: a disguised wait is caught: {what}: {code}");
+    }
+    let clock_loops = "impl Clock { pub fn unix_secs() -> f64 { loop { break SystemTime::now().elapsed().map_or(0.0, |d| d.as_secs_f64()); } } }";
     assert!(!waits_in_rust("src/ui.md", clock_loops, true).is_empty(), "control: a loop in the clock's own item is caught");
-    let clock_elsewhere = "impl Clock { pub fn now() -> Moment { Moment(Instant::now()) } }";
+    let clock_elsewhere = "impl Clock { pub fn unix_secs() -> f64 { SystemTime::now().elapsed().map_or(0.0, |d| d.as_secs_f64()) } }";
     assert!(!waits_in_rust("src/main.md", clock_elsewhere, true).is_empty(),
             "control: an item named Clock outside src/ui.md is not the clock's item");
 }
 
 #[test]
 fn knowing_the_time_is_not_a_wait() {
-    let clock = "pub struct Moment(std::time::Instant); \
-                 impl Clock { pub fn now() -> Moment { Moment(std::time::Instant::now()) } } \
-                 impl Moment { pub fn millis_since(self, earlier: Moment) -> u64 { \
-                     self.0.saturating_duration_since(earlier.0).as_millis() as u64 } }";
+    let clock = "pub struct Clock; \
+                 impl Clock { pub fn unix_secs() -> f64 { \
+                     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) } }";
     assert_eq!(waits_in_rust("src/ui.md", clock, true), Vec::<String>::new(), "control: the clock's own item reads the clock");
-    let compare = "impl TrustHold { pub fn may_trust(&self, now: Moment) -> bool { now.millis_since(self.at) >= TRUST_HOLD_MS } }";
-    assert_eq!(waits_in_rust("src/ui.md", compare, true), Vec::<String>::new(), "control: comparing two moments reads no clock");
-    let reader = "impl Browser { fn toggle_trust(&mut self) { if self.hold.may_trust(ui::Clock::now()) { self.trust(); } } }";
-    assert_eq!(waits_in_rust("src/main.md", reader, true), Vec::<String>::new(), "control: a listed reader may read the clock");
-    let unlisted = "impl Browser { fn other(&mut self) { let _ = ui::Clock::now(); } }";
+    let reader = "fn set_aside(dir: &Path) -> String { format!(\"{}\", Clock::unix_nanos()) }";
+    assert_eq!(waits_in_rust("src/ui.md", reader, true), Vec::<String>::new(), "control: a listed reader may read the clock");
+    let unlisted = "impl Browser { fn other(&mut self) { let _ = ui::Clock::unix_secs(); } }";
     assert!(!waits_in_rust("src/main.md", unlisted, true).is_empty(), "control: an unlisted reader is caught");
 }
 

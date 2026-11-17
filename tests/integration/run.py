@@ -3904,58 +3904,14 @@ def scenario_test_hooks():
 # plus "exit", which ends the run as UB_EXIT_AFTER_MS would (saving,
 # logging "exit").
 #
-# M4 T9: test-log events and steps (trust, D106), written before the code;
-# approved by the Human as D111, with the file's shape (src/ui.tests.md, "Trust"):
-#   address  gains trust: "trusted" or "untrusted" for the focused page's
-#            origin, when the bar shows a shield for it (an http or https
-#            page); null when it shows none: the empty view, a terminal, a
-#            page with no origin to trust (no address yet, file:, about:).
-#            A toggle changes the bar's state, so it sends a new `address`.
-#   chrome-message "ToggleTrust"  the bar's message {"type": "toggle-trust"},
-#            with no fields, sent by the shield: it toggles the focused
-#            page's origin, which Rust works out; it does nothing when the
-#            focused page has none (a terminal, the empty view).
-#   trust-changed {origin, trusted}  a toggle was applied: `origin` as the
-#            URL standard writes it ("https://public.test:8443"), `trusted`
-#            its new state. Logged for nothing else.
-#   trust-saved {}; trust-save-failed {error}  trust.toml written, or not.
-#   trust-damaged {kept, saving}  at launch, a trust.toml that couldn't be
-#            used was set aside: `kept` the path it was renamed to
-#            (trust.toml.damaged-<stamp>, beside it), `saving` whether
-#            saving is still on; as navigator-damaged, logged at most once.
-#   Step "bar-rects" LABEL  as "pane-rects", for the bar's page: logs
-#            bar-rects {label, items}, each item {ub, rect, visible, tag}
-#            for an element with a `data-ub` attribute and for every
-#            button (ub "button#<id>" for a button without one), rect in
-#            the bar view's CSS pixels. The shield carries
-#            data-ub="shield trusted" or "shield untrusted", and
-#            "shield none" when there is nothing to trust: it never hides
-#            (D121), it is greyed out and disabled. The address field
-#            carries data-ub="address-field"; the shield sits inside it, at
-#            its left end, and no button is right of it (D131).
-#   Step "clock" MS  the clock the browser judges a shield click by (D130)
-#            stops, and moves on MS milliseconds (0: only stops). From the
-#            first such step on, it moves only by these steps.
-#   trust-held {origin}  a toggle that would have trusted `origin` came
-#            within 500 ms of the last change to what the address field
-#            shows, so it was not applied (D130). Untrusting is never held.
-#            The origin is always that of the address last sent to the bar.
-#   bar-shown {seq}  the bar's {"type": "shown", "seq": N}, logged as its own
-#            event and not as a chrome-message (which stays the bar's
-#            requests, made by the user): it has applied the state
-#            numbered N (the `address` event's `seq`), and every one before. A change to the address field,
-#            or a notice appearing, starts the hold when the bar confirms
-#            it, and until then no click can trust. The user's own actions
-#            (editing the field, a notice their click hides) don't start it.
-#   Step "bar-acks" BOOL  with false, Rust ignores the bar's `shown`
-#            confirmations (as if the bar hadn't drawn what it was sent);
-#            with true, it reads them again.
-#   trust.toml  beside navigator.toml: `version = 1`, then `trusted`, a
-#            list of origins as `trust-changed` writes them; an origin
-#            written another way, or repeated, is tidied quietly (D111);
-#            an entry that isn't an origin makes the file damaged. Written when
-#            a toggle changes it; never at launch, so a fresh profile has
-#            none until the first toggle.
+# M4 T9, as T17 changed it (D154): the trust switch's test-log events and
+# steps are listed under "M4, T17: the trust switch" below. The step
+# "bar-rects" LABEL, as "pane-rects", is for the bar's page: it logs
+# bar-rects {label, items}, each item {ub, rect, visible, tag} for an
+# element with a `data-ub` attribute and for every button (ub "button#<id>"
+# for a button without one), rect in the bar view's CSS pixels. The address
+# field carries data-ub="address-field"; the shield sits inside it, at its
+# left end, and no button is right of it (D131).
 # Added in M4 T5 (D118): the step "ui-rects" and its event, specified above
 # make_terminal.
 
@@ -8147,42 +8103,41 @@ def scenario_permissions():
               sorted(seen["windows"]))
 
 
-# ------------------------------------------------------------- M4, T9: trust
+# ----------------------------------------------- M4, T17: the trust switch
 #
-# Written before the code (M4 T9, D106, D107, D111). The shape these
-# scenarios expect is set out in src/ui.tests.md ("Trust")
-# and in "M4 T9: test-log events and steps" above: the address event's
-# `trust`, the bar's `toggle-trust` message, the `bar-rects` step, the
-# shield's `data-ub`, the trust-changed, trust-saved and trust-damaged
-# events, and trust.toml beside navigator.toml: `version = 1` and
-# `trusted`, a list of origins as the URL standard writes them.
+# Written before the code (M4 T17, D154, changing D107, D111, D121, D130,
+# D133's neighbours D140, D149 and D151). Trust is one switch for the whole
+# open web (levels 2 and 3), shown by the shield. The browser starts
+# untrusted at every launch, and the setting is never stored. Each web
+# page's view takes its blocking rules from the switch once, when it is
+# made; no rule changes inside a living view. Flipping the switch ends every
+# web page: the pages on screen load again at once, under the new setting,
+# and every other row waits unloaded until it is selected. The shield
+# changes only when the user clicks it: no hold, never greyed, the
+# launcher included. Our own views (level 1: the bar, the pane, the
+# launcher, a terminal) and the local-network guard are unchanged. A
+# pop-up follows the switch like any page. A download under way goes on.
+#
+# The test log and steps these scenarios read:
+#   address  its `trust` is the switch, "trusted" or "untrusted", whatever
+#            is focused (a web page, a terminal, the launcher, the empty
+#            view): never null.
+#   chrome-message "ToggleTrust"  the bar's {"type": "toggle-trust"}, with
+#            no fields: it flips the switch.
+#   trust-changed {trusted}  the switch was flipped; `trusted` its new
+#            state. Then each web page's view is dropped (entry-stopped),
+#            and each web page on screen gets a new one (entry-opened),
+#            which loads the page's address as the navigator holds it.
+#   Step "bar-rects" LABEL  as before; the shield carries
+#            data-ub="shield trusted" or "shield untrusted", never
+#            "shield none".
+#   Gone: trust.toml (neither read nor written), the bar's `shown`
+#            confirmation (bar-shown), trust-held, trust-saved,
+#            trust-damaged, and the "clock" and "bar-acks" steps.
 
-TRUST_A = "https://public.test:8443/trust-a"
-TRUST_B = "https://public.test:8443/trust-b"      # the same origin as TRUST_A
-TRUST_C = "https://other.test:8443/trust-c"       # another origin
-TRUST_LOCAL = "http://localhost:8080/trust-local"  # a local app, by name
-TRUST_IP = "http://127.0.0.1:8080/trust-ip"        # the same app, by address: another origin
-PUBLIC_ORIGIN, LOCAL_ORIGIN = "https://public.test:8443", "http://localhost:8080"
+PUBLIC_ORIGIN = "https://public.test:8443"
+OTHER_ORIGIN = "https://other.test:8443"
 TOGGLE = {"type": "toggle-trust"}
-
-
-def trusted_origins(data):
-    """The origins the trust.toml in `data` holds, sorted; None if there is
-    no such file, or it isn't a version-1 trust file of the proposed shape."""
-    import tomllib
-    f = data / "trust.toml"
-    try:
-        t = tomllib.loads(f.read_text())
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError, tomllib.TOMLDecodeError):
-        return None
-    if t.get("version") != 1 or set(t) - {"version", "trusted"} or not isinstance(t.get("trusted", []), list):
-        return None
-    return sorted(t.get("trusted", []))
-
-
-def kept_trust(data):
-    """The trust files set aside in `data` (trust.toml.damaged-*)."""
-    return sorted(data.glob("trust.toml.damaged-*"))
 
 
 def bar_items(ev, label):
@@ -8198,9 +8153,8 @@ def bar_items(ev, label):
 
 def shield_shown(items):
     """What the bar's page shows of the shield in a bar-rects answer:
-    "trusted" or "untrusted" for a shield that can be clicked, "none" for
-    the greyed shield with nothing to trust (D121), "hidden" when no
-    shield is visible (which D121 rules out), None when there was no
+    "trusted" or "untrusted", "none" for a greyed shield (D154 rules it
+    out), "hidden" when no shield is visible, None when there was no
     answer at all."""
     if items is None:
         return None
@@ -8235,738 +8189,527 @@ def shield_placed(items):
 BAR_UB_BUTTONS = {"downloads"}
 
 
-class TrustDrive:
-    """What a trust run's drive keeps between its steps (`last`, the one
-    the run's drive made): the live steps,
-    and whether the bar has answered a bar-rects step at all. Today's code
-    has no such step, so after the first goes unanswered the rest are not
-    waited for (each would only fail again, after WAIT seconds)."""
-
-    def __init__(self, st, clock=True):
-        """With `clock`, the shield's clock (D130) is stopped at once, so a
-        toggle is held or not by the steps that move it (past_hold), not
-        by how long the harness took."""
-        self.st = st
-        self.rects_answered = None
-        TrustDrive.last = self
-        if clock:
-            st.send("clock", 0)
-
-    def past_hold(self):
-        """Moves the shield's clock past the 500 ms after the last change
-        (D130), so the next click may trust; then waits for a bar-rects
-        step after it to be answered, since steps run in order and a real
-        click does not come through them."""
-        self.st.send("clock", 600)
-        self.rects("past the hold")
-
-    def rects(self, label):
-        """Sends ["bar-rects", label] and waits for its answer; returns the
-        items, or None."""
-        if self.rects_answered is False:
-            return None
-        t = self.st.send("bar-rects", label)
-        e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label,
-                   f"the bar's elements ({label})", after=t)
-        self.rects_answered = bool(e)
-        return bar_items([e], label) if e else None
-
-    def address(self, url, after, what, **want):
-        """Waits for the bar to be sent its state for `url`, loaded, with
-        these values (trust="trusted", say), and for the bar's page to have
-        run it; returns the address event's detail, or None."""
-        shown = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url
-                       and e["detail"]["loading"] is False and all(e["detail"][k] == v for k, v in want.items()),
-                       what, after=after)
-        return shown["detail"] if shown and bar_ran(shown) and bar_confirmed(shown) else None
-
-    def select(self, row, pages):
-        """Selects `row` and waits for each of its `pages` to load; returns
-        the time of the select, or None."""
-        sel = handled(self.st, "pane", {"type": "select", "row": row})
-        if not sel:
-            return None
-        for p in pages:
-            if not logged(loaded(p), f"{p} to load", after=sel["t"]):
-                return None
-        return sel["t"]
-
-    def toggle(self, origin, trusted):
-        """Sends the bar's toggle-trust and waits for it to be handled and for
-        the trust-changed it causes; returns that event's detail, or None.
-        A toggle that trusts is sent past the hold (D130)."""
-        if trusted:
-            self.past_hold()
-        msg = handled(self.st, "bar", TOGGLE)
-        if not msg:
-            return None
-        e = logged(is_event("trust-changed", origin=origin, trusted=trusted),
-                   f"{origin} to become {'trusted' if trusted else 'untrusted'}", after=msg["t"])
-        return e["detail"] if e else None
-
-
-def bar_confirmed(sent):
-    """Waits for the bar to have confirmed (its `shown` message, D130) the
-    state of this `address` event, or a later one; returns that message's
-    event, or None. The hold on the shield starts there, not at the send."""
-    want = sent["detail"]["seq"]
-    return logged(lambda e: e["event"] == "bar-shown" and e["detail"]["seq"] >= want, f"the bar to confirm state {want}",
-                  after=sent["t"])
-
-
 def last_bar_rect(ev):
     """The bar's view in the window, [x, y, w, h], from the last layout."""
     lay = [e["detail"].get("bar") for e in ev if e["event"] == "layout"]
     return lay[-1] if lay and isinstance(lay[-1], list) else [0, 0, 0, 0]
 
 
-def scenario_trust_focus():
-    """T9, D106: the shield follows the focused page, and toggles it by
-    origin. A fresh profile, four rows: e2 is a pair of two pages of one
-    origin (e1 | e3, public.test:8443), e6 a pair of another public origin
-    and a local app by name (e5 other.test | e7 localhost:8080), e10 the
-    same local app by address (e9, 127.0.0.1:8080), e12 a terminal (e11).
-    At launch the empty view shows no shield. e1 is untrusted (the
-    default), and no trust.toml is written; a real click on its shield
-    trusts its origin, the bar says so and the file holds it at once; the
-    focus moved to e3 (same origin) shows it trusted; e5, e7 and e9 (other
-    origins, the local app by name and by address) show untrusted; the
-    terminal shows no shield, and a toggle sent while it is focused changes
-    nothing. Last, the toggle sent from the pair e2 again untrusts the
-    origin, and the file holds nothing. Toggling loads nothing (in M4 level
-    2 changes nothing else)."""
+def bar_rects(st, label):
+    """Sends ["bar-rects", label] and waits for its answer; returns the
+    items, or None."""
+    t = st.send("bar-rects", label)
+    e = logged(lambda e: e["event"] == "bar-rects" and e["detail"]["label"] == label, f"the bar's elements ({label})",
+               after=t)
+    return bar_items([e], label) if e else None
+
+
+def click_shield(st, wid, label):
+    """A real click on the shield, where the bar's page says it is (read
+    with bar-rects, labelled `label`), then the pointer moved off it.
+    Returns (the click's time, the bar-rects items), the time None if no
+    shield was found."""
+    items = bar_rects(st, label)
+    rect = next((r for ub, (r, v) in (items or {}).items()
+                 if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
+    if not (isinstance(rect, list) and len(rect) == 4):
+        return None, items
+    bar = last_bar_rect(events(CURRENT.get("log")))
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(bar[0] + rect[0] + rect[2] / 2)), str(int(bar[1] + rect[1] + rect[3] / 2)),
+        "click", "1")
+    xdo("mousemove", "--window", wid, "600", "500")
+    return t, items
+
+
+def flipped(trusted, after, what="the switch to flip"):
+    """Waits for trust-changed {trusted} at or after `after`; returns the
+    event, or None."""
+    return logged(is_event("trust-changed", trusted=trusted), f"{what} ({'trusted' if trusted else 'untrusted'})",
+                  after=after)
+
+
+def flip(st, trusted):
+    """Sends the bar's toggle-trust and waits for the switch to flip to
+    `trusted`; returns the trust-changed event, or None."""
+    msg = handled(st, "bar", TOGGLE)
+    return msg and flipped(trusted, msg["t"])
+
+
+def reached_after(tag, t):
+    """The BLOCK_RESOURCES names whose request for the page tagged `tag`
+    reached the test server at or after time `t`."""
+    got = {e["path"] for e in server_log() if e["t"] >= t}
+    return {n for n, p in BLOCK_RESOURCES.items() if f"{p}?tag={tag}" in got}
+
+
+def settled_after(tag, t, what=None):
+    """Waits for the page tagged `tag` to report that its requests settled,
+    at or after `t`; returns the names that reached the server from `t`,
+    or None."""
+    rep = wait_server(lambda p: p == f"/report/blocklist-settled?tag={tag}", what or f"the page tagged {tag} to settle",
+                      after=t)
+    return reached_after(tag, t) if rep else None
+
+
+def ev_between(name, a, b, **detail):
+    """The details of the events `name` (with these values) logged at or
+    after `a` and before `b`."""
+    return [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == name and a is not None and e["t"] >= a
+            and (b is None or e["t"] < b) and all(e["detail"][k] == v for k, v in detail.items())]
+
+
+def entries(name, a, b=None):
+    """The pages (`entry`) of the events `name` logged between `a` and `b`."""
+    return sorted(d["entry"] for d in ev_between(name, a, b))
+
+
+def pages_asked(path, a, b=None):
+    """The server's log entries for `path` (its whole path, query
+    included) between `a` and `b`."""
+    return [e for e in server_log() if e["path"] == path and e["t"] >= a and (b is None or e["t"] < b)]
+
+
+def trust_files(data):
+    """Every file in `data` whose name starts with "trust"."""
+    return sorted(p.name for p in data.glob("trust*"))
+
+
+def scenario_trust_switch():
+    """D154: one switch for the open web, untrusted at every launch.
+
+    Rows: e2, a pair of two block-list pages on two sites (e1 public.test
+    | e3 other.test); e6, one more (e5, on LONG_HOST); e8, a terminal (e7).
+    A trust.toml of the old shape (D111) trusting public.test is in the
+    data folder: the browser neither reads nor writes it.
+
+    Run 1, a first launch (the lists are fetched and installed first). The
+    empty view's shield shows untrusted, inside the address field. e5 is
+    opened (its row selected), then the terminal, then e2: every web page
+    is blocked, whatever its site. The terminal's shield shows the switch.
+    The switch flipped to trusted (the bar's toggle): the pages on screen
+    (e1, e3) get new views at once and load again with none of their
+    listed requests blocked; e5, running off screen, is ended and waits:
+    nothing of it is asked for until its row is selected, and then it
+    loads trusted. The terminal is left running. Flipped back with e6 on
+    screen: e5 loads again blocked; e1 and e3 wait, and load blocked when
+    e2 is selected. An address typed into e1, and a real click on the
+    shield as soon as the bar shows it: the click flips the switch (no
+    hold), and e1 loads its new address trusted. On the launcher (the
+    pane's New) the shield shows the switch, and a real click on it flips
+    it; the launcher's view is left as it is. The run ends trusted.
+
+    Run 2, a relaunch on the same data folder: it starts untrusted: e1
+    and e3 are blocked when e2 is selected. The trust.toml is untouched in
+    both runs, and no other trust file is written."""
     reset_server_log()
-    data = WORK / f"trust-focus-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", TRUST_A, "page"), ("e3", TRUST_B, "page")),
-                      ("e6", ("e5", TRUST_C, "page"), ("e7", TRUST_LOCAL, "page")),
-                      ("e10", ("e9", TRUST_IP, "page"), None),
-                      ("e12", ("e11", "", "terminal"), None)])
-    seen = {}
+    label = "trust switch"
+    name = f"ts-{time.time_ns()}"
+    write_lists(name)
+    pub_page = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    data = WORK / f"trust-switch-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", pub_page("w1"), "page"), ("e3", blocklist_page("other.test", "w3"), "page")),
+                      ("e6", ("e5", blocklist_page(LONG_HOST, "w5"), "page"), None),
+                      ("e8", ("e7", "", "terminal"), None)])
+    old_trust = f'version = 1\ntrusted = ["{PUBLIC_ORIGIN}"]\n'
+    (data / "trust.toml").write_text(old_trust)
+    stat0 = file_stat(data / "trust.toml")
+    hooks = {"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_SHELL": BASH}
+    s = {}
+
+    def select(st, row, tags):
+        """Selects `row` and waits for each of its pages (by tag) to settle;
+        returns (the select's time, {tag: what reached the server})."""
+        sel = handled(st, "pane", {"type": "select", "row": row})
+        if not sel:
+            return None, {}
+        return sel["t"], {tag: settled_after(tag, sel["t"]) for tag in tags}
 
     def drive(st):
-        d = TrustDrive(st)
-        wid = window_id()
-        if not (wid and bar_ready()):
+        if not (installed_after(0) and bar_ready()):
             return
+        wid = window_id()
         log = CURRENT.get("log")
         addr = [e["detail"] for e in events(log) if e["event"] == "address"]
-        seen["empty"] = addr[-1] if addr else None
-        seen["empty shield"] = d.rects("the empty view")
-        # e1, focused when e2 is selected: untrusted by default.
-        t = d.select("e2", ["e1", "e3"])
-        if t is None:
-            return
-        seen["a"] = d.address(TRUST_A, t, "the bar to show e1")
-        seen["file before"] = (data / "trust.toml").exists()
-        items = seen["a shield"] = d.rects("e1, before the toggle")
-        # A real click on the shield, where the bar's page says it is.
-        rect = (items or {}).get("shield untrusted", (None,))[0]
-        seen["clicked"] = isinstance(rect, list) and len(rect) == 4
-        d.past_hold()
-        t_toggle = seen["t toggle"] = time.time()
-        if seen["clicked"]:
-            bar = last_bar_rect(events(log))
-            x, y = int(bar[0] + rect[0] + rect[2] / 2), int(bar[1] + rect[1] + rect[3] / 2)
-            xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
-            xdo("mousemove", "--window", wid, "600", "500")  # off the shield
-        else:
-            st.send("bar", TOGGLE)  # no shield to click: the message the shield would send
-        msg = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust",
-                     "the bar's toggle-trust", after=t_toggle)
-        # Without a handled toggle the rest still runs, so each check below
-        # is decided on its own (the waits that need the toggle are skipped).
-        if msg:
-            ch = logged(is_event("trust-changed", origin=PUBLIC_ORIGIN, trusted=True), "public.test to be trusted",
-                        after=msg["t"])
-            seen["changed"] = ch["detail"] if ch else None
-            seen["a trusted"] = d.address(TRUST_A, msg["t"], "the bar to show e1 trusted", trust="trusted")
-            seen["file at once"] = wait_until(lambda: trusted_origins(data) == [PUBLIC_ORIGIN],
-                                              "trust.toml to hold public.test", files=[data], alive=CURRENT.get("proc"))
-            seen["a trusted shield"] = d.rects("e1, after the toggle")
-        # The same origin, focused by a real click: trusted.
-        t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-        if logged(is_event("focus", page="e3"), "the click to focus e3", after=t):
-            seen["b"] = d.address(TRUST_B, t, "the bar to show e3")
-            seen["b shield"] = d.rects("e3")
-        seen["t b"] = time.time()
-        # Other origins: another public site, the local app by name and by address.
-        t = d.select("e6", ["e5", "e7"])
-        if t is not None:
-            seen["c"] = d.address(TRUST_C, t, "the bar to show e5")
-            seen["c shield"] = d.rects("e5")
-            t = time.time()
-            xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-            if logged(is_event("focus", page="e7"), "the click to focus e7", after=t):
-                seen["local"] = d.address(TRUST_LOCAL, t, "the bar to show e7")
-                seen["local shield"] = d.rects("e7")
-        t = d.select("e10", ["e9"])
-        if t is not None:
-            seen["ip"] = d.address(TRUST_IP, t, "the bar to show e9")
-        # The terminal: no shield, and a toggle sent while it is focused
-        # changes nothing. The bar-rects step after it is answered only
-        # once the toggle before it has been handled (steps run in order).
-        sel = handled(st, "pane", {"type": "select", "row": "e12"})
-        if sel and logged(is_event("terminal-ready", entry="e11"), "the terminal e11 to be ready", after=sel["t"]):
+        s["empty"] = addr[-1] if addr else None
+        s["empty shield"] = bar_rects(st, "the empty view")
+        # e5 opened, then left running off screen.
+        _, got = select(st, "e6", ["w5"])
+        s["w5 untrusted"] = got.get("w5")
+        # The terminal.
+        sel = handled(st, "pane", {"type": "select", "row": "e8"})
+        if sel and logged(is_event("terminal-ready", entry="e7"), "the terminal e7 to be ready", after=sel["t"]):
             term = logged(lambda e: e["event"] == "address" and e["detail"]["terminal"] is True,
                           "the bar to show the terminal", after=sel["t"])
-            if term and bar_ran(term):
-                seen["terminal"] = term["detail"]
-                seen["terminal shield"] = d.rects("the terminal")
-                seen["t terminal toggle"] = st.send("bar", TOGGLE)
-                seen["terminal after"] = d.rects("after the terminal's toggle")
-                seen["file after terminal"] = trusted_origins(data)
-        seen["t untrust"] = time.time()
-        # Back to e2 (its pages already loaded; the focus on its left, e1):
-        # still trusted; the toggle there untrusts the origin.
-        t = d.select("e2", [])
-        if t is None:
+            s["terminal"] = term and bar_ran(term) and term["detail"]
+            s["terminal shield"] = bar_rects(st, "the terminal")
+        # e2: both its pages, on two sites, blocked.
+        _, got = select(st, "e2", ["w1", "w3"])
+        s["w1 untrusted"], s["w3 untrusted"] = got.get("w1"), got.get("w3")
+        # Flipped to trusted.
+        f = s["flip 1"] = flip(st, True)
+        if not f:
             return
-        seen["back"] = d.address(TRUST_A, t, "the bar to show e1 again")
-        seen["untrusted"] = d.toggle(PUBLIC_ORIGIN, False)
-        if not seen["untrusted"]:
+        s["w1 trusted"] = settled_after("w1", f["t"], "e1 to load again, trusted")
+        s["w3 trusted"] = settled_after("w3", f["t"], "e3 to load again, trusted")
+        trusted_addr = logged(lambda e: e["event"] == "address" and e["detail"]["trust"] == "trusted",
+                              "the bar to show the switch trusted", after=f["t"])
+        s["trusted address"] = trusted_addr and trusted_addr["detail"]
+        watch_on(f["t"], 1.5)  # e5 asks for nothing while it waits
+        sel = handled(st, "pane", {"type": "select", "row": "e6"})
+        if not sel:
             return
-        seen["back untrusted"] = d.address(TRUST_A, seen["t untrust"], "the bar to show e1 untrusted",
-                                           trust="untrusted")
-        seen["file emptied"] = wait_until(lambda: trusted_origins(data) == [], "trust.toml to hold nothing",
-                                          files=[data], alive=CURRENT.get("proc"))
+        s["t select e6"] = sel["t"]
+        s["w5 trusted"] = settled_after("w5", sel["t"], "e5 to load, trusted, once its row is selected")
+        # Flipped back, e6 on screen.
+        f2 = s["flip 2"] = flip(st, False)
+        if not f2:
+            return
+        s["w5 again"] = settled_after("w5", f2["t"], "e5 to load again, untrusted")
+        watch_on(f2["t"], 1.0)  # e1 and e3 ask for nothing while they wait
+        _, got = select(st, "e2", ["w1", "w3"])
+        s["t select e2"] = _
+        s["w1 back"], s["w3 back"] = got.get("w1"), got.get("w3")
+        # An address typed into e1, and a real click on the shield as soon as the bar shows it.
+        url = pub_page("w9")
+        typed = handled(st, "bar", {"type": "navigate", "input": url})
+        shown = typed and logged(lambda e: e["event"] == "address" and e["detail"]["url"] == url
+                                 and e["detail"]["loading"] is False, "the bar to show the typed address",
+                                 after=typed["t"])
+        if not (wid and shown and bar_ran(shown)):
+            return
+        s["w9 untrusted"] = settled_after("w9", typed["t"])
+        t, s["typed shield"] = click_shield(st, wid, "just after the address changed")
+        s["typed click"] = t and logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust",
+                                        "the click on the shield", after=t)
+        f3 = s["flip 3"] = t and flipped(True, t, "the click just after the address changed to flip the switch")
+        if not f3:
+            return
+        s["w9 trusted"] = settled_after("w9", f3["t"], "e1's typed address to load again, trusted")
+        # The launcher.
+        new = handled(st, "pane", {"type": "new"})
+        if not (new and logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=new["t"])):
+            return
+        s["t launcher"] = new["t"]
+        t, s["launcher shield"] = click_shield(st, wid, "the launcher")
+        f4 = s["flip 4"] = t and flipped(False, t, "the click on the launcher's shield to flip the switch")
+        s["launcher after"] = bar_rects(st, "the launcher, after the flip")
+        # The run ends trusted.
+        s["flip 5"] = flip(st, True)
+        s["t end"] = time.time()
 
-    ev = events(steps_run(None, drive, data_dir=data, extra={"UB_TEST_SHELL": BASH}))
-    label = "trust focus"
-    tr = lambda d: (d or {}).get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
-    check(f"{label}: the empty view at launch has nothing to trust (address trust null)",
-          seen.get("empty") is not None and tr(seen["empty"]) is None, seen.get("empty"))
-    check(f"{label}: ... and the bar's page shows the shield greyed out, not hidden (D121)",
-          shield_shown(seen.get("empty shield")) == "none", seen.get("empty shield"))
-    check(f"{label}: control: e1 was shown (selecting e2)", seen.get("a") is not None, seen.get("a"))
-    check(f"{label}: a fresh profile trusts nothing: e1 (public.test) is untrusted",
-          tr(seen.get("a")) == "untrusted", seen.get("a"))
-    check(f"{label}: ... and the bar's page shows the shield as untrusted",
-          shield_shown(seen.get("a shield")) == "untrusted", seen.get("a shield"))
-    ok, what = shield_placed(seen.get("a shield"))
-    check(f"{label}: the shield is inside the address field, at its left end, and no button is right of the field (D131)",
+    ev = events(steps_run(None, drive, data_dir=data, extra=hooks))
+    tr = lambda d: d.get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
+    check(f"{label}: at launch the switch is untrusted: the empty view's bar shows it (address trust)",
+          tr(s.get("empty")) == "untrusted", s.get("empty"))
+    check(f"{label}: ... and its shield shows it, not greyed out (D154)",
+          shield_shown(s.get("empty shield")) == "untrusted", s.get("empty shield"))
+    ok, what = shield_placed(s.get("empty shield"))
+    check(f"{label}: the shield is inside the address field, at its left end, and no button is right of it (D131)",
           ok, what)
-    check(f"{label}: nothing is written until the user toggles (no trust.toml)", seen.get("file before") is False,
-          seen.get("file before"))
-    check(f"{label}: control: the shield was clicked with the real mouse", seen.get("clicked") is True,
-          seen.get("a shield"))
-    check(f"{label}: the toggle trusts the focused page's origin (trust-changed)",
-          seen.get("changed") == {"origin": PUBLIC_ORIGIN, "trusted": True}, seen.get("changed"))
-    check(f"{label}: ... the bar is sent e1 as trusted", tr(seen.get("a trusted")) == "trusted", seen.get("a trusted"))
-    check(f"{label}: ... and its page shows it", shield_shown(seen.get("a trusted shield")) == "trusted",
-          seen.get("a trusted shield"))
-    check(f"{label}: ... and trust.toml holds that origin, written at the toggle", bool(seen.get("file at once")),
-          trusted_origins(data))
-    t_toggle, t_b = seen.get("t toggle"), seen.get("t b")
-    reloads = [e["detail"] for e in ev if e["event"] == "page-load" and t_toggle and t_b and t_toggle <= e["t"] < t_b]
-    check(f"{label}: toggling loads nothing (in M4 level 2 changes nothing else)",
-          t_toggle and t_b and reloads == [] and not any("/trust-" in p for p in fetched_between(t_toggle, t_b)),
-          (reloads, fetched_between(t_toggle, t_b) if t_toggle else None))
-    check(f"{label}: e3, the same origin, focused by a click, is trusted too", tr(seen.get("b")) == "trusted",
-          seen.get("b"))
-    check(f"{label}: ... as its shield shows", shield_shown(seen.get("b shield")) == "trusted", seen.get("b shield"))
-    check(f"{label}: e5, another public origin, is untrusted", tr(seen.get("c")) == "untrusted", seen.get("c"))
-    check(f"{label}: ... as its shield shows", shield_shown(seen.get("c shield")) == "untrusted", seen.get("c shield"))
-    check(f"{label}: e7, a local app (localhost), is untrusted by default", tr(seen.get("local")) == "untrusted",
-          seen.get("local"))
-    check(f"{label}: ... as its shield shows", shield_shown(seen.get("local shield")) == "untrusted",
-          seen.get("local shield"))
-    check(f"{label}: e9, a local app by address (127.0.0.1), is untrusted by default",
-          tr(seen.get("ip")) == "untrusted", seen.get("ip"))
-    check(f"{label}: control: the terminal was shown", seen.get("terminal") is not None, seen.get("terminal"))
-    check(f"{label}: a terminal has nothing to trust (address trust null)", tr(seen.get("terminal")) is None,
-          seen.get("terminal"))
-    check(f"{label}: ... and the bar's page shows the shield greyed out, not hidden (D121)",
-          shield_shown(seen.get("terminal shield")) == "none", seen.get("terminal shield"))
-    ok, what = shield_placed(seen.get("terminal shield"))
-    check(f"{label}: ... in the same place (D131)", ok, what)
-    t_tt = seen.get("t terminal toggle")
-    t_un = seen.get("t untrust")
-    changed_t = [e["detail"] for e in ev if e["event"] == "trust-changed" and t_tt and t_un and t_tt <= e["t"] < t_un]
-    check(f"{label}: a toggle sent while the terminal is focused changes nothing",
-          t_tt and seen.get("terminal after") is not None and changed_t == []
-          and seen.get("file after terminal") == [PUBLIC_ORIGIN], (changed_t, seen.get("file after terminal")))
-    check(f"{label}: control: back on e2, its page is still trusted", tr(seen.get("back")) == "trusted",
-          seen.get("back"))
-    check(f"{label}: toggling again untrusts the origin", seen.get("untrusted") == {"origin": PUBLIC_ORIGIN,
-                                                                                    "trusted": False},
-          seen.get("untrusted"))
-    check(f"{label}: ... the bar is sent it as untrusted", tr(seen.get("back untrusted")) == "untrusted",
-          seen.get("back untrusted"))
-    check(f"{label}: ... and trust.toml holds no origin", bool(seen.get("file emptied")), trusted_origins(data))
-    check(f"{label}: a trust.toml written by the browser is never set aside, and the navigator is untouched",
-          kept_trust(data) == [] and not list(data.glob("navigator.toml.damaged-*")), list(data.glob("*")))
+    for tag, what in [("w5", "e5 (LONG_HOST)"), ("w1", "e1 (public.test)"), ("w3", "e3 (other.test)")]:
+        check(f"{label}: untrusted at launch, every web page is blocked: {what} (the guard still holds)",
+              blocked_ok(s.get(f"{tag} untrusted")), s.get(f"{tag} untrusted"))
+    check(f"{label}: ... a trust.toml trusting public.test is not read (D154: the setting is never stored)",
+          blocked_ok(s.get("w1 untrusted")), s.get("w1 untrusted"))
+    check(f"{label}: a terminal's bar shows the switch (address trust untrusted)",
+          tr(s.get("terminal")) == "untrusted", s.get("terminal"))
+    check(f"{label}: ... and its shield shows it, not greyed out", shield_shown(s.get("terminal shield")) == "untrusted",
+          s.get("terminal shield"))
+    f = s.get("flip 1")
+    check(f"{label}: control: the bar's toggle flips the switch to trusted (trust-changed)", bool(f), f)
+    ft = f and f["t"]
+    for tag, what in [("w1", "e1"), ("w3", "e3")]:
+        check(f"{label}: flipped to trusted, {what}, on screen, loads again at once with none of its listed requests "
+              "blocked (the guard still holds)", unblocked_ok(s.get(f"{tag} trusted")), s.get(f"{tag} trusted"))
+    sel5 = s.get("t select e6")
+    check(f"{label}: ... the pages on screen got new views: e1 and e3 stopped and opened again",
+          bool(ft) and {"e1", "e3"} <= set(entries("entry-stopped", ft, sel5)) and
+          entries("entry-opened", ft, sel5) == ["e1", "e3"], ft and (entries("entry-stopped", ft, sel5),
+                                                                     entries("entry-opened", ft, sel5)))
+    check(f"{label}: ... e5, off screen, was ended (stopped) and not opened again",
+          bool(ft) and "e5" in entries("entry-stopped", ft, sel5) and "e5" not in entries("entry-opened", ft, sel5),
+          ft and entries("entry-stopped", ft, sel5))
+    check(f"{label}: ... and asks for nothing while it waits, until its row is selected",
+          bool(ft) and bool(sel5) and pages_asked("/blocklist-page?tag=w5", ft, sel5) == [],
+          ft and sel5 and pages_asked("/blocklist-page?tag=w5", ft, sel5))
+    check(f"{label}: ... selected, e5 loads trusted", unblocked_ok(s.get("w5 trusted")), s.get("w5 trusted"))
+    check(f"{label}: ... the terminal, our own view, is left running (not stopped, not opened again)",
+          bool(ft) and "e7" not in entries("entry-stopped", ft, None) and "e7" not in entries("entry-opened", ft, None),
+          ft and (entries("entry-stopped", ft, None), entries("entry-opened", ft, None)))
+    check(f"{label}: ... and the bar shows the switch trusted", tr(s.get("trusted address")) == "trusted",
+          s.get("trusted address"))
+    f2 = s.get("flip 2")
+    check(f"{label}: flipped back, e5, on screen, loads again blocked", bool(f2) and blocked_ok(s.get("w5 again")),
+          s.get("w5 again"))
+    sel2 = s.get("t select e2")
+    check(f"{label}: ... e1 and e3, off screen, were ended and waited",
+          bool(f2) and bool(sel2) and {"e1", "e3"} <= set(entries("entry-stopped", f2["t"], sel2))
+          and not {"e1", "e3"} & set(entries("entry-opened", f2["t"], sel2))
+          and pages_asked("/blocklist-page?tag=w1", f2["t"], sel2) == []
+          and pages_asked("/blocklist-page?tag=w3", f2["t"], sel2) == [],
+          f2 and sel2 and (entries("entry-stopped", f2["t"], sel2), entries("entry-opened", f2["t"], sel2)))
+    for tag, what in [("w1", "e1"), ("w3", "e3")]:
+        check(f"{label}: ... and {what} loads blocked when its row is selected", blocked_ok(s.get(f"{tag} back")),
+              s.get(f"{tag} back"))
+    check(f"{label}: control: the typed address loaded blocked", blocked_ok(s.get("w9 untrusted")), s.get("w9 untrusted"))
+    check(f"{label}: control: the shield was found and clicked just after the address changed",
+          bool(s.get("typed click")), s.get("typed shield"))
+    check(f"{label}: a real click on the shield just after the address changed flips the switch at once (no hold)",
+          bool(s.get("flip 3")), s.get("flip 3"))
+    check(f"{label}: ... and the page on screen loads its address as the navigator holds it, trusted",
+          unblocked_ok(s.get("w9 trusted")), s.get("w9 trusted"))
+    check(f"{label}: on the launcher, the shield shows the switch, not greyed out (D154)",
+          shield_shown(s.get("launcher shield")) == "trusted", s.get("launcher shield"))
+    check(f"{label}: ... and a real click on it flips the switch", bool(s.get("flip 4")), s.get("flip 4"))
+    check(f"{label}: ... and its shield then shows untrusted", shield_shown(s.get("launcher after")) == "untrusted",
+          s.get("launcher after"))
+    tl = s.get("t launcher")
+    ready = tl and [e for e in ev if e["event"] == "launcher-ready" and e["t"] >= tl]
+    check(f"{label}: ... the launcher, our own view, is left as it is (it doesn't load again)",
+          bool(s.get("flip 4")) and ready is not None and len(ready) == 1, ready)
+    check(f"{label}: no click or toggle is ever held (no trust-held)", not any(e["event"] == "trust-held" for e in ev),
+          [e["detail"] for e in ev if e["event"] == "trust-held"])
+    check(f"{label}: control: the run ended trusted", bool(s.get("flip 5")), s.get("flip 5"))
+    check(f"{label}: the trust.toml is untouched, and no other trust file is written",
+          file_stat(data / "trust.toml") == stat0 and (data / "trust.toml").read_text() == old_trust
+          and trust_files(data) == ["trust.toml"], trust_files(data))
 
-
-def scenario_trust_relaunch():
-    """T9, D106: trust survives a relaunch, in trust.toml beside
-    navigator.toml. Run 1 trusts e1's origin (public.test) and e3's (a
-    local app on localhost: the user may trust one), by the bar's toggle;
-    the file holds both, written as each toggle is made. Run 2, on the same
-    data folder, rewrites nothing at launch; e1 and e3 are shown trusted,
-    the shield too, and e5 (other.test) untrusted; then e3 is untrusted.
-    Run 3: e3 untrusted, e1 still trusted, and nothing is written."""
-    data = WORK / f"trust-relaunch-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", TRUST_A, "page"), None),
-                      ("e4", ("e3", TRUST_LOCAL, "page"), None),
-                      ("e6", ("e5", TRUST_C, "page"), None)])
-    f = data / "trust.toml"
-    label = "trust relaunch"
-    s1 = {}
-
-    def run1(st):
-        d = TrustDrive(st)
-        if not bar_ready():
-            return
-        for row, page, url, origin, want in [("e2", "e1", TRUST_A, PUBLIC_ORIGIN, [PUBLIC_ORIGIN]),
-                                             ("e4", "e3", TRUST_LOCAL, LOCAL_ORIGIN, [LOCAL_ORIGIN, PUBLIC_ORIGIN])]:
-            t = d.select(row, [page])
-            if t is None or not d.address(url, t, f"the bar to show {page}", trust="untrusted"):
-                return
-            s1[page] = d.toggle(origin, True)
-            if not s1[page]:
-                return
-            # Written as the toggle is made, before any exit.
-            s1[f"file {page}"] = wait_until(lambda: trusted_origins(data) == want, f"trust.toml to hold {want}",
-                                            files=[data], alive=CURRENT.get("proc"))
-    steps_run(None, run1, data_dir=data)
-    check(f"{label}: run 1 trusts public.test, and trust.toml holds it at once",
-          s1.get("e1") == {"origin": PUBLIC_ORIGIN, "trusted": True} and bool(s1.get("file e1")), (s1, trusted_origins(data)))
-    check(f"{label}: run 1 trusts the local app on localhost, and trust.toml holds both",
-          s1.get("e3") == {"origin": LOCAL_ORIGIN, "trusted": True} and bool(s1.get("file e3")), (s1, trusted_origins(data)))
-    check(f"{label}: trust.toml is beside navigator.toml, which still holds the rows",
-          f.is_file() and nav_shape(read_nav(data)) == [("e2", ["e1"]), ("e4", ["e3"]), ("e6", ["e5"])],
-          list(data.glob("*")))
-    stat1, text1 = file_stat(f), (f.read_text() if f.is_file() else None)
-
-    s2 = {}
-
-    def run2(st):
-        d = TrustDrive(st)
-        if not bar_ready():
-            return
-        s2["launch stat"] = file_stat(f)
-        t = d.select("e2", ["e1"])
-        if t is None:
-            return
-        s2["e1"] = d.address(TRUST_A, t, "the bar to show e1")
-        s2["e1 shield"] = d.rects("e1 after a relaunch")
-        t = d.select("e6", ["e5"])
-        s2["e5"] = t and d.address(TRUST_C, t, "the bar to show e5")
-        t = d.select("e4", ["e3"])
-        if t is None:
-            return
-        s2["e3"] = d.address(TRUST_LOCAL, t, "the bar to show e3")
-        s2["untrust"] = d.toggle(LOCAL_ORIGIN, False)
-        s2["file"] = wait_until(lambda: trusted_origins(data) == [PUBLIC_ORIGIN], "trust.toml to hold public.test only",
-                                files=[data], alive=CURRENT.get("proc"))
-    steps_run(None, run2, data_dir=data)
-    tr = lambda d: d.get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
-    check(f"{label}: the relaunch doesn't rewrite trust.toml",
-          stat1 is not None and s2.get("launch stat") == stat1, (stat1, s2.get("launch stat"), text1))
-    check(f"{label}: after a relaunch, e1 (public.test) is still trusted", tr(s2.get("e1")) == "trusted", s2.get("e1"))
-    check(f"{label}: ... and the shield shows it", shield_shown(s2.get("e1 shield")) == "trusted", s2.get("e1 shield"))
-    check(f"{label}: after a relaunch, e5 (other.test, never toggled) is untrusted",
-          tr(s2.get("e5")) == "untrusted", s2.get("e5"))
-    check(f"{label}: after a relaunch, e3 (the local app) is still trusted", tr(s2.get("e3")) == "trusted", s2.get("e3"))
-    check(f"{label}: untrusting it after the relaunch leaves trust.toml holding public.test only",
-          s2.get("untrust") == {"origin": LOCAL_ORIGIN, "trusted": False} and bool(s2.get("file")),
-          (s2.get("untrust"), trusted_origins(data)))
-    stat2 = file_stat(f)
-
-    s3 = {}
-
-    def run3(st):
-        d = TrustDrive(st)
-        if not bar_ready():
-            return
-        for row, page, url in [("e4", "e3", TRUST_LOCAL), ("e2", "e1", TRUST_A)]:
-            t = d.select(row, [page])
-            s3[page] = t and d.address(url, t, f"the bar to show {page}")
-    steps_run(None, run3, data_dir=data)
-    check(f"{label}: after a second relaunch, e3 is untrusted and e1 still trusted",
-          tr(s3.get("e3")) == "untrusted" and tr(s3.get("e1")) == "trusted", s3)
-    check(f"{label}: ... and a run that toggles nothing writes nothing", stat2 is not None and file_stat(f) == stat2,
-          (stat2, file_stat(f)))
-
-
-def scenario_trust_damaged():
-    """T9, D31, D106: a trust.toml the browser can't use is set aside as
-    D31 sets aside navigator.toml: renamed trust.toml.damaged-<stamp> and
-    kept, unchanged, beside the new one; the browser starts with nothing
-    trusted and says so once; the navigator is untouched. Saving goes on:
-    a toggle then writes a new trust.toml, and the next launch says nothing
-    and reads it. Control: a hand-written file of the proposed shape is
-    read (its origin is trusted) and nothing is set aside; an untidy file
-    (D111: an origin written another way, or repeated) is read quietly and
-    left as written by a run that toggles nothing. Which texts are
-    damaged is ui.tests.md's damaged_trust_files_are_reported; here three,
-    end to end."""
-    label = "trust damaged"
-
-    def launch(data, toggle=False):
-        seen = {}
-
-        def drive(st):
-            d = TrustDrive(st)
-            if not bar_ready():
-                return
-            t = d.select("e2", ["e1"])
-            if t is None:
-                return
-            seen["e1"] = d.address(TRUST_A, t, "the bar to show e1")
-            if toggle and seen["e1"]:
-                seen["toggled"] = d.toggle(PUBLIC_ORIGIN, True)
-                seen["file"] = wait_until(lambda: trusted_origins(data) == [PUBLIC_ORIGIN],
-                                          "a new trust.toml holding public.test", files=[data], alive=CURRENT.get("proc"))
-        ev = events(steps_run(None, drive, data_dir=data))
-        seen["ev"] = ev
-        seen["panes"] = [e["detail"] for e in ev if e["event"] == "pane"]
-        notices = [p.get("notice", "") for p in seen["panes"]] + [e["detail"]["notice"] for e in ev if e["event"] == "address"]
-        seen["notices"] = [n for n in notices if isinstance(n, str) and "trust" in n.lower()]
-        seen["damaged"] = [e["detail"] for e in ev if e["event"] == "trust-damaged"]
-        return seen
-
-    def folder_with(text):
-        data = WORK / f"trust-damaged-{time.time_ns()}"
-        write_rows(data, [("e2", ("e1", TRUST_A, "page"), None)])
-        (data / "trust.toml").write_text(text)
-        return data
-
-    tr = lambda d: d.get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
-    # Control: a hand-written file of the proposed shape reads.
-    data = folder_with(f'version = 1\ntrusted = ["{PUBLIC_ORIGIN}"]\n')
-    s = launch(data)
-    check(f"{label}: control: a hand-written trust.toml is read: e1's origin is trusted", tr(s.get("e1")) == "trusted",
-          s.get("e1"))
-    check(f"{label}: control: ... nothing is set aside or reported",
-          kept_trust(data) == [] and s["damaged"] == [] and s["notices"] == [], (kept_trust(data), s["damaged"], s["notices"]))
-
-    # D111: an origin written another way (capitals, a trailing slash, the
-    # default port, repeated) is tidied quietly: read as that origin, not
-    # set aside, no notice, and reading alone writes nothing.
-    untidy = f'version = 1\ntrusted = ["HTTPS://Public.TEST:8443/", "{PUBLIC_ORIGIN}", "http://LOCALHOST:80/"]\n'
-    data = folder_with(untidy)
-    stat = file_stat(data / "trust.toml")
-    s = launch(data)
-    check(f"{label}: an untidy trust.toml is read as the origins it names: e1 is trusted", tr(s.get("e1")) == "trusted",
-          s.get("e1"))
-    check(f"{label}: ... it isn't damaged: nothing set aside, logged or said",
-          kept_trust(data) == [] and s["damaged"] == [] and s["notices"] == [], (kept_trust(data), s["damaged"], s["notices"]))
-    check(f"{label}: ... and a run that toggles nothing leaves it as written",
-          file_stat(data / "trust.toml") == stat and (data / "trust.toml").read_text() == untidy,
-          (data / "trust.toml").read_text() if (data / "trust.toml").exists() else None)
-
-    for what, text in [("text that isn't TOML", "not toml at all [\n"),
-                       ("a URL, not an origin", f'version = 1\ntrusted = ["{TRUST_A}"]\n'),
-                       ("an unknown version", f'version = 9\ntrusted = ["{PUBLIC_ORIGIN}"]\n')]:
-        data = folder_with(text)
-        first = what == "text that isn't TOML"
-        s = launch(data, toggle=first)
-        kept = kept_trust(data)
-        check(f"{label}: a trust.toml holding {what} is set aside, kept unchanged",
-              len(kept) == 1 and kept[0].read_text() == text, kept)
-        check(f"{label}: ... the damage is logged once, naming where it was kept",
-              len(s["damaged"]) == 1 and kept and str(s["damaged"][0].get("kept", "")).endswith(kept[0].name)
-              and s["damaged"][0].get("saving") is True, s["damaged"])
-        check(f"{label}: ... the browser starts with nothing trusted: e1 is untrusted", tr(s.get("e1")) == "untrusted",
-              s.get("e1"))
-        check(f"{label}: ... and says so (a notice naming trust)", len(s["notices"]) >= 1, s["notices"])
-        check(f"{label}: ... the navigator is untouched: its rows load, nothing of it is set aside",
-              s["panes"] and [r.get("id") for r in s["panes"][-1].get("rows", [])] == ["e2"]
-              and nav_shape(read_nav(data)) == [("e2", ["e1"])] and not list(data.glob("navigator.toml.damaged-*"))
-              and not any(e["event"] == "navigator-damaged" for e in s["ev"]), (s["panes"][-1:], list(data.glob("*"))))
-        if not first:
-            continue
-        check(f"{label}: ... saving goes on: a toggle then writes a new trust.toml",
-              s.get("toggled") == {"origin": PUBLIC_ORIGIN, "trusted": True} and bool(s.get("file")),
-              (s.get("toggled"), trusted_origins(data)))
-        s2 = launch(data)
-        check(f"{label}: ... the next launch says nothing, sets nothing more aside, and reads the new file",
-              s2["damaged"] == [] and s2["notices"] == [] and len(kept_trust(data)) == 1 and tr(s2.get("e1")) == "trusted",
-              (s2["damaged"], s2["notices"], kept_trust(data), s2.get("e1")))
-
-
-def scenario_trust_hold():
-    """T9, D130, D121: a click just after a change can't trust. Run 1, with
-    the shield's clock stopped and moved only by the `clock` step: e1
-    (public.test) is shown; a real click on its shield at once is held
-    (trust-held, nothing trusted, no trust.toml), and so is one 499 ms
-    after the change; one 500 ms after it trusts. The click focusing e3
-    (the same origin, another address) is a change, and a click on the
-    shield at once untrusts: untrusting is never held; trusting again at
-    once is held. A local file has nothing to trust: its shield is greyed
-    out, and a toggle there changes nothing (D121). Run 2, on the real
-    clock: a page that changes its own address every 400 ms (pushState)
-    can't be trusted by any of eight clicks over about 3 s. Every toggle
-    acts on the origin of the address the bar last confirmed. Run 3
-    (D130, D140's spirit): the user's own editing of the field and a notice
-    their click hides (the shield's own click included) don't hold the
-    shield; a notice appearing does; a change the bar hasn't confirmed
-    holds every click until it does, and the hold runs from then."""
-    reset_server_log()
-    label = "trust hold"
-    data = WORK / f"trust-hold-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", TRUST_A, "page"), ("e3", TRUST_B, "page")),
-                      ("e6", ("e5", file_page(), "page"), None)])
-    seen = {}
-
-    def click_shield(d, wid, what):
-        """A real click on the shield, where the bar's page says it is;
-        returns the time of the click and whether the shield was found."""
-        items = d.rects(what)
-        rect = next((r for ub, (r, v) in (items or {}).items()
-                     if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
-        t = time.time()
-        if not (isinstance(rect, list) and len(rect) == 4):
-            return t, False
-        bar = last_bar_rect(events(CURRENT.get("log")))
-        x, y = int(bar[0] + rect[0] + rect[2] / 2), int(bar[1] + rect[1] + rect[3] / 2)
-        xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
-        xdo("mousemove", "--window", wid, "600", "500")
-        return t, True
-
-    def toggled(t):
-        """The bar's toggle-trust handled after `t`, then what it did: the
-        detail of a trust-changed or trust-held after it, or None for
-        neither, decided once a later step (bar-rects) has been answered."""
-        msg = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust",
-                     "the shield's toggle-trust", after=t)
-        if not msg:
-            return "no toggle"
-        d = TrustDrive.last
-        d.rects(f"after the toggle at {msg['t']}")
-        ev = events(CURRENT.get("log"))
-        out = [(e["event"], e["detail"]) for e in ev if e["event"] in ("trust-changed", "trust-held") and e["t"] >= msg["t"]]
-        return out[0] if len(out) == 1 else out
-
-    def drive(st):
-        d = TrustDrive.last = TrustDrive(st)
-        wid = window_id()
-        if not (wid and bar_ready()):
-            return
-        t = d.select("e2", ["e1", "e3"])
-        if t is None:
-            return
-        seen["a"] = d.address(TRUST_A, t, "the bar to show e1")
-        t, seen["found"] = click_shield(d, wid, "e1, at the change")
-        seen["at once"] = toggled(t)
-        seen["file after held"] = (data / "trust.toml").exists()
-        st.send("clock", 499)
-        t, _ = click_shield(d, wid, "e1, 499 ms after the change")
-        seen["499"] = toggled(t)
-        st.send("clock", 1)
-        t, _ = click_shield(d, wid, "e1, 500 ms after the change")
-        seen["500"] = toggled(t)
-        # A change: the focus to e3, by a click; the clock stays stopped.
-        t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
-        if logged(is_event("focus", page="e3"), "the click to focus e3", after=t):
-            seen["b"] = d.address(TRUST_B, t, "the bar to show e3")
-            t, _ = click_shield(d, wid, "e3, at the change")
-            seen["untrust at once"] = toggled(t)
-            t, _ = click_shield(d, wid, "e3, again at once")
-            seen["retrust at once"] = toggled(t)
-        t = d.select("e6", ["e5"])
-        if t is None:
-            return
-        f = logged(lambda e: e["event"] == "address" and e["detail"]["url"].startswith("file:")
-                   and e["detail"]["loading"] is False, "the bar to show the file page", after=t)
-        if f and bar_ran(f):
-            seen["file"] = f["detail"]
-            seen["file shield"] = d.rects("the file page")
-            d.past_hold()
-            seen["file toggle"] = toggled(st.send("bar", TOGGLE))
-        seen["file at end"] = trusted_origins(data)
-
-    ev1 = events(steps_run(None, drive, data_dir=data))
-    tr = lambda d: d.get("trust", MISSING) if isinstance(d, dict) else MISSING  # noqa: E731
-    check(f"{label}: control: e1 was shown untrusted", tr(seen.get("a")) == "untrusted", seen.get("a"))
-    # D130: a click toggles only the site the bar last showed.
-    acted, last_shown, wrong = 0, None, []
-    for e in ev1:
-        if e["event"] == "address":
-            last_shown = e["detail"]["url"]
-        elif e["event"] in ("trust-changed", "trust-held"):
-            acted += 1
-            shown_origin = urllib.parse.urlsplit(last_shown or "")
-            if e["detail"]["origin"] != f"{shown_origin.scheme}://{shown_origin.netloc}":
-                wrong.append((e["detail"], last_shown))
-    check(f"{label}: every toggle acts on the origin of the address last shown in the bar", acted >= 5 and wrong == [],
-          (acted, wrong))
-    check(f"{label}: control: the shield was found and clicked", seen.get("found") is True, seen.get("found"))
-    check(f"{label}: a click at the change doesn't trust, and says why (trust-held)",
-          seen.get("at once") == ("trust-held", {"origin": PUBLIC_ORIGIN}), seen.get("at once"))
-    check(f"{label}: ... and writes nothing", seen.get("file after held") is False, seen.get("file after held"))
-    check(f"{label}: a click 499 ms after the change is held too",
-          seen.get("499") == ("trust-held", {"origin": PUBLIC_ORIGIN}), seen.get("499"))
-    check(f"{label}: a click 500 ms after the change trusts",
-          seen.get("500") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True}), seen.get("500"))
-    check(f"{label}: control: e3, the same origin, was shown trusted", tr(seen.get("b")) == "trusted", seen.get("b"))
-    check(f"{label}: untrusting at once after a change is never held",
-          seen.get("untrust at once") == ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": False}),
-          seen.get("untrust at once"))
-    check(f"{label}: ... but trusting again at once is",
-          seen.get("retrust at once") == ("trust-held", {"origin": PUBLIC_ORIGIN}), seen.get("retrust at once"))
-    check(f"{label}: a local file has nothing to trust (address trust null)",
-          seen.get("file") is not None and tr(seen.get("file")) is None, seen.get("file"))
-    check(f"{label}: ... its shield is greyed out, not hidden (D121)",
-          shield_shown(seen.get("file shield")) == "none", seen.get("file shield"))
-    check(f"{label}: ... and a toggle there changes nothing",
-          seen.get("file toggle") == [] and seen.get("file at end") == [], (seen.get("file toggle"), seen.get("file at end")))
-
-    # Run 3 (D130, D140's spirit): only changes the user didn't make hold
-    # the shield, from when the bar confirms it drew them. The user's own
-    # editing of the field, and a notice their click hides, the shield's
-    # own click included, don't. A notice appearing does; and a change the
-    # bar hasn't confirmed holds every click until it does.
-    data = WORK / f"trust-hold-field-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", TRUST_A, "page"), None)])
-    s3 = {}
-    refused = {"type": "navigate", "input": "javascript:alert(1)"}
-
-    def notice_shown(st, t, what):
-        """Waits for a state with a notice to be sent and run; returns its
-        address event, or None."""
-        n = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], what, after=t)
-        return n if n and bar_ran(n) else None
-
-    def drive3(st):
-        d = TrustDrive(st)
-        wid = window_id()
-        if not (wid and bar_ready()):
-            return
-        t = d.select("e2", ["e1"])
-        if t is None or not d.address(TRUST_A, t, "the bar to show e1", trust="untrusted"):
-            return
-        d.past_hold()
-        # The user's own editing: entering, typing, leaving. None holds.
-        click_field(wid)
-        s3["entering"] = toggled(st.send("bar", TOGGLE))
-        s3["untrust 1"] = toggled(st.send("bar", TOGGLE))
-        xdo("type", "--delay", "20", "x")  # --delay: input pacing, not a wait
-        s3["typing"] = toggled(st.send("bar", TOGGLE))
-        s3["untrust 2"] = toggled(st.send("bar", TOGGLE))
-        xdo("key", "Escape")
-        s3["leaving"] = toggled(st.send("bar", TOGGLE))
-        s3["untrust 3"] = toggled(st.send("bar", TOGGLE))
-        # A notice appearing holds; one the user's click (Menu) hides doesn't.
-        n = notice_shown(st, st.send("bar", refused), "the refusal's notice")
-        s3["notice seen"] = bool(n and bar_confirmed(n))
-        s3["notice"] = toggled(st.send("bar", TOGGLE))
-        d.past_hold()
-        menu = (d.rects("the bar with its notice") or {}).get("button#menu", (None,))[0]
-        if isinstance(menu, list) and len(menu) == 4:
-            bar = last_bar_rect(events(CURRENT.get("log")))
-            t = time.time()
-            xdo("mousemove", "--window", wid, str(int(bar[0] + menu[0] + menu[2] / 2)), str(int(bar[1] + menu[1] + menu[3] / 2)),
-                "click", "1")
-            s3["menu clicked"] = bool(logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "TogglePane",
-                                             "the click on Menu", after=t))
-            s3["notice hidden by the user"] = toggled(st.send("bar", TOGGLE))
-            s3["untrust 4"] = toggled(st.send("bar", TOGGLE))
-        # A notice the shield's own click hides: that click trusts.
-        n = notice_shown(st, st.send("bar", refused), "the refusal's notice again")
-        s3["notice again seen"] = bool(n and bar_confirmed(n))
-        d.past_hold()
-        t, s3["shield found"] = click_shield(d, wid, "the shield over a notice")
-        s3["shield over a notice"] = toggled(t)
-        s3["untrust 5"] = toggled(st.send("bar", TOGGLE))
-        # A change the bar hasn't confirmed holds every click, however long.
-        st.send("bar-acks", False)
-        n = notice_shown(st, st.send("bar", refused), "a notice the bar won't confirm")
-        s3["unconfirmed sent"] = bool(n)
-        d.past_hold()
-        d.past_hold()
-        s3["unconfirmed"] = toggled(st.send("bar", TOGGLE))
-        st.send("bar-acks", True)
-        r = handled(st, "bar", {"type": "ready"})
-        a = r and logged(lambda e: e["event"] == "address" and e["t"] >= r["t"], "the state sent on ready", after=r["t"])
-        s3["confirmed again"] = bool(a and bar_ran(a) and bar_confirmed(a))
-        s3["just confirmed"] = toggled(st.send("bar", TOGGLE))
-        d.past_hold()
-        s3["end"] = toggled(st.send("bar", TOGGLE))
-
-    ev3 = events(steps_run(None, drive3, data_dir=data))
-    held_a = ("trust-held", {"origin": PUBLIC_ORIGIN})
-    trusts = ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": True})
-    untrusts = ("trust-changed", {"origin": PUBLIC_ORIGIN, "trusted": False})
-    for key, what in [("entering", "entering the address field"), ("typing", "typing in it"), ("leaving", "leaving it")]:
-        check(f"{label}: the user's own editing doesn't hold the shield: a click just after {what} trusts", s3.get(key) == trusts,
-              s3.get(key))
-    for n in range(1, 6):
-        check(f"{label}: control: untrusting at once ({n})", s3.get(f"untrust {n}") == untrusts, s3.get(f"untrust {n}"))
-    check(f"{label}: control: the notice showed, and the bar confirmed it", s3.get("notice seen") is True, sorted(s3))
-    check(f"{label}: a click just after a notice appears doesn't trust", s3.get("notice") == held_a, s3.get("notice"))
-    check(f"{label}: control: Menu was clicked", s3.get("menu clicked") is True, sorted(s3))
-    check(f"{label}: a notice the user's click hides doesn't hold the shield", s3.get("notice hidden by the user") == trusts,
-          s3.get("notice hidden by the user"))
-    check(f"{label}: control: the notice showed again, and the shield was found",
-          s3.get("notice again seen") is True and s3.get("shield found") is True, sorted(s3))
-    check(f"{label}: the shield's own click over a notice trusts (the notice it hides is the user's doing)",
-          s3.get("shield over a notice") == trusts, s3.get("shield over a notice"))
-    check(f"{label}: control: a notice was sent whose confirmation was ignored", s3.get("unconfirmed sent") is True, sorted(s3))
-    check(f"{label}: until the bar confirms a change, no click trusts, even 1200 ms after it was sent",
-          s3.get("unconfirmed") == held_a, s3.get("unconfirmed"))
-    check(f"{label}: control: the bar confirmed the state sent when it was ready again", s3.get("confirmed again") is True,
-          sorted(s3))
-    check(f"{label}: the hold runs from the confirmation: a click at once is held", s3.get("just confirmed") == held_a,
-          s3.get("just confirmed"))
-    check(f"{label}: ... and one 500 ms after it trusts", s3.get("end") == trusts, s3.get("end"))
-    check(f"{label}: the bar sends no message of its own when the user edits the field (field-changed is gone)",
-          not any(e["event"] == "chrome-message" and e["detail"]["message"].startswith("FieldChanged") for e in ev3),
-          [e["detail"] for e in ev3 if e["event"] == "chrome-message" and "Field" in e["detail"]["message"]])
-
-    # Run 2, on the real clock: the page's own 400 ms changes.
-    push = "https://public.test:8443/trust-push"
-    data = WORK / f"trust-hold-push-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", push, "page"), None)])
-    s2 = {}
+    # Run 2: a relaunch starts untrusted.
+    r = {}
 
     def drive2(st):
-        d = TrustDrive.last = TrustDrive(st, clock=False)
-        wid = window_id()
-        if not (wid and bar_ready()):
+        if not (installed_after(0) and bar_ready()):
             return
-        t = d.select("e2", ["e1"])
+        addr = [e["detail"] for e in events(CURRENT.get("log")) if e["event"] == "address"]
+        r["empty"] = addr[-1] if addr else None
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if sel:
+            r["w9"] = settled_after("w9", sel["t"])
+            r["w3"] = settled_after("w3", sel["t"])
+    steps_run(None, drive2, data_dir=data, extra=hooks)
+    check(f"{label}: a relaunch after a run that ended trusted starts untrusted (address trust)",
+          tr(r.get("empty")) == "untrusted", r.get("empty"))
+    check(f"{label}: ... and its pages are blocked", blocked_ok(r.get("w9")) and blocked_ok(r.get("w3")),
+          (r.get("w9"), r.get("w3")))
+    check(f"{label}: ... the trust.toml is still untouched", file_stat(data / "trust.toml") == stat0
+          and trust_files(data) == ["trust.toml"], trust_files(data))
+
+
+def pair_page_url(origin, tag, open_url=""):
+    from urllib.parse import quote
+    return f"{origin}/pair-page?tag={tag}" + (f"&open={quote(open_url, safe='')}" if open_url else "")
+
+
+def pair_requests(kind, tag, after=0.0, before=None):
+    """The server's log entries (time, n) of a pair page's `kind` ("listed",
+    the tracker, or "unlisted") requests for the page tagged `tag`, between
+    `after` and `before`."""
+    path = {"listed": "/sub/ub-listed-tracker.json", "unlisted": "/sub/ub-unlisted.png"}[kind] + f"?tag={tag}&n="
+    return [(e["t"], int(e["path"][len(path):] or 0)) for e in server_log() if e["path"].startswith(path)
+            and e["t"] >= after and (before is None or e["t"] < before)]
+
+
+def held_page_url(origin, tag, gate):
+    return f"{origin}/held-page?tag={tag}&gate={gate}"
+
+
+def scenario_trust_switch_popups():
+    """D154: a pop-up follows the switch like any page. server.py's
+    /pair-page (e1, public.test) opens a /blocklist-page (public.test) as
+    a pop-up on a click; the pop-up's row is shown at once (D126).
+    Untrusted (at launch): the pop-up is blocked, and so is its opener.
+    Flipped to trusted with the pop-up's row on screen: the pop-up loads
+    again, unblocked; the opener, off screen, is ended and waits (asks for
+    nothing) until its row is selected, and then runs trusted. A pop-up it
+    opens then is unblocked. Flipped back: that pop-up, on screen, loads
+    again blocked."""
+    reset_server_log()
+    label = "trust switch pop-ups"
+    name = f"tsp-{time.time_ns()}"
+    write_lists(name)
+    opener = pair_page_url(PUBLIC_ORIGIN, "q1", blocklist_page("public.test", "q1p"))
+    s = {}
+
+    def click_open(st, what):
+        """Clicks the opener (e1, on screen) and waits for its pop-up to
+        settle; returns (the click's time, what reached the server)."""
+        wid = window_id()
+        if not wid:
+            return None, None
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        opened = wait_server(lambda p: p.startswith("/report/pair-opened?tag=q1&"), f"the opener to open {what}",
+                             after=t)
+        return t, (opened and settled_after("q1p", t, f"{what} to settle"))
+
+    def drive(st):
+        if not installed_after(0):
+            return
+        t = select_opener_and_click(st, "the opener")
         if t is None:
             return
-        if not logged(lambda e: e["event"] == "address" and e["detail"]["url"] == push + "?n=2", "the page's second pushState",
-                      after=t):
+        s["popup untrusted"] = settled_after("q1p", t, "the pop-up to settle, untrusted")
+        s["opener listed"] = pair_requests("listed", "q1")
+        s["opener unlisted"] = pair_requests("unlisted", "q1")
+        f = s["flip 1"] = flip(st, True)
+        if not f:
             return
-        s2["pushing"] = True
-        items = d.rects("the pushing page")
-        rect = next((r for ub, (r, v) in (items or {}).items()
-                     if isinstance(ub, str) and ub.startswith("shield ") and v is True), None)
-        if not (isinstance(rect, list) and len(rect) == 4):
+        s["popup trusted"] = settled_after("q1p", f["t"], "the pop-up, on screen, to load again trusted")
+        watch_on(f["t"], 1.5)  # the opener asks for nothing while it waits
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
             return
-        bar = last_bar_rect(events(CURRENT.get("log")))
-        x, y = int(bar[0] + rect[0] + rect[2] / 2), int(bar[1] + rect[1] + rect[3] / 2)
-        t0 = s2["t0"] = time.time()
-        for i in range(8):
-            # The subject, not a wait: eight clicks spread over about 3 s
-            # of the page changing its address, at no fixed phase of it.
-            watch_on(t0, 0.37 * i)
-            xdo("mousemove", "--window", wid, str(x), str(y), "click", "1")
-        s2["t1"] = time.time()
-        s2["toggles"] = wait_until(
-            lambda: len([e for e in events(CURRENT.get("log")) if e["event"] == "chrome-message"
-                         and e["detail"]["message"] == "ToggleTrust" and e["t"] >= t0]) >= 8,
-            "the eight clicks to arrive", files=[CURRENT.get("log")], alive=CURRENT.get("proc"))
-        d.rects("after the clicks")
+        s["t select"] = sel["t"]
+        s["opener ready"] = wait_server(lambda p: p.startswith("/report/pair-ready?tag=q1&"),
+                                        "the opener to run again, its row selected", after=sel["t"])
+        if not s["opener ready"]:
+            return
+        watch_on(s["opener ready"]["t"], 1.0)  # ten of its rounds of requests
+        s["opener listed trusted"] = pair_requests("listed", "q1", after=s["opener ready"]["t"])
+        t, s["popup 2"] = click_open(st, "a pop-up, trusted")
+        f2 = s["flip 2"] = flip(st, False)
+        if f2:
+            s["popup 2 again"] = settled_after("q1p", f2["t"], "the second pop-up, on screen, to load again untrusted")
 
-    ev = events(steps_run(None, drive2, data_dir=data))
-    t0, t1 = s2.get("t0"), s2.get("t1")
-    span = [e for e in ev if t0 and e["t"] >= t0]
-    clicks = [e for e in span if e["event"] == "chrome-message" and e["detail"]["message"] == "ToggleTrust"]
-    held = [e for e in span if e["event"] == "trust-held"]
-    changed = [e["detail"] for e in span if e["event"] == "trust-changed"]
-    pushes = [e for e in span if e["event"] == "address" and e["detail"]["url"].startswith(push + "?n=") and t1 and e["t"] <= t1]
-    check(f"{label}: control: the page changes its own address (pushState)", s2.get("pushing") is True, sorted(s2))
-    check(f"{label}: control: all eight clicks arrived, while the address kept changing",
-          len(clicks) == 8 and len(pushes) >= 6, (len(clicks), len(pushes)))
-    check(f"{label}: a page that changes its address every 400 ms can't be trusted: every click is held",
-          changed == [] and len(held) == 8 and trusted_origins(data) is None, (changed, len(held), trusted_origins(data)))
+    steps_run(None, drive, data_dir=popup_rows_data(opener), extra={"UB_TEST_LIST_BASE": list_base(name)})
+    check(f"{label}: untrusted, a pop-up is blocked from its first request (the guard still holds)",
+          blocked_ok(s.get("popup untrusted")), s.get("popup untrusted"))
+    check(f"{label}: ... and so is its opener (its listed requests never reach the server; its unlisted ones do)",
+          s.get("opener listed") == [] and bool(s.get("opener unlisted")),
+          ((s.get("opener listed") or [])[:3], len(s.get("opener unlisted") or [])))
+    f = s.get("flip 1")
+    check(f"{label}: flipped to trusted, the pop-up, on screen, loads again unblocked",
+          bool(f) and unblocked_ok(s.get("popup trusted")), s.get("popup trusted"))
+    sel = s.get("t select")
+    check(f"{label}: ... its opener, off screen, asks for nothing while it waits (from 0.3 s after the flip)",
+          bool(f) and bool(sel) and [p for p in paths_between(f["t"] + 0.3, sel) if "tag=q1&" in p] == [],
+          f and sel and [p for p in paths_between(f["t"] + 0.3, sel) if "tag=q1&" in p][:5])
+    check(f"{label}: ... and runs trusted once its row is selected (its listed requests reach the server)",
+          bool(s.get("opener listed trusted")), (s.get("opener listed trusted") or [])[:3])
+    check(f"{label}: a pop-up opened from a page while trusted is unblocked", unblocked_ok(s.get("popup 2")),
+          s.get("popup 2"))
+    check(f"{label}: flipped back, that pop-up, on screen, loads again blocked",
+          bool(s.get("flip 2")) and blocked_ok(s.get("popup 2 again")), s.get("popup 2 again"))
+
+
+def paths_between(a, b=None):
+    """The paths the server was asked for between `a` and `b`."""
+    return [e["path"] for e in server_log() if e["t"] >= a and (b is None or e["t"] < b)]
+
+
+def scenario_trust_switch_loads():
+    """D154: flipping the switch ends every web page, whatever it is doing.
+
+    Part 1, a running page: trusted, a /pair-page (public.test, e1), which
+    asks for a listed tracker every 100 ms, reaches the server with them.
+    Flipped to untrusted, the old page's view is dropped: from a moment
+    after it stopped, no listed request of that page reaches the server;
+    the page loads again and runs blocked.
+
+    Part 2, a page mid-load: trusted, a /held-page is typed into e1 (its
+    response answered, its body held, so it hasn't committed). Flipped to
+    untrusted, then the body let go: none of that page's listed requests
+    ever reaches the server, and the page, loaded again, is blocked.
+
+    Part 3, a download under way (Linux): a slow download, part way, goes
+    on through a flip that ends the page that started it, and finishes
+    whole."""
+    reset_server_log()
+    DL_SEEN.clear()
+    label = "trust switch loads"
+    name = f"tsl-{time.time_ns()}"
+    write_lists(name)
+    home, folder = downloads_home()
+    gate = f"tsl-{time.time_ns()}"
+    s = {}
+
+    def drive(st):
+        try:
+            if not (installed_after(0) and bar_ready()):
+                return
+            if not flip(st, True):
+                return
+            # Part 1.
+            t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(PUBLIC_ORIGIN, "m1")})
+            first = t and wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=m1&"),
+                                      "the trusted page's listed requests to reach the server", after=t["t"])
+            if not first:
+                return
+            s["m1 listed before"] = bool(first)
+            f = s["flip 1"] = flip(st, False)
+            if not f:
+                return
+            stopped = logged(is_event("entry-stopped", entry="e1"), "e1's view to be dropped", after=f["t"])
+            again = wait_server(lambda p: p.startswith("/report/pair-ready?tag=m1&"), "e1 to run again, untrusted",
+                                after=f["t"])
+            if not (stopped and again):
+                return
+            s["stopped"] = stopped["t"]
+            watch_on(again["t"], 1.5)  # fifteen of the new page's rounds, and the old one's had it gone on
+            s["end 1"] = time.time()
+            s["m1 listed after"] = pair_requests("listed", "m1", after=stopped["t"])
+            s["m1 unlisted after"] = pair_requests("unlisted", "m1", after=again["t"])
+            # Part 2.
+            if not flip(st, True):
+                return
+            t = handled(st, "bar", {"type": "navigate", "input": held_page_url(PUBLIC_ORIGIN, "m2", gate)})
+            s["answered"] = t and wait_server(lambda p: p == "/held-page-answered?tag=m2",
+                                              "the held page to be answered, its body held", after=t["t"])
+            if not s["answered"]:
+                return
+            s["committed before"] = commits(CURRENT["log"], lambda u: "tag=m2" in u)
+            f2 = s["flip 2"] = flip(st, False)
+            if not f2:
+                return
+            direct_get(f"http://127.0.0.1:8080/release/{gate}")
+            s["m2"] = settled_after("m2", f2["t"], "the held page, loaded again, to settle")
+            watch_on(time.time(), 0.5)  # the old load's requests, had its body reached a page
+            s["m2 all"] = reached_after("m2", 0)
+            # Part 3.
+            t = st.send("bar", {"type": "navigate", "input": dl_url("slow", "flip.bin", SLOW, "F", first=SLOW_FIRST,
+                                                                   gate="flip")})
+            part = s["part"] = dl_latest(lambda i: i.get("name") == "flip.bin" and i.get("state") == "running"
+                                         and isinstance(i.get("received"), int) and i["received"] > 0,
+                                         "the download to be running, part way", after=t)
+            if not part:
+                return
+            f3 = s["flip 3"] = flip(st, True)
+            s["dl stopped"] = f3 and logged(is_event("entry-stopped", entry="e1"),
+                                            "the page that started the download to be ended", after=f3["t"])
+            direct_get("https://public.test:8443/dl/release?gate=flip")
+            s["dl end"] = dl_latest(lambda i: i.get("id") == part.get("id") and i.get("state") != "running",
+                                    "the download to end")
+        finally:
+            direct_get(f"http://127.0.0.1:8080/release/{gate}")
+            direct_get("https://public.test:8443/dl/release?gate=flip")
+
+    steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "HOME": str(home)})
+    check(f"{label}: control: trusted, a running page's listed requests reach the server",
+          s.get("m1 listed before") is True, sorted(s))
+    st_t = s.get("stopped")
+    late = st_t and [x for x in (s.get("m1 listed after") or []) if x[0] >= st_t + 0.3]
+    check(f"{label}: flipped to untrusted, the running page's view is dropped (entry-stopped)", bool(st_t), sorted(s))
+    print(f"     (reported, not checked) listed requests of the old page reaching the server in the 0.3 s after its "
+          f"view was dropped: {len(s.get('m1 listed after') or []) - len(late or [])}")
+    check(f"{label}: ... from 0.3 s after, none of its listed requests reaches the server (it sends nothing more under "
+          "the old setting)", bool(st_t) and late == [], (late or [])[:5])
+    check(f"{label}: ... and the page, loaded again, runs (its unlisted requests reach the server)",
+          bool(s.get("m1 unlisted after")), len(s.get("m1 unlisted after") or []))
+    check(f"{label}: control: the held page was answered and not committed when the switch flipped",
+          bool(s.get("answered")) and s.get("committed before") == [] and bool(s.get("flip 2")),
+          (s.get("answered"), s.get("committed before")))
+    check(f"{label}: a page mid-load at the flip sends nothing under the old setting: none of its listed requests "
+          "ever reaches the server", s.get("m2 all") is not None and not (LISTED & s["m2 all"]), s.get("m2 all"))
+    check(f"{label}: ... and, loaded again, it is blocked", blocked_ok(s.get("m2")), s.get("m2"))
+    part = s.get("part") or {}
+    check(f"{label}: control: the download was running, part way, when the switch flipped",
+          0 < (part.get("received") or 0) < SLOW and bool(s.get("flip 3")), part)
+    check(f"{label}: control: the flip ended the page that started it", bool(s.get("dl stopped")), s.get("dl stopped"))
+    end = s.get("dl end") or {}
+    check(f"{label}: a download under way survives a flip: it finishes, whole",
+          end.get("state") == "finished" and end.get("received") == SLOW
+          and file_text(folder / "flip.bin") == dl_body("F", SLOW), end)
 
 
 # ------------------------------------------- M4, T8: lifecycle triggers (D108)
@@ -10689,9 +10432,10 @@ def scenario_anchoring():
 #            number, or null.
 #   blocklist-installed {rules}  a rule set converted from the lists, and
 #            accepted by WebKit, is in force from now on: every page load
-#            on an untrusted site (level 3) that starts after this event,
-#            in a new view or one that already exists, is blocked by it,
-#            alongside the local-network guard's rules. `rules` is the
+#            in a web view made after this event while the browser is
+#            untrusted is blocked by it, alongside the local-network
+#            guard's rules; a view made before keeps the rules it was made
+#            with (D154: no rule changes inside a living view). `rules` is the
 #            number of rules converted from the lists (an integer > 0).
 #            Logged at first launch once the lists are ready, after each
 #            later compile WebKit accepts, and at a launch that has a rule
@@ -10711,10 +10455,8 @@ def scenario_anchoring():
 #            other reasons (a failed download, say) may be logged too;
 #            these scenarios don't read them. `error` is free text.
 #
-# A trusted site (level 2, trust.toml, D106) is not blocked: a page load
-# whose page's origin is trusted when the load starts has the
-# local-network guard's rules and none of the lists'. Toggling trust
-# reloads nothing (T9); the page's next load follows the new state.
+# While the browser is trusted (the switch, D154) a web view is made with
+# the local-network guard's rules and none of the lists'.
 #
 # What the user sees when the lists outgrow WebKit's 150,000-rule cap is
 # an open question, not decided here: no scenario exercises it.
@@ -10989,24 +10731,22 @@ def no_real_requests(real, label, after=0.0):
 
 
 def scenario_blocklists():
-    """T10 (D102, D103, D107): at first launch, with UB_TEST_LIST_BASE
+    """T10 (D102, D103), with D154: at first launch, with UB_TEST_LIST_BASE
     pointing at the test server, the browser asks for both lists by itself,
     with its own networking (not a web view's: no WebKit User-Agent), and
-    installs the rules converted from them. On an untrusted page
-    (public.test) the listed ad (two EasyList filters, one by domain, one
-    by path) and the listed tracker (EasyPrivacy, as a script and as a
-    fetch) never reach the server; the unlisted request and the one an
-    EasyList exception (@@) allows do; the local-network guard still
-    refuses the page's request to localhost. Once the user trusts
-    public.test (the shield's toggle), its next load isn't blocked (the
-    guard still holds); untrusted again, it is. The compile ran in a
-    helper process, gone afterwards.
+    installs the rules converted from them. Untrusted (the switch at
+    launch), on a page (public.test) the listed ad (two EasyList filters,
+    one by domain, one by path) and the listed tracker (EasyPrivacy, as a
+    script and as a fetch) never reach the server; the unlisted request and
+    the one an EasyList exception (@@) allows do; the local-network guard
+    still refuses the page's request to localhost. The compile ran in a
+    helper process, gone afterwards. (Trust is the switch's, scenario
+    trust-switch.)
 
-    Run 2, a relaunch on the same data folder, with public.test trusted in
-    trust.toml and the list server holding any new download: the first
-    page, on another origin (LONG_HOST, untrusted), loaded at start, is
-    blocked by the rules kept from run 1; the trusted public.test page
-    isn't. No request goes to the real list hosts in either run."""
+    Run 2, a relaunch on the same data folder, with the list server holding
+    any new download: the first page (LONG_HOST), loaded at start, is
+    blocked by the rules kept from run 1. No request goes to the real list
+    hosts in either run."""
     reset_server_log()
     label = "blocklists"
     name = f"bl-{time.time_ns()}"
@@ -11017,23 +10757,11 @@ def scenario_blocklists():
     s = {}
     with RealListHosts() as real:
         def drive(st):
-            d = TrustDrive(st)
             s["asked"] = wait_lists_asked(name)
             s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
             if not bar_ready():
                 return
-            t, s["u1"] = blocklist_load(st, public("u1"), "u1")
-            if s["u1"] is None or not d.address(public("u1"), t, "the bar to show the untrusted page"):
-                return
-            s["trust"] = d.toggle(PUBLIC_ORIGIN, True)
-            if not s["trust"]:
-                return
-            t, s["t1"] = blocklist_load(st, public("t1"), "t1")
-            if s["t1"] is None or not d.address(public("t1"), t, "the bar to show the trusted page"):
-                return
-            s["untrust"] = d.toggle(PUBLIC_ORIGIN, False)
-            if s["untrust"]:
-                _, s["u2"] = blocklist_load(st, public("u2"), "u2")
+            _, s["u1"] = blocklist_load(st, public("u1"), "u1")
             s["helpers"] = helpers_gone(CURRENT.get("log"))
         steps_run(None, drive, data_dir=data, extra=hooks)
         asked = s.get("asked") or []
@@ -11045,20 +10773,15 @@ def scenario_blocklists():
         check(f"{label}: the rules converted from the lists are installed (blocklist-installed, rules > 0)",
               bool(inst) and isinstance(inst["detail"]["rules"], int) and inst["detail"]["rules"] > 0,
               inst and inst["detail"])
-        check(f"{label}: on an untrusted page, the listed ad and tracker never reach the server; the unlisted "
+        check(f"{label}: untrusted, the listed ad and tracker never reach the server; the unlisted "
               "request and the exception do; the local-network guard still holds",
               blocked_ok(s.get("u1"), allowed=("unlisted", "excepted", "second")), s.get("u1"))
-        check(f"{label}: once the site is trusted, its next load isn't blocked (the guard still holds)",
-              unblocked_ok(s.get("t1")), (s.get("trust"), s.get("t1")))
-        check(f"{label}: untrusted again, its next load is blocked again",
-              blocked_ok(s.get("u2")), (s.get("untrust"), s.get("u2")))
         check(f"{label}: the compile ran in a helper process, reaped and gone once it was done (D137)",
               helpers_ok(s.get("helpers", ([], None, None))), s.get("helpers"))
         no_real_requests(real, f"{label}, run 1")
 
-        # Run 2: a relaunch. public.test is trusted in the file; a new
-        # download, if one is made, is held, so it can't be what blocks.
-        (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{PUBLIC_ORIGIN}"]\n')
+        # Run 2: a relaunch. A new download, if one is made, is held, so it
+        # can't be what blocks.
         write_lists(name, hold=True)
         r = {}
         long_page = blocklist_page(LONG_HOST, "r1")
@@ -11066,16 +10789,24 @@ def scenario_blocklists():
         def drive2(st):
             try:
                 r["r1"] = settled_page("r1")
-                if bar_ready():
-                    _, r["r2"] = blocklist_load(st, public("r2"), "r2")
             finally:
                 release_lists(name)
         steps_run(long_page, drive2, data_dir=data, extra=hooks)
-        check(f"{label}: after a relaunch, the first page (loaded at start, an untrusted origin) is blocked "
-              "by the rules kept from the first launch", blocked_ok(r.get("r1")), r.get("r1"))
-        check(f"{label}: after a relaunch, a site trusted in trust.toml isn't blocked (the guard still holds)",
-              unblocked_ok(r.get("r2")), r.get("r2"))
+        check(f"{label}: after a relaunch, the first page (loaded at start) is blocked by the rules kept from the "
+              "first launch", blocked_ok(r.get("r1")), r.get("r1"))
         no_real_requests(real, f"{label}, run 2")
+
+
+def blocklist_load_new(st, url, tag):
+    """Loads `url` (a /blocklist-page) in a new view: the pane's New makes a
+    launcher, and the address typed there replaces it with a web page in
+    its row, a view made now. Waits for the page to report that every
+    request settled. Returns (the time of the navigate, the names that
+    reached the server), or (time, None)."""
+    new = handled(st, "pane", {"type": "new"})
+    if not (new and logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=new["t"])):
+        return None, None
+    return blocklist_load(st, url, tag)
 
 
 def scenario_blocklists_first_launch():
@@ -11083,8 +10814,10 @@ def scenario_blocklists_first_launch():
     The list server holds both lists' responses. While it does, the
     browser has asked for them (at launch, by itself) but installed
     nothing, and a page's listed requests reach the server (the guard
-    still holds). Once the server answers, the rules are installed, and
-    the same view's next load is blocked."""
+    still holds). Once the server answers, the rules are installed: a
+    view made from then on is blocked, while the view made before keeps
+    the rules it was made with, none of the lists' (D154: no rule changes
+    inside a living view)."""
     reset_server_log()
     label = "blocklists first launch"
     name = f"fl-{time.time_ns()}"
@@ -11105,6 +10838,7 @@ def scenario_blocklists_first_launch():
                                         "the block rules to be installed once the lists arrive", after=t)
                 if s["installed"]:
                     _, s["w2"] = blocklist_load(st, blocklist_page("public.test", "w2"), "w2")
+                    _, s["w3"] = blocklist_load_new(st, blocklist_page("public.test", "w3"), "w3")
             finally:
                 release_lists(name)
         steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
@@ -11116,7 +10850,9 @@ def scenario_blocklists_first_launch():
               unblocked_ok(s.get("w1")), s.get("w1"))
         check(f"{label}: once the lists arrive, the rules are installed", bool(s.get("installed")),
               s.get("installed"))
-        check(f"{label}: ... and the same view's next load is blocked", blocked_ok(s.get("w2")), s.get("w2"))
+        check(f"{label}: ... the view made before them keeps its rules: its next load isn't blocked by the lists "
+              "(D154)", unblocked_ok(s.get("w2")), s.get("w2"))
+        check(f"{label}: ... and a view made once they are in force is blocked", blocked_ok(s.get("w3")), s.get("w3"))
         no_real_requests(real, label)
 
 
@@ -11135,11 +10871,12 @@ def scenario_blocklists_failures():
     (the blocklists-fetch step), each list set adding SECOND_FILTER:
     one with the crash line (helper-crashed), one with a line that makes
     WebKit refuse the set (UB_TEST_RULES_REFUSE_ON; refused), and one
-    whose lists give no rules (empty). After each, the first rules still
-    block, and the second set's new filter doesn't. Last, a good second
-    set is installed and blocks its new filter too (the control that a
-    fetch does swap rules in). After every compile its helper is reaped
-    and gone, and no helper is left under the browser."""
+    whose lists give no rules (empty). After each, a view made then (D154:
+    a view takes its rules when it is made) is blocked by the first rules,
+    and not by the second set's new filter. Last, a good second set is
+    installed, and a view made then is blocked by its new filter too (the
+    control that a fetch does swap rules in). After every compile its
+    helper is reaped and gone, and no helper is left under the browser."""
     reset_server_log()
     label = "blocklists failures"
     with RealListHosts() as real:
@@ -11173,7 +10910,7 @@ def scenario_blocklists_failures():
         def fetch_again(st, key, easylist, easyprivacy, reason):
             """Serves new lists, sends blocklists-fetch, and waits for the
             outcome: blocklist-kept with `reason`, or (reason None)
-            blocklist-installed. Then the page is loaded again."""
+            blocklist-installed. Then the page is loaded in a new view."""
             write_lists(name, easylist=easylist, easyprivacy=easyprivacy)
             t = st.send("blocklists-fetch")
             r[key + " asked"] = wait_lists_asked(name, after=t, what=f"the lists to be fetched again ({key})")
@@ -11183,7 +10920,7 @@ def scenario_blocklists_failures():
                 is_event("blocklist-kept", reason=reason)
             r[key + " outcome"] = logged(want, f"the outcome of the {key} fetch", after=t)
             r[key + " helpers"] = helpers_gone(CURRENT.get("log"), after=t)
-            _, r[key] = blocklist_load(st, public(key), key)
+            _, r[key] = blocklist_load_new(st, public(key), key)
             return bool(r[key + " outcome"])
 
         def drive2(st):
@@ -11286,11 +11023,6 @@ def scenario_blocklists_real_host():
 #            (blocklist-kept {reason: "download-failed"}), and the rules in
 #            force stay. A redirect from HTTPS to plain HTTP is refused the
 #            same way, and the HTTP copy is never asked for.
-#   Within one view, a page change never unblocks an untrusted page (D149,
-#            as D151 changed it): for every page change (an address typed or
-#            a saved row, a link, script, back/forward, redirect or POST)
-#            blocking goes on at once and comes off at the new page's commit.
-#            No page is asked for twice (scenario blocklists-navigation).
 #   At a relaunch, a kept set recorded with more rules than WebKit's
 #            150,000 isn't used (nothing is installed at launch; the lists
 #            are downloaded as at a first launch).
@@ -11298,8 +11030,6 @@ def scenario_blocklists_real_host():
 
 HANG_MARK = "ubhelperhangmark"
 HANG_HOOKS = {**LIST_HOOKS, "UB_TEST_HELPER_HANG_ON": HANG_MARK}
-OTHER_ORIGIN = "https://other.test:8443"
-SAME_SITE_ORIGIN = f"https://{LONG_HOST}:8443"   # another origin of public.test's site
 
 
 def installed_after(t):
@@ -11439,701 +11169,6 @@ def scenario_blocklists_limits():
         no_real_requests(real, label)
 
 
-def scenario_blocklists_navigation():
-    """T10 review 1, item 4, and D149 (A, narrowed): within one view, a page
-    change that changes the trust level never unblocks an untrusted page.
-
-    other.test and LONG_HOST (another origin of public.test's site) are
-    trusted in trust.toml; public.test isn't. The old pages are
-    server.py's /beacon-page, which asks other.test for a listed tracker
-    and an unlisted image every 100 ms.
-
-    Every page change (D151, changing D149): an address typed in the bar
-    (as a saved row selected), a link, a server redirect, a page's script:
-    blocking goes on at once and comes off only when the new page commits;
-    no page is ended first. The old untrusted page's listed
-    requests never reach the server; a trusted new page (a /beacon-page,
-    which keeps asking) may lose its first listed requests, but its later
-    ones reach the server (accepted, D149: no automatic retry); and an
-    untrusted new page (/blocklist-page, from a trusted old page) is
-    blocked.
-
-    Within a trust level (a redirect by a trusted site back to an untrusted
-    one, which never commits there; a trusted address that never commits,
-    a 204): the untrusted page goes on running, and its listed requests
-    never reach the server.
-
-    No page is ever asked for twice: each new page's document is requested
-    once.
-
-    A refresh of the rules during a navigation (new lists put in force while
-    an untrusted page's link to a trusted site is still waiting for its 2 s
-    answer) judges by the page that last committed: the untrusted page stays
-    blocked until the new page commits.
-
-    Back from a trusted page to an untrusted one (reached by a link from
-    it): the untrusted page is blocked from its first request after the
-    back, whether WebKit would have woken it from its page cache or loads it
-    again (the page cache is off, review round 3)."""
-    reset_server_log()
-    label = "blocklists navigation"
-    name = f"bn-{time.time_ns()}"
-    write_lists(name)
-    data = WORK / f"blocklists-nav-{time.time_ns()}"
-    data.mkdir()
-    (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}", "{SAME_SITE_ORIGIN}"]\n')
-    from urllib.parse import quote
-    pub = "https://public.test:8443"
-    page = lambda origin, tag: f"{origin}/blocklist-page?tag={tag}d"  # noqa: E731
-    beacon = lambda origin, tag: f"{origin}/beacon-page?tag={tag}d&go=%23stay"  # noqa: E731
-    # (what, tag, the old page's origin, where it goes, typed?, kind): "to trusted" or "to untrusted"
-    # (switched at the commit), "same" (within a trust level)
-    cases = [
-        ("an address of a trusted site typed in the bar", "n4", pub, lambda t: beacon(OTHER_ORIGIN, t), True,
-         "to trusted"),
-        ("an address of a trusted origin of the same site typed in the bar", "n5", pub,
-         lambda t: beacon(SAME_SITE_ORIGIN, t), True, "to trusted"),
-        ("a link to a trusted site", "n1", pub, lambda t: beacon(OTHER_ORIGIN, t), False, "to trusted"),
-        ("a link to a trusted origin of the same site", "n6", pub, lambda t: beacon(SAME_SITE_ORIGIN, t), False,
-         "to trusted"),
-        ("a server redirect from the untrusted site to a trusted one", "n7", pub,
-         lambda t: f"{pub}/redirect?to=" + quote(beacon(OTHER_ORIGIN, t), safe=""), False, "to trusted"),
-        ("a link from a trusted site to an untrusted one", "n8", OTHER_ORIGIN, lambda t: page(pub, t), False,
-         "to untrusted"),
-        ("a redirect by a trusted site back to an untrusted one", "n2", pub,
-         lambda t: f"{OTHER_ORIGIN}/redirect?to=" + quote(f"{pub}/slow?tag={t}d", safe=""), False, "same"),
-        ("a load of a trusted address that never commits (204)", "n3", pub,
-         lambda t: f"{OTHER_ORIGIN}/no-content?tag={t}d", False, "same"),
-        ("a load of a trusted address whose connection is refused", "n9", pub,
-         lambda t: f"https://other.test:9/refused?tag={t}d", False, "same"),
-    ]
-    r = {}
-    with RealListHosts() as real:
-        def drive(st):
-            if not (installed_after(0) and bar_ready()):
-                return
-            for _what, tag, origin, go, typed, kind in cases:
-                link = "#stay" if typed else go(tag)
-                url = f"{origin}/beacon-page?tag={tag}&go=" + quote(link, safe="")
-                if not handled(st, "bar", {"type": "navigate", "input": url}):
-                    return
-                gone = wait_server(lambda p, tag=tag: p == f"/report/beacon-go?tag={tag}",
-                                   f"the page tagged {tag} to navigate")
-                if not gone or (typed and not handled(st, "bar", {"type": "navigate", "input": go(tag)})):
-                    return
-                got = {"go": gone["t"]}
-                if kind == "same":
-                    watch_on(gone["t"], 3.0)  # the 2 s /slow, its commit, and as long again after a 204
-                elif kind == "to trusted":
-                    arrived = wait_server(lambda p, tag=tag: p == f"/report/beacon-go?tag={tag}d",
-                                          f"the new trusted page tagged {tag}d to run")
-                    if not arrived:
-                        return
-                    watch_on(arrived["t"], 1.0)  # ten of its rounds of requests
-                else:
-                    settled = wait_server(lambda p, tag=tag: p == f"/report/blocklist-settled?tag={tag}d",
-                                          f"the new page tagged {tag}d to settle")
-                    if not settled:
-                        return
-                    watch_on(settled["t"], 0.5)  # the old page's requests already on their way, if any
-                    got["new"] = reached(tag + "d")
-                log = server_log()
-                docs = [e for e in log if e["path"].split("?")[0] in ("/blocklist-page", "/beacon-page", "/slow",
-                                                                       "/no-content")
-                        and f"tag={tag}d" in e["path"].split("&go=")[0]]
-                got["docs"] = [e["path"] for e in docs]
-                got["new asked"] = max((e["t"] for e in docs), default=None)
-                got["listed"] = [e["path"] for e in log if e["path"].startswith(f"/sub/ub-listed-tracker.json?tag={tag}&")]
-                got["new listed"] = [e["path"] for e in log
-                                     if e["path"].startswith(f"/sub/ub-listed-tracker.json?tag={tag}d&")]
-                got["unlisted"] = [(e["t"], e["path"]) for e in log if e["path"].startswith(f"/sub/ub-unlisted.png?tag={tag}&")]
-                r[tag] = got
-
-            # A refresh mid-navigation: new lists put in force while the link waits for /slow.
-            url = f"{pub}/beacon-page?tag=f1&go=" + quote(f"{OTHER_ORIGIN}/slow?tag=f1d", safe="")
-            if not handled(st, "bar", {"type": "navigate", "input": url}):
-                return
-            gone = wait_server(lambda p: p == "/report/beacon-go?tag=f1", "the page tagged f1 to navigate")
-            if not gone:
-                return
-            write_lists(name, easylist=EASYLIST + SECOND_FILTER)
-            st.send("blocklists-fetch")
-            r["f1 installed"] = logged(lambda e: e["event"] == "blocklist-installed", "new lists mid-navigation",
-                                       after=gone["t"])
-            watch_on(gone["t"], 3.0)  # the 2 s /slow and its commit
-            log = server_log()
-            slow = [e["t"] for e in log if e["path"] == "/slow?tag=f1d"]
-            r["f1"] = {
-                "installed in time": bool(r["f1 installed"]) and bool(slow) and r["f1 installed"]["t"] < slow[0] + 2.0,
-                "listed": [e["path"] for e in log if e["path"].startswith("/sub/ub-listed-tracker.json?tag=f1&")],
-            }
-
-            # Back from a trusted page to the untrusted page that linked to it.
-            url = f"{pub}/beacon-page?tag=b1&go=" + quote(page(OTHER_ORIGIN, "b1"), safe="")
-            if not handled(st, "bar", {"type": "navigate", "input": url}):
-                return
-            if not wait_server(lambda p: p == "/report/blocklist-settled?tag=b1d", "the trusted page b1d to settle"):
-                return
-            back = handled(st, "bar", {"type": "back"})
-            if not back:
-                return
-            watch_on(back["t"], 0.25)  # under the 300 ms before the page goes forward to b1d again
-            log = server_log()
-            r["b1"] = {
-                "listed after": [e["path"] for e in log if e["t"] > back["t"]
-                                 and e["path"].startswith("/sub/ub-listed-tracker.json?tag=b1&")],
-                "unlisted after": [e["path"] for e in log if e["t"] > back["t"]
-                                   and e["path"].startswith("/sub/ub-unlisted.png?tag=b1&")],
-            }
-        steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
-        for what, tag, origin, _go, _typed, kind in cases:
-            got = r.get(tag)
-            if kind != "same":
-                check(f"{label}: {what}: the new page is asked for once, never twice",
-                      bool(got) and len(got["docs"]) == 1, got and got["docs"])
-            if origin == pub:
-                check(f"{label}: {what}: none of the old untrusted page's listed requests reached the server",
-                      bool(got) and got["listed"] == [], got and got["listed"])
-            if kind == "same":
-                after = got and [p for t, p in got["unlisted"] if t > got["go"]]
-                check(f"{label}: control: {what}: the untrusted page goes on running (its unlisted requests "
-                      "go on reaching the server)", bool(after), got)
-            elif kind == "to trusted":
-                check(f"{label}: {what}: the rules switch when the new trusted page commits: its later listed "
-                      "requests reach the server", bool(got) and bool(got["new listed"]), got and got["new listed"])
-            else:
-                check(f"{label}: {what}: the new untrusted page is blocked",
-                      bool(got) and blocked_ok(got.get("new")), got and got.get("new"))
-        f1 = r.get("f1")
-        check(f"{label}: control: new lists were put in force while a link from an untrusted page to a trusted "
-              "site waited for its answer", bool(f1) and f1["installed in time"], (r.get("f1 installed"), f1))
-        check(f"{label}: ... the untrusted page stayed blocked until the new page committed",
-              bool(f1) and f1["listed"] == [], f1 and f1["listed"])
-        b1 = r.get("b1")
-        check(f"{label}: control: back from a trusted page, the untrusted page runs again",
-              bool(b1) and bool(b1["unlisted after"]), b1)
-        check(f"{label}: ... and is blocked from its first request after the back",
-              bool(b1) and b1["listed after"] == [], b1 and b1["listed after"])
-        no_real_requests(real, label)
-
-
-
-# ------------------------- M4 merge: a page opened from another page (D151)
-#
-# D151 (changing D149). A page opened from another page shares its
-# opener's web process (Linux) and, as WebKitGTK applies them, its rules:
-# pages tied by an opener share one blocking setting. Blocking is on unless
-# every page in the group is trusted, and it is decided again whenever one
-# of them changes page, opens or closes. A page opened from another page
-# starts with blocking on, from its first request. A pop-up whose opener has
-# gone stays tied, as WebKit keeps it. For every page change of every kind
-# (a typed address, a link, a script, back and forward, a redirect),
-# blocking goes on at once and comes off only when the new page commits; no
-# page is ended first, so the other page of a pair goes on running, and
-# window.opener still works. Whatever the order of events, no request from
-# an untrusted page, old or new, reaches a listed host while it is showing.
-#
-# The pages are server.py's /pair-page (an opener that opens its pop-up on a
-# click, and the pop-up), which ask other.test for a listed tracker and an
-# unlisted image every 100 ms (numbered, &n=1 first), and post to their
-# opener; and /blocklist-page. other.test and LONG_HOST (another origin of
-# public.test's site) are trusted in trust.toml; public.test isn't. A typed
-# address stays within public.test's site, so that no engine cuts the link
-# to the opener for crossing sites.
-
-def pair_page_url(origin, tag, open_url=""):
-    from urllib.parse import quote
-    return f"{origin}/pair-page?tag={tag}" + (f"&open={quote(open_url, safe='')}" if open_url else "")
-
-
-def pair_requests(kind, tag, after=0.0, before=None):
-    """The server's log entries (time, n) of a pair page's `kind` ("listed",
-    the tracker, or "unlisted") requests for the page tagged `tag`, between
-    `after` and `before`."""
-    path = {"listed": "/sub/ub-listed-tracker.json", "unlisted": "/sub/ub-unlisted.png"}[kind] + f"?tag={tag}&n="
-    return [(e["t"], int(e["path"][len(path):] or 0)) for e in server_log() if e["path"].startswith(path)
-            and e["t"] >= after and (before is None or e["t"] < before)]
-
-
-def doc_asked(path_prefix, after=0.0):
-    """When the server was first asked for a document whose path starts with
-    `path_prefix` (at or after `after`), or None."""
-    return min((e["t"] for e in server_log() if e["path"].startswith(path_prefix) and e["t"] >= after), default=None)
-
-
-def popup_trust_data(opener_url):
-    data = popup_rows_data(opener_url)
-    (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}", "{SAME_SITE_ORIGIN}"]\n')
-    return data
-
-
-def scenario_blocklists_popups():
-    """D151: pages tied by an opener share one blocking setting, on unless
-    every one of them is trusted, decided again as one changes page, opens
-    or closes.
-
-    Run 1: a trusted opener (other.test) opens, on a click, an untrusted
-    /blocklist-page (public.test): the pop-up is blocked from its first
-    request, and the trusted opener's new loads are blocked while it is
-    open. Once the pop-up is closed (its row), the opener's next new loads
-    are unblocked again.
-
-    Run 2: an untrusted opener (public.test) opens a trusted pop-up
-    (LONG_HOST): both stay blocked. Then typed addresses re-decide the group,
-    each time with the other page of the pair left running and
-    window.opener still working:
-      a. an untrusted address typed into the pop-up (public.test): both
-         blocked;
-      b. a trusted address typed into the opener, its row selected
-         (LONG_HOST): the pop-up is still untrusted, so both stay blocked;
-      c. a trusted address typed into the pop-up, its row selected again
-         (LONG_HOST): every page is trusted now, so once the new page has
-         committed both are unblocked; the old untrusted page gets no
-         unblocked request while it shows (until the new page commits).
-    Then the opener's page is closed, and the pop-up stays tied for this
-    rule: d. an untrusted address typed into the pop-up is blocked;
-    e. a trusted one after it is unblocked once it has committed. A trusted
-    page's first requests may be blocked in the instant of its commit
-    (D151's accepted cost, measured by tests/measure/commit_blocked.py), so
-    only its later ones are checked."""
-    reset_server_log()
-    label = "blocklists pop-ups"
-    name = f"bpop-{time.time_ns()}"
-    write_lists(name)
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
-    pub = "https://public.test:8443"
-    with RealListHosts() as real:
-        # Run 1: a trusted opener, an untrusted pop-up, which is then closed.
-        a = {}
-
-        def drive1(st):
-            if not installed_after(0):
-                return
-            sel = handled(st, "pane", {"type": "select", "row": "e2"})
-            wid = window_id()
-            if not sel or not wid:
-                return
-            # Control first: the trusted opener's listed requests reach the server before its pop-up.
-            a["before"] = wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=a1&"),
-                                      "the trusted opener's first listed request", after=sel["t"])
-            if not a["before"]:
-                return
-            t = a["click"] = time.time()
-            xdo("mousemove", "--window", wid, "600", "400", "click", "1")
-            a["opened"] = wait_server(lambda p: p.startswith("/report/pair-opened?tag=a1&"),
-                                      "the trusted opener to open its pop-up", after=t)
-            a["new"] = settled_page("a1p")
-            row = new_row(events(CURRENT["log"]), after=t)
-            page = row and row[2]["id"]
-            if not (a["opened"] and page):
-                return
-            watch_on(a["opened"]["t"], 1.5)  # fifteen of the opener's rounds of requests, the pop-up open
-            closed = handled(st, "pane", {"type": "close", "page": page})
-            if not closed:
-                return
-            a["closed"] = closed["t"]
-            watch_on(closed["t"], 2.0)  # the opener's rounds, now off screen and maybe slowed
-            a["end"] = time.time()
-        opener1 = pair_page_url(OTHER_ORIGIN, "a1", blocklist_page("public.test", "a1p"))
-        steps_run(None, drive1, data_dir=popup_trust_data(opener1), extra=hooks)
-        opened = a.get("opened")
-        check(f"{label}: control: a trusted opener opened a pop-up on a click, keeping its link",
-              bool(opened) and opened["path"].endswith("handle=1"), opened)
-        check(f"{label}: control: before its pop-up, the trusted opener isn't blocked",
-              bool(a.get("before")), a.get("before"))
-        check(f"{label}: a pop-up opened by a trusted page onto an untrusted site is blocked from its first "
-              "request (the guard still holds)", blocked_ok(a.get("new")), a.get("new"))
-        during = opened and a.get("closed") and pair_requests("listed", "a1", after=opened["t"] + 0.3,
-                                                                before=a["closed"])
-        check(f"{label}: ... and the trusted opener's new loads are blocked while the pop-up is open",
-              bool(a.get("closed")) and during == [] and bool(pair_requests("unlisted", "a1", after=opened["t"] + 0.3,
-                                                                            before=a["closed"])),
-              (during or [])[:3])
-        after = a.get("closed") and pair_requests("listed", "a1", after=a["closed"] + 0.3, before=a.get("end"))
-        check(f"{label}: once the pop-up is closed, the opener's next new loads are unblocked again", bool(after),
-              (a.get("closed"), (after or [])[:3]))
-
-        # Run 2: an untrusted opener, a trusted pop-up, then typed addresses.
-        r = {}
-
-        def typed(st, tag, url, what):
-            t = handled(st, "bar", {"type": "navigate", "input": url})
-            if not t:
-                return None
-            got = {"t": t["t"]}
-            got["ready"] = wait_server(lambda p: p.startswith(f"/report/pair-ready?tag={tag}&"),
-                                       f"the page typed into {what} ({tag}) to run", after=t["t"])
-            return got
-
-        def drive2(st):
-            if not installed_after(0):
-                return
-            t = r["click"] = select_opener_and_click(st, "the untrusted opener")
-            if t is None:
-                return
-            ready = r["p ready"] = wait_server(lambda p: p.startswith("/report/pair-ready?tag=b1p&"),
-                                               "the trusted pop-up to run", after=t)
-            row = new_row(events(CURRENT["log"]), after=t)
-            r["row"] = row and row[1]
-            if not ready:
-                return
-            r["heard p"] = wait_server(lambda p: p == "/report/pair-got?tag=b1&from=b1p",
-                                       "the opener to hear from its pop-up", after=t)
-            watch_on(ready["t"], 1.5)  # fifteen of the pop-up's rounds of requests
-            # a. An untrusted address typed into the pop-up (shown and focused).
-            r["a"] = typed(st, "b1q", pair_page_url(pub, "b1q"), "the pop-up")
-            if not r["a"]:
-                return
-            r["a"]["heard"] = wait_server(lambda p: p == "/report/pair-got?tag=b1&from=b1q",
-                                          "the opener to hear from its pop-up's new page", after=r["a"]["t"])
-            watch_on(r["a"]["t"], 2.5)  # the other page's rounds, slowed while it is off screen
-            r["a"]["end"] = time.time()
-            # b. A trusted address typed into the opener, its row selected.
-            if not handled(st, "pane", {"type": "select", "row": "e2"}):
-                return
-            r["b"] = typed(st, "b2", pair_page_url(SAME_SITE_ORIGIN, "b2"), "the opener")
-            if not r["b"]:
-                return
-            r["b"]["heard"] = wait_server(lambda p: p == "/report/pair-got?tag=b2&from=b1q",
-                                          "the opener's new page to hear from the pop-up", after=r["b"]["t"])
-            watch_on(r["b"]["t"], 2.5)
-            r["b"]["end"] = time.time()
-            # c. A trusted address typed into the pop-up, its row selected again.
-            if not (r["row"] and handled(st, "pane", {"type": "select", "row": r["row"]})):
-                return
-            r["c"] = typed(st, "b1r", pair_page_url(SAME_SITE_ORIGIN, "b1r"), "the pop-up")
-            if not r["c"]:
-                return
-            r["c"]["heard"] = wait_server(lambda p: p == "/report/pair-got?tag=b2&from=b1r",
-                                          "the opener's page to hear from the pop-up's new page", after=r["c"]["t"])
-            watch_on(r["c"]["t"], 2.5)
-            r["c"]["end"] = time.time()
-            # The opener's page closes; the pop-up stays tied.
-            closed = handled(st, "pane", {"type": "close", "page": "e1"})
-            if not closed:
-                return
-            r["closed"] = closed["t"]
-            if not handled(st, "pane", {"type": "select", "row": r["row"]}):
-                return
-            r["d"] = typed(st, "b1s", pair_page_url(pub, "b1s"), "the pop-up, its opener gone")
-            if not r["d"]:
-                return
-            watch_on(r["d"]["t"], 2.0)
-            r["d"]["end"] = time.time()
-            r["e"] = typed(st, "b1t", pair_page_url(SAME_SITE_ORIGIN, "b1t"), "the pop-up, its opener gone")
-            if not r["e"]:
-                return
-            watch_on(r["e"]["t"], 2.0)
-            r["e"]["end"] = time.time()
-        opener2 = pair_page_url(pub, "b1", pair_page_url(SAME_SITE_ORIGIN, "b1p"))
-        steps_run(None, drive2, data_dir=popup_trust_data(opener2), extra=hooks)
-        ready = r.get("p ready")
-        check(f"{label}: control: an untrusted opener opened a trusted pop-up, which has its opener",
-              bool(ready) and ready["path"].endswith("opener=1") and bool(r.get("heard p")), (ready, r.get("heard p")))
-        a_t = r.get("a") and r["a"]["t"]
-        check(f"{label}: a pop-up opened by an untrusted page onto a trusted site stays blocked (none of its listed "
-              "requests reach the server; its unlisted ones do)",
-              bool(ready) and pair_requests("listed", "b1p") == [] and bool(pair_requests("unlisted", "b1p")),
-              pair_requests("listed", "b1p")[:3])
-        check(f"{label}: ... and so does its untrusted opener",
-              bool(ready) and pair_requests("listed", "b1") == [] and bool(pair_requests("unlisted", "b1")),
-              (pair_requests("listed", "b1")[:3], len(pair_requests("unlisted", "b1"))))
-        # (key, what, the old page, the new page, the other page, the group trusted after, the old page untrusted)
-        cases = [
-            ("a", "an untrusted address typed into the pop-up", "b1p", "b1q", "b1", False, False),
-            ("b", "a trusted address typed into the opener, the pop-up untrusted", "b1", "b2", "b1q", False, True),
-            ("c", "a trusted address typed into the pop-up, every page trusted now", "b1q", "b1r", "b2", True, True),
-        ]
-        # Case b's pages are judged until case c's new page is asked for: from then on every page is trusted.
-        c_asked = r.get("c") and doc_asked("/pair-page?tag=b1r", after=r["c"]["t"])
-        if r.get("b") and c_asked:
-            r["b"]["end"] = c_asked
-        for key, what, old, new, other, trusted, old_untrusted in cases:
-            got = r.get(key)
-            alive = got and pair_requests("unlisted", other, after=got["t"] + 1.0, before=got.get("end"))
-            check(f"{label}: {what}: the other page of the pair goes on running", bool(alive),
-                  got and (got, len(alive or [])))
-            # The opener's own new page (b) has no opener of its own: there the pop-up's window.opener is what
-            # still works, and the opener's new page hears it.
-            has = key == "b" or (bool(got) and bool(got.get("ready")) and got["ready"]["path"].endswith("opener=1"))
-            check(f"{label}: {what}: ... and window.opener still works (the pop-up's page has its opener, and the "
-                  "opener's page hears it)", bool(got) and bool(got.get("ready")) and has and bool(got.get("heard")),
-                  got)
-            if old_untrusted:
-                check(f"{label}: {what}: the old untrusted page gets no unblocked request (none of its listed "
-                      "requests reach the server)", pair_requests("listed", old) == [],
-                      pair_requests("listed", old)[:3])
-            if not trusted:
-                check(f"{label}: {what}: the group is re-decided: blocking stays on, for the new page "
-                      f"({new}) and the other page ({other})",
-                      bool(got) and bool(got.get("ready")) and pair_requests("listed", new, before=got.get("end")) == []
-                      and pair_requests("listed", other, after=got["t"], before=got.get("end")) == [],
-                      got and (pair_requests("listed", new, before=got.get("end"))[:3],
-                               pair_requests("listed", other, after=got["t"], before=got.get("end"))[:3]))
-                continue
-            ready = got and got.get("ready")
-            later_new = ready and pair_requests("listed", new, after=ready["t"] + 0.5, before=got.get("end"))
-            check(f"{label}: {what}: the group is re-decided: once the new page has committed it is unblocked (its "
-                  "later listed requests reach the server)", bool(later_new), (later_new or [])[:3])
-            later = got and pair_requests("listed", other, after=got["t"] + 1.0, before=got.get("end"))
-            check(f"{label}: {what}: ... and so is the other page's next new loads", bool(later), (later or [])[:3])
-        d, e = r.get("d"), r.get("e")
-        check(f"{label}: control: the opener's page was closed and the pop-up's view went on",
-              bool(r.get("closed")) and bool(d) and bool(d.get("ready")), (r.get("closed"), d))
-        check(f"{label}: its opener gone, the pop-up stays tied: an untrusted address typed into it is blocked",
-              bool(d) and bool(d.get("ready")) and pair_requests("listed", "b1s") == []
-              and bool(pair_requests("unlisted", "b1s")), pair_requests("listed", "b1s")[:3])
-        later_t = e and e.get("ready") and pair_requests("listed", "b1t", after=e["ready"]["t"] + 0.5)
-        check(f"{label}: ... and a trusted one after it is unblocked once it has committed (its later listed "
-              "requests reach the server)", bool(later_t), (e, (later_t or [])[:3]))
-        no_real_requests(real, label)
-
-
-def held_page_url(origin, tag, gate):
-    return f"{origin}/held-page?tag={tag}&gate={gate}"
-
-
-def scenario_blocklists_popup_races():
-    """D151, review round 1: the group's setting while a page is loading.
-
-    Run 1 (a response always counts): opener A shows a trusted pair page
-    (other.test) and opens an untrusted pop-up B (public.test). A then
-    follows a link (once it hears from B) to an untrusted page U2 (public.test,
-    a /held-page: answered at once, its body held, so it has been answered
-    but not committed). B is closed before U2 commits. Every request from
-    U2 is blocked: U2 counted for A as soon as it was answered, so B's
-    going left blocking on.
-
-    Run 2 (blocking stays on until the new page commits): A shows an
-    untrusted pair page U (public.test) and opens an untrusted pop-up B.
-    The user types a trusted address T (other.test, a /held-page) into A. B
-    is closed while T loads. Nothing from U is unblocked: A counts as
-    untrusted while its page change is under way."""
-    reset_server_log()
-    label = "blocklists pop-up races"
-    name = f"bpr-{time.time_ns()}"
-    write_lists(name)
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
-    pub = "https://public.test:8443"
-
-    def open_popup(st, opener_tag, popup_tag, seen):
-        t = seen["click"] = select_opener_and_click(st, f"the opener {opener_tag}")
-        if t is None:
-            return None
-        seen["popup"] = wait_server(lambda p: p.startswith(f"/report/pair-ready?tag={popup_tag}&"),
-                                    f"the pop-up {popup_tag} to run", after=t)
-        row = new_row(events(CURRENT["log"]), after=t)
-        return seen["popup"] and row and row[2]["id"]
-
-    with RealListHosts() as real:
-        # Run 1.
-        a = {}
-        gate1 = f"race1-{time.time_ns()}"
-
-        def drive1(st):
-            try:
-                if not installed_after(0):
-                    return
-                popup = open_popup(st, "r1", "r1p", a)
-                if not popup:
-                    return
-                a["go"] = wait_server(lambda p: p == "/report/pair-go?tag=r1", "the opener to follow its link")
-                a["answered"] = wait_server(lambda p: p == "/held-page-answered?tag=r1u",
-                                            "the untrusted page U2 to be answered (its body held)")
-                if not a["answered"]:
-                    return
-                closed = handled(st, "pane", {"type": "close", "page": popup})
-                a["closed"] = closed and closed["t"]
-                a["committed before close"] = commits(CURRENT["log"], lambda u: "tag=r1u" in u)
-                direct_get(f"http://127.0.0.1:8080/release/{gate1}")
-                a["u2"] = settled_page("r1u")
-            finally:
-                direct_get(f"http://127.0.0.1:8080/release/{gate1}")
-        from urllib.parse import quote
-        opener1 = pair_page_url(OTHER_ORIGIN, "r1", pair_page_url(pub, "r1p")) + "&go=" + \
-            quote(held_page_url(pub, "r1u", gate1), safe="")
-        steps_run(None, drive1, data_dir=popup_trust_data(opener1), extra=hooks)
-        check(f"{label}: run 1 control: the pop-up opened, the opener followed its link to U2, and U2 was answered "
-              "but not committed when the pop-up closed",
-              bool(a.get("popup")) and bool(a.get("go")) and bool(a.get("answered")) and bool(a.get("closed"))
-              and a.get("committed before close") == [], a)
-        check(f"{label}: run 1: a link to an untrusted page, its pop-up closing before it commits: every request "
-              "from the new page is blocked", blocked_ok(a.get("u2")), a.get("u2"))
-
-        # Run 2.
-        b = {}
-        gate2 = f"race2-{time.time_ns()}"
-
-        def drive2(st):
-            try:
-                if not installed_after(0):
-                    return
-                popup = open_popup(st, "r2", "r2p", b)
-                if not popup:
-                    return
-                if not handled(st, "pane", {"type": "select", "row": "e2"}):
-                    return
-                t = handled(st, "bar", {"type": "navigate", "input": held_page_url(OTHER_ORIGIN, "r2t", gate2)})
-                if not t:
-                    return
-                b["typed"] = t["t"]
-                b["answered"] = wait_server(lambda p: p == "/held-page-answered?tag=r2t",
-                                            "the trusted page T to be answered (its body held)", after=t["t"])
-                if not b["answered"]:
-                    return
-                closed = handled(st, "pane", {"type": "close", "page": popup})
-                if not closed:
-                    return
-                b["closed"] = closed["t"]
-                watch_on(closed["t"], 1.5)  # ten of U's rounds of requests, had it gone on running
-                b["end"] = time.time()
-            finally:
-                direct_get(f"http://127.0.0.1:8080/release/{gate2}")
-        opener2 = pair_page_url(pub, "r2", pair_page_url(pub, "r2p"))
-        steps_run(None, drive2, data_dir=popup_trust_data(opener2), extra=hooks)
-        check(f"{label}: run 2 control: the pop-up opened, T was typed and answered, and the pop-up closed while T "
-              "loaded", bool(b.get("popup")) and bool(b.get("answered")) and bool(b.get("closed")), b)
-        check(f"{label}: run 2: a trusted address typed while an untrusted pop-up is open, the pop-up closing while "
-              "it loads: nothing from the old untrusted page is unblocked",
-              bool(b.get("closed")) and pair_requests("listed", "r2") == [], pair_requests("listed", "r2")[:3])
-        no_real_requests(real, label)
-
-
-def scenario_blocklists_typed_while_loading():
-    """D151: an address typed while a load is under way. Blocking stays on
-    from the typing until the new page commits, whatever the load the
-    typing stopped reports.
-
-    The opener A shows an untrusted pair page U (public.test) with an
-    untrusted pop-up B; A follows a link to an untrusted /held-page U2
-    (answered at once, its body held, so its load is under way); B is
-    closed. Then a trusted address T (other.test, a /held-page too) is typed
-    into A while U2 still loads. No listed request from U reaches the server,
-    before or after the typing: the stopped load's end doesn't lift the
-    rules while U still shows."""
-    reset_server_log()
-    label = "blocklists typed while loading"
-    name = f"btl-{time.time_ns()}"
-    write_lists(name)
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
-    pub = "https://public.test:8443"
-    from urllib.parse import quote
-    got = {}
-    gate1, gate2 = f"twl1-{time.time_ns()}", f"twl2-{time.time_ns()}"
-
-    def drive(st):
-        try:
-            if not installed_after(0):
-                return
-            t = got["click"] = select_opener_and_click(st, "the opener w1")
-            if t is None:
-                return
-            got["popup"] = wait_server(lambda p: p.startswith("/report/pair-ready?tag=w1p&"), "the pop-up to run",
-                                       after=t)
-            row = new_row(events(CURRENT["log"]), after=t)
-            popup = got["popup"] and row and row[2]["id"]
-            if not popup:
-                return
-            got["go"] = wait_server(lambda p: p == "/report/pair-go?tag=w1", "the opener to follow its link")
-            got["answered"] = wait_server(lambda p: p == "/held-page-answered?tag=w1u",
-                                          "U2 to be answered (its body held)")
-            if not got["answered"]:
-                return
-            closed = handled(st, "pane", {"type": "close", "page": popup})
-            if not closed or not handled(st, "pane", {"type": "select", "row": "e2"}):
-                return
-            got["closed"] = closed["t"]
-            typed = handled(st, "bar", {"type": "navigate", "input": held_page_url(OTHER_ORIGIN, "w1t", gate2)})
-            if not typed:
-                return
-            got["typed"] = typed["t"]
-            watch_on(typed["t"], 2.0)  # twenty of U's rounds of requests, had it gone on running unblocked
-            got["end"] = time.time()
-        finally:
-            direct_get(f"http://127.0.0.1:8080/release/{gate1}")
-            direct_get(f"http://127.0.0.1:8080/release/{gate2}")
-    opener = pair_page_url(pub, "w1", pair_page_url(pub, "w1p")) + "&go=" + \
-        quote(held_page_url(pub, "w1u", gate1), safe="")
-    with RealListHosts() as real:
-        steps_run(None, drive, data_dir=popup_trust_data(opener), extra=hooks)
-        t = got.get("typed")
-        check(f"{label}: control: U2 was answered and still loading, the pop-up closed, and T typed",
-              bool(got.get("answered")) and bool(got.get("closed")) and t is not None, got)
-        check(f"{label}: control: U ran until then (its unlisted requests reached the server)",
-              t is not None and bool(pair_requests("unlisted", "w1", before=t)), None)
-        before = t is not None and pair_requests("listed", "w1", before=t)
-        check(f"{label}: control: before the typing, the untrusted page's listed requests were blocked",
-              t is not None and before == [], (before or [])[:5])
-        late = t is not None and pair_requests("listed", "w1", after=t)
-        check(f"{label}: no listed request from the old untrusted page reaches the server from the typing on",
-              t is not None and late == [], (late or [])[:5])
-        no_real_requests(real, label)
-
-
-def scenario_blocklists_back_list():
-    """D151: a typed address of the other trust level is a page change like
-    any other, and leaves the view's history as it would be. In one view: a
-    page is loaded by typing its address; then an address of the other
-    trust level is typed; then Back. Back lands on the page before (the
-    first commit after Back is the page before, which loads again), and the
-    typed page's history.length is one more than the page before's.
-    Both ways: untrusted (public.test) to trusted (other.test), and trusted
-    to untrusted."""
-    reset_server_log()
-    label = "blocklists back list"
-    name = f"bbl-{time.time_ns()}"
-    write_lists(name)
-    pub = "https://public.test:8443"
-    page = lambda origin, tag: f"{origin}/history-page?tag={tag}"  # noqa: E731
-    cases = [("untrusted to trusted", "h1", pub, OTHER_ORIGIN), ("trusted to untrusted", "h3", OTHER_ORIGIN, pub)]
-    r = {}
-
-    def history(tag, after):
-        got = wait_server(lambda p: p.startswith(f"/report/history?tag={tag}&"), f"the page {tag} to report", after=after)
-        return got and int(got["path"].rsplit("len=", 1)[1])
-
-    with RealListHosts() as real:
-        for what, tag, first, second in cases:
-            got = r[tag] = {}
-
-            def drive(st, tag=tag, first=first, second=second, got=got):
-                if not (installed_after(0) and bar_ready()):
-                    return
-                # With nothing selected, the bar's navigate makes a new page: the view's first page.
-                t = handled(st, "bar", {"type": "navigate", "input": page(first, tag)})
-                if not t:
-                    return
-                got["before"] = history(tag, t["t"])
-                t2 = handled(st, "bar", {"type": "navigate", "input": page(second, tag + "b")})
-                if not t2:
-                    return
-                got["typed"] = history(tag + "b", t2["t"])
-                back = handled(st, "bar", {"type": "back"})
-                if not back:
-                    return
-                got["again"] = wait_server(lambda p: p.startswith(f"/report/history?tag={tag}&"),
-                                           f"the page before ({tag}) to load again after Back", after=back["t"])
-                watch_on(back["t"], 1.0)  # any later commit
-                log = CURRENT.get("log")
-                got["commits after back"] = [e["detail"]["url"] for e in events(log) if e["event"] == "page-load"
-                                             and e["detail"]["started"] is True and e["t"] >= back["t"]]
-            data = WORK / f"blocklists-back-{tag}-{time.time_ns()}"
-            data.mkdir()
-            (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}"]\n')
-            steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
-        for what, tag, _first, _second in cases:
-            got = r.get(tag) or {}
-            check(f"{label}: {what}: control: both pages loaded and reported their history",
-                  got.get("before") is not None and got.get("typed") is not None, got)
-            check(f"{label}: {what}: the typed page's history is one longer than the page before's (no entry "
-                  "between them)", got.get("before") is not None and got.get("typed") == got["before"] + 1, got)
-            commits_after = got.get("commits after back") or []
-            check(f"{label}: {what}: Back lands on the page before (its first commit after Back), which loads again",
-                  bool(got.get("again")) and bool(commits_after) and commits_after[0].startswith(
-                      page(_first, tag)), commits_after)
-        no_real_requests(real, label)
-
-
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -12194,10 +11229,9 @@ SCENARIOS = {
     "divider": scenario_divider,
     "relaunch-rows": scenario_relaunch_rows,
     "close-last": scenario_close_last,
-    "trust-focus": scenario_trust_focus,
-    "trust-relaunch": scenario_trust_relaunch,
-    "trust-damaged": scenario_trust_damaged,
-    "trust-hold": scenario_trust_hold,
+    "trust-switch": scenario_trust_switch,
+    "trust-switch-popups": scenario_trust_switch_popups,
+    "trust-switch-loads": scenario_trust_switch_loads,
     "new-page": scenario_new_page,
     "blocklists": scenario_blocklists,
     "blocklists-first-launch": scenario_blocklists_first_launch,
@@ -12205,11 +11239,6 @@ SCENARIOS = {
     "blocklists-real-host": scenario_blocklists_real_host,
     "blocklists-hang": scenario_blocklists_hang,
     "blocklists-limits": scenario_blocklists_limits,
-    "blocklists-navigation": scenario_blocklists_navigation,
-    "blocklists-popups": scenario_blocklists_popups,
-    "blocklists-back-list": scenario_blocklists_back_list,
-    "blocklists-popup-races": scenario_blocklists_popup_races,
-    "blocklists-typed-while-loading": scenario_blocklists_typed_while_loading,
 }
 
 
