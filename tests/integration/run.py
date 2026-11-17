@@ -10442,11 +10442,12 @@ def scenario_anchoring():
 #            status, or null if a signal ended it; `signal` that signal's
 #            number, or null.
 #   blocklist-installed {rules}  a rule set converted from the lists, and
-#            accepted by WebKit, is in force from now on: every page load
-#            in a web view made after this event while the browser is
-#            untrusted is blocked by it, alongside the local-network
-#            guard's rules; a view made before keeps the rules it was made
-#            with (D154: no rule changes inside a living view). `rules` is the
+#            accepted by WebKit, is in force from now on: while the browser
+#            is untrusted, every web view, living or made after this event,
+#            is blocked by it, alongside the local-network guard's rules
+#            (D154: it is swapped into every living untrusted view before
+#            this event, the new set added before the old is taken off; a
+#            trusted view is left alone). `rules` is the
 #            number of rules converted from the lists (an integer > 0).
 #            Logged at first launch once the lists are ready, after each
 #            later compile WebKit accepts, and at a launch that has a rule
@@ -10821,19 +10822,38 @@ def blocklist_load_new(st, url, tag):
 
 
 def scenario_blocklists_first_launch():
-    """T10 (D103): pages load unblocked until the first lists are ready.
-    The list server holds both lists' responses. While it does, the
-    browser has asked for them (at launch, by itself) but installed
-    nothing, and a page's listed requests reach the server (the guard
-    still holds). Once the server answers, the rules are installed: a
-    view made from then on is blocked, while the view made before keeps
-    the rules it was made with, none of the lists' (D154: no rule changes
-    inside a living view)."""
+    """T10 (D103), and D154's one change inside a living view: pages load
+    unblocked until the first lists are ready; then every living untrusted
+    view is swapped onto the set in force, and each newer set after it,
+    the new set added before the old is taken off, so blocking never lifts.
+
+    The list server holds both lists' responses. While it does, the browser
+    has asked for them (at launch, by itself) but installed nothing, and a
+    page's listed requests reach the server (the guard still holds). In the
+    same view, a /pair-page (public.test), which asks for a listed tracker
+    and an unlisted image every 100 ms, opens on a click a pop-up of the
+    same kind; both reach the server with their listed requests. Once the
+    server answers, the rules are installed: from the round after the
+    first one to reach the server after blocklist-installed (event waits
+    can't tell the round under way), neither page's listed requests reach
+    the server, and both go on running. A newer set (adding SECOND_FILTER)
+    swapped in lifts nothing: no listed request gets through, then or after;
+    and the pop-up's view, the same view, is blocked by the newer set's
+    filter on its next load. Trusted views are left alone: flipped to
+    trusted, a newer set put in force leaves the page on screen unblocked
+    on its next load."""
     reset_server_log()
     label = "blocklists first launch"
     name = f"fl-{time.time_ns()}"
     write_lists(name, hold=True)
     s = {}
+
+    def rounds_after(tag, t):
+        """The first round (n) of the page tagged `tag` whose unlisted
+        request reached the server after `t`, or None."""
+        late = [n for at, n in pair_requests("unlisted", tag, after=t)]
+        return min(late) if late else None
+
     with RealListHosts() as real:
         def drive(st):
             try:
@@ -10843,13 +10863,48 @@ def scenario_blocklists_first_launch():
                 log = CURRENT.get("log")
                 s["early"] = [e for e in events(log) if e["event"] == "blocklist-installed"]
                 _, s["w1"] = blocklist_load(st, blocklist_page("public.test", "w1"), "w1")
+                # The opener, in the same view, and its pop-up.
+                t = handled(st, "bar", {"type": "navigate",
+                                        "input": pair_page_url(PUBLIC_ORIGIN, "fo", pair_page_url(PUBLIC_ORIGIN, "fop"))})
+                if not (t and wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=fo&"),
+                                          "the opener's listed requests, before the lists", after=t["t"])):
+                    return
+                wid = window_id()
+                if not wid:
+                    return
+                t = time.time()
+                xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+                s["popup before"] = wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=fop&"),
+                                                "the pop-up's listed requests, before the lists", after=t)
+                if not s["popup before"]:
+                    return
                 s["during"] = [e for e in events(log) if e["event"] == "blocklist-installed"]
                 t = release_lists(name)
                 s["installed"] = logged(lambda e: e["event"] == "blocklist-installed",
                                         "the block rules to be installed once the lists arrive", after=t)
-                if s["installed"]:
-                    _, s["w2"] = blocklist_load(st, blocklist_page("public.test", "w2"), "w2")
-                    _, s["w3"] = blocklist_load_new(st, blocklist_page("public.test", "w3"), "w3")
+                if not s["installed"]:
+                    return
+                watch_on(s["installed"]["t"], 1.5)  # fifteen rounds of each page
+                s["k"] = {tag: rounds_after(tag, s["installed"]["t"]) for tag in ("fo", "fop")}
+                # A newer set, swapped into the same views.
+                write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+                t = st.send("blocklists-fetch")
+                s["installed 2"] = installed_after(t)
+                if not s["installed 2"]:
+                    return
+                watch_on(s["installed 2"]["t"], 1.5)  # fifteen rounds of each page after the swap
+                s["end"] = time.time()
+                _, s["w2"] = blocklist_load(st, blocklist_page("public.test", "w2"), "w2")
+                # Trusted views are left alone.
+                f = flip(st, True)
+                if not f:
+                    return
+                _, s["w4"] = blocklist_load(st, blocklist_page("public.test", "w4"), "w4")
+                write_lists(name, easylist=EASYLIST + SECOND_FILTER + "/ub-third-listed.\n")
+                t = st.send("blocklists-fetch")
+                s["installed 3"] = installed_after(t)
+                if s["installed 3"]:
+                    _, s["w5"] = blocklist_load(st, blocklist_page("public.test", "w5"), "w5")
             finally:
                 release_lists(name)
         steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
@@ -10859,11 +10914,28 @@ def scenario_blocklists_first_launch():
               s.get("early") == [] and s.get("during") == [], (s.get("early"), s.get("during")))
         check(f"{label}: a page loaded before the lists are ready isn't blocked (the guard still holds)",
               unblocked_ok(s.get("w1")), s.get("w1"))
+        check(f"{label}: control: before the lists, the opener and its pop-up reach the server with their listed "
+              "requests", bool(s.get("popup before")), s.get("popup before"))
         check(f"{label}: once the lists arrive, the rules are installed", bool(s.get("installed")),
               s.get("installed"))
-        check(f"{label}: ... the view made before them keeps its rules: its next load isn't blocked by the lists "
-              "(D154)", unblocked_ok(s.get("w2")), s.get("w2"))
-        check(f"{label}: ... and a view made once they are in force is blocked", blocked_ok(s.get("w3")), s.get("w3"))
+        k = s.get("k") or {}
+        for tag, what in [("fo", "the opener, a view made before the first set"),
+                          ("fop", "its pop-up, which follows the opener's rules on Linux")]:
+            got = k.get(tag)
+            late = got is not None and [(t, n) for t, n in pair_requests("listed", tag) if n > got]
+            check(f"{label}: {what}: blocked from its next round once the set is in force, and through the swap "
+                  "of a newer set: no listed request gets through", got is not None and late == [],
+                  (got, (late or [])[:5]))
+            runs = got is not None and pair_requests("unlisted", tag, after=(s.get("installed 2") or {}).get("t", 0))
+            check(f"{label}: ... and it goes on running through both (its unlisted requests reach the server)",
+                  bool(runs), len(runs or []))
+        check(f"{label}: control: a newer set (adding a filter) is installed", bool(s.get("installed 2")),
+              s.get("installed 2"))
+        check(f"{label}: ... swapped into the living view: its next load is blocked by the newer set's filter too",
+              blocked_ok(s.get("w2"), blocked=LISTED | {"second"}), s.get("w2"))
+        check(f"{label}: trusted, a page isn't blocked", unblocked_ok(s.get("w4")), s.get("w4"))
+        check(f"{label}: ... and a newer set put in force leaves the trusted view alone: its next load isn't "
+              "blocked", bool(s.get("installed 3")) and unblocked_ok(s.get("w5")), (s.get("installed 3"), s.get("w5")))
         no_real_requests(real, label)
 
 
