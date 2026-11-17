@@ -1252,7 +1252,7 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
             let Some(i) = running.iter().position(|r| r.url == url && r.paused.is_none()) else { return };
             let r = running.remove(i);
             drop(running);
-            let progress = unsafe { r.download.progress() };
+            let progress = r.download.progress();
             let short = r.plain
                 && progress.totalUnitCount() > 0
                 && progress.completedUnitCount() < progress.totalUnitCount();
@@ -1370,7 +1370,7 @@ watch is kept; dropping it unregisters the observer, as `UrlWatch` does.
 ```rust
 impl Downloads {
     fn watch_progress(&self, id: u64, download: &WKDownload, plain: bool) -> ProgressWatch {
-        let progress = unsafe { download.progress() };
+        let progress = download.progress();
         let report = self.report.clone();
         let on_change = Box::new(move |p: &NSProgress| {
             let total = u64::try_from(p.totalUnitCount()).ok().filter(|_| plain);
