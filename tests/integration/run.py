@@ -3369,7 +3369,7 @@ BAR_NOTICE_POINT = (1180, 22)
 # 8 px, and a row is 40 px tall. T10 redraws the pane and may move it.
 PANE_FIRST_ENTRY = ("100", "125")
 TERMINAL_NOTICE_POINT = (1184, 784)
-BAR_AREA, TERMINAL_AREA = (0, 0, 1200, 44), (0, 44, 1200, 756)  # on the screen: the window is at 0, 0
+TERMINAL_AREA = (0, 44, 1200, 756)  # on the screen: the window is at 0, 0
 
 
 def drawn_after(area, what, since=None):
@@ -3439,22 +3439,25 @@ def scenario_notices():
     def click_pane_entry(wid):
         # The browser tells the bar to hide its notice before it applies the
         # pane's select, then sends the bar its state: once the bar's page
-        # has run that state (bar_ran) it has run the hiding too. The bar's
-        # own drawing after that is the one that hid it, read once that is
-        # reported. It is a drawing within the bar's area (the X server
-        # reports the bar's drawings as the whole bar, 1200 x 44): a drawing
-        # of the whole window also meets the bar's area, and may still show
-        # the notice, since it can come before the bar's redraw (B45).
-        XCONN.drain()
+        # has run that state (bar_ran) it has run the hiding too. The select
+        # also rearranges the window, which redraws it whole (reported as
+        # two rectangles, the bar's 1200 x 44 and the rest), and that frame
+        # may hold the bar's old picture, still showing the notice; the
+        # bar's new picture then follows as a drawing of the bar alone, or
+        # it is already in the whole window's frame and no drawing of the
+        # bar follows. Both come about 0.1 s after the click, often before
+        # the harness has read bar_ran from the log. So no drawing's shape
+        # or order says which one hid it (B45): the screen at the notice's
+        # point is read once the bar has run its state, and again at each
+        # drawing reported, until it no longer shows the notice.
+        notice = [css_colour("chrome/index.html", "--notice-bg")]
         t = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
         sel = logged(is_pane_msg("Select"), "the pane's select", after=t)
         sent = sel and logged(lambda e: e["event"] == "address", "the bar's state after the select", after=sel["t"])
         if sent and bar_ran(sent):
-            XCONN.drain()
-            since = XCONN.drawn_count
-            wait_until(lambda: XCONN.drawn_within(since, BAR_AREA), "the bar's own drawing after the select", x=True,
-                       alive=CURRENT.get("proc"))
+            shows(lambda: window_pixels(wid, [BAR_NOTICE_POINT]), lambda v: v is not None and v != notice,
+                  "the bar drawn without its notice after the select")
 
     pane = notice_pixel_run(
         "bar-pane-click", BAR_NOTICE_POINT, ("bar", {"type": "navigate", "input": "http://public.test/"}),
@@ -3463,13 +3466,13 @@ def scenario_notices():
     ev = pane["events"]
     t_notice = pane["t_notice"]
     arr = arranges(ev)
-    shows = [e["detail"]["message"] for e in ev if e["event"] == "pane-message"
-             and t_notice is not None and e["t"] > t_notice and e["detail"]["message"].startswith("Select")]
+    selects = [e["detail"]["message"] for e in ev if e["event"] == "pane-message"
+               and t_notice is not None and e["t"] > t_notice and e["detail"]["message"].startswith("Select")]
     bar_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
                 and t_notice is not None and e["t"] > t_notice]
     check("bar notice, pane click: control: the pane was open", any(a["pane"] for a in arr), arr[-1:])
     check("bar notice, pane click: control: the click reached the pane (it selected row e2)",
-          any('"e2"' in m for m in shows), shows)
+          any('"e2"' in m for m in selects), selects)
     check("bar notice, pane click: control: nothing reached the bar after the notice", bar_msgs == [], bar_msgs)
     check_run("bar (refused address), cleared from the pane", pane, 4.0)
 
