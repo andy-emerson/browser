@@ -8256,11 +8256,14 @@ def scenario_blocklists_real_host():
 #   UB_TEST_HELPER_HANG_ON  text (test-hooks only): the compile helper,
 #            when the lists it is given contain this text, never ends by
 #            itself (it stands in for a compile that hangs).
-#   A fetch asked for while a helper is still running (the blocklists-fetch
-#            step; T11's triggers later) kills that helper (SIGKILL), reaps
-#            it (blocklist-helper-ended, signal 9), logs blocklist-kept
-#            {reason: "helper-killed"}, and starts afresh. Quitting kills and
-#            reaps a helper still running: no process is left.
+#   One round at a time (D153, replacing this round's first rule, that a
+#            fetch kills a running helper): a trigger (launch, a wake, a
+#            page load, or the blocklists-fetch step) that comes while a
+#            round is under way, downloading or compiling, asks nothing and
+#            ends nothing, and that round's result then takes over. A
+#            helper that hangs keeps the last good set in force until the
+#            browser quits. Quitting kills and reaps a helper still
+#            running: no process is left.
 #   Each list's body is capped (32 MiB); a larger one is a failed download
 #            (blocklist-kept {reason: "download-failed"}), and the rules in
 #            force stay. A redirect from HTTPS to plain HTTP is refused the
@@ -8288,60 +8291,112 @@ def installed_after(t):
 
 
 def scenario_blocklists_hang():
-    """T10 review 1, item 1: a hung helper is killed by the next fetch, the
-    fetch after it installs, and quitting with a hung helper leaves no
-    process."""
+    """T10 review 1, item 1, as D153 changed it: one round at a time.
+
+    Part A, a round downloading: with the lists' clock five days on (both
+    due), changed lists (SECOND_FILTER) are served held, and the
+    blocklists-fetch step asks for them; while they are held,
+    a second blocklists-fetch, a wake and a page load ask nothing more (each
+    list is asked once), and the page is blocked by the old rules; once
+    released, that round's set is installed and the next load blocks its
+    new filter.
+
+    Part B, a round compiling that never ends (UB_TEST_HELPER_HANG_ON):
+    with the lists' clock five days on, so both lists are due, a
+    blocklists-fetch, a wake and a page load each ask nothing and end
+    nothing: no request, no blocklist-kept (helper-killed), the helper still
+    running, and the rules in force (part A's) still block. Quitting with
+    the hung helper leaves no process."""
     reset_server_log()
     label = "blocklists hang"
     name = f"bh-{time.time_ns()}"
     write_lists(name)
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
     r = {}
     with RealListHosts() as real:
         def drive(st):
-            r["installed"] = installed_after(0)
-            if not (r["installed"] and bar_ready()):
-                return
-            write_lists(name, easylist=EASYLIST + f"/{HANG_MARK}.\n")
-            t = st.send("blocklists-fetch")
-            r["hung"] = logged(lambda e: e["event"] == "blocklist-helper", "the hanging helper to start", after=t)
-            if not r["hung"]:
-                return
-            hung = r["hung"]["detail"]["pid"]
-            r["hung running"] = helper_state(hung)
-            write_lists(name, easylist=EASYLIST + SECOND_FILTER)
-            t2 = st.send("blocklists-fetch")
-            r["killed"] = logged(is_event("blocklist-kept", reason="helper-killed"), "the hung helper to be killed",
-                                 after=t2)
-            r["hung ended"] = logged(is_event("blocklist-helper-ended", pid=hung), "the hung helper to be reaped",
-                                     after=t)
-            r["hung state"] = helper_state(hung) if r["hung ended"] else None
-            r["second"] = installed_after(t2)
-            if r["second"]:
-                _, r["page"] = blocklist_load(st, blocklist_page("public.test", "h1"), "h1")
-            write_lists(name, easylist=EASYLIST + f"/{HANG_MARK}.\n")
-            t3 = st.send("blocklists-fetch")
-            r["last"] = logged(lambda e: e["event"] == "blocklist-helper", "the last hanging helper to start", after=t3)
-            if r["last"]:
-                r["last running"] = helper_state(r["last"]["detail"]["pid"])
-        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), **HANG_HOOKS})
-        check(f"{label}: control: the first rules are installed, and a hanging helper is still running when the "
-              "next fetch is asked for", bool(r.get("installed")) and r.get("hung running") == "running",
-              (r.get("installed"), r.get("hung running")))
-        check(f"{label}: the next fetch kills the hung helper (blocklist-kept, helper-killed)", bool(r.get("killed")),
-              r.get("killed"))
-        ended = r.get("hung ended")
-        check(f"{label}: ... it ended by SIGKILL, was reaped and is gone",
-              bool(ended) and ended["detail"]["signal"] == signal.SIGKILL and r.get("hung state") == "gone",
-              (ended, r.get("hung state")))
-        check(f"{label}: ... and that fetch's good set is installed, and blocks its new filter",
-              bool(r.get("second")) and blocked_ok(r.get("page"), blocked=LISTED | {"second"}),
-              (r.get("second"), r.get("page")))
-        last = r.get("last")
+            try:
+                r["installed"] = installed_after(0)
+                if not (r["installed"] and bar_ready()):
+                    return
+                # Part A: a round downloading.
+                write_lists(name, easylist=EASYLIST + SECOND_FILTER, hold=True)
+                st.send("lists-clock", 5 * DAY)  # both lists due, so the triggers below would ask
+                r["ta"] = st.send("blocklists-fetch")
+                r["asked a"] = wait_lists_asked(name, after=r["ta"], what="the held lists to be asked for")
+                if not r["asked a"]:
+                    return
+                st.send("blocklists-fetch")
+                tw = st.send("wake")
+                lifecycle_ran("wake", PROBE, after=tw)
+                r["wake a"] = logged(is_event("blocklist-update", trigger="wake"), "the lists' check to run for the "
+                                     "wake while downloading", after=tw)
+                _, r["page a"] = blocklist_load(st, public("ha"), "ha")
+                watch_on(time.time(), 2.0)  # a second request any of them might make
+                r["held installs"] = no_install_between(events(CURRENT.get("log")), r["ta"], None)
+                r["tr"] = release_lists(name)
+                r["installed a"] = installed_after(r["tr"])
+                if not r["installed a"]:
+                    return
+                _, r["page a2"] = blocklist_load(st, public("ha2"), "ha2")
+                # Part B: a round compiling that never ends.
+                write_lists(name, easylist=EASYLIST + SECOND_FILTER + f"/{HANG_MARK}.\n")
+                st.send("lists-clock", 5 * DAY)
+                r["tb"] = st.send("blocklists-fetch")
+                r["hung"] = logged(lambda e: e["event"] == "blocklist-helper", "the hanging helper to start",
+                                   after=r["tb"])
+                if not r["hung"]:
+                    return
+                hung = r["hung"]["detail"]["pid"]
+                r["t during"] = time.time()
+                st.send("blocklists-fetch")
+                tw2 = st.send("wake")
+                lifecycle_ran("wake", PROBE, after=tw2)
+                r["wake b"] = logged(is_event("blocklist-update", trigger="wake"), "the lists' check to run for the "
+                                     "wake while compiling", after=tw2)
+                _, r["page b"] = blocklist_load(st, public("hb"), "hb")
+                watch_on(time.time(), 2.0)  # a request, or the helper's end, any of them might cause
+                r["hung running"] = helper_state(hung)
+            finally:
+                release_lists(name)
+        ev = events(steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE,
+                                                  **HANG_HOOKS}))
+        check(f"{label}: control: the first rules are installed", bool(r.get("installed")), r.get("installed"))
+        req_a = list_requests(name, r["ta"]) if r.get("ta") else []
+        req_a = [e for e in req_a if not r.get("tr") or e["t"] < r["tr"] + 1.0]
+        check(f"{label}: while a round downloads, another fetch, a wake and a page load ask nothing more: each list "
+              "is asked once", sorted(e["path"].split("?")[0].rsplit("/", 1)[1] for e in req_a) == LIST_FILES,
+              [e["path"] for e in req_a])
+        wa = r.get("wake a") and r["wake a"]["detail"]
+        check(f"{label}: ... the wake's check is logged as asking nothing", bool(wa) and wa.get("asked") == [], wa)
+        check(f"{label}: ... nothing is installed while it downloads, and the page is blocked by the old rules",
+              r.get("held installs") is not None
+              and not [x for x in r["held installs"] if x[0] == "blocklist-installed"]
+              and blocked_ok(r.get("page a"), allowed=("unlisted", "excepted", "second")),
+              (r.get("held installs"), r.get("page a")))
+        check(f"{label}: ... then that round's set is installed, and blocks its new filter",
+              bool(r.get("installed a")) and blocked_ok(r.get("page a2"), blocked=LISTED | {"second"}),
+              (r.get("installed a"), r.get("page a2")))
+        hung = r.get("hung")
+        check(f"{label}: control: a hanging helper started", bool(hung), hung)
+        during = list_requests(name, r["t during"]) if r.get("t during") else None
+        check(f"{label}: while it compiles, with both lists due, another fetch, a wake and a page load ask nothing",
+              during == [], during and [e["path"] for e in during])
+        wb = r.get("wake b") and r["wake b"]["detail"]
+        check(f"{label}: ... the wake's check is logged with both due and nothing asked",
+              bool(wb) and wb.get("due") == LIST_FILES and wb.get("asked") == [], wb)
+        t_exit = next((e["t"] for e in ev if e["event"] == "exit"), None)
+        ended = [(e["event"], e["detail"]) for e in ev if e["event"] in ("blocklist-kept", "blocklist-helper-ended")
+                 and r.get("t during") and e["t"] >= r["t during"] and (t_exit is None or e["t"] < t_exit)]
+        check(f"{label}: ... and end nothing: no blocklist-kept and no helper ended before the quit, the helper "
+              "still running", r.get("hung running") == "running" and t_exit is not None and ended == [],
+              (r.get("hung running"), ended))
+        check(f"{label}: ... the rules in force still block", blocked_ok(r.get("page b"), blocked=LISTED | {"second"}),
+              r.get("page b"))
         check(f"{label}: quitting with a hung helper leaves no process (it was running before the quit)",
-              bool(last) and r.get("last running") == "running" and helper_state(last["detail"]["pid"]) == "gone",
-              (last, r.get("last running"), last and helper_state(last["detail"]["pid"])))
+              bool(hung) and r.get("hung running") == "running" and helper_state(hung["detail"]["pid"]) == "gone",
+              (hung, r.get("hung running"), hung and helper_state(hung["detail"]["pid"])))
         no_real_requests(real, label)
-
 
 def scenario_blocklists_limits():
     """T10 review 1, items 2, 3, 5 and 6: an oversized list and a redirect
@@ -8932,7 +8987,7 @@ def scenario_logind_wake():
 #   step "lists-clock" (message: a number of seconds)  moves the lists'
 #            clock on by that many seconds, from where it is (steps add
 #            up). It is not a trigger: nothing is checked until the next
-#            launch or wake.
+#            launch, wake or page load.
 # The lists' clock is the time both of recording a check and of judging
 # an expiry, so a run's moves apply to both.
 #
@@ -9033,9 +9088,9 @@ def first_answers(name):
 
 
 class ListDrive:
-    """A run's wakes and the lists' check that each should run. Today's
-    code logs no blocklist-update; after the first goes unlogged the rest
-    are not waited for (each would only fail again after WAIT s)."""
+    """A run's wakes and the lists' check that each should run. Once one
+    blocklist-update goes unlogged the rest are not waited for (each would
+    only fail again after WAIT s)."""
 
     def __init__(self, st):
         self.st = st
