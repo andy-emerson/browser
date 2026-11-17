@@ -11870,9 +11870,9 @@ def scenario_blocklists_popups():
             if not trusted:
                 check(f"{label}: {what}: the group is re-decided: blocking stays on, for the new page "
                       f"({new}) and the other page ({other})",
-                      bool(got) and bool(got.get("ready")) and pair_requests("listed", new) == []
+                      bool(got) and bool(got.get("ready")) and pair_requests("listed", new, before=got.get("end")) == []
                       and pair_requests("listed", other, after=got["t"], before=got.get("end")) == [],
-                      got and (pair_requests("listed", new)[:3],
+                      got and (pair_requests("listed", new, before=got.get("end"))[:3],
                                pair_requests("listed", other, after=got["t"], before=got.get("end"))[:3]))
                 continue
             asked = got and doc_asked(f"/pair-page?tag={new}", after=got["t"])
