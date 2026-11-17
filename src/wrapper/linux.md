@@ -950,15 +950,14 @@ both. So a page change that changes the group's setting never unblocks an
 untrusted page (D149, A narrowed), and never asks for a page twice:
 
 - **An address `main.rs` loads** (one typed, or a saved row selected) is
-  known before anything is asked for. `prepare` is called first: if the
-  view shows a page, the old page is ended by loading a blank page,
-  whatever the trust of either page, the address counts for the page once
-  the blank page has finished (and the group's setting is applied), and
-  only then is the address loaded, once, by the watch itself (`prepare`
-  returns false, so `main.rs` doesn't load it too; D151: no conditions).
-  So the old page is gone before the view counts as the new address. A
-  view that shows no page has nothing to end: the address counts at once
-  and `main.rs` loads it (`prepare` returns true). A second address asked
+  known before anything is asked for. `prepare` is called first: whatever
+  the view shows and whatever the trust of either page, the old page is
+  ended by loading a blank page, the address counts for the page once the
+  blank page has finished (and the group's setting is applied), and only
+  then is the address loaded, once, by the watch itself (`prepare` returns
+  false, so `main.rs` doesn't load it too; D151: no conditions). So the
+  old page is gone before the view counts as the new address. If the
+  blank page doesn't arrive, the typed address is dropped. A second address asked
   for while the blank page loads takes the first one's place: the blank
   page already loading serves for it, and it is the address loaded once
   the blank page has finished. The new page has the group's rules from its
@@ -992,10 +991,11 @@ opener's process (D126, "Building a content view"), and ending it would
 end the other page of the pair too. The blank page is the browser's own
 step, not a page change of the user's or the page's, so wry's load
 handlers don't hear of it: while it loads, every other handler of the
-view's `load-changed` signal (wry's page-load report to `main.rs`, and its
-pending-script runner) is blocked (`g_signal_handlers_block_matched`, by
-the signal's id), and this watch's own handler is left unblocked; they
-are unblocked again once it has finished. So `main.rs` never sees the
+view's `load-changed` and `load-failed` signals (wry's page-load report
+to `main.rs` and its pending-script runner, and `build_content`'s failure
+report) is blocked (`g_signal_handlers_block_matched`, by the signal's
+id), and this watch's own handlers are left unblocked; they are unblocked
+again once it has finished, or once the typed address is dropped. So `main.rs` never sees the
 blank page commit: its address and the user's mark stay with the
 navigation the user asked for. The bar goes on showing the old page's
 address until the new page commits (`ui::ViewNavigator::shown`, which
@@ -1159,6 +1159,7 @@ struct Blocking {
     answered: RefCell<Option<String>>,
     pending: RefCell<Option<String>>,
     blank_committed: Cell<bool>,
+    dropping: Cell<bool>,
     own: RefCell<Vec<(&'static std::ffi::CStr, glib::SignalHandlerId)>>,
 }
 ```
@@ -1167,15 +1168,21 @@ While the blank page is pending, the view's loads are told apart by whose
 they are: the load `prepare` stopped may still report its end (WebKitGTK
 reports a stopped load's `Finished`, or its failure, after the stop, and
 may report the failure inside `stop_loading` itself), and that is not the
-blank page's. So the blank page is known by its own load: its commit, of
-`about:blank` (`blank_committed`), and then its `Finished`, which alone
-ends it (`blank_finished`); a failure of `about:blank` ends it too, so the
-address still loads. Every other load event while pending is the stopped
-load's, and is ignored here and hidden from the other handlers: wry's,
-and the `load-failed` handler `build_content` connects, so the stopped
-load's failure doesn't end the mark of the navigation the user asked for
-(`ui.md`). The handlers are hidden before the load is stopped, so a
-failure reported inside `stop_loading` is hidden too.
+blank page's. So the blank page is known by its own load: its start and
+commit, of `about:blank` (`blank_committed`), and then its `Finished`,
+which alone leads to loading the typed address (`blank_finished`), the
+same step macOS takes at the same point. If the blank page doesn't arrive,
+however its load ends, the typed address is dropped (`drop_address`): a
+failure of `about:blank` (the user's Stop, Back, a script or meta redirect
+of the old page, a page tied to it setting `opener.location`: each cancels
+it), a load of anything else starting or committing in its place, or the
+web process ending (`web-process-terminated`). Every other load event
+while pending is the stopped load's, and is ignored here and hidden from
+the other handlers: wry's, and the `load-failed` handler `build_content`
+connects, so the stopped load's failure doesn't end the mark of the
+navigation the user asked for (`ui.md`). The handlers are hidden before
+the load is stopped, so a failure reported inside `stop_loading` is
+hidden too.
 
 ```rust
 pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
@@ -1190,25 +1197,38 @@ pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
         answered: RefCell::new(None),
         pending: RefCell::new(None),
         blank_committed: Cell::new(false),
+        dropping: Cell::new(false),
         own: RefCell::new(Vec::new()),
     });
     let (on_response, on_load, on_loading, on_failed) = (state.clone(), state.clone(), state.clone(), state.clone());
-    webview.connect_decide_policy(move |_, decision, kind| {
+    webview.connect_decide_policy(move |webview, decision, kind| {
         if kind == webkit2gtk::PolicyDecisionType::Response {
-            on_response.response(decision);
+            on_response.response(webview, decision);
         }
         false
     });
     let changed = webview.connect_load_changed(move |webview, event| {
-        if on_load.pending.borrow().is_some() {
-            match event {
-                webkit2gtk::LoadEvent::Committed if webview.uri().as_deref() == Some("about:blank") => {
-                    on_load.blank_committed.set(true)
-                }
-                webkit2gtk::LoadEvent::Finished if on_load.blank_committed.get() => on_load.blank_finished(webview),
-                _ => {}
+        if on_load.dropping.get() {
+            if event == webkit2gtk::LoadEvent::Finished {
+                on_load.dropping.set(false);
+                on_load.hide_loads(webview, false);
             }
             return;
+        }
+        if on_load.pending.borrow().is_some() {
+            use webkit2gtk::LoadEvent::{Committed, Finished, Started};
+            let blank = webview.uri().as_deref() == Some("about:blank");
+            match event {
+                Started if blank => return,
+                Committed if blank && !on_load.blank_committed.get() => {
+                    on_load.blank_committed.set(true);
+                    *on_load.committed.borrow_mut() = Some("about:blank".into());
+                    return;
+                }
+                Finished if on_load.blank_committed.get() => return on_load.blank_finished(webview),
+                Started | Committed => on_load.drop_address(webview, false),
+                _ => return,
+            }
         }
         if event == webkit2gtk::LoadEvent::Committed {
             *on_load.answered.borrow_mut() = None;
@@ -1219,7 +1239,7 @@ pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
     let failed = webview.connect_load_failed(move |webview, _event, uri, _error| {
         if on_failed.pending.borrow().is_some() {
             if uri == "about:blank" {
-                on_failed.blank_finished(webview);
+                on_failed.drop_address(webview, true);
             }
             return false;
         }
@@ -1227,6 +1247,14 @@ pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
         false
     });
     *state.own.borrow_mut() = vec![(c"load-changed", changed), (c"load-failed", failed)];
+    let on_ended = state.clone();
+    webview.connect_web_process_terminated(move |webview, _reason| {
+        if on_ended.pending.borrow().is_some() {
+            on_ended.drop_address(webview, false);
+        } else if on_ended.dropping.replace(false) {
+            on_ended.hide_loads(webview, false);
+        }
+    });
     webview.connect_is_loading_notify(move |webview| {
         if !webview.is_loading() && on_loading.pending.borrow().is_none() {
             *on_loading.answered.borrow_mut() = None;
@@ -1245,10 +1273,6 @@ impl BlockWatch {
             *waiting = url.to_string();
             return false;
         }
-        if !webview.uri().is_some_and(|u| !u.is_empty()) {
-            self.state.group.judge(self.state.id, url);
-            return true;
-        }
         *self.state.pending.borrow_mut() = Some(url.to_string());
         self.state.blank_committed.set(false);
         crate::testlog::event!("blank-page", { "url": url });
@@ -1266,26 +1290,28 @@ impl BlockWatch {
 }
 ```
 
-`response` reads a response decision: for the main frame's own page, an
-untrusted one counts now, whatever the group's setting, and stays counted
-(`answered`) until it commits or its load ends without a commit, whatever
-asks for the page to be judged meanwhile (`refresh`, a trust change). It
-never answers the decision, and never lifts rules. While the blank page loads it does
+`response` reads a response decision: the main frame's own page is kept
+as answered (`answered`) until it commits or its load ends without a
+commit. While it is, an answered page that is untrusted counts in its
+view's place, whatever the group's setting and whatever asks for the page
+to be judged meanwhile (`refresh`, a trust change): an untrusted page
+counts from its response, and a page whose trust is taken away between
+its response and its commit counts as untrusted from then on. A trusted
+answered page doesn't count before its commit (D149's links lift only at
+commit). It never answers the decision, and never lifts rules. While the blank page loads it does
 nothing: the page counts once it has finished.
 
 ```rust
 impl Blocking {
-    fn response(&self, decision: &webkit2gtk::PolicyDecision) {
+    fn response(&self, webview: &webkit2gtk::WebView, decision: &webkit2gtk::PolicyDecision) {
         use webkit2gtk::{ResponsePolicyDecisionExt, URIResponseExt};
         let Some(decision) = decision.downcast_ref::<webkit2gtk::ResponsePolicyDecision>() else { return };
         if !decision.is_main_frame_main_resource() || self.pending.borrow().is_some() {
             return;
         }
         let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
-        if (self.group.decide)(&url).is_some() {
-            *self.answered.borrow_mut() = Some(url.to_string());
-            self.group.judge(self.id, &url);
-        }
+        *self.answered.borrow_mut() = Some(url.to_string());
+        self.judge_page(webview);
     }
 }
 ```
@@ -1296,13 +1322,13 @@ be the address being loaded. A page ended by `prepare` counts as replaced
 by the address it was ended for, which is the only page that can come.
 Before anything has committed, it is the view's address, except for a page
 tied to others, which counts as untrusted (no address) until then. An
-untrusted page answered and not yet committed counts in its place.
+answered page not yet committed counts in its place if it is untrusted.
 
 ```rust
 impl Blocking {
     fn judge_page(&self, webview: &webkit2gtk::WebView) {
         let before = || if self.tied { None } else { webview.uri().map(|u| u.to_string()) };
-        let answered = self.answered.borrow().clone();
+        let answered = self.answered.borrow().clone().filter(|a| (self.group.decide)(a).is_some());
         let page = answered.or_else(|| self.committed.borrow().clone()).or_else(before);
         self.group.judge(self.id, &page.unwrap_or_default());
     }
@@ -1314,6 +1340,32 @@ other handlers hear the view's loads again, the address it was loaded for
 counts as the page showing (the only page that can come), the group's
 setting is applied, and the address is loaded. What the stopped load was
 answered with is forgotten: that load is over.
+
+`drop_address` is every other end of the blank page: it failed (the user's
+Stop, Back, a page's script or a page tied to it navigating the view, all
+of which cancel it), another navigation started or committed in its
+place, or the web process ended. The typed address is dropped and the
+page counts by the page the view shows. The other handlers hear the
+view's loads again at once, except after the blank page's failure:
+WebKitGTK follows a failure with the load's `Finished`, which is the
+blank page's too, so they hear them again only after it (`dropping`).
+
+```rust
+impl Blocking {
+    fn drop_address(&self, webview: &webkit2gtk::WebView, failed: bool) {
+        if self.pending.borrow_mut().take().is_none() {
+            return;
+        }
+        self.blank_committed.set(false);
+        if failed {
+            self.dropping.set(true);
+        } else {
+            self.hide_loads(webview, false);
+        }
+        self.judge_page(webview);
+    }
+}
+```
 
 ```rust
 impl Blocking {

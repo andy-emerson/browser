@@ -1680,11 +1680,12 @@ addresses the engine committed or the user typed and the policy allowed.
 Loading marks the navigation as the user's in the page's navigator, so its
 commit saves the navigator (D58), and marks the page as having been asked
 for an address. First the page's block watch is told where it is going
-(`prepare`): if the view shows a page, whatever the trust of either, the
-page showing is ended by a blank page, and the page's blocking group is
-decided for the new address, before anything is asked for (D149, D151,
-"Block lists"). The watch then loads the address itself, once the blank
-page has finished, and says so. The mark comes after `prepare`, and the
+(`prepare`): whatever the view shows and whatever the trust of either
+page, the page showing is ended by a blank page, and the page's blocking
+group is decided for the new address, before anything is asked for
+(D149, D151, "Block lists"). The watch then loads the address itself,
+once the blank page has finished, and says so; if the blank page doesn't
+arrive (the user's Stop or Back, say), the address is dropped. The mark comes after `prepare`, and the
 stopped load's end and failure are hidden from the view's handlers while
 the blank page is pending (`wrapper/linux.md`), so they don't end the
 mark.
