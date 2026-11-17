@@ -567,7 +567,7 @@ fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
             Trigger::Launch => "launch",
             Trigger::Wake => "wake",
         };
-        browser.check_lists(name, true);
+        browser.check_lists(name);
     });
     register_test_checks(&mut lifecycle);
     let wake = proxy.clone();
@@ -923,7 +923,7 @@ impl Browser {
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
         if started {
             self.committed(id, user, url);
-            self.check_lists("page-load", false);
+            self.check_lists("page-load");
         } else {
             self.finished(id);
         }
@@ -1793,22 +1793,14 @@ struct Lists {
 ```
 
 One round goes through these stages in turn, and back to `Idle` when it
-ends, however it ends. A round asked for while one is downloading or
-loading is dropped: the one under way will end with the newest lists the
-server had when it asked. A round launch or a wake asks for while the
-helper is still compiling ends that helper instead, and starts afresh
-(`fetch_lists`): a helper that hangs mustn't hold up every round after
-it, and a round only starts at an event, so no timer decides when a
-compile has taken too long.
-
-A page load's round doesn't end a compile under way: it is dropped, as
-one asked for while downloading is. This is the one way a page load
-differs from launch and waking, and no decision makes it; it is open for
-the Human (T11 review 1). Each way has a failure: if page loads ended a
-compile, browsing while a changed list compiles would end it at every
-page load, since the changed list stays due until its set is in force,
-so the set might never go in; if launch and waking didn't, a hung helper
-would be ended only at quit.
+ends, however it ends. One round runs at a time (D153): a trigger that
+comes while a round is under way, downloading, compiling or loading, does
+nothing, whatever the trigger, and the round under way ends with the
+newest lists the server had when it asked. So every round finishes, and
+browsing while a changed list compiles can't keep its set from going in.
+What that gives up: a compile that hangs (never seen; a WebKit fault)
+keeps the last good set in force until the browser quits, which ends the
+helper.
 
 Downloading holds each list's answer as it comes (`Answer`); compiling and
 loading hold, for each list, its new check if the round changed it, or
@@ -1841,7 +1833,7 @@ A running helper: its process id, and whether it has been reaped yet.
 The flag is shared with the thread that reaps it, and whoever holds its
 lock while it is false knows the process hasn't been reaped, so its id
 can't have been given to another process: only then is it signalled
-(`Helper::kill`, `Helper::end`).
+(`Helper::end`).
 
 ```rust
 struct Helper {
@@ -2100,17 +2092,15 @@ lists that were due, and those it asked about (`blocklist-update`):
 `asked` is empty when nothing was due, or when a round under way meant
 nothing was asked. Time passing is not a trigger (D57): a list that
 expires while the browser is idle is asked about at the next page load,
-wake or launch. `ends_compile` says whether this trigger's round may end
-a compile under way: true for launch and waking, false for a page load
-(above).
+wake or launch.
 
 ```rust
 impl Browser {
-    fn check_lists(&mut self, trigger: &'static str, ends_compile: bool) {
+    fn check_lists(&mut self, trigger: &'static str) {
         let now = self.lists.lists_now();
         let due: Vec<usize> =
             (0..LIST_NAMES.len()).filter(|&list| list_due(self.lists.checks[list].as_ref(), now)).collect();
-        let asked = self.fetch_lists(&due, ends_compile);
+        let asked = self.fetch_lists(&due);
         let names = |lists: &[usize]| lists.iter().map(|&list| LIST_NAMES[list]).collect::<Vec<&str>>();
         let asked = if asked { names(&due) } else { Vec::new() };
         testlog::event!("blocklist-update", { "trigger": trigger, "due": names(&due), "asked": asked });
@@ -2191,24 +2181,13 @@ fn lists_clock_start() -> f64 {
 once, with the validators of its text in force, if any, so a list
 already downloaded is asked about with a conditional request, and a list
 never downloaded is simply downloaded. Each answer is sent to the event
-loop with the round's number. With `ends_compile`, a helper still
-compiling is killed first, logged as kept (`helper-killed`), and reaped
-by its thread as any other. It returns whether it asked: not with
-nothing due, nor while a round is under way that it doesn't end.
+loop with the round's number. It returns whether it asked: not with
+nothing due, nor while a round is under way (D153).
 
 ```rust
 impl Browser {
-    fn fetch_lists(&mut self, due: &[usize], ends_compile: bool) -> bool {
-        if due.is_empty() {
-            return false;
-        }
-        if let (Stage::Compiling(helper, _), true) = (&self.lists.stage, ends_compile) {
-            helper.kill();
-            let pid = helper.pid;
-            self.lists.drop_list_files();
-            self.lists_kept("helper-killed", format!("the helper {pid} was still running"));
-        }
-        if !matches!(self.lists.stage, Stage::Idle) {
+    fn fetch_lists(&mut self, due: &[usize]) -> bool {
+        if due.is_empty() || !matches!(self.lists.stage, Stage::Idle) {
             return false;
         }
         self.lists.fetch += 1;
@@ -2465,20 +2444,13 @@ fn reap(mut child: std::process::Child, reaped: &std::sync::Mutex<bool>) -> (Opt
 }
 ```
 
-`kill` ends a helper that hasn't been reaped (SIGKILL); its thread then
-reaps it as usual. `end`, at quit, kills it and reaps it at once, waiting
+`end`, at quit, kills a helper that hasn't been reaped (SIGKILL) and
+reaps it at once, waiting
 for the process (which SIGKILL has ended) rather than for the thread, so
 the browser leaves no helper behind.
 
 ```rust
 impl Helper {
-    fn kill(&self) {
-        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
-        if !*reaped {
-            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
-        }
-    }
-
     fn end(&self) {
         let mut reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
         if !*reaped {
@@ -2527,9 +2499,8 @@ impl Lists {
 }
 ```
 
-`helper_ended` logs the helper's end. A helper that was killed for a newer
-round (`fetch_lists`) has nothing more to say: its round has ended. For
-the helper of the round under way, its answer is read, written only by a helper that exits with status 0
+`helper_ended` logs the helper's end. Only the helper of the round under
+way is answered for; any other has nothing more to say. Its answer is read, written only by a helper that exits with status 0
 ("The compile helper"). Anything else (a signal, a non-zero exit, an
 answer it can't read) is a crash. Rules WebKit accepted are loaded from
 the store, and the downloaded lists wait for them to be in force; every
@@ -3010,7 +2981,8 @@ message goes through. The targets are:
   (`drive_terminal`).
 - `blocklists-fetch`: both block lists are asked about now, whatever
   their expiry, as a trigger would ask about lists that are due
-  (`fetch_lists`), so a test can have a second rule set in one run.
+  (`fetch_lists`), so a test can have a second rule set in one run; like
+  a trigger, it does nothing while a round is under way (D153).
 - `lists-clock`: moves the lists' clock on by the message's seconds
   (`offset`, "The lists' clock"); it is not a trigger.
 - `wake`: a wake from sleep, sent to the event loop exactly as the
@@ -3040,7 +3012,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "bar-acks" => set_bar_acks(message.as_bool().unwrap_or(true)),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         "blocklists-fetch" => {
-            browser.fetch_lists(&(0..LIST_NAMES.len()).collect::<Vec<_>>(), true);
+            browser.fetch_lists(&(0..LIST_NAMES.len()).collect::<Vec<_>>());
         }
         "lists-clock" => browser.lists.offset += message.as_f64().unwrap_or(0.0),
         "wake" => {
