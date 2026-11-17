@@ -12133,10 +12133,12 @@ def scenario_blocklists_blank_interrupted():
                 if not acted:
                     return
                 got["acted"] = acted["t"]
-                watch_on(got["unloading"]["t"], 3.0)  # P1's 1.5 s hold, and the blank page's end after it
+                # P1's 1.5 s hold, the blank page's end after it, and for Back P1's second hold before P0 loads
+                watch_on(got["unloading"]["t"], 4.5)
                 log = CURRENT.get("log")
                 got["commits"] = [e["detail"]["url"] for e in events(log) if e["event"] == "page-load"
                                   and e["detail"]["started"] is True and e["t"] >= typed["t"]]
+                got["loads"] = [e["detail"] for e in events(log) if e["event"] == "page-load" and e["t"] >= typed["t"]]
                 got["blank"] = [e for e in events(log) if e["event"] == "blank-page" and e["t"] >= typed["t"]]
                 t2 = handled(st, "bar", {"type": "navigate", "input": hist(pub, tag + "2")})
                 if not t2:
@@ -12163,6 +12165,8 @@ def scenario_blocklists_blank_interrupted():
             if lands is None:
                 check(f"{label}: Stop during the blank page: the page that was showing stays (nothing commits)",
                       commits_after == [], commits_after)
+                check(f"{label}: ... and main.rs hears nothing of the blank page (no page-load after the typing)",
+                      got.get("loads") == [], got.get("loads"))
             else:
                 check(f"{label}: Back during the blank page: the view goes back to P0 (its next commit)",
                       bool(commits_after) and commits_after[0].startswith(hist(pub, tag + "0")), commits_after)
