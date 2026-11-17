@@ -8302,7 +8302,9 @@ def scenario_blocklists_hang():
     new filter.
 
     Part B, a round compiling that never ends (UB_TEST_HELPER_HANG_ON):
-    with the lists' clock five days on, so both lists are due, a
+    with the lists' clock five days on, the round asks about both lists;
+    EasyPrivacy's 304 restarts its expiry, and EasyList, changed, compiles
+    and stays due until its set is in force. While it compiles, a
     blocklists-fetch, a wake and a page load each ask nothing and end
     nothing: no request, no blocklist-kept (helper-killed), the helper still
     running, and the rules in force (part A's) still block. Quitting with
@@ -8363,7 +8365,7 @@ def scenario_blocklists_hang():
                                                   **HANG_HOOKS}))
         check(f"{label}: control: the first rules are installed", bool(r.get("installed")), r.get("installed"))
         req_a = list_requests(name, r["ta"]) if r.get("ta") else []
-        req_a = [e for e in req_a if not r.get("tr") or e["t"] < r["tr"] + 1.0]
+        req_a = [e for e in req_a if not r.get("tb") or e["t"] < r["tb"]]
         check(f"{label}: while a round downloads, another fetch, a wake and a page load ask nothing more: each list "
               "is asked once", sorted(e["path"].split("?")[0].rsplit("/", 1)[1] for e in req_a) == LIST_FILES,
               [e["path"] for e in req_a])
@@ -8380,11 +8382,12 @@ def scenario_blocklists_hang():
         hung = r.get("hung")
         check(f"{label}: control: a hanging helper started", bool(hung), hung)
         during = list_requests(name, r["t during"]) if r.get("t during") else None
-        check(f"{label}: while it compiles, with both lists due, another fetch, a wake and a page load ask nothing",
+        check(f"{label}: while it compiles, with EasyList due, another fetch, a wake and a page load ask nothing",
               during == [], during and [e["path"] for e in during])
         wb = r.get("wake b") and r["wake b"]["detail"]
-        check(f"{label}: ... the wake's check is logged with both due and nothing asked",
-              bool(wb) and wb.get("due") == LIST_FILES and wb.get("asked") == [], wb)
+        check(f"{label}: ... the wake's check is logged with EasyList due (its change not yet in force; EasyPrivacy's "
+              "304 restarted its expiry) and nothing asked",
+              bool(wb) and wb.get("due") == ["easylist.txt"] and wb.get("asked") == [], wb)
         t_exit = next((e["t"] for e in ev if e["event"] == "exit"), None)
         ended = [(e["event"], e["detail"]) for e in ev if e["event"] in ("blocklist-kept", "blocklist-helper-ended")
                  and r.get("t during") and e["t"] >= r["t during"] and (t_exit is None or e["t"] < t_exit)]
