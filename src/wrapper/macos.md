@@ -143,15 +143,19 @@ and a configuration's copy holds the same preferences object, not a copy
 of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
 page's preferences would reach the other's. So the configuration is given
 a copy of its preferences of its own before the view is built. The same
-holds of its user content controller, which holds the content rules: a
-copy of the configuration shares the opener's, so the block lists' rules
-of one page (by its trust, D107) would be the other's. Every page has its
-own rules (D151), so the configuration is given a new, empty user content
-controller too. It carries the same scripts as any view's: wry adds its
+holds of its user content controller, which holds the scripts and the
+content rules: a copy of the configuration shares the opener's. The block
+lists' rules don't need a controller of the new page's own, since pages
+tied by an opener share one blocking setting (D151, applied by their
+`BlockGroup` to every controller in the group); the scripts do: shared,
+the anchoring script added for every view (D127) would run twice in every
+page of both views, and wry would add none of its own to the new view. So
+the configuration is given a new, empty user content controller, which
+carries the same scripts as any view's: wry adds its
 own (its initialization scripts and IPC handler) to a controller no other
 view of its uses, the browser adds the local-network guard's rules
 (`ContentRules::apply`, from `main.rs`) and the anchoring script, and the
-block watch the lists' rules. Unchecked on a Mac: that the preferences
+block watch's group the lists' rules. Unchecked on a Mac: that the preferences
 are shared without this, and whether WebKit takes a new page's view built
 on a configuration with other preferences and another user content
 controller, keeping the page's link to its opener.
@@ -486,14 +490,16 @@ pub fn forget_content_rules(_store_dir: &Path, identifier: &str) {
 
 ### The lists' rules, by the page's trust
 
-As on Linux (`linux.md`, the same heading), a page change never unblocks
-an untrusted page (D149, A narrowed), and none of this is checked on a
-Mac:
+As on Linux (`linux.md`, the same heading), pages tied by an opener share
+one blocking setting (D151), held by their `BlockGroup` and applied to
+every view's user content controller in the group, a closed page's kept
+too; and a page change that changes the group's setting never unblocks an
+untrusted page (D149, A narrowed). None of this is checked on a Mac:
 
 - **An address `main.rs` loads** (typed, or a saved row selected) goes
-  through `prepare` first. If it is of the other trust level and the view
-  shows a page, the old page is ended, the rules are set for the new
-  address, and only then is it loaded; `prepare` then loads it itself and
+  through `prepare` first. If it changes the group's setting and the view
+  shows a page, the old page is ended, the address counts for the page
+  (and the rules are set by it), and only then is it loaded; `prepare` then loads it itself and
   tells `main.rs` not to. As on Linux (D151), the old page is ended by
   stopping the view's load and loading an empty document
   (`loadHTMLString:baseURL:` with nothing), whose commit ends the old
@@ -502,14 +508,14 @@ Mac:
   keeps its opener. That empty page's commit isn't passed on to wry, so
   `main.rs` never hears of it; whether it stays in the view's back list is
   unchecked.
-- **Every other page change** lifts the rules only at the new page's
-  commit (`webView:didCommitNavigation:`), and adds them at once at the
-  main frame's response (`webView:decidePolicyForNavigationResponse:`)
-  when the new page is untrusted.
+- **Every other page change** counts only at the new page's commit
+  (`webView:didCommitNavigation:`), so rules are lifted no earlier, and an
+  untrusted page counts at once at the main frame's response
+  (`webView:decidePolicyForNavigationResponse:`) when blocking is off.
 - **A load that ends without a page** leaves the page showing; once the
   view stops loading (WKWebView's `loading`, followed by the address
-  watch's key-value observation), the rules are set again for the page it
-  shows.
+  watch's key-value observation), the page counts by the page it shows
+  again.
 - **The page cache** can't be turned off: WKWebView has no public setting
   for it (Linux turns it off, `harden_content_view`). A page woken from it
   by back or forward is committed with `webView:didCommitNavigation:`
@@ -530,6 +536,98 @@ holds its front piece, so a strong hold would keep all three alive.
 pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
 ```
 
+The group, as on Linux: `decide`, each page's address it is judged by,
+the controllers of every view that has been in it (one controller counted
+once), with the rules attached to each, and the rules it last applied.
+
+```rust
+pub struct BlockGroup {
+    decide: Decide,
+    next: Cell<u64>,
+    pages: RefCell<Vec<(u64, String)>>,
+    managers: RefCell<Vec<(Retained<objc2_web_kit::WKUserContentController>, Option<Rc<ContentRules>>)>>,
+    applied: RefCell<Option<Rc<ContentRules>>>,
+}
+```
+
+`join`, `leave`, `answer`, `judge` and `apply` are Linux's.
+
+```rust
+impl BlockGroup {
+    pub fn new(decide: Decide) -> Rc<BlockGroup> {
+        Rc::new(BlockGroup {
+            decide,
+            next: Cell::new(1),
+            pages: RefCell::default(),
+            managers: RefCell::default(),
+            applied: RefCell::default(),
+        })
+    }
+
+    fn join(&self, address: String, manager: Retained<objc2_web_kit::WKUserContentController>) -> u64 {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        self.pages.borrow_mut().push((id, address));
+        let mut managers = self.managers.borrow_mut();
+        if !managers.iter().any(|(m, _)| Retained::as_ptr(m) == Retained::as_ptr(&manager)) {
+            managers.push((manager, None));
+        }
+        drop(managers);
+        self.apply();
+        id
+    }
+
+    fn leave(&self, id: u64) {
+        self.pages.borrow_mut().retain(|(p, _)| *p != id);
+        self.apply();
+    }
+
+    fn answer(&self, instead: Option<(u64, &str)>) -> Option<Rc<ContentRules>> {
+        let pages = self.pages.borrow();
+        pages.iter().find_map(|(p, address)| match instead {
+            Some((id, url)) if id == *p => (self.decide)(url),
+            _ => (self.decide)(address),
+        })
+    }
+}
+```
+
+```rust
+impl BlockGroup {
+    fn judge(&self, id: u64, address: &str) {
+        if let Some(page) = self.pages.borrow_mut().iter_mut().find(|(p, _)| *p == id) {
+            page.1 = address.to_string();
+        }
+        self.apply();
+    }
+
+    fn apply(&self) {
+        let want = self.answer(None);
+        for (manager, attached) in self.managers.borrow_mut().iter_mut() {
+            let same = match (&*attached, &want) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if same {
+                continue;
+            }
+            if let Some(old) = attached.take() {
+                unsafe { manager.removeContentRuleList(&old.list) };
+            }
+            if let Some(new) = &want {
+                unsafe { manager.addContentRuleList(&new.list) };
+            }
+            *attached = want.clone();
+        }
+        *self.applied.borrow_mut() = want;
+    }
+}
+```
+
+The watch: its state, and the address watch that tells it when the view
+stops loading. Dropping it takes the page out of its group.
+
 ```rust
 pub struct BlockWatch {
     state: Rc<Blocking>,
@@ -537,33 +635,39 @@ pub struct BlockWatch {
 }
 ```
 
-The state: the view, its user content controller, `decide`, the address
-of the page that last committed, the rules attached, and an address
-waiting for the old page to end.
+```rust
+impl Drop for BlockWatch {
+    fn drop(&mut self) {
+        self.state.group.leave(self.state.id);
+    }
+}
+```
+
+The state: the view, the group and the page's number in it, the address
+of the page that last committed, and an address waiting for the old page
+to end.
 
 ```rust
 struct Blocking {
     webview: Retained<WKWebView>,
-    manager: Retained<objc2_web_kit::WKUserContentController>,
-    decide: Decide,
+    group: Rc<BlockGroup>,
+    id: u64,
     committed: RefCell<Option<String>>,
-    attached: RefCell<Option<Rc<ContentRules>>>,
     pending: RefCell<Option<String>>,
 }
 ```
 
 ```rust
-pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
+pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let id = group.join(current_address(&webview), view.manager());
     let state = Rc::new(Blocking {
         webview: webview.clone(),
-        manager: view.manager(),
-        decide,
+        group: group.clone(),
+        id,
         committed: RefCell::new(None),
-        attached: RefCell::new(None),
         pending: RefCell::new(None),
     });
-    state.set(state.for_page());
     let front = unsafe {
         objc2::ffi::objc_getAssociatedObject(Retained::as_ptr(&webview) as *const AnyObject, FRONT_KEY.as_ptr().cast())
     } as *const FrontDelegate;
@@ -578,16 +682,17 @@ pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
 
 `prepare` returns whether `main.rs` is to load the address itself: not
 when the old page is being ended first, since the address is then loaded
-from the empty page's commit. `refresh` asks again for the page that last
-committed.
+from the empty page's commit. `refresh` judges the page that last
+committed again.
 
 ```rust
 impl BlockWatch {
     pub fn prepare(&self, url: &str) -> bool {
-        let want = (self.state.decide)(url);
+        let (group, id) = (&self.state.group, self.state.id);
+        let changes = group.answer(Some((id, url))).is_some() != group.applied.borrow().is_some();
         let shows_page = self.state.committed.borrow().is_some();
-        if self.state.attached.borrow().is_some() == want.is_some() || !shows_page {
-            self.state.set(want);
+        if !changes || !shows_page {
+            group.judge(id, url);
             return true;
         }
         *self.state.pending.borrow_mut() = Some(url.to_string());
@@ -599,58 +704,46 @@ impl BlockWatch {
     }
 
     pub fn refresh(&self) {
-        self.state.set(self.state.for_page());
+        self.state.judge_page();
     }
 }
 ```
 
-`for_page` is the answer for the page that last committed (or, before
-any, the view's address); `settled` sets it once the view has stopped
-loading; `committed` handles a commit, the empty page's included; `set`
-attaches what it is given and takes off what was attached.
+`judge_page` has the page counted by the page that last committed (or,
+before any, the view's address); `settled` does it once the view has
+stopped loading; `committed` handles a commit, the empty page's included;
+`response` has an untrusted page about to be shown count at once, if
+blocking is off.
 
 ```rust
 impl Blocking {
-    fn for_page(&self) -> Option<Rc<ContentRules>> {
+    fn judge_page(&self) {
         let page = self.committed.borrow().clone().unwrap_or_else(|| current_address(&self.webview));
-        (self.decide)(&page)
+        self.group.judge(self.id, &page);
     }
 
     fn settled(&self) {
-        if !unsafe { self.webview.isLoading() } {
-            self.set(self.for_page());
+        if !unsafe { self.webview.isLoading() } && self.pending.borrow().is_none() {
+            self.judge_page();
         }
     }
 
     fn committed(&self) -> bool {
         if let Some(url) = self.pending.borrow_mut().take() {
             *self.committed.borrow_mut() = Some(url.clone());
-            self.set((self.decide)(&url));
+            self.group.judge(self.id, &url);
             load_in(&self.webview, &url);
             return true;
         }
         *self.committed.borrow_mut() = Some(current_address(&self.webview));
-        self.set(self.for_page());
+        self.judge_page();
         false
     }
 
-    fn set(&self, want: Option<Rc<ContentRules>>) {
-        let mut attached = self.attached.borrow_mut();
-        let same = match (&*attached, &want) {
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
+    fn response(&self, url: &str) {
+        if self.pending.borrow().is_none() && (self.group.decide)(url).is_some() && self.group.applied.borrow().is_none() {
+            self.group.judge(self.id, url);
         }
-        if let Some(old) = attached.take() {
-            unsafe { self.manager.removeContentRuleList(&old.list) };
-        }
-        if let Some(new) = &want {
-            unsafe { self.manager.addContentRuleList(&new.list) };
-        }
-        *attached = want;
     }
 }
 ```
@@ -1501,9 +1594,10 @@ doesn't answer that call, so it isn't passed on.
 The main frame's response and a commit go to the view's blocking state
 first, if `watch_blocking` has given one and it is still there. At a
 response for a page the view will show (the main frame's, of a type it can
-show), an untrusted page gets the lists' rules at once; the call is then
+show), an untrusted page counts in its group at once (`Blocking::response`);
+the call is then
 passed on to wry's navigation delegate, or, with none, the response is
-allowed. A commit sets the rules for the page that committed and is
+allowed. A commit has the page counted by the page that committed and is
 passed on to wry, except the empty page's that ends an old page
 (`Blocking::committed`), which wry never hears of.
 
@@ -1550,10 +1644,8 @@ define_class!(
             let state = self.ivars().blocking.borrow().upgrade();
             if let Some(state) = state {
                 if unsafe { response.isForMainFrame() && response.canShowMIMEType() } {
-                    let url = unsafe { response.response() }.URL().and_then(|u| u.absoluteString());
-                    let want = url.and_then(|u| (state.decide)(&u.to_string()));
-                    if want.is_some() && state.attached.borrow().is_none() {
-                        state.set(want);
+                    if let Some(url) = unsafe { response.response() }.URL().and_then(|u| u.absoluteString()) {
+                        state.response(&url.to_string());
                     }
                 }
             }

@@ -919,41 +919,59 @@ unsafe extern "C" fn on_removed(
 ### The lists' rules, by the page's trust
 
 `watch_blocking` keeps a content view's lists filter in step with its
-page. `decide` answers, for an address, which lists' rules a page there
-gets: `main.rs` gives none for a trusted origin (level 2, D107) or before
-any lists are ready, and the rules in force otherwise.
+page and with the pages tied to it. `decide` answers, for an address,
+which lists' rules a page there gets: `main.rs` gives none for a trusted
+origin (level 2, D107) or before any lists are ready, and the rules in
+force otherwise.
 
-A view's rules can't serve two pages of different trust at once: while a
+Pages tied by an opener share one blocking setting (D151): a page opened
+from another page shares its opener's web process, and WebKitGTK applies
+the opener's user content manager's rules to it, whatever manager wry
+gives its own view (the `blocklists-popups` scenario at the M4 merge,
+9417d2b). So `main.rs` puts a page and every page opened from it in one
+`BlockGroup`, and the group, not the view, holds the setting: blocking is
+on unless every page in the group is trusted, and it is decided again
+whenever one of them changes page, opens (`watch_blocking`) or closes
+(the watch dropped). Every view's manager in the group gets the same
+rules, and a closed page's manager is kept and set with the rest: WebKit
+goes on applying an opener's manager to the pages it opened after the
+opener's view is gone (the same scenario at a301a19: a pop-up whose
+opener had closed followed the closed opener's last rules).
+
+Each page counts in its group by the address it is judged by: before it
+has shown anything, its view's address, which for a page opened from
+another page is none, so it starts with blocking on; then as below. A
+view's rules can't serve two pages of different trust at once: while a
 load is under way the page still showing goes on running, and asking for
 things, until the new one commits, and WebKit applies the view's rules to
-both. So a page change that changes the trust level never unblocks an
+both. So a page change that changes the group's setting never unblocks an
 untrusted page (D149, A narrowed), and never asks for a page twice:
 
 - **An address `main.rs` loads** (one typed, or a saved row selected) is
   known before anything is asked for. `prepare` is called first: if the
-  address is of the other trust level and the view shows a page, the old
-  page is ended by loading a blank page, the rules are set for the new
-  address once the blank page has finished, and only then is the address
-  loaded, once, by the watch itself (`prepare` returns false, so
-  `main.rs` doesn't load it too; D151). Otherwise the rules are set at
-  once and `main.rs` loads it (`prepare` returns true). The new page has
-  its own rules from its first request.
+  address changes the group's setting and the view shows a page, the old
+  page is ended by loading a blank page, the address counts for the page
+  once the blank page has finished (and the rules are set by it), and only
+  then is the address loaded, once, by the watch itself (`prepare` returns
+  false, so `main.rs` doesn't load it too; D151). Otherwise the address
+  counts at once and `main.rs` loads it (`prepare` returns true). The new
+  page has the group's rules from its first request.
 - **Every other page change** (a link, a page's script, back and forward,
   a redirect, a form's POST) is only known to be the main frame's once
   WebKitGTK reports it: WebKitGTK doesn't tell a page's navigation from a
-  frame's when it starts. So the rules are lifted only when the new page
-  commits (`load-changed`, `Committed`), never earlier: a trusted page
-  reached this way may lose its first requests to the rules still in
-  place, which D149 accepts (the user can reload; there is no automatic
-  retry). Rules are added as early as WebKitGTK says what is coming: at
-  the main frame's response (`decide-policy`, a response decision for the
-  main frame's main resource, with the address it finally came from), a
-  page of an untrusted origin gets the lists' rules at once, which only
-  holds back the trusted page still showing, so an untrusted page is
-  blocked from its first request.
+  frame's when it starts. So the page counts by its new address only when
+  the new page commits (`load-changed`, `Committed`), and rules are lifted
+  no earlier: a trusted page reached this way may lose its first requests
+  to the rules still in place, which D149 accepts (the user can reload;
+  there is no automatic retry). Rules are added as early as WebKitGTK says
+  what is coming: at the main frame's response (`decide-policy`, a
+  response decision for the main frame's main resource, with the address
+  it finally came from), a page of an untrusted origin counts at once when
+  blocking is off, which only holds back the trusted pages still showing,
+  so an untrusted page is blocked from its first request.
 - **A load that ends without a new page** (a download, a 204, a failure)
-  leaves the page showing; once the view stops loading, the rules are set
-  again for the page it shows (not while the blank page is under way).
+  leaves the page showing; once the view stops loading, the page counts by
+  the page it shows again (not while the blank page is under way).
 - **Back and forward** load the page again: the page cache is off
   (`harden_content_view`), so no page is woken before its rules are set.
 
@@ -972,14 +990,15 @@ are unblocked again once it has finished. So `main.rs` never sees the
 blank page commit: its address and the user's mark stay with the
 navigation the user asked for. The bar goes on showing the old page's
 address until the new page commits (`ui::ViewNavigator::shown`, which
-never shows `about:blank`).
+never shows `about:blank`). It leaves no entry in the view's history
+(the `blocklists-back-list` scenario).
 
-A frame's navigation never changes the view's rules: a frame is judged by
-its top page, as the guard judges it. wry's own `decide-policy` handler
-answers navigation decisions and leaves response decisions to the next
-handler, this one, which only reads them.
+A frame's navigation never changes the rules: a frame is judged by its top
+page, as the guard judges it. wry's own `decide-policy` handler answers
+navigation decisions and leaves response decisions to the next handler,
+this one, which only reads them.
 
-`refresh` asks again for the page the view shows (the one that last
+`refresh` judges the page the view shows again (the one that last
 committed, `for_page`): `main.rs` calls it on
 every page's view when new lists are in force (the same trust level, newer
 rules) and when the user changes a site's trust, which then holds for the
@@ -990,6 +1009,107 @@ keeps only a weak reference to it, so neither keeps the view alive.
 pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
 ```
 
+A group holds `decide`, each page's address it is judged by (by a number
+the group gives it), the managers of every view that has been in it, with
+the rules attached to each, and the rules it last applied.
+
+```rust
+pub struct BlockGroup {
+    decide: Decide,
+    next: Cell<u64>,
+    pages: RefCell<Vec<(u64, String)>>,
+    managers: RefCell<Vec<(webkit2gtk::UserContentManager, Option<Rc<ContentRules>>)>>,
+    applied: RefCell<Option<Rc<ContentRules>>>,
+}
+```
+
+`join` adds a page, judged by `address`, and its view's manager, and
+applies the group's setting; `leave` takes the page out (its manager
+stays) and applies it again. `answer` is the setting: the first page's
+answer that is rules (the lists' rules in force, the same for every
+untrusted page), and none only if every page is trusted. With `instead`,
+one page is judged by another address, for the setting it would make.
+
+```rust
+impl BlockGroup {
+    pub fn new(decide: Decide) -> Rc<BlockGroup> {
+        Rc::new(BlockGroup {
+            decide,
+            next: Cell::new(1),
+            pages: RefCell::default(),
+            managers: RefCell::default(),
+            applied: RefCell::default(),
+        })
+    }
+
+    fn join(&self, address: String, manager: webkit2gtk::UserContentManager) -> u64 {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        self.pages.borrow_mut().push((id, address));
+        let mut managers = self.managers.borrow_mut();
+        if !managers.iter().any(|(m, _)| *m == manager) {
+            managers.push((manager, None));
+        }
+        drop(managers);
+        self.apply();
+        id
+    }
+
+    fn leave(&self, id: u64) {
+        self.pages.borrow_mut().retain(|(p, _)| *p != id);
+        self.apply();
+    }
+
+    fn answer(&self, instead: Option<(u64, &str)>) -> Option<Rc<ContentRules>> {
+        let pages = self.pages.borrow();
+        pages.iter().find_map(|(p, address)| match instead {
+            Some((id, url)) if id == *p => (self.decide)(url),
+            _ => (self.decide)(address),
+        })
+    }
+}
+```
+
+`judge` has a page counted by a new address and applies the setting.
+`apply` attaches the setting to every manager in the group, taking off
+what was attached, and never touches the guard's filter.
+
+```rust
+impl BlockGroup {
+    fn judge(&self, id: u64, address: &str) {
+        if let Some(page) = self.pages.borrow_mut().iter_mut().find(|(p, _)| *p == id) {
+            page.1 = address.to_string();
+        }
+        self.apply();
+    }
+
+    fn apply(&self) {
+        let want = self.answer(None);
+        for (manager, attached) in self.managers.borrow_mut().iter_mut() {
+            let same = match (&*attached, &want) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if same {
+                continue;
+            }
+            if let Some(old) = attached.take() {
+                old.remove_from(manager);
+            }
+            if let Some(new) = &want {
+                new.add_to(manager);
+            }
+            *attached = want.clone();
+        }
+        *self.applied.borrow_mut() = want;
+    }
+}
+```
+
+The watch: the view, weakly, and its state. Dropping it (the page closed,
+or its view dropped) takes the page out of its group.
+
 ```rust
 pub struct BlockWatch {
     view: glib::WeakRef<webkit2gtk::WebView>,
@@ -997,35 +1117,45 @@ pub struct BlockWatch {
 }
 ```
 
-The state: `decide`, the address of the page that last committed, the
-rules attached, the address waiting for the blank page to finish
+```rust
+impl Drop for BlockWatch {
+    fn drop(&mut self) {
+        self.state.group.leave(self.state.id);
+    }
+}
+```
+
+The state: the group and the page's number in it, the address of the page
+that last committed, the address waiting for the blank page to finish
 (`pending`), and the watch's own `load-changed` handler, which stays
 unblocked while the blank page loads.
 
 ```rust
 struct Blocking {
-    decide: Decide,
+    group: Rc<BlockGroup>,
+    id: u64,
     committed: RefCell<Option<String>>,
-    attached: RefCell<Option<Rc<ContentRules>>>,
     pending: RefCell<Option<String>>,
     own: RefCell<Option<glib::SignalHandlerId>>,
 }
 ```
 
 ```rust
-pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
+pub fn watch_blocking(view: &WebView, group: &Rc<BlockGroup>) -> BlockWatch {
     let webview = view.webview();
+    let manager = webview.user_content_manager().expect("a content view has a user content manager");
+    let id = group.join(webview.uri().map(|u| u.to_string()).unwrap_or_default(), manager);
     let state = Rc::new(Blocking {
-        decide,
+        group: group.clone(),
+        id,
         committed: RefCell::new(None),
-        attached: RefCell::new(None),
         pending: RefCell::new(None),
         own: RefCell::new(None),
     });
     let (on_response, on_load, on_loading) = (state.clone(), state.clone(), state.clone());
-    webview.connect_decide_policy(move |webview, decision, kind| {
+    webview.connect_decide_policy(move |_, decision, kind| {
         if kind == webkit2gtk::PolicyDecisionType::Response {
-            on_response.response(webview, decision);
+            on_response.response(decision);
         }
         false
     });
@@ -1038,16 +1168,15 @@ pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
         }
         if event == webkit2gtk::LoadEvent::Committed {
             *on_load.committed.borrow_mut() = webview.uri().map(|u| u.to_string());
-            on_load.set(webview, on_load.for_page(webview));
+            on_load.judge_page(webview);
         }
     });
     *state.own.borrow_mut() = Some(own);
     webview.connect_is_loading_notify(move |webview| {
         if !webview.is_loading() && on_loading.pending.borrow().is_none() {
-            on_loading.set(webview, on_loading.for_page(webview));
+            on_loading.judge_page(webview);
         }
     });
-    state.set(&webview, (state.decide)(&webview.uri().unwrap_or_default()));
     BlockWatch { view: webview.downgrade(), state }
 }
 ```
@@ -1056,10 +1185,11 @@ pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
 impl BlockWatch {
     pub fn prepare(&self, url: &str) -> bool {
         let Some(webview) = self.view.upgrade() else { return true };
-        let want = (self.state.decide)(url);
+        let (group, id) = (&self.state.group, self.state.id);
+        let changes = group.answer(Some((id, url))).is_some() != group.applied.borrow().is_some();
         let shows_page = webview.uri().is_some_and(|u| !u.is_empty());
-        if !self.state.changes_level(&want) || !shows_page {
-            self.state.set(&webview, want);
+        if !changes || !shows_page {
+            group.judge(id, url);
             return true;
         }
         *self.state.pending.borrow_mut() = Some(url.to_string());
@@ -1071,87 +1201,52 @@ impl BlockWatch {
 
     pub fn refresh(&self) {
         if let Some(webview) = self.view.upgrade() {
-            self.state.set(&webview, self.state.for_page(&webview));
+            self.state.judge_page(&webview);
         }
     }
 }
 ```
 
 `response` reads a response decision: for the main frame's own page, an
-untrusted one gets the lists' rules now. It never answers the decision,
-and never lifts rules. While the blank page loads it does nothing: the
-rules are set once it has finished.
+untrusted one counts now, if blocking is off. It never answers the
+decision, and never lifts rules. While the blank page loads it does
+nothing: the page counts once it has finished.
 
 ```rust
 impl Blocking {
-    fn response(&self, webview: &webkit2gtk::WebView, decision: &webkit2gtk::PolicyDecision) {
+    fn response(&self, decision: &webkit2gtk::PolicyDecision) {
         use webkit2gtk::{ResponsePolicyDecisionExt, URIResponseExt};
         let Some(decision) = decision.downcast_ref::<webkit2gtk::ResponsePolicyDecision>() else { return };
         if !decision.is_main_frame_main_resource() || self.pending.borrow().is_some() {
             return;
         }
         let Some(url) = decision.response().and_then(|r| r.uri()) else { return };
-        let want = (self.decide)(&url);
-        if want.is_some() && self.attached.borrow().is_none() {
-            self.set(webview, want);
+        if (self.group.decide)(&url).is_some() && self.group.applied.borrow().is_none() {
+            self.group.judge(self.id, &url);
         }
     }
 }
 ```
 
-`for_page` is the answer for the page the view shows: the one that last
-committed, not the view's address, which during a load may already be
-the address being loaded. A page ended by `prepare` counts as replaced by
-the address it was ended for, which is the only page that can come.
+`judge_page` has the page counted by the page the view shows: the one that
+last committed, not the view's address, which during a load may already
+be the address being loaded. A page ended by `prepare` counts as replaced
+by the address it was ended for, which is the only page that can come.
 Before anything has committed, it is the view's address.
 
 ```rust
 impl Blocking {
-    fn for_page(&self, webview: &webkit2gtk::WebView) -> Option<Rc<ContentRules>> {
+    fn judge_page(&self, webview: &webkit2gtk::WebView) {
         let page = self.committed.borrow().clone().or_else(|| webview.uri().map(|u| u.to_string()));
-        (self.decide)(&page.unwrap_or_default())
-    }
-}
-```
-
-`changes_level` says whether rules of `want` are of the other trust level
-than those attached: lists' rules or none. Newer rules of the same level
-are no change of level: `set` swaps them without ending the page.
-`set` attaches what it is given, taking off what was attached, and never
-touches the guard's filter.
-
-```rust
-impl Blocking {
-    fn changes_level(&self, want: &Option<Rc<ContentRules>>) -> bool {
-        self.attached.borrow().is_some() != want.is_some()
-    }
-
-    fn set(&self, webview: &webkit2gtk::WebView, want: Option<Rc<ContentRules>>) {
-        let mut attached = self.attached.borrow_mut();
-        let same = match (&*attached, &want) {
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
-            return;
-        }
-        let Some(manager) = webview.user_content_manager() else { return };
-        if let Some(old) = attached.take() {
-            old.remove_from(&manager);
-        }
-        if let Some(new) = &want {
-            new.add_to(&manager);
-        }
-        *attached = want;
+        self.group.judge(self.id, &page.unwrap_or_default());
     }
 }
 ```
 
 `blank_finished` is the end of the blank page that ended the old one: the
 other handlers hear the view's loads again, the address it was loaded for
-counts as the page showing (the only page that can come), its rules are
-set, and it is loaded.
+counts as the page showing (the only page that can come), the group's
+setting is applied, and the address is loaded.
 
 ```rust
 impl Blocking {
@@ -1159,7 +1254,7 @@ impl Blocking {
         let Some(url) = self.pending.borrow_mut().take() else { return };
         self.hide_loads(webview, false);
         *self.committed.borrow_mut() = Some(url.clone());
-        self.set(webview, (self.decide)(&url));
+        self.group.judge(self.id, &url);
         webview.load_uri(&url);
     }
 }

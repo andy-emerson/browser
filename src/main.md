@@ -286,7 +286,10 @@ can't be reached. So what building a content view takes is kept apart, in
 - `trust` and `lists`, the trusted sites and the block lists' rules in
   force, shared with the browser's own (under "Trust" and "Block lists"),
   so that a view's block watch is made with the view, a new page's too
-  (`block_watch`, under "Block lists"; D151).
+  (`block_watch`, under "Block lists"; D151);
+- `groups`, each page's blocking group (`wrapper::BlockGroup`), by page
+  id, held weakly: a page opened from another page joins its opener's
+  (D151), and a group goes with the last of its pages' watches.
 
 A copy shares all of these.
 
@@ -302,6 +305,7 @@ struct Maker {
     born: Rc<RefCell<Vec<Born>>>,
     trust: Rc<RefCell<ui::Trust>>,
     lists: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
+    groups: Rc<RefCell<HashMap<String, std::rc::Weak<wrapper::BlockGroup>>>>,
 }
 ```
 
@@ -503,6 +507,7 @@ impl Browser {
             born: Rc::default(),
             trust: trust.clone(),
             lists: lists.installed.clone(),
+            groups: Rc::default(),
         };
         let mut browser = Browser {
             window,
@@ -1386,7 +1391,7 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
-            blocking: self.maker.block_watch(&view),
+            blocking: self.maker.block_watch(&view, id, None),
             gen,
             view,
             nav,
@@ -1567,9 +1572,10 @@ in New Window" in the link menu (D142). Each content view's new-window
 handler is `Maker::new_window`, for the page `opener`. It builds the new
 page's view on the opener's (`Maker::content_view` with what the engine
 gave, `features`), with a new id from the navigator's own counter and a
-new generation, gives it its block watch before it asks for anything
-(D151: a new page starts blocked, and its first page lifts that if its
-site is trusted, as a link's does), keeps it in `born`, tells the event loop (`AppEvent::Born`)
+new generation, gives it its block watch, in its opener's blocking group,
+before it asks for anything (D151: pages tied by an opener share one
+blocking setting, on unless every one of them is trusted; a new page counts
+as untrusted until its first page arrives), keeps it in `born`, tells the event loop (`AppEvent::Born`)
 and answers the engine with the view (`wrapper::created`), which then
 loads the page in it. A view that couldn't be built is refused, and
 logged.
@@ -1589,7 +1595,7 @@ impl Maker {
             testlog::event!("new-window-refused", { "entry": opener, "url": url });
             return NewWindowResponse::Deny;
         };
-        let blocking = self.block_watch(&view);
+        let blocking = self.block_watch(&view, &page, Some(opener));
         nav.borrow_mut().user_started();
         let response = wrapper::created(&view);
         self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, blocking });
@@ -2300,24 +2306,33 @@ impl Lists {
 ### Each page's view
 
 `block_watch` gives a page's view its block watch, as the view is made
-(`Maker`, so a new page's view has its own from its first request, D151)
-(`wrapper::watch_blocking`), with the answer the browser gives for an
-address: no lists' rules for a trusted origin (D107), and otherwise the
-rules in force, if any. A page is judged by its own origin, whatever page
-the view showed before, and a page change of the other trust level never
-unblocks an untrusted page (D149, `wrapper/linux.md`): an address the
+(`Maker`, so a new page's view has one from its first request), in a
+blocking group (D151): a new one for a page the user opened, its opener's
+for a page another page opened, found by the opener's id. Pages tied by an
+opener share one blocking setting: it is on unless every page in the group
+is trusted, and decided again as one of them changes page, opens or closes
+(`wrapper/linux.md`). The group is made with the answer the browser gives
+for an address: no lists' rules for a trusted origin (D107), and otherwise
+the rules in force, if any. A page is judged by its own origin, whatever
+page the view showed before, and a page change that changes the group's
+setting never unblocks an untrusted page (D149, `wrapper/linux.md`): an address the
 browser loads itself is decided before it is asked for (`load_user`), and
 any other page change lifts the rules only when the new page commits.
 A view that has shown nothing yet is judged by its address, which for a
-new page is none: it starts with the rules in force (D151).
+new page is none: it counts as untrusted (D151).
 
 ```rust
 impl Maker {
-    fn block_watch(&self, view: &WebView) -> wrapper::BlockWatch {
-        let (trust, lists) = (self.trust.clone(), self.lists.clone());
-        let decide: wrapper::Decide =
-            Rc::new(move |url: &str| if trust.borrow().is_trusted(url) { None } else { lists.borrow().clone() });
-        wrapper::watch_blocking(view, decide)
+    fn block_watch(&self, view: &WebView, id: &str, opener: Option<&str>) -> wrapper::BlockWatch {
+        let tied = opener.and_then(|o| self.groups.borrow().get(o).and_then(|g| g.upgrade()));
+        let group = tied.unwrap_or_else(|| {
+            let (trust, lists) = (self.trust.clone(), self.lists.clone());
+            wrapper::BlockGroup::new(Rc::new(move |url: &str| {
+                if trust.borrow().is_trusted(url) { None } else { lists.borrow().clone() }
+            }))
+        });
+        self.groups.borrow_mut().insert(id.to_string(), Rc::downgrade(&group));
+        wrapper::watch_blocking(view, &group)
     }
 }
 ```

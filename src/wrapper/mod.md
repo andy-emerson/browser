@@ -29,7 +29,8 @@ platform (D49). Each platform's document takes these in this order:
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view; compiling the block lists' rules into a store, loading
   them from it, and attaching them to a content view by the trust of the
-  page it is loading (D107);
+  page it is loading (D107), one setting for the pages tied by an opener
+  (D151);
 - **engine settings** wry doesn't expose, which harden a content view;
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
@@ -66,7 +67,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
 `ContentRules` (with its `apply`), `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
-`watch_blocking`, `Decide` and `BlockWatch` (with its `prepare` and `refresh`),
+`watch_blocking`, `Decide`, `BlockGroup` (with its `new`) and `BlockWatch` (with its `prepare` and `refresh`),
 `harden_content_view`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
