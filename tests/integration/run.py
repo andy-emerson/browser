@@ -11852,6 +11852,10 @@ def scenario_blocklists_popups():
             ("b", "a trusted address typed into the opener, the pop-up untrusted", "b1", "b2", "b1q", False, True),
             ("c", "a trusted address typed into the pop-up, every page trusted now", "b1q", "b1r", "b2", True, True),
         ]
+        # Case b's pages are judged until case c's new page is asked for: from then on every page is trusted.
+        c_asked = r.get("c") and doc_asked("/pair-page?tag=b1r", after=r["c"]["t"])
+        if r.get("b") and c_asked:
+            r["b"]["end"] = c_asked
         for key, what, old, new, other, trusted, old_untrusted in cases:
             got = r.get(key)
             alive = got and pair_requests("unlisted", other, after=got["t"] + 1.0, before=got.get("end"))
@@ -11896,6 +11900,116 @@ def scenario_blocklists_popups():
         no_real_requests(real, label)
 
 
+def held_page_url(origin, tag, gate):
+    return f"{origin}/held-page?tag={tag}&gate={gate}"
+
+
+def scenario_blocklists_popup_races():
+    """D151, review round 1: the group's setting while a page is loading.
+
+    Run 1 (a response always counts): opener A shows a trusted pair page
+    (other.test) and opens an untrusted pop-up B (public.test). A then
+    follows a link (once it hears from B) to an untrusted page U2 (public.test,
+    a /held-page: answered at once, its body held, so it has been answered
+    but not committed). B is closed before U2 commits. Every request from
+    U2 is blocked: U2 counted for A as soon as it was answered, so B's
+    going left blocking on.
+
+    Run 2 (the old page is gone before the view counts as the new address):
+    A shows an untrusted pair page U (public.test) and opens an untrusted
+    pop-up B. The user types a trusted address T (other.test, a /held-page)
+    into A. B is closed while T loads. Nothing from U is unblocked: U was
+    ended by the blank page before A counted as T."""
+    reset_server_log()
+    label = "blocklists pop-up races"
+    name = f"bpr-{time.time_ns()}"
+    write_lists(name)
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    pub = "https://public.test:8443"
+
+    def open_popup(st, opener_tag, popup_tag, seen):
+        t = seen["click"] = select_opener_and_click(st, f"the opener {opener_tag}")
+        if t is None:
+            return None
+        seen["popup"] = wait_server(lambda p: p.startswith(f"/report/pair-ready?tag={popup_tag}&"),
+                                    f"the pop-up {popup_tag} to run", after=t)
+        row = new_row(events(CURRENT["log"]), after=t)
+        return seen["popup"] and row and row[2]["id"]
+
+    with RealListHosts() as real:
+        # Run 1.
+        a = {}
+        gate1 = f"race1-{time.time_ns()}"
+
+        def drive1(st):
+            try:
+                if not installed_after(0):
+                    return
+                popup = open_popup(st, "r1", "r1p", a)
+                if not popup:
+                    return
+                a["go"] = wait_server(lambda p: p == "/report/pair-go?tag=r1", "the opener to follow its link")
+                a["answered"] = wait_server(lambda p: p == "/held-page-answered?tag=r1u",
+                                            "the untrusted page U2 to be answered (its body held)")
+                if not a["answered"]:
+                    return
+                closed = handled(st, "pane", {"type": "close", "page": popup})
+                a["closed"] = closed and closed["t"]
+                a["committed before close"] = commits(CURRENT["log"], lambda u: "tag=r1u" in u)
+                direct_get(f"http://127.0.0.1:8080/release/{gate1}")
+                a["u2"] = settled_page("r1u")
+            finally:
+                direct_get(f"http://127.0.0.1:8080/release/{gate1}")
+        from urllib.parse import quote
+        opener1 = pair_page_url(OTHER_ORIGIN, "r1", pair_page_url(pub, "r1p")) + "&go=" + \
+            quote(held_page_url(pub, "r1u", gate1), safe="")
+        steps_run(None, drive1, data_dir=popup_trust_data(opener1), extra=hooks)
+        check(f"{label}: run 1 control: the pop-up opened, the opener followed its link to U2, and U2 was answered "
+              "but not committed when the pop-up closed",
+              bool(a.get("popup")) and bool(a.get("go")) and bool(a.get("answered")) and bool(a.get("closed"))
+              and a.get("committed before close") == [], a)
+        check(f"{label}: run 1: a link to an untrusted page, its pop-up closing before it commits: every request "
+              "from the new page is blocked", blocked_ok(a.get("u2")), a.get("u2"))
+
+        # Run 2.
+        b = {}
+        gate2 = f"race2-{time.time_ns()}"
+
+        def drive2(st):
+            try:
+                if not installed_after(0):
+                    return
+                popup = open_popup(st, "r2", "r2p", b)
+                if not popup:
+                    return
+                if not handled(st, "pane", {"type": "select", "row": "e2"}):
+                    return
+                t = handled(st, "bar", {"type": "navigate", "input": held_page_url(OTHER_ORIGIN, "r2t", gate2)})
+                if not t:
+                    return
+                b["typed"] = t["t"]
+                b["answered"] = wait_server(lambda p: p == "/held-page-answered?tag=r2t",
+                                            "the trusted page T to be answered (its body held)", after=t["t"])
+                if not b["answered"]:
+                    return
+                closed = handled(st, "pane", {"type": "close", "page": popup})
+                if not closed:
+                    return
+                b["closed"] = closed["t"]
+                watch_on(closed["t"], 1.5)  # ten of U's rounds of requests, had it gone on running
+                b["end"] = time.time()
+            finally:
+                direct_get(f"http://127.0.0.1:8080/release/{gate2}")
+        opener2 = pair_page_url(pub, "r2", pair_page_url(pub, "r2p"))
+        steps_run(None, drive2, data_dir=popup_trust_data(opener2), extra=hooks)
+        check(f"{label}: run 2 control: the pop-up opened, T was typed and answered, and the pop-up closed while T "
+              "loaded", bool(b.get("popup")) and bool(b.get("answered")) and bool(b.get("closed")), b)
+        check(f"{label}: run 2: a trusted address typed while an untrusted pop-up is open, the pop-up closing while "
+              "it loads: nothing from the old untrusted page is unblocked",
+              bool(b.get("closed")) and pair_requests("listed", "r2") == [], pair_requests("listed", "r2")[:3])
+        no_real_requests(real, label)
+
+
 def scenario_blocklists_back_list():
     """D151: the blank page that ends the old page, when an address of the
     other trust level is typed, is the browser's own step and no page of the
@@ -11935,6 +12049,8 @@ def scenario_blocklists_back_list():
                 if not t2:
                     return
                 got["typed"] = history(tag + "b", t2["t"])
+                got["blank"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blank-page"
+                                and e["t"] >= t2["t"] and e["detail"].get("url") == page(second, tag + "b")]
                 back = handled(st, "bar", {"type": "back"})
                 if not back:
                     return
@@ -11953,6 +12069,8 @@ def scenario_blocklists_back_list():
             got = r.get(tag) or {}
             check(f"{label}: {what}: control: both pages loaded and reported their history",
                   got.get("before") is not None and got.get("typed") is not None, got)
+            check(f"{label}: {what}: control: the typed address ended the old page with a blank page (blank-page, "
+                  "logged for the typed address)", bool(got.get("blank")), got.get("blank"))
             check(f"{label}: {what}: the typed page's history is one longer than the page before's (no blank entry "
                   "between them)", got.get("before") is not None and got.get("typed") == got["before"] + 1, got)
             commits_after = got.get("commits after back") or []
@@ -12039,6 +12157,7 @@ SCENARIOS = {
     "blocklists-navigation": scenario_blocklists_navigation,
     "blocklists-popups": scenario_blocklists_popups,
     "blocklists-back-list": scenario_blocklists_back_list,
+    "blocklists-popup-races": scenario_blocklists_popup_races,
 }
 
 

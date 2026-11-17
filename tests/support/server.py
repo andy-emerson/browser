@@ -1336,15 +1336,18 @@ def beacon_page(tag, go):
 # opens `open` with window.open, keeping the link (no noopener), and
 # reports /report/pair-opened?tag=T&handle=0|1. While it has an opener it
 # posts {from: T} to it every 100 ms; the first message it receives from
-# each sender it reports as /report/pair-got?tag=T&from=<sender>. The
+# each sender it reports as /report/pair-got?tag=T&from=<sender>. With
+# `go`, once it has first heard from another page (the pop-up it opened),
+# it reports /report/pair-go?tag=T and follows a link (an anchor's click())
+# to `go`. The
 # intervals belong to the test page, not to the browser.
-def pair_page(tag, open_url):
+def pair_page(tag, open_url, go=""):
     from urllib.parse import quote
     q = "?tag=" + quote(tag, safe="")
     button = ('<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>'
               '<button id="b">open</button>') if open_url else ""
     return ("<!doctype html><title>pair page</title><body>" + button + "<script>"
-            f"const tag = {json.dumps(tag)}, open = {json.dumps(open_url)};"
+            f"const tag = {json.dumps(tag)}, open = {json.dumps(open_url)}, go = {json.dumps(go)};"
             f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0), {{ keepalive: true }});"
             "let n = 0;"
             "setInterval(() => { n++;"
@@ -1355,7 +1358,10 @@ def pair_page(tag, open_url):
             "const got = new Set();"
             "window.addEventListener('message', (e) => { const from = e.data && e.data.from;"
             " if (typeof from !== 'string' || got.has(from)) return; got.add(from);"
-            f" fetch({json.dumps('/report/pair-got' + q)} + '&from=' + encodeURIComponent(from), {{ keepalive: true }}); }});"
+            f" fetch({json.dumps('/report/pair-got' + q)} + '&from=' + encodeURIComponent(from), {{ keepalive: true }});"
+            " if (go && got.size === 1) {"
+            f" fetch({json.dumps('/report/pair-go' + q)}, {{ keepalive: true }}).finally(() => {{"
+            " const a = document.createElement('a'); a.href = go; document.body.appendChild(a); a.click(); }); } });"
             "if (open) document.getElementById('b').addEventListener('click', () => {"
             " const w = window.open(open);"
             f" fetch({json.dumps('/report/pair-opened' + q)} + '&handle=' + (w ? 1 : 0), {{ keepalive: true }}); }});"
@@ -1464,6 +1470,34 @@ def make_handler(port):
                 qs = parse_qs(urlsplit(self.path).query)
                 self._send(200, "text/html", beacon_page(qs.get("tag", [""])[0], qs.get("go", [""])[0]).encode())
                 return
+            if path == "/held-page":
+                # M4 merge (D151): a /blocklist-page whose response headers
+                # come at once and whose body waits until the harness asks
+                # for /release/<gate>: the page is answered (the engine's
+                # response decision) but not committed until then. The
+                # server's own wait, not the browser's: its deadline only
+                # ends a run that has failed.
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                body = blocklist_page(qs.get("tag", [""])[0]).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.flush()
+                # Logged as if asked for, so the harness can wait for the
+                # headers to have gone.
+                answered = {"port": port, "host": self.headers.get("Host", ""), "cookie": "",
+                            "path": f"/held-page-answered?tag={qs.get('tag', [''])[0]}", "t": _time.time()}
+                with lock, open(LOG, "a") as f:
+                    f.write(json.dumps(answered) + "\n")
+                hold_event(qs.get("gate", [""])[0]).wait(HOLD_FOR)
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+                return
             if path == "/history-page":
                 from urllib.parse import parse_qs, urlsplit
                 tag = parse_qs(urlsplit(self.path).query).get("tag", [""])[0]
@@ -1472,7 +1506,8 @@ def make_handler(port):
             if path == "/pair-page":
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
-                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0]).encode())
+                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0],
+                                                       qs.get("go", [""])[0]).encode())
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit
