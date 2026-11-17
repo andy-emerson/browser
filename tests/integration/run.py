@@ -10639,6 +10639,994 @@ def scenario_anchoring():
           over is not None and m is not None and near(num(m, "top"), num(over, "top") - (num(m, "sy") or 0))
           and near(num(over, "sy"), 0), (over, m))
 
+# ------------------------------------------- M4, T10: the block lists
+#
+# Written before the code (M4 T10; D102, D103, D107, D110, D120 B, D137).
+# What these scenarios expect of the browser, which the code writer builds
+# to:
+#
+# Hooks (environment variables, read only in a test-hooks build; a plain
+# build doesn't hold their names, tests/test_hooks.rs):
+#   UB_TEST_LIST_BASE  a URL ending in "/" that stands in for
+#            "https://easylist.to/easylist/": the lists are fetched from
+#            BASE + "easylist.txt" and BASE + "easyprivacy.txt", with the
+#            same networking as the real ones (soup on Linux). Without it,
+#            a test-hooks build fetches the real addresses, as a plain
+#            build always does; the run's own network namespace has no way
+#            out, and scenario blocklists-real-host checks where those
+#            attempts go.
+#   UB_TEST_HELPER_CRASH_ON  text: the compile helper (D137), when what it
+#            is given to compile (the list text, or the rules converted
+#            from it, whichever the helper receives) contains this text,
+#            aborts (std::process::abort, SIGABRT) instead of compiling: it
+#            stands in for a list line that crashes, hangs or exhausts
+#            WebKit's rule compiler.
+#   UB_TEST_RULES_REFUSE_ON  text: when what the helper is given contains
+#            this text, the helper adds one rule WebKit can't compile (a
+#            `url-filter` of "(", an unbalanced group; any rule WebKit
+#            refuses will do) to the set before handing it to WebKit, so
+#            WebKit refuses the whole set, as it would a hostile line the
+#            converter let through.
+#
+# Step (UB_TEST_STEPS, test-hooks only):
+#   "blocklists-fetch" (message ignored)  the lists are fetched again
+#            from their base now, converted, and compiled in a helper,
+#            exactly as at first launch, and the result is swapped in or
+#            not by D120 B, as T11's update will be once a list's expiry
+#            has passed. It is how these scenarios get a second rule set
+#            in one run, so that "the previous rules stay in force" has a
+#            previous set to keep. (An open question for the Agent: T11
+#            may make this step unnecessary; T10 needs it.)
+#
+# Test-log events:
+#   blocklist-helper {pid}  the browser started a helper process for one
+#            compile; `pid` is its process id (not the browser's own).
+#   blocklist-helper-ended {pid, code, signal}  the browser has reaped
+#            that helper (it is gone, not a zombie): `code` its exit
+#            status, or null if a signal ended it; `signal` that signal's
+#            number, or null.
+#   blocklist-installed {rules}  a rule set converted from the lists, and
+#            accepted by WebKit, is in force from now on: every page load
+#            on an untrusted site (level 3) that starts after this event,
+#            in a new view or one that already exists, is blocked by it,
+#            alongside the local-network guard's rules. `rules` is the
+#            number of rules converted from the lists (an integer > 0).
+#            Logged at first launch once the lists are ready, after each
+#            later compile WebKit accepts, and at a launch that has a rule
+#            set from before (whose rules are then in force before any
+#            page loads).
+#   blocklist-kept {reason, error}  a new rule set was not put in force,
+#            and whatever was in force stays (the last set WebKit
+#            accepted, or, at first launch, no list rules at all; the
+#            local-network guard always). `reason`:
+#              "helper-crashed"  the helper ended without a result (a
+#                                signal, running out of memory, a non-zero
+#                                exit);
+#              "refused"         WebKit refused the rules;
+#              "empty"           the lists gave no rules, and nothing was
+#                                handed to WebKit (an empty set is never
+#                                handed over);
+#            other reasons (a failed download, say) may be logged too;
+#            these scenarios don't read them. `error` is free text.
+#
+# A trusted site (level 2, trust.toml, D106) is not blocked: a page load
+# whose page's origin is trusted when the load starts has the
+# local-network guard's rules and none of the lists'. Toggling trust
+# reloads nothing (T9); the page's next load follows the new state.
+#
+# What the user sees when the lists outgrow WebKit's 150,000-rule cap is
+# an open question, not decided here: no scenario exercises it.
+#
+# The stand-in lists are served by the test server (tests/support/
+# server.py, /lists/<set>/<name>), and the page that asks for listed and
+# unlisted things is its /blocklist-page; BLOCK_RESOURCES below mirrors the
+# server's.
+
+LISTS_DIR = WORK / "lists"   # server.py's LISTS: "lists" beside the server's log
+LIST_FILES = ["easylist.txt", "easyprivacy.txt"]
+
+EASYLIST = """[Adblock Plus 2.0]
+! Title: EasyList (Untitled Browser's test stand-in)
+! Expires: 4 days (update frequency)
+||other.test^*/ub-ads/
+/ub-listed-ad.
+@@||other.test^*/ub-ads/ub-excepted-
+"""
+EASYPRIVACY = """[Adblock Plus 2.0]
+! Title: EasyPrivacy (Untitled Browser's test stand-in)
+! Expires: 4 days (update frequency)
+/ub-listed-tracker.
+"""
+SECOND_FILTER = "/ub-second-listed.\n"   # a filter only the later lists add
+CRASH_MARK = "ubhelpercrashmark"         # UB_TEST_HELPER_CRASH_ON
+REFUSE_MARK = "ubwebkitrefusemark"       # UB_TEST_RULES_REFUSE_ON
+EMPTY_LIST = "[Adblock Plus 2.0]\n! Title: nothing listed\n! Expires: 4 days (update frequency)\n"
+LIST_HOOKS = {"UB_TEST_HELPER_CRASH_ON": CRASH_MARK, "UB_TEST_RULES_REFUSE_ON": REFUSE_MARK}
+
+# server.py's BLOCK_RESOURCES: what /blocklist-page asks for, by name, and
+# the path each is requested at (followed by ?tag=<the page's tag>).
+BLOCK_RESOURCES = {
+    "ad-domain": "/ub-ads/banner.png",             # EasyList, ||other.test^*/ub-ads/ (img)
+    "ad-path": "/sub/ub-listed-ad.png",            # EasyList, /ub-listed-ad. (img)
+    "tracker-script": "/sub/ub-listed-tracker.js",   # EasyPrivacy (script)
+    "tracker-fetch": "/sub/ub-listed-tracker.json",  # EasyPrivacy (fetch)
+    "excepted": "/ub-ads/ub-excepted-banner.png",  # EasyList's @@ exception: allowed
+    "unlisted": "/sub/ub-unlisted.png",            # in no list
+    "second": "/sub/ub-second-listed.png",         # listed only by SECOND_FILTER
+    "local": "/sub/ub-local-from-public.png",      # localhost: the local-network guard refuses it
+}
+LISTED = {"ad-domain", "ad-path", "tracker-script", "tracker-fetch"}
+REAL_LIST_HOSTS = ["easylist.to", "easylist-downloads.adblockplus.org", "secure.fanboy.co.nz"]
+REAL_HOSTS_MARK = "# ub-integration real block-list hosts"
+REAL_LOG = WORK / "real-list-hosts.log"
+
+
+def list_base(name):
+    return f"https://other.test:8443/lists/{name}/"
+
+
+def blocklist_page(host, tag):
+    return f"https://{host}:8443/blocklist-page?tag={tag}"
+
+
+def write_lists(name, easylist=EASYLIST, easyprivacy=EASYPRIVACY, hold=False):
+    """Writes the lists the test server serves under /lists/<name>/; with
+    `hold`, their responses are held until release_lists."""
+    d = LISTS_DIR / name
+    d.mkdir(parents=True, exist_ok=True)
+    for f, text in zip(LIST_FILES, [easylist, easyprivacy]):
+        (d / f).write_text(text)
+        if hold:
+            (d / (f + ".hold")).write_text("")
+
+
+def release_lists(name):
+    """Lets the server answer the held list requests (deletes the .hold
+    files); returns the time it did."""
+    t = time.time()
+    for f in LIST_FILES:
+        with contextlib.suppress(FileNotFoundError):
+            (LISTS_DIR / name / (f + ".hold")).unlink()
+    return t
+
+
+def list_requests(name, after=0.0):
+    """The server's log entries for the lists of set `name`, at or after
+    `after`."""
+    return [e for e in server_log() if e["path"].split("?")[0].startswith(f"/lists/{name}/") and e["t"] >= after]
+
+
+def wait_lists_asked(name, after=0.0, what="the browser to ask for both lists"):
+    """Waits for the server to have been asked for both lists of `name` (at
+    or after `after`); returns those entries, or None."""
+    def both():
+        got = list_requests(name, after)
+        return got if {e["path"].split("?")[0].rsplit("/", 1)[1] for e in got} >= set(LIST_FILES) else None
+    return wait_until(both, what, alive=CURRENT.get("proc"))
+
+
+def reached(tag):
+    """The BLOCK_RESOURCES names whose request for the page tagged `tag`
+    reached the test server."""
+    got = {e["path"] for e in server_log()}
+    return {n for n, p in BLOCK_RESOURCES.items() if f"{p}?tag={tag}" in got}
+
+
+def blocklist_load(st, url, tag):
+    """Loads `url` (a /blocklist-page) in the focused page with the bar's
+    navigate, as if typed (with nothing selected, it makes a new page), and
+    waits for the page to report that every request settled. Returns
+    (the time of the navigate, the names that reached the server), or
+    (time, None) if the page never reported."""
+    msg = handled(st, "bar", {"type": "navigate", "input": url})
+    if not msg:
+        return None, None
+    rep = wait_server(lambda p: p == f"/report/blocklist-settled?tag={tag}", f"the page tagged {tag} to settle",
+                      after=msg["t"])
+    return msg["t"], (reached(tag) if rep else None)
+
+
+def settled_page(tag):
+    """Waits for the page tagged `tag` (loaded some other way, such as
+    UB_START_URL) to report; returns the names that reached the server, or
+    None."""
+    rep = wait_server(lambda p: p == f"/report/blocklist-settled?tag={tag}", f"the page tagged {tag} to settle")
+    return reached(tag) if rep else None
+
+
+def blocked_ok(got, blocked=LISTED, allowed=("unlisted", "excepted")):
+    """Whether a page's requests show `blocked` blocked (none reached the
+    server) and `allowed` allowed (all did), with the local-network guard
+    holding ("local" never reaches the server)."""
+    return got is not None and not (set(blocked) & got) and set(allowed) <= got and "local" not in got
+
+
+def unblocked_ok(got):
+    """Whether every listed request reached the server (nothing was
+    blocked by the lists), with the local-network guard still holding."""
+    return got is not None and LISTED <= got and "unlisted" in got and "local" not in got
+
+
+def helper_state(pid):
+    """What /proc shows of `pid`: "gone" (no such process, or one that
+    isn't the browser's executable: the pid was reused), "zombie" (ended
+    but not reaped), or "running" (the browser's executable)."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return "gone"
+    state = next((l.split()[1] for l in status.splitlines() if l.startswith("State:")), "?")
+    if state.startswith("Z"):
+        return "zombie" if Path(BIN).name.startswith(Path(f"/proc/{pid}/comm").read_text().strip()) else "gone"
+    try:
+        return "running" if os.path.realpath(f"/proc/{pid}/exe") == os.path.realpath(BIN) else "gone"
+    except OSError:
+        return "gone"
+
+
+def stray_helpers(browser):
+    """The processes under the browser's own (pid `browser`) that are the
+    browser's executable, running or unreaped: a helper left behind.
+    WebKit's own processes are other executables, and aren't counted."""
+    return [p for p in descendants(browser) if helper_state(p) != "gone"]
+
+
+def helpers_gone(log, after=0.0):
+    """For every helper the run logged starting (at or after `after`):
+    waits for its blocklist-helper-ended, then reads /proc. Returns
+    (pids, {pid: state}, stray helpers under the browser), or
+    (pids, None, None) if one never ended."""
+    pids = [e["detail"]["pid"] for e in events(log) if e["event"] == "blocklist-helper" and e["t"] >= after]
+    for pid in pids:
+        if not logged(is_event("blocklist-helper-ended", pid=pid), f"the helper {pid} to be reaped", after=after):
+            return pids, None, None
+    proc = CURRENT.get("proc")
+    browser = browser_pid(proc.pid) if proc and proc.poll() is None else None
+    return pids, {p: helper_state(p) for p in pids}, (stray_helpers(browser) if browser else None)
+
+
+def helpers_ok(h):
+    pids, states, stray = h
+    return bool(pids) and all(isinstance(p, int) for p in pids) and states is not None \
+        and all(s == "gone" for s in states.values()) and stray == []
+
+
+class RealListHosts:
+    """The real block-list hosts, caught inside the run: REAL_LIST_HOSTS
+    point at 127.0.0.1 in the run's own /etc/hosts, and a catcher listens on
+    127.0.0.1:443 and :80 (nothing else of the suite's uses those ports)
+    and writes a line to REAL_LOG for each connection: {port, name, t},
+    `name` being the TLS ClientHello's server name, or the HTTP Host,
+    as far as the first bytes show it (null if they don't). The run's
+    network namespace has no way out, so nothing could reach the real
+    hosts anyway; this shows whether the browser tried. Removed on exit.
+    Needs root."""
+
+    def __enter__(self):
+        import socket
+        import threading
+        hosts = Path("/etc/hosts")
+        text = hosts.read_text()
+        if REAL_HOSTS_MARK not in text:
+            hosts.write_text(text + ("" if text.endswith("\n") else "\n")
+                             + f"127.0.0.1 {' '.join(REAL_LIST_HOSTS)} {REAL_HOSTS_MARK}\n")
+        REAL_LOG.write_text("")
+        self.socks = []
+        for port in (443, 80):
+            s = socket.socket()
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", port))
+            s.listen(16)
+            self.socks.append(s)
+            threading.Thread(target=self._accept, args=(s, port), daemon=True).start()
+        return self
+
+    def _accept(self, s, port):
+        import threading
+        while True:
+            try:
+                conn, _ = s.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._take, args=(conn, port), daemon=True).start()
+
+    def _take(self, conn, port):
+        try:
+            data = conn.recv(8192)
+        except OSError:
+            data = b""
+        finally:
+            conn.close()
+        with open(REAL_LOG, "a") as f:
+            f.write(json.dumps({"port": port, "name": first_name(data), "t": time.time()}) + "\n")
+
+    def connections(self, after=0.0):
+        lines = REAL_LOG.read_text().split("\n")[:-1] if REAL_LOG.exists() else []
+        return [c for c in (json.loads(l) for l in lines if l.strip()) if c["t"] >= after]
+
+    def __exit__(self, *exc):
+        import socket
+        for s in self.socks:
+            with contextlib.suppress(OSError):
+                s.shutdown(socket.SHUT_RDWR)
+            s.close()
+        hosts = Path("/etc/hosts")
+        hosts.write_text("".join(l for l in hosts.read_text().splitlines(True) if REAL_HOSTS_MARK not in l))
+
+
+def first_name(data):
+    """The server name a connection's first bytes ask for: a TLS
+    ClientHello's server_name, or an HTTP request's Host; None if neither
+    can be read."""
+    if data[:1] == b"\x16":
+        try:
+            i = 5 + 4 + 2 + 32
+            i += 1 + data[i]
+            i += 2 + int.from_bytes(data[i:i + 2], "big")
+            i += 1 + data[i]
+            end = i + 2 + int.from_bytes(data[i:i + 2], "big")
+            i += 2
+            while i + 4 <= end:
+                kind, n = int.from_bytes(data[i:i + 2], "big"), int.from_bytes(data[i + 2:i + 4], "big")
+                if kind == 0:
+                    m = int.from_bytes(data[i + 7:i + 9], "big")
+                    return data[i + 9:i + 9 + m].decode("ascii", "replace")
+                i += 4 + n
+        except (IndexError, ValueError):
+            return None
+        return None
+    for line in data.decode("latin-1").split("\r\n")[1:]:
+        if line.lower().startswith("host:"):
+            return line.split(":", 1)[1].strip().split(":")[0]
+    return None
+
+
+def no_real_requests(real, label, after=0.0):
+    c = real.connections(after)
+    check(f"{label}: no request goes to the real list hosts ({', '.join(REAL_LIST_HOSTS)})", c == [], c)
+
+
+def scenario_blocklists():
+    """T10 (D102, D103, D107): at first launch, with UB_TEST_LIST_BASE
+    pointing at the test server, the browser asks for both lists by itself,
+    with its own networking (not a web view's: no WebKit User-Agent), and
+    installs the rules converted from them. On an untrusted page
+    (public.test) the listed ad (two EasyList filters, one by domain, one
+    by path) and the listed tracker (EasyPrivacy, as a script and as a
+    fetch) never reach the server; the unlisted request and the one an
+    EasyList exception (@@) allows do; the local-network guard still
+    refuses the page's request to localhost. Once the user trusts
+    public.test (the shield's toggle), its next load isn't blocked (the
+    guard still holds); untrusted again, it is. The compile ran in a
+    helper process, gone afterwards.
+
+    Run 2, a relaunch on the same data folder, with public.test trusted in
+    trust.toml and the list server holding any new download: the first
+    page, on another origin (LONG_HOST, untrusted), loaded at start, is
+    blocked by the rules kept from run 1; the trusted public.test page
+    isn't. No request goes to the real list hosts in either run."""
+    reset_server_log()
+    label = "blocklists"
+    name = f"bl-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"blocklists-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    s = {}
+    with RealListHosts() as real:
+        def drive(st):
+            d = TrustDrive(st)
+            s["asked"] = wait_lists_asked(name)
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not bar_ready():
+                return
+            t, s["u1"] = blocklist_load(st, public("u1"), "u1")
+            if s["u1"] is None or not d.address(public("u1"), t, "the bar to show the untrusted page"):
+                return
+            s["trust"] = d.toggle(PUBLIC_ORIGIN, True)
+            if not s["trust"]:
+                return
+            t, s["t1"] = blocklist_load(st, public("t1"), "t1")
+            if s["t1"] is None or not d.address(public("t1"), t, "the bar to show the trusted page"):
+                return
+            s["untrust"] = d.toggle(PUBLIC_ORIGIN, False)
+            if s["untrust"]:
+                _, s["u2"] = blocklist_load(st, public("u2"), "u2")
+            s["helpers"] = helpers_gone(CURRENT.get("log"))
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        asked = s.get("asked") or []
+        check(f"{label}: at first launch, with no page asked for, the browser asks the list server for "
+              "easylist.txt and easyprivacy.txt", bool(asked), list_requests(name))
+        check(f"{label}: ... with its own networking, not a web view's (no WebKit User-Agent)",
+              bool(asked) and all("AppleWebKit" not in e.get("ua", "") for e in asked), [e.get("ua") for e in asked])
+        inst = s.get("installed")
+        check(f"{label}: the rules converted from the lists are installed (blocklist-installed, rules > 0)",
+              bool(inst) and isinstance(inst["detail"]["rules"], int) and inst["detail"]["rules"] > 0,
+              inst and inst["detail"])
+        check(f"{label}: on an untrusted page, the listed ad and tracker never reach the server; the unlisted "
+              "request and the exception do; the local-network guard still holds",
+              blocked_ok(s.get("u1"), allowed=("unlisted", "excepted", "second")), s.get("u1"))
+        check(f"{label}: once the site is trusted, its next load isn't blocked (the guard still holds)",
+              unblocked_ok(s.get("t1")), (s.get("trust"), s.get("t1")))
+        check(f"{label}: untrusted again, its next load is blocked again",
+              blocked_ok(s.get("u2")), (s.get("untrust"), s.get("u2")))
+        check(f"{label}: the compile ran in a helper process, reaped and gone once it was done (D137)",
+              helpers_ok(s.get("helpers", ([], None, None))), s.get("helpers"))
+        no_real_requests(real, f"{label}, run 1")
+
+        # Run 2: a relaunch. public.test is trusted in the file; a new
+        # download, if one is made, is held, so it can't be what blocks.
+        (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{PUBLIC_ORIGIN}"]\n')
+        write_lists(name, hold=True)
+        r = {}
+        long_page = blocklist_page(LONG_HOST, "r1")
+
+        def drive2(st):
+            try:
+                r["r1"] = settled_page("r1")
+                if bar_ready():
+                    _, r["r2"] = blocklist_load(st, public("r2"), "r2")
+            finally:
+                release_lists(name)
+        steps_run(long_page, drive2, data_dir=data, extra=hooks)
+        check(f"{label}: after a relaunch, the first page (loaded at start, an untrusted origin) is blocked "
+              "by the rules kept from the first launch", blocked_ok(r.get("r1")), r.get("r1"))
+        check(f"{label}: after a relaunch, a site trusted in trust.toml isn't blocked (the guard still holds)",
+              unblocked_ok(r.get("r2")), r.get("r2"))
+        no_real_requests(real, f"{label}, run 2")
+
+
+def scenario_blocklists_first_launch():
+    """T10 (D103): pages load unblocked until the first lists are ready.
+    The list server holds both lists' responses. While it does, the
+    browser has asked for them (at launch, by itself) but installed
+    nothing, and a page's listed requests reach the server (the guard
+    still holds). Once the server answers, the rules are installed, and
+    the same view's next load is blocked."""
+    reset_server_log()
+    label = "blocklists first launch"
+    name = f"fl-{time.time_ns()}"
+    write_lists(name, hold=True)
+    s = {}
+    with RealListHosts() as real:
+        def drive(st):
+            try:
+                s["asked"] = wait_lists_asked(name, what="the browser to ask for both lists (held)")
+                if not bar_ready():
+                    return
+                log = CURRENT.get("log")
+                s["early"] = [e for e in events(log) if e["event"] == "blocklist-installed"]
+                _, s["w1"] = blocklist_load(st, blocklist_page("public.test", "w1"), "w1")
+                s["during"] = [e for e in events(log) if e["event"] == "blocklist-installed"]
+                t = release_lists(name)
+                s["installed"] = logged(lambda e: e["event"] == "blocklist-installed",
+                                        "the block rules to be installed once the lists arrive", after=t)
+                if s["installed"]:
+                    _, s["w2"] = blocklist_load(st, blocklist_page("public.test", "w2"), "w2")
+            finally:
+                release_lists(name)
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: at first launch the browser asks for both lists by itself", bool(s.get("asked")),
+              list_requests(name))
+        check(f"{label}: while the lists are held, nothing is installed",
+              s.get("early") == [] and s.get("during") == [], (s.get("early"), s.get("during")))
+        check(f"{label}: a page loaded before the lists are ready isn't blocked (the guard still holds)",
+              unblocked_ok(s.get("w1")), s.get("w1"))
+        check(f"{label}: once the lists arrive, the rules are installed", bool(s.get("installed")),
+              s.get("installed"))
+        check(f"{label}: ... and the same view's next load is blocked", blocked_ok(s.get("w2")), s.get("w2"))
+        no_real_requests(real, label)
+
+
+def scenario_blocklists_failures():
+    """T10 (D120 B, D137): a compile that fails keeps what was in force,
+    and never hands WebKit an empty set.
+
+    Run 1, a first launch whose lists hold a line the helper crashes on
+    (UB_TEST_HELPER_CRASH_ON): the helper aborts (SIGABRT) and is reaped,
+    the browser keeps running, logs blocklist-kept (helper-crashed) and
+    installs nothing; a page loads unblocked by the lists, and the
+    local-network guard still holds (its rules weren't dropped or swapped
+    for an empty set).
+
+    Run 2, a first launch with good lists, then four more fetches
+    (the blocklists-fetch step), each list set adding SECOND_FILTER:
+    one with the crash line (helper-crashed), one with a line that makes
+    WebKit refuse the set (UB_TEST_RULES_REFUSE_ON; refused), and one
+    whose lists give no rules (empty). After each, the first rules still
+    block, and the second set's new filter doesn't. Last, a good second
+    set is installed and blocks its new filter too (the control that a
+    fetch does swap rules in). After every compile its helper is reaped
+    and gone, and no helper is left under the browser."""
+    reset_server_log()
+    label = "blocklists failures"
+    with RealListHosts() as real:
+        name = f"fc-{time.time_ns()}"
+        write_lists(name, easylist=EASYLIST + f"/{CRASH_MARK}.\n")
+        s = {}
+
+        def drive1(st):
+            s["asked"] = wait_lists_asked(name)
+            s["kept"] = logged(is_event("blocklist-kept", reason="helper-crashed"), "the helper's crash to be reported")
+            s["helpers"] = helpers_gone(CURRENT.get("log"))
+            if bar_ready():
+                _, s["c0"] = blocklist_load(st, blocklist_page("public.test", "c0"), "c0")
+        ev = events(steps_run(None, drive1, extra={"UB_TEST_LIST_BASE": list_base(name), **LIST_HOOKS}))
+        ended = [e["detail"] for e in ev if e["event"] == "blocklist-helper-ended"]
+        check(f"{label}: at first launch, a helper that crashes is reported (blocklist-kept, helper-crashed)",
+              bool(s.get("asked")) and bool(s.get("kept")), (s.get("asked"), s.get("kept")))
+        check(f"{label}: ... it ended by SIGABRT, and was reaped and gone; the browser kept running",
+              any(e["signal"] == signal.SIGABRT for e in ended) and helpers_ok(s.get("helpers", ([], None, None))),
+              (ended, s.get("helpers")))
+        check(f"{label}: ... nothing is installed", not any(e["event"] == "blocklist-installed" for e in ev),
+              [e["detail"] for e in ev if e["event"] == "blocklist-installed"])
+        check(f"{label}: ... pages load unblocked by the lists, and the local-network guard still holds",
+              unblocked_ok(s.get("c0")), s.get("c0"))
+
+        name = f"fs-{time.time_ns()}"
+        write_lists(name)
+        public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+        r = {}
+
+        def fetch_again(st, key, easylist, easyprivacy, reason):
+            """Serves new lists, sends blocklists-fetch, and waits for the
+            outcome: blocklist-kept with `reason`, or (reason None)
+            blocklist-installed. Then the page is loaded again."""
+            write_lists(name, easylist=easylist, easyprivacy=easyprivacy)
+            t = st.send("blocklists-fetch")
+            r[key + " asked"] = wait_lists_asked(name, after=t, what=f"the lists to be fetched again ({key})")
+            if not r[key + " asked"]:
+                return False
+            want = (lambda e: e["event"] == "blocklist-installed") if reason is None else \
+                is_event("blocklist-kept", reason=reason)
+            r[key + " outcome"] = logged(want, f"the outcome of the {key} fetch", after=t)
+            r[key + " helpers"] = helpers_gone(CURRENT.get("log"), after=t)
+            _, r[key] = blocklist_load(st, public(key), key)
+            return bool(r[key + " outcome"])
+
+        def drive2(st):
+            r["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the first rules to be installed")
+            r["helpers"] = helpers_gone(CURRENT.get("log"))
+            if not (r["installed"] and bar_ready()):
+                return
+            r["t0"] = time.time()
+            _, r["f1"] = blocklist_load(st, public("f1"), "f1")
+            fetch_again(st, "crash", EASYLIST + SECOND_FILTER + f"/{CRASH_MARK}.\n", EASYPRIVACY, "helper-crashed")
+            fetch_again(st, "refused", EASYLIST + SECOND_FILTER + f"/{REFUSE_MARK}.\n", EASYPRIVACY, "refused")
+            fetch_again(st, "empty", EMPTY_LIST, EMPTY_LIST, "empty")
+            r["t1"] = time.time()
+            fetch_again(st, "second", EASYLIST + SECOND_FILTER, EASYPRIVACY, None)
+        ev = events(steps_run(None, drive2, extra={"UB_TEST_LIST_BASE": list_base(name), **LIST_HOOKS}))
+        check(f"{label}: control: the first rules are installed and block (the second set's filter isn't in them)",
+              bool(r.get("installed")) and blocked_ok(r.get("f1"), allowed=("unlisted", "excepted", "second")),
+              (r.get("installed"), r.get("f1")))
+        check(f"{label}: control: that compile's helper was reaped and is gone", helpers_ok(r.get("helpers", ([], None, None))),
+              r.get("helpers"))
+        crash_ended = [e["detail"] for e in ev if e["event"] == "blocklist-helper-ended"
+                       and r.get("crash asked") and e["t"] >= r["crash asked"][0]["t"]]
+        for key, why in [("crash", "the helper crashes on it"), ("refused", "WebKit refuses it"),
+                         ("empty", "it gives no rules")]:
+            check(f"{label}: a fetched set {why}: blocklist-kept ({r.get(key + ' outcome') and r[key + ' outcome']['detail']})",
+                  bool(r.get(key + " outcome")), (r.get(key + " asked"), r.get(key + " outcome")))
+            check(f"{label}: ... the previous rules stay in force, and the new set's filter isn't",
+                  blocked_ok(r.get(key), allowed=("unlisted", "excepted", "second")), r.get(key))
+            if key != "empty":
+                check(f"{label}: ... its helper was reaped and is gone, and none is left under the browser",
+                      helpers_ok(r.get(key + " helpers", ([], None, None))), r.get(key + " helpers"))
+            else:
+                h = r.get(key + " helpers", ([], None, None))
+                check(f"{label}: ... any helper it started was reaped and is gone, and none is left",
+                      h[1] is not None and all(v == "gone" for v in h[1].values()) and h[2] == [], h)
+        check(f"{label}: the crashed helper ended by SIGABRT", any(e["signal"] == signal.SIGABRT for e in crash_ended),
+              crash_ended)
+        t0, t1 = r.get("t0"), r.get("t1")
+        between = [e["detail"] for e in ev if e["event"] == "blocklist-installed" and t0 and t1 and t0 <= e["t"] < t1]
+        check(f"{label}: none of the three failed sets was installed", t1 is not None and between == [], between)
+        check(f"{label}: control: a good second set is installed, and blocks its new filter too",
+              bool(r.get("second outcome")) and blocked_ok(r.get("second"), blocked=LISTED | {"second"}),
+              (r.get("second outcome"), r.get("second")))
+        check(f"{label}: ... its helper was reaped and is gone", helpers_ok(r.get("second helpers", ([], None, None))),
+              r.get("second helpers"))
+        no_real_requests(real, label)
+
+
+def scenario_blocklists_real_host():
+    """T10: where the lists come from without the hook. A test-hooks build
+    without UB_TEST_LIST_BASE asks the real host, easylist.to, over HTTPS
+    at first launch (caught inside the run: the control that the catcher
+    every T10 scenario runs would see such a request). The plain binary,
+    given UB_TEST_LIST_BASE, ignores it (it has no hooks): it too asks
+    easylist.to, and nothing of the test server's lists."""
+    reset_server_log()
+    label = "blocklists real host"
+    name = f"rh-{time.time_ns()}"
+    write_lists(name)
+    with RealListHosts() as real:
+        seen = {}
+
+        def drive(st):
+            seen["hooks"] = wait_until(lambda: [c for c in real.connections() if c["name"] == "easylist.to"],
+                                       "the test-hooks build to ask easylist.to", files=[REAL_LOG],
+                                       alive=CURRENT.get("proc"))
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": None})
+        c = seen.get("hooks") or []
+        check(f"{label}: without UB_TEST_LIST_BASE, a test-hooks build asks easylist.to over HTTPS at first launch",
+              any(x["port"] == 443 for x in c), real.connections())
+        t = time.time()
+        if not PLAIN_BIN.exists():
+            check(f"{label}: the plain binary was built", False)
+            return
+        proc, _ = launch({"UB_TEST_LIST_BASE": list_base(name)}, binary=PLAIN_BIN)
+        try:
+            plain = wait_until(lambda: [c for c in real.connections(t) if c["name"] == "easylist.to"],
+                               "the plain binary to ask easylist.to", files=[REAL_LOG], alive=proc)
+        finally:
+            stop(proc)
+        check(f"{label}: the plain binary ignores UB_TEST_LIST_BASE and asks easylist.to over HTTPS",
+              bool(plain) and any(x["port"] == 443 for x in plain) and list_requests(name, t) == [],
+              (real.connections(t), list_requests(name, t)))
+
+
+# ------------------------------- M4, T10, review round 1: the block lists
+#
+# Written before the fixes (the Agent's review of T10, round 1). What the
+# browser is to do, beyond "M4, T10: the block lists" above:
+#
+#   UB_TEST_HELPER_HANG_ON  text (test-hooks only): the compile helper,
+#            when the lists it is given contain this text, never ends by
+#            itself (it stands in for a compile that hangs).
+#   A fetch asked for while a helper is still running (the blocklists-fetch
+#            step; T11's triggers later) kills that helper (SIGKILL), reaps
+#            it (blocklist-helper-ended, signal 9), logs blocklist-kept
+#            {reason: "helper-killed"}, and starts afresh. Quitting kills and
+#            reaps a helper still running: no process is left.
+#   Each list's body is capped (32 MiB); a larger one is a failed download
+#            (blocklist-kept {reason: "download-failed"}), and the rules in
+#            force stay. A redirect from HTTPS to plain HTTP is refused the
+#            same way, and the HTTP copy is never asked for.
+#   Within one view, a page change that changes the trust level never
+#            unblocks an untrusted page (D149, A narrowed): an address typed
+#            or a saved row is decided before anything is asked for (the old
+#            page ended, the rules set, the new page loaded once); a link,
+#            script, back/forward, redirect or POST switches the rules at the
+#            new page's commit. No page is asked for twice (scenario
+#            blocklists-navigation).
+#   At a relaunch, a kept set recorded with more rules than WebKit's
+#            150,000 isn't used (nothing is installed at launch; the lists
+#            are downloaded as at a first launch).
+#   The downloaded list files are deleted once their compile is done.
+
+HANG_MARK = "ubhelperhangmark"
+HANG_HOOKS = {**LIST_HOOKS, "UB_TEST_HELPER_HANG_ON": HANG_MARK}
+OTHER_ORIGIN = "https://other.test:8443"
+SAME_SITE_ORIGIN = f"https://{LONG_HOST}:8443"   # another origin of public.test's site
+
+
+def installed_after(t):
+    return logged(lambda e: e["event"] == "blocklist-installed", "a rule set to be installed", after=t)
+
+
+def scenario_blocklists_hang():
+    """T10 review 1, item 1: a hung helper is killed by the next fetch, the
+    fetch after it installs, and quitting with a hung helper leaves no
+    process."""
+    reset_server_log()
+    label = "blocklists hang"
+    name = f"bh-{time.time_ns()}"
+    write_lists(name)
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            write_lists(name, easylist=EASYLIST + f"/{HANG_MARK}.\n")
+            t = st.send("blocklists-fetch")
+            r["hung"] = logged(lambda e: e["event"] == "blocklist-helper", "the hanging helper to start", after=t)
+            if not r["hung"]:
+                return
+            hung = r["hung"]["detail"]["pid"]
+            r["hung running"] = helper_state(hung)
+            write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+            t2 = st.send("blocklists-fetch")
+            r["killed"] = logged(is_event("blocklist-kept", reason="helper-killed"), "the hung helper to be killed",
+                                 after=t2)
+            r["hung ended"] = logged(is_event("blocklist-helper-ended", pid=hung), "the hung helper to be reaped",
+                                     after=t)
+            r["hung state"] = helper_state(hung) if r["hung ended"] else None
+            r["second"] = installed_after(t2)
+            if r["second"]:
+                _, r["page"] = blocklist_load(st, blocklist_page("public.test", "h1"), "h1")
+            write_lists(name, easylist=EASYLIST + f"/{HANG_MARK}.\n")
+            t3 = st.send("blocklists-fetch")
+            r["last"] = logged(lambda e: e["event"] == "blocklist-helper", "the last hanging helper to start", after=t3)
+            if r["last"]:
+                r["last running"] = helper_state(r["last"]["detail"]["pid"])
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), **HANG_HOOKS})
+        check(f"{label}: control: the first rules are installed, and a hanging helper is still running when the "
+              "next fetch is asked for", bool(r.get("installed")) and r.get("hung running") == "running",
+              (r.get("installed"), r.get("hung running")))
+        check(f"{label}: the next fetch kills the hung helper (blocklist-kept, helper-killed)", bool(r.get("killed")),
+              r.get("killed"))
+        ended = r.get("hung ended")
+        check(f"{label}: ... it ended by SIGKILL, was reaped and is gone",
+              bool(ended) and ended["detail"]["signal"] == signal.SIGKILL and r.get("hung state") == "gone",
+              (ended, r.get("hung state")))
+        check(f"{label}: ... and that fetch's good set is installed, and blocks its new filter",
+              bool(r.get("second")) and blocked_ok(r.get("page"), blocked=LISTED | {"second"}),
+              (r.get("second"), r.get("page")))
+        last = r.get("last")
+        check(f"{label}: quitting with a hung helper leaves no process (it was running before the quit)",
+              bool(last) and r.get("last running") == "running" and helper_state(last["detail"]["pid"]) == "gone",
+              (last, r.get("last running"), last and helper_state(last["detail"]["pid"])))
+        no_real_requests(real, label)
+
+
+def scenario_blocklists_limits():
+    """T10 review 1, items 2, 3, 5 and 6: an oversized list and a redirect
+    from HTTPS to HTTP are failed downloads that keep the rules in force;
+    the downloaded files are deleted after a compile; a kept set recorded
+    over WebKit's cap isn't used at a relaunch."""
+    reset_server_log()
+    label = "blocklists limits"
+    name = f"bl-lim-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"blocklists-limits-{time.time_ns()}"
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            r["files"] = sorted(p.name for p in (data / "block-lists").glob("*.txt"))
+            big = EASYLIST + SECOND_FILTER + ("! padding to make the list too large\n" * (33 * 1024 * 1024 // 37 + 1))
+            write_lists(name, easylist=big)
+            t = st.send("blocklists-fetch")
+            r["big"] = logged(is_event("blocklist-kept", reason="download-failed"), "the oversized list to fail",
+                              after=t)
+            r["big installed"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blocklist-installed"
+                                  and e["t"] >= t]
+            _, r["page"] = blocklist_load(st, blocklist_page("public.test", "l1"), "l1")
+        steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: control: the first rules are installed", bool(r.get("installed")), r.get("installed"))
+        check(f"{label}: the downloaded list files are deleted once their compile is done", r.get("files") == [],
+              r.get("files"))
+        check(f"{label}: a list over the size cap is a failed download (blocklist-kept, download-failed), and "
+              "nothing is installed", bool(r.get("big")) and r.get("big installed") == [],
+              (r.get("big"), r.get("big installed")))
+        check(f"{label}: ... the rules in force stay, and the oversized set's new filter isn't in force",
+              blocked_ok(r.get("page"), allowed=("unlisted", "excepted", "second")), r.get("page"))
+
+        # A relaunch on the same folder, whose kept set is recorded as over
+        # the cap: it isn't used; the lists (held) are asked for afresh.
+        kept = data / "block-lists" / "installed.toml"
+        text = kept.read_text() if kept.exists() else ""
+        kept.write_text(re.sub(r"rules\s*=\s*\d+", "rules = 150001", text))
+        write_lists(name, hold=True)
+        q = {}
+
+        def drive2(st):
+            try:
+                q["r1"] = settled_page("c1")
+                q["asked"] = wait_lists_asked(name, what="the lists to be asked for afresh")
+                q["installed"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blocklist-installed"]
+            finally:
+                release_lists(name)
+        steps_run(blocklist_page("public.test", "c1"), drive2, data_dir=data,
+                  extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: control: the kept set's record was found and changed", "rules = 150001" in kept.read_text()
+              if kept.exists() else False, text)
+        check(f"{label}: at a relaunch, a kept set recorded over WebKit's 150,000 rules isn't used: nothing is "
+              "installed at launch, and the first page isn't blocked by it",
+              q.get("installed") == [] and unblocked_ok(q.get("r1")), (q.get("installed"), q.get("r1")))
+        check(f"{label}: ... and the lists are asked for afresh", bool(q.get("asked")), list_requests(name))
+
+        # A first launch whose lists redirect from HTTPS to plain HTTP.
+        name2 = f"bl-redir-{time.time_ns()}"
+        write_lists(name2)
+        s = {}
+
+        def drive3(st):
+            s["kept"] = logged(is_event("blocklist-kept", reason="download-failed"),
+                               "the redirect to HTTP to be refused")
+        ev = events(steps_run(None, drive3,
+                              extra={"UB_TEST_LIST_BASE": f"https://other.test:8443/lists-redirect/{name2}/"}))
+        plain = [e for e in list_requests(name2) if e["port"] == 8080]
+        check(f"{label}: a redirect from HTTPS to plain HTTP is refused (blocklist-kept, download-failed), "
+              "and nothing is installed",
+              bool(s.get("kept")) and not any(e["event"] == "blocklist-installed" for e in ev), s.get("kept"))
+        check(f"{label}: ... the HTTP copy is never asked for", plain == [], plain)
+        no_real_requests(real, label)
+
+
+def scenario_blocklists_navigation():
+    """T10 review 1, item 4, and D149 (A, narrowed): within one view, a page
+    change that changes the trust level never unblocks an untrusted page.
+
+    other.test and LONG_HOST (another origin of public.test's site) are
+    trusted in trust.toml; public.test isn't. The old pages are
+    server.py's /beacon-page, which asks other.test for a listed tracker
+    and an unlisted image every 100 ms.
+
+    An address typed in the bar (as a saved row selected) is decided
+    before anything is asked for: the old untrusted page is ended, the
+    rules set, and the new page loaded once. So the old page's listed
+    requests never reach the server, it asks for nothing once the new
+    page is asked for, and the new trusted page (/blocklist-page) has its
+    own rules from its first request: all its listed requests reach the
+    server.
+
+    A link, a server redirect, a page's script: the rules switch when the
+    new page commits, never earlier. The old untrusted page's listed
+    requests never reach the server; a trusted new page (a /beacon-page,
+    which keeps asking) may lose its first listed requests, but its later
+    ones reach the server (accepted, D149: no automatic retry); and an
+    untrusted new page (/blocklist-page, from a trusted old page) is
+    blocked.
+
+    Within a trust level (a redirect by a trusted site back to an untrusted
+    one, which never commits there; a trusted address that never commits,
+    a 204): the untrusted page goes on running, and its listed requests
+    never reach the server.
+
+    No page is ever asked for twice: each new page's document is requested
+    once.
+
+    A refresh of the rules during a navigation (new lists put in force while
+    an untrusted page's link to a trusted site is still waiting for its 2 s
+    answer) judges by the page that last committed: the untrusted page stays
+    blocked until the new page commits.
+
+    Back from a trusted page to an untrusted one (reached by a link from
+    it): the untrusted page is blocked from its first request after the
+    back, whether WebKit would have woken it from its page cache or loads it
+    again (the page cache is off, review round 3)."""
+    reset_server_log()
+    label = "blocklists navigation"
+    name = f"bn-{time.time_ns()}"
+    write_lists(name)
+    data = WORK / f"blocklists-nav-{time.time_ns()}"
+    data.mkdir()
+    (data / "trust.toml").write_text(f'version = 1\ntrusted = ["{OTHER_ORIGIN}", "{SAME_SITE_ORIGIN}"]\n')
+    from urllib.parse import quote
+    pub = "https://public.test:8443"
+    page = lambda origin, tag: f"{origin}/blocklist-page?tag={tag}d"  # noqa: E731
+    beacon = lambda origin, tag: f"{origin}/beacon-page?tag={tag}d&go=%23stay"  # noqa: E731
+    # (what, tag, the old page's origin, where it goes, typed?, kind): "typed" (decided before the request),
+    # "to trusted" or "to untrusted" (switched at the commit), "same" (within a trust level)
+    cases = [
+        ("an address of a trusted site typed in the bar", "n4", pub, lambda t: page(OTHER_ORIGIN, t), True, "typed"),
+        ("an address of a trusted origin of the same site typed in the bar", "n5", pub,
+         lambda t: page(SAME_SITE_ORIGIN, t), True, "typed"),
+        ("a link to a trusted site", "n1", pub, lambda t: beacon(OTHER_ORIGIN, t), False, "to trusted"),
+        ("a link to a trusted origin of the same site", "n6", pub, lambda t: beacon(SAME_SITE_ORIGIN, t), False,
+         "to trusted"),
+        ("a server redirect from the untrusted site to a trusted one", "n7", pub,
+         lambda t: f"{pub}/redirect?to=" + quote(beacon(OTHER_ORIGIN, t), safe=""), False, "to trusted"),
+        ("a link from a trusted site to an untrusted one", "n8", OTHER_ORIGIN, lambda t: page(pub, t), False,
+         "to untrusted"),
+        ("a redirect by a trusted site back to an untrusted one", "n2", pub,
+         lambda t: f"{OTHER_ORIGIN}/redirect?to=" + quote(f"{pub}/slow?tag={t}d", safe=""), False, "same"),
+        ("a load of a trusted address that never commits (204)", "n3", pub,
+         lambda t: f"{OTHER_ORIGIN}/no-content?tag={t}d", False, "same"),
+        ("a load of a trusted address whose connection is refused", "n9", pub,
+         lambda t: f"https://other.test:9/refused?tag={t}d", False, "same"),
+    ]
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            if not (installed_after(0) and bar_ready()):
+                return
+            for _what, tag, origin, go, typed, kind in cases:
+                link = "#stay" if typed else go(tag)
+                url = f"{origin}/beacon-page?tag={tag}&go=" + quote(link, safe="")
+                if not handled(st, "bar", {"type": "navigate", "input": url}):
+                    return
+                gone = wait_server(lambda p, tag=tag: p == f"/report/beacon-go?tag={tag}",
+                                   f"the page tagged {tag} to navigate")
+                if not gone or (typed and not handled(st, "bar", {"type": "navigate", "input": go(tag)})):
+                    return
+                got = {"go": gone["t"]}
+                if kind == "same":
+                    watch_on(gone["t"], 3.0)  # the 2 s /slow, its commit, and as long again after a 204
+                elif kind == "to trusted":
+                    arrived = wait_server(lambda p, tag=tag: p == f"/report/beacon-go?tag={tag}d",
+                                          f"the new trusted page tagged {tag}d to run")
+                    if not arrived:
+                        return
+                    watch_on(arrived["t"], 1.0)  # ten of its rounds of requests
+                else:
+                    settled = wait_server(lambda p, tag=tag: p == f"/report/blocklist-settled?tag={tag}d",
+                                          f"the new page tagged {tag}d to settle")
+                    if not settled:
+                        return
+                    watch_on(settled["t"], 0.5)  # the old page's requests already on their way, if any
+                    got["new"] = reached(tag + "d")
+                log = server_log()
+                docs = [e for e in log if e["path"].split("?")[0] in ("/blocklist-page", "/beacon-page", "/slow",
+                                                                       "/no-content")
+                        and f"tag={tag}d" in e["path"].split("&go=")[0]]
+                got["docs"] = [e["path"] for e in docs]
+                got["new asked"] = max((e["t"] for e in docs), default=None)
+                got["listed"] = [e["path"] for e in log if e["path"].startswith(f"/sub/ub-listed-tracker.json?tag={tag}&")]
+                got["new listed"] = [e["path"] for e in log
+                                     if e["path"].startswith(f"/sub/ub-listed-tracker.json?tag={tag}d&")]
+                got["unlisted"] = [(e["t"], e["path"]) for e in log if e["path"].startswith(f"/sub/ub-unlisted.png?tag={tag}&")]
+                r[tag] = got
+
+            # A refresh mid-navigation: new lists put in force while the link waits for /slow.
+            url = f"{pub}/beacon-page?tag=f1&go=" + quote(f"{OTHER_ORIGIN}/slow?tag=f1d", safe="")
+            if not handled(st, "bar", {"type": "navigate", "input": url}):
+                return
+            gone = wait_server(lambda p: p == "/report/beacon-go?tag=f1", "the page tagged f1 to navigate")
+            if not gone:
+                return
+            write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+            st.send("blocklists-fetch")
+            r["f1 installed"] = logged(lambda e: e["event"] == "blocklist-installed", "new lists mid-navigation",
+                                       after=gone["t"])
+            watch_on(gone["t"], 3.0)  # the 2 s /slow and its commit
+            log = server_log()
+            slow = [e["t"] for e in log if e["path"] == "/slow?tag=f1d"]
+            r["f1"] = {
+                "installed in time": bool(r["f1 installed"]) and bool(slow) and r["f1 installed"]["t"] < slow[0] + 2.0,
+                "listed": [e["path"] for e in log if e["path"].startswith("/sub/ub-listed-tracker.json?tag=f1&")],
+            }
+
+            # Back from a trusted page to the untrusted page that linked to it.
+            url = f"{pub}/beacon-page?tag=b1&go=" + quote(page(OTHER_ORIGIN, "b1"), safe="")
+            if not handled(st, "bar", {"type": "navigate", "input": url}):
+                return
+            if not wait_server(lambda p: p == "/report/blocklist-settled?tag=b1d", "the trusted page b1d to settle"):
+                return
+            back = handled(st, "bar", {"type": "back"})
+            if not back:
+                return
+            watch_on(back["t"], 0.25)  # under the 300 ms before the page goes forward to b1d again
+            log = server_log()
+            r["b1"] = {
+                "listed after": [e["path"] for e in log if e["t"] > back["t"]
+                                 and e["path"].startswith("/sub/ub-listed-tracker.json?tag=b1&")],
+                "unlisted after": [e["path"] for e in log if e["t"] > back["t"]
+                                   and e["path"].startswith("/sub/ub-unlisted.png?tag=b1&")],
+            }
+        steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        for what, tag, origin, _go, _typed, kind in cases:
+            got = r.get(tag)
+            if kind != "same":
+                check(f"{label}: {what}: the new page is asked for once, never twice",
+                      bool(got) and len(got["docs"]) == 1, got and got["docs"])
+            if origin == pub:
+                check(f"{label}: {what}: none of the old untrusted page's listed requests reached the server",
+                      bool(got) and got["listed"] == [], got and got["listed"])
+            if kind == "same":
+                after = got and [p for t, p in got["unlisted"] if t > got["go"]]
+                check(f"{label}: control: {what}: the untrusted page goes on running (its unlisted requests "
+                      "go on reaching the server)", bool(after), got)
+            elif kind == "typed":
+                late = got and got["new asked"] and [p for t, p in got["unlisted"] if t > got["new asked"] + 0.2]
+                check(f"{label}: {what}: once the new page is asked for, the old page asks for nothing more",
+                      bool(got) and got["new asked"] is not None and late == [], (got and got.get("new asked"), late))
+                check(f"{label}: {what}: the new trusted page has its own rules from its first request",
+                      bool(got) and unblocked_ok(got.get("new")), got and got.get("new"))
+            elif kind == "to trusted":
+                check(f"{label}: {what}: the rules switch when the new trusted page commits: its later listed "
+                      "requests reach the server", bool(got) and bool(got["new listed"]), got and got["new listed"])
+            else:
+                check(f"{label}: {what}: the new untrusted page is blocked",
+                      bool(got) and blocked_ok(got.get("new")), got and got.get("new"))
+        f1 = r.get("f1")
+        check(f"{label}: control: new lists were put in force while a link from an untrusted page to a trusted "
+              "site waited for its answer", bool(f1) and f1["installed in time"], (r.get("f1 installed"), f1))
+        check(f"{label}: ... the untrusted page stayed blocked until the new page committed",
+              bool(f1) and f1["listed"] == [], f1 and f1["listed"])
+        b1 = r.get("b1")
+        check(f"{label}: control: back from a trusted page, the untrusted page runs again",
+              bool(b1) and bool(b1["unlisted after"]), b1)
+        check(f"{label}: ... and is blocked from its first request after the back",
+              bool(b1) and b1["listed after"] == [], b1 and b1["listed after"])
+        no_real_requests(real, label)
+
 
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
@@ -10705,6 +11693,13 @@ SCENARIOS = {
     "trust-damaged": scenario_trust_damaged,
     "trust-hold": scenario_trust_hold,
     "new-page": scenario_new_page,
+    "blocklists": scenario_blocklists,
+    "blocklists-first-launch": scenario_blocklists_first_launch,
+    "blocklists-failures": scenario_blocklists_failures,
+    "blocklists-real-host": scenario_blocklists_real_host,
+    "blocklists-hang": scenario_blocklists_hang,
+    "blocklists-limits": scenario_blocklists_limits,
+    "blocklists-navigation": scenario_blocklists_navigation,
 }
 
 

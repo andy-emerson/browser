@@ -30,6 +30,13 @@ const HOOKS: &[&str] = &[
     // The launcher page's drag listener (src/wrapper/mod.md, launcher_test_hooks).
     "test-saw-drag",
     "test-drag-hook",
+    // M4 T10 (run.py, "M4, T10: the block lists"): the lists' stand-in
+    // address, and the compile helper's two failure hooks.
+    "UB_TEST_LIST_BASE",
+    "UB_TEST_HELPER_CRASH_ON",
+    "UB_TEST_RULES_REFUSE_ON",
+    // T10 review round 1: a helper that hangs.
+    "UB_TEST_HELPER_HANG_ON",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

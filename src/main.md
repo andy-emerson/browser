@@ -74,7 +74,7 @@ use wry::{NewWindowFeatures, NewWindowResponse, WebView};
 use untitled::ui::{ChromeMessage, Kind, LauncherMessage, PaneMessage, Rect, Side, ViewNavigator};
 use untitled::viewer::{Ended, Pty, TerminalMessage, ToPage};
 use untitled::{ui, viewer};
-use wrapper::{AppEvent, ViewEvent};
+use wrapper::{AppEvent, ListsEvent, ViewEvent};
 ```
 
 ## The program
@@ -83,6 +83,10 @@ use wrapper::{AppEvent, ViewEvent};
 window, launches the browser in it, announces launch to the checks
 registered with the lifecycle triggers, starts the test hooks, and then
 runs the loop until the browser ends.
+
+Started with the compile helper's argument, the same program is instead
+the block lists' compile helper (D137, "The compile helper"): it does only
+that, before anything else, and exits with its status.
 
 Termination signals (SIGTERM, SIGINT, SIGHUP) are caught first of all
 (`wrapper::catch_termination`), so that from the first line of `main` a
@@ -127,6 +131,9 @@ after the views and shells have gone.
 
 ```rust
 fn main() {
+    if let Some(status) = compile_helper() {
+        std::process::exit(status);
+    }
     let termination = wrapper::catch_termination();
     testlog::event!("termination-caught", {});
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
@@ -225,7 +232,10 @@ once the loop has ended, when there is no one left to tell.
   next view gets;
 - `file`, the navigator's file (`ui::NavigatorFile`), described under
   "Saving the navigator";
-- `trust`, the sites the user has trusted (`ui::Trust`, D106);
+- `lists`, the block lists' rules and their progress (`Lists`, under
+  "Block lists");
+- `trust`, the sites the user has trusted (`ui::Trust`, D106), shared
+  with each content view's block watch, which reads it as a load starts;
   `trust_file`, the file they are kept in (`ui::TrustFile`); and `hold`,
   when the address field last changed (`ui::TrustHold`, D130), all
   described under "Trust"; and
@@ -249,7 +259,8 @@ struct Browser {
     may_full_screen: Rc<RefCell<Option<String>>>,
     maker: Maker,
     file: ui::NavigatorFile,
-    trust: ui::Trust,
+    lists: Lists,
+    trust: Rc<RefCell<ui::Trust>>,
     trust_file: ui::TrustFile,
     hold: ui::TrustHold,
     downloads: wrapper::Downloads,
@@ -370,7 +381,9 @@ A web page's running view holds:
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
   screen and leaving it (D20), and `_close`, which reports the page closing
-  its window (D113).
+  its window (D113);
+- `blocking`, which gives the view the block lists' rules or not, by the
+  trust of the page it is loading ("Block lists").
 
 ```rust
 struct PageView {
@@ -381,6 +394,7 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
+    blocking: wrapper::BlockWatch,
 }
 ```
 
@@ -425,7 +439,8 @@ struct TerminalView {
 
 `launch` gets everything the browser needs before it shows anything, in
 this order: the container for the views, the data folder with the old
-site-data folder deleted, the content rules, and the navigator from its
+site-data folder deleted, the content rules, the block lists' rules kept
+from before (`Lists::open`), and the navigator from its
 file (`ui::NavigatorFile::read`) and the trusted sites from theirs
 (`ui::TrustFile::read`), logging a damaged file of either set aside. Then
 it builds the bar, the pane and the divider, which sends each motion of a
@@ -435,7 +450,10 @@ reports of each to the event loop. Generations start at 1.
 At launch nothing is selected and nothing runs: the empty view (D54). If
 reading either file left a notice, the pane opens so that the user sees
 it, both notices together if both did. The views are placed; the bar and the pane are sent their state when
-their pages say they are ready.
+their pages say they are ready. With no lists' rules kept from before (a
+first launch, or one whose earlier compiles all failed), the lists are
+downloaded now (`fetch_lists`); pages load unblocked by them until they are
+ready (D103).
 
 ```rust
 impl Browser {
@@ -444,6 +462,7 @@ impl Browser {
         let data = data_dir();
         delete_old_site_data(&data);
         let rules = content_rules(&data);
+        let lists = Lists::open(&data);
         let (file, rows, aside) = ui::NavigatorFile::read(&data);
         if let Some(a) = &aside {
             testlog::event!("navigator-damaged", { "kept": a.kept, "saving": a.saving });
@@ -478,6 +497,7 @@ impl Browser {
         let mut browser = Browser {
             window,
             container,
+            lists,
             proxy,
             bar,
             pane,
@@ -490,18 +510,22 @@ impl Browser {
             may_full_screen: Rc::default(),
             maker,
             file,
-            trust,
+            trust: Rc::new(RefCell::new(trust)),
             trust_file,
             hold: ui::TrustHold::default(),
             downloads,
         };
         browser.arrange();
+        if browser.lists.installed.borrow().is_none() {
+            browser.fetch_lists();
+        }
         browser
     }
 }
 ```
 
-The browser keeps its files (the navigator and the compiled content rules)
+The browser keeps its files (the navigator, the trusted sites, the compiled
+content rules and the block lists)
 in the platform's data folder, under `untitled-browser`, or in the folder
 `UB_DATA_DIR` names. The integration tests set it so that each run starts
 from a folder of its own. Pages keep nothing there (D46).
@@ -546,7 +570,7 @@ refuses to show web content rather than run without them: it exits.
 
 ```rust
 fn content_rules(data: &Path) -> wrapper::ContentRules {
-    match wrapper::compile_content_rules(&viewer::rules_json(), &data.join("content-rules")) {
+    match wrapper::compile_content_rules(&viewer::rules_json(), &data.join("content-rules"), "untitled-request-policy") {
         Ok(rules) => {
             testlog::event!("content-rules-installed", {});
             rules
@@ -664,8 +688,8 @@ browser ends:
 - A resize rearranges the views (`resized`).
 - Messages from the bar and the pane go to their handlers, a motion
   of the divider to `drag_divider`, a download's event to the downloads
-  list (`download_changed`), and a new page's view built to `adopt`
-  (under "New pages").
+  list (`download_changed`), a new page's view built to `adopt`
+  (under "New pages"), and the block lists' progress to `handle_lists`.
 - An event from a page's view or shell is handled for the page its key
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
@@ -690,6 +714,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             Event::UserEvent(AppEvent::Born) => self.adopt(),
+            Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
@@ -1329,7 +1354,7 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 ### A web page
 
 A web page gets its own `ViewNavigator`, a content view, a URL watch, a
-full-screen watch and a close watch. A page that already has an address (a saved page being
+full-screen watch, a close watch and a block watch. A page that already has an address (a saved page being
 selected, or a typed one) loads it at once, as an address the user asked
 for: selecting a saved page is the user asking for it. A typed address
 was checked before it got here (`navigate_typed`); a saved one isn't
@@ -1339,7 +1364,8 @@ built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules; a
 view the rules can't be applied to is not used. Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
-`maker.gen` hands out the generations.
+`maker.gen` hands out the generations. Its block watch is in place before
+it loads anything too (`block_watch`, under "Block lists").
 
 ```rust
 impl Browser {
@@ -1350,6 +1376,7 @@ impl Browser {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
+            blocking: self.block_watch(&view),
             gen,
             view,
             nav,
@@ -1578,6 +1605,7 @@ impl Browser {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
+                blocking: self.block_watch(&b.view),
                 gen: b.gen,
                 view: b.view,
                 nav: b.nav,
@@ -1626,15 +1654,23 @@ empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
 Loading marks the navigation as the user's in the page's navigator, so its
 commit saves the navigator (D58), and marks the page as having been asked
-for an address.
+for an address. First the page's block watch is told where it is going
+(`prepare`): an address of the other trust level removes the page showing
+and switches the rules before anything is asked for (D149, "Block
+lists"); the mark comes after, since removing the page may end a load and
+with it a mark. Where ending the page takes a commit of its own (macOS),
+the watch loads the address itself once it has, and says so.
 
 ```rust
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
+        let load_now = page.blocking.prepare(url);
         page.nav.borrow_mut().user_started();
         page.requested = true;
-        let _ = wrapper::load_url(&page.view, url);
+        if load_now {
+            let _ = wrapper::load_url(&page.view, url);
+        }
     }
 }
 ```
@@ -1893,7 +1929,7 @@ impl Browser {
         let page = self.focused_view().map(|p| {
             let url = p.shown_url();
             ui::BarPage {
-                trusted: ui::Trust::origin_of(&url).map(|_| self.trust.is_trusted(&url)),
+                trusted: ui::Trust::origin_of(&url).map(|_| self.trust.borrow().is_trusted(&url)),
                 url,
                 loading: wrapper::is_loading(&p.view),
                 requested: p.requested,
@@ -2017,21 +2053,24 @@ greyed out (D121) and a toggle does nothing. A click that would trust, arriving
 within 500 ms of the last change to the address field, is held (D130):
 it is logged as `trust-held` and changes nothing; untrusting is never
 held. A toggle is logged with the origin and its new state, saved at once,
-and shown on the shield. In M4 that is all it changes: nothing is
-reloaded.
+and shown on the shield. In M4 the only other thing it changes is
+blocking (D107): every page's block watch is asked again
+(`refresh_blocking`), so a page of that site has the lists' rules or not
+from its next load. Nothing is reloaded.
 
 ```rust
 impl Browser {
     fn toggle_trust(&mut self) {
         let Some(url) = self.hold.shown_url().map(str::to_string) else { return };
         let Some(origin) = ui::Trust::origin_of(&url) else { return };
-        if !self.trust.is_trusted(&url) && !self.hold.may_trust(ui::Clock::now()) {
+        if !self.trust.borrow().is_trusted(&url) && !self.hold.may_trust(ui::Clock::now()) {
             testlog::event!("trust-held", { "origin": origin });
             return;
         }
-        let Some(trusted) = self.trust.toggle(&url) else { return };
+        let Some(trusted) = self.trust.borrow_mut().toggle(&url) else { return };
         testlog::event!("trust-changed", { "origin": origin, "trusted": trusted });
         self.save_trust();
+        self.refresh_blocking();
         self.push_bar("");
     }
 }
@@ -2061,7 +2100,8 @@ when they changed, and reports a failure as the navigator's save does.
 ```rust
 impl Browser {
     fn save_trust(&mut self) {
-        match self.trust_file.save(&self.trust) {
+        let saved = self.trust_file.save(&self.trust.borrow());
+        match saved {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("trust-saved", {}),
             ui::Saved::Failed { error, notice } => {
@@ -2074,6 +2114,686 @@ impl Browser {
             }
         }
     }
+}
+```
+
+## Block lists
+
+The browser blocks ads and trackers on untrusted sites (level 3) with
+EasyList and EasyPrivacy, enforced by WebKit (D102, D103, D107). The lists
+are downloaded by the browser itself, with the system's networking
+(`wrapper::fetch`), converted to WebKit's rules by the converter
+(`viewer::blocklist`, `blocklist.md`), and compiled by WebKit in a helper
+process (D137, "The compile helper", below), so that a list line that
+makes WebKit's compiler crash, hang or run out of memory takes only the
+helper down. Everything is driven by events: each download's answer, the
+helper's end and WebKit's answer to a load arrive as `ListsEvent`s
+(`wrapper/mod.md`); nothing waits on a clock.
+
+The rule set in force is kept: the helper compiles it into the store in
+the data folder's `block-lists` folder, and `installed.toml` there names
+it, so the next launch loads it from the store before any page loads, and
+blocks from its first page. A first launch has nothing kept: the lists
+are downloaded at once, and pages load unblocked by them until the first
+set is ready (D103's known risk). Checking the lists again once their
+expiry has passed is T11's; here a download happens only at a launch with
+nothing kept, and in a test-hooks build on the `blocklists-fetch` step.
+
+A new set is used only once WebKit has accepted it (D120 B): if the
+download fails, the helper crashes or exits without an answer, WebKit
+refuses the rules, or the lists give none or more than WebKit takes, the
+set in force stays (at a first launch, none), and the local-network
+guard's rules, a filter of their own, are never touched. An empty set is
+never handed to WebKit. What the user sees is the test log's
+`blocklist-kept`, with the reason: so far nothing on screen. For a set
+that outgrows WebKit's limit, D145 asks for a notice that the lists
+couldn't be updated; notices are moving out of the address field (D141),
+so that notice comes with M5's, the D141 way, and isn't in the address
+field now.
+
+`Lists` holds:
+
+- `dir`, the `block-lists` folder;
+- `installed`, the compiled rules in force, if any, shared with every
+  content view's block watch (`block_watch`);
+- `kept`, what `installed.toml` names: the number of the set in force (or
+  of the last one kept, if the store couldn't load it at launch) and how
+  many rules it has;
+- `fetch`, the number of the latest round of downloads, so an answer from
+  an older round is told apart;
+- `stage`, what is under way, if anything;
+- `loaded`, the slot WebKit's answer to a load waits in until the event
+  loop takes it (`ListsEvent::Loaded`).
+
+```rust
+struct Lists {
+    dir: PathBuf,
+    installed: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
+    kept: Option<Kept>,
+    fetch: u64,
+    stage: Stage,
+    loaded: Rc<RefCell<Option<Result<wrapper::ContentRules, String>>>>,
+}
+```
+
+One round goes through these stages in turn, and back to `Idle` when it
+ends, however it ends. A round asked for while one is downloading or
+loading is dropped: the one under way will end with the newest lists the
+server had when it asked. A round asked for while the helper is still
+compiling ends that helper instead, and starts afresh (`fetch_lists`): a
+helper that hangs mustn't hold up every round after it, and a round only
+starts at an event (T11's launch and waking), so no timer decides when a
+compile has taken too long.
+
+```rust
+enum Stage {
+    Idle,
+    Downloading(Vec<Option<Vec<u8>>>),
+    Compiling(Helper),
+    Loading(Kept),
+}
+```
+
+A running helper: its process id, and whether it has been reaped yet.
+The flag is shared with the thread that reaps it, and whoever holds its
+lock while it is false knows the process hasn't been reaped, so its id
+can't have been given to another process: only then is it signalled
+(`Helper::kill`, `Helper::end`).
+
+```rust
+struct Helper {
+    pid: u32,
+    reaped: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+```
+
+`installed.toml` holds a set's number and its rule count. Each compiled
+set has its own identifier in the store (`set_id`), and a new set takes
+the next number, so a helper that crashes while writing can't damage the
+set in force.
+
+```rust
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    set: u64,
+    rules: usize,
+}
+```
+
+```rust
+const KEPT_FILE: &str = "installed.toml";
+
+fn set_id(set: u64) -> String {
+    format!("block-lists-{set}")
+}
+```
+
+The lists are fetched from EasyList's own site. In a test-hooks build,
+`UB_TEST_LIST_BASE` names another base, the test server standing in for
+it; a plain build always fetches from easylist.to.
+
+```rust
+const LIST_BASE: &str = "https://easylist.to/easylist/";
+const LIST_NAMES: [&str; 2] = ["easylist.txt", "easyprivacy.txt"];
+```
+
+```rust
+fn list_base() -> String {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(base) = std::env::var("UB_TEST_LIST_BASE") {
+        return base;
+    }
+    LIST_BASE.to_string()
+}
+```
+
+### At launch
+
+`Lists::open` reads `installed.toml` and loads the set it names from the
+store, waiting for WebKit's answer (`wrapper::load_content_rules`): no
+content view exists yet, and the first page must find the rules in force.
+A file that can't be read names nothing. A set recorded with more rules
+than WebKit takes (`MAX_RULES`) isn't loaded: the helper never compiles
+one, so the record is damaged. A set the store can't load, or won't be
+loaded, is reported on standard error and not used, and the lists are
+downloaded again as at a first launch; its number is still kept, so the
+next set doesn't reuse it.
+
+```rust
+impl Lists {
+    fn open(data: &Path) -> Lists {
+        let dir = data.join("block-lists");
+        let kept = std::fs::read_to_string(dir.join(KEPT_FILE)).ok().and_then(|t| toml::from_str::<Kept>(&t).ok());
+        let usable = kept.filter(|k| k.rules <= MAX_RULES);
+        if let Some(k) = kept.filter(|k| k.rules > MAX_RULES) {
+            eprintln!("the kept block lists record {} rules, over WebKit's {MAX_RULES}: not used", k.rules);
+        }
+        let rules = usable.and_then(|k| match wrapper::load_content_rules(&dir, &set_id(k.set)) {
+            Ok(rules) => {
+                testlog::event!("blocklist-installed", { "rules": k.rules });
+                Some(Rc::new(rules))
+            }
+            Err(e) => {
+                eprintln!("the kept block lists couldn't be loaded: {e}");
+                None
+            }
+        });
+        Lists { dir, installed: Rc::new(RefCell::new(rules)), kept, fetch: 0, stage: Stage::Idle, loaded: Rc::default() }
+    }
+}
+```
+
+### Each page's view
+
+`block_watch` gives a page's view its block watch
+(`wrapper::watch_blocking`), with the answer the browser gives for an
+address: no lists' rules for a trusted origin (D107), and otherwise the
+rules in force, if any. A page is judged by its own origin, whatever page
+the view showed before, and a page change of the other trust level never
+unblocks an untrusted page (D149, `wrapper/linux.md`): an address the
+browser loads itself is decided before it is asked for (`load_user`), and
+any other page change lifts the rules only when the new page commits.
+
+```rust
+impl Browser {
+    fn block_watch(&self, view: &WebView) -> wrapper::BlockWatch {
+        let (trust, lists) = (self.trust.clone(), self.lists.installed.clone());
+        let decide: wrapper::Decide =
+            Rc::new(move |url: &str| if trust.borrow().is_trusted(url) { None } else { lists.borrow().clone() });
+        wrapper::watch_blocking(view, decide)
+    }
+}
+```
+
+`refresh_blocking` asks every page's watch again, when new rules are in
+force or a site's trust changed: what each page loads from then on
+follows the new answer.
+
+```rust
+impl Browser {
+    fn refresh_blocking(&self) {
+        for running in self.running.values() {
+            if let Running::Page(p) = running {
+                p.blocking.refresh();
+            }
+        }
+    }
+}
+```
+
+### Downloading
+
+`fetch_lists` starts a round: both lists are downloaded at once, each
+answer sent to the event loop with the round's number. A helper still
+compiling is killed first, logged as kept (`helper-killed`), and reaped
+by its thread as any other.
+
+```rust
+impl Browser {
+    fn fetch_lists(&mut self) {
+        if let Stage::Compiling(helper) = &self.lists.stage {
+            helper.kill();
+            let pid = helper.pid;
+            self.lists.drop_list_files();
+            self.lists_kept("helper-killed", format!("the helper {pid} was still running"));
+        }
+        if !matches!(self.lists.stage, Stage::Idle) {
+            return;
+        }
+        self.lists.fetch += 1;
+        let fetch = self.lists.fetch;
+        self.lists.stage = Stage::Downloading(vec![None; LIST_NAMES.len()]);
+        let base = list_base();
+        for (list, name) in LIST_NAMES.iter().enumerate() {
+            let proxy = self.proxy.clone();
+            wrapper::fetch(&format!("{base}{name}"), move |result| {
+                let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Fetched { fetch, list, result }));
+            });
+        }
+    }
+}
+```
+
+`handle_lists` passes each step of a round to its handler.
+
+```rust
+impl Browser {
+    fn handle_lists(&mut self, event: ListsEvent) {
+        match event {
+            ListsEvent::Fetched { fetch, list, result } => self.list_fetched(fetch, list, result),
+            ListsEvent::HelperEnded { pid, set, status, output } => self.helper_ended(pid, set, status, &output),
+            ListsEvent::Loaded => self.lists_loaded(),
+        }
+    }
+}
+```
+
+A list that couldn't be downloaded ends the round, keeping what is in
+force; the other list's answer, when it comes, is dropped with it. Once
+both lists are in, they go to the helper.
+
+```rust
+impl Browser {
+    fn list_fetched(&mut self, fetch: u64, list: usize, result: Result<Vec<u8>, String>) {
+        if fetch != self.lists.fetch {
+            return;
+        }
+        let Stage::Downloading(texts) = &mut self.lists.stage else { return };
+        match result {
+            Err(error) => self.lists_kept("download-failed", error),
+            Ok(text) => {
+                texts[list] = Some(text);
+                if texts.iter().all(Option::is_some) {
+                    let texts = texts.drain(..).flatten().collect();
+                    self.start_helper(texts);
+                }
+            }
+        }
+    }
+}
+```
+
+### Compiling
+
+`start_helper` writes the lists to the `block-lists` folder and starts the
+helper: the browser's own program, run again with the helper's argument,
+the folder, the new set's identifier, and the lists' files ("The compile
+helper"). The helper inherits the browser's environment, and so, in a
+test-hooks build, the hooks it reads. Its process id is logged. A thread
+(`reap`) reads what it writes and waits for it to end, then reaps it and
+sends its exit status and its output to the event loop. A wait that fails
+sends no status, and counts as a crash. A helper still running when the
+browser quits finishes on its own; its answer has no one to go to, and
+the next launch, finding nothing new in `installed.toml`, uses what that
+names.
+
+```rust
+impl Browser {
+    fn start_helper(&mut self, texts: Vec<Vec<u8>>) {
+        let set = self.lists.kept.map_or(1, |k| k.set + 1);
+        let dir = self.lists.dir.clone();
+        let files: Vec<PathBuf> = LIST_NAMES.iter().map(|name| dir.join(name)).collect();
+        let written = std::fs::create_dir_all(&dir)
+            .and_then(|()| files.iter().zip(&texts).try_for_each(|(f, text)| std::fs::write(f, text)))
+            .and_then(|()| std::env::current_exe());
+        let spawned = written.and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg(HELPER_ARG)
+                .arg(&dir)
+                .arg(set_id(set))
+                .args(&files)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+        });
+        let child = match spawned {
+            Ok(child) => child,
+            Err(e) => return self.lists_kept("helper-not-started", e.to_string()),
+        };
+        let pid = child.id();
+        testlog::event!("blocklist-helper", { "pid": pid });
+        let reaped = std::sync::Arc::new(std::sync::Mutex::new(false));
+        self.lists.stage = Stage::Compiling(Helper { pid, reaped: reaped.clone() });
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let (status, output) = reap(child, &reaped);
+            let _ = proxy.send_event(AppEvent::Lists(ListsEvent::HelperEnded { pid, set, status, output }));
+        });
+    }
+}
+```
+
+The helper's answer is one short line, so what it writes is capped
+(`HELPER_OUTPUT_MAX`): past that it is read and thrown away, so the helper
+never blocks on a full pipe, and the answer counts as unreadable.
+
+```rust
+const HELPER_OUTPUT_MAX: usize = 64 * 1024;
+```
+
+`reap` reads the helper's output to its end, then waits for the helper to
+end without reaping it (`waitid` with `WNOWAIT`), and only then, holding
+the flag's lock, reaps it and marks it reaped: so while the flag is false
+under the lock, the process id is still the helper's. If the browser has
+already reaped it (`Helper::end`, at quit), there is nothing to reap and
+no status.
+
+```rust
+fn reap(mut child: std::process::Child, reaped: &std::sync::Mutex<bool>) -> (Option<std::process::ExitStatus>, Vec<u8>) {
+    use std::io::Read;
+    let mut output = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        let read = (&mut out).take(HELPER_OUTPUT_MAX as u64 + 1).read_to_end(&mut output);
+        if read.is_err() || output.len() > HELPER_OUTPUT_MAX {
+            output.clear();
+        }
+        let _ = std::io::copy(&mut out, &mut std::io::sink());
+    }
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    while unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) } != 0
+        && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+    {}
+    let mut done = reaped.lock().unwrap_or_else(|e| e.into_inner());
+    if *done {
+        return (None, output);
+    }
+    *done = true;
+    (child.wait().ok(), output)
+}
+```
+
+`kill` ends a helper that hasn't been reaped (SIGKILL); its thread then
+reaps it as usual. `end`, at quit, kills it and reaps it at once, waiting
+for the process (which SIGKILL has ended) rather than for the thread, so
+the browser leaves no helper behind.
+
+```rust
+impl Helper {
+    fn kill(&self) {
+        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if !*reaped {
+            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+
+    fn end(&self) {
+        let mut reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if !*reaped {
+            unsafe {
+                libc::kill(self.pid as libc::pid_t, libc::SIGKILL);
+                libc::waitpid(self.pid as libc::pid_t, std::ptr::null_mut(), 0);
+            }
+            *reaped = true;
+        }
+    }
+}
+```
+
+When the browser ends, its `Lists` are dropped with it (see "The
+program"), and a helper still compiling is ended. The downloaded lists
+are deleted with it.
+
+```rust
+impl Drop for Lists {
+    fn drop(&mut self) {
+        if let Stage::Compiling(helper) = &self.stage {
+            helper.end();
+            self.drop_list_files();
+        }
+    }
+}
+```
+
+The downloaded lists are deleted once their compile is over, however it
+ended: only the compiled set is kept, and a failed set mustn't be read
+by mistake later.
+
+```rust
+impl Lists {
+    fn drop_list_files(&self) {
+        for name in LIST_NAMES {
+            let _ = std::fs::remove_file(self.dir.join(name));
+        }
+    }
+}
+```
+
+`helper_ended` logs the helper's end. A helper that was killed for a newer
+round (`fetch_lists`) has nothing more to say: its round has ended. For
+the helper of the round under way, the downloaded lists are deleted, and
+its answer is read, written only by a helper that exits with status 0
+("The compile helper"). Anything else (a signal, a non-zero exit, an
+answer it can't read) is a crash. Rules WebKit accepted are loaded from
+the store; every other answer keeps what is in force.
+
+```rust
+impl Browser {
+    fn helper_ended(&mut self, pid: u32, set: u64, status: Option<std::process::ExitStatus>, output: &[u8]) {
+        use std::os::unix::process::ExitStatusExt;
+        let (code, signal) = (status.and_then(|s| s.code()), status.and_then(|s| s.signal()));
+        testlog::event!("blocklist-helper-ended", { "pid": pid, "code": code, "signal": signal });
+        if !matches!(&self.lists.stage, Stage::Compiling(h) if h.pid == pid) {
+            return;
+        }
+        self.lists.drop_list_files();
+        let answer = status
+            .filter(|s| s.success())
+            .and_then(|_| serde_json::from_slice::<Compiled>(output.trim_ascii()).ok());
+        match answer {
+            None => self.lists_kept("helper-crashed", format!("exit status {code:?}, signal {signal:?}")),
+            Some(Compiled::Empty) => self.lists_kept("empty", "the lists gave no rules".into()),
+            Some(Compiled::TooMany(n)) => self.lists_kept("too-many", format!("{n} rules, over WebKit's {MAX_RULES}")),
+            Some(Compiled::Refused(error)) => self.lists_kept("refused", error),
+            Some(Compiled::Compiled(rules)) => self.load_set(Kept { set, rules }),
+        }
+    }
+}
+```
+
+`lists_kept` ends a round that changes nothing: the rules in force stay.
+It is reported on standard error and logged with its reason.
+
+```rust
+impl Browser {
+    fn lists_kept(&mut self, reason: &str, error: String) {
+        self.lists.stage = Stage::Idle;
+        eprintln!("the block lists weren't updated ({reason}): {error}");
+        testlog::event!("blocklist-kept", { "reason": reason, "error": error });
+    }
+}
+```
+
+### Putting a set in force
+
+`load_set` asks WebKit to load the set the helper compiled. The browser
+doesn't wait: WebKit's answer is left in the `loaded` slot, and
+`ListsEvent::Loaded` tells the event loop it is there.
+
+```rust
+impl Browser {
+    fn load_set(&mut self, new: Kept) {
+        let (slot, proxy) = (self.lists.loaded.clone(), self.proxy.clone());
+        let started = wrapper::load_content_rules_later(&self.lists.dir, &set_id(new.set), move |outcome| {
+            *slot.borrow_mut() = Some(outcome);
+            let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Loaded));
+        });
+        match started {
+            Ok(()) => self.lists.stage = Stage::Loading(new),
+            Err(e) => self.lists_kept("not-loaded", e),
+        }
+    }
+}
+```
+
+`lists_loaded` puts the loaded set in force: it is written to
+`installed.toml` (through a new file renamed over the old, so a crash
+leaves one or the other), becomes the rules every page's watch gives, and
+every page's view is asked again, so each untrusted page's next request
+is blocked by it. Then the set it replaced is removed from the store, and
+the new set is logged. If `installed.toml` couldn't be written, the new
+set is still in force for this run, and the old one stays in the store
+for the next launch, which the file still names.
+
+```rust
+impl Browser {
+    fn lists_loaded(&mut self) {
+        let Stage::Loading(new) = std::mem::replace(&mut self.lists.stage, Stage::Idle) else { return };
+        let Some(outcome) = self.lists.loaded.borrow_mut().take() else { return };
+        let rules = match outcome {
+            Ok(rules) => rules,
+            Err(e) => return self.lists_kept("not-loaded", e),
+        };
+        let saved = save_kept(&self.lists.dir, new);
+        if let Err(e) = &saved {
+            eprintln!("the block lists in force couldn't be recorded: {e}");
+        }
+        *self.lists.installed.borrow_mut() = Some(Rc::new(rules));
+        let old = self.lists.kept.replace(new);
+        self.refresh_blocking();
+        if let (Ok(()), Some(old)) = (saved, old) {
+            wrapper::forget_content_rules(&self.lists.dir, &set_id(old.set));
+        }
+        testlog::event!("blocklist-installed", { "rules": new.rules });
+    }
+}
+```
+
+```rust
+fn save_kept(dir: &Path, kept: Kept) -> std::io::Result<()> {
+    let text = toml::to_string(&kept).map_err(std::io::Error::other)?;
+    let new = dir.join(format!("{KEPT_FILE}.new"));
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, dir.join(KEPT_FILE))
+}
+```
+
+## The compile helper
+
+The block lists' rules are compiled in a short-lived process of the
+browser's own program (D137): `main` hands over to `compile_helper` before
+anything else, and the helper is the browser started with `HELPER_ARG`,
+then the store's folder, the set's identifier, and the lists' files. It
+reads the lists, converts them, has WebKit compile the rules into the
+store, writes its answer on standard output as one line of JSON, and exits
+with status 0. A helper started with anything missing exits with status 2,
+and one that can't read a list with status 1, writing why on standard
+error; the browser takes either for a crash. Run without `HELPER_ARG`,
+the program is the browser (`compile_helper` returns `None`). The helper
+is in every build, since blocking is a feature of the browser, not of its
+tests.
+
+```rust
+const HELPER_ARG: &str = "--compile-block-lists";
+```
+
+The answer is one of:
+
+- `Compiled`: WebKit accepted the rules, this many of them, now in the
+  store under the identifier;
+- `Empty`: the lists gave no rules, and nothing was handed to WebKit
+  (WebKit refuses an empty set, D120);
+- `TooMany`: more rules than WebKit takes in one set (`MAX_RULES`), so
+  nothing was handed to it (D145);
+- `Refused`: WebKit refused the rules, with its error.
+
+```rust
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Compiled {
+    Compiled(usize),
+    Empty,
+    TooMany(usize),
+    Refused(String),
+}
+```
+
+WebKit's limit on the rules in one set (its `maxRuleCount`); today's
+lists give about 131,700.
+
+```rust
+const MAX_RULES: usize = 150_000;
+```
+
+```rust
+fn compile_helper() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != HELPER_ARG {
+        return None;
+    }
+    let (Some(store), Some(identifier)) = (args.next(), args.next().and_then(|a| a.into_string().ok())) else {
+        eprintln!("usage: {HELPER_ARG} STORE IDENTIFIER LIST...");
+        return Some(2);
+    };
+    let mut texts = Vec::new();
+    for file in args {
+        match std::fs::read(&file) {
+            Ok(bytes) => texts.push(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(e) => {
+                eprintln!("the list {} couldn't be read: {e}", Path::new(&file).display());
+                return Some(1);
+            }
+        }
+    }
+    let answer = compile_lists(&texts, Path::new(&store), &identifier);
+    println!("{}", serde_json::to_string(&answer).expect("an answer serializes"));
+    Some(0)
+}
+```
+
+`compile_lists` converts the lists into one rule set and hands it to
+WebKit, unless it is empty or too large. The compile waits for WebKit's
+answer (`wrapper::compile_content_rules`), which is all the helper is for.
+The rule count is that of the rules converted from the lists.
+
+```rust
+fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Compiled {
+    crash_hook(texts);
+    hang_hook(texts);
+    let lists: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let rules = viewer::blocklist::convert(&lists);
+    if rules.is_empty() {
+        return Compiled::Empty;
+    }
+    if rules.len() > MAX_RULES {
+        return Compiled::TooMany(rules.len());
+    }
+    let mut json = serde_json::to_value(&rules).expect("rules serialize");
+    refuse_hook(texts, &mut json);
+    match wrapper::compile_content_rules(&json.to_string(), store, identifier) {
+        Ok(_) => Compiled::Compiled(rules.len()),
+        Err(e) => Compiled::Refused(e),
+    }
+}
+```
+
+In a test-hooks build three hooks stand in for lists the tests can't
+write. With `UB_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
+aborts (SIGABRT), as one whose compile crashed or ran out of memory would
+end. With `UB_TEST_HELPER_HANG_ON`, it never ends by itself, as one whose
+compile hangs. With `UB_TEST_RULES_REFUSE_ON`, a helper whose lists hold that
+text adds one rule WebKit can't compile to the set: a `url-filter` of
+`(`, an unbalanced group, which WebKitGTK refuses with the whole set, as
+it would a hostile line the converter let through. A plain build has
+neither.
+
+```rust
+fn crash_hook(texts: &[String]) {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(mark) = std::env::var("UB_TEST_HELPER_CRASH_ON") {
+        if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
+            std::process::abort();
+        }
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = texts;
+}
+```
+
+```rust
+fn hang_hook(texts: &[String]) {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(mark) = std::env::var("UB_TEST_HELPER_HANG_ON") {
+        if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = texts;
+}
+```
+
+```rust
+fn refuse_hook(texts: &[String], rules: &mut serde_json::Value) {
+    #[cfg(feature = "test-hooks")]
+    if let (Ok(mark), Some(rules)) = (std::env::var("UB_TEST_RULES_REFUSE_ON"), rules.as_array_mut()) {
+        if !mark.is_empty() && texts.iter().any(|t| t.contains(&mark)) {
+            rules.push(serde_json::json!({ "trigger": { "url-filter": "(" }, "action": { "type": "block" } }));
+        }
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = (texts, rules);
 }
 ```
 
@@ -2249,6 +2969,9 @@ message goes through. The targets are:
 - `wake`: a wake from sleep, sent to the event loop exactly as the
   system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
   registered check runs once. Its message is ignored.
+- `blocklists-fetch`: the block lists are downloaded and compiled again
+  now, as at first launch (`fetch_lists`), so a test can have a second
+  rule set in one run; T11's updates will start the same way.
 
 Any other target does nothing.
 
@@ -2277,6 +3000,7 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);
         }
+        "blocklists-fetch" => browser.fetch_lists(),
         _ => {}
     }
 }

@@ -9,7 +9,8 @@ reach, through the `objc2` crates' bindings to WebKit and Foundation. wry
 does more of the work here than on Linux: views are children of tao's
 window, and wry's `set_bounds` places them with nothing more to do. Content
 rules use `WKContentRuleListStore`, which compiles the same JSON as
-WebKitGTK's filters (`viewer.md`).
+WebKitGTK's filters (`viewer.md`). The block lists are downloaded with Foundation's
+`NSURLSession` (`fetch`).
 
 macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. The parts not yet checked on a
@@ -32,9 +33,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, Message};
 use objc2_foundation::{
-    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSKeyValueChangeKey, NSObjectNSKeyValueCoding,
-    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSRunLoop, NSString,
-    NSURL,
+    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
+    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueCoding, NSObjectNSKeyValueObserverRegistration, NSPoint,
+    NSRect, NSRunLoop, NSString, NSURL, NSURLResponse, NSURLSession,
 };
 use objc2_foundation::{NSData, NSProgress, NSProgressReporting};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
@@ -328,6 +329,10 @@ pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebV
 As on Linux, the local-network guard's content-blocking rules (D20, D60,
 `viewer.md`) are compiled once at launch and added to every content
 view before it loads anything, and the browser exits if they don't compile.
+The block lists' rules are compiled by the helper process into the same
+store (D137) and attached to each view by the trust of the page it is
+loading (`watch_blocking`, D107). Everything under this heading mirrors
+`linux.md` and is unchecked on a Mac.
 
 ### The compiled rules
 
@@ -351,60 +356,322 @@ impl ContentRules {
 }
 ```
 
-### Compiling
+### The store
 
-WebKit's default rule-list store compiles the JSON asynchronously and calls
-a completion block with either the compiled list or an error. As on Linux,
-`compile_content_rules` blocks until then, with no clock and no time limit:
-each turn it takes the outcome if the completion has left one, and
-otherwise runs the main thread's run loop once in its default mode, which
-sleeps until an input source (the completion's delivery among them) is
-handled. Its limit date is `distantFuture`, so the run loop gives up on no
-clock. The store is a main-thread object, so the function refuses to run
-anywhere else.
+`store_dir` is unused on macOS: WebKit keeps compiled lists itself, in
+the app's default store, which the helper, the same program, shares. The
+store is a main-thread object. `outcome` turns WebKit's answer, a list or
+an error, into a result.
+
+```rust
+fn store() -> Result<Retained<WKContentRuleListStore>, String> {
+    let mtm = MainThreadMarker::new().ok_or("content rules must be handled on the main thread")?;
+    unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or_else(|| "no content rule list store".to_string())
+}
+```
+
+```rust
+fn outcome(list: *mut WKContentRuleList, error: *mut NSError) -> Result<ContentRules, String> {
+    if let Some(list) = unsafe { Retained::retain(list) } {
+        Ok(ContentRules { list })
+    } else if let Some(error) = unsafe { error.as_ref() } {
+        Err(error.localizedDescription().to_string())
+    } else {
+        Err("content rules did not compile".to_string())
+    }
+}
+```
+
+`start` begins a compile (with `save`) or a load of the identifier's
+list, and calls `done` with the outcome from WebKit's completion block,
+which WebKit calls on the main thread. The block may be called only once,
+so `done` is taken out of it the first time.
+
+```rust
+fn start(identifier: &str, save: Option<&str>, done: Box<dyn FnOnce(Result<ContentRules, String>)>) -> Result<(), String> {
+    let store = store()?;
+    let identifier = NSString::from_str(identifier);
+    let done = RefCell::new(Some(done));
+    let block: RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> =
+        RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                done(outcome(list, error));
+            }
+        });
+    unsafe {
+        match save {
+            Some(json) => store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(&identifier),
+                Some(&NSString::from_str(json)),
+                Some(&*block),
+            ),
+            None => store.lookUpContentRuleListForIdentifier_completionHandler(Some(&identifier), Some(&*block)),
+        }
+    }
+    Ok(())
+}
+```
+
+### Compiling and loading
+
+As on Linux, `compile_content_rules` and `load_content_rules` block until
+WebKit answers, through `wait`.
+
+```rust
+pub fn compile_content_rules(rules_json: &str, _store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(identifier, Some(rules_json), done))
+}
+```
+
+```rust
+pub fn load_content_rules(_store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(identifier, None, done))
+}
+```
+
+The wait has no clock and no time limit: each turn it takes the outcome if
+the completion has left one, and otherwise runs the main thread's run loop
+once in its default mode, which sleeps until an input source (the
+completion's delivery among them) is handled. Its limit date is
+`distantFuture`, so the run loop gives up on no clock.
 
 Unchecked on a Mac: that `runMode:beforeDate:` returns
 once the completion has been delivered, rather than going on to wait for
 another source, is expected from how the main run loop serves the main
-dispatch queue, not observed.
-
-`store_dir` is unused on macOS: WebKit keeps compiled lists itself.
+dispatch queue, not observed; and that the helper, a process with no
+window, has a store and a run loop that serve it.
 
 ```rust
-pub fn compile_content_rules(rules_json: &str, _store_dir: &Path) -> Result<ContentRules, String> {
-    let mtm = MainThreadMarker::new().ok_or("content rules must be installed on the main thread")?;
-    let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or("no content rule list store")?;
-    let identifier = NSString::from_str("untitled-request-policy");
-    let source = NSString::from_str(rules_json);
-    let result = Rc::new(RefCell::new(None));
-    let block: RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> = {
-        let result = result.clone();
-        RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
-            let outcome = if let Some(list) = unsafe { Retained::retain(list) } {
-                Ok(list)
-            } else if let Some(error) = unsafe { error.as_ref() } {
-                Err(error.localizedDescription().to_string())
-            } else {
-                Err("content rules did not compile".to_string())
-            };
-            *result.borrow_mut() = Some(outcome);
-        })
-    };
-    unsafe {
-        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-            Some(&identifier),
-            Some(&source),
-            Some(&*block),
-        );
-    }
+fn wait(begin: impl FnOnce(Box<dyn FnOnce(Result<ContentRules, String>)>) -> Result<(), String>) -> Result<ContentRules, String> {
+    let result: Rc<RefCell<Option<Result<ContentRules, String>>>> = Rc::new(RefCell::new(None));
+    let answer = result.clone();
+    begin(Box::new(move |outcome| *answer.borrow_mut() = Some(outcome)))?;
     let run_loop = NSRunLoop::currentRunLoop();
     let forever = NSDate::distantFuture();
     let mode = unsafe { NSDefaultRunLoopMode };
     loop {
         if let Some(outcome) = result.take() {
-            return Ok(ContentRules { list: outcome? });
+            return outcome;
         }
         run_loop.runMode_beforeDate(mode, &forever);
+    }
+}
+```
+
+`load_content_rules_later` loads a list without waiting, and
+`forget_content_rules` removes one from the store, as on Linux.
+
+```rust
+pub fn load_content_rules_later(
+    _store_dir: &Path,
+    identifier: &str,
+    done: impl FnOnce(Result<ContentRules, String>) + 'static,
+) -> Result<(), String> {
+    start(identifier, None, Box::new(done))
+}
+```
+
+```rust
+pub fn forget_content_rules(_store_dir: &Path, identifier: &str) {
+    let Ok(store) = store() else { return };
+    let block: RcBlock<dyn Fn(*mut NSError)> = RcBlock::new(|_error: *mut NSError| {});
+    unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(identifier)), Some(&*block)) };
+}
+```
+
+### The lists' rules, by the page's trust
+
+As on Linux (`linux.md`, the same heading), a page change never unblocks
+an untrusted page (D149, A narrowed), and none of this is checked on a
+Mac:
+
+- **An address `main.rs` loads** (typed, or a saved row selected) goes
+  through `prepare` first. If it is of the other trust level and the view
+  shows a page, the old page is ended, the rules are set for the new
+  address, and only then is it loaded; `prepare` then loads it itself and
+  tells `main.rs` not to. WKWebView has no public way to end a view's web
+  process (Linux's `webkit_web_view_terminate_web_process`): the closest
+  public equivalent used here is to stop the view's load and load an empty
+  document (`loadHTMLString:baseURL:` with nothing), whose commit ends the
+  old document; the new address is loaded from that commit. That empty
+  page's commit isn't passed on to wry, so `main.rs` never hears of it;
+  whether it stays in the view's back list is unchecked.
+- **Every other page change** lifts the rules only at the new page's
+  commit (`webView:didCommitNavigation:`), and adds them at once at the
+  main frame's response (`webView:decidePolicyForNavigationResponse:`)
+  when the new page is untrusted.
+- **A load that ends without a page** leaves the page showing; once the
+  view stops loading (WKWebView's `loading`, followed by the address
+  watch's key-value observation), the rules are set again for the page it
+  shows.
+- **The page cache** can't be turned off: WKWebView has no public setting
+  for it (Linux turns it off, `harden_content_view`). A page woken from it
+  by back or forward is committed with `webView:didCommitNavigation:`
+  (expected, unchecked), so its rules are set there, but it may run for a
+  moment before.
+
+wry is the view's navigation delegate and keeps WebKit's commit and
+response calls to itself. So, as D124 asks, the view's one piece in front
+of wry's delegates (`FrontDelegate`, under "In front of wry's delegates")
+handles those two calls first and then passes them on to wry
+(`decide_response` and `did_commit` there). `watch_blocking` puts nothing
+of its own in front: it finds the view's front piece and gives it the
+view's blocking state, as `on_close` gives it its callback. The front
+piece holds the state weakly: the state holds the view, and the view
+holds its front piece, so a strong hold would keep all three alive.
+
+```rust
+pub type Decide = Rc<dyn Fn(&str) -> Option<Rc<ContentRules>>>;
+```
+
+```rust
+pub struct BlockWatch {
+    state: Rc<Blocking>,
+    _watch: UrlWatch,
+}
+```
+
+The state: the view, its user content controller, `decide`, the address
+of the page that last committed, the rules attached, and an address
+waiting for the old page to end.
+
+```rust
+struct Blocking {
+    webview: Retained<WKWebView>,
+    manager: Retained<objc2_web_kit::WKUserContentController>,
+    decide: Decide,
+    committed: RefCell<Option<String>>,
+    attached: RefCell<Option<Rc<ContentRules>>>,
+    pending: RefCell<Option<String>>,
+}
+```
+
+```rust
+pub fn watch_blocking(view: &WebView, decide: Decide) -> BlockWatch {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let state = Rc::new(Blocking {
+        webview: webview.clone(),
+        manager: view.manager(),
+        decide,
+        committed: RefCell::new(None),
+        attached: RefCell::new(None),
+        pending: RefCell::new(None),
+    });
+    state.set(state.for_page());
+    let front = unsafe {
+        objc2::ffi::objc_getAssociatedObject(Retained::as_ptr(&webview) as *const AnyObject, FRONT_KEY.as_ptr().cast())
+    } as *const FrontDelegate;
+    if let Some(front) = unsafe { front.as_ref() } {
+        *front.ivars().blocking.borrow_mut() = Rc::downgrade(&state);
+    }
+    let on_change = state.clone();
+    let watch = install_url_watch(view, move || on_change.settled());
+    BlockWatch { state, _watch: watch }
+}
+```
+
+`prepare` returns whether `main.rs` is to load the address itself: not
+when the old page is being ended first, since the address is then loaded
+from the empty page's commit. `refresh` asks again for the page that last
+committed.
+
+```rust
+impl BlockWatch {
+    pub fn prepare(&self, url: &str) -> bool {
+        let want = (self.state.decide)(url);
+        let shows_page = self.state.committed.borrow().is_some();
+        if self.state.attached.borrow().is_some() == want.is_some() || !shows_page {
+            self.state.set(want);
+            return true;
+        }
+        *self.state.pending.borrow_mut() = Some(url.to_string());
+        unsafe {
+            self.state.webview.stopLoading();
+            self.state.webview.loadHTMLString_baseURL(ns_string!(""), None);
+        }
+        false
+    }
+
+    pub fn refresh(&self) {
+        self.state.set(self.state.for_page());
+    }
+}
+```
+
+`for_page` is the answer for the page that last committed (or, before
+any, the view's address); `settled` sets it once the view has stopped
+loading; `committed` handles a commit, the empty page's included; `set`
+attaches what it is given and takes off what was attached.
+
+```rust
+impl Blocking {
+    fn for_page(&self) -> Option<Rc<ContentRules>> {
+        let page = self.committed.borrow().clone().unwrap_or_else(|| current_address(&self.webview));
+        (self.decide)(&page)
+    }
+
+    fn settled(&self) {
+        if !unsafe { self.webview.isLoading() } {
+            self.set(self.for_page());
+        }
+    }
+
+    fn committed(&self) -> bool {
+        if let Some(url) = self.pending.borrow_mut().take() {
+            *self.committed.borrow_mut() = Some(url.clone());
+            self.set((self.decide)(&url));
+            load_in(&self.webview, &url);
+            return true;
+        }
+        *self.committed.borrow_mut() = Some(current_address(&self.webview));
+        self.set(self.for_page());
+        false
+    }
+
+    fn set(&self, want: Option<Rc<ContentRules>>) {
+        let mut attached = self.attached.borrow_mut();
+        let same = match (&*attached, &want) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some(old) = attached.take() {
+            unsafe { self.manager.removeContentRuleList(&old.list) };
+        }
+        if let Some(new) = &want {
+            unsafe { self.manager.addContentRuleList(&new.list) };
+        }
+        *attached = want;
+    }
+}
+```
+
+```rust
+fn current_address(webview: &WKWebView) -> String {
+    let url = unsafe { webview.URL() };
+    url.and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default()
+}
+```
+
+`load_in` loads an address in the view, as `load_url` does, for the load
+that follows the empty page.
+
+```rust
+fn load_in(webview: &WKWebView, url: &str) {
+    let path = url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+    let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else { return };
+    match path.as_ref().and_then(|p| p.parent()).and_then(|f| f.to_str()) {
+        Some(folder) => {
+            let folder = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(folder), true);
+            unsafe { webview.loadFileURL_allowingReadAccessToURL(&address, &folder) };
+        }
+        None => {
+            let request = objc2_foundation::NSURLRequest::requestWithURL(&address);
+            unsafe { webview.loadRequest(&request) };
+        }
     }
 }
 ```
@@ -1087,7 +1354,11 @@ hands every other call on to wry's. Unchecked on a Mac: never compiled.
 
 It also answers the UI delegate's `webViewDidClose:`, a page closing its
 window (D113), with the callback `on_close` gives it ("A page closing its
-window"); until then, it does nothing with it.
+window"); until then, it does nothing with it. And it answers the
+navigation delegate's main-frame response and commit for the block lists'
+rules, with the view's blocking state `watch_blocking` gives it ("The
+lists' rules, by the page's trust"), and then passes both on to wry;
+until it has a state, it only passes them on.
 
 It is installed by `build_content`, before the view loads anything, as
 both the view's navigation delegate and its UI delegate, holding wry's
@@ -1112,6 +1383,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
         download: RefCell::new(None),
         downloads: downloads.clone(),
         on_close: RefCell::new(None),
+        blocking: RefCell::new(std::rc::Weak::new()),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1136,8 +1408,9 @@ static FRONT_KEY: [u8; 1] = [0];
 ```
 
 The front holds wry's two delegates, wry's download delegate once it has
-seen one, the downloads it hands new downloads to, and what to do when
-the page closes its window, once `on_close` has said.
+seen one, the downloads it hands new downloads to, what to do when
+the page closes its window, once `on_close` has said, and the view's
+blocking state, held weakly, once `watch_blocking` has given it.
 
 ```rust
 struct FrontDelegateIvars {
@@ -1146,6 +1419,7 @@ struct FrontDelegateIvars {
     download: RefCell<Option<Retained<AnyObject>>>,
     downloads: Downloads,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
+    blocking: RefCell<std::rc::Weak<Blocking>>,
 }
 ```
 
@@ -1218,6 +1492,15 @@ passes it over; wry hears of it either way. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
 doesn't answer that call, so it isn't passed on.
 
+The main frame's response and a commit go to the view's blocking state
+first, if `watch_blocking` has given one and it is still there. At a
+response for a page the view will show (the main frame's, of a type it can
+show), an untrusted page gets the lists' rules at once; the call is then
+passed on to wry's navigation delegate, or, with none, the response is
+allowed. A commit sets the rules for the page that committed and is
+passed on to wry, except the empty page's that ends an old page
+(`Blocking::committed`), which wry never hears of.
+
 ```rust
 define_class!(
     #[unsafe(super(NSObject))]
@@ -1251,6 +1534,42 @@ define_class!(
             }
         }
 
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            webview: &WKWebView,
+            response: &objc2_web_kit::WKNavigationResponse,
+            handler: &block2::DynBlock<dyn Fn(objc2_web_kit::WKNavigationResponsePolicy)>,
+        ) {
+            let state = self.ivars().blocking.borrow().upgrade();
+            if let Some(state) = state {
+                if unsafe { response.isForMainFrame() && response.canShowMIMEType() } {
+                    let url = unsafe { response.response() }.URL().and_then(|u| u.absoluteString());
+                    let want = url.and_then(|u| (state.decide)(&u.to_string()));
+                    if want.is_some() && state.attached.borrow().is_none() {
+                        state.set(want);
+                    }
+                }
+            }
+            match &self.ivars().navigation {
+                Some(wry) => unsafe {
+                    let _: () = msg_send![&**wry, webView: webview, decidePolicyForNavigationResponse: response, decisionHandler: handler];
+                },
+                None => handler.call((objc2_web_kit::WKNavigationResponsePolicy::Allow,)),
+            }
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn did_commit(&self, webview: &WKWebView, navigation: Option<&objc2_web_kit::WKNavigation>) {
+            let state = self.ivars().blocking.borrow().upgrade();
+            if state.is_some_and(|s| s.committed()) {
+                return;
+            }
+            if let Some(wry) = &self.ivars().navigation {
+                let _: () = unsafe { msg_send![&**wry, webView: webview, didCommitNavigation: navigation] };
+            }
+        }
+
         #[unsafe(method(webViewDidClose:))]
         fn web_view_did_close(&self, _webview: &AnyObject) {
             if let Some(on) = &*self.ivars().on_close.borrow() {
@@ -1272,6 +1591,146 @@ define_class!(
     }
 
     unsafe impl NSObjectProtocol for FrontDelegate {}
+);
+```
+
+## Downloading
+
+`fetch` downloads one file with the system's networking: an ephemeral
+`NSURLSession` of its own, which keeps nothing of the web views' and
+sends no WebKit User-Agent. It returns at once; `done` is called with the
+body, or what went wrong, from the session's own queue, which is why it
+must be `Send` (it only sends an event to the event loop). As on Linux,
+the session's delegate (`ListFetch`) refuses a redirect to anything but
+HTTPS before it is followed, refuses a response other than 200, and reads
+the body as it arrives, cancelling the task as soon as it passes
+`MAX_LIST_BYTES`. The session keeps its delegate until it is invalidated,
+which `finishTasksAndInvalidate` does once the task has ended. Unchecked
+on a Mac.
+
+```rust
+pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+    let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        return done(Err(format!("not an address: {url}")));
+    };
+    let fetch = ListFetch::alloc().set_ivars(FetchIvars {
+        state: std::sync::Mutex::new(Fetch { body: Vec::new(), failed: None, done: Some(Box::new(done)) }),
+    });
+    let fetch: Retained<ListFetch> = unsafe { msg_send![super(fetch), init] };
+    let configuration = objc2_foundation::NSURLSessionConfiguration::ephemeralSessionConfiguration();
+    let session = unsafe {
+        NSURLSession::sessionWithConfiguration_delegate_delegateQueue(
+            &configuration,
+            Some(objc2::runtime::ProtocolObject::from_ref(&*fetch)),
+            None,
+        )
+    };
+    session.dataTaskWithURL(&address).resume();
+    session.finishTasksAndInvalidate();
+}
+```
+
+What a download has so far: the body, why it failed if it has, and
+`done`, taken out once the task ends.
+
+```rust
+struct Fetch {
+    body: Vec<u8>,
+    failed: Option<String>,
+    done: Option<Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>>,
+}
+```
+
+```rust
+struct FetchIvars {
+    state: std::sync::Mutex<Fetch>,
+}
+```
+
+```rust
+impl ListFetch {
+    fn fail(&self, why: String) {
+        if let Ok(mut state) = self.ivars().state.lock() {
+            state.failed.get_or_insert(why);
+        }
+    }
+}
+```
+
+```rust
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledListFetch"]
+    #[ivars = FetchIvars]
+    struct ListFetch;
+
+    unsafe impl NSObjectProtocol for ListFetch {}
+
+    unsafe impl objc2_foundation::NSURLSessionDelegate for ListFetch {}
+
+    unsafe impl objc2_foundation::NSURLSessionTaskDelegate for ListFetch {
+        #[unsafe(method(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:))]
+        unsafe fn redirect(
+            &self,
+            _session: &NSURLSession,
+            _task: &objc2_foundation::NSURLSessionTask,
+            _response: &NSHTTPURLResponse,
+            request: &objc2_foundation::NSURLRequest,
+            handler: &block2::DynBlock<dyn Fn(*mut objc2_foundation::NSURLRequest)>,
+        ) {
+            let https = request.URL().and_then(|u| u.scheme()).is_some_and(|s| s.to_string() == "https");
+            if https {
+                handler.call((request as *const _ as *mut _,));
+            } else {
+                self.fail("a redirect away from HTTPS".to_string());
+                handler.call((std::ptr::null_mut(),));
+            }
+        }
+
+        #[unsafe(method(URLSession:task:didCompleteWithError:))]
+        fn completed(&self, _session: &NSURLSession, _task: &objc2_foundation::NSURLSessionTask, error: Option<&NSError>) {
+            let Ok(mut state) = self.ivars().state.lock() else { return };
+            let Some(done) = state.done.take() else { return };
+            let outcome = match (state.failed.take(), error) {
+                (Some(why), _) => Err(why),
+                (None, Some(error)) => Err(error.localizedDescription().to_string()),
+                (None, None) => Ok(std::mem::take(&mut state.body)),
+            };
+            drop(state);
+            done(outcome);
+        }
+    }
+
+    unsafe impl objc2_foundation::NSURLSessionDataDelegate for ListFetch {
+        #[unsafe(method(URLSession:dataTask:didReceiveResponse:completionHandler:))]
+        unsafe fn response(
+            &self,
+            _session: &NSURLSession,
+            _task: &objc2_foundation::NSURLSessionDataTask,
+            response: &NSURLResponse,
+            handler: &block2::DynBlock<dyn Fn(objc2_foundation::NSURLSessionResponseDisposition)>,
+        ) {
+            let status = response.downcast_ref::<NSHTTPURLResponse>().map(|r| r.statusCode());
+            if status == Some(200) {
+                handler.call((objc2_foundation::NSURLSessionResponseDisposition::Allow,));
+            } else {
+                self.fail(format!("the server answered {status:?}"));
+                handler.call((objc2_foundation::NSURLSessionResponseDisposition::Cancel,));
+            }
+        }
+
+        #[unsafe(method(URLSession:dataTask:didReceiveData:))]
+        fn data(&self, _session: &NSURLSession, task: &objc2_foundation::NSURLSessionDataTask, data: &NSData) {
+            let Ok(mut state) = self.ivars().state.lock() else { return };
+            if state.body.len() + data.len() > super::MAX_LIST_BYTES {
+                state.failed.get_or_insert(format!("the list is over {} bytes", super::MAX_LIST_BYTES));
+                drop(state);
+                task.cancel();
+                return;
+            }
+            state.body.extend_from_slice(&data.to_vec());
+        }
+    }
 );
 ```
 

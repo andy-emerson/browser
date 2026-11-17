@@ -3,7 +3,8 @@
 Serves plain HTTP on 8080 and HTTPS on 8443 (certificate for public.test and
 other.test). Every request is appended to the log file named by the first
 argument as one JSON object per line: {"port", "host", "path", "cookie",
-"auth", "t"} (and "method" for POST); "auth" is the Authorization header.
+"auth", "ua", "t"} (and "method" for POST); "auth" is the Authorization header;
+"ua" is the request's User-Agent ("" if it sent none).
 
 public.test and other.test resolve to 127.0.0.1 in the test environment but
 are not local addresses to the browser, so they stand in for public sites.
@@ -12,6 +13,21 @@ It listens on 127.0.0.1, or on the address in UB_TEST_BIND: the
 local-network scenario runs a second copy on a local-network address
 (192.168.77.1), with a certificate for that address and its test names, and
 both copies append to the same log.
+
+Block lists (M4 T10): /lists/<set>/<name> serves the file <set>/<name> from
+the folder "lists" beside the log file (the run folder), as text, or 404 if
+there is none. While a file <name>.hold exists beside it, the response is
+held: the request is logged at once, as every request is, and answered only
+once the .hold file is deleted (seen through inotify, tests/support/
+waiting.py, not by polling), so a scenario decides when the browser's
+download finishes. A hold that is never released ends after HOLD_LIMIT
+seconds, so no thread outlives a failed run's checks for long.
+
+Review round 1 of T10: /lists-redirect/<set>/<name> answers 302 to the
+same list over plain HTTP (http://other.test:8080/lists/<set>/<name>), for
+the check that the browser refuses a redirect from HTTPS to HTTP;
+/no-content answers 204; and /beacon-page (below) keeps asking for a
+listed tracker while it navigates away.
 
 It prints "ready" once it is listening on every port, so the harness waits
 for that line rather than for a time.
@@ -24,6 +40,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = sys.argv[1]
+LISTS = os.path.join(os.path.dirname(os.path.abspath(LOG)), "lists")
+HOLD_LIMIT = 300
 BIND = os.environ.get("UB_TEST_BIND", "127.0.0.1")
 CERT = sys.argv[2] if len(sys.argv) > 2 else None
 KEY = sys.argv[3] if len(sys.argv) > 3 else None
@@ -1246,6 +1264,69 @@ PAGES["/trust-push"] = ("<!doctype html><title>trust push</title>push<script>"
                         "let n = 0; setInterval(() => history.pushState(null, '', '/trust-push?n=' + (++n)), 400);"
                         "</script>")
 
+# M4 T10: a page that asks for what the test block lists list and don't
+# list, from another public site (third-party, as ads and trackers are), and
+# one thing on the local machine, which the local-network guard refuses
+# whatever the lists say. Each request carries the page's tag
+# (/blocklist-page?tag=T), so a scenario can tell one load's requests from
+# another's. Once every request has settled (loaded, failed or blocked), the
+# page reports /report/blocklist-settled?tag=T: every request that wasn't
+# blocked reached the server before that report was sent. run.py's
+# BLOCK_RESOURCES mirrors these names and paths.
+BLOCK_RESOURCES = [
+    ("ad-domain", "img", "https://other.test:8443/ub-ads/banner.png"),           # EasyList: ||other.test^*/ub-ads/
+    ("ad-path", "img", "https://other.test:8443/sub/ub-listed-ad.png"),          # EasyList: /ub-listed-ad.
+    ("tracker-script", "script", "https://other.test:8443/sub/ub-listed-tracker.js"),  # EasyPrivacy
+    ("tracker-fetch", "fetch", "https://other.test:8443/sub/ub-listed-tracker.json"),  # EasyPrivacy
+    ("excepted", "img", "https://other.test:8443/ub-ads/ub-excepted-banner.png"),  # EasyList's @@ exception
+    ("unlisted", "img", "https://other.test:8443/sub/ub-unlisted.png"),          # in no list
+    ("second", "img", "https://other.test:8443/sub/ub-second-listed.png"),       # only in the "second" lists
+    ("local", "img", "https://localhost:8443/sub/ub-local-from-public.png"),     # the local-network guard
+]
+
+
+def blocklist_page(tag):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    js = ["const settle = [];",
+          "const el = (tag, url) => settle.push(new Promise((done) => { const e = document.createElement(tag); "
+          "e.onload = e.onerror = done; e.src = url; document.body.appendChild(e); }));"]
+    for _name, kind, url in BLOCK_RESOURCES:
+        if kind == "fetch":
+            js.append(f"settle.push(fetch({json.dumps(url + q)}).then(() => {{}}, () => {{}}));")
+        else:
+            js.append(f"el({json.dumps(kind)}, {json.dumps(url + q)});")
+    js.append(f"Promise.all(settle).then(() => fetch({json.dumps('/report/blocklist-settled' + q)}, "
+              "{ keepalive: true }));")
+    return ("<!doctype html><title>blocklist page</title><body>blocklist page<script>"
+            + "\n".join(js) + "</script>")
+
+
+# M4 T10, review round 1: a page that keeps fetching a listed tracker and
+# an unlisted image (every 100 ms, numbered, the same way, with keepalive
+# so a navigation doesn't cancel them; the unlisted one is the control that
+# the page's requests went on), and 300 ms after it loads reports
+# /report/beacon-go?tag=T and follows a link (an anchor's click()) to `go`.
+# A check reads which of its requests reached the server while the view's
+# navigation was under way, and after a navigation that never commits. The
+# interval belongs to the test page, not to the browser.
+def beacon_page(tag, go):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    return ("<!doctype html><title>beacon page</title><body>beacon page<script>"
+            "let n = 0;"
+            "setInterval(() => { n++;"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
+            " }, 100);"
+            "setTimeout(() => {"
+            f" fetch({json.dumps('/report/beacon-go' + q)}, {{ keepalive: true }}).then(() => {{"
+            f" if (!{json.dumps(go)}) return;"
+            " const a = document.createElement('a');"
+            f" a.href = {json.dumps(go)}; document.body.appendChild(a); a.click(); }}); }}, 300);"
+            "</script>")
+
+
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
@@ -1307,6 +1388,7 @@ def make_handler(port):
                 "path": self.path,
                 "cookie": self.headers.get("Cookie", ""),
                 "auth": self.headers.get("Authorization", ""),
+                "ua": self.headers.get("User-Agent", ""),
                 "t": _time.time(),
             }
             with lock, open(LOG, "a") as f:
@@ -1319,6 +1401,29 @@ def make_handler(port):
             if path.startswith("/release/"):
                 hold_event(path[len("/release/"):]).set()
                 self._send(200, "text/plain", b"released")
+                return
+            if path.startswith("/lists/"):
+                self._list(path[len("/lists/"):])
+                return
+            if path.startswith("/lists-redirect/"):
+                self.send_response(302)
+                self.send_header("Location", "http://other.test:8080/lists/" + path[len("/lists-redirect/"):])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path == "/no-content":
+                self.send_response(204)
+                self.end_headers()
+                return
+            if path == "/beacon-page":
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(self.path).query)
+                self._send(200, "text/html", beacon_page(qs.get("tag", [""])[0], qs.get("go", [""])[0]).encode())
+                return
+            if path == "/blocklist-page":
+                from urllib.parse import parse_qs, urlsplit
+                tag = parse_qs(urlsplit(self.path).query).get("tag", [""])[0]
+                self._send(200, "text/html", blocklist_page(tag).encode())
                 return
             if path == "/slow":
                 import time as _t
@@ -1539,6 +1644,29 @@ def make_handler(port):
                              "t": _time.time()}
                     with lock, open(LOG, "a") as f:
                         f.write(json.dumps(entry) + "\n")
+
+        def _list(self, rel):
+            """A block list from the run's lists folder (see the module's
+            docstring), held while its .hold file exists."""
+            parts = rel.split("/")
+            if len(parts) != 2 or any(p in ("", ".", "..") for p in parts):
+                self._send(404, "text/plain", b"no such list")
+                return
+            folder = os.path.join(LISTS, parts[0])
+            f = os.path.join(folder, parts[1])
+            hold = f + ".hold"
+            if os.path.exists(hold):
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import waiting
+                with waiting.Files(folder) as changes:
+                    waiting.wait(lambda: not os.path.exists(hold), HOLD_LIMIT, [changes])
+            try:
+                with open(f, "rb") as fh:
+                    body = fh.read()
+            except OSError:
+                self._send(404, "text/plain", b"no such list")
+                return
+            self._send(200, "text/plain; charset=utf-8", body)
 
         def _send(self, code, ctype, body, headers=None):
             self.send_response(code)
