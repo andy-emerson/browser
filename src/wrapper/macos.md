@@ -37,7 +37,9 @@ use objc2_foundation::{
     NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueCoding, NSObjectNSKeyValueObserverRegistration, NSPoint,
     NSRect, NSRunLoop, NSString, NSURL, NSURLResponse, NSURLSession,
 };
-use objc2_foundation::{NSData, NSProgress, NSProgressReporting};
+use objc2_foundation::{
+    NSData, NSProgress, NSProgressReporting, NSURLSessionDataDelegate, NSURLSessionDelegate, NSURLSessionTaskDelegate,
+};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
 use untitled::ui::{DownloadEvent, DownloadState, Rect};
@@ -1804,9 +1806,9 @@ define_class!(
 
     unsafe impl NSObjectProtocol for ListFetch {}
 
-    unsafe impl objc2_foundation::NSURLSessionDelegate for ListFetch {}
+    unsafe impl NSURLSessionDelegate for ListFetch {}
 
-    unsafe impl objc2_foundation::NSURLSessionTaskDelegate for ListFetch {
+    unsafe impl NSURLSessionTaskDelegate for ListFetch {
         #[unsafe(method(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:))]
         unsafe fn redirect(
             &self,
@@ -1839,7 +1841,7 @@ define_class!(
         }
     }
 
-    unsafe impl objc2_foundation::NSURLSessionDataDelegate for ListFetch {
+    unsafe impl NSURLSessionDataDelegate for ListFetch {
         #[unsafe(method(URLSession:dataTask:didReceiveResponse:completionHandler:))]
         unsafe fn response(
             &self,
