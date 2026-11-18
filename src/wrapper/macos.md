@@ -135,7 +135,9 @@ through which every navigation is checked, and wry's download hooks
 (`download_hooks`, under "Downloads"). The view is built, and our piece put
 in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
-window is heard (`on_close`), a new page's view as well. Then the
+window is heard (`on_close`), a new page's view as well. The first view
+built also hooks the link menu of wry's view class, once for all views
+(`hook_link_menu`, under "Downloading from the link menu"). Then the
 anchoring script is added (below), to every view, a new page's too, since
 each has a user content controller of its own.
 Nothing reports the main frame's failed load, so `on_failed` is never
@@ -193,6 +195,7 @@ pub fn build_content(
         }
     };
     let view = container.build(builder)?;
+    hook_link_menu(&view);
     front_delegates(&view, downloads);
     add_anchoring(&view)?;
     Ok(view)
@@ -564,10 +567,7 @@ pub type CloseWatch = ();
 ```rust
 pub fn on_close(view: &WebView, on: impl Fn() + 'static) -> CloseWatch {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let front = unsafe {
-        objc2::ffi::objc_getAssociatedObject(Retained::as_ptr(&webview) as *const AnyObject, FRONT_KEY.as_ptr().cast())
-    } as *const FrontDelegate;
-    if let Some(front) = unsafe { front.as_ref() } {
+    if let Some(front) = front_of(&webview) {
         *front.ivars().on_close.borrow_mut() = Some(Box::new(on));
     }
 }
@@ -1355,6 +1355,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
         download: RefCell::new(None),
         downloads: downloads.clone(),
         on_close: RefCell::new(None),
+        download_next: Cell::new(false),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1378,9 +1379,23 @@ else uses.
 static FRONT_KEY: [u8; 1] = [0];
 ```
 
+`front_of` is a view's front piece, found by that key: none for a view
+`front_delegates` never saw (the browser's own views). The view holds it,
+so it lives as long as the borrow of the view.
+
+```rust
+fn front_of(webview: &WKWebView) -> Option<&FrontDelegate> {
+    let object: *const AnyObject = (webview as *const WKWebView).cast();
+    let front = unsafe { objc2::ffi::objc_getAssociatedObject(object, FRONT_KEY.as_ptr().cast()) } as *const FrontDelegate;
+    unsafe { front.as_ref() }
+}
+```
+
 The front holds wry's two delegates, wry's download delegate once it has
-seen one, the downloads it hands new downloads to, and what to do when
-the page closes its window, once `on_close` has said.
+seen one, the downloads it hands new downloads to, what to do when
+the page closes its window, once `on_close` has said, and whether the next
+new window WebKit asks for is a download the user chose from the link menu
+(`download_next`, under "Downloading from the link menu").
 
 ```rust
 struct FrontDelegateIvars {
@@ -1389,6 +1404,7 @@ struct FrontDelegateIvars {
     download: RefCell<Option<Retained<AnyObject>>>,
     downloads: Downloads,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
+    download_next: Cell<bool>,
 }
 ```
 
@@ -1496,7 +1512,13 @@ each end the page, and its loads with it. Each is then passed on to wry's naviga
 answers it, which in wry 0.57.1 it does for the commit (where it reports
 the load started and runs its scripts) and the process ending. The three
 load calls other than the commit are logged for the manual check too
-(`log_load`). Every other call, the navigation's response among them,
+(`log_load`). The UI delegate's request for a new window is answered
+here too: when the link menu's Download item asked for it, it becomes a
+download and no window (`download_instead`); otherwise it is passed on to
+wry's UI delegate, which answers it as before (D126). And the menu's
+Download items, ours since `hook_link_menu`, send their action,
+`downloadFromMenu:`, to the front piece (both under "Downloading from the
+link menu", below). Every other call, the navigation's response among them,
 goes straight to wry's (`forwardingTargetForSelector:`).
 
 ```rust
@@ -1650,6 +1672,29 @@ define_class!(
             }
         }
 
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(
+            &self,
+            webview: &WKWebView,
+            configuration: &AnyObject,
+            action: &AnyObject,
+            features: &AnyObject,
+        ) -> Option<Retained<AnyObject>> {
+            if self.ivars().download_next.replace(false) {
+                self.download_instead(webview, action);
+                return None;
+            }
+            let wry = self.ivars().ui.clone()?;
+            unsafe {
+                msg_send![&*wry, webView: webview, createWebViewWithConfiguration: configuration, forNavigationAction: action, windowFeatures: features]
+            }
+        }
+
+        #[unsafe(method(downloadFromMenu:))]
+        fn download_from_menu(&self, item: &AnyObject) {
+            self.download_with(item);
+        }
+
         #[unsafe(method(respondsToSelector:))]
         fn responds_to_selector(&self, selector: Sel) -> bool {
             let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
@@ -1684,6 +1729,232 @@ fn log_load(webview: &WKWebView, call: &str, error: Option<&NSError>) {
     let code = error.map(|e| e.code());
     let loading = unsafe { webview.isLoading() };
     crate::testlog::event!("engine-load", { "call": call, "domain": domain, "code": code, "loading": loading });
+}
+```
+
+## Downloading from the link menu
+
+The right-click menu is WebKit's own (D142), but on macOS two of its
+items do nothing by themselves: "Download Linked File" and "Download
+Image". WebKit starts that download itself and tells the app of it only
+through a private navigation-delegate call, which nobody answers here, so
+WebKit cancels it. The browser uses no private Apple call. So, as the
+Human decided (2026-11-18, option E), and as iCab does
+(<https://icab.de/blog/?p=119>), the two items stay where WebKit puts
+them, with WebKit's titles, but do the browser's work, with public calls
+only:
+
+1. As the menu opens, each Download item is pointed at the front piece's
+   own action (`take_download_items`).
+2. When it is chosen, the view is marked, "the next new window asked for
+   is a download", and the item's partner, WebKit's "Open Link in New
+   Window" or "Open Image in New Window", is made to do its own action
+   (`download_with`). WebKit then asks the UI delegate for a new window,
+   with the link's or the image's request, as for any new page.
+3. The front piece hears that request first. Marked, it clears the mark,
+   asks the same view to download the request with the public
+   `startDownloadUsingRequest:completionHandler:` (macOS 11.3 and later;
+   the browser needs 13), and answers WebKit with no window, so no row is
+   made (`download_instead`). The download is then followed as any other.
+
+Unchecked on a Mac, all of it: never compiled or run. In particular,
+whether the partner's action, done from our item's action after the menu
+has closed, still makes WebKit ask for a new window (iCab does it so, and
+says it works); and that the menu identifiers below are WebKit's (they are
+taken from iCab's article; no WebKit source was at hand to check them).
+
+**The hook.** The menu is heard with NSView's public
+`willOpenMenu:withEvent:`, which AppKit sends the view a context menu
+opens over. The view is wry's class, `WryWebView` (a WKWebView subclass
+of wry's), which can't be subclassed or patched here; wry 0.57.1 doesn't
+define the method. So it is added to wry's class with the public
+Objective-C runtime (`class_addMethod`), once, when the first content
+view is built. The class is the one that view answers to `class`: wry's
+runtime name for it is made up by `objc2` (its module path and version),
+and the view's runtime class may be one Key-Value Observing makes for it
+(wry observes the view's title), which answers `class` with the class it
+was made from. `class_addMethod` adds a method only to a class
+that has none of its own by that name: one inherited from WKWebView is
+overridden, but if a later wry defines the method itself, it is kept, and
+the menu is left as WebKit made it (both Download items doing nothing
+again), since replacing wry's own method could break what wry does with
+it. Whether it was added is logged for the manual check
+(`link-menu-hooked`). The added method takes the view, the selector, the
+menu and the event, with the type encoding `v@:@@`, which is the method's
+in NSView. The hook is on wry's class, so it runs for the browser's own
+views too; they have no front piece, and their Download items are
+removed, once the first content view has been built (before that, a
+menu over the bar or the pane is WebKit's as it was). A content page's
+menu is always hooked: the method is added inside the first content
+view's build, before the call returns and the view is shown. Unchecked on
+a Mac: that `class` names wry's class.
+
+```rust
+fn hook_link_menu(view: &WebView) {
+    static HOOKED: std::sync::Once = std::sync::Once::new();
+    HOOKED.call_once(|| {
+        let class: &objc2::runtime::AnyClass = unsafe { msg_send![&*view.webview(), class] };
+        let hook: unsafe extern "C-unwind" fn(&WKWebView, Sel, &AnyObject, *mut AnyObject) = link_menu_will_open;
+        let added = unsafe {
+            objc2::ffi::class_addMethod(
+                (class as *const objc2::runtime::AnyClass).cast_mut(),
+                sel!(willOpenMenu:withEvent:),
+                std::mem::transmute::<_, objc2::runtime::Imp>(hook),
+                c"v@:@@".as_ptr(),
+            )
+        };
+        crate::testlog::event!("link-menu-hooked", { "added": added.as_bool() });
+    });
+}
+```
+
+The added method first does what the view would have done without it:
+WKWebView's own `willOpenMenu:withEvent:` (or NSView's, if WKWebView
+inherits it), reached by sending the message to the view as an instance
+of WKWebView (`super`). Then it takes the menu's Download items.
+
+```rust
+unsafe extern "C-unwind" fn link_menu_will_open(view: &WKWebView, _cmd: Sel, menu: &AnyObject, event: *mut AnyObject) {
+    let _: () = unsafe { msg_send![super(view, objc2::class!(WKWebView)), willOpenMenu: menu, withEvent: event] };
+    take_download_items(view, menu);
+}
+```
+
+**The items.** WebKit names its menu items with `identifier` strings, which
+are labels, not calls: undocumented, but iCab has relied on them. Each
+Download item is paired with the item that opens the same thing in a new
+window, whose request it borrows.
+
+```rust
+const LINK_MENU_DOWNLOADS: [(&str, &str); 2] = [
+    ("WKMenuItemIdentifierDownloadLinkedFile", "WKMenuItemIdentifierOpenLinkInNewWindow"),
+    ("WKMenuItemIdentifierDownloadImage", "WKMenuItemIdentifierOpenImageInNewWindow"),
+];
+```
+
+`take_download_items` points each Download item in the menu at the front
+piece's `downloadFromMenu:`, keeping its title and place, and gives it its
+partner (`representedObject`, which holds it). A menu never shows an item
+that does nothing: a Download item whose partner isn't there, or in a view
+with no front piece, is removed. A menu with neither is left alone. WebKit
+makes the items afresh for every menu, so nothing is undone afterwards.
+A menu opening also clears the view's mark: a choice from an earlier menu
+whose window WebKit never asked for no longer counts (below).
+
+The mark is set only when the item is chosen, never as the menu opens, so
+a menu closed without a choice leaves no mark, and nothing is done when it
+closes (no `didCloseMenu:withEvent:`). iCab clears its mark when the menu
+closes, but only after a delay, since AppKit's order of the menu closing
+and the chosen item's action, and WebKit's later request for the window,
+isn't documented; clearing it at once could clear it before the request
+comes, and the browser has no timers (D57).
+
+The front piece is the items' target: a menu item holds its target
+weakly, and the view holds the front piece, which so lives as long as the
+menu can be used.
+
+```rust
+fn take_download_items(view: &WKWebView, menu: &AnyObject) {
+    let front = front_of(view);
+    if let Some(front) = front {
+        front.ivars().download_next.set(false);
+    }
+    for (download, partner) in LINK_MENU_DOWNLOADS {
+        let Some(item) = item_with(menu, download) else { continue };
+        match (front, item_with(menu, partner)) {
+            (Some(front), Some(partner)) => unsafe {
+                let _: () = msg_send![&*item, setTarget: front];
+                let _: () = msg_send![&*item, setAction: sel!(downloadFromMenu:)];
+                let _: () = msg_send![&*item, setRepresentedObject: &*partner];
+            },
+            _ => unsafe {
+                let _: () = msg_send![menu, removeItem: &*item];
+            },
+        }
+    }
+}
+```
+
+`item_with` is the menu's item with that identifier, if it has one. The
+items are at the menu's top level in WebKit's menus, so submenus aren't
+searched.
+
+```rust
+fn item_with(menu: &AnyObject, identifier: &str) -> Option<Retained<AnyObject>> {
+    let count: isize = unsafe { msg_send![menu, numberOfItems] };
+    (0..count).find_map(|i| {
+        let item: Option<Retained<AnyObject>> = unsafe { msg_send![menu, itemAtIndex: i] };
+        let item = item?;
+        let id: Option<Retained<NSString>> = unsafe { msg_send![&*item, identifier] };
+        id.is_some_and(|id| id.to_string() == identifier).then_some(item)
+    })
+}
+```
+
+**The choice.** `download_with` is the Download item's action: it marks
+the view, then sends the partner item's own action to the partner's own
+target, from the partner, through the application (`sendAction:to:from:`,
+which also finds a target if the item names none), as AppKit would had the
+user chosen the partner. If the partner has no action, or nothing takes
+it, the mark is cleared and nothing happens. WebKit asks for the window
+later, from the page's process; whatever new window is asked for next in
+this view is taken for it. Unchecked on a Mac: that a page can't ask for a
+window of its own between the two (one needs the user's click, D20); and
+that WebKit always asks: were it not to, the mark would stay until the
+next menu opens or the next new window, which would become a download.
+
+```rust
+impl FrontDelegate {
+    fn download_with(&self, item: &AnyObject) {
+        let partner: Option<Retained<AnyObject>> = unsafe { msg_send![item, representedObject] };
+        let Some(partner) = partner else { return };
+        let action: Option<Sel> = unsafe { msg_send![&*partner, action] };
+        let Some(action) = action else { return };
+        let target: Option<Retained<AnyObject>> = unsafe { msg_send![&*partner, target] };
+        let app: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSApplication), sharedApplication] };
+        self.ivars().download_next.set(true);
+        let sent: bool = unsafe { msg_send![&*app, sendAction: action, to: target.as_deref(), from: &*partner] };
+        if !sent {
+            self.ivars().download_next.set(false);
+        }
+    }
+}
+```
+
+**The download.** `download_instead` downloads the new window's request
+in the view that asked, with WebKit's public `startDownloadUsingRequest:`,
+so the download is the page's request, made with the page's own
+configuration (its site-data store, its content rules: D154's blocking
+and the local-network guard, as for any request from that page; unchecked
+on a Mac that WebKit applies content rules to a download started this way).
+WebKit hands the new `WKDownload` to the block, before it asks the
+download anything, and the download is then given to the front piece
+exactly as one that a navigation's action became
+(`webView:navigationAction:didBecomeDownload:`, above): wry's navigation
+delegate gives it wry's download delegate, which names it and saves it in
+the Downloads folder by the same rules as every download
+(`download_hooks`, `in_downloads_folder`), and the front piece follows it
+(`take_download`), listed, with its progress, pause, resume and cancel. wry
+0.57.1's navigation delegate looks only at the download, not at the view
+or the action. Its request is its original request, so wry's hooks, which
+name a download by that address, know it. Like any download from a
+navigation's action, it has no response yet, so it counts as not plain.
+It isn't judged by the request policy (D20), which judges navigations
+(whether WebKitGTK's own Download items, on Linux, pass through the
+navigation hook is unchecked too).
+
+```rust
+impl FrontDelegate {
+    fn download_instead(&self, webview: &WKWebView, action: &AnyObject) {
+        let request: Option<Retained<objc2_foundation::NSURLRequest>> = unsafe { msg_send![action, request] };
+        let Some(request) = request else { return };
+        let (me, view, action) = (self.retain(), webview.retain(), action.retain());
+        let started = RcBlock::new(move |download: NonNull<WKDownload>| {
+            let download = unsafe { download.as_ref() };
+            let _: () = unsafe { msg_send![&*me, webView: &*view, navigationAction: &*action, didBecomeDownload: download] };
+        });
+        unsafe { webview.startDownloadUsingRequest_completionHandler(&request, &started) };
+    }
 }
 ```
 
