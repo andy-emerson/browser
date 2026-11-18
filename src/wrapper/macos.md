@@ -953,7 +953,9 @@ response's length is known to be the file's (`plain`: an HTTP response
 with no `Content-Encoding`, as on Linux; D128), WebKit's object for it
 (the latest, once resumed), whether that is a resumed one (`resumed`:
 then wry doesn't know it), its delegate, its progress watch while it
-runs, and its resume data while it is paused.
+runs, its resume data while it is paused, and whether a resume from that
+data is under way (`resuming`: WebKit hasn't yet handed back the new
+download).
 
 The delegate is the front piece of the view that started the download
 (`FrontDelegate`, under "In front of wry's delegates"), which passes the
@@ -979,6 +981,7 @@ struct Running {
     delegate: Retained<NSObject>,
     progress: Option<ProgressWatch>,
     paused: Option<Retained<NSData>>,
+    resuming: bool,
 }
 ```
 
@@ -1007,7 +1010,7 @@ impl Downloads {
         let progress = Some(self.watch_progress(id, download, plain));
         let download = download.retain();
         let resumed = false;
-        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, resumed, delegate, progress, paused: None });
+        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, resumed, delegate, progress, paused: None, resuming: false });
         (self.report)(id, DownloadEvent::Started);
     }
 }
@@ -1086,14 +1089,21 @@ a view, and the old download's view is then none, so Resume does nothing
 running is ignored. Whether a cancelled download's part stays on disk is
 WebKit's.
 
-WebKit hands the new `WKDownload` back later, in the block, and the user
-may have acted meanwhile: cancelled it (`cancel` has then reported it
-cancelled and dropped its entry), or pressed Resume again (the first new
-download has then taken the entry, which is no longer paused). The new
-download takes the place only of an entry still paused, waiting for it.
-Any other is cancelled at once, given no delegate and reported nothing,
-so the list keeps what it last said (Cancelled, or the first resume's
-Running) and no download runs on unfollowed to the same file.
+WebKit hands the new `WKDownload` back later, in the block, so one
+resume at a time is under way for a download: `resume` marks the entry
+`resuming`, and Resume does nothing more until the new download is
+handed back, so the same data is never resumed twice into the same file.
+Meanwhile the entry stays paused (it keeps its data), so Pause does
+nothing either, and wry's end hook passes it over. The block takes the
+entry's place only if the entry is still waiting for it (`resuming`),
+and ends the wait. The only other case is a download cancelled
+meanwhile, whose entry `cancel` has dropped, having reported it
+cancelled: the new download is then cancelled at once, given no delegate
+and reported nothing, so the list stays Cancelled and no download runs
+on unfollowed. As one resume at a time is under way, no block can come
+for a resume the entry isn't waiting for. Unchecked on a Mac: that WebKit
+always calls the block; were it never to, Resume would do nothing for
+that download after, and Cancel would still end it.
 
 ```rust
 impl Downloads {
@@ -1156,15 +1166,18 @@ impl Downloads {
     pub fn resume(&self, id: u64) {
         let (old, data, delegate) = {
             let running = self.running.borrow();
-            let Some(r) = running.iter().find(|r| r.id == id) else { return };
+            let Some(r) = running.iter().find(|r| r.id == id && !r.resuming) else { return };
             let Some(data) = r.paused.clone().filter(|d| d.length() > 0) else { return };
             (r.download.clone(), data, r.delegate.clone())
         };
         let Some(webview): Option<Retained<WKWebView>> = (unsafe { msg_send![&*old, webView] }) else { return };
+        if let Some(r) = self.running.borrow_mut().iter_mut().find(|r| r.id == id) {
+            r.resuming = true;
+        }
         let me = self.clone();
         let resumed = RcBlock::new(move |new: NonNull<WKDownload>| {
             let new = unsafe { new.as_ref() };
-            let waiting = me.running.borrow().iter().any(|r| r.id == id && r.paused.is_some());
+            let waiting = me.running.borrow().iter().any(|r| r.id == id && r.resuming);
             if !waiting {
                 return unsafe { new.cancel(None) };
             }
@@ -1176,7 +1189,7 @@ impl Downloads {
             let mut running = me.running.borrow_mut();
             if let Some(r) = running.iter_mut().find(|r| r.id == id) {
                 let progress = Some(me.watch_progress(id, new, r.plain));
-                (r.download, r.resumed, r.progress, r.paused) = (new.retain(), true, progress, None);
+                (r.download, r.resumed, r.progress, r.paused, r.resuming) = (new.retain(), true, progress, None, false);
             }
             drop(running);
             (me.report)(id, DownloadEvent::State(DownloadState::Running));
@@ -1473,14 +1486,13 @@ and the navigation's sign-in challenge are answered here alone ("Dialogs",
 below): wry 0.57.1's delegates answer none of the four (its UI delegate
 answers only the file chooser and the microphone and camera, its
 navigation delegate no challenge), so nothing is handled twice, and
-nothing is passed on. And the front hears five calls that mean the page
-that asked a dialog is going, or the load a sign-in box is for was
-abandoned, so that every dialog of the view is closed ("Dialogs",
-`end_dialogs`): a main-frame load starting (a new address, Back or
-Forward, a reload), failing before it commits (Stop among the reasons),
-or committing (the old page replaced by the new), a committed load
-failing (Stop while a page's images still load), and the web process
-ending. Each is then passed on to wry's navigation delegate if it
+nothing is passed on. And the front hears five calls that end dialogs
+("Dialogs", `end_dialogs`), and says what each means has gone (`Gone`):
+a main-frame load starting (a new address, Back or Forward, a reload),
+failing before it commits (Stop among the reasons), or, once committed,
+failing (Stop while a page's images still load) each end a load; a load
+committing (the old page replaced by the new) and the web process ending
+each end the page, and its loads with it. Each is then passed on to wry's navigation delegate if it
 answers it, which in wry 0.57.1 it does for the commit (where it reports
 the load started and runs its scripts) and the process ending. The three
 load calls other than the commit are logged for the manual check too
@@ -1598,7 +1610,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn navigation_started(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
             log_load(webview, "started", None);
-            end_dialogs_of(webview);
+            end_dialogs_of(webview, Gone::Load);
             if let Some(wry) = self.navigation_answering(sel!(webView:didStartProvisionalNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
             }
@@ -1607,7 +1619,7 @@ define_class!(
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn provisional_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
             log_load(webview, "provisional-failed", Some(error));
-            end_dialogs_of(webview);
+            end_dialogs_of(webview, Gone::Load);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailProvisionalNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailProvisionalNavigation: navigation, withError: error] };
             }
@@ -1615,7 +1627,7 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn navigation_committed(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
-            end_dialogs_of(webview);
+            end_dialogs_of(webview, Gone::Page);
             if let Some(wry) = self.navigation_answering(sel!(webView:didCommitNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didCommitNavigation: navigation] };
             }
@@ -1624,7 +1636,7 @@ define_class!(
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn navigation_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
             log_load(webview, "failed", Some(error));
-            end_dialogs_of(webview);
+            end_dialogs_of(webview, Gone::Load);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
             }
@@ -1632,7 +1644,7 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, webview: &WKWebView) {
-            end_dialogs_of(webview);
+            end_dialogs_of(webview, Gone::Page);
             if let Some(wry) = self.navigation_answering(sel!(webViewWebContentProcessDidTerminate:)) {
                 let _: () = unsafe { msg_send![&*wry, webViewWebContentProcessDidTerminate: webview] };
             }
@@ -1830,8 +1842,8 @@ it can't be given again; and a dialog dropped unanswered gives it as
 cancelled. That is how a dialog whose view goes away first (its row
 closed, or every web page ended by a trust flip, D154) is answered: the
 view's panel is its subview, so it goes when the view does, and with it
-every dialog it holds, shown or queued. So is every dialog of a page that
-is going while its view stays (`end_dialogs`, below). A dialog asked when there is no
+every dialog it holds, shown or queued. So is every dialog whose page or
+load goes while its view stays (`end_dialogs`, below). A dialog asked when there is no
 main thread to draw it on (never expected: WebKit calls its delegates on
 the main thread) is dropped at once, so it is answered as cancelled too.
 
@@ -2309,7 +2321,7 @@ impl DialogPanel {
     fn close(&self, focused: bool) {
         let Some(page) = (unsafe { self.superview() }) else { return };
         let window = self.window();
-        self.release_gestures();
+        self.release_gestures(&page);
         self.removeFromSuperview();
         if let (true, Some(window)) = (focused, window) {
             let to: &NSResponder = &page;
@@ -2320,11 +2332,13 @@ impl DialogPanel {
 ```
 
 `hold_gestures` turns off each of the page view's gesture recognizers that
-is on, and keeps it in `held`; `release_gestures` turns those back on.
-Only the ones the panel turned off are turned on again, so a recognizer
-WebKit had turned off itself stays off. One WebKit turned back on while
-the panel was over the page is turned off again at the next press, and
-kept twice, which only turns it on twice at the end.
+is on, and keeps it in `held`, once. `release_gestures` turns back on
+only a recognizer the panel turned off that is still off and still on
+the page's view: one WebKit turned back on meanwhile, or took off the
+view, is left as WebKit left it. A recognizer WebKit turns off and on
+again (to reset it) while the panel is over the page is turned off again
+at the next press, as AppKit asks the panel's `hitTest:` before it hands
+the press to any recognizer; that order is unchecked on a Mac.
 
 ```rust
 impl DialogPanel {
@@ -2334,43 +2348,58 @@ impl DialogPanel {
         for recognizer in &on {
             recognizer.setEnabled(false);
         }
-        self.ivars().held.borrow_mut().extend(on);
+        let mut held = self.ivars().held.borrow_mut();
+        for recognizer in on {
+            if !held.iter().any(|h| std::ptr::eq(&**h, &*recognizer)) {
+                held.push(recognizer);
+            }
+        }
     }
 
-    fn release_gestures(&self) {
-        let held = self.ivars().held.take();
-        for recognizer in &held {
-            recognizer.setEnabled(true);
+    fn release_gestures(&self, page: &NSView) {
+        let attached = page.gestureRecognizers();
+        for recognizer in self.ivars().held.take() {
+            let on_page = attached.iter().any(|g| std::ptr::eq(&*g, &*recognizer));
+            if on_page && !recognizer.isEnabled() {
+                recognizer.setEnabled(true);
+            }
         }
     }
 }
 ```
 
-A dialog never outlives the page that asked it, nor a sign-in box the
-load it is for. One rule does both: when the page goes or its load is
-abandoned, every dialog of the view, of every kind, shown or queued, is
-closed and answered as cancelled (`end_dialogs`): an alert goes on, a
-confirm is answered false, a prompt `null`, and a sign-in is rejected as
-Cancel rejects it, which for a sign-in box is what WebKitGTK does. The
-front piece calls it (`end_dialogs_of`, "In front of wry's delegates")
-when the main frame starts a load (a new address, Back or Forward, a
-reload), when one fails before or after it commits (Stop among the
-reasons), when one commits (the old page replaced), and when the web
-process ends.
+A dialog ends with what it belongs to. A page's dialog (alert, confirm,
+prompt) belongs to its page, and ends when the page goes: at the commit
+of a navigation that replaces it, or when the web process ends. A
+sign-in box belongs to its load, and ends with the load: at the start of
+another navigation, when a navigation fails before or after it commits
+(Stop among the reasons), at the commit, or when the web process ends.
+The front piece says which has gone (`Gone`, from `end_dialogs_of`, "In
+front of wry's delegates"), and `end_dialogs` closes every dialog of the
+view, shown or queued, that belonged to it, and answers it as cancelled:
+an alert goes on, a confirm is answered false, a prompt `null`, and a
+sign-in is rejected as Cancel rejects it (for a sign-in box, what
+WebKitGTK does). The rest stay, in their order.
 
-The start and the commit are both needed. At the start the page is left:
-a sign-in box of its load is abandoned, and the user has gone elsewhere.
-But the old page lives until the commit, and can ask meanwhile (a timer
-calling `prompt`). In the same web process that can't outlive it: a
-dialog's call holds the page's process until it is answered (WebKit's
-`WebChromeClient` asks the UI process with a synchronous message), so the new page can't commit before the
-user answers, and the commit then finds nothing to close. When WebKit
-loads the new page in another web process (a cross-site load), the old
-page runs on beside it, and the commit closes what it asked. A start
-whose load then fails or becomes a download leaves the old page in place,
-its dialogs closed: the user had left it. Which of these calls WebKit
-makes while a page's process waits for a dialog's answer is unchecked on
-a Mac.
+```rust
+#[derive(Clone, Copy, PartialEq)]
+enum Gone {
+    Load,
+    Page,
+}
+```
+
+```rust
+impl Asked {
+    fn is_sign_in(&self) -> bool {
+        matches!(self.reply, Some(Reply::SignIn(_)))
+    }
+
+    fn ends_with(&self, gone: Gone) -> bool {
+        gone == Gone::Page || self.is_sign_in()
+    }
+}
+```
 
 A page can't ask while it is being unloaded: WebKit refuses `alert`,
 `confirm` and `prompt` while it runs a page's `beforeunload`, `pagehide`
@@ -2381,37 +2410,54 @@ asked of the app only through a private UI-delegate call that neither
 wry nor the front piece answers, so WebKit doesn't ask it, and the page
 leaves.
 
-Each reply is given exactly once. Every dialog is taken out of the panel
-(the shown one, and the queue, all at once), and the panel off its view,
-before any is answered; each is answered by being dropped (`Asked`'s
-`Drop`), in the order asked. Nothing is borrowed while WebKit hears of
-the answers, and the view has no panel by then, so a dialog WebKit or the
-page asks in reply gets a new panel (`ask`), never this one's queue.
+Each reply is given exactly once. The dialogs that end are all taken out
+of the panel (the shown one's box taken down if it is one of them) and
+the panel set right, before any is answered: the next dialog left is
+shown, or, with none left, the panel is taken off its view. Then each is
+answered by being dropped (`Asked`'s `Drop`), in the order asked. Nothing
+is borrowed while WebKit hears of the answers, so a dialog WebKit or the
+page asks in reply is queued on the panel as it now is, or gets a new
+one (`ask`), never one being taken apart.
 
-A page that starts the navigation itself from inside its handler
+A page that starts a navigation itself from inside its handler
 (`if (confirm("Leave?")) location = "/next"`) is answered by `answer`,
 with the box already down and out of the queue. Its process goes on only
-once the answer reaches it, so the navigation's start comes in a later
-call to the front piece, which then closes only what is left: a sign-in
-box queued behind, for the page being left. The new page's dialogs come
-after its commit, on a new panel. Were WebKit to call the front piece
-back from inside a reply, the panel would be closed under `answer`, which
-then finds nothing shown and an empty queue, and `close` leaves alone a
+once the answer reaches it, so the navigation's calls come later, each
+in a call of its own to the front piece, and each closes only what
+belongs to what has gone. Were WebKit to call the front piece back from
+inside a reply, the panel would be changed under `answer`, which looks
+at the panel again after the reply (a dialog shown, the queue, the
+panel's view) before it does anything more, and `close` leaves alone a
 panel already off its view.
 
 `end_dialogs` runs inside a call from WebKit, not from AppKit, but the
-panel is handed to the autorelease pool, as in `answer`, in case a call
-of the panel's own is under way.
+panel and the box it takes down are handed to the autorelease pool, as
+in `answer`, in case a call of the panel's own is under way.
 
 ```rust
 impl DialogPanel {
-    fn end_dialogs(&self) {
+    fn end_dialogs(&self, gone: Gone) {
         let _ = Retained::autorelease_ptr(self.retain());
         let focused = holds_focus(self);
-        let shown = self.ivars().shown.borrow_mut().take();
-        let ended: Vec<Asked> = self.ivars().queue.borrow_mut().drain(..).collect();
-        self.close(focused);
-        drop(shown);
+        let front_ends = self.ivars().shown.borrow().is_some()
+            && self.ivars().queue.borrow().front().is_some_and(|a| a.ends_with(gone));
+        if front_ends {
+            if let Some(shown) = self.ivars().shown.borrow_mut().take() {
+                shown.dialog.removeFromSuperview();
+                let _ = Retained::autorelease_ptr(shown.dialog);
+            }
+        }
+        let ended: Vec<Asked> = {
+            let mut queue = self.ivars().queue.borrow_mut();
+            let (ended, kept): (Vec<Asked>, Vec<Asked>) = queue.drain(..).partition(|a| a.ends_with(gone));
+            *queue = kept.into();
+            ended
+        };
+        if self.ivars().queue.borrow().is_empty() {
+            self.close(focused);
+        } else if self.ivars().shown.borrow().is_none() {
+            self.show_front(focused);
+        }
         drop(ended);
     }
 }
@@ -2420,9 +2466,9 @@ impl DialogPanel {
 `end_dialogs_of` does it for a view, if it has a panel.
 
 ```rust
-fn end_dialogs_of(webview: &NSView) {
+fn end_dialogs_of(webview: &NSView, gone: Gone) {
     if let Some(panel) = panel_of(webview) {
-        panel.end_dialogs();
+        panel.end_dialogs(gone);
     }
 }
 ```
