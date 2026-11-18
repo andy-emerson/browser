@@ -1685,13 +1685,16 @@ define_class!(
             action: &AnyObject,
             features: &AnyObject,
         ) -> Option<Retained<AnyObject>> {
+            let wry = self.ivars().ui.clone();
             if self.ivars().download_next.replace(false) {
                 self.download_instead(webview, action);
-                return None;
-            }
-            let wry = self.ivars().ui.clone()?;
-            unsafe {
-                msg_send![&*wry, webView: webview, createWebViewWithConfiguration: configuration, forNavigationAction: action, windowFeatures: features]
+                None
+            } else if let Some(wry) = wry {
+                unsafe {
+                    msg_send![&*wry, webView: webview, createWebViewWithConfiguration: configuration, forNavigationAction: action, windowFeatures: features]
+                }
+            } else {
+                None
             }
         }
 
