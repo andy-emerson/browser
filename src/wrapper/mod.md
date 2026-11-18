@@ -40,6 +40,9 @@ platform (D49). Each platform's document takes these in this order:
 - **downloads**: following each one the engine makes, for the downloads
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
+- a page's **dialogs** (alert, confirm, prompt, the HTTP sign-in box),
+  where the engine leaves them to the app, drawn inside the page's view
+  (D152), and given the keyboard in the page's place (`focus_dialog`);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -73,7 +76,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_CANCEL` and `CAN_PAUSE`, `is_loading`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_CANCEL` and `CAN_PAUSE`, `is_loading`, `focus_dialog`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -1168,6 +1171,23 @@ view's key, so `main.rs` can move the focus to it (D38).
 fn report_clicks(view: &WebView, to: &ViewSender) {
     let to = to.clone();
     crate::wrapper::on_click(view, move || to.send(ViewEvent::Clicked));
+}
+```
+
+### Focusing a view
+
+`focus` gives a view the keyboard. Where a dialog of ours shows over the
+page, the dialog takes it instead, and the view is never given it, so the
+page sees no focus and blur (`focus_dialog`, macOS only; on Linux WebKitGTK
+draws its own dialogs, and `focus_dialog` always answers false). wry's
+`focus` returns a result but never an error (wry 0.57.1), so it is
+dropped, as `main.rs` did.
+
+```rust
+pub fn focus(view: &WebView) {
+    if !crate::wrapper::focus_dialog(view) {
+        let _ = view.focus();
+    }
 }
 ```
 

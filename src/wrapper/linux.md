@@ -1370,6 +1370,21 @@ pub const CAN_CANCEL: bool = true;
 pub const CAN_PAUSE: bool = false;
 ```
 
+## Dialogs
+
+WebKitGTK draws a page's alert, confirm and prompt and the HTTP sign-in
+box itself, inside the page's own view, and gives them the keyboard
+(D114), so there is nothing to do here. `focus_dialog` exists so that
+`wrapper/mod.md`'s `focus` can ask it on every platform; macOS draws its
+dialogs itself (D152) and needs it. Here it never takes the keyboard, so
+the view is always given it, as before.
+
+```rust
+pub fn focus_dialog(_view: &WebView) -> bool {
+    false
+}
+```
+
 ## Downloading
 
 `fetch` downloads one file with the system's networking: libsoup, with

@@ -338,7 +338,8 @@ enum Running {
 Most of the browser doesn't care which kind a view is: routing an event
 needs its generation (see "Events"), placing it needs its web view, and
 focusing it needs every kind handled alike. `focus` gives the view the
-keyboard; a terminal's page is also told to focus the terminal inside it
+keyboard (`wrapper::focus`, which gives it to a dialog showing over the
+page instead, D152); a terminal's page is also told to focus the terminal inside it
 (`ToPage::Focus`), since the page having the keyboard doesn't put it in the
 terminal. A launcher gives the keyboard to the bar instead (D118): it has
 no address field of its own, and the bar opens its address field for it
@@ -367,9 +368,7 @@ impl Running {
             Running::Launcher(_) => {
                 let _ = bar.focus();
             }
-            _ => {
-                let _ = self.view().focus();
-            }
+            _ => wrapper::focus(self.view()),
         }
         if let Running::Terminal(t) = self {
             let _ = t.view.evaluate_script(&ToPage::Focus.script());

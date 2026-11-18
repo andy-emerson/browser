@@ -49,7 +49,7 @@ cat > index.html <<'EOF'
 <p><a href="probe.html">probe</a> · <a href="store.html">store</a> · <a href="fullscreen.html">fullscreen</a> ·
 <a href="ticks.html">ticks</a> · <a href="close.html">close</a> · <a href="popup.html">popup</a> ·
 <a href="mic.html">mic</a> · <a href="frame.html">frame</a> · <a href="file.bin">download</a> · <a href="test.pdf">pdf</a></p>
-<p><a href="downloads.html">downloads</a> · <a href="signin.html">sign-in</a> · <a href="dialogs.html">dialogs</a> ·
+<p><a href="downloads.html">downloads</a> · <a href="signin.html">sign-in</a> · <a href="dialogs.html">dialogs</a> · <a href="logger.html">logger</a> ·
 <a href="drop.html">drops</a> · <a href="copy.html">copy</a> · <a href="upload.html">upload</a> ·
 <a href="ads.html">ads</a> · <a href="hop.html">hop</a> · <a href="anchor.html">anchoring</a></p>
 <p><a href="http://example.com/">a public plain-HTTP link</a></p>
@@ -131,8 +131,26 @@ cat > dialogs.html <<'EOF'
 <p><button onclick="alert('An alert')">alert</button>
 <button onclick="r.textContent='confirm: '+confirm('A confirm')">confirm</button>
 <button onclick="r.textContent='prompt: '+prompt('A prompt','typed')">prompt</button> <b id="r"></b></p>
-<p><a href="dialogs.html?onload">This page with an alert at load</a> · <a href="/auth">A page behind a sign-in box</a></p>
-<script>if (location.search === '?onload') alert('An alert nobody clicked for');</script>
+<p><a href="dialogs.html?onload">This page with an alert at load</a> · <a href="/auth">A page behind a sign-in box</a> ·
+<a href="/auth-image">A protected page with a protected image</a></p>
+<p><button onclick="setTimeout(() => alert('An alert from a hidden row'), 5000)">alert in 5 seconds</button> ·
+<a href="dialogs.html?loop">A page that alerts for ever</a></p>
+<p><iframe src="http://127.0.0.1:8000/dialog-frame.html" width="400" height="60"></iframe></p>
+<script>if (location.search === '?onload') alert('An alert nobody clicked for');
+if (location.search === '?loop') for (let n = 1; ; n++) alert('Alert ' + n);</script>
+EOF
+cat > logger.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Logger</title>
+<p>keydown: <b id="kd">0</b> · keyup: <b id="ku">0</b> · mousemove: <b id="mm">0</b></p>
+<p><button onclick="const i = new Image(); i.src = '/auth-fresh.svg?n=' + Date.now(); document.body.append(i)">Ask for a sign-in</button></p>
+<script>
+for (const [type, id] of [['keydown', 'kd'], ['keyup', 'ku'], ['mousemove', 'mm']])
+  addEventListener(type, () => { const b = document.getElementById(id); b.textContent = +b.textContent + 1; }, true);
+</script>
+EOF
+cat > dialog-frame.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>A frame from another host</title>
+<button onclick="alert('An alert from the frame')">alert from the frame</button>
 EOF
 cat > downloads.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Downloads</title>
@@ -259,7 +277,11 @@ cat > serve.py <<'EOF'
 #                     20 KB, the first time for each N; whole after that,
 #                     or the rest when it is resumed;
 #   /named?name=NAME  a small download the site names NAME;
-#   /auth             a page behind a sign-in box (any name and password).
+#   /auth             a page behind a sign-in box (any name and password);
+#   /auth-image       a page behind it showing an image behind it too,
+#                     /auth-pixel.svg;
+#   /auth-fresh.svg?n=N  an image behind a sign-in box of its own for each
+#                     N (realm "Fresh N"), so that it always asks.
 import base64, html, http.server, time, urllib.parse
 cut = set()
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -322,14 +344,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.download(f"cut-{n}.bin", 100_000, 10_000, 0.2, 20_000 if first else 100_000)
         elif url.path == "/named":
             self.download(query.get("name", ["named"])[0], 1000, 1000, 0, 1000)
-        elif url.path == "/auth":
+        elif url.path in ("/auth", "/auth-image", "/auth-pixel.svg", "/auth-fresh.svg"):
             auth = self.headers.get("Authorization", "")
-            if auth.startswith("Basic "):
-                user = base64.b64decode(auth[6:]).decode(errors="replace").split(":")[0]
-                self.page(200, f"<!doctype html><title>Signed in</title><h1>Signed in as {html.escape(user)}</h1>".encode())
-            else:
+            fresh = url.path == "/auth-fresh.svg"
+            realm = "Fresh " + query.get("n", [""])[0] if fresh else "Test pages"
+            if not auth.startswith("Basic "):
                 self.page(401, b"<!doctype html><title>Not signed in</title><h1>Not signed in</h1>",
-                          [("WWW-Authenticate", 'Basic realm="Test pages"')])
+                          [("WWW-Authenticate", f'Basic realm="{realm}"')])
+                return
+            user = html.escape(base64.b64decode(auth[6:]).decode(errors="replace").split(":")[0])
+            if url.path in ("/auth-pixel.svg", "/auth-fresh.svg"):
+                body = open("pixel.svg", "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif url.path == "/auth-image":
+                self.page(200, f'<!doctype html><title>Signed in</title><h1>Signed in as {user}</h1><img src="/auth-pixel.svg">'.encode())
+            else:
+                self.page(200, f"<!doctype html><title>Signed in</title><h1>Signed in as {user}</h1>".encode())
         else:
             super().do_GET()
 http.server.ThreadingHTTPServer(("", 8000), Handler).serve_forever()
@@ -618,7 +652,24 @@ M4's macOS code was written to match the Linux code, from reading, and none of i
   - Anchoring works in a page opened by another, once (step 116): the new page shares its opener's script, which is deliberately not added again.
   - Downloads from a page opened by another are listed (step 80).
 - **The launcher (steps 72, 73).** A view of our own, built like the bar and the pane. Note whether it lands in its row's place, whether the cursor is really in the bar's address field so typing needs no click (the focus hold is Linux-only), and whether the Terminal button works.
-- **Dialogs (step 86): a known gap, for the Human.** wry 0.57.1's delegates show no alert, confirm or prompt panel and answer no sign-in challenge, and our piece in front of them adds none. So on a Mac an alert shows nothing, confirm gives false, prompt gives null, and `/auth` shows its "Not signed in" page with no sign-in box. Run step 86 to confirm this, and note what you see.
+- **Dialogs (step 86, D152).** On macOS the browser draws them itself, inside the page's own view, as WebKitGTK does on Linux, from our own delegate piece (D124); never run. The page is dimmed grey under a box in the middle of it, in greys and system controls only, headed with the asking site's host. Open `localhost:8000/dialogs.html`.
+  - **alert.** Click alert. A box headed "localhost" (the host only, never the address) says "An alert", with one OK button. Press Return: it goes, and the page is usable again. Click it again: it shows again, so the page wasn't left waiting.
+  - **confirm.** Click confirm and press Return: the page says "confirm: true". Again, clicking Cancel; and again, pressing Esc: "confirm: false".
+  - **prompt.** Click prompt. The box has a text field holding "typed", with the keys in it. Replace it with "other" and press Return: "prompt: other". Again, pressing Esc: "prompt: null".
+  - **Greys only.** With a prompt showing, the field with the keys has a grey frame around it and no blue focus ring; select its text: the selection is grey, and so is the caret (or the text's own colour), whatever accent colour System Settings › Appearance has. Paste with right-click › Paste: ⌘V doesn't paste into a dialog's field until the Edit menu (M5, B40).
+  - **The box stays in the middle.** With the prompt showing, make the window much wider and taller, then narrower and shorter, and pair and unpair the row: the box stays in the middle of the page each time.
+  - **The dialog is the page's.** With the prompt showing, click on the dimmed page, scroll over it and type: nothing reaches the page, and the keys go to the box. Then click the bar and select another row, and come back: the prompt is still there, and the keys are in its field again.
+  - **The frame's host.** Click "alert from the frame", in the frame below the links: the box is headed "127.0.0.1", the frame's host, not "localhost". Then click "This page with an alert at load": the alert shows though nobody clicked (D114).
+  - **A hidden row's dialog.** Click "alert in 5 seconds", and at once select another row and use its page. Nothing shows over it, and it stays usable. Select the dialogs row again: its alert is there, over its own page.
+  - **More than one at once.** Pair `dialogs.html` with another page. Show a prompt in the dialogs page, then click into the other page and use it: it works while the prompt shows. Back in the dialogs page, answer the prompt.
+  - **An alert for ever.** Click "A page that alerts for ever". Each OK brings "Alert 2", "Alert 3", and so on. Meanwhile the bar, the pane and other rows work. Close that row: the alerts end, nothing crashes, and the browser goes on.
+  - **The sign-in box.** Go back and click "A page behind a sign-in box". A box headed "localhost" says "Test pages" (the server's realm) and has a name field, with the keys in it, and below it a password field, which shows dots; Tab moves between them. Give the name `me` and any password and press Return: "Signed in as me". Go back and click it again: no box (WebKit keeps the password in memory, in the row's own store, until its view goes, G28). Open `localhost:8000/auth` in a new row: it asks again. Click in the password field, then on the dimmed page: the keys stay in the password field. Then quit and launch again, open `localhost:8000/auth`, and click Cancel: the server's "Not signed in" page shows. If instead nothing changes or the page stays blank, the cancelled answer (`SIGN_IN_CANCELLED`, `RejectProtectionSpace`) is wrong: note what shows. Look in Keychain Access for `localhost`: the browser saved no password.
+  - **One box per sign-in, not per request.** Quit and launch again, and open `localhost:8000/auth-image`. One sign-in box shows; sign in: the page says "Signed in as" and shows the green square, with no second box for the image. Reload: no box at all. The server's log shows a 401 only for the first `/auth-image`.
+  - **Nothing typed reaches the page under a box.** Open `localhost:8000/logger.html`, move the pointer over it, and note its three counts. Click "Ask for a sign-in": a sign-in box shows over the logger page. Type a name and a password, pressing and releasing Shift too, Tab between the fields, and move the pointer and scroll over the dimmed page; then press Esc. The keydown and keyup counts haven't moved. Note whether mousemove moved: WebKit follows the pointer itself, past the panel (macos.md, "Dialogs"), so it may have.
+  - **An abandoned sign-in box closes.** Each time in a new row, which has no password yet: open `localhost:8000/dialogs.html` and click "A page behind a sign-in box". While the box shows, type `localhost:8000/arrived.html` in the bar and press Return: the box goes and "Arrived" opens. In the next row, click Stop instead: the box goes and `dialogs.html` stays. In the next, open `localhost:8000/` first, then `dialogs.html`, and click Back instead: the box goes and the test pages' index shows. Each time nothing crashes, and no "Not signed in" page shows.
+  - **A dialog whose view goes.** Show a prompt, then close its row. Show another, then flip the shield (D154), which ends every web page. Each time nothing crashes: WebKit raises an exception if a dialog's answer is never given.
+  - **Certificates are as without us.** Open `https://example.com/`: it loads, with no box. Open `https://self-signed.badssl.com/` and `https://expired.badssl.com/`: each is refused, with no sign-in box, as WebKit refuses them by itself; and `https://client.badssl.com/`, which asks for a client certificate: no sign-in box. Note what each shows.
+  - **Quitting with a box showing.** With an alert showing, close the window, and in another run send the browser `kill -TERM` from a terminal: each time it quits at once, as with no dialog, and a `kill -TERM` exits with status 0 (`echo $?`).
 - **WebKit's link menu (steps 81, 87).** Note whether right-clicking a link shows WebKit's own menu with Open Link in New Window, Download Linked File and Copy Link; whether Open Link in New Window makes a new row after the page (it goes through the same new-window path as `target=_blank`); and whether Download Linked File is listed like any download.
 - **A page closing itself (step 55, D113).** Heard only through our delegate piece. Note whether the page and its row go, or the page goes blank, or the browser crashes.
 - **Drops (steps 88 to 95).** wry's drop handler gives only the paths of dropped files, and nothing of where a drag started.
