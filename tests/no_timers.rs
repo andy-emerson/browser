@@ -92,6 +92,8 @@ const CLOCK_ITEMS: &[(&str, &str)] = &[("src/ui.md", "Clock")];
 /// The functions that may read the clock (`CLOCK_READ`), by source: each is
 /// reviewed, and holds no loop (`LOOP_FORMS`) and doesn't call itself.
 const CLOCK_READERS: &[(&str, &str)] = &[
+    // M4 T11: the lists' clock (D150), the one read the lists' expiry is judged by.
+    ("src/main.md", "lists_now"),
     ("src/ui.md", "set_aside"),
     ("src/testlog.md", "write"),
 ];

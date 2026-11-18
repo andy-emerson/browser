@@ -37,6 +37,8 @@ const HOOKS: &[&str] = &[
     "UB_TEST_RULES_REFUSE_ON",
     // T10 review round 1: a helper that hangs.
     "UB_TEST_HELPER_HANG_ON",
+    // M4 T11 (run.py, "M4, T11: updating the lists"): the lists' clock.
+    "UB_TEST_LISTS_CLOCK",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {

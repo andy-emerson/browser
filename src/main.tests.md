@@ -202,3 +202,53 @@ fn with_nothing_registered_an_announcement_does_nothing() {
     assert_eq!(record, vec![(9, Trigger::Launch)]);
 }
 ```
+
+## When a block list is due (D103, D150)
+
+The rule the lists' check judges each list by, written by T11's code
+writer beside the integration scenarios (`list-updates*` in run.py), which
+drive it through the real browser. `list_expiry` reads the expiry a
+list's header states, in seconds, and only from the header: EasyList's
+own line, singular and plural units, days and hours. Fails if a stated
+expiry is missed, bent (no minimum, no maximum: 0 hours is 0), or read
+from a line after the first filter, or if an unreadable one is guessed.
+
+```rust
+#[test]
+fn a_lists_expiry_is_read_from_its_header_as_stated() {
+    let header = |line: &str| format!("[Adblock Plus 2.0]\n! Title: EasyList\n{line}\n||ads.test^\n");
+    assert_eq!(list_expiry(header("! Expires: 4 days (update frequency)").as_bytes()), Some(4 * 86_400));
+    assert_eq!(list_expiry(header("! Expires: 1 day").as_bytes()), Some(86_400));
+    assert_eq!(list_expiry(header("! expires: 12 hours").as_bytes()), Some(12 * 3_600));
+    assert_eq!(list_expiry(header("! Expires: 1 hour").as_bytes()), Some(3_600));
+    assert_eq!(list_expiry(header("! Expires: 0 hours").as_bytes()), Some(0));
+    assert_eq!(list_expiry(header("! Expires: 400 days").as_bytes()), Some(400 * 86_400));
+    for unreadable in ["! Expires: soon", "! Expires: 4", "! Expires: 4 weeks", "! Expires:", "! Version: 4 days"] {
+        assert_eq!(list_expiry(header(unreadable).as_bytes()), None, "{unreadable}");
+    }
+    assert_eq!(list_expiry(b"[Adblock Plus 2.0]\n||ads.test^\n! Expires: 4 days\n"), None, "after a filter");
+    assert_eq!(list_expiry(b""), None);
+}
+```
+
+`list_due`, the same at every trigger: a list with a stated expiry is due
+once it has passed since its last good check; a list with no readable
+expiry, or no check at all (never downloaded), is always due. Fails if
+expiry is judged early or late, or if a list with nothing to compare is
+skipped.
+
+```rust
+#[test]
+fn a_list_is_due_once_its_stated_expiry_has_passed() {
+    let day = 86_400.0;
+    let check = ListCheck { checked: Some(10.0 * day), expires: Some(4 * 86_400), ..ListCheck::default() };
+    assert!(!list_due(Some(&check), 10.0 * day));
+    assert!(!list_due(Some(&check), 13.9 * day));
+    assert!(list_due(Some(&check), 14.0 * day));
+    assert!(list_due(Some(&check), 20.0 * day));
+    let no_expiry = ListCheck { checked: Some(10.0 * day), ..ListCheck::default() };
+    assert!(list_due(Some(&no_expiry), 10.0 * day));
+    assert!(list_due(Some(&no_expiry), 99.0 * day));
+    assert!(list_due(None, 0.0));
+}
+```

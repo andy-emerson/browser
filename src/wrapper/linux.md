@@ -1375,12 +1375,19 @@ pub const CAN_PAUSE: bool = false;
 `fetch` downloads one file with the system's networking: libsoup, with
 GLib's TLS and the system's certificates, as a session of its own that
 shares nothing with the web views (no cookies, no cache, and no
-User-Agent of WebKit's). It returns at once; `done` is called with the
-body, or what went wrong, from the GLib main context.
+User-Agent of WebKit's). It sends back the list's validators
+(`Validators`, `wrapper/mod.md`), as the headers of a conditional request.
+It returns at once; `done` is called with what the server gave, or what
+went wrong, from the GLib main context.
+
+A 304 Not Modified is the list as it was (`Fetched::Unchanged`): its body,
+if any, isn't read. A 200 is a changed list, its body read whole, with the
+`ETag` and `Last-Modified` the server gave with it. The session has no
+cache, so a 304 is the server's own answer, never one libsoup made up.
 
 Three things make a download fail:
 
-- **A response other than 200.**
+- **A response other than 200 or 304.**
 - **A redirect away from HTTPS.** libsoup follows redirects itself, and
   emits `restarted` on the message before it sends the redirected request;
   if that request's address isn't HTTPS, the download is cancelled there,
@@ -1390,12 +1397,24 @@ Three things make a download fail:
   passes the cap, so a server can't make the browser hold more than that.
 
 ```rust
-pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+pub fn fetch(
+    url: &str,
+    validators: &super::Validators,
+    done: impl FnOnce(Result<super::Fetched, String>) + Send + 'static,
+) {
     use soup::prelude::*;
     let message = match soup::Message::new("GET", url) {
         Ok(m) => m,
         Err(e) => return done(Err(e.to_string())),
     };
+    if let Some(headers) = message.request_headers() {
+        if let Some(etag) = &validators.etag {
+            headers.append("If-None-Match", etag);
+        }
+        if let Some(modified) = &validators.last_modified {
+            headers.append("If-Modified-Since", modified);
+        }
+    }
     let cancel = gio::Cancellable::new();
     let insecure = Rc::new(Cell::new(false));
     let (on_restart, flag) = (cancel.clone(), insecure.clone());
@@ -1412,10 +1431,19 @@ pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'sta
         match result {
             _ if insecure.get() => done(Err("a redirect away from HTTPS".into())),
             Err(e) => done(Err(e.to_string())),
+            Ok(_) if asked.status() == soup::Status::NotModified => done(Ok(super::Fetched::Unchanged)),
             Ok(_) if asked.status() != soup::Status::Ok => {
                 done(Err(format!("the server answered {:?}", asked.status())))
             }
-            Ok(stream) => read_body(stream, reading, Vec::new(), Box::new(done)),
+            Ok(stream) => {
+                let headers = asked.response_headers();
+                let header = |name: &str| headers.as_ref().and_then(|h| h.one(name)).map(|v| v.to_string());
+                let validators = super::Validators { etag: header("ETag"), last_modified: header("Last-Modified") };
+                let done = move |body: Result<Vec<u8>, String>| {
+                    done(body.map(|body| super::Fetched::Changed { body, validators }))
+                };
+                read_body(stream, reading, Vec::new(), Box::new(done))
+            }
         }
     });
 }

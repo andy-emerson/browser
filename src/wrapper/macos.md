@@ -1414,23 +1414,48 @@ define_class!(
 
 `fetch` downloads one file with the system's networking: an ephemeral
 `NSURLSession` of its own, which keeps nothing of the web views' and
-sends no WebKit User-Agent. It returns at once; `done` is called with the
-body, or what went wrong, from the session's own queue, which is why it
-must be `Send` (it only sends an event to the event loop). As on Linux,
-the session's delegate (`ListFetch`) refuses a redirect to anything but
-HTTPS before it is followed, refuses a response other than 200, and reads
-the body as it arrives, cancelling the task as soon as it passes
-`MAX_LIST_BYTES`. The session keeps its delegate until it is invalidated,
-which `finishTasksAndInvalidate` does once the task has ended. Unchecked
-on a Mac.
+sends no WebKit User-Agent. It sends back the list's validators
+(`Validators`, `wrapper/mod.md`) as the headers of a conditional request;
+the session is new for each download and ephemeral, and the request
+ignores any cached copy, so a 304 is the server's own answer and reaches
+the delegate as one (expected of the URL loading system for a request
+that carries its own conditional headers; unchecked). It returns at once;
+`done` is called with what the server gave, or what went wrong, from the
+session's own queue, which is why it must be `Send` (it only sends an
+event to the event loop). As on Linux, the session's delegate
+(`ListFetch`) refuses a redirect to anything but HTTPS before it is
+followed, takes a 304 as the list as it was (`Fetched::Unchanged`) and a
+200 as a changed list, with the `ETag` and `Last-Modified` the server
+gave, refuses any other response, and reads the body as it arrives,
+cancelling the task as soon as it passes `MAX_LIST_BYTES`. The session
+keeps its delegate until it is invalidated, which
+`finishTasksAndInvalidate` does once the task has ended. Unchecked on a
+Mac, the conditional request included.
 
 ```rust
-pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+pub fn fetch(
+    url: &str,
+    validators: &super::Validators,
+    done: impl FnOnce(Result<super::Fetched, String>) + Send + 'static,
+) {
     let Some(address) = NSURL::URLWithString(&NSString::from_str(url)) else {
         return done(Err(format!("not an address: {url}")));
     };
+    let request = objc2_foundation::NSMutableURLRequest::requestWithURL(&address);
+    request.setCachePolicy(objc2_foundation::NSURLRequestCachePolicy::ReloadIgnoringLocalCacheData);
+    if let Some(etag) = &validators.etag {
+        request.setValue_forHTTPHeaderField(Some(&NSString::from_str(etag)), ns_string!("If-None-Match"));
+    }
+    if let Some(modified) = &validators.last_modified {
+        request.setValue_forHTTPHeaderField(Some(&NSString::from_str(modified)), ns_string!("If-Modified-Since"));
+    }
     let fetch = ListFetch::alloc().set_ivars(FetchIvars {
-        state: std::sync::Mutex::new(Fetch { body: Vec::new(), failed: None, done: Some(Box::new(done)) }),
+        state: std::sync::Mutex::new(Fetch {
+            body: Vec::new(),
+            answer: None,
+            failed: None,
+            done: Some(Box::new(done)),
+        }),
     });
     let fetch: Retained<ListFetch> = unsafe { msg_send![super(fetch), init] };
     let configuration = objc2_foundation::NSURLSessionConfiguration::ephemeralSessionConfiguration();
@@ -1441,19 +1466,21 @@ pub fn fetch(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'sta
             None,
         )
     };
-    session.dataTaskWithURL(&address).resume();
+    session.dataTaskWithRequest(&request).resume();
     session.finishTasksAndInvalidate();
 }
 ```
 
-What a download has so far: the body, why it failed if it has, and
-`done`, taken out once the task ends.
+What a download has so far: the body, what the response said (none
+until it comes: `Unchanged` for a 304, or the validators of a 200), why it
+failed if it has, and `done`, taken out once the task ends.
 
 ```rust
 struct Fetch {
     body: Vec<u8>,
+    answer: Option<super::Fetched>,
     failed: Option<String>,
-    done: Option<Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>>,
+    done: Option<Box<dyn FnOnce(Result<super::Fetched, String>) + Send>>,
 }
 ```
 
@@ -1507,10 +1534,15 @@ define_class!(
         fn completed(&self, _session: &NSURLSession, _task: &objc2_foundation::NSURLSessionTask, error: Option<&NSError>) {
             let Ok(mut state) = self.ivars().state.lock() else { return };
             let Some(done) = state.done.take() else { return };
-            let outcome = match (state.failed.take(), error) {
-                (Some(why), _) => Err(why),
-                (None, Some(error)) => Err(error.localizedDescription().to_string()),
-                (None, None) => Ok(std::mem::take(&mut state.body)),
+            let body = std::mem::take(&mut state.body);
+            let outcome = match (state.failed.take(), error, state.answer.take()) {
+                (Some(why), _, _) => Err(why),
+                (None, Some(error), _) => Err(error.localizedDescription().to_string()),
+                (None, None, Some(super::Fetched::Changed { validators, .. })) => {
+                    Ok(super::Fetched::Changed { body, validators })
+                }
+                (None, None, Some(super::Fetched::Unchanged)) => Ok(super::Fetched::Unchanged),
+                (None, None, None) => Err("no response".to_string()),
             };
             drop(state);
             done(outcome);
@@ -1526,8 +1558,24 @@ define_class!(
             response: &NSURLResponse,
             handler: &block2::DynBlock<dyn Fn(objc2_foundation::NSURLSessionResponseDisposition)>,
         ) {
-            let status = response.downcast_ref::<NSHTTPURLResponse>().map(|r| r.statusCode());
-            if status == Some(200) {
+            let http = response.downcast_ref::<NSHTTPURLResponse>();
+            let status = http.map(|r| r.statusCode());
+            let header = |name: &NSString| http.and_then(|r| r.valueForHTTPHeaderField(name)).map(|v| v.to_string());
+            let answer = match status {
+                Some(200) => Some(super::Fetched::Changed {
+                    body: Vec::new(),
+                    validators: super::Validators {
+                        etag: header(ns_string!("ETag")),
+                        last_modified: header(ns_string!("Last-Modified")),
+                    },
+                }),
+                Some(304) => Some(super::Fetched::Unchanged),
+                _ => None,
+            };
+            if let Some(answer) = answer {
+                if let Ok(mut state) = self.ivars().state.lock() {
+                    state.answer = Some(answer);
+                }
                 handler.call((objc2_foundation::NSURLSessionResponseDisposition::Allow,));
             } else {
                 self.fail(format!("the server answered {status:?}"));
@@ -1709,7 +1757,7 @@ runs each registered check once.
 pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str, bool) + 'static) {
     use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
     use objc2_foundation::{NSNotification, NSOperationQueue};
-    let block: RcBlock<dyn Fn(NonNull<NSNotification>)> = RcBlock::new(move |_| woke());
+    let block: RcBlock<dyn Fn(NonNull<NSNotification>)> = RcBlock::new(move |_: NonNull<NSNotification>| woke());
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     let observer = unsafe {
         center.addObserverForName_object_queue_usingBlock(

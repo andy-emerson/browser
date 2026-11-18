@@ -459,11 +459,13 @@ reports of each to the event loop. Generations start at 1.
 At launch nothing is selected and nothing runs: the empty view (D54). If
 reading the file left a notice, the pane opens so that the user sees it.
 The views are placed; the bar and the pane are sent their state when
-their pages say they are ready. With no lists' rules kept from before (a
-first launch, or one whose earlier compiles all failed), the lists are
-downloaded now (`fetch_lists`); pages load unblocked by them until they are
-ready (D103), and once they are, every living untrusted page is blocked by
-them from its next request (`refresh_blocking`, D154).
+their pages say they are ready. The block lists aren't asked for here:
+the launch trigger's check does that, once launch is announced (D108,
+D115). With no lists' rules kept from before (a first launch, or one
+whose earlier compiles all failed), both lists are due then; pages load
+unblocked by them until they are ready (D103), and once they are, every
+living untrusted page is blocked by them from its next request
+(`refresh_blocking`, D154).
 
 ```rust
 impl Browser {
@@ -523,9 +525,6 @@ impl Browser {
             downloads,
         };
         browser.arrange();
-        if browser.lists.installed.borrow().is_none() {
-            browser.fetch_lists();
-        }
         browser
     }
 }
@@ -665,12 +664,20 @@ logind's name has an owner). Without a system bus on Linux, or once it is
 lost, no wake comes: the browser runs on with wake checks off, and launch
 checks still run. The checks are
 registered here, before `main` announces launch, so that launch runs them.
-In M4 no feature registers yet; the test hooks' checks do
-(`register_test_checks`, under "Test checks").
+The block lists register first (`check_lists`, "When the lists are
+checked"), then the test hooks' checks (`register_test_checks`, under
+"Test checks").
 
 ```rust
 fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
     let mut lifecycle = Lifecycle::new();
+    lifecycle.register(|browser: &mut Browser, trigger| {
+        let name = match trigger {
+            Trigger::Launch => "launch",
+            Trigger::Wake => "wake",
+        };
+        browser.check_lists(name);
+    });
     register_test_checks(&mut lifecycle);
     let wake = proxy.clone();
     wrapper::watch_wake(
@@ -1076,7 +1083,8 @@ change the engine's address first, and `record_url` takes that for the
 page's own change (see `shown_url`). A save with nothing changed writes
 nothing. An address the page changed while it loaded is shown only once
 the load finishes (see `shown_url`), so `finished` records it then. The
-cookie probe, a test hook, runs when a load finishes.
+cookie probe, a test hook, runs when a load finishes. Each commit is a
+page load, and a trigger of the block lists' check (D150, `check_lists`).
 
 ```rust
 impl Browser {
@@ -1084,6 +1092,7 @@ impl Browser {
         testlog::event!("page-load", { "entry": id, "started": started, "user": user, "url": url });
         if started {
             self.committed(id, user, url);
+            self.check_lists("page-load");
         } else {
             self.finished(id);
         }
@@ -2103,9 +2112,28 @@ it, so the next launch loads it from the store before any page loads, and
 blocks from its first page. A first launch has nothing kept: the lists
 are downloaded at once, and pages load unblocked by them until the first
 set is ready (D103's known risk); from then on they are blocked, living
-untrusted pages included (D154). Checking the lists again once their
-expiry has passed is T11's; here a download happens only at a launch with
-nothing kept, and in a test-hooks build on the `blocklists-fetch` step.
+untrusted pages included (D154).
+
+The lists stay current by checking with their server (D103, D150, "When
+the lists are checked", below): at launch and on waking (the lifecycle
+triggers, D108), and at every page load (D150), each list that is due is
+asked about with a conditional request.
+"Not changed" restarts its expiry and changes nothing; a changed list is
+compiled with the other's text in force, and swapped in by the same path
+as the first set, so blocking never lapses.
+
+To compile one changed list with the other, the browser keeps the text of
+each list in force, beside the set it built (`lists-<set>`), rather than
+a compiled set for each list. The converter reads both lists as one: an
+exception (`@@`) in one undoes a filter of the other, a `$badfilter` in
+one cancels the other's filter, every exception goes after every block,
+and one last rule spares the page the user goes to (`blocklist.md`,
+"Converting lists"). Two compiled sets, each from one list, would lose all
+of that, since WebKit applies each set's `ignore-previous-rules` within
+that set only, and WebKit's limit (`MAX_RULES`, D145) would no longer be
+the limit of what is in force. So the list that didn't change keeps its
+text, and the set is compiled again from both texts, which gives the
+unchanged list the same rules it had.
 
 A new set is used only once WebKit has accepted it (D120 B): if the
 download fails, the helper crashes or exits without an answer, WebKit
@@ -2132,7 +2160,11 @@ field now.
   an older round is told apart;
 - `stage`, what is under way, if anything;
 - `loaded`, the slot WebKit's answer to a load waits in until the event
-  loop takes it (`ListsEvent::Loaded`).
+  loop takes it (`ListsEvent::Loaded`);
+- `checks`, for each list (in `LIST_NAMES`' order), what its last good
+  check left (`ListCheck`), or nothing if no text of it is in force;
+- `offset`, seconds added to the wall clock the lists' expiry is judged by
+  (`lists_now`): always 0, but in a test-hooks build ("The lists' clock").
 
 ```rust
 struct Lists {
@@ -2142,24 +2174,45 @@ struct Lists {
     fetch: u64,
     stage: Stage,
     loaded: Rc<RefCell<Option<Result<wrapper::ContentRules, String>>>>,
+    checks: Vec<Option<ListCheck>>,
+    offset: f64,
 }
 ```
 
 One round goes through these stages in turn, and back to `Idle` when it
-ends, however it ends. A round asked for while one is downloading or
-loading is dropped: the one under way will end with the newest lists the
-server had when it asked. A round asked for while the helper is still
-compiling ends that helper instead, and starts afresh (`fetch_lists`): a
-helper that hangs mustn't hold up every round after it, and a round only
-starts at an event (T11's launch and waking), so no timer decides when a
-compile has taken too long.
+ends, however it ends. One round runs at a time (D153): a trigger that
+comes while a round is under way, downloading, compiling or loading, does
+nothing, whatever the trigger, and the round under way ends with the
+newest lists the server had when it asked. So every round finishes, and
+browsing while a changed list compiles can't keep its set from going in.
+What that gives up: a compile that hangs (never seen; a WebKit fault)
+keeps the last good set in force until the browser quits, which ends the
+helper.
+
+Downloading holds each list's answer as it comes (`Answer`); compiling and
+loading hold, for each list, its new check if the round changed it, or
+nothing if the set keeps the text in force.
 
 ```rust
 enum Stage {
     Idle,
-    Downloading(Vec<Option<Vec<u8>>>),
-    Compiling(Helper),
-    Loading(Kept),
+    Downloading(Vec<Answer>),
+    Compiling(Helper, Vec<Option<ListCheck>>),
+    Loading(Kept, Vec<Option<ListCheck>>),
+}
+```
+
+A list's answer in a round: asked and not answered yet; not asked (its
+expiry hadn't passed); the server's 304; a changed list, its text and its
+new check; or a failure.
+
+```rust
+enum Answer {
+    Asked,
+    NotAsked,
+    Unchanged,
+    Changed(Vec<u8>, ListCheck),
+    Failed(String),
 }
 ```
 
@@ -2167,7 +2220,7 @@ A running helper: its process id, and whether it has been reaped yet.
 The flag is shared with the thread that reaps it, and whoever holds its
 lock while it is false knows the process hasn't been reaped, so its id
 can't have been given to another process: only then is it signalled
-(`Helper::kill`, `Helper::end`).
+(`Helper::end`).
 
 ```rust
 struct Helper {
@@ -2194,6 +2247,89 @@ const KEPT_FILE: &str = "installed.toml";
 
 fn set_id(set: u64) -> String {
     format!("block-lists-{set}")
+}
+```
+
+What a list's last good check left, kept with the texts in force
+(`checks.toml`) so that it outlives a relaunch: the validators the server
+gave with the text in force (`etag`, `last_modified`), when the list was
+last checked successfully (`checked`, seconds since the Unix epoch on the
+lists' clock: the text's download, or the server's latest 304), and the
+expiry its header states (`expires`, in seconds), if it states one that
+can be read.
+
+```rust
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ListCheck {
+    etag: Option<String>,
+    last_modified: Option<String>,
+    checked: Option<f64>,
+    expires: Option<u64>,
+}
+```
+
+A check sends back the validators of the text in force.
+
+```rust
+impl ListCheck {
+    fn validators(&self) -> wrapper::Validators {
+        wrapper::Validators { etag: self.etag.clone(), last_modified: self.last_modified.clone() }
+    }
+}
+```
+
+The texts in force are kept in a folder of their own beside the set they
+built, `lists-<set>`, with their checks in `checks.toml` there, one table
+per list, by its file's name. A new set's texts go into its own folder
+before `installed.toml` names it, and the old folder goes only once it
+does, so whatever a crash leaves, the set `installed.toml` names has the
+texts it was built from, or none.
+
+```rust
+const CHECKS_FILE: &str = "checks.toml";
+
+fn lists_dir(dir: &Path, set: u64) -> PathBuf {
+    dir.join(format!("lists-{set}"))
+}
+```
+
+```rust
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ChecksFile {
+    #[serde(default)]
+    lists: std::collections::BTreeMap<String, ListCheck>,
+}
+```
+
+`read_checks` reads a set's folder: a list has a check if `checks.toml`
+holds one for it and its text is there. Anything missing or unreadable is
+no check, so that list is downloaded afresh, unconditionally, at the next
+trigger.
+
+```rust
+fn read_checks(folder: &Path) -> Vec<Option<ListCheck>> {
+    let file = std::fs::read_to_string(folder.join(CHECKS_FILE))
+        .ok()
+        .and_then(|t| toml::from_str::<ChecksFile>(&t).ok())
+        .unwrap_or_default();
+    LIST_NAMES.iter().map(|name| file.lists.get(*name).cloned().filter(|_| folder.join(name).is_file())).collect()
+}
+```
+
+`write_checks` writes them through a new file renamed over the old, as
+`installed.toml` is.
+
+```rust
+fn write_checks(folder: &Path, checks: &[Option<ListCheck>]) -> std::io::Result<()> {
+    let lists = LIST_NAMES
+        .iter()
+        .zip(checks)
+        .filter_map(|(name, check)| Some((name.to_string(), check.clone()?)))
+        .collect();
+    let text = toml::to_string(&ChecksFile { lists }).map_err(std::io::Error::other)?;
+    let new = folder.join(format!("{CHECKS_FILE}.new"));
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, folder.join(CHECKS_FILE))
 }
 ```
 
@@ -2228,6 +2364,11 @@ loaded, is reported on standard error and not used, and the lists are
 downloaded again as at a first launch; its number is still kept, so the
 next set doesn't reuse it.
 
+The checks are read from the folder of the set put in force; with no set
+in force there are none, so the launch's check downloads both lists
+afresh. Any other set's folder of texts, which only a crash leaves, is
+deleted.
+
 ```rust
 impl Lists {
     fn open(data: &Path) -> Lists {
@@ -2247,7 +2388,34 @@ impl Lists {
                 None
             }
         });
-        Lists { dir, installed: Rc::new(RefCell::new(rules)), kept, fetch: 0, stage: Stage::Idle, loaded: Rc::default() }
+        let checks = match (&rules, kept) {
+            (Some(_), Some(k)) => read_checks(&lists_dir(&dir, k.set)),
+            _ => vec![None; LIST_NAMES.len()],
+        };
+        delete_other_texts(&dir, kept.map(|k| k.set));
+        Lists {
+            dir,
+            installed: Rc::new(RefCell::new(rules)),
+            kept,
+            fetch: 0,
+            stage: Stage::Idle,
+            loaded: Rc::default(),
+            checks,
+            offset: lists_clock_start(),
+        }
+    }
+}
+```
+
+```rust
+fn delete_other_texts(dir: &Path, keep: Option<u64>) {
+    let keep = keep.map(|set| format!("lists-{set}"));
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("lists-") && Some(&name) != keep.as_ref() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 ```
@@ -2340,35 +2508,139 @@ impl Browser {
 }
 ```
 
-### Downloading
+### When the lists are checked
 
-`fetch_lists` starts a round: both lists are downloaded at once, each
-answer sent to the event loop with the round's number. A helper still
-compiling is killed first, logged as kept (`helper-killed`), and reaped
-by its thread as any other.
+The lists' check runs at three triggers: launch and every wake, for which
+it is registered with the lifecycle triggers (D108, `start_lifecycle`),
+and every page load (D150, `page_load`). Every trigger runs the same
+check. Each list is judged by its own check (`list_due`):
+
+- A list whose header states an expiry ("! Expires: 4 days (update
+  frequency)" in EasyList today) is due once that much time has passed
+  since its last good check, the stated value taken as it is. A failed
+  check doesn't restart it, so the list stays due, and the next trigger
+  asks again.
+- A list with no readable expiry, or with no text in force (never
+  downloaded, or its folder lost), is due at every trigger.
+
+The lists that are due are asked about in one round (`fetch_lists`),
+unless a round is under way (above). The check logs the trigger, the
+lists that were due, and those it asked about (`blocklist-update`):
+`asked` is empty when nothing was due, or when a round under way meant
+nothing was asked. Time passing is not a trigger (D57): a list that
+expires while the browser is idle is asked about at the next page load,
+wake or launch.
 
 ```rust
 impl Browser {
-    fn fetch_lists(&mut self) {
-        if let Stage::Compiling(helper) = &self.lists.stage {
-            helper.kill();
-            let pid = helper.pid;
-            self.lists.drop_list_files();
-            self.lists_kept("helper-killed", format!("the helper {pid} was still running"));
-        }
-        if !matches!(self.lists.stage, Stage::Idle) {
-            return;
+    fn check_lists(&mut self, trigger: &'static str) {
+        let now = self.lists.lists_now();
+        let due: Vec<usize> =
+            (0..LIST_NAMES.len()).filter(|&list| list_due(self.lists.checks[list].as_ref(), now)).collect();
+        let asked = self.fetch_lists(&due);
+        let names = |lists: &[usize]| lists.iter().map(|&list| LIST_NAMES[list]).collect::<Vec<&str>>();
+        let asked = if asked { names(&due) } else { Vec::new() };
+        testlog::event!("blocklist-update", { "trigger": trigger, "due": names(&due), "asked": asked });
+    }
+}
+```
+
+`list_due` is the rule above, for one list's check at time `now` (seconds
+on the lists' clock).
+
+```rust
+fn list_due(check: Option<&ListCheck>, now: f64) -> bool {
+    match check.and_then(|c| c.checked.zip(c.expires)) {
+        Some((checked, expires)) => now >= checked + expires as f64,
+        None => true,
+    }
+}
+```
+
+`list_expiry` reads the expiry a list's header states, in seconds: a
+comment line `! Expires: N days` (or `day`, `hour`, `hours`), whatever
+follows, among the lines before its first filter. Anything else, or none,
+is no readable expiry.
+
+```rust
+fn list_expiry(text: &[u8]) -> Option<u64> {
+    text.split(|&b| b == b'\n')
+        .map(|line| String::from_utf8_lossy(line).trim().to_string())
+        .take_while(|line| line.is_empty() || line.starts_with('!') || line.starts_with('['))
+        .find_map(|line| {
+            let (key, value) = line.strip_prefix('!')?.split_once(':')?;
+            if !key.trim().eq_ignore_ascii_case("expires") {
+                return None;
+            }
+            let mut words = value.split_whitespace();
+            let n: u64 = words.next()?.parse().ok()?;
+            match words.next()?.to_ascii_lowercase().as_str() {
+                "day" | "days" => n.checked_mul(86_400),
+                "hour" | "hours" => n.checked_mul(3_600),
+                _ => None,
+            }
+        })
+}
+```
+
+### The lists' clock
+
+The lists' expiry is judged by the wall clock, since it must span a
+relaunch, read through the browser's one clock (`ui::Clock`, D138);
+`lists_now` is the time on it, in seconds since the Unix epoch, the same
+clock for recording a check and for judging an expiry. In a test-hooks
+build it is moved on by `offset`: `UB_TEST_LISTS_CLOCK` seconds from
+launch (`lists_clock_start`), and the `lists-clock` step's from then on,
+so a test can stand for days passing, or a relaunch days later. A plain
+build reads no hook, and `offset` stays 0.
+
+```rust
+impl Lists {
+    fn lists_now(&self) -> f64 {
+        ui::Clock::unix_secs() + self.offset
+    }
+}
+```
+
+```rust
+fn lists_clock_start() -> f64 {
+    #[cfg(feature = "test-hooks")]
+    if let Some(offset) = std::env::var("UB_TEST_LISTS_CLOCK").ok().and_then(|s| s.parse::<f64>().ok()) {
+        return offset;
+    }
+    0.0
+}
+```
+
+### Downloading
+
+`fetch_lists` starts a round that asks about the lists in `due`, each at
+once, with the validators of its text in force, if any, so a list
+already downloaded is asked about with a conditional request, and a list
+never downloaded is simply downloaded. Each answer is sent to the event
+loop with the round's number. It returns whether it asked: not with
+nothing due, nor while a round is under way (D153).
+
+```rust
+impl Browser {
+    fn fetch_lists(&mut self, due: &[usize]) -> bool {
+        if due.is_empty() || !matches!(self.lists.stage, Stage::Idle) {
+            return false;
         }
         self.lists.fetch += 1;
         let fetch = self.lists.fetch;
-        self.lists.stage = Stage::Downloading(vec![None; LIST_NAMES.len()]);
+        let answers =
+            (0..LIST_NAMES.len()).map(|list| if due.contains(&list) { Answer::Asked } else { Answer::NotAsked }).collect();
+        self.lists.stage = Stage::Downloading(answers);
         let base = list_base();
-        for (list, name) in LIST_NAMES.iter().enumerate() {
+        for &list in due {
+            let validators = self.lists.checks[list].as_ref().map(ListCheck::validators).unwrap_or_default();
             let proxy = self.proxy.clone();
-            wrapper::fetch(&format!("{base}{name}"), move |result| {
+            wrapper::fetch(&format!("{base}{}", LIST_NAMES[list]), &validators, move |result| {
                 let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Fetched { fetch, list, result }));
             });
         }
+        true
     }
 }
 ```
@@ -2387,25 +2659,134 @@ impl Browser {
 }
 ```
 
-A list that couldn't be downloaded ends the round, keeping what is in
-force; the other list's answer, when it comes, is dropped with it. Once
-both lists are in, they go to the helper.
+`list_fetched` takes one list's answer. A 304 restarts that list's expiry
+at once, and is kept (`save_checks`) and logged (`blocklist-unchanged`):
+its text in force stays, and nothing is downloaded or compiled for it. A
+304 for a list with no text in force can't be used, and counts as a
+failure. A changed list is held with its new check (its validators, the
+time, and the expiry its new header states) until its set is in force;
+only then is the check kept, so a set that never goes in force leaves the
+list due, and asked about again at the next trigger. A failure leaves the
+list's check as it was, so its expiry isn't restarted, and the next
+trigger asks again. Once every list
+asked about has answered, the round goes on (`round_answered`).
 
 ```rust
 impl Browser {
-    fn list_fetched(&mut self, fetch: u64, list: usize, result: Result<Vec<u8>, String>) {
-        if fetch != self.lists.fetch {
+    fn list_fetched(&mut self, fetch: u64, list: usize, result: Result<wrapper::Fetched, String>) {
+        if fetch != self.lists.fetch || !matches!(self.lists.stage, Stage::Downloading(_)) {
             return;
         }
-        let Stage::Downloading(texts) = &mut self.lists.stage else { return };
-        match result {
-            Err(error) => self.lists_kept("download-failed", error),
-            Ok(text) => {
-                texts[list] = Some(text);
-                if texts.iter().all(Option::is_some) {
-                    let texts = texts.drain(..).flatten().collect();
-                    self.start_helper(texts);
+        let now = self.lists.lists_now();
+        let answer = match result {
+            Err(error) => Answer::Failed(error),
+            Ok(wrapper::Fetched::Unchanged) => match self.lists.checks[list].as_mut() {
+                Some(check) => {
+                    check.checked = Some(now);
+                    Answer::Unchanged
                 }
+                None => Answer::Failed("the server answered 304 for a list with no text in force".into()),
+            },
+            Ok(wrapper::Fetched::Changed { body, validators }) => {
+                let expires = list_expiry(&body);
+                let check = ListCheck {
+                    etag: validators.etag,
+                    last_modified: validators.last_modified,
+                    checked: Some(now),
+                    expires,
+                };
+                Answer::Changed(body, check)
+            }
+        };
+        if matches!(answer, Answer::Unchanged) {
+            self.lists.save_checks();
+            testlog::event!("blocklist-unchanged", { "list": LIST_NAMES[list] });
+        }
+        let Stage::Downloading(answers) = &mut self.lists.stage else { return };
+        answers[list] = answer;
+        if !answers.iter().any(|a| matches!(a, Answer::Asked)) {
+            let answers = std::mem::take(answers);
+            self.round_answered(answers);
+        }
+    }
+}
+```
+
+`save_checks` keeps the checks of the texts in force, in the folder of the
+set in force; one that can't be written is reported, and the checks still
+hold for this run.
+
+```rust
+impl Lists {
+    fn save_checks(&self) {
+        let Some(kept) = self.kept else { return };
+        if let Err(e) = write_checks(&lists_dir(&self.dir, kept.set), &self.checks) {
+            eprintln!("the block lists' checks couldn't be recorded: {e}");
+        }
+    }
+}
+```
+
+`round_answered` decides what the answers come to. With no list changed,
+the round ends: nothing is compiled, and a failure is logged as kept
+(`download-failed`). With a list changed, a new set is compiled from the
+changed lists' new texts and the others' texts in force, even if another
+list's check failed: the change goes in, and the failed list keeps its
+text, and so its rules, and is asked about again at the next trigger,
+since its expiry wasn't restarted. The failure is reported on standard
+error. A list with no text in force that wasn't downloaded (at a first
+launch, one list failing) leaves nothing to compile the set with, and the
+round ends as kept (`download-failed`). The new texts are written to the
+`block-lists` folder for the helper; the texts in force are given to it
+from their own folder, where they stay.
+
+```rust
+impl Browser {
+    fn round_answered(&mut self, answers: Vec<Answer>) {
+        let failed: Vec<String> = LIST_NAMES
+            .iter()
+            .zip(&answers)
+            .filter_map(|(name, answer)| match answer {
+                Answer::Failed(error) => Some(format!("{name}: {error}")),
+                _ => None,
+            })
+            .collect();
+        if !answers.iter().any(|a| matches!(a, Answer::Changed(..))) {
+            if failed.is_empty() {
+                self.lists.stage = Stage::Idle;
+            } else {
+                self.lists_kept("download-failed", failed.join("; "));
+            }
+            return;
+        }
+        if !failed.is_empty() {
+            eprintln!("the block lists' changes go in without these checks: {}", failed.join("; "));
+        }
+        let in_force = self.lists.kept.map(|k| lists_dir(&self.lists.dir, k.set));
+        let mut files = Vec::new();
+        let mut new = Vec::new();
+        let not_written = |e: std::io::Error| ("helper-not-started", e.to_string());
+        let mut written = std::fs::create_dir_all(&self.lists.dir).map_err(not_written);
+        for ((name, answer), check) in LIST_NAMES.iter().zip(answers).zip(&self.lists.checks) {
+            match (answer, &in_force, check) {
+                (Answer::Changed(text, check), _, _) => {
+                    let file = self.lists.dir.join(name);
+                    written = written.and_then(|()| std::fs::write(&file, text).map_err(not_written));
+                    files.push(file);
+                    new.push(Some(check));
+                }
+                (_, Some(folder), Some(_)) => {
+                    files.push(folder.join(name));
+                    new.push(None);
+                }
+                _ => written = written.and(Err(("download-failed", format!("{name} has no text to compile with")))),
+            }
+        }
+        match written {
+            Ok(()) => self.start_helper(files, new),
+            Err((reason, error)) => {
+                self.lists.drop_list_files();
+                self.lists_kept(reason, error);
             }
         }
     }
@@ -2414,10 +2795,10 @@ impl Browser {
 
 ### Compiling
 
-`start_helper` writes the lists to the `block-lists` folder and starts the
-helper: the browser's own program, run again with the helper's argument,
-the folder, the new set's identifier, and the lists' files ("The compile
-helper"). The helper inherits the browser's environment, and so, in a
+`start_helper` starts the helper with the lists' files (`round_answered`
+has written the new ones): the browser's own program, run again with the
+helper's argument, the folder, the new set's identifier, and the files
+("The compile helper"). The round's new checks wait with it. The helper inherits the browser's environment, and so, in a
 test-hooks build, the hooks it reads. Its process id is logged. A thread
 (`reap`) reads what it writes and waits for it to end, then reaps it and
 sends its exit status and its output to the event loop. A wait that fails
@@ -2428,14 +2809,10 @@ names.
 
 ```rust
 impl Browser {
-    fn start_helper(&mut self, texts: Vec<Vec<u8>>) {
+    fn start_helper(&mut self, files: Vec<PathBuf>, new: Vec<Option<ListCheck>>) {
         let set = self.lists.kept.map_or(1, |k| k.set + 1);
         let dir = self.lists.dir.clone();
-        let files: Vec<PathBuf> = LIST_NAMES.iter().map(|name| dir.join(name)).collect();
-        let written = std::fs::create_dir_all(&dir)
-            .and_then(|()| files.iter().zip(&texts).try_for_each(|(f, text)| std::fs::write(f, text)))
-            .and_then(|()| std::env::current_exe());
-        let spawned = written.and_then(|exe| {
+        let spawned = std::env::current_exe().and_then(|exe| {
             std::process::Command::new(exe)
                 .arg(HELPER_ARG)
                 .arg(&dir)
@@ -2447,12 +2824,15 @@ impl Browser {
         });
         let child = match spawned {
             Ok(child) => child,
-            Err(e) => return self.lists_kept("helper-not-started", e.to_string()),
+            Err(e) => {
+                self.lists.drop_list_files();
+                return self.lists_kept("helper-not-started", e.to_string());
+            }
         };
         let pid = child.id();
         testlog::event!("blocklist-helper", { "pid": pid });
         let reaped = std::sync::Arc::new(std::sync::Mutex::new(false));
-        self.lists.stage = Stage::Compiling(Helper { pid, reaped: reaped.clone() });
+        self.lists.stage = Stage::Compiling(Helper { pid, reaped: reaped.clone() }, new);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let (status, output) = reap(child, &reaped);
@@ -2501,20 +2881,13 @@ fn reap(mut child: std::process::Child, reaped: &std::sync::Mutex<bool>) -> (Opt
 }
 ```
 
-`kill` ends a helper that hasn't been reaped (SIGKILL); its thread then
-reaps it as usual. `end`, at quit, kills it and reaps it at once, waiting
+`end`, at quit, kills a helper that hasn't been reaped (SIGKILL) and
+reaps it at once, waiting
 for the process (which SIGKILL has ended) rather than for the thread, so
 the browser leaves no helper behind.
 
 ```rust
 impl Helper {
-    fn kill(&self) {
-        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
-        if !*reaped {
-            unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGKILL) };
-        }
-    }
-
     fn end(&self) {
         let mut reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
         if !*reaped {
@@ -2530,22 +2903,28 @@ impl Helper {
 
 When the browser ends, its `Lists` are dropped with it (see "The
 program"), and a helper still compiling is ended. The downloaded lists
-are deleted with it.
+are deleted with it, and so are those of a set still loading.
 
 ```rust
 impl Drop for Lists {
     fn drop(&mut self) {
-        if let Stage::Compiling(helper) = &self.stage {
-            helper.end();
-            self.drop_list_files();
+        match &self.stage {
+            Stage::Compiling(helper, _) => {
+                helper.end();
+                self.drop_list_files();
+            }
+            Stage::Loading(..) => self.drop_list_files(),
+            Stage::Idle | Stage::Downloading(_) => {}
         }
     }
 }
 ```
 
-The downloaded lists are deleted once their compile is over, however it
-ended: only the compiled set is kept, and a failed set mustn't be read
-by mistake later.
+The downloaded lists are deleted from the `block-lists` folder once their
+round is over, however it ended: those of a set put in force are moved to
+its folder of texts first (`keep_texts`), and those of a failed set
+mustn't be read by mistake later. The texts in force, in their own folder,
+are never touched here.
 
 ```rust
 impl Lists {
@@ -2557,13 +2936,12 @@ impl Lists {
 }
 ```
 
-`helper_ended` logs the helper's end. A helper that was killed for a newer
-round (`fetch_lists`) has nothing more to say: its round has ended. For
-the helper of the round under way, the downloaded lists are deleted, and
-its answer is read, written only by a helper that exits with status 0
+`helper_ended` logs the helper's end. Only the helper of the round under
+way is answered for; any other has nothing more to say. Its answer is read, written only by a helper that exits with status 0
 ("The compile helper"). Anything else (a signal, a non-zero exit, an
 answer it can't read) is a crash. Rules WebKit accepted are loaded from
-the store; every other answer keeps what is in force.
+the store, and the downloaded lists wait for them to be in force; every
+other answer keeps what is in force, and the downloaded lists are deleted.
 
 ```rust
 impl Browser {
@@ -2571,19 +2949,22 @@ impl Browser {
         use std::os::unix::process::ExitStatusExt;
         let (code, signal) = (status.and_then(|s| s.code()), status.and_then(|s| s.signal()));
         testlog::event!("blocklist-helper-ended", { "pid": pid, "code": code, "signal": signal });
-        if !matches!(&self.lists.stage, Stage::Compiling(h) if h.pid == pid) {
+        if !matches!(&self.lists.stage, Stage::Compiling(h, _) if h.pid == pid) {
             return;
         }
-        self.lists.drop_list_files();
+        let Stage::Compiling(_, new) = std::mem::replace(&mut self.lists.stage, Stage::Idle) else { return };
         let answer = status
             .filter(|s| s.success())
             .and_then(|_| serde_json::from_slice::<Compiled>(output.trim_ascii()).ok());
+        if !matches!(answer, Some(Compiled::Compiled(_))) {
+            self.lists.drop_list_files();
+        }
         match answer {
             None => self.lists_kept("helper-crashed", format!("exit status {code:?}, signal {signal:?}")),
             Some(Compiled::Empty) => self.lists_kept("empty", "the lists gave no rules".into()),
             Some(Compiled::TooMany(n)) => self.lists_kept("too-many", format!("{n} rules, over WebKit's {MAX_RULES}")),
             Some(Compiled::Refused(error)) => self.lists_kept("refused", error),
-            Some(Compiled::Compiled(rules)) => self.load_set(Kept { set, rules }),
+            Some(Compiled::Compiled(rules)) => self.load_set(Kept { set, rules }, new),
         }
     }
 }
@@ -2610,50 +2991,100 @@ doesn't wait: WebKit's answer is left in the `loaded` slot, and
 
 ```rust
 impl Browser {
-    fn load_set(&mut self, new: Kept) {
+    fn load_set(&mut self, new: Kept, checks: Vec<Option<ListCheck>>) {
         let (slot, proxy) = (self.lists.loaded.clone(), self.proxy.clone());
         let started = wrapper::load_content_rules_later(&self.lists.dir, &set_id(new.set), move |outcome| {
             *slot.borrow_mut() = Some(outcome);
             let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Loaded));
         });
         match started {
-            Ok(()) => self.lists.stage = Stage::Loading(new),
-            Err(e) => self.lists_kept("not-loaded", e),
+            Ok(()) => self.lists.stage = Stage::Loading(new, checks),
+            Err(e) => {
+                self.lists.drop_list_files();
+                self.lists_kept("not-loaded", e);
+            }
         }
     }
 }
 ```
 
-`lists_loaded` puts the loaded set in force: it is written to
+`lists_loaded` puts the loaded set in force. First its texts are kept in
+its own folder, with their checks (`keep_texts`). Then it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
 leaves one or the other), and becomes the rules every content view made
 from then on takes while the browser is untrusted (`Maker::blocking`), and
 is swapped into every living untrusted view (`refresh_blocking`, D154).
-Then the set it replaced is removed from the store, and
+Then the set it replaced is removed from the store, with its texts, and
 the new set is logged. If `installed.toml` couldn't be written, the new
-set is still in force for this run, and the old one stays in the store
-for the next launch, which the file still names.
+set is still in force for this run, and the old one stays in the store,
+with its texts, for the next launch, which the file still names.
 
 ```rust
 impl Browser {
     fn lists_loaded(&mut self) {
-        let Stage::Loading(new) = std::mem::replace(&mut self.lists.stage, Stage::Idle) else { return };
-        let Some(outcome) = self.lists.loaded.borrow_mut().take() else { return };
+        let Stage::Loading(new, checks) = std::mem::replace(&mut self.lists.stage, Stage::Idle) else { return };
+        let Some(outcome) = self.lists.loaded.borrow_mut().take() else {
+            return self.lists.drop_list_files();
+        };
         let rules = match outcome {
             Ok(rules) => rules,
-            Err(e) => return self.lists_kept("not-loaded", e),
+            Err(e) => {
+                self.lists.drop_list_files();
+                return self.lists_kept("not-loaded", e);
+            }
         };
+        let checks = self.lists.keep_texts(new.set, checks);
         let saved = save_kept(&self.lists.dir, new);
         if let Err(e) = &saved {
             eprintln!("the block lists in force couldn't be recorded: {e}");
         }
         *self.lists.installed.borrow_mut() = Some(Rc::new(rules));
         let old = self.lists.kept.replace(new);
+        self.lists.checks = checks;
         self.refresh_blocking();
         if let (Ok(()), Some(old)) = (saved, old) {
             wrapper::forget_content_rules(&self.lists.dir, &set_id(old.set));
+            let _ = std::fs::remove_dir_all(lists_dir(&self.lists.dir, old.set));
         }
         testlog::event!("blocklist-installed", { "rules": new.rules });
+    }
+}
+```
+
+`keep_texts` makes the new set's folder of texts: each changed list's
+download is moved there, and each other list's text in force is copied
+from the old set's folder, and their checks are written beside them (the
+new checks of the changed lists, and the others' as they are). It returns
+the checks now in force. If the folder can't be made whole, it is
+removed and reported, and no list has a check: the set is still in force
+for this run, and the next trigger downloads both lists afresh, since no
+text of theirs is kept to compile a later change with.
+
+```rust
+impl Lists {
+    fn keep_texts(&self, set: u64, new: Vec<Option<ListCheck>>) -> Vec<Option<ListCheck>> {
+        let to = lists_dir(&self.dir, set);
+        let from = self.kept.map(|k| lists_dir(&self.dir, k.set));
+        let checks: Vec<Option<ListCheck>> =
+            new.iter().zip(&self.checks).map(|(new, old)| new.clone().or_else(|| old.clone())).collect();
+        let kept = std::fs::create_dir_all(&to)
+            .and_then(|()| {
+                LIST_NAMES.iter().zip(&new).try_for_each(|(name, new)| match (new, &from) {
+                    (Some(_), _) => std::fs::rename(self.dir.join(name), to.join(name)),
+                    (None, Some(from)) => std::fs::copy(from.join(name), to.join(name)).map(drop),
+                    (None, None) => Err(std::io::Error::other(format!("no text of {name} in force"))),
+                })
+            })
+            .and_then(|()| write_checks(&to, &checks));
+        match kept {
+            Ok(()) => checks,
+            Err(e) => {
+                eprintln!("the block lists' texts couldn't be kept: {e}");
+                self.drop_list_files();
+                let _ = std::fs::remove_dir_all(&to);
+                vec![None; LIST_NAMES.len()]
+            }
+        }
     }
 }
 ```
@@ -2982,12 +3413,15 @@ message goes through. The targets are:
   (`log_ui_rects`).
 - `paste`, `type` and `screen`: act on the focused terminal
   (`drive_terminal`).
+- `blocklists-fetch`: both block lists are asked about now, whatever
+  their expiry, as a trigger would ask about lists that are due
+  (`fetch_lists`), so a test can have a second rule set in one run; like
+  a trigger, it does nothing while a round is under way (D153).
+- `lists-clock`: moves the lists' clock on by the message's seconds
+  (`offset`, "The lists' clock"); it is not a trigger.
 - `wake`: a wake from sleep, sent to the event loop exactly as the
   system's wake is (`AppEvent::Wake`, see "Lifecycle triggers"), so every
   registered check runs once. Its message is ignored.
-- `blocklists-fetch`: the block lists are downloaded and compiled again
-  now, as at first launch (`fetch_lists`), so a test can have a second
-  rule set in one run; T11's updates will start the same way.
 
 Any other target does nothing.
 
@@ -3011,10 +3445,13 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         "download-cancel" => browser.cancel_download(message.as_str().unwrap_or("")),
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
+        "blocklists-fetch" => {
+            browser.fetch_lists(&(0..LIST_NAMES.len()).collect::<Vec<_>>());
+        }
+        "lists-clock" => browser.lists.offset += message.as_f64().unwrap_or(0.0),
         "wake" => {
             let _ = browser.proxy.send_event(AppEvent::Wake);
         }
-        "blocklists-fetch" => browser.fetch_lists(),
         _ => {}
     }
 }

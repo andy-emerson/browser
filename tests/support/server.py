@@ -23,6 +23,22 @@ waiting.py, not by polling), so a scenario decides when the browser's
 download finishes. A hold that is never released ends after HOLD_LIMIT
 seconds, so no thread outlives a failed run's checks for long.
 
+M4 T11 (list updates): every list response (200) carries an ETag (a hash
+of the file's bytes, so a changed file has a new one) and a Last-Modified
+(the file's mtime), unless a file <name>.noetag (no ETag) or
+<name>.nolastmod (no Last-Modified) exists beside it. A request whose
+If-None-Match names the current ETag, or (with no If-None-Match) whose
+If-Modified-Since is no earlier than the file's mtime, is answered
+304 Not Modified with no body. A file <name>.status beside the list makes
+the server fail instead: its text a status code (e.g. "500"), answered
+with that code and no list; or "drop", the connection closed with no
+answer at all (a failed connection, as the browser sees it). The log
+entry of each /lists/ request also holds "inm" and "ims", the request's
+If-None-Match and If-Modified-Since (null if absent), and each answer
+given is appended to <set>/answers.log as one JSON object per line:
+{"name", "status", "etag", "last_modified", "t"} (status "drop" for a
+dropped connection).
+
 Review round 1 of T10: /lists-redirect/<set>/<name> answers 302 to the
 same list over plain HTTP (http://other.test:8080/lists/<set>/<name>), for
 the check that the browser refuses a redirect from HTTPS to HTTP.
@@ -1386,6 +1402,9 @@ def make_handler(port):
                 "ua": self.headers.get("User-Agent", ""),
                 "t": _time.time(),
             }
+            if self.path.startswith("/lists/"):
+                entry["inm"] = self.headers.get("If-None-Match")
+                entry["ims"] = self.headers.get("If-Modified-Since")
             with lock, open(LOG, "a") as f:
                 f.write(json.dumps(entry) + "\n")
             path = self.path.split("?")[0]
@@ -1679,13 +1698,63 @@ def make_handler(port):
                 import waiting
                 with waiting.Files(folder) as changes:
                     waiting.wait(lambda: not os.path.exists(hold), HOLD_LIMIT, [changes])
+            status = None
+            if os.path.exists(f + ".status"):
+                with open(f + ".status") as fh:
+                    status = fh.read().strip()
+            if status == "drop":
+                self._answered(folder, parts[1], "drop")
+                import socket
+                self.close_connection = True
+                with __import__("contextlib").suppress(OSError):
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            if status:
+                self._answered(folder, parts[1], int(status))
+                self._send(int(status), "text/plain", b"")
+                return
             try:
                 with open(f, "rb") as fh:
                     body = fh.read()
+                mtime = int(os.stat(f).st_mtime)
             except OSError:
                 self._send(404, "text/plain", b"no such list")
                 return
-            self._send(200, "text/plain; charset=utf-8", body)
+            import hashlib
+            from email.utils import formatdate, parsedate_to_datetime
+            headers = {}
+            if not os.path.exists(f + ".noetag"):
+                headers["ETag"] = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+            if not os.path.exists(f + ".nolastmod"):
+                headers["Last-Modified"] = formatdate(mtime, usegmt=True)
+            inm, ims = self.headers.get("If-None-Match"), self.headers.get("If-Modified-Since")
+            fresh = False
+            if inm is not None:
+                tags = [t.strip().removeprefix("W/") for t in inm.split(",")]
+                fresh = "ETag" in headers and (headers["ETag"] in tags or "*" in tags)
+            elif ims is not None and "Last-Modified" in headers:
+                try:
+                    fresh = parsedate_to_datetime(ims).timestamp() >= mtime
+                except (TypeError, ValueError):
+                    fresh = False
+            if fresh:
+                self._answered(folder, parts[1], 304, headers)
+                self.send_response(304)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                return
+            self._answered(folder, parts[1], 200, headers)
+            self._send(200, "text/plain; charset=utf-8", body, headers)
+
+        def _answered(self, folder, name, status, headers=None):
+            """Appends the answer given for a list to the set's answers.log."""
+            import time as _time
+            headers = headers or {}
+            line = {"name": name, "status": status, "etag": headers.get("ETag"),
+                    "last_modified": headers.get("Last-Modified"), "t": _time.time()}
+            with lock, open(os.path.join(folder, "answers.log"), "a") as fh:
+                fh.write(json.dumps(line) + "\n")
 
         def _send(self, code, ctype, body, headers=None):
             self.send_response(code)
