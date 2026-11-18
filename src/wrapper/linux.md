@@ -964,8 +964,8 @@ WebKit's page cache is left on, as WebKit sets it: it was turned off only
 so that back and forward couldn't wake a page under another page's rules
 (D149). With one trust switch no trust change happens inside a living
 view, and a newer set of lists is swapped into every living untrusted
-view, whatever page it shows, a page woken from the cache included
-(D154).
+view, whatever page it shows (D154). That this reaches a page woken
+from the cache is by reading, not tested.
 
 ```rust
 pub fn harden_content_view(view: &WebView) {

@@ -360,6 +360,9 @@ pub struct ContentRules {
 lists' rules go to the rule store that governs a view (`RuleStore`): here
 every view's own controller, a new page's too, since each has a
 controller of its own (`build_content`), so `OPENER_GOVERNS` is false.
+That is unchecked on a Mac: on Linux, separate managers didn't stop the
+opener's rules governing a new page, and whether WKWebView behaves the
+same isn't known (manual check, pop-up of a closed opener).
 `add_to` and `remove_from` add a list to a store and take it off:
 `main.rs` takes an older set of the lists off once the newer one is added
 (D154).

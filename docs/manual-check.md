@@ -107,7 +107,8 @@ cat > popup.html <<'EOF'
 <p><button onclick="window.open('arrived.html')">window.open</button></p>
 <p><button onclick="setTimeout(() => s.textContent = window.open('arrived.html') ? 'opened' : 'refused', 10000)">window.open in 10 seconds</button> <b id="s"></b></p>
 <p><a href="downloads.html" target="_blank">The downloads page in a new window</a> ·
-<a href="anchor.html" target="_blank">The anchoring page in a new window</a></p>
+<a href="anchor.html" target="_blank">The anchoring page in a new window</a> ·
+<a href="ads.html" target="_blank">The ads page in a new window</a></p>
 EOF
 cat > signin.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Sign-in</title>
@@ -584,6 +585,12 @@ grep -E '"(wake-source|lifecycle|blocklist-update)"' ~/ub-log.jsonl
 | 114 | Reload. Point at the second button ("I'm swapped for an ad") and keep still. After it changes, click without moving. Then move the mouse a little and click again. | It becomes "AN AD, in the same place". The first click does nothing: the clicks line is unchanged, since what's under the pointer isn't what was there when it stopped (D135, D140). After you move, the ad is what you're pointing at, and the click reaches it: "THE AD". |
 | 115 | Reload. Tick "Add a block at the top every 3 seconds". Point at one of the "Line" paragraphs and keep still for ten seconds. Then scroll with the wheel or trackpad, and keep still again. Then move the pointer onto the bar and keep it there. Untick the box. | While the pointer is still over the page, the line under it doesn't move, though it isn't clickable (D132). Your scroll scrolls as usual, and afterwards the line now under the pointer is the one that stays still (D140). With the pointer on the bar, off the page, the lines move down a block every 3 seconds: nothing is held still (D127). |
 | 116 | On `localhost:8000/popup.html`, click "The anchoring page in a new window", and do step 113 there. | The same: the button stays exactly still. If it jumps up by a block's height, the anchoring is running twice in a page opened by another. |
+
+### Pop-ups and blocking (M4)
+
+| # | Do | Expect |
+|---|---|---|
+| 117 | Untrusted, open `localhost:8000/popup.html` and click "The ads page in a new window". Close the pop-ups row with its pill's close button, then select the ads row and reload it. | All three say "blocked", before and after the opener is closed: a page opened by another keeps its blocking when its opener has gone. On a Mac this is the only check of it; whether a newer set of lists then reaches such a page is unchecked there (D154). |
 
 ### A known limitation
 
