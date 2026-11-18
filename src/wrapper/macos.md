@@ -1356,6 +1356,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
         downloads: downloads.clone(),
         on_close: RefCell::new(None),
         download_next: Cell::new(false),
+        judge: RefCell::new(None),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1395,7 +1396,9 @@ The front holds wry's two delegates, wry's download delegate once it has
 seen one, the downloads it hands new downloads to, what to do when
 the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
-(`download_next`, under "Downloading from the link menu").
+(`download_next`), and how such a download is judged, once
+`judge_menu_downloads` has said (`judge`; both under "Downloading from
+the link menu").
 
 ```rust
 struct FrontDelegateIvars {
@@ -1405,6 +1408,7 @@ struct FrontDelegateIvars {
     downloads: Downloads,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
     download_next: Cell<bool>,
+    judge: RefCell<Option<Box<dyn Fn(String) -> bool>>>,
 }
 ```
 
@@ -1504,11 +1508,12 @@ answers only the file chooser and the microphone and camera, its
 navigation delegate no challenge), so nothing is handled twice, and
 nothing is passed on. And the front hears five calls that end dialogs
 ("Dialogs", `end_dialogs`), and says what each means has gone (`Gone`):
-a main-frame load starting (a new address, Back or Forward, a reload),
-failing before it commits (Stop among the reasons), or, once committed,
-failing (Stop while a page's images still load) each end a load; a load
-committing (the old page replaced by the new) and the web process ending
-each end the page, and its loads with it. Each is then passed on to wry's navigation delegate if it
+a main-frame navigation starting (a new address, Back or Forward, a
+reload) means the page is being left; a main-frame load failing before it
+commits (Stop among the reasons), or, once committed, failing (Stop while
+a page's images still load) each end a load; a load committing (the old
+page replaced by the new) and the web process ending each end the page,
+and its loads with it. Each is then passed on to wry's navigation delegate if it
 answers it, which in wry 0.57.1 it does for the commit (where it reports
 the load started and runs its scripts) and the process ending. The three
 load calls other than the commit are logged for the manual check too
@@ -1632,7 +1637,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn navigation_started(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
             log_load(webview, "started", None);
-            end_dialogs_of(webview, Gone::Load);
+            end_dialogs_of(webview, Gone::Started);
             if let Some(wry) = self.navigation_answering(sel!(webView:didStartProvisionalNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
             }
@@ -1734,13 +1739,15 @@ fn log_load(webview: &WKWebView, call: &str, error: Option<&NSError>) {
 
 ## Downloading from the link menu
 
-The right-click menu is WebKit's own (D142), but on macOS two of its
-items do nothing by themselves: "Download Linked File" and "Download
-Image". WebKit starts that download itself and tells the app of it only
+The right-click menu is WebKit's own (D142), but on macOS three of its
+items do nothing by themselves: "Download Linked File", "Download Image",
+and the item that downloads a video or audio element (WebKit's Download
+Media).
+WebKit starts that download itself and tells the app of it only
 through a private navigation-delegate call, which nobody answers here, so
 WebKit cancels it. The browser uses no private Apple call. So, as the
 Human decided (2026-11-18, option E), and as iCab does
-(<https://icab.de/blog/?p=119>), the two items stay where WebKit puts
+(<https://icab.de/blog/?p=119>), the three items stay where WebKit puts
 them, with WebKit's titles, but do the browser's work, with public calls
 only:
 
@@ -1748,11 +1755,13 @@ only:
    own action (`take_download_items`).
 2. When it is chosen, the view is marked, "the next new window asked for
    is a download", and the item's partner, WebKit's "Open Link in New
-   Window" or "Open Image in New Window", is made to do its own action
-   (`download_with`). WebKit then asks the UI delegate for a new window,
-   with the link's or the image's request, as for any new page.
+   Window", "Open Image in New Window" or its Open Media in New Window,
+   is made to do its own action (`download_with`). WebKit then
+   asks the UI delegate for a new window, with the link's, the image's or
+   the media's request, as for any new page.
 3. The front piece hears that request first. Marked, it clears the mark,
-   asks the same view to download the request with the public
+   judges the request as a navigation is judged (the request policy, D20),
+   and, if it is allowed, asks the same view to download it with the public
    `startDownloadUsingRequest:completionHandler:` (macOS 11.3 and later;
    the browser needs 13), and answers WebKit with no window, so no row is
    made (`download_instead`). The download is then followed as any other.
@@ -1760,8 +1769,22 @@ only:
 Unchecked on a Mac, all of it: never compiled or run. In particular,
 whether the partner's action, done from our item's action after the menu
 has closed, still makes WebKit ask for a new window (iCab does it so, and
-says it works); and that the menu identifiers below are WebKit's (they are
-taken from iCab's article; no WebKit source was at hand to check them).
+says it works; WebKit's source shows its menu items' target, `WKMenuTarget`,
+keeps the menu's owner after the menu closes, which fits); and the menu
+identifiers (under "The items").
+
+`judge_menu_downloads` gives a content view's front piece the request
+policy's check, from `wrapper/mod.md`, where the policy is, as `on_close`
+gives it its callback.
+
+```rust
+pub fn judge_menu_downloads(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    if let Some(front) = front_of(&webview) {
+        *front.ivars().judge.borrow_mut() = Some(Box::new(judge));
+    }
+}
+```
 
 **The hook.** The menu is heard with NSView's public
 `willOpenMenu:withEvent:`, which AppKit sends the view a context menu
@@ -1776,7 +1799,7 @@ and the view's runtime class may be one Key-Value Observing makes for it
 was made from. `class_addMethod` adds a method only to a class
 that has none of its own by that name: one inherited from WKWebView is
 overridden, but if a later wry defines the method itself, it is kept, and
-the menu is left as WebKit made it (both Download items doing nothing
+the menu is left as WebKit made it (its Download items doing nothing
 again), since replacing wry's own method could break what wry does with
 it. Whether it was added is logged for the manual check
 (`link-menu-hooked`). The added method takes the view, the selector, the
@@ -1823,12 +1846,20 @@ unsafe extern "C-unwind" fn link_menu_will_open(view: &WKWebView, _cmd: Sel, men
 **The items.** WebKit names its menu items with `identifier` strings, which
 are labels, not calls: undocumented, but iCab has relied on them. Each
 Download item is paired with the item that opens the same thing in a new
-window, whose request it borrows.
+window, whose request it borrows; the three pairs are one table, and every
+pair is treated alike. The strings are iCab's. WebKit's source
+(`WebContextMenuProxyMac.mm`) maps each of the six menu actions to a
+constant of the same name with a leading underscore
+(`_WKMenuItemIdentifierDownloadLinkedFile`, ...), and the one definition
+seen (in WebKit bug 151272's patch) is that name without the underscore,
+`@"WKMenuItemIdentifierDownloadLinkedFile"`; the other five strings are
+taken to follow it, unchecked, and none is checked on a Mac.
 
 ```rust
-const LINK_MENU_DOWNLOADS: [(&str, &str); 2] = [
+const LINK_MENU_DOWNLOADS: [(&str, &str); 3] = [
     ("WKMenuItemIdentifierDownloadLinkedFile", "WKMenuItemIdentifierOpenLinkInNewWindow"),
     ("WKMenuItemIdentifierDownloadImage", "WKMenuItemIdentifierOpenImageInNewWindow"),
+    ("WKMenuItemIdentifierDownloadMedia", "WKMenuItemIdentifierOpenMediaInNewWindow"),
 ];
 ```
 
@@ -1921,7 +1952,13 @@ impl FrontDelegate {
 }
 ```
 
-**The download.** `download_instead` downloads the new window's request
+**The download.** `download_instead` first judges the new window's
+request with the request policy, as every navigation is judged (D20), by
+the callback `judge_menu_downloads` gave (`wrapper/mod.md`'s `allowed`,
+which a clicked link's navigation passes through `judge`), so the menu is
+no way around it: a refused one isn't downloaded, and the bar says why, as
+for a refused click. With no callback (never, for a content view), nothing
+is downloaded. An allowed one is downloaded
 in the view that asked, with WebKit's public `startDownloadUsingRequest:`,
 so the download is the page's request, made with the page's own
 configuration (its site-data store, its content rules: D154's blocking
@@ -1939,15 +1976,18 @@ the Downloads folder by the same rules as every download
 or the action. Its request is its original request, so wry's hooks, which
 name a download by that address, know it. Like any download from a
 navigation's action, it has no response yet, so it counts as not plain.
-It isn't judged by the request policy (D20), which judges navigations
-(whether WebKitGTK's own Download items, on Linux, pass through the
-navigation hook is unchecked too).
+Only the request is judged: as for a download a navigation became, a
+redirect during the download isn't (wry answers no download redirect).
 
 ```rust
 impl FrontDelegate {
     fn download_instead(&self, webview: &WKWebView, action: &AnyObject) {
         let request: Option<Retained<objc2_foundation::NSURLRequest>> = unsafe { msg_send![action, request] };
         let Some(request) = request else { return };
+        let url = request.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
+        if !self.ivars().judge.borrow().as_ref().is_some_and(|judge| judge(url)) {
+            return;
+        }
         let (me, view, action) = (self.retain(), webview.retain(), action.retain());
         let started = RcBlock::new(move |download: NonNull<WKDownload>| {
             let download = unsafe { download.as_ref() };
@@ -2640,11 +2680,23 @@ impl DialogPanel {
 ```
 
 A dialog ends with what it belongs to. A page's dialog (alert, confirm,
-prompt) belongs to its page, and ends when the page goes: at the commit
-of a navigation that replaces it, or when the web process ends. A
+prompt) belongs to its page, and ends when the page is left or goes: at
+the start of a main-frame navigation in its view (the user pressed
+Reload, Back or Forward, or typed an address, or the page went
+somewhere), at the commit of a navigation that replaces it, or when the
+web process ends; not when a load fails, so a page whose load fails
+keeps its dialogs (the Human, 2026-11-18). A page's dialog holds its web
+process, so a navigation the user starts in the same process would
+otherwise wait behind the dialog, and the browser would look stuck; and
+Safari and Chrome close a page's dialogs when the user navigates away. A
 sign-in box belongs to its load, and ends with the load: at the start of
 another navigation, when a navigation fails before or after it commits
 (Stop among the reasons), at the commit, or when the web process ends.
+So a sign-in box ends at each of these, and a page's dialog at each but
+a failure (`ends_with`). Unchecked on a Mac: that WebKit tells of a
+navigation's start (`webView:didStartProvisionalNavigation:`) while a
+page's dialog is waiting; if it doesn't, the dialog stays until the
+commit, as before.
 The front piece says which has gone (`Gone`, from `end_dialogs_of`, "In
 front of wry's delegates"), and `end_dialogs` closes every dialog of the
 view, shown or queued, that belonged to it, and answers it as cancelled:
@@ -2655,6 +2707,7 @@ WebKitGTK does). The rest stay, in their order.
 ```rust
 #[derive(Clone, Copy, PartialEq)]
 enum Gone {
+    Started,
     Load,
     Page,
 }
@@ -2667,7 +2720,7 @@ impl Asked {
     }
 
     fn ends_with(&self, gone: Gone) -> bool {
-        gone == Gone::Page || self.is_sign_in()
+        gone != Gone::Load || self.is_sign_in()
     }
 }
 ```

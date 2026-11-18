@@ -668,7 +668,9 @@ below), and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
 in the navigator (`ui.md`). The platform also gives the view the anchoring
-script, in an isolated world (below). Last, clicks on the view are reported.
+script, in an isolated world (below). On macOS a download chosen from the
+link menu is judged as a navigation is (`allowed`, below). Last, clicks on
+the view are reported.
 
 ```rust
 pub fn build_content_view(
@@ -699,6 +701,11 @@ pub fn build_content_view(
         nav.borrow_mut().cancel();
     })?;
     crate::wrapper::watch_drops(&view, drops);
+    #[cfg(target_os = "macos")]
+    crate::wrapper::judge_menu_downloads(&view, {
+        let to = to.clone();
+        move |url| allowed(&to, url)
+    });
     report_clicks(&view, to);
     Ok(view)
 }
@@ -911,11 +918,7 @@ fn record_page_load(to: &ViewSender, nav: &Rc<RefCell<ViewNavigator>>) -> impl F
 whoever started it. A navigation to the address just dropped on the page
 is refused first (D144, above), and logged as `Refuse(Dropped)`, with no
 notice: the user dropped it, and nothing in the page changed. Otherwise it
-checks the URL with the request policy
-(`viewer::check`, as not typed), logs the outcome for the tests, and
-returns whether the navigation may go ahead. A refusal is also sent to the
-event loop with its reason, so the bar can say why the page didn't go
-where it tried to.
+is judged by the request policy (`allowed`, below).
 
 ```rust
 fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
@@ -923,6 +926,22 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
         testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(Dropped)" });
         return false;
     }
+    allowed(to, url)
+}
+```
+
+`allowed` checks a URL with the request policy (`viewer::check`, as not
+typed), logs the outcome for the tests, and returns whether the request
+may go ahead. A refusal is also sent to the event loop with its reason, so
+the bar can say why the page didn't go where it tried to. Besides every
+navigation (`judge`), on macOS it judges a download chosen from the link
+menu, which is no navigation, so that the menu is no way around the
+policy (`wrapper::judge_menu_downloads`, `macos.md`, "Downloading from the
+link menu"): a refused one isn't downloaded, and the bar says why, as for
+a refused click.
+
+```rust
+fn allowed(to: &ViewSender, url: String) -> bool {
     let decision = viewer::check(&url, false);
     testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": format!("{decision:?}") });
     match decision {
