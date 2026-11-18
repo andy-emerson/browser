@@ -42,7 +42,7 @@ platform (D49). Each platform's document takes these in this order:
   (D94, D101);
 - a page's **dialogs** (alert, confirm, prompt, the HTTP sign-in box),
   where the engine leaves them to the app, drawn inside the page's view
-  (D152), and given the keyboard when the page is (`focus_dialog`);
+  (D152), and given the keyboard in the page's place (`focus_dialog`);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -1147,15 +1147,18 @@ fn report_clicks(view: &WebView, to: &ViewSender) {
 
 ### Focusing a view
 
-`focus` gives a view the keyboard. Where a dialog shows over the page, the
-dialog takes it instead (`focus_dialog`; on Linux WebKitGTK does this
-itself, and `focus_dialog` does nothing). wry's `focus` returns a result
-but never an error (wry 0.57.1), so it is dropped, as `main.rs` did.
+`focus` gives a view the keyboard. Where a dialog of ours shows over the
+page, the dialog takes it instead, and the view is never given it, so the
+page sees no focus and blur (`focus_dialog`, macOS only; on Linux WebKitGTK
+draws its own dialogs, and `focus_dialog` always answers false). wry's
+`focus` returns a result but never an error (wry 0.57.1), so it is
+dropped, as `main.rs` did.
 
 ```rust
 pub fn focus(view: &WebView) {
-    let _ = view.focus();
-    crate::wrapper::focus_dialog(view);
+    if !crate::wrapper::focus_dialog(view) {
+        let _ = view.focus();
+    }
 }
 ```
 

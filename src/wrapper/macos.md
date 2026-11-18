@@ -45,8 +45,8 @@ use objc2_foundation::{
     NSURLCredential, NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSEvent, NSFont, NSFrameRect, NSRectFill,
-    NSRectFillUsingOperation, NSResponder, NSSecureTextField, NSTextField, NSView,
+    NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSEvent, NSFocusRingType, NSFont, NSFrameRect,
+    NSFrameRectWithWidth, NSRectFill, NSRectFillUsingOperation, NSResponder, NSSecureTextField, NSTextField, NSView,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
@@ -82,9 +82,9 @@ impl Container {
 
 Dimming (D56) is not done on macOS: `dim` does nothing, so the unfocused
 view of a pair looks like the focused one. An overlay that lets clicks
-through to the view below needs an `NSView` subclass whose `hitTest:`
-returns nil, and AppKit's bindings (`objc2-app-kit`) aren't a dependency
-yet.
+through to the view below needs an `NSView` subclass of our own whose
+`hitTest:` returns nil, made as the dialogs' panel is ("Dialogs"), with
+AppKit's bindings (`objc2-app-kit`, a dependency); not built yet.
 
 ```rust
 impl Container {
@@ -105,9 +105,9 @@ pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32) {}
 
 Not done on macOS: the divider of a pair (D39) isn't shown and can't be
 dragged, so a pair stays split 50/50. `add_divider` never calls `on_drag`,
-and `place` does nothing. Doing it needs an `NSView` subclass with
-`mouseDown:`, `mouseDragged:` and `mouseUp:`, and AppKit's bindings aren't
-a dependency yet (as for dimming, above). Unchecked on a Mac.
+and `place` does nothing. Doing it needs an `NSView` subclass of our own
+with `mouseDown:`, `mouseDragged:` and `mouseUp:`, as for dimming, above;
+not built yet. Unchecked on a Mac.
 
 ```rust
 pub struct Divider;
@@ -1308,6 +1308,20 @@ impl FrontDelegate {
 }
 ```
 
+`navigation_answering` is wry's navigation delegate, if it answers
+`selector`, for a call the front hears and then passes on.
+
+```rust
+impl FrontDelegate {
+    fn navigation_answering(&self, selector: Sel) -> Option<Retained<AnyObject>> {
+        self.ivars()
+            .navigation
+            .clone()
+            .filter(|n| unsafe { msg_send![&**n, respondsToSelector: selector] })
+    }
+}
+```
+
 `take_download` puts the front in front of the delegate wry just gave a
 new download, keeping wry's, then hands the download to
 `Downloads::follow`, with whether its response is plain and itself, which
@@ -1365,9 +1379,15 @@ and the navigation's sign-in challenge are answered here alone ("Dialogs",
 below): wry 0.57.1's delegates answer none of the four (its UI delegate
 answers only the file chooser and the microphone and camera, its
 navigation delegate no challenge), so nothing is handled twice, and
-nothing is passed on. Every other call, the
-navigation's start, response, commit and failures among them, goes
-straight to wry's (`forwardingTargetForSelector:`).
+nothing is passed on. And the front hears four calls that mean a load
+was abandoned, so that a sign-in box for it is closed ("Dialogs",
+`end_sign_ins`): a main-frame load starting (a new address, Back or
+Forward, a reload) or failing before it commits (Stop among the
+reasons), a committed load failing (Stop while a page's images still
+load), and the web process ending. Each is then passed on to wry's
+navigation delegate if it answers it, which in wry 0.57.1 it does only
+for the last. Every other call, the navigation's response and commit
+among them, goes straight to wry's (`forwardingTargetForSelector:`).
 
 ```rust
 define_class!(
@@ -1459,6 +1479,38 @@ define_class!(
             ask(webview, Asked::new(Some(space.host()), &realm, fields, Reply::SignIn(done.copy())));
         }
 
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn navigation_started(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
+            end_sign_ins_of(webview);
+            if let Some(wry) = self.navigation_answering(sel!(webView:didStartProvisionalNavigation:)) {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
+            }
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn provisional_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
+            end_sign_ins_of(webview);
+            if let Some(wry) = self.navigation_answering(sel!(webView:didFailProvisionalNavigation:withError:)) {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, didFailProvisionalNavigation: navigation, withError: error] };
+            }
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn navigation_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
+            end_sign_ins_of(webview);
+            if let Some(wry) = self.navigation_answering(sel!(webView:didFailNavigation:withError:)) {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
+            }
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn process_ended(&self, webview: &WKWebView) {
+            end_sign_ins_of(webview);
+            if let Some(wry) = self.navigation_answering(sel!(webViewWebContentProcessDidTerminate:)) {
+                let _: () = unsafe { msg_send![&*wry, webViewWebContentProcessDidTerminate: webview] };
+            }
+        }
+
         #[unsafe(method(respondsToSelector:))]
         fn responds_to_selector(&self, selector: Sel) -> bool {
             let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
@@ -1538,9 +1590,11 @@ whether OK was pressed; a prompt answers its field, or `null` if
 cancelled; a sign-in answers a credential made from its two fields.
 
 A sign-in's credential has persistence ForSession: WebKit keeps it in
-memory, for that server and realm, until the browser quits, so the
+memory, for that server and realm, in the view's site-data store, so the
 page's own requests (its images, a reload) don't each ask again (G28).
-The browser itself keeps nothing.
+Each view's store lives only in memory and goes with its view (a page
+opened by another shares its opener's, D126), so the password lasts until
+its view goes; the browser itself keeps nothing.
 
 A cancelled sign-in is answered `RejectProtectionSpace`, so that the load
 goes on without a credential and the server's own 401 page shows, as on
@@ -1611,6 +1665,10 @@ struct Asked {
 
 ```rust
 impl Asked {
+    fn is_sign_in(&self) -> bool {
+        matches!(self.reply, Some(Reply::SignIn(_)))
+    }
+
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
         let cancellable = !matches!(reply, Reply::Alert(_));
         Asked { heading: dialog_title(host), text: text.retain(), fields, cancellable, reply: Some(reply) }
@@ -1686,23 +1744,42 @@ struct PanelIvars {
 ```
 
 The panel is an `NSView` of our own, because it must draw the dimming and
-the box, take the keys and swallow the pointer:
+the box, take the keys and swallow every other event:
 
 - It draws the page dimmed (black at a third, so grey) and the box in the
-  system's window background, framed by the system's separator colour:
-  greys only, in light and dark mode alike.
+  system's window background, framed by the system's separator colour,
+  and a grey frame around the field that has the keyboard: greys only, in
+  light and dark mode alike.
 - Return answers OK and Esc answers Cancel. In a text field, the field's
   delegate (the panel) is asked for each command
   (`control:textView:doCommandBySelector:`): a new line is OK, and
   `cancelOperation:` (Esc) is Cancel; an alert or a confirm has no field,
   so the panel takes the keyboard itself (`acceptsFirstResponder`) and
-  reads Return (and the keypad's Enter) and Esc by their key codes. Every
-  other key is swallowed, so nothing typed reaches the page under it,
-  since a view passes a key it doesn't handle on to its superview, the
-  page. Tab moves between the fields (`nextKeyView`).
-- The pointer's presses and the wheel are swallowed for the same reason;
-  a press also gives the panel the keyboard.
+  reads Return (and the keypad's Enter) and Esc by their key codes. Tab
+  moves between the fields (`nextKeyView`).
+- Every other event the panel or its fields don't use is swallowed: a
+  view passes an event it doesn't handle on to its superview, which here
+  is the page's view, and the page would see it. So the panel answers
+  every key and pointer event with nothing: key presses and releases
+  (`keyUp:`, which a field passes on: without it a page under a sign-in
+  box could log each typed character from its `keyup` events), modifier
+  keys (`flagsChanged:`), the pointer's presses, releases, drags and
+  moves, the wheel, and the trackpad's gestures (magnify, smart magnify,
+  swipe, rotate, pressure). A press in the dimmed area gives the dialog
+  the keyboard if it hasn't got it, and leaves it in the field that has
+  it if it has.
+- What the panel can't swallow: WebKit follows the pointer over the page
+  with a tracking area of its own, whose events AppKit sends straight to
+  the page's view, not through the views over it, so the page may still
+  see the pointer move (`mousemove`) and change the cursor while a dialog
+  shows. Unchecked on a Mac; the manual check notes it.
 - OK and Cancel are buttons whose target is the panel.
+
+The field that has the keyboard changes with a press (`hitTest:` is
+asked first for every press, and a field's own press moves the keyboard)
+or a Tab (a field's `insertTab:` and `insertBacktab:` commands, which
+AppKit then carries out), so both have the panel drawn again, and with
+it the grey frame, once AppKit has handled them.
 
 ```rust
 define_class!(
@@ -1722,7 +1799,27 @@ define_class!(
                 NSRectFill(frame);
                 NSColor::separatorColor().set();
                 NSFrameRect(frame);
+                if let Some(field) = shown.fields.iter().find(|f| holds_focus(f)) {
+                    let f = field.frame();
+                    let around = NSRect::new(
+                        NSPoint::new(frame.origin.x + f.origin.x - FOCUS_OUTSET, frame.origin.y + f.origin.y - FOCUS_OUTSET),
+                        NSSize::new(f.size.width + 2.0 * FOCUS_OUTSET, f.size.height + 2.0 * FOCUS_OUTSET),
+                    );
+                    NSColor::secondaryLabelColor().set();
+                    NSFrameRectWithWidth(around, FOCUS_WIDTH);
+                }
             }
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            self.setNeedsDisplay(true);
+            unsafe { msg_send![super(self), hitTest: point] }
+        }
+
+        #[unsafe(method(resizeSubviewsWithOldSize:))]
+        fn resize_subviews(&self, _old: NSSize) {
+            self.centre();
         }
 
         #[unsafe(method(acceptsFirstResponder))]
@@ -1748,6 +1845,9 @@ define_class!(
                 self.answer(false);
                 true
             } else {
+                if command == sel!(insertTab:) || command == sel!(insertBacktab:) {
+                    self.setNeedsDisplay(true);
+                }
                 false
             }
         }
@@ -1767,11 +1867,20 @@ define_class!(
             self.take_focus();
         }
 
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, _event: &NSEvent) {}
+
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {}
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, _event: &NSEvent) {}
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, _event: &NSEvent) {}
@@ -1779,14 +1888,35 @@ define_class!(
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, _event: &NSEvent) {}
 
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, _event: &NSEvent) {}
+
         #[unsafe(method(otherMouseDown:))]
         fn other_mouse_down(&self, _event: &NSEvent) {}
 
         #[unsafe(method(otherMouseUp:))]
         fn other_mouse_up(&self, _event: &NSEvent) {}
 
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, _event: &NSEvent) {}
+
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(smartMagnifyWithEvent:))]
+        fn smart_magnify(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(swipeWithEvent:))]
+        fn swipe(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(rotateWithEvent:))]
+        fn rotate(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(pressureChangeWithEvent:))]
+        fn pressure_change(&self, _event: &NSEvent) {}
     }
 );
 ```
@@ -1800,8 +1930,13 @@ const KEY_ENTER: u16 = 76;
 const KEY_ESCAPE: u16 = 53;
 ```
 
+The dimming's darkness, and the grey frame around the field that has the
+keyboard: its width, and how far outside the field it is drawn.
+
 ```rust
 const DIMMING: f64 = 0.33;
+const FOCUS_WIDTH: f64 = 2.0;
+const FOCUS_OUTSET: f64 = 3.0;
 ```
 
 A new panel covers its view and follows its size (`autoresizingMask`).
@@ -1849,7 +1984,7 @@ impl DialogPanel {
         };
         self.addSubview(&shown.dialog);
         *self.ivars().shown.borrow_mut() = Some(shown);
-        self.setNeedsDisplay(true);
+        self.centre();
         if focus {
             self.take_focus();
         }
@@ -1857,13 +1992,42 @@ impl DialogPanel {
 }
 ```
 
+`centre` puts the box in the middle of the panel, which `lay_out` leaves
+to it: when the box is shown, and each time the panel's size changes
+with its view's (`resizeSubviewsWithOldSize:`), so the box stays in the
+middle as the view grows or shrinks. A box larger than the page is put
+at its bottom left corner, and cut off at its top and right.
+
+```rust
+impl DialogPanel {
+    fn centre(&self) {
+        if let Some(shown) = &*self.ivars().shown.borrow() {
+            let area = self.bounds();
+            let size = shown.dialog.frame().size;
+            let x = ((area.size.width - size.width) / 2.0).max(0.0).floor();
+            let y = ((area.size.height - size.height) / 2.0).max(0.0).floor();
+            shown.dialog.setFrameOrigin(NSPoint::new(x, y));
+        }
+        self.setNeedsDisplay(true);
+    }
+}
+```
+
 `take_focus` gives the keyboard to the shown dialog's first field, or to
-the panel if it has none.
+the panel if it has none, unless the keyboard is in the dialog's box
+already: then it stays where it is, in the field the user was typing
+into. (The panel itself having the keyboard doesn't count: an alert just
+answered leaves it there, and the next dialog's field must get it.)
 
 ```rust
 impl DialogPanel {
     fn take_focus(&self) {
         let Some(window) = self.window() else { return };
+        let in_box = self.ivars().shown.borrow().as_ref().is_some_and(|s| holds_focus(&s.dialog));
+        if in_box {
+            return;
+        }
+        grey_selection(&window);
         let field = self.ivars().shown.borrow().as_ref().and_then(|s| s.fields.first().cloned());
         let _ = match &field {
             Some(field) => {
@@ -1875,6 +2039,35 @@ impl DialogPanel {
                 window.makeFirstResponder(Some(to))
             }
         };
+        self.setNeedsDisplay(true);
+    }
+}
+```
+
+The field being typed into is edited by the window's field editor, one
+text view the window shares among all its text fields; in this window
+the only text fields are the dialogs' (the bar and the pane are web
+pages). Its selected text is drawn on the system's accent colour and its
+caret in it, which D152's dialogs don't take: `grey_selection` gives the
+selection the system's grey for selected text in a window that isn't
+key (`unemphasizedSelectedTextBackgroundColor`) and the caret the text's
+own colour. A field's focus ring, the accent colour too, is turned off
+(`text_field`), and the panel draws a grey frame instead (`drawRect:`).
+Unchecked on a Mac: that AppKit doesn't set these back when the field
+editor moves to another field.
+
+```rust
+fn grey_selection(window: &objc2_app_kit::NSWindow) {
+    let editor: Option<Retained<AnyObject>> =
+        unsafe { msg_send![window, fieldEditor: true, forObject: std::ptr::null::<AnyObject>()] };
+    let Some(editor) = editor else { return };
+    let grey = NSColor::unemphasizedSelectedTextBackgroundColor();
+    let grey: &AnyObject = &grey;
+    let key = unsafe { objc2_app_kit::NSBackgroundColorAttributeName };
+    let attributes = NSDictionary::<NSString, AnyObject>::from_slices(&[key], &[grey]);
+    unsafe {
+        let _: () = msg_send![&*editor, setSelectedTextAttributes: &*attributes];
+        let _: () = msg_send![&*editor, setInsertionPointColor: &*NSColor::textColor()];
     }
 }
 ```
@@ -1924,6 +2117,53 @@ impl DialogPanel {
 }
 ```
 
+A sign-in box whose load is abandoned is closed, and its challenge
+answered as cancelled, as WebKitGTK does: the page went on to another
+address, was stopped, went back or forward, or its web process ended
+(the front hears each, "In front of wry's delegates"). `end_sign_ins`
+does that to every sign-in box of the view, shown or queued; the page's
+own dialogs stay. Those behind the shown one are taken out of the queue
+and dropped, which answers them; the shown one is answered as Cancel,
+which shows the next.
+
+```rust
+impl DialogPanel {
+    fn end_sign_ins(&self) {
+        let ended: Vec<Asked> = {
+            let showing = self.ivars().shown.borrow().is_some();
+            let mut queue = self.ivars().queue.borrow_mut();
+            let mut kept = std::collections::VecDeque::new();
+            let mut ended = Vec::new();
+            for (i, asked) in queue.drain(..).enumerate() {
+                if asked.is_sign_in() && !(i == 0 && showing) {
+                    ended.push(asked);
+                } else {
+                    kept.push_back(asked);
+                }
+            }
+            *queue = kept;
+            ended
+        };
+        drop(ended);
+        let shown_is_sign_in = self.ivars().shown.borrow().is_some()
+            && self.ivars().queue.borrow().front().is_some_and(Asked::is_sign_in);
+        if shown_is_sign_in {
+            self.answer(false);
+        }
+    }
+}
+```
+
+`end_sign_ins_of` does it for a view, if it has a panel.
+
+```rust
+fn end_sign_ins_of(webview: &NSView) {
+    if let Some(panel) = panel_of(webview) {
+        panel.end_sign_ins();
+    }
+}
+```
+
 `holds_focus` says whether the keyboard is in `view` or anything inside
 it (a field being typed into is edited by the window's field editor, put
 inside the field for the time).
@@ -1937,29 +2177,29 @@ fn holds_focus(view: &NSView) -> bool {
 }
 ```
 
-`focus_dialog` is called whenever a page's view is given the keyboard
-(`wrapper/mod.md`, `focus`): if a dialog shows on it, the dialog takes the
-keyboard instead, so that a row selected again goes straight back to its
-dialog.
+`focus_dialog` is asked first whenever a page's view is to be given the
+keyboard (`wrapper/mod.md`, `focus`): if a dialog shows on it, the dialog
+takes the keyboard, and the answer is true, so the page's view is never
+given it (the page sees no focus and blur); a row selected again goes
+straight back to its dialog.
 
 ```rust
-pub fn focus_dialog(view: &WebView) {
+pub fn focus_dialog(view: &WebView) -> bool {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    if let Some(panel) = panel_of(&webview) {
-        panel.take_focus();
-    }
+    let Some(panel) = panel_of(&webview) else { return false };
+    panel.take_focus();
+    true
 }
 ```
 
 ### The box
 
-The box is a fixed width, as tall as what it holds, in the middle of the
-panel, and stays there as the panel's size changes (its margins are
-flexible). From the top: the heading in bold, the page's words wrapped to
+The box is a fixed width, as tall as what it holds, and put in the
+middle of the panel by `centre`. From the top: the heading in bold, the page's words wrapped to
 the box's width (left out if there are none), the fields, and at the
 bottom right OK, with Cancel to its left. None of the buttons is the
 default button (drawn in the accent colour): Return is read by the panel
-itself. A box taller than its page is cut off at the page's edge.
+itself.
 
 ```rust
 const BOX_WIDTH: f64 = 360.0;
@@ -2022,17 +2262,6 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
             unsafe { field.setNextKeyView(Some(next)) };
         }
     }
-
-    let area = panel.bounds();
-    let x = ((area.size.width - BOX_WIDTH) / 2.0).max(0.0).floor();
-    let y = ((area.size.height - height) / 2.0).max(0.0).floor();
-    dialog.setFrameOrigin(NSPoint::new(x, y));
-    dialog.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewMinXMargin
-            | NSAutoresizingMaskOptions::ViewMaxXMargin
-            | NSAutoresizingMaskOptions::ViewMinYMargin
-            | NSAutoresizingMaskOptions::ViewMaxYMargin,
-    );
     Shown { dialog, fields }
 }
 ```
@@ -2047,7 +2276,8 @@ fn put(dialog: &NSView, control: &NSView, x: f64, y: f64, width: f64, height: f6
 ```
 
 `text_field` makes one of a dialog's fields, holding its first text, with
-the panel as its delegate, which reads its Return and Esc. A field holds
+no focus ring (in the accent colour; the panel draws a grey frame), and
+with the panel as its delegate, which reads its Return and Esc. A field holds
 its delegate weakly; the panel outlives its fields.
 
 ```rust
@@ -2060,6 +2290,7 @@ fn text_field(mtm: MainThreadMarker, panel: &DialogPanel, spec: &FieldSpec) -> R
     };
     field.setStringValue(&spec.text);
     field.setPlaceholderString(spec.placeholder);
+    field.setFocusRingType(NSFocusRingType::None);
     let _: () = unsafe { msg_send![&*field, setDelegate: panel] };
     field
 }

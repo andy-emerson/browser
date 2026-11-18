@@ -57,6 +57,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-foundation",
     "NSWorkspace",
+    "NSAttributedString",
     "NSButton",
     "NSColor",
     "NSControl",
