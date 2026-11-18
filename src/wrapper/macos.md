@@ -1686,7 +1686,9 @@ define_class!(
             features: &AnyObject,
         ) -> Option<Retained<AnyObject>> {
             let wry = self.ivars().ui.clone();
-            if self.ivars().download_next.replace(false) {
+            let marked = self.ivars().download_next.replace(false);
+            let kind: isize = unsafe { msg_send![action, navigationType] };
+            if marked && kind == WK_NAVIGATION_TYPE_OTHER {
                 self.download_instead(webview, action);
                 None
             } else if let Some(wry) = wry {
@@ -1699,8 +1701,10 @@ define_class!(
         }
 
         #[unsafe(method(downloadFromMenu:))]
-        fn download_from_menu(&self, item: &AnyObject) {
-            self.download_with(item);
+        fn download_from_menu(&self, item: Option<&AnyObject>) {
+            if let Some(item) = item {
+                self.download_with(item);
+            }
         }
 
         #[unsafe(method(respondsToSelector:))]
@@ -1982,7 +1986,20 @@ navigation's action, it has no response yet, so it counts as not plain.
 Only the request is judged: as for a download a navigation became, a
 redirect during the download isn't (wry answers no download redirect).
 
+A new window is taken as the menu's download only when it is both marked
+and of WebKit's navigation type "other" (`WKNavigationTypeOther`, -1),
+the type a request made by a menu item carries; a link the user clicks
+carries "link activated". So if a mark were ever left behind (WebKit
+not asking for the window after all), a clicked `target=_blank` link
+still opens as a new row: the mark is cleared and the request goes on as
+a pop-up. A page's own `window.open` is also "other", so a page racing
+the menu could still have its request taken as the download (it is
+judged first, as above). That the menu's request carries "other" is
+unchecked on a Mac.
+
 ```rust
+const WK_NAVIGATION_TYPE_OTHER: isize = -1;
+
 impl FrontDelegate {
     fn download_instead(&self, webview: &WKWebView, action: &AnyObject) {
         let request: Option<Retained<objc2_foundation::NSURLRequest>> = unsafe { msg_send![action, request] };
