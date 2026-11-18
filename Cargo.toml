@@ -51,15 +51,19 @@ block2 = "0.6"
 # Signal sources for termination signals; already in the tree through tao.
 dispatch2 = "0.3"
 # NSWorkspace's wake notification (wrapper/macos.md, "Waking from sleep"),
-# and the dialog boxes (wrapper/macos.md, "Dialogs"); already in the tree
-# through tao and wry. Only the features those need.
+# and the dialogs drawn over a page (wrapper/macos.md, "Dialogs"); already
+# in the tree through tao and wry. Only the features those need.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
+    "objc2-core-foundation",
     "NSWorkspace",
-    "NSAlert",
-    "NSApplication",
     "NSButton",
+    "NSColor",
     "NSControl",
+    "NSEvent",
+    "NSFont",
+    "NSGraphics",
+    "NSLayoutConstraint",
     "NSResponder",
     "NSSecureTextField",
     "NSTextField",
