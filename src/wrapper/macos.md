@@ -355,10 +355,14 @@ pub struct ContentRules {
 }
 ```
 
-`apply` adds the list to the view's user content controller, and
-`remove` takes it off again: `main.rs` takes an older set of the lists off
-a living view once the newer one is added (D154). `view.manager()` is
-wry's handle on the view's live controller.
+`apply` adds the list to the view's user content controller.
+`view.manager()` is wry's handle on the view's live controller. The
+lists' rules go to the rule store that governs a view (`RuleStore`): here
+every view's own controller, a new page's too, since each has a
+controller of its own (`build_content`), so `OPENER_GOVERNS` is false.
+`add_to` and `remove_from` add a list to a store and take it off:
+`main.rs` takes an older set of the lists off once the newer one is added
+(D154).
 
 ```rust
 impl ContentRules {
@@ -367,9 +371,28 @@ impl ContentRules {
         Ok(())
     }
 
-    pub fn remove(&self, view: &WebView) {
-        unsafe { view.manager().removeContentRuleList(&self.list) };
+    pub fn add_to(&self, store: &RuleStore) {
+        unsafe { store.0.addContentRuleList(&self.list) };
     }
+
+    pub fn remove_from(&self, store: &RuleStore) {
+        unsafe { store.0.removeContentRuleList(&self.list) };
+    }
+}
+```
+
+```rust
+pub const OPENER_GOVERNS: bool = false;
+```
+
+```rust
+#[derive(Clone)]
+pub struct RuleStore(Retained<objc2_web_kit::WKUserContentController>);
+```
+
+```rust
+pub fn rule_store(view: &WebView) -> Result<RuleStore, String> {
+    Ok(RuleStore(view.manager()))
 }
 ```
 

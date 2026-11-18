@@ -294,10 +294,8 @@ new page's manager with its opener's: not the same. WebKitGTK still
 applies the opener's rules to a page it opened, which shares its web
 process (`blocklists-popups` at the M4 merge, 9417d2b); with one trust
 switch (D154) every view made under the same setting has the same rules,
-so nothing is added here. When a newer set is swapped in, both views get
-it (`main.md`, `refresh_blocking`); the `blocklists-first-launch` scenario
-shows a pop-up of an opener made before the first set blocked once it is
-in force.
+so nothing is added here: the lists' rules go to the opener's manager,
+which governs the new page (`OPENER_GOVERNS`, under "Content rules").
 
 A new page's view shares its opener's WebKit context too: WebKitGTK gives
 a related view the related view's context, and wry 0.57.1 then sets no
@@ -659,28 +657,52 @@ pub struct ContentRules {
 `apply` adds the filter to a view's user content manager; WebKit keeps
 its own reference while it is added. `main.rs` calls it with the guard's
 rules on every content view before the view loads anything, so no request
-of the page escapes them, and with the lists' while the browser is
-untrusted, and gives the page no view if it fails. `remove` takes a
-filter off a view's manager again: `main.rs` takes an older set of the
-lists off a living view once a newer one has been added (D154). WebKit
-removes a filter by its identifier, and each set of the lists has its own
-(`main.md`, `set_id`), so the newer set, added first, stays.
+of the page escapes them, and gives the page no view if it fails.
+
+The lists' rules go to the rule store that governs a view (`RuleStore`):
+a user content manager, held for as long as `main.rs` keeps the store.
+A page opened from another is governed by its opener's manager, not by
+its own (above, "Building a content view"): the `blocklists-popups`
+scenario at the M4 merge, 9417d2b, and at a301a19 a pop-up whose opener
+had closed followed the closed opener's last rules. So `OPENER_GOVERNS`
+tells `main.rs` to give such a page its opener's store, and keep it while
+the page lives; a filter added to a closed opener's manager reaches the
+pages it governs (the `blocklists-orphan-popups` scenario). `rule_store`
+is a view's own manager, as a store. `add_to` and `remove_from` add a
+filter to a store and take it off: `main.rs` takes an older set of the
+lists off once a newer one has been added (D154). WebKit removes a filter
+by its identifier, and each set of the lists has its own (`main.md`,
+`set_id`), so the newer set, added first, stays.
 
 ```rust
 impl ContentRules {
     pub fn apply(&self, view: &WebView) -> Result<(), String> {
-        let manager = view.webview().user_content_manager().ok_or("no user content manager")?;
-        unsafe {
-            webkit2gtk_sys::webkit_user_content_manager_add_filter(manager_ptr(&manager), self.filter);
-        }
+        self.add_to(&rule_store(view)?);
         Ok(())
     }
 
-    pub fn remove(&self, view: &WebView) {
-        if let Some(manager) = view.webview().user_content_manager() {
-            unsafe { webkit2gtk_sys::webkit_user_content_manager_remove_filter(manager_ptr(&manager), self.filter) };
-        }
+    pub fn add_to(&self, store: &RuleStore) {
+        unsafe { webkit2gtk_sys::webkit_user_content_manager_add_filter(manager_ptr(&store.0), self.filter) };
     }
+
+    pub fn remove_from(&self, store: &RuleStore) {
+        unsafe { webkit2gtk_sys::webkit_user_content_manager_remove_filter(manager_ptr(&store.0), self.filter) };
+    }
+}
+```
+
+```rust
+pub const OPENER_GOVERNS: bool = true;
+```
+
+```rust
+#[derive(Clone)]
+pub struct RuleStore(webkit2gtk::UserContentManager);
+```
+
+```rust
+pub fn rule_store(view: &WebView) -> Result<RuleStore, String> {
+    view.webview().user_content_manager().map(RuleStore).ok_or_else(|| "no user content manager".to_string())
 }
 ```
 
@@ -940,7 +962,9 @@ closed it (D113, `on_close` below), is connected after.
 
 WebKit's page cache is left on, as WebKit sets it: it was turned off only
 so that back and forward couldn't wake a page under another page's rules
-(D149), and with one trust switch no rule changes inside a living view
+(D149). With one trust switch no trust change happens inside a living
+view, and a newer set of lists is swapped into every living untrusted
+view, whatever page it shows, a page woken from the cache included
 (D154).
 
 ```rust

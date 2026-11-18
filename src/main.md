@@ -281,7 +281,11 @@ can't be reached. So what building a content view takes is kept apart, in
 - `trusted`, the trust switch (D154, under "Trust"), and `lists`, the
   block lists' rules in force (under "Block lists"), shared with the
   browser's own, so that every content view, a new page's too, takes its
-  rules from the switch as it is made (`Maker::content_view`).
+  rules from the switch as it is made (`Maker::content_view`);
+- `stores`, every rule store that governs a living web view (`Store`,
+  under "Block lists"), held weakly, for the swap of a newer set, and
+  `governing`, the store that governs each page's view, by page id, held
+  weakly, so a page opened from another finds its opener's.
 
 A copy shares all of these.
 
@@ -297,12 +301,14 @@ struct Maker {
     born: Rc<RefCell<Vec<Born>>>,
     trusted: Rc<std::cell::Cell<bool>>,
     lists: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
+    stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
+    governing: Rc<RefCell<HashMap<String, std::rc::Weak<Store>>>>,
 }
 ```
 
 A new page's view, built and kept until it is given a row: its page's id,
 the opener's, the address it was opened with, and what a running page
-holds of its view, the block lists' rules on it included.
+holds of its view, the rule store that governs it included.
 
 ```rust
 struct Born {
@@ -313,7 +319,7 @@ struct Born {
     to: wrapper::ViewSender,
     view: WebView,
     nav: Rc<RefCell<ViewNavigator>>,
-    lists: Option<Rc<wrapper::ContentRules>>,
+    store: Rc<Store>,
 }
 ```
 
@@ -384,8 +390,8 @@ A web page's running view holds:
   for as long as it is kept, `_full_screen`, which reports the page going full
   screen and leaving it (D20), and `_close`, which reports the page closing
   its window (D113);
-- `lists`, the block lists' rules on the view, if any: none for a view
-  made while trusted, or before any lists were ready ("Block lists").
+- `_store`, the rule store that governs the view, which the page keeps
+  for as long as it lives ("Block lists").
 
 ```rust
 struct PageView {
@@ -396,7 +402,7 @@ struct PageView {
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
-    lists: Option<Rc<wrapper::ContentRules>>,
+    _store: Rc<Store>,
 }
 ```
 
@@ -494,6 +500,8 @@ impl Browser {
             born: Rc::default(),
             trusted: Rc::new(std::cell::Cell::new(false)),
             lists: lists.installed.clone(),
+            stores: Rc::default(),
+            governing: Rc::default(),
         };
         let mut browser = Browser {
             window,
@@ -1293,6 +1301,7 @@ impl Browser {
     }
 
     fn stop(&mut self, id: &str) {
+        self.maker.governing.borrow_mut().remove(id);
         if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
         }
@@ -1351,7 +1360,8 @@ hardened (`wrapper::harden_content_view`) and given the content rules: the
 local-network guard's, and, while the browser is untrusted, the block
 lists' in force (D154; "Block lists"), which only a newer set of lists
 replaces (`refresh_blocking`); a view the rules can't be applied to is not
-used. `content_view` returns the view with the lists' rules it was given. Content views are built by
+used. `content_view` returns the view with the rule store that governs it
+(`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations.
 
@@ -1359,12 +1369,12 @@ used. `content_view` returns the view with the lists' rules it was given. Conten
 impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
-        let Some((view, lists)) = self.maker.content_view(id, to, &nav, None) else { return false };
+        let Some((view, store)) = self.maker.content_view(id, to, &nav, None) else { return false };
         let running = PageView {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),
             _close: close_watch(&view, to),
-            lists,
+            _store: store,
             gen,
             view,
             nav,
@@ -1392,9 +1402,10 @@ impl Maker {
         id: &str,
         to: &wrapper::ViewSender,
         nav: &Rc<RefCell<ViewNavigator>>,
-        opener: Option<&NewWindowFeatures>,
-    ) -> Option<(WebView, Option<Rc<wrapper::ContentRules>>)> {
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, opener, self.new_window(id)) {
+        opener: Option<(&str, &NewWindowFeatures)>,
+    ) -> Option<(WebView, Rc<Store>)> {
+        let features = opener.map(|(_, f)| f);
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, features, self.new_window(id)) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1407,14 +1418,15 @@ impl Maker {
             open_failed(id, "content rules failed to apply", e);
             return None;
         }
-        let lists = self.blocking();
-        if let Some(lists) = &lists {
-            if let Err(e) = lists.apply(&view) {
+        let store = match self.store_for(&view, opener.map(|(o, _)| o)) {
+            Ok(store) => store,
+            Err(e) => {
                 open_failed(id, "the block lists' rules failed to apply", e);
                 return None;
             }
-        }
-        Some((view, lists))
+        };
+        self.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
+        Some((view, store))
     }
 }
 ```
@@ -1569,13 +1581,13 @@ impl Maker {
         let (page, gen) = (self.ids.take(), self.gen());
         let to = wrapper::ViewSender::new(&page, gen, self.proxy.clone());
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
-        let Some((view, lists)) = self.content_view(&page, &to, &nav, Some(features)) else {
+        let Some((view, store)) = self.content_view(&page, &to, &nav, Some((opener, features))) else {
             testlog::event!("new-window-refused", { "entry": opener, "url": url });
             return NewWindowResponse::Deny;
         };
         nav.borrow_mut().user_started();
         let response = wrapper::created(&view);
-        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, lists });
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, store });
         let _ = self.proxy.send_event(AppEvent::Born);
         response
     }
@@ -1601,13 +1613,14 @@ impl Browser {
         for b in born {
             if !self.ui.rows.open_after(&b.opener, b.page.clone(), &b.url) {
                 testlog::event!("new-window-refused", { "entry": b.opener, "url": b.url });
+                self.maker.governing.borrow_mut().remove(&b.page);
                 continue;
             }
             let running = PageView {
                 _watch: url_watch(&b.view, &b.to),
                 _full_screen: self.full_screen_watch(&b.view, &b.page, &b.to),
                 _close: close_watch(&b.view, &b.to),
-                lists: b.lists,
+                _store: b.store,
                 gen: b.gen,
                 view: b.view,
                 nav: b.nav,
@@ -2253,47 +2266,77 @@ impl Maker {
 }
 ```
 
-`refresh_blocking` swaps the set in force into every living web page's
-view, a new page's not yet given a row (`born`) included, when a newer set
-comes into force (D154's one change inside a living view). It does nothing
-while the browser is trusted: every living web view was then made trusted
-(a flip ends every web page), and is left alone, as our own views always
-are. A view made before the first set had none, and is blocked from its
-next request. In each view the new set is added before the old is taken
-off, so blocking never lifts (`swap_lists`); a view whose new set can't be
-added keeps its old one, and the failure is reported on standard error. A
-page opened from another page follows its opener's rules on Linux
-(`wrapper/linux.md`), and both views are swapped.
+A rule store is what governs a web view's content rules: the store holds
+the lists' rules it was given (`lists`), none while the browser is
+trusted or before any lists are ready. On Linux a page opened from another
+page is governed by its root opener's store (`wrapper::OPENER_GOVERNS`;
+`wrapper/linux.md`), so it is given its opener's, and keeps hold of it for
+as long as it lives, after its opener has closed too; a page opened from
+that page gets the same. On macOS each view has a store of its own. A
+store is freed once no living view holds it: every page holds its own
+(`PageView::_store`, `Born::store`), and the browser holds the stores only
+weakly.
+
+```rust
+struct Store {
+    rules: wrapper::RuleStore,
+    lists: RefCell<Option<Rc<wrapper::ContentRules>>>,
+}
+```
+
+`store_for` is the store that governs a view just made: its opener's, by
+the opener's page id, where the opener governs; otherwise a new one, the
+view's own, given the lists' rules a view made now takes (`blocking`), and
+kept, weakly, in `stores`.
+
+```rust
+impl Maker {
+    fn store_for(&self, view: &WebView, opener: Option<&str>) -> Result<Rc<Store>, String> {
+        let governed = opener
+            .filter(|_| wrapper::OPENER_GOVERNS)
+            .and_then(|o| self.governing.borrow().get(o).and_then(std::rc::Weak::upgrade));
+        if let Some(store) = governed {
+            return Ok(store);
+        }
+        let rules = wrapper::rule_store(view)?;
+        let lists = self.blocking();
+        if let Some(lists) = &lists {
+            lists.add_to(&rules);
+        }
+        let store = Rc::new(Store { rules, lists: RefCell::new(lists) });
+        self.stores.borrow_mut().push(Rc::downgrade(&store));
+        Ok(store)
+    }
+}
+```
+
+`refresh_blocking` swaps the set in force into every store that governs a
+living web view, a closed opener's that still governs a page it opened
+included, when a newer set comes into force (D154's one change inside a
+living view). It does nothing while the browser is trusted: every living
+web view was then made trusted (a flip ends every web page), and is left
+alone, as our own views always are. A view made before the first set had
+none, and is blocked from its next request. In each store the new set is
+added before the old is taken off, so blocking never lifts. Stores no
+longer held by any view are dropped from the list as it goes.
 
 ```rust
 impl Browser {
     fn refresh_blocking(&mut self) {
         let Some(new) = self.maker.blocking() else { return };
-        for running in self.running.values_mut() {
-            if let Running::Page(p) = running {
-                swap_lists(&p.view, &mut p.lists, &new);
+        self.maker.stores.borrow_mut().retain(|weak| {
+            let Some(store) = weak.upgrade() else { return false };
+            let mut on = store.lists.borrow_mut();
+            if !on.as_ref().is_some_and(|old| Rc::ptr_eq(old, &new)) {
+                new.add_to(&store.rules);
+                if let Some(old) = on.take() {
+                    old.remove_from(&store.rules);
+                }
+                *on = Some(new.clone());
             }
-        }
-        for b in self.maker.born.borrow_mut().iter_mut() {
-            swap_lists(&b.view, &mut b.lists, &new);
-        }
+            true
+        });
     }
-}
-```
-
-```rust
-fn swap_lists(view: &WebView, on: &mut Option<Rc<wrapper::ContentRules>>, new: &Rc<wrapper::ContentRules>) {
-    if on.as_ref().is_some_and(|old| Rc::ptr_eq(old, new)) {
-        return;
-    }
-    if let Err(e) = new.apply(view) {
-        eprintln!("the block lists' new rules couldn't be added to a view, which keeps its old ones: {e}");
-        return;
-    }
-    if let Some(old) = on.take() {
-        old.remove(view);
-    }
-    *on = Some(new.clone());
 }
 ```
 
