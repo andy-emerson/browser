@@ -51,7 +51,8 @@ block2 = "0.6"
 # Signal sources for termination signals; already in the tree through tao.
 dispatch2 = "0.3"
 # NSWorkspace's wake notification (wrapper/macos.md, "Waking from sleep"),
-# and the dialogs drawn over a page (wrapper/macos.md, "Dialogs"); already
+# and the dialogs drawn over a page (wrapper/macos.md, "Dialogs": their
+# panel refuses drags and holds the page's gesture recognizers); already
 # in the tree through tao and wry. Only the features those need.
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -61,10 +62,13 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSButton",
     "NSColor",
     "NSControl",
+    "NSDragging",
     "NSEvent",
     "NSFont",
+    "NSGestureRecognizer",
     "NSGraphics",
     "NSLayoutConstraint",
+    "NSPasteboard",
     "NSResponder",
     "NSSecureTextField",
     "NSTextField",

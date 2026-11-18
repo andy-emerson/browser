@@ -45,8 +45,9 @@ use objc2_foundation::{
     NSURLCredential, NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSEvent, NSFocusRingType, NSFont, NSFrameRect,
-    NSFrameRectWithWidth, NSRectFill, NSRectFillUsingOperation, NSResponder, NSSecureTextField, NSTextField, NSView,
+    NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSDragOperation, NSEvent, NSFocusRingType, NSFont,
+    NSFrameRect, NSFrameRectWithWidth, NSGestureRecognizer, NSRectFill, NSRectFillUsingOperation, NSResponder,
+    NSSecureTextField, NSTextField, NSView,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
@@ -931,9 +932,10 @@ Risks to check on the Mac, none verified:
 yet ended (`running`, oldest first), the resumed `WKDownload`s WebKit
 hasn't yet told the end of (`resumed`, held weakly, so that one WebKit
 lets go of is never kept, and dropped from the list at the next resume), and what to do with each event. A resumed
-download is in `resumed` from the moment WebKit hands it over until its
-end reaches the front piece, even once it is no longer followed (one the
-user cancelled), so that its end is never passed on to wry.
+download is in `resumed` from the moment WebKit hands it over and it
+takes its entry's place (`resume`) until its end reaches the front piece,
+even once it is no longer followed (one the user cancelled), so that its
+end is never passed on to wry.
 
 ```rust
 #[derive(Clone)]
@@ -1084,6 +1086,15 @@ a view, and the old download's view is then none, so Resume does nothing
 running is ignored. Whether a cancelled download's part stays on disk is
 WebKit's.
 
+WebKit hands the new `WKDownload` back later, in the block, and the user
+may have acted meanwhile: cancelled it (`cancel` has then reported it
+cancelled and dropped its entry), or pressed Resume again (the first new
+download has then taken the entry, which is no longer paused). The new
+download takes the place only of an entry still paused, waiting for it.
+Any other is cancelled at once, given no delegate and reported nothing,
+so the list keeps what it last said (Cancelled, or the first resume's
+Running) and no download runs on unfollowed to the same file.
+
 ```rust
 impl Downloads {
     pub fn cancel(&self, id: u64) {
@@ -1153,6 +1164,10 @@ impl Downloads {
         let me = self.clone();
         let resumed = RcBlock::new(move |new: NonNull<WKDownload>| {
             let new = unsafe { new.as_ref() };
+            let waiting = me.running.borrow().iter().any(|r| r.id == id && r.paused.is_some());
+            if !waiting {
+                return unsafe { new.cancel(None) };
+            }
             let mut resumed = me.resumed.borrow_mut();
             resumed.retain(|w| w.load().is_some());
             resumed.push(objc2::rc::Weak::from_retained(&new.retain()));
@@ -1458,16 +1473,19 @@ and the navigation's sign-in challenge are answered here alone ("Dialogs",
 below): wry 0.57.1's delegates answer none of the four (its UI delegate
 answers only the file chooser and the microphone and camera, its
 navigation delegate no challenge), so nothing is handled twice, and
-nothing is passed on. And the front hears four calls that mean a load
-was abandoned, so that a sign-in box for it is closed ("Dialogs",
-`end_sign_ins`): a main-frame load starting (a new address, Back or
-Forward, a reload) or failing before it commits (Stop among the
-reasons), a committed load failing (Stop while a page's images still
-load), and the web process ending. Each is then passed on to wry's
-navigation delegate if it answers it, which in wry 0.57.1 it does only
-for the last. The three load calls are logged for the
-manual check too (`log_load`). Every other call, the navigation's response and commit
-among them, goes straight to wry's (`forwardingTargetForSelector:`).
+nothing is passed on. And the front hears five calls that mean the page
+that asked a dialog is going, or the load a sign-in box is for was
+abandoned, so that every dialog of the view is closed ("Dialogs",
+`end_dialogs`): a main-frame load starting (a new address, Back or
+Forward, a reload), failing before it commits (Stop among the reasons),
+or committing (the old page replaced by the new), a committed load
+failing (Stop while a page's images still load), and the web process
+ending. Each is then passed on to wry's navigation delegate if it
+answers it, which in wry 0.57.1 it does for the commit (where it reports
+the load started and runs its scripts) and the process ending. The three
+load calls other than the commit are logged for the manual check too
+(`log_load`). Every other call, the navigation's response among them,
+goes straight to wry's (`forwardingTargetForSelector:`).
 
 ```rust
 define_class!(
@@ -1580,7 +1598,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn navigation_started(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
             log_load(webview, "started", None);
-            end_sign_ins_of(webview);
+            end_dialogs_of(webview);
             if let Some(wry) = self.navigation_answering(sel!(webView:didStartProvisionalNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
             }
@@ -1589,16 +1607,24 @@ define_class!(
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn provisional_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
             log_load(webview, "provisional-failed", Some(error));
-            end_sign_ins_of(webview);
+            end_dialogs_of(webview);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailProvisionalNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailProvisionalNavigation: navigation, withError: error] };
+            }
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn navigation_committed(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
+            end_dialogs_of(webview);
+            if let Some(wry) = self.navigation_answering(sel!(webView:didCommitNavigation:)) {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, didCommitNavigation: navigation] };
             }
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn navigation_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
             log_load(webview, "failed", Some(error));
-            end_sign_ins_of(webview);
+            end_dialogs_of(webview);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
             }
@@ -1606,7 +1632,7 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn process_ended(&self, webview: &WKWebView) {
-            end_sign_ins_of(webview);
+            end_dialogs_of(webview);
             if let Some(wry) = self.navigation_answering(sel!(webViewWebContentProcessDidTerminate:)) {
                 let _: () = unsafe { msg_send![&*wry, webViewWebContentProcessDidTerminate: webview] };
             }
@@ -1786,10 +1812,6 @@ struct Asked {
 
 ```rust
 impl Asked {
-    fn is_sign_in(&self) -> bool {
-        matches!(self.reply, Some(Reply::SignIn(_)))
-    }
-
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
         let cancellable = !matches!(reply, Reply::Alert(_));
         Asked { heading: dialog_title(host), text: text.retain(), fields, cancellable, reply: Some(reply) }
@@ -1808,7 +1830,8 @@ it can't be given again; and a dialog dropped unanswered gives it as
 cancelled. That is how a dialog whose view goes away first (its row
 closed, or every web page ended by a trust flip, D154) is answered: the
 view's panel is its subview, so it goes when the view does, and with it
-every dialog it holds, shown or queued. A dialog asked when there is no
+every dialog it holds, shown or queued. So is every dialog of a page that
+is going while its view stays (`end_dialogs`, below). A dialog asked when there is no
 main thread to draw it on (never expected: WebKit calls its delegates on
 the main thread) is dropped at once, so it is answered as cancelled too.
 
@@ -1846,9 +1869,10 @@ fn panel_of(webview: &NSView) -> Option<Retained<DialogPanel>> {
 
 The panel holds its view's dialogs in the order they were asked; the
 first is shown, and the rest wait behind it (a page that asks again
-before it is answered, or a sign-in box while a prompt shows). `Shown` is
-the shown dialog's controls: the box that holds them, and its fields,
-read when it is answered.
+before it is answered, or a sign-in box while a prompt shows), and the
+page view's gesture recognizers it has turned off for as long as it is
+over the page (`held`, below). `Shown` is the shown dialog's controls:
+the box that holds them, and its fields, read when it is answered.
 
 ```rust
 struct Shown {
@@ -1861,6 +1885,7 @@ struct Shown {
 struct PanelIvars {
     queue: RefCell<std::collections::VecDeque<Asked>>,
     shown: RefCell<Option<Shown>>,
+    held: RefCell<Vec<Retained<NSGestureRecognizer>>>,
 }
 ```
 
@@ -1889,6 +1914,24 @@ the box, take the keys and swallow every other event:
   swipe, rotate, pressure). A press in the dimmed area gives the dialog
   the keyboard if it hasn't got it, and leaves it in the field that has
   it if it has.
+- Look Up (a force click or a three-finger tap, `quickLookWithEvent:`)
+  is swallowed too, like the gestures. But a force click on a link or a
+  word is acted on mostly by a gesture recognizer WebKit puts on the
+  page's view (its immediate-action recognizer, `WebViewImpl.mm`), and a
+  view's recognizers see every event hit in the view and in its
+  subviews, the panel among them, before the panel does. So while the
+  panel is over its page, the page view's recognizers are turned off
+  (`hold_gestures`, when the panel is made and again at each press,
+  since WebKit turns its recognizer off and on again to reset it), and
+  those it turned off are turned back on when the panel goes
+  (`release_gestures`). With no dialog, nothing changes.
+- A drag ends wherever AppKit finds the frontmost view under the pointer
+  that is registered for one of the drag's types, so a panel registered
+  for none would pass a file dropped on it to the page's view, which may
+  open it there (D97). The panel registers for every type the page's view
+  is registered for, so every drag the page could take stops at the
+  panel, and refuses it: no operation as it enters and moves, and no drop
+  (`prepareForDragOperation:`). The registration goes with the panel.
 - What the panel can't swallow: WebKit follows the pointer over the page
   with a tracking area of its own, whose events AppKit sends straight to
   the page's view, not through the views over it, so the page may still
@@ -1934,6 +1977,7 @@ define_class!(
 
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            self.hold_gestures();
             self.setNeedsDisplay(true);
             unsafe { msg_send![super(self), hitTest: point] }
         }
@@ -2038,6 +2082,24 @@ define_class!(
 
         #[unsafe(method(pressureChangeWithEvent:))]
         fn pressure_change(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(quickLookWithEvent:))]
+        fn quick_look(&self, _event: &NSEvent) {}
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _drag: &AnyObject) -> NSDragOperation {
+            NSDragOperation::None
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, _drag: &AnyObject) -> NSDragOperation {
+            NSDragOperation::None
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_for_drag(&self, _drag: &AnyObject) -> bool {
+            false
+        }
     }
 );
 ```
@@ -2060,16 +2122,20 @@ const FOCUS_WIDTH: f64 = 2.0;
 const FOCUS_OUTSET: f64 = 3.0;
 ```
 
-A new panel covers its view and follows its size (`autoresizingMask`).
+A new panel covers its view and follows its size (`autoresizingMask`),
+takes the drags the view would take (to refuse them), and holds the
+view's gestures.
 
 ```rust
 impl DialogPanel {
     fn new(mtm: MainThreadMarker, webview: &NSView) -> Retained<DialogPanel> {
-        let ivars = PanelIvars { queue: RefCell::new(Default::default()), shown: RefCell::new(None) };
+        let ivars = PanelIvars { queue: RefCell::default(), shown: RefCell::new(None), held: RefCell::default() };
         let panel = mtm.alloc::<DialogPanel>().set_ivars(ivars);
         let panel: Retained<DialogPanel> = unsafe { msg_send![super(panel), initWithFrame: webview.bounds()] };
         panel.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        panel.registerForDraggedTypes(&webview.registeredDraggedTypes());
         webview.addSubview(&panel);
+        panel.hold_gestures();
         panel
     }
 }
@@ -2227,10 +2293,25 @@ impl DialogPanel {
             self.show_front(focused);
             return;
         }
-        let page = unsafe { self.superview() };
+        self.close(focused);
+    }
+}
+```
+
+`close` takes the panel off its view, with the page's gestures given back
+(`release_gestures`), and gives the keyboard back to the page if the
+panel had it (`focused`, read before anything was taken down). A panel
+already off its view (closed by a call made while a reply was being
+given, below) is left as it is.
+
+```rust
+impl DialogPanel {
+    fn close(&self, focused: bool) {
+        let Some(page) = (unsafe { self.superview() }) else { return };
         let window = self.window();
+        self.release_gestures();
         self.removeFromSuperview();
-        if let (true, Some(page), Some(window)) = (focused, page, window) {
+        if let (true, Some(window)) = (focused, window) {
             let to: &NSResponder = &page;
             let _ = window.makeFirstResponder(Some(to));
         }
@@ -2238,49 +2319,110 @@ impl DialogPanel {
 }
 ```
 
-A sign-in box whose load is abandoned is closed, and its challenge
-answered as cancelled, as WebKitGTK does: the page went on to another
-address, was stopped, went back or forward, or its web process ended
-(the front hears each, "In front of wry's delegates"). `end_sign_ins`
-does that to every sign-in box of the view, shown or queued; the page's
-own dialogs stay. Those behind the shown one are taken out of the queue
-and dropped, which answers them; the shown one is answered as Cancel,
-which shows the next.
+`hold_gestures` turns off each of the page view's gesture recognizers that
+is on, and keeps it in `held`; `release_gestures` turns those back on.
+Only the ones the panel turned off are turned on again, so a recognizer
+WebKit had turned off itself stays off. One WebKit turned back on while
+the panel was over the page is turned off again at the next press, and
+kept twice, which only turns it on twice at the end.
 
 ```rust
 impl DialogPanel {
-    fn end_sign_ins(&self) {
-        let ended: Vec<Asked> = {
-            let showing = self.ivars().shown.borrow().is_some();
-            let mut queue = self.ivars().queue.borrow_mut();
-            let mut kept = std::collections::VecDeque::new();
-            let mut ended = Vec::new();
-            for (i, asked) in queue.drain(..).enumerate() {
-                if asked.is_sign_in() && !(i == 0 && showing) {
-                    ended.push(asked);
-                } else {
-                    kept.push_back(asked);
-                }
-            }
-            *queue = kept;
-            ended
-        };
-        drop(ended);
-        let shown_is_sign_in = self.ivars().shown.borrow().is_some()
-            && self.ivars().queue.borrow().front().is_some_and(Asked::is_sign_in);
-        if shown_is_sign_in {
-            self.answer(false);
+    fn hold_gestures(&self) {
+        let Some(page) = (unsafe { self.superview() }) else { return };
+        let on: Vec<Retained<NSGestureRecognizer>> = page.gestureRecognizers().iter().filter(|g| g.isEnabled()).collect();
+        for recognizer in &on {
+            recognizer.setEnabled(false);
+        }
+        self.ivars().held.borrow_mut().extend(on);
+    }
+
+    fn release_gestures(&self) {
+        let held = self.ivars().held.take();
+        for recognizer in &held {
+            recognizer.setEnabled(true);
         }
     }
 }
 ```
 
-`end_sign_ins_of` does it for a view, if it has a panel.
+A dialog never outlives the page that asked it, nor a sign-in box the
+load it is for. One rule does both: when the page goes or its load is
+abandoned, every dialog of the view, of every kind, shown or queued, is
+closed and answered as cancelled (`end_dialogs`): an alert goes on, a
+confirm is answered false, a prompt `null`, and a sign-in is rejected as
+Cancel rejects it, which for a sign-in box is what WebKitGTK does. The
+front piece calls it (`end_dialogs_of`, "In front of wry's delegates")
+when the main frame starts a load (a new address, Back or Forward, a
+reload), when one fails before or after it commits (Stop among the
+reasons), when one commits (the old page replaced), and when the web
+process ends.
+
+The start and the commit are both needed. At the start the page is left:
+a sign-in box of its load is abandoned, and the user has gone elsewhere.
+But the old page lives until the commit, and can ask meanwhile (a timer
+calling `prompt`). In the same web process that can't outlive it: a
+dialog's call holds the page's process until it is answered (WebKit's
+`WebChromeClient` asks the UI process with a synchronous message), so the new page can't commit before the
+user answers, and the commit then finds nothing to close. When WebKit
+loads the new page in another web process (a cross-site load), the old
+page runs on beside it, and the commit closes what it asked. A start
+whose load then fails or becomes a download leaves the old page in place,
+its dialogs closed: the user had left it. Which of these calls WebKit
+makes while a page's process waits for a dialog's answer is unchecked on
+a Mac.
+
+A page can't ask while it is being unloaded: WebKit refuses `alert`,
+`confirm` and `prompt` while it runs a page's `beforeunload`, `pagehide`
+and `unload` handlers (`ForbidPromptsScope` in WebCore's `FrameLoader`;
+the page gets no dialog, `false` or `null` at once, and nothing reaches
+the front piece). And the "leave this page?" panel of `beforeunload` is
+asked of the app only through a private UI-delegate call that neither
+wry nor the front piece answers, so WebKit doesn't ask it, and the page
+leaves.
+
+Each reply is given exactly once. Every dialog is taken out of the panel
+(the shown one, and the queue, all at once), and the panel off its view,
+before any is answered; each is answered by being dropped (`Asked`'s
+`Drop`), in the order asked. Nothing is borrowed while WebKit hears of
+the answers, and the view has no panel by then, so a dialog WebKit or the
+page asks in reply gets a new panel (`ask`), never this one's queue.
+
+A page that starts the navigation itself from inside its handler
+(`if (confirm("Leave?")) location = "/next"`) is answered by `answer`,
+with the box already down and out of the queue. Its process goes on only
+once the answer reaches it, so the navigation's start comes in a later
+call to the front piece, which then closes only what is left: a sign-in
+box queued behind, for the page being left. The new page's dialogs come
+after its commit, on a new panel. Were WebKit to call the front piece
+back from inside a reply, the panel would be closed under `answer`, which
+then finds nothing shown and an empty queue, and `close` leaves alone a
+panel already off its view.
+
+`end_dialogs` runs inside a call from WebKit, not from AppKit, but the
+panel is handed to the autorelease pool, as in `answer`, in case a call
+of the panel's own is under way.
 
 ```rust
-fn end_sign_ins_of(webview: &NSView) {
+impl DialogPanel {
+    fn end_dialogs(&self) {
+        let _ = Retained::autorelease_ptr(self.retain());
+        let focused = holds_focus(self);
+        let shown = self.ivars().shown.borrow_mut().take();
+        let ended: Vec<Asked> = self.ivars().queue.borrow_mut().drain(..).collect();
+        self.close(focused);
+        drop(shown);
+        drop(ended);
+    }
+}
+```
+
+`end_dialogs_of` does it for a view, if it has a panel.
+
+```rust
+fn end_dialogs_of(webview: &NSView) {
     if let Some(panel) = panel_of(webview) {
-        panel.end_sign_ins();
+        panel.end_dialogs();
     }
 }
 ```
