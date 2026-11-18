@@ -3449,15 +3449,27 @@ def scenario_notices():
         # the harness has read bar_ran from the log. So no drawing's shape
         # or order says which one hid it (B45): the screen at the notice's
         # point is read once the bar has run its state, and again at each
-        # drawing reported, until it no longer shows the notice.
+        # drawing reported, until it no longer shows the notice. When that
+        # was seen is kept (`cleared`): within 1 s of bar_ran, so a notice
+        # hidden later by something else (a timer) fails.
         notice = [css_colour("chrome/index.html", "--notice-bg")]
         t = time.time()
         xdo("mousemove", "--window", wid, *PANE_FIRST_ENTRY, "click", "1")
         sel = logged(is_pane_msg("Select"), "the pane's select", after=t)
         sent = sel and logged(lambda e: e["event"] == "address", "the bar's state after the select", after=sel["t"])
-        if sent and bar_ran(sent):
-            shows(lambda: window_pixels(wid, [BAR_NOTICE_POINT]), lambda v: v is not None and v != notice,
+        ran = sent and bar_ran(sent)
+        if ran:
+            cleared["ran"] = ran["t"]
+
+            def gone(v):
+                if v is not None and v != notice:
+                    cleared.setdefault("at", time.time())
+                    return True
+                return False
+            shows(lambda: window_pixels(wid, [BAR_NOTICE_POINT]), gone,
                   "the bar drawn without its notice after the select")
+
+    cleared = {}
 
     pane = notice_pixel_run(
         "bar-pane-click", BAR_NOTICE_POINT, ("bar", {"type": "navigate", "input": "http://public.test/"}),
@@ -3474,6 +3486,9 @@ def scenario_notices():
     check("bar notice, pane click: control: the click reached the pane (it selected row e2)",
           any('"e2"' in m for m in selects), selects)
     check("bar notice, pane click: control: nothing reached the bar after the notice", bar_msgs == [], bar_msgs)
+    gap = cleared.get("at") and cleared.get("ran") and cleared["at"] - cleared["ran"]
+    check("bar notice, pane click: the notice was seen gone within 1 s of the bar running the select's state",
+          isinstance(gap, float) and gap < 1.0, cleared)
     check_run("bar (refused address), cleared from the pane", pane, 4.0)
 
 
@@ -8113,7 +8128,9 @@ def scenario_permissions():
 # open web (levels 2 and 3), shown by the shield. The browser starts
 # untrusted at every launch, and the setting is never stored. Each web
 # page's view takes its blocking rules from the switch once, when it is
-# made; no rule changes inside a living view. Flipping the switch ends every
+# made; no trust change happens inside a living view, and the one change
+# there is a newer set of lists swapped into every living untrusted view
+# (scenarios blocklists-first-launch, blocklists-orphan-popups). Flipping the switch ends every
 # web page: the pages on screen load again at once, under the new setting,
 # and every other row waits unloaded until it is selected. The shield
 # changes only when the user clicks it: no hold, never greyed, the
@@ -10821,6 +10838,177 @@ def blocklist_load_new(st, url, tag):
     return blocklist_load(st, url, tag)
 
 
+def rounds_after(tag, t):
+    """The first round (n) of the pair page tagged `tag` whose unlisted
+    request reached the server after `t`, or None. A round is sent as one
+    listed and one unlisted request, so a round after this one was sent
+    after `t` (to event waits' resolution: the round under way at `t`
+    can't be told)."""
+    late = [n for at, n in pair_requests("unlisted", tag, after=t)]
+    return min(late) if late else None
+
+
+def listed_after_round(tag, k):
+    """The listed requests (time, n) of the pair page tagged `tag` from a
+    round after `k`."""
+    return [(t, n) for t, n in pair_requests("listed", tag) if n > k]
+
+
+def scenario_blocklists_orphan_popups():
+    """D154 (the swap into living untrusted views), for pages opened from
+    other pages whose opener has closed. On Linux a pop-up is governed by
+    its root opener's rules (`wrapper/linux.md`), so the swap must reach
+    the root opener's store while any page it governs lives.
+
+    Run 1 (first set): with the lists held, a /pair-page opener (public.test)
+    opens a pop-up of the same kind; the opener's row is closed and the
+    pop-up runs on. Once the lists arrive and are installed, the pop-up is
+    blocked from the round after the first to reach the server after
+    blocklist-installed, and goes on running.
+
+    Run 2 (newer set): with the lists in force, the same, then a newer set
+    (adding SECOND_FILTER) is put in force: the pop-up's listed requests
+    never get through, and its next load (its row selected, an address
+    typed) is blocked by the newer filter.
+
+    Run 3 (a pop-up of a pop-up): with the lists in force, the opener opens
+    a pop-up, which opens another; the root opener's row is closed. A newer
+    set put in force blocks both pop-ups' next loads by its new filter,
+    and no listed request of either gets through."""
+    reset_server_log()
+    label = "blocklists orphan pop-ups"
+    pub = PUBLIC_ORIGIN
+
+    def click_open(st, tag, after_rows):
+        """Clicks the page on screen and waits for the pop-up tagged `tag`
+        to run and get a row; returns its page id, or None."""
+        wid = window_id()
+        if not wid:
+            return None
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        runs = wait_server(lambda p: p.startswith(f"/sub/ub-unlisted.png?tag={tag}&"), f"the pop-up {tag} to run",
+                           after=t)
+        opened = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["entry"] not in after_rows,
+                        f"the pop-up {tag}'s row", after=t)
+        return runs and opened and opened["detail"]["entry"]
+
+    def close(st, page):
+        c = handled(st, "pane", {"type": "close", "page": page})
+        return c and logged(is_event("entry-stopped", entry=page), f"{page} to be stopped", after=c["t"])
+
+    with RealListHosts() as real:
+        # Run 1: the first set, after the opener closed.
+        name = f"oa-{time.time_ns()}"
+        write_lists(name, hold=True)
+        a = {}
+
+        def drive1(st):
+            try:
+                if not (wait_lists_asked(name, what="the lists to be asked for (held)") and bar_ready()):
+                    return
+                t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(pub, "oa", pair_page_url(pub, "oap"))})
+                if not (t and wait_server(lambda p: p.startswith("/sub/ub-unlisted.png?tag=oa&"), "the opener to run",
+                                          after=t["t"])):
+                    return
+                a["popup"] = click_open(st, "oap", {"e1"})
+                a["before"] = pair_requests("listed", "oap")
+                a["closed"] = a["popup"] and close(st, "e1")
+                if not a["closed"]:
+                    return
+                t = release_lists(name)
+                a["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the first set to be installed",
+                                        after=t)
+                if a["installed"]:
+                    watch_on(a["installed"]["t"], 2.0)  # twenty of the pop-up's rounds
+            finally:
+                release_lists(name)
+        steps_run(None, drive1, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: run 1 control: before the lists, the pop-up's listed requests reach the server; its opener "
+              "was closed", bool(a.get("before")) and bool(a.get("closed")), (len(a.get("before") or []), a.get("closed")))
+        k = rounds_after("oap", a["installed"]["t"]) if a.get("installed") else None
+        late = k is not None and listed_after_round("oap", k)
+        check(f"{label}: run 1: its opener closed, the pop-up is blocked from its next round once the first set is in "
+              "force", isinstance(k, int) and late == [], (k, (late or [])[:5]))
+        check(f"{label}: run 1: ... and runs on", isinstance(k, int) and bool(pair_requests("unlisted", "oap",
+                                                                                         after=a["installed"]["t"] + 1.0)),
+              k)
+
+        # Run 2: a newer set, after the opener closed.
+        name = f"ob-{time.time_ns()}"
+        write_lists(name)
+        b = {}
+
+        def drive2(st):
+            if not (installed_after(0) and bar_ready()):
+                return
+            t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(pub, "ob", pair_page_url(pub, "obp"))})
+            if not (t and wait_server(lambda p: p.startswith("/sub/ub-unlisted.png?tag=ob&"), "the opener to run",
+                                      after=t["t"])):
+                return
+            b["popup"] = click_open(st, "obp", {"e1"})
+            b["closed"] = b["popup"] and close(st, "e1")
+            if not b["closed"]:
+                return
+            write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+            t = st.send("blocklists-fetch")
+            b["installed"] = installed_after(t)
+            if not b["installed"]:
+                return
+            watch_on(b["installed"]["t"], 1.5)  # fifteen of the pop-up's rounds
+            _, b["next"] = blocklist_load(st, blocklist_page("public.test", "obn"), "obn")
+        steps_run(None, drive2, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: run 2 control: the pop-up opened and its opener was closed, then a newer set was installed",
+              bool(b.get("closed")) and bool(b.get("installed")), sorted(b))
+        check(f"{label}: run 2: no listed request of the pop-up ever gets through",
+              bool(b.get("installed")) and pair_requests("listed", "obp") == [], pair_requests("listed", "obp")[:5])
+        check(f"{label}: run 2: ... and its next load is blocked by the newer set's filter",
+              blocked_ok(b.get("next"), blocked=LISTED | {"second"}), b.get("next"))
+
+        # Run 3: a pop-up of a pop-up, the root opener closed.
+        name = f"oc-{time.time_ns()}"
+        write_lists(name)
+        c = {}
+
+        def drive3(st):
+            if not (installed_after(0) and bar_ready()):
+                return
+            inner = pair_page_url(pub, "ocq")
+            t = handled(st, "bar", {"type": "navigate",
+                                    "input": pair_page_url(pub, "oc", pair_page_url(pub, "ocp", inner))})
+            if not (t and wait_server(lambda p: p.startswith("/sub/ub-unlisted.png?tag=oc&"), "the opener to run",
+                                      after=t["t"])):
+                return
+            c["p1"] = click_open(st, "ocp", {"e1"})
+            c["p2"] = c["p1"] and click_open(st, "ocq", {"e1", c["p1"]})
+            c["closed"] = c["p2"] and close(st, "e1")
+            if not c["closed"]:
+                return
+            write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+            t = st.send("blocklists-fetch")
+            c["installed"] = installed_after(t)
+            if not c["installed"]:
+                return
+            watch_on(c["installed"]["t"], 1.5)
+            _, c["p2 next"] = blocklist_load(st, blocklist_page("public.test", "ocqn"), "ocqn")
+            rows = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "pane"]
+            row = next((r["id"] for r in (rows[-1].get("rows", []) if rows else [])
+                        if (r.get("left") or {}).get("id") == c["p1"]), None)
+            if row and handled(st, "pane", {"type": "select", "row": row}):
+                _, c["p1 next"] = blocklist_load(st, blocklist_page("public.test", "ocpn"), "ocpn")
+        steps_run(None, drive3, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: run 3 control: a pop-up opened a pop-up, the root opener was closed, and a newer set was "
+              "installed", bool(c.get("closed")) and bool(c.get("installed")), sorted(c))
+        check(f"{label}: run 3: no listed request of either pop-up ever gets through",
+              bool(c.get("installed")) and pair_requests("listed", "ocp") == [] and pair_requests("listed", "ocq") == [],
+              (pair_requests("listed", "ocp")[:3], pair_requests("listed", "ocq")[:3]))
+        check(f"{label}: run 3: the pop-up of the pop-up's next load is blocked by the newer set's filter",
+              blocked_ok(c.get("p2 next"), blocked=LISTED | {"second"}), c.get("p2 next"))
+        check(f"{label}: run 3: ... and so is the first pop-up's", blocked_ok(c.get("p1 next"), blocked=LISTED | {"second"}),
+              c.get("p1 next"))
+        no_real_requests(real, label)
+
+
 def scenario_blocklists_first_launch():
     """T10 (D103), and D154's one change inside a living view: pages load
     unblocked until the first lists are ready; then every living untrusted
@@ -10838,8 +11026,9 @@ def scenario_blocklists_first_launch():
     can't tell the round under way), neither page's listed requests reach
     the server, and both go on running. A newer set (adding SECOND_FILTER)
     swapped in lifts nothing: no listed request gets through, then or after;
-    and the pop-up's view, the same view, is blocked by the newer set's
-    filter on its next load. Trusted views are left alone: flipped to
+    and the next load of the pop-up's view (focused, its row shown at once;
+    `w2`, a /blocklist-page typed there) is blocked by the newer set's
+    filter too. Trusted views are left alone: flipped to
     trusted, a newer set put in force leaves the page on screen unblocked
     on its next load."""
     reset_server_log()
@@ -10847,12 +11036,6 @@ def scenario_blocklists_first_launch():
     name = f"fl-{time.time_ns()}"
     write_lists(name, hold=True)
     s = {}
-
-    def rounds_after(tag, t):
-        """The first round (n) of the page tagged `tag` whose unlisted
-        request reached the server after `t`, or None."""
-        late = [n for at, n in pair_requests("unlisted", tag, after=t)]
-        return min(late) if late else None
 
     with RealListHosts() as real:
         def drive(st):
@@ -11318,6 +11501,7 @@ SCENARIOS = {
     "new-page": scenario_new_page,
     "blocklists": scenario_blocklists,
     "blocklists-first-launch": scenario_blocklists_first_launch,
+    "blocklists-orphan-popups": scenario_blocklists_orphan_popups,
     "blocklists-failures": scenario_blocklists_failures,
     "blocklists-real-host": scenario_blocklists_real_host,
     "blocklists-hang": scenario_blocklists_hang,
