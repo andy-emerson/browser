@@ -903,28 +903,44 @@ everything WebKit gives beyond wry's two hooks is read from the
 `WKDownload` itself: its progress (`WKDownload.progress`, followed with
 KVO), cancel, and pause and resume. WebKit pauses a download by
 cancelling it with resume data, and resumes it from that data as a new
-`WKDownload`, to the same file, which is given wry's download delegate
-again so that wry still reports its end.
+`WKDownload`, to the same file. wry never sees that one: it didn't come
+from a navigation, and wry 0.57.1 names a download by its original
+request's address, unwrapping it, which a resumed download hasn't got
+(T13: a resumed download's end, passed on to wry's download delegate,
+aborted the browser in wry's `download_did_finish`, twice). So the
+front piece hears a resumed download's end, finished or failed, and
+reports it itself (`resumed_ended`), and never passes it on to wry.
 
 Risks to check on the Mac, none verified:
 
 - Two downloads of the same address at once may be mixed up, since wry's
   hooks name a download only by its address.
 - A resumed download's progress may count only the bytes since it was
-  resumed, if WebKit gives the new `WKDownload` a fresh `NSProgress`.
+  resumed, if WebKit gives the new `WKDownload` a fresh `NSProgress`
+  (T13 saw it go on from where it paused, which suggests not).
+- WebKit is taken not to ask a resumed download where to save it (it
+  goes on in the same file): that call would go on to wry, which unwraps
+  the original request's address. T13 saw no abort on resuming, only at
+  the end, which fits.
 - KVO on `NSProgress` calls the observer on the thread that changed it,
   which may not be the main thread, where `report` and the list run.
 - A pause for which WebKit gives no resume data leaves the download shown
   paused with nothing to resume from; Resume then does nothing.
 
 `Downloads` holds the number the next download gets, the downloads not
-yet ended (`running`, oldest first), and what to do with each event.
+yet ended (`running`, oldest first), the resumed `WKDownload`s WebKit
+hasn't yet told the end of (`resumed`, held weakly, so that one WebKit
+lets go of is never kept, and dropped from the list at the next resume), and what to do with each event. A resumed
+download is in `resumed` from the moment WebKit hands it over until its
+end reaches the front piece, even once it is no longer followed (one the
+user cancelled), so that its end is never passed on to wry.
 
 ```rust
 #[derive(Clone)]
 pub struct Downloads {
     next: Rc<Cell<u64>>,
     running: Rc<RefCell<Vec<Running>>>,
+    resumed: Rc<RefCell<Vec<objc2::rc::Weak<WKDownload>>>>,
     report: Rc<dyn Fn(u64, DownloadEvent)>,
 }
 ```
@@ -933,7 +949,8 @@ A running download: its number, its address (wry's hooks name a download
 only by that), whether wry has said where it is saved, whether its
 response's length is known to be the file's (`plain`: an HTTP response
 with no `Content-Encoding`, as on Linux; D128), WebKit's object for it
-(the latest, once resumed), its delegate, its progress watch while it
+(the latest, once resumed), whether that is a resumed one (`resumed`:
+then wry doesn't know it), its delegate, its progress watch while it
 runs, and its resume data while it is paused.
 
 The delegate is the front piece of the view that started the download
@@ -956,6 +973,7 @@ struct Running {
     saving: bool,
     plain: bool,
     download: Retained<WKDownload>,
+    resumed: bool,
     delegate: Retained<NSObject>,
     progress: Option<ProgressWatch>,
     paused: Option<Retained<NSData>>,
@@ -965,7 +983,7 @@ struct Running {
 ```rust
 impl Downloads {
     pub fn new(report: impl Fn(u64, DownloadEvent) + 'static) -> Downloads {
-        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), report: Rc::new(report) }
+        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), resumed: Rc::default(), report: Rc::new(report) }
     }
 }
 ```
@@ -986,7 +1004,8 @@ impl Downloads {
             .unwrap_or_default();
         let progress = Some(self.watch_progress(id, download, plain));
         let download = download.retain();
-        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, delegate, progress, paused: None });
+        let resumed = false;
+        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, resumed, delegate, progress, paused: None });
         (self.report)(id, DownloadEvent::Started);
     }
 }
@@ -996,10 +1015,12 @@ wry's hooks place the download and report its end. wry asks where to save
 a download only once, with its address, so the path is taken for the
 oldest running download of that address not yet placed. wry's end hook
 names it by its address too, so its end is taken for the oldest running
-download of that address that isn't paused: one we paused or cancelled
-ends in wry's eyes too (as failed), and is passed over. Two downloads of
-the same address at once may be told apart wrongly. A download wry calls
-finished with fewer bytes than promised is failed (D128); one whose
+download of that address that isn't paused and isn't a resumed one: one
+we paused or cancelled ends in wry's eyes too (as failed), and is passed
+over, and so is one that has been resumed since, whose end wry never
+hears (`resumed_ended`, below). Two downloads of
+the same address at once may be told apart wrongly. A download that ends
+with fewer bytes than promised is failed (D128, `end_state`); one whose
 connection was cut, where WebKit gives resume data, has already been made
 paused by the front piece (`interrupted`, below), and is passed over too.
 
@@ -1022,16 +1043,29 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
         })
         .with_download_completed_handler(move |url, _path, ok| {
             let mut running = end.running.borrow_mut();
-            let Some(i) = running.iter().position(|r| r.url == url && r.paused.is_none()) else { return };
+            let Some(i) = running.iter().position(|r| r.url == url && r.paused.is_none() && !r.resumed) else { return };
             let r = running.remove(i);
             drop(running);
-            let progress = r.download.progress();
-            let short = r.plain
-                && progress.totalUnitCount() > 0
-                && progress.completedUnitCount() < progress.totalUnitCount();
-            let state = if ok && !short { DownloadState::Finished } else { DownloadState::Failed };
-            (end.report)(r.id, DownloadEvent::State(state));
+            (end.report)(r.id, DownloadEvent::State(r.end_state(ok)));
         })
+}
+```
+
+`end_state` is how a download that has ended is shown: finished if the
+engine says it finished and, for a plain response, it has every byte the
+site promised; otherwise failed (D128). A resumed download's progress
+counts the bytes from before the pause too, as T13 saw it go on from
+where it paused (inferred from the shown sizes; WebKit doesn't say).
+
+```rust
+impl Running {
+    fn end_state(&self, ok: bool) -> DownloadState {
+        let progress = self.download.progress();
+        let short = self.plain
+            && progress.totalUnitCount() > 0
+            && progress.completedUnitCount() < progress.totalUnitCount();
+        if ok && !short { DownloadState::Finished } else { DownloadState::Failed }
+    }
 }
 ```
 
@@ -1041,8 +1075,9 @@ it with resume data, which WebKit hands back later; until then, and if it
 gives none, the download is reported paused, and stays so (resuming
 needs the data). `resume` asks the view that started the download to go
 on from the data, and the new `WKDownload` takes the old one's place,
-with the same delegate (the front piece the entry holds, in front of wry's
-download delegate) and its progress followed. A download whose view has
+with the same delegate (the front piece the entry holds), its progress
+followed, and marked resumed, so that its end is the front piece's alone
+(`resumed_ended`). A download whose view has
 gone since it paused can't be resumed: WebKit resumes a download through
 a view, and the old download's view is then none, so Resume does nothing
 (unchecked on a Mac). A number not
@@ -1118,11 +1153,15 @@ impl Downloads {
         let me = self.clone();
         let resumed = RcBlock::new(move |new: NonNull<WKDownload>| {
             let new = unsafe { new.as_ref() };
+            let mut resumed = me.resumed.borrow_mut();
+            resumed.retain(|w| w.load().is_some());
+            resumed.push(objc2::rc::Weak::from_retained(&new.retain()));
+            drop(resumed);
             let _: () = unsafe { msg_send![new, setDelegate: &*delegate] };
             let mut running = me.running.borrow_mut();
             if let Some(r) = running.iter_mut().find(|r| r.id == id) {
                 let progress = Some(me.watch_progress(id, new, r.plain));
-                (r.download, r.progress, r.paused) = (new.retain(), progress, None);
+                (r.download, r.resumed, r.progress, r.paused) = (new.retain(), true, progress, None);
             }
             drop(running);
             (me.report)(id, DownloadEvent::State(DownloadState::Running));
@@ -1133,6 +1172,39 @@ impl Downloads {
 
 pub const CAN_CANCEL: bool = true;
 pub const CAN_PAUSE: bool = true;
+```
+
+`is_resumed` says whether a `WKDownload` is one WebKit resumed for us,
+whose end hasn't reached the front piece yet; the front piece then never
+passes its calls on to wry. `resumed_ended` takes that end: the download
+is no longer one to wait for, and if it is still followed, and not just
+made paused by `interrupted` (its connection cut, with resume data), it
+is reported finished or failed (`end_state`) and no longer followed. One
+the user cancelled has already been reported cancelled, and one paused
+waits for Resume. Both are called by the front piece inside WebKit's
+call to it, and the entry may hold the last reference to the front piece
+(its view gone), so the entry is dropped only once `report` has run,
+and the front piece keeps itself alive for the call (`download_finished`).
+
+```rust
+impl Downloads {
+    fn is_resumed(&self, download: &WKDownload) -> bool {
+        self.resumed.borrow().iter().any(|w| w.load().is_some_and(|d| std::ptr::eq(&*d, download)))
+    }
+
+    fn resumed_ended(&self, download: &WKDownload, ok: bool) {
+        self.resumed.borrow_mut().retain(|w| w.load().is_some_and(|d| !std::ptr::eq(&*d, download)));
+        let ended = {
+            let mut running = self.running.borrow_mut();
+            let i = running.iter().position(|r| std::ptr::eq(&*r.download, download) && r.paused.is_none());
+            i.map(|i| running.remove(i))
+        };
+        if let Some(r) = &ended {
+            (self.report)(r.id, DownloadEvent::State(r.end_state(ok)));
+        }
+        drop(ended);
+    }
+}
 ```
 
 A download's progress is WebKit's `NSProgress` for it: bytes received
@@ -1366,13 +1438,20 @@ fn plain_response(navigation_response: &AnyObject) -> bool {
 ```
 
 The calls answered here are WebKit telling the navigation delegate that a navigation became a download, from its response or from its action, a
-download's delegate that it ended early, and the UI delegate that the page
+download's delegate that it finished or ended early, and the UI delegate that the page
 closed its window. A new download is passed on to
 wry's first, which gives the download wry's download delegate, and then
 the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
-passes it over; wry hears of it either way. A page closing its window
+passes it over. A download's end, finished or failed, is passed on to
+wry's download delegate only for a download wry gave that delegate: a
+resumed one, which wry never saw and whose end wry 0.57.1 can't take (it
+unwraps the original request's address, which a resumed download hasn't
+got, and aborted the browser in T13), is ended here alone
+(`Downloads::resumed_ended`). Each of the two keeps the front piece
+alive until the call is over (an autoreleased reference), since ending a
+download can drop the last other reference to it. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
 doesn't answer that call, so it isn't passed on. The page's three dialogs
 and the navigation's sign-in challenge are answered here alone ("Dialogs",
@@ -1386,7 +1465,8 @@ Forward, a reload) or failing before it commits (Stop among the
 reasons), a committed load failing (Stop while a page's images still
 load), and the web process ending. Each is then passed on to wry's
 navigation delegate if it answers it, which in wry 0.57.1 it does only
-for the last. Every other call, the navigation's response and commit
+for the last. The three load calls are logged for the
+manual check too (`log_load`). Every other call, the navigation's response and commit
 among them, goes straight to wry's (`forwardingTargetForSelector:`).
 
 ```rust
@@ -1413,9 +1493,27 @@ define_class!(
             self.take_download(download, false);
         }
 
+        #[unsafe(method(downloadDidFinish:))]
+        fn download_finished(&self, download: &WKDownload) {
+            let _kept = Retained::autorelease_ptr(self.retain());
+            let downloads = &self.ivars().downloads;
+            if downloads.is_resumed(download) {
+                return downloads.resumed_ended(download, true);
+            }
+            let wry = self.ivars().download.borrow().clone();
+            if let Some(wry) = wry {
+                let _: () = unsafe { msg_send![&*wry, downloadDidFinish: download] };
+            }
+        }
+
         #[unsafe(method(download:didFailWithError:resumeData:))]
         fn download_failed(&self, download: &WKDownload, error: &NSError, data: Option<&NSData>) {
-            self.ivars().downloads.interrupted(download, data);
+            let _kept = Retained::autorelease_ptr(self.retain());
+            let downloads = &self.ivars().downloads;
+            downloads.interrupted(download, data);
+            if downloads.is_resumed(download) {
+                return downloads.resumed_ended(download, false);
+            }
             let wry = self.ivars().download.borrow().clone();
             if let Some(wry) = wry {
                 let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
@@ -1481,6 +1579,7 @@ define_class!(
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn navigation_started(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
+            log_load(webview, "started", None);
             end_sign_ins_of(webview);
             if let Some(wry) = self.navigation_answering(sel!(webView:didStartProvisionalNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
@@ -1489,6 +1588,7 @@ define_class!(
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn provisional_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
+            log_load(webview, "provisional-failed", Some(error));
             end_sign_ins_of(webview);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailProvisionalNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailProvisionalNavigation: navigation, withError: error] };
@@ -1497,6 +1597,7 @@ define_class!(
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn navigation_failed(&self, webview: &WKWebView, navigation: Option<&AnyObject>, error: &NSError) {
+            log_load(webview, "failed", Some(error));
             end_sign_ins_of(webview);
             if let Some(wry) = self.navigation_answering(sel!(webView:didFailNavigation:withError:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didFailNavigation: navigation, withError: error] };
@@ -1526,6 +1627,26 @@ define_class!(
 
     unsafe impl NSObjectProtocol for FrontDelegate {}
 );
+```
+
+### What the engine says of a page's loads
+
+For the manual check (T13 found a page on macOS still loading, and
+ignoring link clicks, after a link became a download; its cause is not
+yet known): in a test-hooks build with a test log, the three load calls
+the front piece hears are logged as `engine-load`, with the call, the
+error's domain and code for a failure (a navigation that became a
+download fails with WebKit's "frame load interrupted", 102), and whether
+the view says it is loading as the call comes. Nothing is logged
+otherwise (`testlog`).
+
+```rust
+fn log_load(webview: &WKWebView, call: &str, error: Option<&NSError>) {
+    let domain = error.map(|e| e.domain().to_string());
+    let code = error.map(|e| e.code());
+    let loading = unsafe { webview.isLoading() };
+    crate::testlog::event!("engine-load", { "call": call, "domain": domain, "code": code, "loading": loading });
+}
 ```
 
 ## Dialogs
