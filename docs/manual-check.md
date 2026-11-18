@@ -132,7 +132,12 @@ cat > dialogs.html <<'EOF'
 <button onclick="r.textContent='confirm: '+confirm('A confirm')">confirm</button>
 <button onclick="r.textContent='prompt: '+prompt('A prompt','typed')">prompt</button> <b id="r"></b></p>
 <p><a href="dialogs.html?onload">This page with an alert at load</a> · <a href="/auth">A page behind a sign-in box</a></p>
+<p><iframe src="http://127.0.0.1:8000/dialog-frame.html" width="400" height="60"></iframe></p>
 <script>if (location.search === '?onload') alert('An alert nobody clicked for');</script>
+EOF
+cat > dialog-frame.html <<'EOF'
+<!doctype html><meta charset="utf-8"><title>A frame from another host</title>
+<button onclick="alert('An alert from the frame')">alert from the frame</button>
 EOF
 cat > downloads.html <<'EOF'
 <!doctype html><meta charset="utf-8"><title>Downloads</title>
@@ -618,7 +623,15 @@ M4's macOS code was written to match the Linux code, from reading, and none of i
   - Anchoring works in a page opened by another, once (step 116): the new page shares its opener's script, which is deliberately not added again.
   - Downloads from a page opened by another are listed (step 80).
 - **The launcher (steps 72, 73).** A view of our own, built like the bar and the pane. Note whether it lands in its row's place, whether the cursor is really in the bar's address field so typing needs no click (the focus hold is Linux-only), and whether the Terminal button works.
-- **Dialogs (step 86): a known gap, for the Human.** wry 0.57.1's delegates show no alert, confirm or prompt panel and answer no sign-in challenge, and our piece in front of them adds none. So on a Mac an alert shows nothing, confirm gives false, prompt gives null, and `/auth` shows its "Not signed in" page with no sign-in box. Run step 86 to confirm this, and note what you see.
+- **Dialogs (step 86, D152).** On macOS the browser draws them, with the system's standard dialog box, from our own delegate piece (D124); never compiled or run. Each box is app-modal: while it shows, nothing else in the browser can be clicked. Open `localhost:8000/dialogs.html`.
+  - **alert.** Click alert. A standard macOS box titled "localhost" (the host only, never the address) says "An alert", with one OK button; Return closes it. Click it again: it shows again, so the page wasn't left waiting.
+  - **confirm.** Click confirm and press OK: the page says "confirm: true". Again with Cancel, and once with Esc: "confirm: false".
+  - **prompt.** Click prompt. The box has a text field holding "typed", with the keys in it. Replace it with "other" and press OK: "prompt: other". Again with Cancel: "prompt: null".
+  - **The frame's host.** Click "alert from the frame", in the frame below the links: the box is titled "127.0.0.1", the frame's host, not "localhost". Then click "This page with an alert at load": the alert shows though nobody clicked (D114).
+  - **The sign-in box.** Go back and click "A page behind a sign-in box". A box titled "localhost" says "Test pages" (the server's realm) and has a name field, with the keys in it, and below it a password field, which shows dots; Tab moves between them. Give the name `me` and any password and click Sign In: "Signed in as me". Go back and click the link again, and note whether it asks again (that is WebKit's own memory of the session). Then quit, launch again, open `localhost:8000/auth`, and click Cancel: the server's "Not signed in" page shows. If instead nothing changes or the page stays blank, the cancelled answer (`SIGN_IN_CANCELLED`, `RejectProtectionSpace`) is wrong: note what shows. Look in Keychain Access for `localhost`: the browser saved no password.
+  - **Certificates are as without us.** Open `https://example.com/`: it loads, with no box. Open `https://self-signed.badssl.com/` and `https://expired.badssl.com/`: each is refused, with no sign-in box, as WebKit refuses them by itself; and `https://client.badssl.com/`, which asks for a client certificate: no sign-in box. Note what each shows.
+  - **While a box shows.** Start `localhost:8000/big` in another row, then click alert here: the download's progress goes on counting while the box shows. With an alert showing, send the browser `kill -TERM` from a terminal: it should save and exit with status 0 (`echo $?`). Note if instead the box closes and the browser keeps running.
+  - Note any crash at any step: WebKit raises an exception if a dialog's answer is never given.
 - **WebKit's link menu (steps 81, 87).** Note whether right-clicking a link shows WebKit's own menu with Open Link in New Window, Download Linked File and Copy Link; whether Open Link in New Window makes a new row after the page (it goes through the same new-window path as `target=_blank`); and whether Download Linked File is listed like any download.
 - **A page closing itself (step 55, D113).** Heard only through our delegate piece. Note whether the page and its row go, or the page goes blank, or the browser crashes.
 - **Drops (steps 88 to 95).** wry's drop handler gives only the paths of dropped files, and nothing of where a drag started.

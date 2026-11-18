@@ -40,6 +40,11 @@ use objc2_foundation::{
 use objc2_foundation::{
     NSData, NSProgress, NSProgressReporting, NSURLSessionDataDelegate, NSURLSessionDelegate, NSURLSessionTaskDelegate,
 };
+use objc2_foundation::{
+    NSSize, NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
+    NSURLCredential, NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition,
+};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSSecureTextField, NSTextField, NSView};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
 use untitled::ui::{DownloadEvent, DownloadState, Rect};
@@ -1217,7 +1222,9 @@ hands every other call on to wry's. Unchecked on a Mac: never compiled.
 
 It also answers the UI delegate's `webViewDidClose:`, a page closing its
 window (D113), with the callback `on_close` gives it ("A page closing its
-window"); until then, it does nothing with it.
+window"); until then, it does nothing with it. And it draws the page's
+alert, confirm and prompt and the HTTP sign-in box (D152), which neither
+WebKit nor wry draws here ("Dialogs", below).
 
 It is installed by `build_content`, before the view loads anything, as
 both the view's navigation delegate and its UI delegate, holding wry's
@@ -1349,7 +1356,12 @@ A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
 passes it over; wry hears of it either way. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
-doesn't answer that call, so it isn't passed on. Every other call, the
+doesn't answer that call, so it isn't passed on. The page's three dialogs
+and the navigation's sign-in challenge are answered here alone ("Dialogs",
+below): wry 0.57.1's delegates answer none of the four (its UI delegate
+answers only the file chooser and the microphone and camera, its
+navigation delegate no challenge), so nothing is handled twice, and
+nothing is passed on. Every other call, the
 navigation's start, response, commit and failures among them, goes
 straight to wry's (`forwardingTargetForSelector:`).
 
@@ -1393,6 +1405,63 @@ define_class!(
             }
         }
 
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert_panel(&self, _webview: &AnyObject, message: &NSString, frame: &AnyObject, done: &block2::DynBlock<dyn Fn()>) {
+            if let Some(mtm) = MainThreadMarker::new() {
+                let alert = dialog(mtm, &dialog_title(frame_host(frame)), message, &[ns_string!("OK")]);
+                answered(&alert, None);
+            }
+            done.call(());
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm_panel(
+            &self,
+            _webview: &AnyObject,
+            message: &NSString,
+            frame: &AnyObject,
+            done: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
+        ) {
+            let ok = MainThreadMarker::new().is_some_and(|mtm| {
+                let buttons = [ns_string!("OK"), ns_string!("Cancel")];
+                answered(&dialog(mtm, &dialog_title(frame_host(frame)), message, &buttons), None)
+            });
+            done.call((objc2::runtime::Bool::new(ok),));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn text_input_panel(
+            &self,
+            _webview: &AnyObject,
+            prompt: &NSString,
+            default_text: Option<&NSString>,
+            frame: &AnyObject,
+            done: &block2::DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let typed = MainThreadMarker::new()
+                .and_then(|mtm| ask_text(mtm, &dialog_title(frame_host(frame)), prompt, default_text));
+            done.call((typed.as_ref().map_or(std::ptr::null_mut(), |t| Retained::as_ptr(t) as *mut NSString),));
+        }
+
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn authentication_challenge(
+            &self,
+            _webview: &AnyObject,
+            challenge: &NSURLAuthenticationChallenge,
+            done: &block2::DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
+        ) {
+            if !is_sign_in(challenge) {
+                return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+            }
+            match MainThreadMarker::new().and_then(|mtm| ask_sign_in(mtm, challenge)) {
+                Some(credential) => done.call((
+                    NSURLSessionAuthChallengeDisposition::UseCredential,
+                    Retained::as_ptr(&credential) as *mut NSURLCredential,
+                )),
+                None => done.call((SIGN_IN_CANCELLED, std::ptr::null_mut())),
+            }
+        }
+
         #[unsafe(method(respondsToSelector:))]
         fn responds_to_selector(&self, selector: Sel) -> bool {
             let own: bool = unsafe { msg_send![super(self), respondsToSelector: selector] };
@@ -1408,6 +1477,202 @@ define_class!(
 
     unsafe impl NSObjectProtocol for FrontDelegate {}
 );
+```
+
+## Dialogs
+
+D152: on macOS WebKit leaves a page's `alert`, `confirm` and `prompt`, and
+the HTTP sign-in box (a Basic or Digest challenge), to the app, and wry
+draws none of them (B49), so the front piece draws them, with the system's
+standard dialog box, `NSAlert` (under "In front of wry's delegates"). On
+Linux WebKitGTK draws its own, and nothing is added there (D114).
+
+Each box is app-modal (`runModal`), not a sheet on the browser window.
+WebKit's answer, the completion handler, is then called exactly once, on
+the same call, as soon as the box closes, whatever happens meanwhile: the
+handler is the argument of the call that is still running, so nothing has
+to be kept, and nothing has to be done if the view goes away while the box
+shows. A sheet would answer later, from the sheet's own handler, so the
+front would have to keep WebKit's handler, end the sheet if the view went
+away, and queue a second view's dialog behind the first on the one window;
+and since every view is a child of that one window (`Container`), a sheet
+would block the whole window, as app-modal does, so it would give nothing
+back for that work. wry's own file chooser, in the same UI delegate, is
+app-modal too. What it costs: while a box shows, the browser's other views
+can't be used until it is answered, which Safari's dialogs, shown inside
+their own tab, don't ask. The event loop goes on meanwhile: tao serves its
+events in the run loop's common modes, which include the modal one, so
+page events, downloads and a termination signal still reach the browser.
+
+The box's title is the host of the frame that asked (its security origin),
+as Safari names the site; for a sign-in box, the host of the server that
+asked. The address stays in the bar; the box names only the host. A page
+whose origin has no host (a `file:` page, `about:blank`) is named "This
+page". The page's own words go below the title, never in it.
+
+```rust
+fn dialog_title(host: Option<Retained<NSString>>) -> Retained<NSString> {
+    host.filter(|h| h.length() > 0).unwrap_or_else(|| NSString::from_str("This page"))
+}
+```
+
+`frame_host` is the host of a frame's security origin, through the
+`WKFrameInfo` WebKit gives with each dialog.
+
+```rust
+fn frame_host(frame: &AnyObject) -> Option<Retained<NSString>> {
+    let origin: Option<Retained<AnyObject>> = unsafe { msg_send![frame, securityOrigin] };
+    origin.and_then(|o| unsafe { msg_send![&*o, host] })
+}
+```
+
+`dialog` makes a box with its title, its text and its buttons, the first
+the one Return presses; AppKit gives Esc to a button named Cancel.
+
+```rust
+fn dialog(mtm: MainThreadMarker, title: &NSString, text: &NSString, buttons: &[&NSString]) -> Retained<NSAlert> {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(title);
+    alert.setInformativeText(text);
+    for button in buttons {
+        let _ = alert.addButtonWithTitle(button);
+    }
+    alert
+}
+```
+
+`answered` shows the box until it is answered, with the keys in `first`
+if it has fields, and says whether the first button was pressed. Anything
+else, Cancel or a modal session ended from outside, counts as cancelled.
+
+```rust
+fn answered(alert: &NSAlert, first: Option<&NSView>) -> bool {
+    if first.is_some() {
+        alert.window().setInitialFirstResponder(first);
+    }
+    alert.runModal() == NSAlertFirstButtonReturn
+}
+```
+
+A box's text fields are all one width, one above the other.
+
+```rust
+const FIELD_WIDTH: f64 = 300.0;
+const FIELD_HEIGHT: f64 = 24.0;
+const FIELD_GAP: f64 = 8.0;
+```
+
+`text_field` makes one, at height `y` in its box's accessory view, holding
+`text`; a secure field shows dots for what is typed.
+
+```rust
+fn text_field(
+    mtm: MainThreadMarker,
+    secure: bool,
+    y: f64,
+    text: &NSString,
+    placeholder: Option<&NSString>,
+) -> Retained<NSTextField> {
+    let frame = NSRect::new(NSPoint::new(0.0, y), NSSize::new(FIELD_WIDTH, FIELD_HEIGHT));
+    let field = if secure {
+        Retained::into_super(NSSecureTextField::initWithFrame(mtm.alloc(), frame))
+    } else {
+        NSTextField::initWithFrame(mtm.alloc(), frame)
+    };
+    field.setStringValue(text);
+    field.setPlaceholderString(placeholder);
+    field
+}
+```
+
+A prompt has one text field, holding the page's default text, which the
+answer is; a cancelled prompt answers nothing (`null` to the page).
+
+```rust
+fn ask_text(
+    mtm: MainThreadMarker,
+    title: &NSString,
+    prompt: &NSString,
+    default_text: Option<&NSString>,
+) -> Option<Retained<NSString>> {
+    let alert = dialog(mtm, title, prompt, &[ns_string!("OK"), ns_string!("Cancel")]);
+    let empty = NSString::new();
+    let field = text_field(mtm, false, 0.0, default_text.unwrap_or(&empty), None);
+    let view: &NSView = &field;
+    alert.setAccessoryView(Some(view));
+    answered(&alert, Some(view)).then(|| field.stringValue())
+}
+```
+
+The sign-in box is drawn only for the challenges a person answers with a
+name and password: HTTP Basic and Digest. Every other challenge, the
+server's certificate (server trust) and a client certificate among them,
+is answered `PerformDefaultHandling`, which is what WebKit does by itself
+when its delegate doesn't answer challenges at all, so those are handled
+exactly as without the front.
+
+```rust
+fn is_sign_in(challenge: &NSURLAuthenticationChallenge) -> bool {
+    let method = challenge.protectionSpace().authenticationMethod();
+    let methods = unsafe { [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest] };
+    methods.iter().any(|m| method.isEqualToString(m))
+}
+```
+
+The sign-in box is titled with the server's host, says the server's realm
+(its own name for what is behind the box), and has a name field and a
+password field. A name WebKit proposes (from an earlier try) is filled in,
+and the keys then start in the password field. The answer is a credential
+of persistence None: it is handed to WebKit for this challenge and the
+browser keeps nothing; whether WebKit keeps it in memory for the rest of
+the session, so that a reload doesn't ask again, is WebKit's (unchecked).
+A wrong password is answered by the server with another challenge, which
+WebKit brings here again.
+
+```rust
+fn ask_sign_in(mtm: MainThreadMarker, challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLCredential>> {
+    let space = challenge.protectionSpace();
+    let empty = NSString::new();
+    let realm = space.realm().unwrap_or_else(NSString::new);
+    let alert = dialog(mtm, &dialog_title(Some(space.host())), &realm, &[ns_string!("Sign In"), ns_string!("Cancel")]);
+    let proposed = challenge.proposedCredential().and_then(|c| c.user());
+    let name = text_field(mtm, false, FIELD_HEIGHT + FIELD_GAP, proposed.as_deref().unwrap_or(&empty), Some(ns_string!("Name")));
+    let password = text_field(mtm, true, 0.0, &empty, Some(ns_string!("Password")));
+    let size = NSSize::new(FIELD_WIDTH, 2.0 * FIELD_HEIGHT + FIELD_GAP);
+    let fields = NSView::initWithFrame(mtm.alloc(), NSRect::new(NSPoint::new(0.0, 0.0), size));
+    let (name_view, password_view): (&NSView, &NSView) = (&name, &password);
+    fields.addSubview(name_view);
+    fields.addSubview(password_view);
+    // Both fields live as long as the box, which holds `fields`.
+    unsafe {
+        name_view.setNextKeyView(Some(password_view));
+        password_view.setNextKeyView(Some(name_view));
+    }
+    alert.setAccessoryView(Some(&*fields));
+    let first = if proposed.is_some() { password_view } else { name_view };
+    answered(&alert, Some(first)).then(|| {
+        NSURLCredential::credentialWithUser_password_persistence(
+            &name.stringValue(),
+            &password.stringValue(),
+            NSURLCredentialPersistence::None,
+        )
+    })
+}
+```
+
+A cancelled sign-in box is answered `RejectProtectionSpace`, so that the
+load goes on without a credential and the server's own 401 page shows, as
+on Linux (step 86 of `docs/manual-check.md`). Not
+`CancelAuthenticationChallenge`: WebKit hands that to Foundation's
+session, which then cancels the whole request (Apple's documentation of
+`NSURLSessionAuthChallengeDisposition`), so the 401 page would not show.
+WebKit maps `RejectProtectionSpace` to its own
+`RejectProtectionSpaceAndContinue` (`AuthenticationChallengeDispositionCocoa.mm`),
+the answer it gives itself for a load that may not ask for a password.
+Unchecked on a Mac: that the 401 page then shows.
+
+```rust
+const SIGN_IN_CANCELLED: NSURLSessionAuthChallengeDisposition = NSURLSessionAuthChallengeDisposition::RejectProtectionSpace;
 ```
 
 ## Downloading

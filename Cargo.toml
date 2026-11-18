@@ -50,9 +50,22 @@ objc2-web-kit = { version = "0.3", features = ["WKContentRuleList", "WKContentRu
 block2 = "0.6"
 # Signal sources for termination signals; already in the tree through tao.
 dispatch2 = "0.3"
-# NSWorkspace's wake notification (wrapper/macos.md, "Waking from sleep");
-# already in the tree through tao. Only the one stable feature it needs.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+# NSWorkspace's wake notification (wrapper/macos.md, "Waking from sleep"),
+# and the dialog boxes (wrapper/macos.md, "Dialogs"); already in the tree
+# through tao and wry. Only the features those need.
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSWorkspace",
+    "NSAlert",
+    "NSApplication",
+    "NSButton",
+    "NSControl",
+    "NSResponder",
+    "NSSecureTextField",
+    "NSTextField",
+    "NSView",
+    "NSWindow",
+] }
 
 [dev-dependencies]
 regex = "1"
