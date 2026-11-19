@@ -5527,8 +5527,8 @@ def scenario_outside_drops():
         check("T4: the launcher that refused them stays a launcher (no content view built for it)",
               opened_as(entry, a) == ["launcher"], opened_as(entry, a))
         saved = (saved_by_row.get(row) or {}).get("left") or {}
-        check("T4: navigator.toml still records it as a launcher (a page with no address)",
-              saved.get("id") == entry and saved.get("url") == "" and saved.get("kind") == "page", saved)
+        check("T4: navigator.toml still records it as a launcher (its own kind, no address; UB-P1)",
+              saved.get("id") == entry and saved.get("url") == "" and saved.get("kind") == "launcher", saved)
     if "from-page" in launchers:
         entry, row, a = launchers["from-page"]
         fp = seen.get("from_page", [])
