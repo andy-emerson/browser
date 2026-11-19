@@ -2756,6 +2756,13 @@ hears of the answer, and nothing is borrowed while it does. A dialog
 WebKit or the page asks in reply is queued on the panel as it now is, or
 gets a new one (`ask`).
 
+A dialog answered by a key (Return, Enter, Esc, or Space on a button)
+is answered as the key goes down, as AppKit's own dialogs are, and so
+its release came after the box had gone, to whatever had the keyboard
+then, the page (B57: the page saw Esc's `keyup`). The key's press was the
+dialog's, so its release is too: `hold_key_up` keeps it from everyone
+(below).
+
 This runs inside a call to the panel itself, or to one of its fields (a
 button's action, a field's command), which AppKit goes on with after it
 returns. So the panel and the box it took down are handed to the current
@@ -2766,6 +2773,7 @@ event, rather than being freed under it.
 impl DialogPanel {
     fn answer(&self, ok: bool) {
         let _ = Retained::autorelease_ptr(self.retain());
+        hold_key_up();
         let focused = holds_focus(self);
         let Some(shown) = self.ivars().shown.borrow_mut().take() else { return };
         let typed: Option<Vec<Retained<NSString>>> = ok.then(|| shown.fields.iter().map(|f| f.stringValue()).collect());
@@ -2777,6 +2785,47 @@ impl DialogPanel {
             asked.answer(typed);
         }
     }
+}
+```
+
+`hold_key_up` looks at the event AppKit is handling (the application's
+`currentEvent`): if it is a key going down, a local event monitor (as in
+"Which view was clicked") swallows that key's next release, and its
+repeats while it is held, and is then removed. If a press of the same key
+comes first, not a repeat (its release went to another app, say), the
+monitor is removed and that press goes on as usual. An answer by the
+pointer (OK, Cancel) has no key to hold. A monitor sees the events of
+every window of the browser, before AppKit sends them on; a key that is
+never pressed again leaves it waiting, at one check per key event.
+Unchecked on a Mac: that the field's command and the panel's `keyDown:`
+are called with the key-down as the current event.
+
+```rust
+fn hold_key_up() {
+    let app: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSApplication), sharedApplication] };
+    let event: Option<Retained<NSEvent>> = unsafe { msg_send![&*app, currentEvent] };
+    let Some(key) = event.filter(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown).map(|e| e.keyCode()) else {
+        return;
+    };
+    let monitor: Rc<Cell<*mut AnyObject>> = Rc::new(Cell::new(std::ptr::null_mut()));
+    let mine = monitor.clone();
+    let block = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
+        let e: &NSEvent = unsafe { event.cast::<NSEvent>().as_ref() };
+        if e.keyCode() != key {
+            return event.as_ptr();
+        }
+        let down = e.r#type() == objc2_app_kit::NSEventType::KeyDown;
+        if down && e.isARepeat() {
+            return std::ptr::null_mut();
+        }
+        let m = mine.replace(std::ptr::null_mut());
+        if !m.is_null() {
+            let _: () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: m] };
+        }
+        if down { event.as_ptr() } else { std::ptr::null_mut() }
+    });
+    let keys: u64 = (1 << 10) | (1 << 11);
+    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: keys, handler: &*block] });
 }
 ```
 
