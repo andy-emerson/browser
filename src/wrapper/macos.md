@@ -18,7 +18,9 @@ Mac say so.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
-state, under "Full screen"), and nothing older.
+state, under "Full screen"), and nothing older. The build declares it
+(`MACOSX_DEPLOYMENT_TARGET`, in `.cargo/config.toml`), which the binary
+records, so an older macOS refuses to start it.
 
 Nothing reports a content view's failed main-frame load here: WKWebView's
 navigation delegate belongs to wry, which reports only commits and finished
