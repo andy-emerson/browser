@@ -466,7 +466,10 @@ time the pointer moves over the view, and for a refused drop; `on_over`
 for every motion a view given `takes` is told it may copy, so the tests
 can tell a drag has reached the view before they release it (GTK sends a
 view a drag's motions late under load, and a release drops where the last
-one sent was: B45, T19).
+one sent was: B45, T19). On a view that checks what a drag carries (the
+bar, below) each is also called when the data its motion asked for comes
+and is answered, and neither is called for a motion answered nothing
+while that request is outstanding.
 
 A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
 drop from outside itself, here, natively, and still never shows it to its page: a drag
@@ -489,8 +492,11 @@ request it made and then ends, so WebKit's own handler, which would pass
 the data to the page, never runs; nothing else of WebKit's asks for data
 from outside, since its motion handler never runs. One request is
 outstanding at a time: a drop while the motion's request is still
-outstanding is served by its answer, so each request is answered once and
-is either the motion's or the drop's. GTK can deliver the data inside the
+outstanding is served by its answer, so each answer is either the
+motion's or the drop's, never both. A request replaced by one for a newer
+drag (the older drag's data never came) is answered by nobody: its data,
+if it comes, is left to WebKit's handler, and the older drag is told
+nothing more. GTK can deliver the data inside the
 request itself (a drag from one of our own views, in this process), so no
 borrow of this state is held across a request. `take` is given the addresses, in
 the source's order, or the text as one item, saying which, and whether

@@ -4218,7 +4218,10 @@ def scenario_test_hooks():
 #   drag-over {view}  a view that takes drops from outside it ("bar",
 #            "launcher") was told of a drag's motion over it and said it
 #            may copy (Linux; M5 T19): the drag has reached that view, so a
-#            release now drops there. Logged at each such motion.
+#            release now drops there. Logged at each such motion; on the
+#            bar, which reads the drag's data first (Q18), when that data
+#            comes and then at each later motion, and not while it is
+#            awaited. drag-refused is logged the same way there.
 #
 # Step targets (UB_TEST_STEPS, as UB_TEST_SCRIPT's): "type", "paste" and "screen" act on the
 # focused page when it is a terminal, and do nothing otherwise.

@@ -2477,7 +2477,9 @@ impl Clock {
 ## A dialog's text
 
 A page's dialog (an alert, a confirm, a prompt, and the realm of an HTTP
-sign-in box) shows the page's words, and a page chooses how many. Laying
+sign-in box) shows the page's words, and a page chooses how many. A
+prompt's default text, in its field, is not capped here; whether to cap it
+is the Human's to rule. Laying
 out a huge one freezes the whole browser while it lasts: a 1 MB alert took
 about 2 minutes in our own box on Linux, and about 4 in WebKit's (M5's
 Q20). So a dialog shows at most `DIALOG_TEXT_MAX` characters of them,
