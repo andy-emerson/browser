@@ -2383,28 +2383,37 @@ fn drops_unknown_types_and_fields() {
 }
 ```
 
-A non-string or missing `input`, and a blank one, are dropped. This fails if
-`parse` stops refusing a blank `input`.
+A non-string or missing `input` is dropped. A blank one is kept: whether
+the input is an address is main's `user_address` alone (UB-P2), which
+answers a blank one with its notice. This fails if `parse` accepts an
+`input` that isn't a string, or checks a string `input` itself.
 
 ```rust
 #[test]
 fn drops_wrong_types() {
     assert_eq!(parse(r#"{"type":"navigate","input":42}"#), None);
     assert_eq!(parse(r#"{"type":"navigate"}"#), None);
-    assert_eq!(parse(r#"{"type":"navigate","input":"   "}"#), None);
+    assert_eq!(
+        parse(r#"{"type":"navigate","input":"   "}"#),
+        Some(ChromeMessage::Navigate { input: "   ".into() })
+    );
 }
 ```
 
-A navigate whose input is longer than a URL may be is dropped, and so is a
-message that is valid apart from its size; each at exactly its limit is
-kept. This fails if either size check is dropped from `parse` or
-`parse_within`, or is off by one.
+A message that is valid apart from its size is dropped, and one at exactly
+the limit is kept. A navigate whose input is longer than a URL may be, in a
+message within the limit, is kept: the URL is bounded once, after
+normalizing, by main's `user_address` (UB-P2), which refuses it with its
+notice. This fails if the message's size check is dropped from
+`parse_within` or is off by one, or if `parse` bounds the input again.
 
 ```rust
 #[test]
 fn drops_oversized_input() {
-    let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL + 1));
-    assert_eq!(parse(&long_url), None);
+    let over = "a".repeat(MAX_URL + 1);
+    let long_url = format!(r#"{{"type":"navigate","input":"{over}"}}"#);
+    let kept = matches!(parse(&long_url), Some(ChromeMessage::Navigate { input }) if input == over);
+    assert!(kept, "a navigate of MAX_URL + 1 bytes, within the message limit, is kept");
     let at_limit = "a".repeat(MAX_URL);
     let raw = format!(r#"{{"type":"navigate","input":"{at_limit}"}}"#);
     assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit }));
@@ -2830,28 +2839,42 @@ fn bar_of(selected: Option<&str>, page: BarPage) -> ChromeState {
 }
 ```
 
-The empty page is a focused web page with no address, not loading and
-never asked for one; each of those taken away in turn, or a terminal, or
-nothing selected, is not the empty page. `terminal` and `nothing_shown`
-say which. This fails if any one condition is dropped or inverted.
+The empty page is the launcher (D118), as the navigator says
+(`Page::is_launcher`), and nothing else (UB-P1, ruled B): a focused launcher
+is the empty page whatever the view reports, since a launcher has no web
+view and main gives the bar the default page for it; a focused web page with
+an address is not, even when main has no running view for it (it couldn't be
+built, or is between ending and reloading on a trust flip, D154) and so
+gives the bar the default page. A terminal, or nothing selected, is not the
+empty page; `terminal` and `nothing_shown` say which. This fails if
+`empty_page` is worked out from the view's state instead of the navigator's
+(the old five terms made `r4` with the default page the empty page), or if
+a terminal or the empty view counts as the launcher.
 
 ```rust
 #[test]
-fn the_empty_page_is_a_web_page_with_no_address_yet() {
+fn the_empty_page_is_the_launcher() {
     let s = bar_of(Some("r4"), BarPage::default());
-    assert!(s.empty_page && !s.terminal && !s.nothing_shown, "{s:?}");
-    let s = bar_of(Some("r1"), BarPage::default());
-    assert!(!s.empty_page && s.terminal && !s.nothing_shown, "{s:?}");
-    let s = bar_of(None, BarPage::default());
-    assert!(!s.empty_page && !s.terminal && s.nothing_shown, "{s:?}");
-    let pages = [
+    assert!(!s.empty_page && !s.terminal && !s.nothing_shown, "a web page with an address, no view: {s:?}");
+    let launcher = |page| {
+        let mut ui = sample_ui();
+        ui.rows.new_launcher();
+        ui.bar(page, false, "").expect("the first state is sent")
+    };
+    let s = launcher(BarPage::default());
+    assert!(s.empty_page && !s.terminal && !s.nothing_shown, "the launcher: {s:?}");
+    for page in [
         BarPage { url: "https://a.example/".into(), ..BarPage::default() },
         BarPage { loading: true, ..BarPage::default() },
-        BarPage { requested: true, ..BarPage::default() },
-    ];
-    for page in pages {
-        assert!(!bar_of(Some("r4"), page).empty_page);
+    ] {
+        assert!(launcher(page).empty_page, "the launcher, whatever the view reports");
     }
+    let s = bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() });
+    assert!(!s.empty_page, "a web page with an address, running: {s:?}");
+    let s = bar_of(Some("r1"), BarPage::default());
+    assert!(!s.empty_page && s.terminal && !s.nothing_shown, "a terminal: {s:?}");
+    let s = bar_of(None, BarPage::default());
+    assert!(!s.empty_page && !s.terminal && s.nothing_shown, "nothing selected: {s:?}");
 }
 ```
 

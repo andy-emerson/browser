@@ -1338,6 +1338,25 @@ def pair_page(tag, open_url):
             "</script>")
 
 
+# M5 T5 (UB-P1's check): a page that, on a click anywhere, asks for a new
+# page with no address: window.open() with no arguments (`none`), with an
+# empty string (`empty`), or with about:blank (`blank`). It reports what
+# window.open gave.
+def open_empty_page(how):
+    arg = {"none": "", "empty": "''", "blank": "'about:blank'"}[how]
+    return ("<!doctype html><title>open empty</title>"
+            "<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>"
+            '<button id="b">open</button><script>'
+            "document.getElementById('b').addEventListener('click', () => {"
+            f" const w = window.open({arg});"
+            f" fetch('/report/open-empty-{how}-' + (w ? 'handle' : 'null')); }});"
+            "</script>")
+
+
+for _how in ("none", "empty", "blank"):
+    PAGES[f"/open-empty-{_how}"] = open_empty_page(_how)
+
+
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
