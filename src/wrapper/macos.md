@@ -1005,16 +1005,20 @@ struct Running {
 }
 ```
 
-A download is in one of three phases: running, with its progress
-followed; paused, with its resume data once WebKit has given it (`None`
-until then, and for good if WebKit gives none); or resuming, from the
-moment Resume asks WebKit to go on from that data until WebKit hands back
-the new download. Only a running download can be paused, cut off or
-ended; only a paused one with data can be resumed.
+A download is in one of four phases: running as WebKit started it, from
+a navigation or the link menu, with its progress followed; running as
+resumed, the `WKDownload` WebKit handed back for a Resume, with its
+progress followed; paused, with its resume data once WebKit has given it
+(`None` until then, and for good if WebKit gives none); or resuming, from
+the moment Resume asks WebKit to go on from that data until WebKit hands
+back the new download. Only a running download, of either kind, can be
+paused, cut off or ended; only a paused one with data can be resumed; and
+only one running as WebKit started it is ever wry's to end (`download_hooks`).
 
 ```rust
 enum Phase {
     Running(ProgressWatch),
+    Resumed(ProgressWatch),
     Paused(Option<Retained<NSData>>),
     Resuming,
 }
@@ -1050,10 +1054,13 @@ wry's hooks place the download and report its end. wry asks where to save
 a download only once, with its address, so the path is taken for the
 oldest running download of that address not yet placed. wry's end hook
 names it by its address too, so its end is taken for the oldest download
-of that address that is running and that wry can name: one we paused or
-cancelled ends in wry's eyes too (as failed), and is passed over, and so
-is one that has been resumed since, whose end wry never hears
-(`resumed_ended`, below). Two downloads of
+of that address that is running as WebKit started it and that wry can
+name: one we paused or cancelled ends in wry's eyes too (as failed), and
+is passed over, and so is one resuming or resumed since, whose own end
+wry never hears (`resumed_ended`, below). Its phase, not wry's name, is
+what keeps a resumed download apart: were a resumed `WKDownload` ever
+nameable after all, a late end of the paused original, which has the
+same address, still couldn't end the resumed row. Two downloads of
 the same address at once may be told apart wrongly. A download that ends
 with fewer bytes than promised is failed (D128, `end_state`); one whose
 connection was cut, where WebKit gives resume data, has already been made
@@ -1078,7 +1085,7 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
         })
         .with_download_completed_handler(move |url, _path, ok| {
             let mut running = end.running.borrow_mut();
-            let ends = |r: &Running| r.url == url && r.is_running() && wry_name(&r.download).is_some();
+            let ends = |r: &Running| r.url == url && matches!(r.phase, Phase::Running(_)) && wry_name(&r.download).is_some();
             let Some(i) = running.iter().position(ends) else { return };
             let r = running.remove(i);
             drop(running);
@@ -1092,12 +1099,12 @@ engine says it finished and, for a plain response, it has every byte the
 site promised; otherwise failed (D128). A resumed download's progress
 counts the bytes from before the pause too, as T13 saw it go on from
 where it paused (inferred from the shown sizes; WebKit doesn't say).
-`is_running` says whether the download is in its running phase.
+`is_running` says whether the download is running, of either kind.
 
 ```rust
 impl Running {
     fn is_running(&self) -> bool {
-        matches!(self.phase, Phase::Running(_))
+        matches!(self.phase, Phase::Running(_) | Phase::Resumed(_))
     }
 
     fn end_state(&self, ok: bool) -> DownloadState {
@@ -1116,9 +1123,12 @@ it with resume data, which WebKit hands back later; until then, and if it
 gives none, the download is reported paused, and stays so (resuming
 needs the data). `resume` asks the view that started the download to go
 on from the data, and the new `WKDownload` takes the old one's place,
-with the same delegate (the front piece the entry holds), and its
-progress followed; wry can't name it, so its end is the front piece's
-alone (`resumed_ended`). A download whose view has
+with the same delegate (the front piece the entry holds), its progress
+followed, running as resumed; wry can't name it, so its end is the front
+piece's alone (`resumed_ended`). That a resumed download has no name for
+wry is T13's finding, not documented: in a test-hooks build with a test
+log the block logs `download-resumed` with the name `wry_name` finds
+(`null` as expected), so the Mac run sees it. A download whose view has
 gone since it paused can't be resumed: WebKit resumes a download through
 a view, and the old download's view is then none, so Resume does nothing
 (unchecked on a Mac). A number not
@@ -1134,7 +1144,7 @@ and wry's end hook passes it over. `resume` finds the entry once, and
 reads its view and moves it to resuming under that one look; nothing it
 calls meanwhile calls back into the list. The block takes the entry's
 place only if the entry is still waiting for it (resuming), found once
-too, and makes it running. The only other case is a download cancelled
+too, and makes it running as resumed. The only other case is a download cancelled
 meanwhile, whose entry `cancel` has dropped, having reported it
 cancelled: the new download is then cancelled at once, given no delegate
 and reported nothing, so the list stays Cancelled and no download runs
@@ -1180,25 +1190,34 @@ A download WebKit ends early, its connection cut, comes with resume data
 when WebKit can go on with it (`download:didFailWithError:resumeData:`,
 which the front piece hears before wry does). Then it is never shown
 finished or failed, but paused, and Resume goes on from that data (D128).
-`interrupted` makes it so, for a running download only; it does nothing
-for one no longer followed (one we cancelled), one paused or resuming
-already (were WebKit to tell of a download we paused this way too, its
-data from the pause is kept), or one without resume data, when wry's end
-hook reports it failed.
+`interrupted` makes a running download so, of either kind, and reports
+it paused. A download we paused and WebKit hasn't yet given data for
+(paused, with none) is given this data instead, and nothing is reported,
+since it is shown paused already: WebKit may hand the pause's cancel
+block no data and tell of the data here (unchecked on a Mac which it
+does), and without it Resume would do nothing. It does nothing for one no
+longer followed (one we cancelled), one paused with its data or
+resuming already, or one without resume data, when wry's end hook reports
+it failed.
 
 ```rust
 impl Downloads {
     fn interrupted(&self, download: &WKDownload, data: Option<&NSData>) {
         let Some(data) = data.filter(|d| d.length() > 0) else { return };
-        let id = {
+        let cut = {
             let mut running = self.running.borrow_mut();
-            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download) && r.is_running()) else {
-                return;
+            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download)) else { return };
+            let cut = match r.phase {
+                Phase::Running(_) | Phase::Resumed(_) => Some(r.id),
+                Phase::Paused(None) => None,
+                Phase::Paused(Some(_)) | Phase::Resuming => return,
             };
             r.phase = Phase::Paused(Some(data.retain()));
-            r.id
+            cut
         };
-        (self.report)(id, DownloadEvent::State(DownloadState::Paused));
+        if let Some(id) = cut {
+            (self.report)(id, DownloadEvent::State(DownloadState::Paused));
+        }
     }
 }
 ```
@@ -1225,8 +1244,9 @@ impl Downloads {
             };
             let _: () = unsafe { msg_send![new, setDelegate: &*r.delegate] };
             let watch = me.watch_progress(id, new, r.plain);
-            (r.download, r.phase) = (new.retain(), Phase::Running(watch));
+            (r.download, r.phase) = (new.retain(), Phase::Resumed(watch));
             drop(running);
+            crate::testlog::event!("download-resumed", { "id": id, "wry-name": wry_name(new) });
             (me.report)(id, DownloadEvent::State(DownloadState::Running));
         });
         unsafe { webview.resumeDownloadFromResumeData_completionHandler(&data, &resumed) };
@@ -2256,8 +2276,10 @@ the box, take the keys and swallow every other event:
   `cancelOperation:` (Esc) is Cancel; an alert or a confirm has no field,
   so the panel takes the keyboard itself (`acceptsFirstResponder`) and
   reads Return (and the keypad's Enter) and Esc by their key codes. Tab
-  moves between the fields, in a ring (`nextKeyView`), and so stays in a
-  prompt's one field: it never leaves the dialog.
+  moves between the fields, in a ring (`nextKeyView`); a prompt's one
+  field is its own next view, so Tab is expected to stay in it, inside
+  the dialog (unchecked on a Mac: what AppKit's Tab does with a field
+  that is its own next key view).
 - Every other event the panel or its fields don't use is swallowed: a
   view passes an event it doesn't handle on to its superview, which here
   is the page's view, and the page would see it. So the panel answers
@@ -2656,8 +2678,8 @@ impl DialogPanel {
 `close` takes the panel off its view, with the page's gestures given back
 (`release_gestures`), and gives the keyboard back to the page if the
 panel had it (`focused`, read before anything was taken down). A panel
-already off its view is left as it is (by type: `settle` is only asked
-of a panel on its view).
+already off its view is left as it is: a check at run time that it has
+a `superview`, though `settle` is only asked of a panel on its view.
 
 ```rust
 impl DialogPanel {
@@ -2863,8 +2885,7 @@ bottom right OK, with Cancel to its left. The heading, the words and the
 fields are one list of rows, each of known height, placed from the top
 by one loop, `GAP` apart, with `PADDING` around them and above the
 buttons. None of the buttons is the default button (drawn in the accent
-colour): Return is read by the panel itself, and the box is drawn in
-greys and the system's plain controls only.
+colour): Return is read by the panel itself.
 
 ```rust
 const BOX_WIDTH: f64 = 360.0;
