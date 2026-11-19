@@ -3545,16 +3545,21 @@ kept credential failed (the server refused it: the password was changed,
 or the name has no access) is not answered from it: WebKit counts the
 failures (`previousFailureCount`) and proposes the credential that
 failed. Then the kept one is forgotten and the box is shown, the name
-filled in. A failure of another credential (one WebKit held for the view
+filled in. A failure that proposes no credential at all is taken the
+same way, since which credential failed can't be told: so a refusal can
+never be answered from the kept one twice in a row, and never loops. A
+failure that proposes another credential (one WebKit held for the view
 from before) is answered with the kept one, once: if that fails too, the
-next challenge proposes it, and the box comes.
+next challenge proposes it, and the box comes. A password typed in a box
+is kept as it is given, before the server has answered, so a wrong one
+is kept, refused, forgotten, and the box shows again.
 
 ```rust
 impl SignInKey {
     fn answer_from_kept(&self, challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLCredential>> {
         let kept = self.kept()?;
         let failed = challenge.previousFailureCount() > 0
-            && challenge.proposedCredential().is_some_and(|p| same_credential(&p, &kept));
+            && challenge.proposedCredential().is_none_or(|p| same_credential(&p, &kept));
         if failed {
             self.forget();
             return None;

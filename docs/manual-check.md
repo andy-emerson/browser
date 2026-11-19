@@ -290,9 +290,15 @@ cat > serve.py <<'EOF'
 #   /auth-image       a page behind it showing an image behind it too,
 #                     /auth-pixel.svg;
 #   /auth-fresh.svg?n=N  an image behind a sign-in box of its own for each
-#                     N (realm "Fresh N"), so that it always asks.
+#                     N (realm "Fresh N"), so that it always asks;
+#   /auth-strict      a page behind a sign-in box (realm "Strict pages")
+#                     that takes any name with the password `right` only,
+#                     until /auth-strict-change is opened, which makes it
+#                     take `changed` only (a password the server stops
+#                     taking).
 import base64, html, http.server, time, urllib.parse
 cut = set()
+strict = ["right"]
 class Handler(http.server.SimpleHTTPRequestHandler):
     def page(self, status, body, headers=()):
         self.send_response(status)
@@ -353,6 +359,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.download(f"cut-{n}.bin", 100_000, 10_000, 0.2, 20_000 if first else 100_000)
         elif url.path == "/named":
             self.download(query.get("name", ["named"])[0], 1000, 1000, 0, 1000)
+        elif url.path == "/auth-strict-change":
+            strict[0] = "changed"
+            self.page(200, b"<!doctype html><title>Changed</title><h1>/auth-strict now takes the password changed</h1>")
+        elif url.path == "/auth-strict":
+            auth = self.headers.get("Authorization", "")
+            given = base64.b64decode(auth[6:]).decode(errors="replace") if auth.startswith("Basic ") else ""
+            name, _, password = given.partition(":")
+            if password != strict[0]:
+                self.page(401, b"<!doctype html><title>Not signed in</title><h1>Not signed in</h1>",
+                          [("WWW-Authenticate", 'Basic realm="Strict pages"')])
+                return
+            self.page(200, f"<!doctype html><title>Signed in</title><h1>Signed in as {html.escape(name)}</h1>".encode())
         elif url.path in ("/auth", "/auth-image", "/auth-pixel.svg", "/auth-fresh.svg"):
             auth = self.headers.get("Authorization", "")
             fresh = url.path == "/auth-fresh.svg"
