@@ -65,8 +65,8 @@ The rules it implements:
   into the selected row puts it on the dropped page. The focus is runtime
   state only and is never saved (D38).
 - **New.** New makes a launcher in a new row after the last top-level row,
-  selects it, and focuses it (D118). The launcher is a page with no address
-  yet; from it the user makes the row a terminal, or types an address in
+  selects it, and focuses it (D118). The launcher is a page of the
+  launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
   the bar, which makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
   page, even a terminal, which then becomes a web page (D42). With none
@@ -93,15 +93,26 @@ traits.
 use serde::{Deserialize, Serialize};
 ```
 
-A page is a web page or a terminal. In the file, the kind is written in lower
-case.
+A page is a web page, a terminal or a launcher. In the file, the kind is
+written in lower case.
 
-The launcher New opens (D118) is not a kind of its own: it is a web page
-with no address yet, which is how the file has always held a page that was
-never given one (`kind = "page"`, `url = ""`). So the file's format is
-unchanged, and a launcher saved before the user chose stays a launcher when
-read again. Main shows our own view for it, not a web page (`main.md`,
-"The launcher").
+The launcher New opens (D118) is a kind of its own, as a terminal is, and
+nothing else is the launcher: a launcher is a page with no address, but a
+page with no address is not a launcher (UB-P1, as the Human ruled it on
+2026-11-19). A page another page opens with no address (`window.open()`,
+which WebKitGTK hands over with an empty URL) is a web page from the
+start. Main shows our own view for a launcher, not a web page (`main.md`,
+"The launcher"); choosing in it makes the page a web page or a terminal,
+keeping its id.
+
+This changed the file's format, to version 3 (see "The file"): a launcher
+is written `kind = "launcher"`. Before, in versions 1 and 2, a launcher
+was written as a web page with no address (`kind = "page"`, `url = ""`),
+so a file written then still reads its launchers back as launchers
+(`old_launchers`, under "Checks beyond the format"). In version 3 a web
+page with no address stays a web page. A browser built before the change
+refuses a version-3 file as a format version it doesn't know, and keeps
+the file aside (D31).
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +120,7 @@ read again. Main shows our own view for it, not a web page (`main.md`,
 pub enum Kind {
     Page,
     Terminal,
+    Launcher,
 }
 ```
 
@@ -139,15 +151,12 @@ pub struct Page {
 }
 ```
 
-`is_launcher` says whether a page is the launcher: a web page with no
-address. A page that has an address never loses it (`set_url`, under
-"Titles and URLs"), so a page that has shown anything is never taken for
-the launcher.
+`is_launcher` says whether a page is the launcher, by its kind alone.
 
 ```rust
 impl Page {
     pub fn is_launcher(&self) -> bool {
-        self.kind == Kind::Page && self.url.is_empty()
+        self.kind == Kind::Launcher
     }
 }
 ```
@@ -367,7 +376,7 @@ terminal (D118).
 ```rust
 impl Navigator {
     pub fn new_launcher(&mut self) -> String {
-        self.push(Kind::Page, "")
+        self.push(Kind::Launcher, "")
     }
 
     pub fn choose_terminal(&mut self, id: &str) -> bool {
@@ -427,8 +436,8 @@ impl Navigator {
 ```
 
 `dropped` opens what was dropped on the launcher `id` (D143): the first URL
-in the launcher's place, keeping its id and its place, as `typed` does
-over the launcher, and each of the others in a new single row of its own,
+in the launcher's place, which becomes a web page, keeping its id and its
+place, as `typed` does over the launcher, and each of the others in a new single row of its own,
 right after the launcher's row and in the order given, in the same folder.
 The new rows take their ids as `push` does, page first. The selection
 stays where it was, on the launcher's row if that was selected, so the
@@ -441,7 +450,10 @@ impl Navigator {
     pub fn dropped(&mut self, id: &str, urls: &[String]) -> bool {
         let Some((first, rest)) = urls.split_first() else { return false };
         match self.page_mut(id) {
-            Some(p) if p.is_launcher() => p.url = first.clone(),
+            Some(p) if p.is_launcher() => {
+                p.url = first.clone();
+                p.kind = Kind::Page;
+            }
             _ => return false,
         }
         let at = self.row_of(id).expect("the launcher's row exists");
@@ -638,8 +650,8 @@ pub const MAX_URL: usize = 8 * 1024;
 
 Both setters return whether anything changed, which main uses to know the
 pane needs its state again. An unknown id is no change. A URL over the limit is
-refused whole, not cut, and the page keeps its old one. So is an empty URL,
-so that a page with an address never becomes the launcher (`is_launcher`). A title is trimmed
+refused whole, not cut, and the page keeps its old one. So is an empty URL:
+a page that has an address keeps it. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
 changed only once, and one that is empty after trimming is ignored. Both
 find the page with an id, on either side of any row, with `page_mut`.
@@ -1410,8 +1422,8 @@ page reads (`assets/chrome/index.html`).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
   address to display.
-- `empty_page` is set when the focused page is the launcher (D118), an
-  empty new page, so the address field asks for an address.
+- `empty_page` is set when the focused page is the launcher (D118), so the
+  address field asks for an address.
 - `nothing_shown` is set when no row is selected, the empty view (D54): the
   address field asks for an address, with a hint.
 - `trusted` is the trust switch (D154), which the shield at the left end
@@ -1463,8 +1475,8 @@ pub struct PaneRow {
 ```
 
 A page has its id, its title, a `detail` line (the page's host, "Local
-file" for a `file:` page, "Empty" for any other page with no host, or
-"Terminal" for a terminal), and whether it is running, which the pane
+file" for a `file:` page, "Empty" for any other page with no host and for
+a launcher, or "Terminal" for a terminal), and whether it is running, which the pane
 shows as a dot.
 
 ```rust
@@ -1603,16 +1615,15 @@ impl Ui {
 ```
 
 What main reads of the focused page's view for the bar: the address to
-show (`ViewNavigator::shown`), whether it is loading, whether it was ever
-asked for an address, and whether back and forward are possible. With no
-web page focused, it is the default: nothing.
+show (`ViewNavigator::shown`), whether it is loading, and whether back and
+forward are possible. With no web page focused, it is the default:
+nothing.
 
 ```rust
 #[derive(Default)]
 pub struct BarPage {
     pub url: String,
     pub loading: bool,
-    pub requested: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
 }
@@ -1625,10 +1636,12 @@ sent again. A notice is always sent, so
 the same notice twice still shows. The address is split for display by
 `display`. Two states are for when there is no address to show:
 
-- `empty_page`: the focused page is an empty new page, the launcher
-  (D118). It has no address, isn't loading, and was never asked for one.
-  The bar then opens its address field, ready for typing, and main gives
-  the bar the keyboard, so typing needs no click.
+- `empty_page`: the focused page is the launcher (D118), as its kind says
+  (`Page::is_launcher`), whatever the view reports: a launcher has no web
+  view, and a web page with no address yet (one a page opened with
+  `window.open()`) is not the launcher. The bar then opens its address
+  field, ready for typing, and main gives the bar the keyboard, so typing
+  needs no click.
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
 
@@ -1636,7 +1649,8 @@ the same notice twice still shows. The address is split for display by
 selected, and its pages; and the pane's notice. Each page has its title, a
 detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
-"Empty" for any other page with no host; or "Terminal") and whether it
+"Empty" for any other page with no host, and for a launcher, as before it
+had a kind of its own; or "Terminal") and whether it
 has a running view, which only main knows (`running`).
 
 ```rust
@@ -1645,7 +1659,7 @@ impl Ui {
         let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
         let nothing_shown = self.rows.selected().is_none();
         let state = ChromeState {
-            empty_page: !terminal && !nothing_shown && page.url.is_empty() && !page.loading && !page.requested,
+            empty_page: self.rows.focused_page().is_some_and(Page::is_launcher),
             display: display(&page.url),
             url: page.url,
             loading: page.loading,
@@ -1670,6 +1684,7 @@ impl Ui {
             title: p.title.clone(),
             detail: match p.kind {
                 Kind::Terminal => "Terminal".to_string(),
+                Kind::Launcher => "Empty".to_string(),
                 Kind::Page => match Url::parse(&p.url) {
                     Ok(u) if u.scheme() == "file" => "Local file".to_string(),
                     Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
@@ -2033,16 +2048,20 @@ impl ViewNavigator {
 
 ## The file
 
-The rows are saved as `navigator.toml`, version 2 (D44): a `version`, then
-one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
-`left` page and an optional `right` page, a page being an `id`, a `title`, a
-`url` and a `kind` (`page` or `terminal`). The selection, the focus and the
+The rows are saved as `navigator.toml`, version 3: a `version`, then one
+`[[row]]` table per row, in order, each with an `id`, a `folder`, a `left`
+page and an optional `right` page, a page being an `id`, a `title`, a
+`url` and a `kind` (`page`, `terminal` or `launcher`). Version 3 is
+version 2 (D44) with the launcher's own kind (UB-P1): a version-2 file,
+which held a launcher as a web page with no address, is read as such
+(`old_launchers`, below), and a browser built before version 3 refuses a
+version-3 file as a format version it doesn't know. The selection, the focus and the
 divider are not saved, so the file changes only when the rows do.
 
 A version-1 file (D31), from before M3, is read as one row per entry, the
 entry becoming the row's left page, with the entry's folder as the row's,
-and the rows put in the navigator's order (`from_rows`), as a version-2
-file's are. Each converted row gets a fresh id. Nothing writes version 1 any more.
+and the rows put in the navigator's order (`from_rows`), as a version-2 or
+version-3 file's are. Each converted row gets a fresh id. Nothing writes version 1 any more.
 
 A file's rows may be in another order than the navigator's: one written by
 hand (G15), or by a build from before that order, may interleave folders.
@@ -2057,13 +2076,13 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written, and the only one besides version 1 that is read.
+The version written. Versions 1 and 2 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 ```
 
-`to_toml` writes version 2, version first, and only the rows. The data is
+`to_toml` writes version 3, version first, and only the rows. The data is
 only strings and an enum, so the `expect` treats a failure as a bug.
 
 ```rust
@@ -2075,28 +2094,31 @@ impl Navigator {
 ```
 
 `from_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know. A version-2 file has
-every id checked, row or page. `from_rows` leaves nothing selected, and
+format, and refuses any version it doesn't know. A version-2 or version-3
+file has every id checked, row or page. `from_rows` leaves nothing selected, and
 `continues` checks last that the navigator can make new ids. A version-1
 file has its page ids checked, and gives the converted rows their ids only
 after `from_rows` has counted the page ids, so a row's new id is no
 page's. `continues` checks the navigator last, so the converted rows' ids
-count too.
+count too. A version-1 or version-2 file's rows have an old launcher read
+as the launcher (`old_launchers`) before `from_rows` takes them; a
+version-3 file's are read as written.
 
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => Navigator::from_version_1(text),
-            FORMAT_VERSION => Navigator::from_version_2(text),
+            2 => Navigator::from_rows_file(text, old_launchers),
+            FORMAT_VERSION => Navigator::from_rows_file(text, |rows| rows),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_version_2(text: &str) -> Result<Navigator, Damaged> {
+    fn from_rows_file(text: &str, read: fn(Vec<Row>) -> Vec<Row>) -> Result<Navigator, Damaged> {
         let file: File = toml::from_str(text).map_err(damaged)?;
         check_ids(file.rows.iter().flat_map(Row::ids))?;
-        continues(Navigator::from_rows(file.rows))
+        continues(Navigator::from_rows(read(file.rows)))
     }
 
     fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
@@ -2110,7 +2132,7 @@ impl Navigator {
             })
             .collect();
         check_ids(rows.iter().map(|r| &r.left.id))?;
-        let mut n = Navigator::from_rows(rows);
+        let mut n = Navigator::from_rows(old_launchers(rows));
         for i in 0..n.rows.len() {
             n.rows[i].id = n.new_id();
         }
@@ -2130,8 +2152,9 @@ struct Version {
 }
 ```
 
-A version-2 file is the version and the rows, each written as a `[[row]]`
-table; unknown top-level keys are refused.
+A version-2 or version-3 file is the version and the rows, each written as
+a `[[row]]` table; unknown top-level keys are refused. The two differ only
+in how a launcher is held (`old_launchers`).
 
 ```rust
 #[derive(Serialize, Deserialize)]
@@ -2220,6 +2243,28 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
         return Err(Damaged(format!("id e{} leaves no room for new ids", next - 1)));
     }
     Ok(n)
+}
+```
+
+`old_launchers` reads a launcher written before the launcher had a kind of
+its own (see "Pages and rows"): in a version-1 or version-2 file, a web
+page with no address, either side of a row, is read as the launcher, so a
+file written then keeps its launchers, and the next save that writes
+anything writes them with their kind, in version 3. It is never applied to
+version 3, where a web page with no address is one a page opened with
+none (`window.open()`), saved before its first commit (main saves when its
+row is made), and stays a web page.
+
+```rust
+fn old_launchers(mut rows: Vec<Row>) -> Vec<Row> {
+    for r in &mut rows {
+        for p in std::iter::once(&mut r.left).chain(r.right.as_mut()) {
+            if p.kind == Kind::Page && p.url.is_empty() {
+                p.kind = Kind::Launcher;
+            }
+        }
+    }
+    rows
 }
 ```
 
