@@ -65,8 +65,8 @@ The rules it implements:
   into the selected row puts it on the dropped page. The focus is runtime
   state only and is never saved (D38).
 - **New.** New makes a launcher in a new row after the last top-level row,
-  selects it, and focuses it (D118). The launcher is a page with no address
-  yet; from it the user makes the row a terminal, or types an address in
+  selects it, and focuses it (D118). The launcher is a page of the
+  launcher's kind, with no address; from it the user makes the row a terminal, or types an address in
   the bar, which makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
   page, even a terminal, which then becomes a web page (D42). With none
@@ -105,14 +105,14 @@ start. Main shows our own view for a launcher, not a web page (`main.md`,
 "The launcher"); choosing in it makes the page a web page or a terminal,
 keeping its id.
 
-This changed the file's format: a launcher is written `kind = "launcher"`.
-Before, a launcher was written as a web page with no address
-(`kind = "page"`, `url = ""`), so a file written then still reads its
-launchers back as launchers (`old_launchers`, under "Checks beyond the
-format").
-A browser built before the change refuses a file holding the new kind,
-as it refuses any value its format doesn't define, and keeps the file
-aside as damaged (D31).
+This changed the file's format, to version 3 (see "The file"): a launcher
+is written `kind = "launcher"`. Before, in versions 1 and 2, a launcher
+was written as a web page with no address (`kind = "page"`, `url = ""`),
+so a file written then still reads its launchers back as launchers
+(`old_launchers`, under "Checks beyond the format"). In version 3 a web
+page with no address stays a web page. A browser built before the change
+refuses a version-3 file as a format version it doesn't know, and keeps
+the file aside (D31).
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -651,10 +651,7 @@ pub const MAX_URL: usize = 8 * 1024;
 Both setters return whether anything changed, which main uses to know the
 pane needs its state again. An unknown id is no change. A URL over the limit is
 refused whole, not cut, and the page keeps its old one. So is an empty URL:
-a page that has an address keeps it, and a file written before the launcher
-had its own kind reads a web page with no address as the launcher
-(`old_launchers`), so a page saved with its address emptied would come back
-a launcher. A title is trimmed
+a page that has an address keeps it. A title is trimmed
 and cut before it is compared, so a long title that keeps arriving counts as
 changed only once, and one that is empty after trimming is ignored. Both
 find the page with an id, on either side of any row, with `page_mut`.
@@ -2051,16 +2048,20 @@ impl ViewNavigator {
 
 ## The file
 
-The rows are saved as `navigator.toml`, version 2 (D44): a `version`, then
-one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
-`left` page and an optional `right` page, a page being an `id`, a `title`, a
-`url` and a `kind` (`page` or `terminal`). The selection, the focus and the
+The rows are saved as `navigator.toml`, version 3: a `version`, then one
+`[[row]]` table per row, in order, each with an `id`, a `folder`, a `left`
+page and an optional `right` page, a page being an `id`, a `title`, a
+`url` and a `kind` (`page`, `terminal` or `launcher`). Version 3 is
+version 2 (D44) with the launcher's own kind (UB-P1): a version-2 file,
+which held a launcher as a web page with no address, is read as such
+(`old_launchers`, below), and a browser built before version 3 refuses a
+version-3 file as a format version it doesn't know. The selection, the focus and the
 divider are not saved, so the file changes only when the rows do.
 
 A version-1 file (D31), from before M3, is read as one row per entry, the
 entry becoming the row's left page, with the entry's folder as the row's,
-and the rows put in the navigator's order (`from_rows`), as a version-2
-file's are. Each converted row gets a fresh id. Nothing writes version 1 any more.
+and the rows put in the navigator's order (`from_rows`), as a version-2 or
+version-3 file's are. Each converted row gets a fresh id. Nothing writes version 1 any more.
 
 A file's rows may be in another order than the navigator's: one written by
 hand (G15), or by a build from before that order, may interleave folders.
@@ -2075,13 +2076,13 @@ below, keeps it aside (D31).
 pub struct Damaged(pub String);
 ```
 
-The version written, and the only one besides version 1 that is read.
+The version written. Versions 1 and 2 are read too.
 
 ```rust
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 ```
 
-`to_toml` writes version 2, version first, and only the rows. The data is
+`to_toml` writes version 3, version first, and only the rows. The data is
 only strings and an enum, so the `expect` treats a failure as a bug.
 
 ```rust
@@ -2093,29 +2094,31 @@ impl Navigator {
 ```
 
 `from_toml` reads the version first, ignoring the rest, to choose the
-format, and refuses any version it doesn't know. A version-2 file has
-every id checked, row or page. `from_rows` leaves nothing selected, and
+format, and refuses any version it doesn't know. A version-2 or version-3
+file has every id checked, row or page. `from_rows` leaves nothing selected, and
 `continues` checks last that the navigator can make new ids. A version-1
 file has its page ids checked, and gives the converted rows their ids only
 after `from_rows` has counted the page ids, so a row's new id is no
 page's. `continues` checks the navigator last, so the converted rows' ids
-count too. Either version's rows have an old launcher read as the launcher
-(`old_launchers`) before `from_rows` takes them.
+count too. A version-1 or version-2 file's rows have an old launcher read
+as the launcher (`old_launchers`) before `from_rows` takes them; a
+version-3 file's are read as written.
 
 ```rust
 impl Navigator {
     pub fn from_toml(text: &str) -> Result<Navigator, Damaged> {
         match toml::from_str::<Version>(text).map_err(damaged)?.version {
             1 => Navigator::from_version_1(text),
-            FORMAT_VERSION => Navigator::from_version_2(text),
+            2 => Navigator::from_rows_file(text, old_launchers),
+            FORMAT_VERSION => Navigator::from_rows_file(text, |rows| rows),
             v => Err(Damaged(format!("unknown format version {v}"))),
         }
     }
 
-    fn from_version_2(text: &str) -> Result<Navigator, Damaged> {
+    fn from_rows_file(text: &str, read: fn(Vec<Row>) -> Vec<Row>) -> Result<Navigator, Damaged> {
         let file: File = toml::from_str(text).map_err(damaged)?;
         check_ids(file.rows.iter().flat_map(Row::ids))?;
-        continues(Navigator::from_rows(old_launchers(file.rows)))
+        continues(Navigator::from_rows(read(file.rows)))
     }
 
     fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
@@ -2149,8 +2152,9 @@ struct Version {
 }
 ```
 
-A version-2 file is the version and the rows, each written as a `[[row]]`
-table; unknown top-level keys are refused.
+A version-2 or version-3 file is the version and the rows, each written as
+a `[[row]]` table; unknown top-level keys are refused. The two differ only
+in how a launcher is held (`old_launchers`).
 
 ```rust
 #[derive(Serialize, Deserialize)]
@@ -2243,14 +2247,13 @@ fn continues(n: Navigator) -> Result<Navigator, Damaged> {
 ```
 
 `old_launchers` reads a launcher written before the launcher had a kind of
-its own (see "Pages and rows"): a web page with no address, either side of
-a row, in a version-2 file or a version-1 one, is read as the launcher, so
-a file written then keeps its launchers, and the next save writes them
-with their kind. The browser never saves a web page with no address of its
-own making except one a page opened with none that hasn't committed yet
-(`window.open()`, before its first commit): if that is saved, it too reads
-back as a launcher. The file can't tell the two apart, and the reading
-doesn't try.
+its own (see "Pages and rows"): in a version-1 or version-2 file, a web
+page with no address, either side of a row, is read as the launcher, so a
+file written then keeps its launchers, and the next save that writes
+anything writes them with their kind, in version 3. It is never applied to
+version 3, where a web page with no address is one a page opened with
+none (`window.open()`), saved before its first commit (main saves when its
+row is made), and stays a web page.
 
 ```rust
 fn old_launchers(mut rows: Vec<Row>) -> Vec<Row> {

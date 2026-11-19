@@ -551,11 +551,12 @@ A page another page opened with no address (`window.open()`; WebKitGTK
 hands its row an empty URL) is a web page from the start, not the
 launcher: it can't be made a terminal and takes no drop, and its row is
 left as it was. This fails if the launcher is told by a page having no
-address rather than by its kind (UB-P1). Saved before its first commit, it
-is written as a web page with no address, which is how a file from before
-the launcher's kind held a launcher, so it reads back as the launcher
-(`old_launchers`): the file can't tell the two apart. That is checked here
-too, as the known cost of reading old files' launchers.
+address rather than by its kind (UB-P1). Its row is saved before its
+first commit (main saves when the row is made), as a web page with no
+address, in version 3, and it reads back as that web page, not as the
+launcher: only a version-1 or version-2 file holds a launcher that way
+(`old_launchers`). This fails too if the old files' rule is applied to the
+file the browser writes now.
 
 ```rust
 #[test]
@@ -571,8 +572,11 @@ fn a_page_opened_with_no_address_is_not_the_launcher() {
     assert!(!n.choose_terminal(&id));
     assert!(!n.dropped(&id, &["file:///a.html".to_string()]));
     assert_eq!(n.rows(), before.as_slice());
-    assert!(n.to_toml().contains("url = \"\"\nkind = \"page\""), "written as a web page\n{}", n.to_toml());
-    assert!(reload(&n).page(&id).unwrap().is_launcher(), "read back as the launcher");
+    let text = n.to_toml();
+    assert!(text.starts_with("version = 3\n") && text.contains("url = \"\"\nkind = \"page\""), "written as a web page\n{text}");
+    let again = reload(&n);
+    assert_eq!(again.page(&id), Some(&born), "read back as the web page it was");
+    assert_eq!(again.to_toml(), text);
 }
 ```
 
@@ -720,8 +724,8 @@ fn a_new_top_level_row_goes_after_the_last_top_level_row() {
 A file whose rows interleave folders (one written by hand, G15, or by a
 build before this order) is read in that order: its top-level rows first,
 then each folder's, in the order each folder first appears, each group in
-the file's order. The next save writes them so. This holds for version 2
-and for a converted version-1 file. This fails if the rows are read in
+the file's order. The next save writes them so. This holds for the
+version written (3) and for a converted version-1 file. This fails if the rows are read in
 the file's order, as they were before PN19, which the pane then draws in
 another.
 
@@ -739,7 +743,7 @@ fn rows_that_interleave_folders_are_read_grouped() {
     let text = toml::to_string(&File { version: FORMAT_VERSION, rows: interleaved.clone() }).unwrap();
     let n = Navigator::from_toml(&text).unwrap();
     assert_eq!(row_ids(&n), ["e1", "e5", "e12", "e3", "e10", "e7"]);
-    assert_grouped(&n, "version 2");
+    assert_grouped(&n, "version 3");
     let by_id = |id: &str| interleaved.iter().find(|r| r.id == id).unwrap().clone();
     for r in n.rows() {
         assert_eq!(*r, by_id(&r.id), "row {} is read whole", r.id);
@@ -1565,10 +1569,8 @@ fn set_url_refuses_a_url_over_the_limit_whole() {
 }
 ```
 
-An empty URL is refused, and the page keeps its address, so a page saved
-after it can't read back as the launcher, as an old file's page with no
-address does (`old_launchers`). This fails if `set_url` lets a page's
-address be emptied.
+An empty URL is refused, and the page keeps its address. This fails if
+`set_url` lets a page's address be emptied.
 
 ```rust
 #[test]
@@ -3305,7 +3307,7 @@ fn the_address_shown_is_the_committed_page_or_its_own_change() {
 
 ## The file
 
-These tests check `navigator.toml` version 2 (D44): the rows survive the
+These tests check `navigator.toml` version 3 (D44, UB-P1): the rows survive the
 file, nothing else is written, a version-1 file is converted, a damaged file
 is reported, ids made after loading are new, and the file's text changes
 exactly when the rows do. Last, `NavigatorFile` reads and saves the file in
@@ -3361,20 +3363,20 @@ fn all_ids(n: &Navigator) -> HashSet<String> {
 
 `random_op` applies one random operation, drawn from every operation the
 model has, with ids picked from the current rows or unknown. Typed URLs
-(`URLS`) include text that TOML has to escape. They hold no empty URL: a
-web page with no address is the one page the file doesn't carry whole,
-since it reads back as the launcher (`old_launchers`; checked in
-`a_page_opened_with_no_address_is_not_the_launcher`), and main never
-types one (`ui::normalize_input` refuses blank text). As in the
-invariants test, the list is kept from growing past 12 rows by closing.
+(`URLS`) include text that TOML has to escape, and an empty URL: a web
+page with no address, as a pop-up's is before its first commit, must
+survive the file as a web page, not come back a launcher (version 3). As
+in the invariants test, the list is kept from growing past 12 rows by
+closing.
 
 ```rust
-const URLS: [&str; 5] = [
+const URLS: [&str; 6] = [
     "https://r.example/",
     "https://x/\"quoted\"\\back",
     "https://x/[[row]]",
     "line\nbreak",
     "https://x/\u{202e}rtl'''",
+    "",
 ];
 ```
 
@@ -3444,7 +3446,7 @@ fn hand_made_rows_survive_the_file() {
 }
 ```
 
-The launcher is written with its own kind (UB-P1): a version-2 row whose
+The launcher is written with its own kind (UB-P1): a version-3 row whose
 page is `kind = "launcher"` with an empty `url` and `title`, and it reads
 back as the launcher. This fails if the launcher is written as a web page,
 or with any other key or value.
@@ -3457,38 +3459,46 @@ fn the_launcher_is_written_with_its_own_kind() {
     let row = n.selected().unwrap().to_string();
     let text = n.to_toml();
     let want = format!(
-        "version = 2\n\n[[row]]\nid = \"{row}\"\nfolder = \"\"\n\n[row.left]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
+        "version = 3\n\n[[row]]\nid = \"{row}\"\nfolder = \"\"\n\n[row.left]\nid = \"{id}\"\ntitle = \"\"\nurl = \"\"\nkind = \"launcher\"\n"
     );
     assert_eq!(text, want);
     assert!(reload(&n).page(&id).unwrap().is_launcher());
 }
 ```
 
-A file written before the launcher had a kind of its own held it as a web
-page with no address: `kind = "page"` with an empty `url`. Such a row
-still reads as the launcher, in a version-2 file and in a version-1 file
-alike, and is written back with the launcher's kind; a page row with an
-address, read beside it, stays a web page. This fails if an old file's
-launcher reads back as a web page with no address, or if the rule takes a
-page that has an address.
+A file written before the launcher had a kind of its own, version 1 or 2,
+held it as a web page with no address: `kind = "page"` with an empty
+`url`. Such a page still reads as the launcher, on either side of a
+version-2 row and in a version-1 file alike, and is written back, in
+version 3, with the launcher's kind; a page with an address, read beside
+it, stays a web page. This fails if an old file's launcher reads back as a
+web page with no address, if a right-hand page is left out, or if the rule
+takes a page that has an address.
 
 ```rust
 #[test]
 fn an_old_files_page_with_no_address_reads_as_the_launcher() {
+    let no_address = |table: &str, id: &str| page_toml(table, id, "page").replace(&format!("url = \"https://{id}.example/\""), "url = \"\"");
     let v2 = format!(
-        "version = 2\n{}{}{}{}",
+        "version = 2\n{}{}{}{}{}{}",
         row_toml("e1"),
-        page_toml("row.left", "e2", "page").replace("url = \"https://e2.example/\"", "url = \"\""),
+        no_address("row.left", "e2"),
         row_toml("e3"),
         page_toml("row.left", "e4", "page"),
+        row_toml("e5"),
+        page_toml("row.left", "e6", "page") + &no_address("row.right", "e7"),
     );
-    assert!(v2.contains("url = \"\""), "control: the old launcher's row has no address\n{v2}");
+    assert_eq!(v2.matches("url = \"\"").count(), 2, "control: the old launchers have no address\n{v2}");
     let n = Navigator::from_toml(&v2).unwrap_or_else(|d| panic!("{d:?}\n{v2}"));
     assert!(n.page("e2").unwrap().is_launcher(), "the old launcher");
+    assert!(n.page("e7").unwrap().is_launcher(), "the old launcher on a row's right");
     assert!(!n.page("e4").unwrap().is_launcher(), "a page with an address");
+    assert!(!n.page("e6").unwrap().is_launcher(), "a page with an address, beside an old launcher");
     let text = n.to_toml();
-    assert_eq!(text.matches("kind = \"launcher\"").count(), 1, "written back with its own kind\n{text}");
-    assert!(Navigator::from_toml(&text).unwrap().page("e2").unwrap().is_launcher());
+    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert_eq!(text.matches("kind = \"launcher\"").count(), 2, "written back with their own kind\n{text}");
+    let again = Navigator::from_toml(&text).unwrap();
+    assert!(again.page("e2").unwrap().is_launcher() && again.page("e7").unwrap().is_launcher());
 
     let v1 = "version = 1\n[[entry]]\nid = \"e1\"\ntitle = \"\"\nkind = \"page\"\n\
               [[entry]]\nid = \"e2\"\ntitle = \"x\"\nurl = \"https://x.example/\"\nkind = \"page\"\n";
@@ -3543,9 +3553,47 @@ fn rows_made_by_random_operations_survive_the_file() {
 }
 ```
 
+In version 3 a web page with no address is a web page. Pop-ups' rows
+saved before their first commit (`window.open()`), one on a row's left and
+one on a row's right beside a page with an address, read back as written,
+kind and all, and write the same text again; so does a hand-written
+version-3 row holding one. This fails if the old files' rule
+(`old_launchers`) is applied to version 3.
+
+```rust
+#[test]
+fn a_version_3_page_with_no_address_stays_a_page() {
+    let mut n = Navigator::new();
+    let opener = n.typed("https://a.example/");
+    let opener_row = n.selected().unwrap().to_string();
+    let (left, right) = (n.ids().take(), n.ids().take());
+    assert!(n.open_after(&opener, left.clone(), ""));
+    assert!(n.open_after(&opener, right.clone(), ""));
+    assert!(n.pair(&right, &opener_row, Side::Right));
+    let text = n.to_toml();
+    assert!(text.starts_with("version = 3\n"), "{text}");
+    assert_eq!(text.matches("url = \"\"\nkind = \"page\"").count(), 2, "control: both written as web pages\n{text}");
+    let again = reload(&n);
+    assert_eq!(again.rows(), n.rows(), "read back as written");
+    for id in [&left, &right] {
+        assert!(!again.page(id).unwrap().is_launcher(), "{id}");
+    }
+    assert_eq!(again.to_toml(), text);
+
+    let by_hand = format!(
+        "version = 3\n{}{}",
+        row_toml("e1"),
+        page_toml("row.left", "e2", "page").replace("url = \"https://e2.example/\"", "url = \"\""),
+    );
+    let n = Navigator::from_toml(&by_hand).unwrap_or_else(|d| panic!("{d:?}\n{by_hand}"));
+    assert_eq!(n.page("e2").map(|p| (p.kind, p.url.as_str())), Some((Kind::Page, "")));
+}
+```
+
+
 ### Nothing else is written
 
-`assert_only_rows` checks that a file's text is version 2, first, and holds
+`assert_only_rows` checks that a file's text is version 3, first, and holds
 only the keys D44 names: `version` and `row` at the top, `id`, `folder`,
 `left` and `right` in a row, and `id`, `title`, `url` and `kind` in a page.
 It reads the text as TOML, so it doesn't depend on how the writer lays it
@@ -3553,7 +3601,7 @@ out. The conversion tests below use it.
 
 ```rust
 fn assert_only_rows(text: &str) {
-    assert!(text.starts_with("version = 2\n"), "{text}");
+    assert!(text.starts_with("version = 3\n"), "{text}");
     let file: toml::Table = toml::from_str(text).unwrap();
     let only = |t: &toml::Table, allowed: &[&str], required: &[&str], what: &str| {
         for k in t.keys() {
@@ -3564,7 +3612,7 @@ fn assert_only_rows(text: &str) {
         }
     };
     only(&file, &["version", "row"], &["version"], "the file");
-    assert_eq!(file["version"].as_integer(), Some(2));
+    assert_eq!(file["version"].as_integer(), Some(3));
     let Some(rows) = file.get("row") else { return };
     for r in rows.as_array().expect("row is an array") {
         let r = r.as_table().expect("a row is a table");
@@ -3654,13 +3702,13 @@ fn converted_rows_get_fresh_ids() {
 }
 ```
 
-Saving a converted file writes version 2, which reads back to the same rows,
+Saving a converted file writes version 3, which reads back to the same rows,
 row ids included, and writes the same text again. This fails if a converted
 navigator is written in any other form.
 
 ```rust
 #[test]
-fn a_converted_file_is_saved_as_version_2() {
+fn a_converted_file_is_saved_as_version_3() {
     let n = Navigator::from_toml(VERSION_1).unwrap();
     let text = n.to_toml();
     assert_only_rows(&text);
@@ -3770,7 +3818,7 @@ fn damaged_files_are_reported() {
         ("not TOML", "not toml at all [".into()),
         ("broken table", v2("[[row]\nid = \"e1\"\n".into())),
         ("empty text", String::new()),
-        ("version 3", v2(String::new()).replace("version = 2", "version = 3")),
+        ("version 4", v2(String::new()).replace("version = 2", "version = 4")),
         ("version 0", "version = 0".into()),
         ("version -1", "version = -1".into()),
         ("version as text", "version = \"2\"".into()),
@@ -3989,7 +4037,7 @@ fn every_file_that_loads_can_save_its_first_new_row() {
         let row = n.selected().unwrap().to_string();
         assert!(valid_id(&page) && valid_id(&row), "new row {row:?} with page {page:?} from\n{text}");
         let saved = n.to_toml();
-        assert!(saved.starts_with("version = 2"), "the navigator saves:\n{saved}");
+        assert!(saved.starts_with("version = 3"), "the navigator saves:\n{saved}");
         // The accepted limit: a row that takes the last valid id leaves a
         // file with no room for another row.
         if row == "e999999999" || page == "e999999999" {
