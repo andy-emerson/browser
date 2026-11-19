@@ -2126,9 +2126,12 @@ inside a living view is a newer set of lists, swapped into every living
 untrusted view (`refresh_blocking`, under "Block lists").
 
 So `toggle_trust` flips the switch, logs it, and ends every web page:
-each web page's view is dropped (`stop`), and from then on the page sends
-nothing (the `trust-switch-loads` scenario: no listed request of a
-running page reaches the server after its view is dropped, and a page
+each web page is ended in the engine at once (`wrapper::end_page`; on
+Linux its web process is ended, since a dropped view's page runs on until
+its process handles the close; on macOS WebKit has no public call for it,
+see `macos.md`), its view is dropped (`stop`), and from then on the page
+asks for nothing (the `trust-switch-loads` scenario: no listed request a
+running page asks for after its view is dropped reaches the server, and a page
 mid-load at the flip sends none), and the event loop's `apply` gives each page on screen a new
 view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
@@ -2149,6 +2152,11 @@ impl Browser {
         self.take_born();
         let pages: Vec<String> =
             self.running.iter().filter(|(_, r)| matches!(r, Running::Page(_))).map(|(id, _)| id.clone()).collect();
+        for id in &pages {
+            if let Some(Running::Page(p)) = self.running.get(id) {
+                wrapper::end_page(&p.view);
+            }
+        }
         for id in pages {
             self.stop(&id);
         }

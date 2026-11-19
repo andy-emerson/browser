@@ -9211,18 +9211,26 @@ def scenario_trust_switch():
           and trust_files(data) == ["trust.toml"], trust_files(data))
 
 
-def pair_page_url(origin, tag, open_url=""):
+def pair_page_url(origin, tag, open_url="", every=None):
     from urllib.parse import quote
-    return f"{origin}/pair-page?tag={tag}" + (f"&open={quote(open_url, safe='')}" if open_url else "")
+    return (f"{origin}/pair-page?tag={tag}" + (f"&open={quote(open_url, safe='')}" if open_url else "")
+            + (f"&every={every}" if every else ""))
 
 
-def pair_requests(kind, tag, after=0.0, before=None):
+def pair_requests(kind, tag, after=0.0, before=None, asked_after=None):
     """The server's log entries (time, n) of a pair page's `kind` ("listed",
     the tracker, or "unlisted") requests for the page tagged `tag`, between
-    `after` and `before`."""
+    `after` and `before`; with `asked_after`, only those the page asked for
+    at or after that time, by its own clock (&at=, ms)."""
     path = {"listed": "/sub/ub-listed-tracker.json", "unlisted": "/sub/ub-unlisted.png"}[kind] + f"?tag={tag}&n="
-    return [(e["t"], int(e["path"][len(path):] or 0)) for e in server_log() if e["path"].startswith(path)
-            and e["t"] >= after and (before is None or e["t"] < before)]
+    out = []
+    for e in server_log():
+        if not (e["path"].startswith(path) and e["t"] >= after and (before is None or e["t"] < before)):
+            continue
+        n, _, rest = e["path"][len(path):].partition("&at=")
+        if asked_after is None or (rest and int(rest) / 1000 >= asked_after):
+            out.append((e["t"], int(n or 0)))
+    return out
 
 
 def held_page_url(origin, tag, gate):
@@ -9317,10 +9325,18 @@ def scenario_trust_switch_loads():
     """D154: flipping the switch ends every web page, whatever it is doing.
 
     Part 1, a running page: trusted, a /pair-page (public.test, e1), which
-    asks for a listed tracker every 100 ms, reaches the server with them.
+    asks for a listed tracker every 25 ms, reaches the server with them.
     Flipped to untrusted, the old page's view is dropped: from then on (its
-    entry-stopped) no listed request of that page reaches the server; the
-    page loads again and runs blocked.
+    entry-stopped) the page asks for nothing, so no listed request it asked
+    for from then on reaches the server; the page loads again and runs
+    blocked. Requests are judged by when the page asked for them, by its own
+    clock (&at=): a keepalive request asked for just before the drop, under
+    the old setting, is still in flight then and reaches the server after
+    (T19's measurement: up to some 50 ms later, under load), and isn't
+    one sent after the flip. With a page that runs on after its view is
+    dropped, the requests it asks for in that time are (T19: in 20 flips of
+    a page asking every 5 ms, 31 asked for up to 53 ms after the drop, in 9
+    of them; none once its web process is ended first).
 
     Part 2, a page mid-load: trusted, a /held-page is typed into e1 (its
     response answered, its body held, so it hasn't committed). Flipped to
@@ -9346,7 +9362,7 @@ def scenario_trust_switch_loads():
             if not flip(st, True):
                 return
             # Part 1.
-            t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(PUBLIC_ORIGIN, "m1")})
+            t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(PUBLIC_ORIGIN, "m1", every=25)})
             first = t and wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=m1&"),
                                       "the trusted page's listed requests to reach the server", after=t["t"])
             if not first:
@@ -9361,9 +9377,10 @@ def scenario_trust_switch_loads():
             if not (stopped and again):
                 return
             s["stopped"] = stopped["t"]
-            watch_on(again["t"], 1.5)  # fifteen of the new page's rounds, and the old one's had it gone on
+            watch_on(again["t"], 1.5)  # sixty of the new page's rounds, and the old one's had it gone on
             s["end 1"] = time.time()
-            s["m1 listed after"] = pair_requests("listed", "m1", after=stopped["t"])
+            s["m1 listed after"] = pair_requests("listed", "m1", after=stopped["t"], asked_after=stopped["t"])
+            s["m1 listed in flight"] = pair_requests("listed", "m1", after=stopped["t"])
             s["m1 unlisted after"] = pair_requests("unlisted", "m1", after=again["t"])
             # Part 2.
             if not flip(st, True):
@@ -9405,8 +9422,9 @@ def scenario_trust_switch_loads():
     st_t = s.get("stopped")
     late = s.get("m1 listed after")
     check(f"{label}: flipped to untrusted, the running page's view is dropped (entry-stopped)", bool(st_t), sorted(s))
-    check(f"{label}: ... from then on, none of its listed requests reaches the server (it sends nothing more under "
-          "the old setting; the page loaded again is blocked)", bool(st_t) and late == [], (late or [])[:5])
+    check(f"{label}: ... from then on, none of its listed requests reaches the server (it asks for nothing more "
+          "under the old setting; the page loaded again is blocked)", bool(st_t) and late == [],
+          ((late or [])[:5], len(s.get("m1 listed in flight") or []), "reached after the drop in all"))
     check(f"{label}: ... and the page, loaded again, runs (its unlisted requests reach the server)",
           bool(s.get("m1 unlisted after")), len(s.get("m1 unlisted after") or []))
     check(f"{label}: control: the held page was answered and not committed when the switch flipped",

@@ -1516,6 +1516,33 @@ pub fn stop(view: &WebView) {
 }
 ```
 
+## Ending a page at once
+
+When the trust switch flips, every web page ends (D154), and from then on
+it must ask for nothing. Dropping a view isn't enough: WebKit closes the
+page in its web process only when that process handles the close, and
+until then the page runs on (T19's measurement: a page asking every 5 ms
+asked for 31 requests after its view was dropped, up to 53 ms after, in 9
+flips of 20). WebKit's own call that ends a page's activity at once is
+`webkit_web_view_terminate_web_process`: it kills the view's web process,
+so no script of the page runs again (the same measurement: none asked for
+after the drop, in 20 flips). `webkit_web_view_stop_loading` ends
+only loads, not scripts (102 late requests in 20 flips, as without it), and
+a load of `about:blank` replaces the page only when it commits, after the
+view is gone. A pop-up shares its opener's process (related views,
+"Building a content view"), so this is only for when every web page ends
+at once: closing one page must not end another. A request the page asked
+for before, with keepalive, may still reach its server: it was asked for
+under the old setting, and is the network process's, not the page's.
+Nothing listens for the process's end (`web-process-terminated`), so
+nothing else follows; the view is dropped next.
+
+```rust
+pub fn end_page(view: &WebView) {
+    view.webview().terminate_web_process();
+}
+```
+
 ## Waking the event loop
 
 The event loop sleeps until something happens. Only the test hooks work on

@@ -3184,6 +3184,23 @@ pub fn stop(view: &WebView) {
 }
 ```
 
+## Ending a page at once
+
+When the trust switch flips, every web page ends (D154), and on Linux its
+web process is ended first, since a dropped view's page runs on until its
+process handles the close (`linux.md`, "Ending a page at once"). WKWebView
+has no public call that does it: `stopLoading` ends only loads, not
+scripts (on Linux its counterpart changed nothing measured), a load of
+`about:blank` replaces the page only when it commits, after the view is
+gone, and the call that ends the web content process
+(`_killWebContentProcess`) is private. So nothing is done here, and on
+macOS a page may still ask for requests for a moment after its view is
+dropped (T19; not measured on a Mac), which D154 says it doesn't.
+
+```rust
+pub fn end_page(_view: &WebView) {}
+```
+
 ## Waking the event loop
 
 Nothing to do on macOS: tao's loop wakes itself for
