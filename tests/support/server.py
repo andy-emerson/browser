@@ -122,8 +122,13 @@ document.getElementById('b').addEventListener('click', () => {
     # it leaves it, and on each Esc. ?mode=exit: on the key x, while in full
     # screen, the page leaves it itself (document.exitFullscreen()), reporting
     # /report/fs-exit; the harness presses x once it has read the display in
-    # full screen (it was an 8 s timer, which under load could end full
-    # screen before the harness had read it: B24's "page fills" failure). The page shows a large word (PAGE) and no text about
+    # full screen. ?mode=self&hold=<key>: with no user action, the page leaves
+    # full screen itself once the server answers its /hold/<key>, asked as it
+    # enters full screen, which the harness releases once it has read the
+    # display (/release/<key>); it reports /report/fs-exit?by=hold&r=<answer>.
+    # Both used to be an 8 s timer in the page, which under load could end
+    # full screen before the harness had read it (B45's "page fills"
+    # failure, found in T19). The page shows a large word (PAGE) and no text about
     # Esc, so any text about Esc on the display can only be the browser's.
     "/fullscreen-keys": """<!doctype html><title>fullscreen keys</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }
@@ -133,6 +138,7 @@ button { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; backgr
 <script>
 const mode = new URLSearchParams(location.search).get('mode');
 const keep = mode === 'keep';
+const hold = new URLSearchParams(location.search).get('hold');
 const report = (r) => fetch('/report/' + r, { keepalive: true }).catch(() => {});
 const state = () => report('fs-state?in=' + (document.fullscreenElement ? 1 : 0)
   + '&w=' + innerWidth + '&h=' + innerHeight);
@@ -145,6 +151,12 @@ document.getElementById('b').addEventListener('click', () => { report('fs-click'
 document.addEventListener('fullscreenchange', () => {
   state();
   if (keep && !document.fullscreenElement) ask();
+  if (mode === 'self' && hold && document.fullscreenElement) {
+    fetch('/hold/' + encodeURIComponent(hold)).then((r) => r.text()).then((r) => {
+      report('fs-exit?by=hold&r=' + encodeURIComponent(r));
+      document.exitFullscreen();
+    });
+  }
 });
 document.addEventListener('fullscreenerror', () => report('fs-error'));
 for (const type of ['keydown', 'keyup', 'keypress']) {
