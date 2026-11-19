@@ -5,16 +5,17 @@
 <title>Menu pane</title>
 <style>
 /* Greys only (no colour in our interface): the selected row is a darker
-   grey than a hovered one, the drop marker and the running dot are drawn in
-   the text's grey, and the notice is a grey box. */
+   grey than a hovered one, the drop marker is drawn in the text's grey, the
+   running dot in a middle grey as light as the green it replaces (a dark
+   dot runs into the title beside it), and the notice is a grey box. */
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --hover: #e6e6e6;
-  --shown: #d2d2d2; --accent: #1e1e1e; --running: #1e1e1e; --notice-bg: #e2e2e2; --notice-text: #1e1e1e;
+  --shown: #d2d2d2; --accent: #1e1e1e; --running: #7a7a7a; --notice-bg: #e2e2e2; --notice-text: #1e1e1e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #242424; --line: #363636; --text: #ededed; --muted: #a4a4a4; --hover: #333333;
-    --shown: #484848; --accent: #ededed; --running: #ededed; --notice-bg: #3a3a3a; --notice-text: #ededed;
+    --shown: #484848; --accent: #ededed; --running: #8c8c8c; --notice-bg: #3a3a3a; --notice-text: #ededed;
   }
 }
 * { box-sizing: border-box; }
