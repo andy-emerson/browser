@@ -6023,7 +6023,7 @@ def scenario_outside_drops():
         pages = [e["detail"] for e in ev if e["event"] == "error-page" and e["t"] >= a and (b is None or e["t"] < b)]
         check("T4, M5 T9: drops the launcher refuses each show the error page in the launcher's place, saying why, in "
               "order: text that isn't an address, a javascript: link, an over-long URL",
-              [(p["entry"], p["reason"].split(".")[0]) for p in pages]
+              [(p["entry"], p["reason"]) for p in pages]
               == [(entry, NOT_AN_ADDRESS), (entry, SCRIPT_REFUSED), (entry, NOT_AN_ADDRESS)], pages)
         held = [e["detail"] for e in ev if e["event"] == "address" and e["t"] >= a and (b is None or e["t"] < b)
                 and e["detail"].get("refused")]
