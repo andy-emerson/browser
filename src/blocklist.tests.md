@@ -224,9 +224,13 @@ fn a_document_filter_blocks_the_page_itself() {
 ```
 
 The same holds with the option's other spelling and with the options that
-only narrow it: `$doc`; `$document,~third-party` (the page only when the
-user goes to it from the same site, `"load-type":["first-party"]`); and
-`$document,domain=x.com` (only when the user goes to it from x.com). Each
+only narrow it: `$doc`; `$document,~third-party` (kept as
+`"load-type":["first-party"]`); and `$document,domain=x.com` (kept as
+`"if-domain":["*x.com"]`). What WebKit then blocks with these narrowed
+forms is not probed: it judges party and site against the page being
+loaded, so the first probably blocks the page wherever the user comes
+from, and the second probably only a page on x.com itself. This test checks
+the rules written, not what WebKit does with them. Each
 is converted on its own. This fails if any of them isn't a page block
 (written for documents and placed after the first-party document
 exception), or if its party or sites are lost.
