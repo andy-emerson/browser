@@ -393,8 +393,17 @@ fetch('/report/load-push-ran?at=' + encodeURIComponent(location.pathname));
 <img src="/slow">""",
     # Changes its title to "T n" every 300 ms, and reports the same n, so a
     # hidden page's timer can be seen from the server and in its saved title.
+    # It also reports a drag that enters it or moves over it, once per
+    # entry (/report/title-timer-drag?type=dragenter|dragover), so a test
+    # can tell GTK has moved a drag onto its view (B45, T19).
     "/title-timer": """<!doctype html><title>T 0</title><script>
 let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' + n); }, 300);
+let told = false;
+for (const type of ['dragenter', 'dragover']) addEventListener(type, () => {
+  if (!told) { told = true; fetch('/report/title-timer-drag?type=' + type); }
+});
+addEventListener('dragleave', () => { told = false; });
+addEventListener('drop', () => { told = false; });
 </script>""",
     # A plain white page with nothing on it, for reading brightness.
     "/bright": """<!doctype html><title>bright</title>
@@ -1348,15 +1357,20 @@ def blocklist_page(tag):
 
 
 # M4 T17 (D154): a page that runs, an opener and the page it opens. It
-# fetches a listed tracker and an unlisted image every 100 ms (numbered:
-# &n=1 is its first), with keepalive, so a check can read which of them
-# reached the server and whether the page still runs. It reports
+# fetches a listed tracker and an unlisted image every 100 ms, or every
+# `every` ms (&every=), numbered (&n=1 is its first) and stamped with the
+# page's own clock when it asked (&at=, Date.now(), in ms), with keepalive,
+# so a check can read which of them reached the server, whether the page
+# still runs, and whether a request that reached the server late was asked
+# for before or after a given moment (T19: a keepalive request asked for
+# just before a page's view is dropped is still in flight then, and reaches
+# the server after). It reports
 # /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has an
 # opener). With `open`, a click anywhere (a button filling the window)
 # opens `open` with window.open, keeping the link (no noopener), and
 # reports /report/pair-opened?tag=T&handle=0|1. The interval belongs to the
 # test page, not to the browser.
-def pair_page(tag, open_url):
+def pair_page(tag, open_url, every=100):
     from urllib.parse import quote
     q = "?tag=" + quote(tag, safe="")
     button = ('<style>button { position: fixed; inset: 0; width: 100%; height: 100%; }</style>'
@@ -1366,9 +1380,9 @@ def pair_page(tag, open_url):
             f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0), {{ keepalive: true }});"
             "let n = 0;"
             "setInterval(() => { n++;"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n, {{ keepalive: true }}).catch(() => {{}});"
-            " }, 100);"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n + '&at=' + Date.now(), {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n + '&at=' + Date.now(), {{ keepalive: true }}).catch(() => {{}});"
+            f" }}, {int(every)});"
             "if (open) document.getElementById('b').addEventListener('click', () => {"
             " const w = window.open(open);"
             f" fetch({json.dumps('/report/pair-opened' + q)} + '&handle=' + (w ? 1 : 0), {{ keepalive: true }}); }});"
@@ -1514,7 +1528,8 @@ def make_handler(port):
             if path == "/pair-page":
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
-                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0]).encode())
+                self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0],
+                                                       int(qs.get("every", ["100"])[0])).encode())
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit

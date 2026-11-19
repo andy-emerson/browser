@@ -312,8 +312,9 @@ new view's own hook on a fresh context the view doesn't use. Read from
 wry's source; no scenario downloads from a new page.
 
 wry reports a load only when it commits and when it finishes, not when it
-fails (which includes a load the user stopped); then the mark of the
-user's navigation ends (`ui.md`). WebKitGTK's `load-failed` signal reports
+fails (which includes a load the user stopped, and one a newer
+navigation ended); then the mark of the user's navigation that failed
+ends (`ui.md`). WebKitGTK's `load-failed` signal reports
 it, for the main frame only, so there is no frame load to filter out. The
 handler returns `false`, which leaves the failure to WebKit's own handling
 (its error page) as before.
@@ -461,7 +462,11 @@ A drag that started in the view itself goes on as usual (spike T1). wry's
 own handlers, where the view has them, were connected when the view was
 built and still run first.
 `on_refused` is called for every refused motion, which GTK reports each
-time the pointer moves over the view, and for a refused drop.
+time the pointer moves over the view, and for a refused drop; `on_over`
+for every motion a view given `takes` is told it may copy, so the tests
+can tell a drag has reached the view before they release it (GTK sends a
+view a drag's motions late under load, and a release drops where the last
+one sent was: B45, T19).
 
 A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
 drop from outside itself, here, natively, and still never shows it to its page: a drag
@@ -488,7 +493,12 @@ Checking the rest is main's. A drag offering neither is refused as on
 any trusted view.
 
 ```rust
-pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Option<super::Drops>) {
+pub fn guard_drags(
+    view: &WebView,
+    on_refused: impl Fn() + 'static,
+    on_over: impl Fn() + 'static,
+    takes: Option<super::Drops>,
+) {
     let webview = view.webview();
     let me: gtk::Widget = webview.clone().upcast();
     let foreign = Rc::new(move |ctx: &gdk::DragContext| ctx.drag_get_source_widget().as_ref() != Some(&me));
@@ -510,6 +520,7 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
             return false;
         }
         if takes_target(w, ctx).is_some() {
+            on_over();
             ctx.drag_status(gdk::DragAction::COPY, time);
         } else {
             refused();
@@ -1512,6 +1523,33 @@ The bar's stop button ends the focused page's load.
 ```rust
 pub fn stop(view: &WebView) {
     view.webview().stop_loading();
+}
+```
+
+## Ending a page at once
+
+When the trust switch flips, every web page ends (D154), and from then on
+it must ask for nothing. Dropping a view isn't enough: WebKit closes the
+page in its web process only when that process handles the close, and
+until then the page runs on (T19's measurement: a page asking every 5 ms
+asked for 31 requests after its view was dropped, up to 53 ms after, in 9
+flips of 20). WebKit's own call that ends a page's activity at once is
+`webkit_web_view_terminate_web_process`: it kills the view's web process,
+so no script of the page runs again (the same measurement: none asked for
+after the drop, in 20 flips). `webkit_web_view_stop_loading` ends
+only loads, not scripts (102 late requests in 20 flips, as without it), and
+a load of `about:blank` replaces the page only when it commits, after the
+view is gone. A pop-up shares its opener's process (related views,
+"Building a content view"), so this is only for when every web page ends
+at once: closing one page must not end another. A request the page asked
+for before, with keepalive, may still reach its server: it was asked for
+under the old setting, and is the network process's, not the page's.
+Nothing listens for the process's end (`web-process-terminated`), so
+nothing else follows; the view is dropped next.
+
+```rust
+pub fn end_page(view: &WebView) {
+    view.webview().terminate_web_process();
 }
 ```
 

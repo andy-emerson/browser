@@ -3883,6 +3883,62 @@ def scenario_user_navigation_saves():
           okb and FIRST in after_back, after_back[-1:])
 
 
+def scenario_user_mark_superseded():
+    """The user's mark belongs to its load (D58; ui.md, "The user's
+    navigation"). On a page that has committed once (so the next commit is
+    not the view's first, which is always the user's), the user types /slow
+    (a response that takes 2 s), and, once the server has its request,
+    types an address that redirects to /red. WebKit ends the /slow load,
+    and reports it failed: that failure is the superseded load's, so it
+    must not end the mark of the load that replaced it. /red then commits
+    as the user's (`user: true`), and the navigator is saved at that commit
+    (D58): the file holds /red, with no further action of the user's.
+    Typing saves the address typed (`Rows::typed`), so the redirect is what
+    makes the commit's save visible: only that save writes /red."""
+    data = WORK / f"user-mark-{time.time_ns()}"
+    FIRST, SLOW, RED = ("http://localhost:8080/commit-first", "http://localhost:8080/slow",
+                        "http://localhost:8080/red")
+    reset_server_log()
+    s = {}
+
+    def commit(url, after):
+        return logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["url"] == url,
+                      f"{url} to commit", after=after)
+
+    def drive(st):
+        if not commit(FIRST, st.send("bar", {"type": "navigate", "input": "localhost:8080/commit-first"})):
+            return
+        t = st.send("bar", {"type": "navigate", "input": "localhost:8080/slow"})
+        if not wait_server(lambda p: p == "/slow", "the server to have /slow's request", after=t):
+            return
+        t = s["red typed"] = st.send("bar", {"type": "navigate", "input": "localhost:8080/redirect?to=/red"})
+        c = s["red"] = commit(RED, t)
+        if not c:
+            return
+        s["failed"] = logged(is_event("main-load-failed", entry="e1", url=SLOW), "/slow's load to be reported failed",
+                             after=t)
+        # Read each time the data folder changes (the save renames a new
+        # file over the old), until it holds /red or the wait fails.
+        s["file"] = wait_until(lambda: next((p.get("url") for p in nav_pages(read_nav(data) or {})
+                                             if p.get("id") == "e1" and p.get("url") == RED), None),
+                               "the navigator file to hold /red", files=(data,), alive=CURRENT.get("proc"))
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    red = s.get("red")
+    failed = s.get("failed")
+    check("user mark: control: /slow's load was ended by the next and reported failed, before /red committed",
+          bool(failed and red) and failed["t"] <= red["t"], (failed, red and red["t"]))
+    after = [e["detail"]["message"] for e in ev if e["event"] in ("chrome-message", "pane-message")
+             and s.get("red typed") and e["t"] >= s["red typed"] and e["detail"]["message"] != "Ready"]
+    check("user mark: control: after the redirect to /red was typed, the user did nothing more (the exit step is "
+          "no message, and the bar's Ready is the bar's own)", len(after) == 1 and "redirect" in after[0], after)
+    check("a typed address that supersedes a slow one commits as the user's (the superseded load's failure "
+          "doesn't end its mark)", bool(red) and red["detail"]["user"] is True, red and red["detail"])
+    check("... and the navigator is saved at that commit: the file holds the address committed",
+          s.get("file") == RED, read_nav(data))
+
+
 def descendants(pid):
     """The processes under `pid`, from /proc's lists of children."""
     todo, seen = [pid], []
@@ -4159,6 +4215,10 @@ def scenario_test_hooks():
 #   drag-refused {view}  a trusted view ("bar", "pane" or "terminal")
 #            refused a drag that started outside it (the drag guard, spike
 #            T1, B15); logged at least once per refused drag.
+#   drag-over {view}  a view that takes drops from outside it ("bar",
+#            "launcher") was told of a drag's motion over it and said it
+#            may copy (Linux; M5 T19): the drag has reached that view, so a
+#            release now drops there. Logged at each such motion.
 #
 # Step targets (UB_TEST_STEPS, as UB_TEST_SCRIPT's): "type", "paste" and "screen" act on the
 # focused page when it is a terminal, and do nothing otherwise.
@@ -4798,6 +4858,47 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
     ended."""
     path = [(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20) for i in range(1, 21)] + [(x2, y2 + 1)]
     return release_and_end(press_and_begin(x1, y1, path, start))
+
+
+def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
+    """`drag`, onto a view that takes drops from outside it (`view`: "bar"
+    or "launcher"), released only once that view has been told of the
+    drag's motion over it (drag-over). GTK sends a view a drag's motions
+    late under load, from an idle and only once the last was answered
+    (gtkdnd.c, gtk_drag_update_idle), and a release drops where the last
+    motion sent was (gtk_drag_end): released too soon, the drop lands on
+    whatever the path crossed before, such as the page under the bar (B45,
+    found in T19 for bar-drops: a native file meant for the address field
+    dropped on e3). The path ends inside the view and doesn't leave it once
+    in, so the release then drops there. Seen once in a full run (T19): no
+    motion reached the bar in 30 s with the pointer held still on it, for
+    two of the three page links; whether fresh motions end that is unknown
+    (not seen again in 4 runs, each drag reaching the bar within 0.6 s,
+    twice after one or two moves). Returns whether it began, reached the
+    view and ended."""
+    path = [(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20) for i in range(1, 21)] + [(x2, y2 + 1)]
+    t0 = time.time()
+    began = press_and_begin(x1, y1, path, start)
+    over = None
+    if began:
+        # As `settled` does: while the view hasn't the drag, the pointer
+        # moves by a pixel (a fresh motion) after each drawing the X server
+        # reports (the drag's icon follows the pointer), until the usual
+        # wait ends; a failed wait names how many moves were made.
+        end, nudge, moves = time.monotonic() + WAIT, 0, 0
+        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
+                            and e["t"] >= t0), None)
+        while time.monotonic() < end and not (over := hit()):
+            nudge = 1 - nudge
+            XCONN.drain()
+            since = XCONN.drawn_count
+            xdo("mousemove", str(x2), str(y2 + 1 + nudge))
+            moves += 1
+            wait_until(lambda: hit() or XCONN.drawn_in(since, (0, 0, 10000, 10000)), "a drawing after the move",
+                       x=True, alive=CURRENT.get("proc"))
+        if not over:
+            check(f"waited for the drag to reach the {view}", False, f"{moves} one-pixel moves, none reached it")
+    return release_and_end(began) and bool(over)
 
 
 PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not links: WebKit drags them past 3 px
@@ -6176,6 +6277,42 @@ def shown_in_pane(items, ub):
     return bool(items) and ub in items and items[ub][1] is True
 
 
+def marker_at(items, row, below):
+    """Whether the pane's answer `items` shows its drop marker as the line at
+    the lower edge of `row` (`below`) or at its upper edge."""
+    r = items or {}
+    box = (r.get(f"row {row}") or (None,))[0]
+    mark = r.get("div#marker")
+    return bool(box and mark and mark[1] and mark[0][1] == (box[1] + box[3] if below else box[1]) - 1)
+
+
+def settled(rects, label, p, ok, since, redrawn):
+    """Waits for the pane to have handled a drag at the pointer's place `p`:
+    asks the pane (`rects(label)`) until `ok(answer)`. WebKit and GTK may
+    not have handled the pointer's last moves (B45, found in T19): GTK's
+    drag source sends the destination a motion only from an idle, and only
+    once the destination has answered the one before (gtkdnd.c,
+    gtk_drag_update_idle), and a release drops at the last motion sent,
+    throwing away any still pending (gtk_drag_end); and WebKitGTK's drop
+    target ignores motions while it fetches the drag's data, then enters
+    the drag at (0, 0) (DropTargetGtk3.cpp; gtkdnd.c gives a position only
+    with a drop). So while the answer isn't right, the pointer moves by a
+    pixel within the same half row (a fresh motion), and the pane is asked
+    again once `redrawn(since())` says the screen has been drawn since the
+    move (`since` is taken just before it). Returns whether the answer was
+    seen right; the usual wait's length ends the asking."""
+    end, nudge = time.monotonic() + WAIT, 0
+    while time.monotonic() < end:
+        if ok(rects(label)):
+            return True
+        nudge = 1 - nudge
+        mark = since()
+        xdo("mousemove", str(p[0]), str(p[1] + nudge))
+        if not redrawn(mark):
+            return False
+    return False
+
+
 def pane_shape(detail):
     """A `pane` event's rows as [(row id, left id, right id or None)]."""
     return [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("right") or {}).get("id"))
@@ -6477,35 +6614,11 @@ def scenario_pane_ui_refresh():
             return wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
                        f"{n} redraws of the pane", alive=CURRENT.get("proc"))
 
-        def settled(label, p, row, below):
-            """Waits for the pane to have handled the drag at the pointer's
-            place `p` (over `row`, in its lower half if `below`): its drop
-            marker is the line at that edge of the row. WebKit and GTK may
-            not have handled the pointer's last moves (B45, found in T19):
-            GTK's drag source sends the destination a motion only from an
-            idle, and only once the destination has answered the one before
-            (gtkdnd.c, gtk_drag_update_idle), and a release drops at the
-            last motion sent, throwing away any still pending
-            (gtk_drag_end); and WebKitGTK's drop target ignores motions
-            while it fetches the drag's data, then enters the drag at (0, 0)
-            (DropTargetGtk3.cpp; gtkdnd.c gives a position only with a
-            drop). So the pane is asked; while its marker isn't there, the
-            pointer moves by a pixel within the same half row (a fresh
-            motion) and it is asked again after the next redraw. Returns
-            whether the marker was seen there; the usual wait's length
-            ends the asking, as the redraws never stop (the title timer)."""
-            end, nudge = time.monotonic() + WAIT, 0
-            while time.monotonic() < end:
-                r = rects(label) or {}
-                box = (r.get(f"row {row}") or (None,))[0]
-                mark = r.get("div#marker")
-                if box and mark and mark[1] and mark[0][1] == (box[1] + box[3] if below else box[1]) - 1:
-                    return True
-                nudge = 1 - nudge
-                xdo("mousemove", str(p[0]), str(p[1] + nudge))
-                if not redraws(1, time.time()):
-                    return False
-            return False
+        def settled_at(label, p, row, below):
+            # The pane's marker at that edge of the row (settled); the title
+            # timer redraws the pane several times a second.
+            return settled(rects, label, p, lambda r: marker_at(r, row, below), time.time,
+                           lambda t: redraws(1, t))
 
         def user_msg(after, what):
             # The pane's next message from the user's drag (not the scripted move).
@@ -6536,7 +6649,7 @@ def scenario_pane_ui_refresh():
             redraws(3, seen["t"]["a"])  # and through three since the drag began
             # The pane has the pointer there, so the drop goes there (a check
             # below, beside the drop's message).
-            seen["settled"]["a"] = settled("a-settled", dst, "e2", True)
+            seen["settled"]["a"] = settled_at("a-settled", dst, "e2", True)
         seen["t"]["a-drop"] = time.time()
         release_and_end(since)
         # After the drop's message, two redraws: a drop marker the redraws
@@ -6561,15 +6674,19 @@ def scenario_pane_ui_refresh():
         glide((g[0], g[1] + 20), over)
         # The marker shows once the pane has handled the drag over e6
         # (settled); the control below is whether it did.
-        seen["settled"]["b"] = settled("b-held", over, "e6", True)
+        seen["settled"]["b"] = settled_at("b-held", over, "e6", True)
         screenshot("t10-refresh-b-held")
-        # Not settled: nothing the harness can read says GTK has sent the
-        # page's view a motion (the pane's dragleave keeps its last point
-        # inside, so its marker stays until dragend), so under load the
-        # release may still drop on the pane, at the last motion GTK sent
-        # there (settled, above; seen once in T19's round 2, a Move sent).
+        # Released only once the page under the pointer (e2's /title-timer)
+        # reports the drag entering it or moving over it: GTK has then moved
+        # the drag to the page's view, so the release drops there, not on
+        # the pane at the last motion GTK sent it (settled, above; seen once
+        # in T19's round 2, a Move sent). The pane's own dragleave keeps its
+        # last point inside, so its marker can't say this.
         off = (bo[0] + 700, bo[1] + 500)
+        seen["t"]["b-off"] = time.time()
         glide(over, off)
+        seen["page drag"] = wait_server(lambda p: p.startswith("/report/title-timer-drag?"),
+                                        "the page under the pointer to report the drag", after=seen["t"]["b-off"])
         seen["t"]["b-release"] = time.time()
         release_and_end(since)
         # No message is awaited (none must come): two redraws after the
@@ -6589,7 +6706,7 @@ def scenario_pane_ui_refresh():
             path = [(g[0] + (dst[0] - g[0]) * i // 20, g[1] + (dst[1] - g[1]) * i // 20) for i in range(1, 21)]
             began = press_and_begin(*g, path, PANE_DRAG_START)
             if began:
-                seen["settled"]["c"] = settled("c-held", dst, "e8", False)
+                seen["settled"]["c"] = settled_at("c-held", dst, "e8", False)
             release_and_end(began)
             user_msg(seen["t"]["c"], "the message of drag C")
             redraws(2, time.time())
@@ -6639,6 +6756,8 @@ def scenario_pane_ui_refresh():
     # B.
     check("pane refresh: control: during drag B, over e6's lower half, the drop marker shows below e6",
           seen["settled"].get("b") is True and marker("b-held"), (R.get("b-held") or {}).get("div#marker"))
+    check("pane refresh: control: before B's release, the page under the pointer reported the drag over it",
+          bool(seen.get("page drag")), seen.get("page drag"))
     got = user_msgs(T.get("b"), T.get("c"))
     check("pane refresh: B, released off the pane after redraws, sends no message", T.get("b") and got == [], got)
     check("pane refresh: after B, no drop marker is left", R.get("b-after") is not None and not marker("b-after"),
@@ -6714,16 +6833,14 @@ def scenario_pane_folders():
             for i in range(1, steps + 1):
                 xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
 
-        def marked_until(label, want, since):
-            # The pane's answer `label`, asked again after each redrawing of
-            # the pane since `since` until the drop marker's being shown is
-            # `want`. If it never is, the pane stops redrawing and the wait
-            # fails, naming it.
-            while drawn_after(PANE_AREA, f"the pane redrawn for {label}", since):
-                since = XCONN.drawn_count
-                got = rects(label)
-                if got is None or shown_in_pane(got, "div#marker") == want:
-                    return
+        def settled_on(label, p, ok):
+            # The pane's answer `label` judged by `ok` (settled), asked again
+            # once the pane's area has been drawn after each pixel's move:
+            # the drag's icon follows the pointer, so each move draws there.
+            def mark():
+                XCONN.drain()
+                return XCONN.drawn_count
+            return settled(rects, label, p, ok, mark, lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {label}", since))
 
         if not rects("start"):
             return
@@ -6734,15 +6851,11 @@ def scenario_pane_folders():
             return
         seen["t"]["b"] = time.time()
         began = press_and_begin(*g, [(g[0], g[1] + 4 * i) for i in range(1, 6)], PANE_DRAG_START)
-        XCONN.drain()
-        since = XCONN.drawn_count
         glide((g[0], g[1] + 20), low)
-        marked_until("b-low", True, since)
+        settled_on("b-low", low, lambda r: marker_at(r, "e6", True))
         screenshot("pn19-b-low")
-        XCONN.drain()
-        since = XCONN.drawn_count
         glide(low, high, 4)
-        marked_until("b-high", False, since)
+        settled_on("b-high", high, lambda r: r is not None and not shown_in_pane(r, "div#marker"))
         screenshot("pn19-b-high")
         seen["t"]["b-drop"] = time.time()
         release_and_end(began)
@@ -7931,8 +8044,13 @@ def fullscreen_run(mode):
             xdo("key", "x")
             seen["x_seen"] = wait_server(lambda p: p.startswith("/report/fs-key?k=x&"), "the key x to reach the page",
                                          after=seen["t_x"])
-            seen["fs_after_x"] = full_screen_x(wid)
-            seen["t_leave"] = time.time()
+            # The window must stay full screen after x, which no event can
+            # show it will: it is watched for 1 s from the page's report
+            # (each window report the X server makes, and the state at the
+            # end), so a leave WebKit made after the page saw the key would
+            # be seen before the hold is let go.
+            seen["fs_after_x"] = windows_over(wid, seen["x_seen"]["t"] if seen["x_seen"] else time.time(), 1.0)[1]
+            seen["t_leave"] = seen["t_release"] = time.time()
             direct_get(f"http://127.0.0.1:8080/release/{hold}")
             hit = wait_server(lambda p: p.startswith("/report/fs-exit?by=hold"), "the page's exitFullscreen(), on its own",
                               after=seen["t_leave"])
@@ -8071,9 +8189,15 @@ def scenario_fullscreen():
                   "screen", entered and bool(r.get("x_seen")) and r["x_seen"]["path"].endswith("&in=1")
                   and r.get("fs_after_x") and not any(not s[1] for s in x_states),
                   ((r.get("x_seen") or {}).get("path"), r.get("fs_after_x"), x_states))
+            # Only the first: the click after leaving enters full screen
+            # again, and that entry's hold, already let go, is answered at
+            # once, so a second report follows the user's click.
+            first_exit = next((p for _, p in reps if p.startswith("/report/fs-exit?by=hold")), None)
+            exit_t = next((t for t, p in reps if p.startswith("/report/fs-exit?by=hold")), None)
             check("full screen (self): control: the page called document.exitFullscreen() with no user action "
-                  "(the server answered its hold)",
-                  any(p == "/report/fs-exit?by=hold&r=go" for _, p in reps), [p for _, p in reps])
+                  "(the server answered its hold, let go after x and before the next click)",
+                  first_exit == "/report/fs-exit?by=hold&r=go" and exit_t is not None and r.get("t_release") is not None
+                  and r["t_release"] <= exit_t < r["t_click_after"], (first_exit, exit_t, [p for _, p in reps]))
         how = "the page's exitFullscreen()" if mode in ("exit", "self") else "Esc"
         check(f"full screen ({mode}): {how} leaves full screen", entered and after and not after[-1][1], after)
         left_as_before(f"full screen ({mode}): after {how}", r["wins_before"], r["wins_after"], r["fs_after"], main,
@@ -9284,18 +9408,30 @@ def scenario_trust_switch():
           and trust_files(data) == ["trust.toml"], trust_files(data))
 
 
-def pair_page_url(origin, tag, open_url=""):
+def pair_page_url(origin, tag, open_url="", every=None):
     from urllib.parse import quote
-    return f"{origin}/pair-page?tag={tag}" + (f"&open={quote(open_url, safe='')}" if open_url else "")
+    return (f"{origin}/pair-page?tag={tag}" + (f"&open={quote(open_url, safe='')}" if open_url else "")
+            + (f"&every={every}" if every else ""))
 
 
-def pair_requests(kind, tag, after=0.0, before=None):
+def pair_requests(kind, tag, after=0.0, before=None, asked_after=None, asked_before=None):
     """The server's log entries (time, n) of a pair page's `kind` ("listed",
     the tracker, or "unlisted") requests for the page tagged `tag`, between
-    `after` and `before`."""
+    `after` and `before`; with `asked_after` (and `asked_before`), only those
+    the page asked for at or after that time (and before that one), by its
+    own clock (&at=, ms). A request without a readable stamp is kept: when
+    it was asked for is unknown, so it is never excused."""
     path = {"listed": "/sub/ub-listed-tracker.json", "unlisted": "/sub/ub-unlisted.png"}[kind] + f"?tag={tag}&n="
-    return [(e["t"], int(e["path"][len(path):] or 0)) for e in server_log() if e["path"].startswith(path)
-            and e["t"] >= after and (before is None or e["t"] < before)]
+    out = []
+    for e in server_log():
+        if not (e["path"].startswith(path) and e["t"] >= after and (before is None or e["t"] < before)):
+            continue
+        n, _, rest = e["path"][len(path):].partition("&at=")
+        asked = int(rest) / 1000 if rest.isdigit() else None
+        if asked is None or ((asked_after is None or asked >= asked_after)
+                             and (asked_before is None or asked < asked_before)):
+            out.append((e["t"], int(n) if n.isdigit() else 0))
+    return out
 
 
 def held_page_url(origin, tag, gate):
@@ -9389,11 +9525,23 @@ def paths_between(a, b=None):
 def scenario_trust_switch_loads():
     """D154: flipping the switch ends every web page, whatever it is doing.
 
-    Part 1, a running page: trusted, a /pair-page (public.test, e1), which
-    asks for a listed tracker every 100 ms, reaches the server with them.
-    Flipped to untrusted, the old page's view is dropped: from then on (its
-    entry-stopped) no listed request of that page reaches the server; the
-    page loads again and runs blocked.
+    Part 1, a running page, ten times over: trusted, a /pair-page
+    (public.test, e1), which asks for a listed tracker every 5 ms, reaches
+    the server with them. Flipped to untrusted, the old page's view is
+    dropped: from then on (its
+    entry-stopped) the page asks for nothing, so no listed request it asked
+    for from then on reaches the server; the page loads again and runs
+    blocked. Requests are judged by when the page asked for them, by its own
+    clock (&at=): a keepalive request asked for just before the drop, under
+    the old setting, is still in flight then and reaches the server after
+    (T19's measurement: up to some 50 ms later, under load), and isn't
+    one sent after the flip. With a page that runs on after its view is
+    dropped, the requests it asks for in that time are (T19: in 20 flips of
+    a page asking every 5 ms, 31 asked for up to 53 ms after the drop, in 9
+    of them; none once its web process is ended first). One flip catches
+    that only about half the time, so there are ten (T19 review), each
+    judged from its drop until the next flip back to trusted, after which
+    the page loaded again trusted asks for its own.
 
     Part 2, a page mid-load: trusted, a /held-page is typed into e1 (its
     response answered, its body held, so it hasn't committed). Flipped to
@@ -9419,25 +9567,35 @@ def scenario_trust_switch_loads():
             if not flip(st, True):
                 return
             # Part 1.
-            t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(PUBLIC_ORIGIN, "m1")})
-            first = t and wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=m1&"),
-                                      "the trusted page's listed requests to reach the server", after=t["t"])
-            if not first:
-                return
-            s["m1 listed before"] = bool(first)
-            f = s["flip 1"] = flip(st, False)
-            if not f:
-                return
-            stopped = logged(is_event("entry-stopped", entry="e1"), "e1's view to be dropped", after=f["t"])
-            again = wait_server(lambda p: p.startswith("/report/pair-ready?tag=m1&"), "e1 to run again, untrusted",
-                                after=f["t"])
-            if not (stopped and again):
-                return
-            s["stopped"] = stopped["t"]
-            watch_on(again["t"], 1.5)  # fifteen of the new page's rounds, and the old one's had it gone on
-            s["end 1"] = time.time()
-            s["m1 listed after"] = pair_requests("listed", "m1", after=stopped["t"])
-            s["m1 unlisted after"] = pair_requests("unlisted", "m1", after=again["t"])
+            t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(PUBLIC_ORIGIN, "m1", every=5)})
+            s["windows"] = []
+            for i in range(10):
+                if i:
+                    t = flip(st, True)
+                    if not t:
+                        return
+                first = t and wait_server(lambda p: p.startswith("/sub/ub-listed-tracker.json?tag=m1&"),
+                                          "the trusted page's listed requests to reach the server", after=t["t"])
+                if not first:
+                    return
+                s["m1 listed before"] = i + 1
+                f = flip(st, False)
+                if not f:
+                    return
+                stopped = logged(is_event("entry-stopped", entry="e1"), "e1's view to be dropped", after=f["t"])
+                again = wait_server(lambda p: p.startswith("/report/pair-ready?tag=m1&"),
+                                    "e1 to run again, untrusted", after=f["t"])
+                if not (stopped and again):
+                    return
+                s.setdefault("stopped", stopped["t"])
+                s.setdefault("again", again["t"])
+                watch_on(again["t"], 0.5)  # a hundred of the new page's rounds, and the old one's had it gone on
+                s["windows"].append((stopped["t"], time.time()))
+            s["flip 1"] = True
+            s["m1 listed after"] = [r for a, b in s["windows"]
+                                    for r in pair_requests("listed", "m1", after=a, asked_after=a, asked_before=b)]
+            s["m1 listed in flight"] = [r for a, _ in s["windows"][:1] for r in pair_requests("listed", "m1", after=a)]
+            s["m1 unlisted after"] = pair_requests("unlisted", "m1", after=s["again"])
             # Part 2.
             if not flip(st, True):
                 return
@@ -9473,13 +9631,14 @@ def scenario_trust_switch_loads():
             direct_get("https://public.test:8443/dl/release?gate=flip")
 
     steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "HOME": str(home)})
-    check(f"{label}: control: trusted, a running page's listed requests reach the server",
-          s.get("m1 listed before") is True, sorted(s))
+    check(f"{label}: control: trusted, a running page's listed requests reach the server, before each of ten flips",
+          s.get("m1 listed before") == 10 and len(s.get("windows") or []) == 10, s.get("m1 listed before"))
     st_t = s.get("stopped")
     late = s.get("m1 listed after")
     check(f"{label}: flipped to untrusted, the running page's view is dropped (entry-stopped)", bool(st_t), sorted(s))
-    check(f"{label}: ... from then on, none of its listed requests reaches the server (it sends nothing more under "
-          "the old setting; the page loaded again is blocked)", bool(st_t) and late == [], (late or [])[:5])
+    check(f"{label}: ... from then on, none of its listed requests reaches the server (it asks for nothing more "
+          "under the old setting; the page loaded again is blocked)", bool(st_t) and late == [],
+          ((late or [])[:5], len(s.get("m1 listed in flight") or []), "reached after the drop in all"))
     check(f"{label}: ... and the page, loaded again, runs (its unlisted requests reach the server)",
           bool(s.get("m1 unlisted after")), len(s.get("m1 unlisted after") or []))
     check(f"{label}: control: the held page was answered and not committed when the switch flipped",
@@ -10789,7 +10948,7 @@ def scenario_bar_drops():
                 xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
                 n = len(source_says("source-dragend"))
                 t0 = time.time()
-                ok = drag(*items[kind], fx, fy)
+                ok = drag_onto("bar", *items[kind], fx, fy)
                 ended = wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
                 seen["outside"].append((kind, ok and bool(ended), t0))
                 return t0
@@ -10798,7 +10957,7 @@ def scenario_bar_drops():
             # at its top left, 60 px each, the link first).
             for n, scheme in enumerate(PAGE_LINK_SCHEMES):
                 t0 = time.time()
-                ok = drag(bo[0] + 150, bo[1] + 44 + 60 * (n + 1) + 30, fx, fy)
+                ok = drag_onto("bar", bo[0] + 150, bo[1] + 44 + 60 * (n + 1) + 30, fx, fy)
                 hit = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Refuse(FromPage)"
                              and str(e["detail"].get("url", "")).startswith(scheme),
                              f"the {scheme} link from the page, dropped on the field, to be refused", after=t0)
@@ -10821,7 +10980,7 @@ def scenario_bar_drops():
             if not e3_loaded(BAR_DRAG, "e3 back on /bar-drag", t0):
                 return
             t0 = seen["link"] = time.time()
-            seen["link_ok"] = drag(bo[0] + 150, bo[1] + 44 + 30, fx, fy)
+            seen["link_ok"] = drag_onto("bar", bo[0] + 150, bo[1] + 44 + 30, fx, fy)
             if e3_loaded("http://localhost:8080/bright", "the dropped link to load in e3", t0):
                 seen["end"] = time.time()
         finally:
@@ -13834,6 +13993,7 @@ SCENARIOS = {
     "notices": scenario_notices,
     "test-hooks": scenario_test_hooks,
     "user-navigation-saves": scenario_user_navigation_saves,
+    "user-mark-superseded": scenario_user_mark_superseded,
     "signals": scenario_signals,
     "signal-at-startup": scenario_signal_at_startup,
     "navigation-state": scenario_navigation_state,

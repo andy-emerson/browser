@@ -942,8 +942,9 @@ impl Browser {
 
 Back, forward and reload are the user's own actions, so `user_load` marks
 each in the page's navigator before the view makes the call it is given,
-and the commit saves the navigator like any other navigation the user
-started (D58). `stop_load` clears the user's mark and
+with no address, since the engine chooses it, and the commit saves the
+navigator like any other navigation the user started (D58). `stop_load`
+clears the user's marks and
 stops the load in the engine. The engine reports the page loading until
 the stopped load has finished, as for any load: until then it may still
 give the stopped address as its URL, which `shown_url` would otherwise
@@ -953,7 +954,7 @@ take for the page's own change (D8).
 impl Browser {
     fn user_load(&self, load: fn(&WebView) -> wry::Result<()>) {
         let Some(page) = self.focused_view() else { return };
-        page.nav.borrow_mut().user_started();
+        page.nav.borrow_mut().user_started(None);
         let _ = load(&page.view);
     }
 
@@ -1640,7 +1641,7 @@ impl Maker {
             testlog::event!("new-window-refused", { "entry": opener, "url": url });
             return NewWindowResponse::Deny;
         };
-        nav.borrow_mut().user_started();
+        nav.borrow_mut().user_started(Some(&url));
         let response = wrapper::created(&view);
         self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, store });
         let _ = self.proxy.send_event(AppEvent::Born);
@@ -1730,7 +1731,7 @@ commit saves the navigator (D58).
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.nav.borrow_mut().user_started();
+        page.nav.borrow_mut().user_started(Some(url));
         let _ = wrapper::load_url(&page.view, url);
     }
 }
@@ -2127,9 +2128,12 @@ inside a living view is a newer set of lists, swapped into every living
 untrusted view (`refresh_blocking`, under "Block lists").
 
 So `toggle_trust` flips the switch, logs it, and ends every web page:
-each web page's view is dropped (`stop`), and from then on the page sends
-nothing (the `trust-switch-loads` scenario: no listed request of a
-running page reaches the server after its view is dropped, and a page
+each web page is ended in the engine at once (`wrapper::end_page`; on
+Linux its web process is ended, since a dropped view's page runs on until
+its process handles the close; on macOS WebKit has no public call for it,
+see `macos.md`), its view is dropped (`stop`), and from then on the page
+asks for nothing (the `trust-switch-loads` scenario: no listed request a
+running page asks for after its view is dropped reaches the server, and a page
 mid-load at the flip sends none), and the event loop's `apply` gives each page on screen a new
 view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
@@ -2150,6 +2154,11 @@ impl Browser {
         self.take_born();
         let pages: Vec<String> =
             self.running.iter().filter(|(_, r)| matches!(r, Running::Page(_))).map(|(id, _)| id.clone()).collect();
+        for id in &pages {
+            if let Some(Running::Page(p)) = self.running.get(id) {
+                wrapper::end_page(&p.view);
+            }
+        }
         for id in pages {
             self.stop(&id);
         }

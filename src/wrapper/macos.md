@@ -316,7 +316,13 @@ on the bar and the terminals, but not text, and not on the pane; that is
 unchecked on a Mac.
 
 ```rust
-pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static, _takes: Option<super::Drops>) {}
+pub fn guard_drags(
+    _view: &WebView,
+    _on_refused: impl Fn() + 'static,
+    _on_over: impl Fn() + 'static,
+    _takes: Option<super::Drops>,
+) {
+}
 ```
 
 ## Watching drops on a page
@@ -3182,6 +3188,23 @@ The bar's stop button ends the focused page's load.
 pub fn stop(view: &WebView) {
     unsafe { view.webview().stopLoading() };
 }
+```
+
+## Ending a page at once
+
+When the trust switch flips, every web page ends (D154), and on Linux its
+web process is ended first, since a dropped view's page runs on until its
+process handles the close (`linux.md`, "Ending a page at once"). WKWebView
+has no public call that does it: `stopLoading` ends only loads, not
+scripts (on Linux its counterpart changed nothing measured), a load of
+`about:blank` replaces the page only when it commits, after the view is
+gone, and the call that ends the web content process
+(`_killWebContentProcess`) is private. So nothing is done here, and on
+macOS a page may still ask for requests for a moment after its view is
+dropped (T19; not measured on a Mac), which D154 says it doesn't.
+
+```rust
+pub fn end_page(_view: &WebView) {}
 ```
 
 ## Waking the event loop

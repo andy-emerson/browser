@@ -1928,11 +1928,21 @@ three things the browser needs to know about a view:
 
 The mark isn't ended by time (D57), since no clock says how long the engine
 takes. It ends at the next commit, when the user stops the load, and, on
-Linux, when the engine reports that the main frame's load failed. macOS
-reports no failure, so there a load that fails leaves the mark until the
-next commit. Either way a mark left over only makes the next commit save the
-navigator, as the user's action would have; a page's own commit with no mark
-waits for the next save.
+Linux, when the engine reports that the load it belongs to failed. So the
+mark is kept per navigation the user started, with its address when the
+browser knows it (one typed, or a saved page's): a new navigation the user
+starts while one is loading ends the first one in the engine, which reports
+that load failed, and that failure must end only the first one's mark, not
+the second's, whose commit would otherwise not be saved (found in M5's
+T12). A failure ends the mark with its address, compared in the URL
+parser's standard form; failing that, a mark with no known address (back,
+forward and reload, whose address the engine chooses); failing that,
+nothing, since it is then a load the user didn't start. A load the user
+started that fails at another address, after a redirect, leaves its mark.
+macOS reports no failure, so there a load that fails leaves its mark until
+the next commit. Either way a mark left over only makes the next commit
+save the navigator, as the user's action would have; a page's own commit
+with no mark waits for the next save.
 
 - **The address last dropped on the page** (D97, D144). A drop on a web
   page works only on an element that takes it. WebKit itself navigates the
@@ -1953,34 +1963,47 @@ waits for the next save.
 #[derive(Default)]
 pub struct ViewNavigator {
     committed: Option<String>,
-    user: bool,
+    user: Vec<Option<String>>,
     dropped: Option<String>,
 }
 ```
 
-When a load commits, its URL is the page showing, and the mark is used up.
-`commit` returns whether the commit is taken as the user's: the mark was
-set, or this is the view's first commit. A page's own navigation that
-commits while the user's is still pending is reported as the user's too;
-the caller only saves the navigator for it, which is harmless.
-`user_started` sets the mark, and `cancel` clears it, for a stopped or
-failed load. `committed` gives the page showing, if any.
+When a load commits, its URL is the page showing, and every mark is used
+up: a commit means the loads before it are over, whether or not the engine
+reported them failed. `commit` returns whether the commit is taken as the
+user's: a mark was set, or this is the view's first commit. A page's own
+navigation that commits while the user's is still pending is reported as
+the user's too; the caller only saves the navigator for it, which is
+harmless. `user_started` sets a mark, with the navigation's address if
+known. `cancel` clears every mark, for the user's stop, which ends every
+load. `failed` ends the mark of a load that failed at `url`, as above.
+`committed` gives the page showing, if any.
 
 ```rust
 impl ViewNavigator {
     pub fn commit(&mut self, url: &str) -> bool {
         let first = self.committed.is_none();
         self.committed = Some(url.to_string());
-        std::mem::take(&mut self.user) || first
+        let marked = !self.user.is_empty();
+        self.user.clear();
+        marked || first
     }
 
-    pub fn user_started(&mut self) {
-        self.user = true;
+    pub fn user_started(&mut self, url: Option<&str>) {
+        self.user.push(url.map(standard));
         self.dropped = None;
     }
 
     pub fn cancel(&mut self) {
-        self.user = false;
+        self.user.clear();
+    }
+
+    pub fn failed(&mut self, url: &str) {
+        let url = Some(standard(url));
+        let mark = self.user.iter().position(|m| *m == url).or_else(|| self.user.iter().position(Option::is_none));
+        if let Some(i) = mark {
+            self.user.remove(i);
+        }
     }
 
     pub fn committed(&self) -> Option<&str> {

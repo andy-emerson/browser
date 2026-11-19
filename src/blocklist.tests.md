@@ -391,6 +391,72 @@ fn a_pattern_that_leaves_something_keeps_brave_expression() {
 }
 ```
 
+## The parser's edges
+
+Three edges of Brave's parser that the tests above don't reach, each
+compared with what Brave writes (mutation testing, M5 T14, found them
+untested).
+
+A line is cosmetic when a second `#` comes within the four bytes after its
+first (`detect_filter_type`). `#abc#` has it as the fourth byte: cosmetic,
+and not one that parses, so nothing. `ab#cdef#g` has it as the fifth: a
+network filter. This fails if the window is shorter or longer than four
+bytes.
+
+```rust
+#[test]
+fn a_second_sharp_within_four_bytes_makes_a_line_cosmetic() {
+    same_as_brave(&["#abc#"], "[]");
+    same_as_brave(
+        &["ab#cdef#g"],
+        &format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"ab#cdef#g"}}}},{FP_DOCUMENTS}]"#),
+    );
+}
+```
+
+A pattern between slashes is a regular expression, which isn't supported,
+so the filter is dropped; but a pattern that is one slash (`/$image`, found
+in M4's mutation testing) starts and ends with that same slash and is no regular expression:
+it blocks any address with a slash. This fails if a pattern of one slash
+is taken for a regular expression.
+
+```rust
+#[test]
+fn a_pattern_of_one_slash_is_no_regular_expression() {
+    for (filter, action) in [("/$image", "block"), ("@@/$image", "ignore-previous-rules")] {
+        let rule = format!(r#"{{"action":{{"type":"{action}"}},"trigger":{{"url-filter":"/","resource-type":["image"]}}}}"#);
+        same_as_brave(&[filter], &format!("[{rule},{FP_DOCUMENTS}]"));
+    }
+}
+```
+
+A pattern that is one `*` is nothing once the parser drops its trailing
+`*`, and then it has no leading `*` left to drop: a start anchor before it
+(`|*`) stays part of what the filter is, though, with no pattern, it
+changes no rule. A `$badfilter` cancels only a filter that is the same
+apart from it, so `|*$image,badfilter` doesn't cancel `*$image`, as in
+Brave. This fails if the parser drops a leading `*` from an empty pattern,
+which takes the anchor away.
+
+```rust
+#[test]
+fn an_anchored_star_is_not_the_same_filter_as_a_star() {
+    same_as_brave(
+        &["*$image\n|*$image,badfilter"],
+        &format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^https?://","resource-type":["image"]}}}},{FP_DOCUMENTS}]"#),
+    );
+    same_as_brave(&["*$image\n*$image,badfilter"], "[]");
+}
+```
+
+The parser's check before it drops a trailing `*` (`filter_index_end >
+filter_index_start && pattern.ends_with('*')`) has no such edge: a
+pattern that ends with `*` is a regular expression (`check_is_regex`),
+so after `||` its start is its first separator's place, before its end,
+and with no `||` its start is 0 and its length at least 1. Its end is
+always after its start there, so `>=` would change nothing, and no test
+can tell them apart (a mutant that survives, M5 T19).
+
 The first-party document exception every list with a network rule ends
 with, as Brave writes it.
 
