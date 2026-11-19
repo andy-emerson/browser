@@ -590,8 +590,8 @@ characters so cutting never splits one.
 pub const MAX_TITLE_CHARS: usize = 200;
 ```
 
-A URL is kept to 8 KiB, counted in bytes. The same number bounds the text
-the bar sends for a typed address (`parse`, under the messages below).
+A URL is kept to 8 KiB, counted in bytes. The same number bounds the URL
+a typed or dropped address makes, once normalized (main's `user_address`).
 
 ```rust
 pub const MAX_URL: usize = 8 * 1024;
@@ -763,7 +763,8 @@ and `2130706433` as IPv4 addresses. So the host is also cut out of the text
 as typed (`typed_host`), and, without a trailing dot, split into labels. It
 looks like an address when:
 
-- it is a bracketed IPv6 address; or
+- its host is an IPv6 address, which the parser reads only from brackets,
+  so it was typed as one; or
 - no label is empty or starts or ends with `-`, and
   - for an IPv4 host, it was typed as exactly four numbers;
   - for a name, it is a loopback name (by `viewer::is_loopback`), a single
@@ -772,8 +773,8 @@ looks like an address when:
 
 So a single word such as `hello`, or an intranet name such as `router`, is
 not an address when typed alone; it has to be typed with a port or a
-scheme. An IPv6 host can only come from brackets, so the `Ipv6` arm, reached
-only without them, is never true.
+scheme. An IPv6 host is decided by its type alone, so its labels and port,
+as typed, are never read.
 
 ```rust
 fn looks_like_host(input: &str, host: &Host<&str>) -> bool {
@@ -781,23 +782,25 @@ fn looks_like_host(input: &str, host: &Host<&str>) -> bool {
     let (typed_host, with_port) = typed_host(input);
     let labels: Vec<&str> = typed_host.trim_end_matches('.').split('.').collect();
     let well_formed = !labels.iter().any(|l| l.is_empty() || l.starts_with('-') || l.ends_with('-'));
-    typed_host.starts_with('[')
-        || (well_formed
-            && match host {
-                Host::Ipv4(_) => labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit())),
-                Host::Ipv6(_) => false,
-                Host::Domain(_) => {
-                    loopback
-                        || (labels.len() == 1 && with_port)
-                        || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic())))
-                }
-            })
+    match host {
+        Host::Ipv6(_) => true,
+        Host::Ipv4(_) => {
+            well_formed && labels.len() == 4 && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_digit()))
+        }
+        Host::Domain(_) => {
+            well_formed
+                && (loopback
+                    || (labels.len() == 1 && with_port)
+                    || (labels.len() > 1 && labels.iter().any(|l| l.chars().any(|c| c.is_ascii_alphabetic()))))
+        }
+    }
 }
 ```
 
 The host as typed: the typed authority, after its last `@`, and without its
-port, noting whether one was typed. (A bracketed IPv6 host is cut at its `]`
-instead, since its colons are not a port.) The `@` is searched for only in
+port, noting whether one was typed. It is read only for an IPv4 host or a
+name (an IPv6 host's colons would read as a port, but nothing reads them).
+The `@` is searched for only in
 the authority, so in `a.example/@evil.example` the typed host is
 `a.example`, and the text after the `@` is only a path. The URL parser,
 given `http://` and the same text, ends the host at the same characters, a
@@ -808,11 +811,7 @@ given `http://` and the same text, ends the host at the same characters, a
 fn typed_host(input: &str) -> (&str, bool) {
     let authority = typed_authority(input);
     let typed_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    if typed_host.starts_with('[') {
-        (typed_host.split(']').next().unwrap_or(""), typed_host.contains("]:"))
-    } else {
-        (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
-    }
+    (typed_host.split(':').next().unwrap_or(""), typed_host.contains(':'))
 }
 ```
 
@@ -1126,14 +1125,15 @@ the ratio. That share is clamped to the range the minimum widths allow here,
 from a minimum left page to a minimum right page, so the ratio kept is the
 one on screen; an infinite or huge x gives an end of the range. An area too
 narrow for two minimum pages has no range and is split equally whatever the
-ratio, so it gets 0.5, as does a NaN x. The height and the content play no
-part, so any are passed to `arrange`.
+ratio, so it gets 0.5. A NaN x, which the wrapper never gives, gives a NaN
+ratio, which `split_area` already lays out in range. The height and the
+content play no part, so any are passed to `arrange`.
 
 ```rust
 pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {
     let area = arrange(window_width, 0, pane_open, Content::None).area;
     let available = area.width - DIVIDER_WIDTH;
-    if available < 2 * MIN_PAGE_WIDTH || x.is_nan() {
+    if available < 2 * MIN_PAGE_WIDTH {
         return 0.5;
     }
     let (available, min) = (available as f64, MIN_PAGE_WIDTH as f64);
@@ -1249,23 +1249,16 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 ```
 
 Each view has its own parser, which reads the message with `parse_within`
-and then adds the checks its fields need. The bar's `navigate` is dropped
-if its input is longer than a URL may be (`MAX_URL`, the longest URL a
-page keeps), or is empty or only whitespace. A message naming a download
-is dropped unless its id has the form the list gives ids (`download_id`).
+and then adds the checks its fields need. The bar's fields each have one
+check, where it is used, so its parser adds none: a `navigate`'s input is
+an address or not by main's `user_address` alone, which bounds the URL it
+makes (`MAX_URL`) and answers blank or oversized text with its notice; a
+download's id names a download or nothing by `download_id`, read where
+main acts on the message.
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
-    let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
-    match &message {
-        ChromeMessage::Navigate { input } if input.len() > MAX_URL || input.trim().is_empty() => None,
-        ChromeMessage::CancelDownload { id } | ChromeMessage::PauseDownload { id } | ChromeMessage::ResumeDownload { id }
-            if download_id(id).is_none() =>
-        {
-            None
-        }
-        _ => Some(message),
-    }
+    parse_within(raw, MAX_MESSAGE_BYTES)
 }
 ```
 
@@ -1503,7 +1496,9 @@ restart.
 Each motion of a drag of the divider (`drag_divider`) moves the split so
 the divider is centred on the pointer, as far as both pages keep their
 minimum width (`ratio_at`), and says whether the split moved, so that main
-arranges the views again. Without a pair on screen nothing moves.
+arranges the views again. Main places the divider only for a pair, so
+there is no drag without one; a ratio set while a single page is shown
+would be reset when a pair is shown, as above.
 
 ```rust
 impl Ui {
@@ -1524,9 +1519,6 @@ impl Ui {
     }
 
     pub fn drag_divider(&mut self, window_width: u32, x: f64) -> bool {
-        if self.rows.shown().len() != 2 {
-            return false;
-        }
         let ratio = ratio_at(window_width, self.pane_open, x);
         let moved = ratio != self.ratio;
         self.ratio = ratio;
@@ -1723,9 +1715,11 @@ pub struct DownloadList {
 
 `apply` takes one of the wrapper's events for download `n`, and says
 whether the list changed, so main tells the bar only then. A started
-download goes first in the list. Any other event for a download the list
-doesn't hold changes nothing, and so does any event after a download's end:
-an ended download stays as it ended. A path names the item by its last
+download goes first in the list; both wrappers take a fresh number for
+every download, so a start is never for one already listed. Any other event
+changes the listed download, through `change`: an event for a download the
+list doesn't hold changes nothing, and so does any event after a download's
+end, so an ended download stays as it ended. A path names the item by its last
 part, as the file's name; a path without one (never given by the engine)
 keeps the name unset.
 
@@ -1733,28 +1727,28 @@ keeps the name unset.
 impl DownloadList {
     pub fn apply(&mut self, n: u64, event: DownloadEvent) -> bool {
         let id = format!("d{n}");
-        if event == DownloadEvent::Started {
-            if self.items.iter().any(|i| i.id == id) {
-                return false;
-            }
-            let item = DownloadItem { id, name: None, path: None, state: DownloadState::Running, received: 0, total: None };
-            self.items.insert(0, item);
-            return true;
-        }
-        let Some(item) = self.items.iter_mut().find(|i| i.id == id && !i.state.ended()) else { return false };
-        let before = item.clone();
         match event {
-            DownloadEvent::Started => {}
-            DownloadEvent::Saving(path) => {
+            DownloadEvent::Started => {
+                let item = DownloadItem { id, name: None, path: None, state: DownloadState::Running, received: 0, total: None };
+                self.items.insert(0, item);
+                true
+            }
+            DownloadEvent::Saving(path) => self.change(&id, |item| {
                 item.name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 item.path = Some(path.to_string_lossy().into_owned());
-            }
-            DownloadEvent::Progress { received, total } => {
+            }),
+            DownloadEvent::Progress { received, total } => self.change(&id, |item| {
                 item.received = received;
                 item.total = total;
-            }
-            DownloadEvent::State(state) => item.state = state,
+            }),
+            DownloadEvent::State(state) => self.change(&id, |item| item.state = state),
         }
+    }
+
+    fn change(&mut self, id: &str, f: impl FnOnce(&mut DownloadItem)) -> bool {
+        let Some(item) = self.items.iter_mut().find(|i| i.id == id && !i.state.ended()) else { return false };
+        let before = item.clone();
+        f(item);
         *item != before
     }
 }

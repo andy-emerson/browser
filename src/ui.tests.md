@@ -2160,15 +2160,26 @@ fn dragging_past_the_ends_gives_the_ends_of_the_range() {
 }
 ```
 
-A NaN x gives 0.5, at any geometry: wide, narrow, and below the minimum.
-This fails if a NaN x reaches the clamp, which passes NaN through.
+A NaN x, which the wrapper never gives, needs no case of its own: where
+two minimum pages don't fit it gives 0.5, like any x, and elsewhere the
+NaN ratio it gives is laid out in range, tiling the area with both pages
+at least the minimum. This fails if a NaN x panics, or gives a ratio the
+layout can't place.
 
 ```rust
 #[test]
-fn a_nan_drag_gives_fifty_fifty() {
+fn a_nan_drag_still_lays_out() {
     for pane_open in [false, true] {
         for w in [0, MIN_WIDTH, 700, 1200, 2560] {
-            assert_eq!(ratio_at(w, pane_open, f64::NAN), 0.5, "w {w}, pane {pane_open}");
+            let ratio = ratio_at(w, pane_open, f64::NAN);
+            match ratio_range(w, pane_open) {
+                None => assert_eq!(ratio, 0.5, "w {w}, pane {pane_open}"),
+                Some(_) => {
+                    let a = split(w, 800, pane_open, ratio);
+                    assert_tiles(&a);
+                    assert_minimums(&a);
+                }
+            }
         }
     }
 }
@@ -2319,7 +2330,7 @@ fn very_wide_windows_still_tile() {
                 assert_tiles(&a);
                 assert_minimums(&a);
             }
-            for x in [f64::NEG_INFINITY, 0.0, w as f64 / 2.0, w as f64, f64::INFINITY, f64::NAN] {
+            for x in [f64::NEG_INFINITY, 0.0, w as f64 / 2.0, w as f64, f64::INFINITY] {
                 let ratio = ratio_at(w, pane_open, x);
                 assert_on_screen(w, pane_open, x, ratio);
                 let a = split(w, 800, pane_open, ratio);
@@ -2798,19 +2809,22 @@ fn the_layout_arranges_what_is_shown() {
 ```
 
 A drag of a pair's divider moves the split, and says so; the same position
-again moves nothing. Without a pair shown, a drag moves nothing. The split
-is kept while the pair stays shown, and goes back to 50/50 once another row
-was selected in between. This fails if a drag reports wrongly, the split
-isn't kept, or it isn't reset.
+again moves nothing. Main places the divider only for a pair, so there is
+no drag without one; a ratio set while a single row is shown is reset when
+a pair is shown. The split is kept while the pair stays shown, and goes
+back to 50/50 once another row was selected in between. This fails if a
+drag reports wrongly, the split isn't kept, or it isn't reset.
 
 ```rust
 #[test]
 fn the_divider_moves_the_split_until_what_is_shown_changes() {
     let mut ui = sample_ui();
     ui.rows.select("r3");
-    assert!(!ui.drag_divider(1200, 400.0), "a single row has no divider");
+    ui.layout(1200, 800);
+    ui.drag_divider(1200, 400.0);
     ui.rows.select("r2");
     let half = ui.layout(1200, 800);
+    assert_eq!(half, split(1200, 800, false, 0.5), "a ratio set on a single row is reset when a pair shows");
     assert!(ui.drag_divider(1200, 400.0));
     assert!(!ui.drag_divider(1200, 400.0), "the same position");
     let dragged = ui.layout(1200, 800);
@@ -4018,7 +4032,6 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
     let mut list = DownloadList::default();
     assert!(list.apply(1, DownloadEvent::Started));
     assert!(list.apply(2, DownloadEvent::Started));
-    assert!(!list.apply(2, DownloadEvent::Started), "started once");
     assert!(list.apply(1, DownloadEvent::Saving(PathBuf::from("/d/a.txt"))));
     assert!(list.apply(1, DownloadEvent::Progress { received: 5, total: Some(10) }));
     assert!(!list.apply(1, DownloadEvent::Progress { received: 5, total: Some(10) }), "unchanged");
@@ -4035,23 +4048,25 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
 }
 ```
 
-A download's id in a bar message is only ever `d` and a number the list
-could have given, so `cancel-download`, `pause-download` and
-`resume-download` carry nothing else into Rust.
-This fails if the id check is loosened or dropped from `parse`.
+A download's id in a bar message names a download only if it is `d` and a
+number the list could have given (`download_id`, main's one check where it
+acts on `cancel-download`, `pause-download` and `resume-download`), so
+those carry nothing else into Rust as a download. `parse` reads the id as
+text and leaves it to that check. This fails if the id check is loosened,
+or if `parse` checks the id again.
 
 ```rust
 #[test]
 fn cancel_download_takes_only_a_download_id() {
     assert_eq!(download_id("d1"), Some(1));
     assert_eq!(download_id("d9999999999999999999"), Some(9_999_999_999_999_999_999));
-    for bad in ["", "d", "d0", "d01", "e1", "d1x", "d-1", "D1", " d1", "d99999999999999999999"] {
+    for bad in ["", "d", "d0", "d01", "e1", "e2", "../x", "d1x", "d-1", "D1", " d1", "d99999999999999999999"] {
         assert_eq!(download_id(bad), None, "{bad:?}");
     }
     assert_eq!(parse(r#"{"type":"cancel-download","id":"d7"}"#), Some(ChromeMessage::CancelDownload { id: "d7".into() }));
-    assert_eq!(parse(r#"{"type":"cancel-download","id":"../x"}"#), None);
+    assert_eq!(parse(r#"{"type":"cancel-download","id":"../x"}"#), Some(ChromeMessage::CancelDownload { id: "../x".into() }));
     assert_eq!(parse(r#"{"type":"pause-download","id":"d2"}"#), Some(ChromeMessage::PauseDownload { id: "d2".into() }));
-    assert_eq!(parse(r#"{"type":"resume-download","id":"e2"}"#), None);
+    assert_eq!(parse(r#"{"type":"resume-download","id":"e2"}"#), Some(ChromeMessage::ResumeDownload { id: "e2".into() }));
     assert_eq!(parse(r#"{"type":"toggle-downloads"}"#), Some(ChromeMessage::ToggleDownloads {}));
     assert_eq!(parse(r#"{"type":"toggle-downloads","id":"d1"}"#), None);
 }

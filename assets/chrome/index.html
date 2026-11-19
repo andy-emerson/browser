@@ -143,14 +143,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     $("menu").setAttribute("aria-expanded", String(state.paneOpen));
     $("back").disabled = !state.canGoBack;
     $("forward").disabled = !state.canGoForward;
-    $("reload").disabled = state.terminal || (!state.url && !state.loading);
+    // A terminal's state has no address and is never loading, so this covers it.
+    $("reload").disabled = !state.url && !state.loading;
     $("reload").setAttribute("aria-label", state.loading ? "Stop" : "Reload");
     // The icons are SVG elements, which have no `hidden` property: setting
     // one did nothing, so Stop never showed. The attribute itself is set.
     $("reload-icon").toggleAttribute("hidden", state.loading);
     $("stop-icon").toggleAttribute("hidden", !state.loading);
     // The trust switch (D154): it never hides and is never greyed out.
-    const shield = $("shield"), trusted = state.trusted === true;
+    const shield = $("shield"), trusted = state.trusted;
     shield.setAttribute("aria-pressed", String(trusted));
     const label = trusted ? "Trusted: click to block again" : "Blocking: click to trust the web";
     shield.setAttribute("aria-label", label);
@@ -161,7 +162,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   function activate() {
     display.hidden = true;
     input.hidden = false;
-    input.value = state.terminal || state.url === "about:blank" ? "" : state.url;
+    // The field opens with the address it displays (a terminal has none).
+    input.value = state.url;
     input.focus();
     input.select();
   }
@@ -191,9 +193,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // Each download's row, by id, made once and then only updated: the list
   // is sent again at every bit of progress, and a row made afresh each time
   // would replace a button between the press and the release of a click on
-  // it, and the click would be lost.
+  // it, and the click would be lost. Its buttons never appear or disappear
+  // (D121's rule): each is made with the row and stays, disabled while it
+  // doesn't apply, so a click on it sends nothing. A button the platform
+  // never has (Pause and Resume on Linux) is never made.
   const rows = new Map();
-  function row(id) {
+  function row(id, list) {
     if (rows.has(id)) return rows.get(id);
     const li = document.createElement("li");
     const what = document.createElement("div");
@@ -203,10 +208,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     const status = document.createElement("span");
     status.className = "status";
     what.append(name, status);
-    const pause = control("Pause", "pause-download", id);
-    const resume = control("Resume", "resume-download", id);
-    const cancel = control("Cancel", "cancel-download", id);
-    li.append(what, pause, resume, cancel);
+    const pause = list.pause ? control("Pause", "pause-download", id) : null;
+    const resume = list.pause ? control("Resume", "resume-download", id) : null;
+    const cancel = list.cancel ? control("Cancel", "cancel-download", id) : null;
+    li.append(what, ...[pause, resume, cancel].filter(Boolean));
     const r = { li, name, status, pause, resume, cancel };
     rows.set(id, r);
     return r;
@@ -221,15 +226,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     $("list").hidden = !list.open;
     const ol = $("list").querySelector("ol");
     list.items.forEach((item, i) => {
-      const r = row(item.id);
+      const r = row(item.id, list);
       const set = (el, key, value) => { if (el[key] !== value) el[key] = value; };
       set(r.name, "textContent", item.name ?? "Starting…");
       set(r.name, "title", item.path ?? "");
       const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
       set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
-      set(r.pause, "hidden", !(item.state === "running" && list.pause));
-      set(r.resume, "hidden", !(item.state === "paused" && list.pause));
-      set(r.cancel, "hidden", !((item.state === "running" || item.state === "paused") && list.cancel));
+      if (r.pause) set(r.pause, "disabled", item.state !== "running");
+      if (r.resume) set(r.resume, "disabled", item.state !== "paused");
+      if (r.cancel) set(r.cancel, "disabled", !(item.state === "running" || item.state === "paused"));
       if (ol.children[i] !== r.li) ol.insertBefore(r.li, ol.children[i] ?? null);
     });
     $("list").querySelector(".empty").hidden = list.items.length > 0;
