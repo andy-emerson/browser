@@ -4845,13 +4845,35 @@ def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
     whatever the path crossed before, such as the page under the bar (B45,
     found in T19 for bar-drops: a native file meant for the address field
     dropped on e3). The path ends inside the view and doesn't leave it once
-    in, so the release then drops there. Returns whether it began, reached
-    the view and ended."""
+    in, so the release then drops there. Seen once in a full run (T19): no
+    motion reached the bar in 30 s with the pointer held still on it, for
+    two of the three page links; whether fresh motions end that is unknown
+    (not seen again in 4 runs, each drag reaching the bar within 0.6 s,
+    twice after one or two moves). Returns whether it began, reached the
+    view and ended."""
     path = [(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20) for i in range(1, 21)] + [(x2, y2 + 1)]
     t0 = time.time()
     began = press_and_begin(x1, y1, path, start)
-    over = bool(began) and bool(logged(is_event("drag-over", view=view), f"the drag to reach the {view}", after=t0))
-    return release_and_end(began) and over
+    over = None
+    if began:
+        # As `settled` does: while the view hasn't the drag, the pointer
+        # moves by a pixel (a fresh motion) after each drawing the X server
+        # reports (the drag's icon follows the pointer), until the usual
+        # wait ends; a failed wait names how many moves were made.
+        end, nudge, moves = time.monotonic() + WAIT, 0, 0
+        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
+                            and e["t"] >= t0), None)
+        while time.monotonic() < end and not (over := hit()):
+            nudge = 1 - nudge
+            XCONN.drain()
+            since = XCONN.drawn_count
+            xdo("mousemove", str(x2), str(y2 + 1 + nudge))
+            moves += 1
+            wait_until(lambda: hit() or XCONN.drawn_in(since, (0, 0, 10000, 10000)), "a drawing after the move",
+                       x=True, alive=CURRENT.get("proc"))
+        if not over:
+            check(f"waited for the drag to reach the {view}", False, f"{moves} one-pixel moves, none reached it")
+    return release_and_end(began) and bool(over)
 
 
 PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not links: WebKit drags them past 3 px
