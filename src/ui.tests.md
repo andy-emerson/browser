@@ -3229,6 +3229,34 @@ fn cancel_clears_the_mark() {
 }
 ```
 
+A page dialog that comes while a navigation the user started is pending
+in the view is ended at once, answered as cancelled (M5 Q21), so a page
+that asks again and again (`alert(1); alert(2)`, or a loop) can't hold
+the navigation back. Pending is from the user starting it until its
+commit, or until its load stops or fails; nothing is pending before the
+user starts one, nor for a page's own navigation. This is the rule the
+platforms' dialogs ask (`user_pending`). It fails if the span starts
+without the user, outlives the commit or the failure, or isn't there in
+between.
+
+```rust
+#[test]
+fn a_users_navigation_is_pending_from_its_start_until_it_commits_or_fails() {
+    let mut n = ViewNavigator::default();
+    assert!(!n.user_pending(), "a new view");
+    n.commit("https://a.example/");
+    assert!(!n.user_pending(), "a page's own commit");
+    n.user_started();
+    assert!(n.user_pending(), "the user started a navigation");
+    assert!(n.user_pending(), "still, until it ends");
+    n.commit("https://b.example/");
+    assert!(!n.user_pending(), "ended by its commit");
+    n.user_started();
+    n.cancel();
+    assert!(!n.user_pending(), "ended by its failure, or Stop");
+}
+```
+
 The bar shows the engine's URL before anything commits, but `about:blank`
 as nothing. After a commit it shows the engine's URL only when that has the
 committed page's origin and no load is under way; otherwise the committed
