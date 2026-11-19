@@ -2483,8 +2483,10 @@ about 2 minutes in our own box on Linux, and about 4 in WebKit's (M5's
 Q20). So a dialog shows at most `DIALOG_TEXT_MAX` characters of them,
 then "…", as browsers bound their dialogs (M5's Q34, the Human's
 provisional default). The cap is meant to be applied where each platform
-takes the message from WebKit. macOS applies it now (`wrapper/macos.md`,
-`Asked::new`). On Linux the browser shows WebKit's own box for now, and
+takes the message from WebKit. macOS applies it now, on the `NSString`
+itself, counting UTF-16 units and cutting at a composed character sequence
+(`wrapper/macos.md`, `capped`), so it never converts the page's text to a
+Rust string; `dialog_text` is the rule for Linux. On Linux the browser shows WebKit's own box for now, and
 nothing calls `dialog_text`: our own Linux dialogs, on the branch
 `m5/m5-lxdialogs` (not merged), must call it at its merge, where they
 take the message (`script_asked`) and the realm (`sign_in_asked`). Until
@@ -2501,7 +2503,8 @@ pub const DIALOG_TEXT_MAX: usize = 10_000;
 pub fn dialog_text(text: &str) -> String {
     // Called by Linux's own dialogs once m5/m5-lxdialogs is merged:
     // wrapper/linux.md's `script_asked` (the message, its line 1651 at
-    // e5d2671) and `sign_in_asked` (the realm, line 1678). Not called yet.
+    // e5d2671) and `sign_in_asked` (the realm, line 1678). Not called yet;
+    // macOS caps the NSString itself (wrapper/macos.md, `capped`).
     match text.char_indices().nth(DIALOG_TEXT_MAX) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_string(),

@@ -2165,9 +2165,8 @@ struct FieldSpec {
 
 `Asked` is one dialog: its heading, its words, its fields, whether it can
 be cancelled, and its reply until it is given. Its words are the page's
-message (or a sign-in's realm) cut to the cap every dialog's text has
-(`ui::dialog_text`, M5's Q34), taken here as WebKit hands them over, so a
-huge one never reaches AppKit's layout.
+message (or a sign-in's realm), capped as WebKit hands them over
+(`capped`, below), so a huge one never reaches AppKit's layout.
 
 ```rust
 struct Asked {
@@ -2183,8 +2182,7 @@ struct Asked {
 impl Asked {
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
         let cancellable = !matches!(reply, Reply::Alert(_));
-        let text = NSString::from_str(&untitled::ui::dialog_text(&text.to_string()));
-        Asked { heading: dialog_title(host), text, fields, cancellable, reply: Some(reply) }
+        Asked { heading: dialog_title(host), text: capped(text), fields, cancellable, reply: Some(reply) }
     }
 
     fn answer(mut self, typed: Option<Vec<Retained<NSString>>>) {
@@ -2192,6 +2190,29 @@ impl Asked {
             reply.give(typed);
         }
     }
+}
+```
+
+`capped` is a dialog's words cut to the cap every dialog's text has
+(`ui::DIALOG_TEXT_MAX`, M5's Q34), then "…". It works on the `NSString`
+itself and never converts it to a Rust string: that goes through
+`UTF8String`, which may give nothing for text that isn't valid Unicode, a
+lone surrogate (`alert("\uD800")`), which a page can make. So here the cap
+counts the string's UTF-16 units (`length`), not characters as
+`ui::dialog_text` does on Linux, and the cut is at the start of the
+composed character sequence that holds the unit at the cap
+(`rangeOfComposedCharacterSequenceAtIndex:`), so no character, surrogate
+pair or letter with its marks is split. Text within the cap is kept as it
+is, unconverted.
+
+```rust
+fn capped(text: &NSString) -> Retained<NSString> {
+    let max = untitled::ui::DIALOG_TEXT_MAX;
+    if text.length() <= max {
+        return text.retain();
+    }
+    let cut = text.rangeOfComposedCharacterSequenceAtIndex(max).location;
+    text.substringToIndex(cut).stringByAppendingString(ns_string!("…"))
 }
 ```
 
