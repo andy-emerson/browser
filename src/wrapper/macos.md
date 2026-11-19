@@ -146,7 +146,9 @@ piece is made with `judge`, how a download chosen from that menu is
 judged (there), and with the view's trust, which keeps the sign-in
 passwords it uses apart by trust ("The sign-in box"). The builder is given wry's
 drag-and-drop handler, which marks an address dropped on the page in the
-view's navigator, `nav` (`watch_drop`, under "Watching drops on a page").
+view's navigator, `nav`, and keeps every drag from a page under a dialog
+(`watch_drop`, under "Watching drops on a page"), told the view once it
+is built (`built`, held weakly).
 Then the anchoring script is added (below), to every view but a new page's,
 which shares its opener's user content controller, and so its script.
 Nothing reports the main frame's failed load, so `on_failed` is never
@@ -204,7 +206,8 @@ pub fn build_content(
     judge: impl Fn(String) -> bool + 'static,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
-    let builder = builder.with_drag_drop_handler(watch_drop(nav.clone()));
+    let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
+    let builder = builder.with_drag_drop_handler(watch_drop(nav.clone(), built.clone()));
     let builder = match opener {
         None => builder,
         Some(o) => {
@@ -222,6 +225,7 @@ pub fn build_content(
         }
     };
     let view = container.build(builder)?;
+    let _ = built.set(objc2::rc::Weak::from_retained(&Retained::into_super(view.webview())));
     hook_link_menu(&view);
     front_delegates(&view, downloads, nav, trusted, judge);
     if opener.is_none() || !OPENER_GOVERNS {
@@ -353,11 +357,38 @@ navigator, and returns `false`, so the drop goes on to WebKit and the page
 as before. So on macOS a dropped link isn't marked, and no press or key
 ends a mark (the user's own navigation still does). Unchecked on a Mac.
 
+A page under a dialog takes no drop (D152's panel keeps the page's
+drops from it): the panel over the page refuses every drag the page
+could take ("Dialogs", "The panel"). In M5's Mac run a file dropped on
+the dimmed area around an alert was held, and opened in the page once
+the alert was answered, so the drag reached the page's view, past the
+panel (why, isn't known: by reading, AppKit should have found the panel,
+registered for the same types and frontmost). So the page's own drag
+handler refuses it too: while the view has a dialog (`panel_of`), a drag
+entering, moving or dropped is answered `true`, which keeps it from
+WebKit and the page altogether (wry then takes it as a copy that
+does nothing); its leaving is always passed on, so WebKit never keeps a
+drag it saw enter. Each is logged (`drop-under-dialog`) for the Mac run,
+and so is the address marked for a drop (`page-drop-marked`), for the
+other open question there: a file dropped on a loaded page opened it
+(D97 says it shouldn't), which means WebKit's load of it wasn't refused,
+or wasn't to the address marked (the `navigation` events say which).
+
 ```rust
-fn watch_drop(nav: Rc<RefCell<untitled::ui::ViewNavigator>>) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
+fn watch_drop(
+    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>>,
+) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
     move |event| {
+        let leaving = matches!(event, wry::DragDropEvent::Leave);
+        let under_dialog = built.get().and_then(|w| w.load()).is_some_and(|w| panel_of(&w).is_some());
+        if under_dialog && !leaving {
+            crate::testlog::event!("drop-under-dialog", { "drop": matches!(event, wry::DragDropEvent::Drop { .. }) });
+            return true;
+        }
         if let wry::DragDropEvent::Drop { paths, .. } = event {
             if let Some(url) = paths.first().and_then(|p| url::Url::from_file_path(p).ok()) {
+                crate::testlog::event!("page-drop-marked", { "url": url.as_str() });
                 nav.borrow_mut().dropped(url.as_str());
             }
         }
@@ -2399,7 +2430,10 @@ the box, take the keys and swallow every other event:
   open it there (D97). The panel registers for every type the page's view
   is registered for, so every drag the page could take stops at the
   panel, and refuses it: no operation as it enters and moves, and no drop
-  (`prepareForDragOperation:`). The registration goes with the panel.
+  (`prepareForDragOperation:`). The registration goes with the panel. A
+  drag entering it is logged (`drag-on-dialog-panel`), so the Mac run
+  sees whether AppKit hands it the drag; the page's own drag handler
+  refuses one that reaches the page's view all the same (`watch_drop`).
 - WebKit follows the pointer over the page with a tracking area of its
   own (an `NSTrackingArea` on the page's view), whose events AppKit sends
   straight to the area's owner, not through the views over it, so the
@@ -2561,6 +2595,7 @@ define_class!(
 
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, _drag: &AnyObject) -> NSDragOperation {
+            crate::testlog::event!("drag-on-dialog-panel", {});
             NSDragOperation::None
         }
 
