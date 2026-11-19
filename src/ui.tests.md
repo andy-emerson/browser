@@ -2370,6 +2370,20 @@ fn accepts_each_known_message() {
 }
 ```
 
+New is the bar's (M5 T13; D131, D118): the bar sends `new`, which parses
+into the bar's `New`, and the pane, which no longer has New, can't send it.
+The bar's variant is read by its Debug form, so this compiles before the
+variant exists. This fails if the bar's `new` is dropped, or the pane's
+still parses.
+
+```rust
+#[test]
+fn new_is_the_bars_not_the_panes() {
+    assert_eq!(parse(r#"{"type":"new"}"#).map(|m| format!("{m:?}")).as_deref(), Some("New"));
+    assert_eq!(parse_pane(r#"{"type":"new"}"#), None);
+}
+```
+
 Malformed JSON, and JSON that isn't an object, are dropped. This fails if
 `parse` panics on, or accepts, text that isn't a message.
 
