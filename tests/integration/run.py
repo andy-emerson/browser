@@ -6730,7 +6730,7 @@ def scenario_pane_folders():
             while drawn_after(PANE_AREA, f"the pane redrawn for {label}", since):
                 since = XCONN.drawn_count
                 got = rects(label)
-                if got is None or shown_in_pane(got, "drop-marker") == want:
+                if got is None or shown_in_pane(got, "div#marker") == want:
                     return
 
         if not rects("start"):
@@ -6770,7 +6770,7 @@ def scenario_pane_folders():
                 logged(lambda e: e["event"] == "pane", "the pane's state after drag C", after=msg["t"])
         # D.
         seen["t"]["d"] = time.time()
-        if handled(st, "pane", {"type": "new"}):
+        if handled(st, "bar", {"type": "new"}):
             logged(lambda e: e["event"] == "pane", "the pane's state after New", after=seen["t"]["d"])
         seen["t"]["end"] = time.time()
 
@@ -6795,10 +6795,10 @@ def scenario_pane_folders():
           order(first) == ["e2", "e6", "e4"], order(first))
     # B.
     check("pane folders: control: dragging e2 over e6's lower half marks a drop",
-          shown_in_pane(R.get("b-low"), "drop-marker"), (R.get("b-low") or {}).get("drop-marker"))
+          shown_in_pane(R.get("b-low"), "div#marker"), (R.get("b-low") or {}).get("div#marker"))
     check("pane folders: over e6's upper half, where e2 already is, no drop is marked",
-          R.get("b-high") is not None and not shown_in_pane(R.get("b-high"), "drop-marker"),
-          (R.get("b-high") or {}).get("drop-marker"))
+          R.get("b-high") is not None and not shown_in_pane(R.get("b-high"), "div#marker"),
+          (R.get("b-high") or {}).get("div#marker"))
     got = msgs(T.get("b"), T.get("c"))
     check("pane folders: dropping e2 right above e6, where it already is, sends nothing", T.get("b") and got == [], got)
     # C.
