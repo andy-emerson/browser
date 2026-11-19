@@ -2855,8 +2855,11 @@ the page (Reload, Back, Forward, an address typed), before it asks
 WebKit to navigate (D159): a page's dialog holds its web process, so the
 navigation would otherwise wait behind it, and WebKit would tell of its
 start (`webView:didStartProvisionalNavigation:`) only once the dialog
-was answered. The page is being left, so everything goes, sign-in boxes
-too, as at a navigation's start. This runs as `main.rs` handles the
+was answered. The page is being left, so everything it shows or has
+queued goes, sign-in boxes too, as at a navigation's start. A dialog the
+page asks after this, before its process reaches the navigation (a
+script's `alert(2)` right after the `alert(1)` ended here), is shown, and
+the navigation waits behind it: a known limit (M5 T17, to the Human). This runs as `main.rs` handles the
 user's action (the bar's message, a key), not inside a call from the
 page's view; the panel is handed to the autorelease pool all the same
 (`end_dialogs`), so a call of the panel's own under way would find it

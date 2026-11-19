@@ -1722,7 +1722,7 @@ It loads through `user_navigates`.
 
 ```rust
 impl Browser {
-    fn load_user(&mut self, id: &str, url: &str) {
+    fn load_user(&self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get(id) else { return };
         page.user_navigates(|view| wrapper::load_url(view, url));
     }
@@ -1733,13 +1733,18 @@ impl Browser {
 web page's view begins: an address typed or dropped on the bar, a saved
 page opened, Back, Forward and Reload. It marks the navigation as the
 user's in the page's navigator, so its commit saves the navigator (D58).
-Then it ends the page's dialogs (`wrapper::end_page_dialogs`), answered as
-cancelled, and only then asks the engine to navigate. A page's dialog
-holds its web process, so a navigation asked for while one shows would
-wait behind it, and the browser look stuck; Safari and Chrome close a
-page's dialogs when you navigate away (D159). Ending them first lets the
-navigation go at once. A new kind of user navigation goes through here
-too, so it can't miss them. A view just made has no dialogs, so for a
+Then it ends the page's dialogs showing (`wrapper::end_page_dialogs`),
+answered as cancelled, and only then asks the engine to navigate. A
+page's dialog holds its web process, so a navigation asked for while one
+shows would wait behind it, and the browser look stuck; Safari and Chrome
+close a page's dialogs when you navigate away (D159). On macOS, where the
+dialogs are ours (D152), ending them first lets the navigation go at
+once; on Linux that depends on whether WebKitGTK's own box can be taken
+down (`linux.md`, "Dialogs"). A known limit on both: a page that asks
+again as soon as its dialog returns (`alert(1); alert(2)`) shows the next
+one before its process reaches the navigation, which then waits behind
+that one (M5 T17, to the Human). A new kind of user navigation goes
+through here too, so it can't miss them. A view just made has no dialogs, so for a
 saved page opened this ends nothing.
 
 ```rust

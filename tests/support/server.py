@@ -280,8 +280,8 @@ fetch('/report/opener-check?' + new URLSearchParams({
     # returned once it is answered, as
     # /report/dialog?kind=..&r=<the result: "undefined" for alert, "true" or
     # "false" for confirm, the text or "null" for prompt>; that report is a
-    # keepalive fetch, so it outlives a Stop or a navigation that waited
-    # for the answer (M5 T17). With &on=load it
+    # keepalive fetch, so it still reaches the server when it is sent as
+    # the page is being left: a dialog ended by a navigation (M5 T17). With &on=load it
     # shows the dialog as the page loads instead, with no click.
     "/dialogs": """<!doctype html><title>dialogs</title>
 <style>html, body { margin: 0; height: 100%; background: #0c0; }
