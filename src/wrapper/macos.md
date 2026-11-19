@@ -980,10 +980,12 @@ fn wry_name(download: &WKDownload) -> Option<String> {
 ```
 
 A followed download: its number, its address (wry's hooks name a download
-only by that), whether wry has said where it is saved, whether its
+only by that), where wry has said it is saved (`saved`, none until then),
+whether its
 response's length is known to be the file's (`plain`: an HTTP response
 whose encoding is plain, `plain_encoding` in `wrapper/mod.md`, as on
-Linux; D128), WebKit's object for it
+Linux; D128), the length the site promised for the whole file
+(`promised`, kept when it is first paused or cut off, below), WebKit's object for it
 (the latest, once resumed), its delegate, and its phase (`Phase`).
 
 The delegate is the front piece of the view that started the download
@@ -1003,8 +1005,9 @@ still in use.
 struct Running {
     id: u64,
     url: String,
-    saving: bool,
+    saved: Option<PathBuf>,
     plain: bool,
+    promised: Option<u64>,
     download: Retained<WKDownload>,
     delegate: Retained<NSObject>,
     phase: Phase,
@@ -1050,7 +1053,8 @@ impl Downloads {
         let url = wry_name(download).unwrap_or_default();
         let phase = Phase::Running(self.watch_progress(id, download, plain));
         let download = download.retain();
-        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, delegate, phase });
+        let entry = Running { id, url, saved: None, plain, promised: None, download, delegate, phase };
+        self.running.borrow_mut().push(entry);
         (self.report)(id, DownloadEvent::Started);
     }
 }
@@ -1080,8 +1084,8 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
             if !super::in_downloads_folder(path) {
                 return false;
             }
-            let placed = start.running.borrow_mut().iter_mut().find(|r| r.url == url && !r.saving).map(|r| {
-                r.saving = true;
+            let placed = start.running.borrow_mut().iter_mut().find(|r| r.url == url && r.saved.is_none()).map(|r| {
+                r.saved = Some(path.clone());
                 r.id
             });
             if let Some(id) = placed {
@@ -1102,10 +1106,22 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
 
 `end_state` is how a download that has ended is shown: finished if the
 engine says it finished and, for a plain response, it has every byte the
-site promised; otherwise failed (D128). A resumed download's progress
-counts the bytes from before the pause too, as T13 saw it go on from
-where it paused (inferred from the shown sizes; WebKit doesn't say).
-`is_running` says whether the download is running, of either kind.
+site promised; otherwise failed (D128). The bytes it has are the saved
+file's length on disk, where wry has said where it is saved, and
+otherwise WebKit's count (its `NSProgress`); the bytes promised are the
+whole file's, as the first download's progress gave them, kept when it
+was first paused or cut off (`promised`), and otherwise its progress's
+total. A resumed download is a new `WKDownload` whose progress WebKit
+may count from the resume (B64: T13 saw it go on from where it paused,
+inferred from the shown sizes; WebKit doesn't say), and its total may be
+the rest of the file, or the whole: either way it would be judged by
+the wrong numbers, short and so failed when it had every byte, or
+whole when the rest was cut short. The file and the first promise don't
+depend on how WebKit counts. `is_running` says whether the download is
+running, of either kind. `keep_promise` keeps the promise, once, as the
+download stops running (`pause`, `interrupted`).
+Unchecked on a Mac: that WebKit has written the whole file to the saved
+path when it says it finished (were it elsewhere, the count is used).
 
 ```rust
 impl Running {
@@ -1115,10 +1131,17 @@ impl Running {
 
     fn end_state(&self, ok: bool) -> DownloadState {
         let progress = self.download.progress();
-        let short = self.plain
-            && progress.totalUnitCount() > 0
-            && progress.completedUnitCount() < progress.totalUnitCount();
+        let total = self.promised.or_else(|| u64::try_from(progress.totalUnitCount()).ok()).filter(|t| *t > 0);
+        let on_disk = self.saved.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let received = on_disk.unwrap_or_else(|| u64::try_from(progress.completedUnitCount()).unwrap_or(0));
+        let short = self.plain && total.is_some_and(|t| received < t);
         if ok && !short { DownloadState::Finished } else { DownloadState::Failed }
+    }
+
+    fn keep_promise(&mut self) {
+        if self.promised.is_none() {
+            self.promised = u64::try_from(self.download.progress().totalUnitCount()).ok().filter(|t| *t > 0);
+        }
     }
 }
 ```
@@ -1175,6 +1198,7 @@ impl Downloads {
         let download = {
             let mut running = self.running.borrow_mut();
             let Some(r) = running.iter_mut().find(|r| r.id == id && r.is_running()) else { return };
+            r.keep_promise();
             r.phase = Phase::Paused(None);
             r.download.clone()
         };
@@ -1219,6 +1243,7 @@ impl Downloads {
                 Phase::Paused(None) => None,
                 Phase::Paused(Some(_)) | Phase::Resuming => return,
             };
+            r.keep_promise();
             r.phase = Phase::Paused(Some(data.retain()));
             cut
         };
