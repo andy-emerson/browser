@@ -1406,7 +1406,8 @@ pub const CAN_PAUSE: bool = false;
 The browser draws a page's alert, confirm and prompt, its "leave this
 page?" question (`beforeunload`), and the HTTP sign-in box itself, inside
 the page's own view, as on macOS (D152): a box over the page, with the
-page dimmed under it, made of GTK's standard widgets. WebKitGTK would draw
+page dimmed under it, made of GTK's standard widgets. (One thing differs:
+a frame's dialog is headed with its page's host here, below.) WebKitGTK would draw
 its own, but a host has no public way to take WebKit's box down
 (`webkit_script_dialog_close` answers the page and leaves the box on
 screen, and WebKit closes none when a navigation starts), so the
@@ -1446,12 +1447,26 @@ decorations, over the view, is a new window on the display (the
 must be moved by hand with the browser's window. The panel needs neither:
 it is a sibling of the view in the same `Fixed`, as the divider is.
 
-The heading is the host of the page that asked, as on macOS; for a
-sign-in box, the host of the server that asked. A page with no host (a
-`file:` page, `about:blank`) is named "This page". WebKitGTK names only
-the view's page with a dialog, not the frame that asked, so a dialog from
-a frame of another site is headed with the page's host (on macOS, with the
-frame's).
+The heading of a page's dialog is the host of the page committed in the
+view, the page whose script asked or which holds the frame that did; for
+a sign-in box, the host of the server that asked. A page with no host (a
+`file:` page, `about:blank`) is named "This page".
+
+The committed page is read at each commit (`load-changed`, `Committed`)
+and kept (`Dialogs`' `page_host`), as WebKit's own box read the page's
+committed address (`pageLoadState().url()`, `webkitWebViewScriptDialog`
+in `WebKitWebViewGtk.cpp`). Not the view's current address (`uri`): it
+is a navigation's destination from its start, and after a server's
+redirect the redirect's destination, before anything commits, while the
+page being left can still run its script and ask; a page on one site
+could then ask under another's name.
+
+A known limit, where macOS does more: WebKitGTK's public API doesn't say
+which frame asked (its `ScriptDialog` carries the kind, the message and
+the default text only, and the UI process has no public frame object),
+so a dialog from a frame of another site is headed with the page's host,
+as WebKit's own box named the page (on macOS, the frame's own host,
+which WebKit gives there).
 
 ```rust
 fn dialog_title(host: Option<&str>) -> String {
@@ -1459,7 +1474,7 @@ fn dialog_title(host: Option<&str>) -> String {
 }
 ```
 
-`page_host` is the host of the view's address.
+`page_host` is the host of the view's address, read at a commit.
 
 ```rust
 fn page_host(webview: &webkit2gtk::WebView) -> Option<String> {
@@ -1617,14 +1632,15 @@ impl Drop for Asked {
 }
 ```
 
-A page's dialog is asked as WebKit gives it. The leave question's words
+A page's dialog is asked as WebKit gives it, headed with the committed
+page's host (`host`). The leave question's words
 are WebKit's own ("Are you sure you want to leave this page?"), with the
 page's message, if any, below them, and its buttons are WebKit's: Leave
 Page and Stay on Page. A kind WebKit adds later is shown as an alert, OK
 only, and answered as WebKit's defaults answer it.
 
 ```rust
-fn script_asked(webview: &webkit2gtk::WebView, dialog: &webkit2gtk::ScriptDialog) -> Asked {
+fn script_asked(host: Option<&str>, dialog: &webkit2gtk::ScriptDialog) -> Asked {
     use webkit2gtk::ScriptDialogType;
     let message = dialog.message().map(|m| m.to_string()).unwrap_or_default();
     let (kind, text, fields, ok, cancel) = match dialog.dialog_type() {
@@ -1640,7 +1656,7 @@ fn script_asked(webview: &webkit2gtk::WebView, dialog: &webkit2gtk::ScriptDialog
         }
         _ => ("alert", message, Vec::new(), "OK", None),
     };
-    let heading = dialog_title(page_host(webview).as_deref());
+    let heading = dialog_title(host);
     Asked { kind, heading, text, fields, ok, cancel, reply: Some(Reply::Script(dialog.clone())) }
 }
 ```
@@ -1696,7 +1712,7 @@ in the order they were asked, the panel while any is queued, the shown
 dialog's widgets, the view's click handler (`on_click`), which a press
 on the panel calls as a press on the page would, and whether `main.rs`
 wants the view able to take the keyboard (`focusable`; it can only while
-no panel is over it). The first dialog is
+no panel is over it), and the committed page's host (`page_host`). The first dialog is
 shown, the rest wait behind it: WebKit asks one page dialog at a time
 (the page's process waits in it), but a sign-in box can come while one
 shows, or another sign-in.
@@ -1711,6 +1727,7 @@ struct Dialogs {
     shown: RefCell<Option<Shown>>,
     clicked: RefCell<Option<Rc<dyn Fn()>>>,
     focusable: Cell<bool>,
+    page_host: RefCell<Option<String>>,
 }
 ```
 
@@ -1758,7 +1775,7 @@ the view's `Dialogs` and connects:
   `webkitWebViewCompleteAuthenticationRequest`), which takes its box down
   (`withdraw`);
 - the endings of D159 (`Gone`, below): the start of a main-frame load and
-  its commit (`load-changed`), a failed load (`load-failed`, which returns
+  its commit (`load-changed`, where the committed page's host is kept too), a failed load (`load-failed`, which returns
   `false`, leaving the failure to WebKit as before), and the end of the
   page's process (`web-process-terminated`);
 - the view's `destroy`, which takes the entry out and the panel off.
@@ -1778,13 +1795,15 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed) {
         shown: RefCell::new(None),
         clicked: RefCell::new(None),
         focusable: Cell::new(webview.can_focus()),
+        page_host: RefCell::new(None),
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(&webview), dialogs.clone()));
     style_dialogs();
     let me = Rc::downgrade(&dialogs);
-    webview.connect_script_dialog(move |webview, dialog| {
+    webview.connect_script_dialog(move |_, dialog| {
         if let Some(me) = me.upgrade() {
-            me.push(script_asked(webview, dialog));
+            let host = me.page_host.borrow().clone();
+            me.push(script_asked(host.as_deref(), dialog));
         }
         true
     });
@@ -1802,11 +1821,13 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed) {
         true
     });
     let me = Rc::downgrade(&dialogs);
-    webview.connect_load_changed(move |_, event| {
+    webview.connect_load_changed(move |webview, event| {
+        let Some(me) = me.upgrade() else { return };
+        if event == webkit2gtk::LoadEvent::Committed {
+            *me.page_host.borrow_mut() = page_host(webview);
+        }
         if matches!(event, webkit2gtk::LoadEvent::Started | webkit2gtk::LoadEvent::Committed) {
-            if let Some(me) = me.upgrade() {
-                me.end_dialogs(Gone::Page);
-            }
+            me.end_dialogs(Gone::Page);
         }
     });
     let me = Rc::downgrade(&dialogs);
