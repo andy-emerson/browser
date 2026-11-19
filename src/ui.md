@@ -1475,9 +1475,9 @@ pub struct PaneRow {
 ```
 
 A page has its id, its title, a `detail` line (the page's host, "Local
-file" for a `file:` page, "Empty" for any other page with no host and for
-a launcher, or "Terminal" for a terminal), and whether it is running, which the pane
-shows as a dot.
+file" for a `file:` page, "Empty" for any other page with no host,
+"Launcher" for a launcher, or "Terminal" for a terminal), and whether it is
+running, which the pane shows as a dot.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1646,12 +1646,15 @@ the same notice twice still shows. The address is split for display by
   shows a hint instead of an address.
 
 `pane` is the pane's state: every row, with its folder, whether it is
-selected, and its pages; and the pane's notice. Each page has its title, a
-detail line (the page's host; "Local file" for any `file:` page, whatever
+selected, and its pages; and the pane's notice. Each page has its title,
+a detail line (the page's host; "Local file" for any `file:` page, whatever
 its host, so that it doesn't read as a page with nothing loaded (D90);
-"Empty" for any other page with no host, and for a launcher, as before it
-had a kind of its own; or "Terminal") and whether it
-has a running view, which only main knows (`running`).
+"Empty" for any other page with no host; or "Terminal") and whether it
+has a running view, which only main knows (`running`). A launcher is
+titled "New", the name of the button that opened it and of its page, and
+its detail says what kind of thing it is, "Launcher", as "Terminal" and
+"Local file" do (D90; M5's Q17, the Human's provisional default). Both
+follow its kind, not its page's title.
 
 ```rust
 impl Ui {
@@ -1681,10 +1684,13 @@ impl Ui {
     pub fn pane(&self, running: impl Fn(&str) -> bool) -> PaneState {
         let page = |p: &Page| PanePage {
             id: p.id.clone(),
-            title: p.title.clone(),
+            title: match p.kind {
+                Kind::Launcher => "New".to_string(),
+                Kind::Terminal | Kind::Page => p.title.clone(),
+            },
             detail: match p.kind {
                 Kind::Terminal => "Terminal".to_string(),
-                Kind::Launcher => "Empty".to_string(),
+                Kind::Launcher => "Launcher".to_string(),
                 Kind::Page => match Url::parse(&p.url) {
                     Ok(u) if u.scheme() == "file" => "Local file".to_string(),
                     Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),

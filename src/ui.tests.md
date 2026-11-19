@@ -3176,9 +3176,10 @@ fn the_bar_is_sent_a_state_only_when_it_changed_or_has_a_notice() {
 
 The pane is sent every row, with the selected one marked, each page with
 its detail line and whether it runs, and the notice. A web page with no
-address yet, added to the sample as `r5`, has the detail "Empty", and so
-has a launcher, `r7`; a local file, `r6`, has "Local file", not "Empty",
-although it has no host either (D90). All three are added at the end of
+address yet, added to the sample as `r5`, has the detail "Empty"; a local
+file, `r6`, has "Local file", not "Empty", although it has no host either
+(D90); and a launcher, `r7`, is titled "New", whatever title its page
+holds, with the detail "Launcher", the kind of thing it is (Q17). All three are added at the end of
 the list but at the top level, so the navigator puts them before the
 folder's rows (PN19). This fails if a row is marked wrongly, a detail line is wrong, or the
 state is not the rows.
@@ -3203,7 +3204,7 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     assert_eq!(s.rows[5].folder, "Local");
     assert_eq!(s.rows[2].left, pane_page("p3", "Empty", false));
     assert_eq!(s.rows[3].left, pane_page("p4", "Local file", false));
-    assert_eq!(s.rows[4].left, pane_page("p5", "Empty", false));
+    assert_eq!(s.rows[4].left, PanePage { id: "p5".into(), title: "New".into(), detail: "Launcher".into(), running: false });
 }
 ```
 

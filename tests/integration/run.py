@@ -6542,6 +6542,9 @@ def scenario_pane_ui():
             check("pane ui: after New, a launcher row (not a terminal) is added at the end, selected (D118)",
                   len(rows) == 3 and (rows[-1].get("left") or {}).get("detail") != "Terminal" and rows[-1].get("selected"),
                   rows[-1:] if rows else rows)
+            left = (rows[-1].get("left") or {}) if rows else {}
+            check("pane ui: ... its pill is titled New, with the detail Launcher (Q17, D90's kind word)",
+                  (left.get("title"), left.get("detail")) == ("New", "Launcher"), left)
         if name == "select":
             rows = (after or {}).get("rows", [])
             check("pane ui: after the click on row e2, it is selected",
