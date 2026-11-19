@@ -2290,6 +2290,11 @@ def pane_message_times(ev, name):
     return [e["t"] for e in ev if e["event"] == "pane-message" and e["detail"]["message"].split(" ")[0] == name]
 
 
+def bar_message_times(ev, name):
+    """As pane_message_times, for the bar's messages (New is the bar's, M5 T13)."""
+    return [e["t"] for e in ev if e["event"] == "chrome-message" and e["detail"]["message"].split(" ")[0] == name]
+
+
 def steps_run(start_url, drive, **kw):
     """run_browser with live steps (Steps): `drive(steps)` sends them as it
     sees what each must follow, and the run ends with an `exit` step once
@@ -2755,7 +2760,7 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
     terminal's text (a screen step, which a terminal that has gone doesn't
     answer), a bar notice that has nothing to do with the shell (typing a
     non-address: a control that bar notices are seen at all), then the
-    pane's second New and the Terminal button (D118; a control that the browser still handles messages),
+    second New (the bar's, M5 T13) and the Terminal button (D118; a control that the browser still handles messages),
     sent a set time after the end, and the run ends a set time after it
     (RESPAWN_WINDOW, AFTER_NEW_WINDOW: the spans in which no terminal must
     be made by itself). Returns what was observed; `pre` is the events
@@ -2806,7 +2811,7 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         watch_on(t, AFTER_NEW_WINDOW)
     log = steps_run(None, watch, data_dir=data, extra={"UB_TEST_SHELL": shell})
     ev = events(log)
-    news = [i for i, e in enumerate(ev) if e["event"] == "pane-message" and e["detail"]["message"] == "New"]
+    news = [i for i, e in enumerate(ev) if e["event"] == "chrome-message" and e["detail"]["message"] == "New"]  # the bar's (M5 T13)
     i_new = news[1] if len(news) > 1 else None
     pre = ev[:i_new] if i_new is not None else ev
     post = ev[i_new:] if i_new is not None else []
@@ -3469,7 +3474,7 @@ def scenario_page_changes_wait_for_the_user():
     ev = events(log)
     t_typed = t_of(ev, lambda e: e["event"] == "chrome-message" and "late-title" in e["detail"]["message"])
     t_title = title_seen(ev)
-    t_new = next(iter(pane_message_times(ev, "New")), None)
+    t_new = next(iter(bar_message_times(ev, "New")), None)
     ok = bool(t_typed and t_title and t_new)
     # Positive controls: the timeline happened (typed address, the page's
     # title reaching the browser, then the user's New, with 3 s of quiet
@@ -3614,9 +3619,10 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # the terminal's notice ends 12 px from the content view's right and bottom.
 BAR_NOTICE_POINT = (1180, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
-# starts below the bar (44 px); its buttons take 53 px, the list's padding
-# 8 px, and a row is 40 px tall. T10 redraws the pane and may move it.
-PANE_FIRST_ENTRY = ("100", "125")
+# starts below the bar (44 px); the list's padding takes 8 px, and a row is
+# 40 px tall. T10 redraws the pane and may move it. M5 T13: the pane's
+# buttons (53 px, New alone) are gone, so the rows start 53 px higher.
+PANE_FIRST_ENTRY = ("100", "72")
 TERMINAL_NOTICE_POINT = (1184, 784)
 TERMINAL_AREA = (0, 44, 1200, 756)  # on the screen: the window is at 0, 0
 
@@ -3800,7 +3806,7 @@ def scenario_user_navigation_saves():
     t_typed = t_of(lambda e: e["event"] == "chrome-message" and "commit-second" in e["detail"]["message"])
     t_commit2 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
                      and e["detail"]["url"] == SECOND)
-    t_new = next(iter(pane_message_times(ev, "New")), None)
+    t_new = next(iter(bar_message_times(ev, "New")), None)
     t_back = t_of(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Back")
     t_commit1 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
                      and e["detail"]["url"] == FIRST and t_back is not None and e["t"] > t_back)
