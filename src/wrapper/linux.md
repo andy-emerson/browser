@@ -2542,14 +2542,10 @@ fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
     let heading = wrapped_label(&asked.heading);
     heading.style_context().add_class("heading");
     dialog.pack_start(&heading, false, false, 0);
-    let message = (!asked.text.is_empty()).then(|| {
-        let area = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
-        area.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        area.set_propagate_natural_height(true);
-        area.add(&wrapped_label(&asked.text));
-        dialog.pack_start(&area, true, true, 0);
-        area
-    });
+    let message = (!asked.text.is_empty()).then(|| words_area(me, &asked.text));
+    if let Some(area) = &message {
+        dialog.pack_start(area, true, true, 0);
+    }
     let fields: Vec<gtk::Entry> = asked.fields.iter().map(|spec| text_field(me, spec)).collect();
     for field in &fields {
         dialog.pack_start(field, false, false, 0);
@@ -2587,6 +2583,50 @@ fn log_parts(heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonB
     let fields: Vec<[i32; 4]> = fields.iter().filter_map(|f| rect(f.upcast_ref())).collect();
     let buttons: Vec<[i32; 4]> = buttons.children().iter().filter_map(rect).collect();
     crate::testlog::event!("dialog-parts", { "heading": rect(heading.upcast_ref()), "fields": fields, "buttons": buttons });
+}
+```
+
+`words_area` is the page's words, in a scrolled area that `fit` sizes.
+They are a text view's, read-only and with no caret, not a label's: GTK
+lays out a wrapped label's whole text again for each size it is asked
+(as wide as it can be, as narrow, and at the width given), which for a
+page's 1 MB alert kept the browser busy for minutes (WebKit's own box,
+a label too, the same: M5 Q20's review, round 2), where a text view lays
+out each line once, at the width it has. The view can't take the
+keyboard, so Tab stays among the fields. A text view finds its height as
+it lays its lines out, after it is shown, so each time the area's height
+changes (its adjustment's `upper`) the box is fitted again, once GTK is
+idle (not inside the layout that changed it), and only for a new height,
+so fitting, which lays the box out again, can't go round in a loop.
+
+```rust
+fn words_area(me: &Rc<Dialogs>, text: &str) -> gtk::ScrolledWindow {
+    let area = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    area.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    area.set_propagate_natural_height(true);
+    let words = gtk::TextView::new();
+    words.set_editable(false);
+    words.set_cursor_visible(false);
+    words.set_can_focus(false);
+    words.set_wrap_mode(gtk::WrapMode::WordChar);
+    if let Some(buffer) = words.buffer() {
+        buffer.set_text(text);
+    }
+    area.add(&words);
+    let seen = Cell::new(-1.0);
+    let me = Rc::downgrade(me);
+    area.vadjustment().connect_changed(move |adjustment| {
+        if seen.replace(adjustment.upper()) == adjustment.upper() {
+            return;
+        }
+        let me = me.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(me) = me.upgrade() {
+                me.centre();
+            }
+        });
+    });
+    area
 }
 ```
 
@@ -2675,7 +2715,9 @@ const DIALOG_CSS: &str = "
   border: 1px solid #a0a0a0; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }
 #untitled-dialog button:hover { background-color: #d4d4d4; }
 #untitled-dialog button:active { background-color: #c0c0c0; }
-#untitled-dialog scrolledwindow, #untitled-dialog viewport { background-color: #f0f0f0; background-image: none; border: none; }
+#untitled-dialog scrolledwindow, #untitled-dialog textview, #untitled-dialog textview text { background-color: #f0f0f0;
+  background-image: none; color: #202020; border: none; }
+#untitled-dialog textview text selection { background-color: #c0c0c0; color: #202020; }
 #untitled-dialog scrollbar { background-color: #e8e8e8; border: none; }
 #untitled-dialog scrollbar slider { background-color: #a0a0a0; border: none; }
 ";
