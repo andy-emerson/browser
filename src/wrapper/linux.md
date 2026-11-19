@@ -1397,8 +1397,12 @@ pub fn focus(view: &WebView) {
 }
 ```
 
-`end_page_dialogs` ends the page's dialogs when the user navigates it
-(D159; `main.rs`'s `user_navigates`), before the navigation is asked for.
+`end_page_dialogs` ends the page's dialog showing when the user navigates
+it (D159; `main.rs`'s `user_navigates`), before the navigation is asked
+for. A dialog the page asks after this, before its process reaches the
+navigation (a script's `alert(2)` right after the `alert(1)` ended here),
+is shown, and the navigation waits behind it: a known limit (M5 T17, to
+the Human).
 WebKitGTK gives a host no public way to take down a dialog it drew
 itself: its `webkit_script_dialog_close` answers the page but leaves
 WebKit's own box drawn over the view (`WebKitScriptDialog.cpp`), and
