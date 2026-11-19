@@ -366,22 +366,27 @@ navigator, and returns `false`, so the drop goes on to WebKit and the page
 as before. So on macOS a dropped link isn't marked, and no press or key
 ends a mark (the user's own navigation still does). Unchecked on a Mac.
 
-A page under a dialog takes no drop (D152's panel keeps the page's
-drops from it): the panel over the page refuses every drag the page
-could take ("Dialogs", "The panel"). In M5's Mac run a file dropped on
-the dimmed area around an alert was held, and opened in the page once
-the alert was answered, so the drag reached the page's view, past the
-panel (why, isn't known: by reading, AppKit should have found the panel,
-registered for the same types and frontmost). So the page's own drag
-handler refuses it too: while the view has a dialog (`panel_of`), a drag
-entering, moving or dropped is answered `true`, which keeps it from
-WebKit and the page altogether (wry then takes it as a copy that
-does nothing); its leaving is always passed on, so WebKit never keeps a
-drag it saw enter. Each is logged (`drop-under-dialog`) for the Mac run,
-and so is the address marked for a drop (`page-drop-marked`), for the
-other open question there: a file dropped on a loaded page opened it
-(D97 says it shouldn't), which means WebKit's load of it wasn't refused,
-or wasn't to the address marked (the `navigation` events say which).
+A page under a dialog takes no drop: the drag shield over the page
+refuses every drag the page could take ("Dialogs", "The panel"), with no
+"+" on the cursor. In M5's Mac run a file dropped on the dimmed area
+around an alert was held, and opened in the page once the alert was
+answered: the drag reached the page's view, past the panel, then a
+subview of the page's view (likely because WKWebView finds a drag's
+destination itself). So, should a drag still reach the page's view while
+it has a dialog (`panel_of`), its own drag handler keeps it from WebKit
+and the page: a drag entering, moving or dropped is answered `true`. That
+is not a refusal on screen: wry 0.57.1 (`drag_drop.rs`) answers `true`
+with "copy" as a drag enters and moves and with a drop taken, and
+`false` with whatever WebKit answers, except that as a drag moves it
+turns WebKit's "none" into "copy"; no answer of the handler's makes wry
+say "none" while the drag moves. So the cursor may show "+" there, but
+the page gets nothing. The drag's leaving is always passed on, so WebKit
+never keeps a drag it saw enter (one that entered before the dialog
+came). Each is logged (`drop-under-dialog`) for the Mac run, and so is
+the address marked for a drop (`page-drop-marked`), for the other open
+question there: a file dropped on a loaded page opened it (D97 says it
+shouldn't), which means WebKit's load of it wasn't refused, or wasn't to
+the address marked (the `navigation` events say which).
 
 ```rust
 fn watch_drop(
@@ -2520,6 +2525,7 @@ struct PanelIvars {
     shown: RefCell<Option<Shown>>,
     held: RefCell<Vec<Retained<NSGestureRecognizer>>>,
     tracking: RefCell<Vec<Retained<AnyObject>>>,
+    shield: RefCell<Option<Over>>,
 }
 ```
 
@@ -2563,15 +2569,25 @@ the box, take the keys and swallow every other event:
   those it turned off are turned back on when the panel goes
   (`release_gestures`). With no dialog, nothing changes.
 - A drag ends wherever AppKit finds the frontmost view under the pointer
-  that is registered for one of the drag's types, so a panel registered
-  for none would pass a file dropped on it to the page's view, which may
-  open it there (D97). The panel registers for every type the page's view
-  is registered for, so every drag the page could take stops at the
-  panel, and refuses it: no operation as it enters and moves, and no drop
-  (`prepareForDragOperation:`). The registration goes with the panel. A
-  drag entering it is logged (`drag-on-dialog-panel`), so the Mac run
-  sees whether AppKit hands it the drag; the page's own drag handler
-  refuses one that reaches the page's view all the same (`watch_drop`).
+  that is registered for one of the drag's types. The panel, a subview of
+  the page's view, was registered for the page's types, and in M5's Mac
+  run a file dropped on it still reached the page, and opened there once
+  the dialog was answered (D97 says it shouldn't): WKWebView finds the
+  drag's destination itself (its `_hitTest:dragTypes:`, WebKit's source),
+  so a view inside it isn't asked (likely; unchecked). So the drags are
+  refused by a view of ours beside the page's view, laid over it in its
+  superview (`DragShield`, `Over`, below), for as long as the panel is
+  over the page: registered for every type the page's view is, it
+  answers no operation as a drag enters and moves (the cursor shows no
+  "+"), and no drop (`prepareForDragOperation:`). It lets presses, the
+  wheel and the pointer through (`hitTest:` answers none), so they reach
+  the panel as before. A drag that entered the page before the dialog
+  came is then over the shield, and AppKit tells the page's view it has
+  left (`draggingExited:`, which wry's handler passes on to WebKit,
+  `watch_drop`), so WebKit isn't left in a drag (unchecked on a Mac). A
+  drag entering the shield is logged (`drag-on-dialog-shield`), so the Mac
+  run sees which path a drop took; the page's own drag handler keeps
+  one that reaches the page's view all the same (`watch_drop`).
 - WebKit follows the pointer over the page with a tracking area of its
   own (an `NSTrackingArea` on the page's view), whose events AppKit sends
   straight to the area's owner, not through the views over it, so the
@@ -2731,21 +2747,6 @@ define_class!(
         #[unsafe(method(quickLookWithEvent:))]
         fn quick_look(&self, _event: &NSEvent) {}
 
-        #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, _drag: &AnyObject) -> NSDragOperation {
-            crate::testlog::event!("drag-on-dialog-panel", {});
-            NSDragOperation::None
-        }
-
-        #[unsafe(method(draggingUpdated:))]
-        fn dragging_updated(&self, _drag: &AnyObject) -> NSDragOperation {
-            NSDragOperation::None
-        }
-
-        #[unsafe(method(prepareForDragOperation:))]
-        fn prepare_for_drag(&self, _drag: &AnyObject) -> bool {
-            false
-        }
     }
 );
 ```
@@ -2769,8 +2770,8 @@ const FOCUS_OUTSET: f64 = 3.0;
 ```
 
 A new panel covers its view and follows its size (`autoresizingMask`),
-takes the drags the view would take (to refuse them), and holds the
-view's gestures.
+holds the view's gestures and pointer tracking, and has the drag shield
+laid over the view (`DragShield`, below), which it keeps until it goes.
 
 ```rust
 impl DialogPanel {
@@ -2780,15 +2781,124 @@ impl DialogPanel {
             shown: RefCell::new(None),
             held: RefCell::default(),
             tracking: RefCell::default(),
+            shield: RefCell::new(None),
         };
         let panel = mtm.alloc::<DialogPanel>().set_ivars(ivars);
         let panel: Retained<DialogPanel> = unsafe { msg_send![super(panel), initWithFrame: webview.bounds()] };
         panel.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-        panel.registerForDraggedTypes(&webview.registeredDraggedTypes());
         webview.addSubview(&panel);
         panel.hold_gestures();
         panel.hold_tracking();
+        *panel.ivars().shield.borrow_mut() = DragShield::over(mtm, webview);
         panel
+    }
+}
+```
+
+`DragShield` refuses every drag over the page while the panel is over it
+(above, "The panel"): no operation as a drag enters and moves, so the
+cursor shows none, and no drop. It takes no press, wheel or pointer
+event (`hitTest:` answers none, so AppKit goes on to the views below it,
+the page's view and the panel in it). `over` makes one, registered for
+the page view's own dragged types, and lays it over the page (`Over`).
+
+```rust
+define_class!(
+    #[unsafe(super(NSView))]
+    #[name = "UntitledDragShield"]
+    struct DragShield;
+
+    impl DragShield {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _drag: &AnyObject) -> NSDragOperation {
+            crate::testlog::event!("drag-on-dialog-shield", {});
+            NSDragOperation::None
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, _drag: &AnyObject) -> NSDragOperation {
+            NSDragOperation::None
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_for_drag(&self, _drag: &AnyObject) -> bool {
+            false
+        }
+    }
+);
+```
+
+```rust
+impl DragShield {
+    fn over(mtm: MainThreadMarker, webview: &NSView) -> Option<Over> {
+        let shield = mtm.alloc::<DragShield>().set_ivars(());
+        let shield: Retained<DragShield> = unsafe { msg_send![super(shield), initWithFrame: webview.frame()] };
+        shield.registerForDraggedTypes(&webview.registeredDraggedTypes());
+        Over::lay(webview, Retained::into_super(shield))
+    }
+}
+```
+
+`Over` is a view of ours laid over a web view as its sibling: in the web
+view's superview, just above it, with the web view's frame, which it
+follows. A subview of the web view wouldn't be asked for drags
+(WKWebView finds a drag's destination itself), and the web view's own
+dragging methods are wry's. wry places each view by setting its frame
+(`set_bounds`, D30's moving a hidden row off the window among them), and
+AppKit posts `NSViewFrameDidChangeNotification` for each change
+(`postsFrameChangedNotifications`, on), so an observer sets the sibling's
+frame from the web view's each time; it holds both views weakly. A web
+view not yet in a superview gets none (`None`). Dropping the `Over` takes
+the observer off and the view out of the superview. Unchecked on a Mac:
+that a later view added to the window (a new row's) above the sibling
+never covers the web view it is over (views don't overlap here, D30), and
+that AppKit's drag lookup takes a view with no `hitTest:` (it goes by the
+views' frames and registered types, `-[NSView _hitTest:dragTypes:]`,
+not by `hitTest:`).
+
+```rust
+struct Over {
+    view: Retained<NSView>,
+    observer: Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Over {
+    fn lay(webview: &NSView, view: Retained<NSView>) -> Option<Over> {
+        let parent = unsafe { webview.superview() }?;
+        view.setFrame(webview.frame());
+        parent.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Above, Some(webview));
+        webview.setPostsFrameChangedNotifications(true);
+        let follower = objc2::rc::Weak::from_retained(&view);
+        let followed = objc2::rc::Weak::from_retained(&webview.retain());
+        let block = RcBlock::new(move |_: NonNull<objc2_foundation::NSNotification>| {
+            if let (Some(v), Some(w)) = (follower.load(), followed.load()) {
+                v.setFrame(w.frame());
+            }
+        });
+        let object: &AnyObject = webview;
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        let observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                Some(object),
+                None,
+                &block,
+            )
+        };
+        Some(Over { view, observer })
+    }
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        let _: () = unsafe { msg_send![&*center, removeObserver: &*self.observer] };
+        self.view.removeFromSuperview();
     }
 }
 ```
@@ -3047,7 +3157,8 @@ fn hold_key_up() {
 ```
 
 `close` takes the panel off its view, with the page's gestures and pointer
-tracking given back (`release_gestures`, `release_tracking`), and gives the keyboard back to the page if the
+tracking given back (`release_gestures`, `release_tracking`) and its drag
+shield taken away, and gives the keyboard back to the page if the
 panel had it (`focused`, read before anything was taken down). A panel
 already off its view is left as it is: a check at run time that it has
 a `superview`, though `settle` is only asked of a panel on its view.
@@ -3059,6 +3170,7 @@ impl DialogPanel {
         let window = self.window();
         self.release_gestures(&page);
         self.release_tracking(&page);
+        self.ivars().shield.take();
         self.removeFromSuperview();
         if let (true, Some(window)) = (focused, window) {
             let to: &NSResponder = &page;
