@@ -23,7 +23,7 @@ set -euf
 repo=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${MUTANTS_OUT:-${TMPDIR:-/tmp}/untitled-mutants}
 copy=$OUT/crate
-export CARGO_TARGET_DIR=$copy/target CARGO_PROFILE_DEV_DEBUG=0
+export CARGO_TARGET_DIR=$copy/target
 trap 'rm -rf "$CARGO_TARGET_DIR" "$OUT/tangler" "$OUT/base"' EXIT
 rm -rf "$copy" "$OUT/mutants.out" && mkdir -p "$copy"
 
@@ -56,6 +56,10 @@ name = "test_hooks"' >> "$copy/Cargo.toml"
   fi
   shift 2
 else
+  # The integration mode keeps the dev profile's debug information:
+  # tests/test_hooks.rs, which run.py runs, finds the plain binary's
+  # fields by their names in it. The library's tests don't need it.
+  export CARGO_PROFILE_DEV_DEBUG=0
   # Only the library: no binary to build for each mutant. wrapper/unix.rs is
   # the viewer's, and blocklist.rs the converter (viewer::blocklist), both
   # compiled into the library.
