@@ -535,10 +535,10 @@ pub fn guard_drags(
             }
         })
     };
-    // The drag a request for data is outstanding for, at most one; whether
-    // the drop is waiting on it; and the answer `checks` gave a drag.
+    // The drag a request for data is outstanding for, at most one; the
+    // drag whose drop is waiting on data; and the answer `checks` gave a drag.
     let asked: Rc<RefCell<Option<gdk::DragContext>>> = Rc::default();
-    let dropping = Rc::new(Cell::new(false));
+    let dropping: Rc<RefCell<Option<gdk::DragContext>>> = Rc::default();
     let verdict: Rc<RefCell<Option<(gdk::DragContext, bool)>>> = Rc::default();
     let from_view = Rc::new(Cell::new(false));
     let (is_foreign, takes_target, asking, judged, answering) =
@@ -570,7 +570,7 @@ pub fn guard_drags(
         }
         match target(w, ctx) {
             Some(t) => {
-                waiting.set(true);
+                waiting.replace(Some(ctx.clone()));
                 from_ours.set(ctx.drag_get_source_widget().is_some());
                 let pending = asking.borrow().as_ref() == Some(ctx);
                 if !pending {
@@ -596,7 +596,9 @@ pub fn guard_drags(
         let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
         let as_text = uris.is_empty();
         let items = if as_text { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
-        if dropping.replace(false) {
+        let dropped = dropping.borrow().as_ref() == Some(ctx);
+        if dropped {
+            dropping.replace(None);
             let taken = !items.is_empty() && (takes.take)(super::Carried { items, from_view: from_view.get(), as_text });
             ctx.drag_finish(taken, false, time);
         } else {
