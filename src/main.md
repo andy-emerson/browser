@@ -1250,9 +1250,8 @@ impl Browser {
             }
             _ => {}
         }
-        let focused = self.focused().as_deref() == Some(id);
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
-        for to in t.session.message(message, focused) {
+        for to in t.session.message(message) {
             match &to {
                 ToPage::PasteAccepted { bytes } => testlog::event!("paste", { "entry": id, "accepted": true, "bytes": bytes }),
                 ToPage::PasteRefused(r) => testlog::event!("paste", { "entry": id, "accepted": false, "why": r.message() }),

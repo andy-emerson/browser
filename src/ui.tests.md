@@ -606,9 +606,9 @@ fn assert_grouped(n: &Navigator, what: &str) {
 A new top-level row, from New or from a typed URL with nothing selected,
 goes right after the last top-level row, before the folders' rows, not at
 the very end of the list. With no top-level rows it goes first. It is
-selected and focused as before. This fails, today, because `push` appends
-the row after the folders' rows: the list is then `[r1, r2 (Local),
-r3 (Local), new]` while the pane shows `r1, new, Local: r2, r3`.
+selected and focused as before. This fails if `push` appends the row
+after the folders' rows, as it did before PN19: the list is then `[r1, r2
+(Local), r3 (Local), new]` while the pane shows `r1, new, Local: r2, r3`.
 
 ```rust
 #[test]
@@ -651,8 +651,9 @@ A file whose rows interleave folders (one written by hand, G15, or by a
 build before this order) is read in that order: its top-level rows first,
 then each folder's, in the order each folder first appears, each group in
 the file's order. The next save writes them so. This holds for version 2
-and for a converted version-1 file. This fails, today, because the rows
-are read in the file's order, which the pane then draws in another.
+and for a converted version-1 file. This fails if the rows are read in
+the file's order, as they were before PN19, which the pane then draws in
+another.
 
 ```rust
 #[test]

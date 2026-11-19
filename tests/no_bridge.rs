@@ -40,7 +40,6 @@ const FORBIDDEN: &[&str] = &[
     "PanePage",
     "MAX_MESSAGE_BYTES",
     "MAX_URL",
-    "MAX_TERMINAL_INPUT_BYTES",
     "MAX_PASTE_BYTES",
 ];
 
