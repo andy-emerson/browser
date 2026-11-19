@@ -1,17 +1,24 @@
 #!/bin/sh
 # Mutation testing. Usage:
 #   tests/mutants.sh [--integration "SCENARIO..."] [--in-diff BASE-REV] [CARGO-MUTANTS-ARGS...]
-# By default it mutates the library (ui, viewer with wrapper/unix) and runs
-# its unit tests. --integration mutates main and the Linux wrapper instead, and each
-# mutant's test is tests/integration/run.py SCENARIO... (failing on any
-# FAIL), through tests/support/mutants-integration.rs. --in-diff keeps only
+# By default it mutates the library (ui, viewer with wrapper/unix, and the
+# block-list converter) and runs its unit tests, with the converter's
+# full-list test (blocklist.tests.md, "The current lists"), which is
+# ignored in a plain `cargo test`: it needs the lists and Brave's rules in
+# tests/blocklists/, which tests/blocklists.sh puts there, so run that once
+# first. --integration mutates main and the Linux wrapper instead, and
+# each mutant's tests are main's own unit tests (main.tests.md, and the
+# wrapper's) and then tests/integration/run.py SCENARIO... (failing on any
+# FAIL), through tests/support/mutants-integration.rs. An empty SCENARIO
+# list ("") runs main's unit tests only. --in-diff keeps only
 # code changed since BASE-REV (as in `git diff BASE-REV`).
 # cargo-mutants doesn't follow include!, and build.rs re-tangles, so this
 # tangles into a scratch copy with no build script, rooted at tangled/lib.rs
 # and tangled/main.rs, with module paths from there. Tangled line N is line N of the
 # Markdown, so tangled/x.rs:N is src/x.md:N. It never uses the real target/.
 # Only the integration mode's run.py takes the integration lock, one
-# mutant at a time. Report: $OUT/report.txt.
+# mutant at a time (and --in-place allows only one job: no -j). Report:
+# $OUT/report.txt.
 set -euf
 repo=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${MUTANTS_OUT:-${TMPDIR:-/tmp}/untitled-mutants}
@@ -28,24 +35,41 @@ CARGO_MANIFEST_DIR=$copy "$OUT/tangler" > /dev/null
 rm -rf "$copy/src"
 sed -i 's#\.\./tangled/##' "$copy/tangled/lib.rs" "$copy/tangled/main.rs"
 
+libtests=
 if [ "${1:-}" = --integration ]; then
-  files="-f tangled/main.rs -f tangled/wrapper/*.rs -e tangled/wrapper/macos.rs -e tangled/wrapper/unix.rs" tests=--test=mutants_integration
-  # What run.py builds and runs, and the test target that runs it.
+  files="-f tangled/main.rs -f tangled/wrapper/*.rs -e tangled/wrapper/macos.rs -e tangled/wrapper/unix.rs"
+  # main's unit tests (the binary's), then the scenarios.
+  set -- "$@" --cargo-test-arg=--bins --cargo-test-arg=--test=mutants_integration
+  # What run.py builds and runs, and the test target that runs it: every
+  # example in examples/ (run.py builds each one it uses), and test_hooks.
   cp -r "$repo/assets" "$repo/tests" "$repo/examples" "$copy/"
   printf '[[test]]\nname = "mutants_integration"\npath = "tests/support/mutants-integration.rs"\nharness = false\n%s\n' \
     '[[test]]
-name = "test_hooks"
-[[example]]
-name = "spike_pane_drag"' >> "$copy/Cargo.toml"
-  # A run.py without its own run slots is wrapped in the lock its callers use.
-  lock=; grep -q '^SLOTS' "$repo/tests/integration/run.py" || lock="flock /home/claude/.ub-integration.lock"
-  export MUTANTS_TEST_CMD="$lock python3 tests/integration/run.py $2"
+name = "test_hooks"' >> "$copy/Cargo.toml"
+  find "$repo/examples" -maxdepth 1 -name '*.rs' | sort | sed 's#.*/\(.*\)\.rs$#[[example]]\nname = "\1"#' >> "$copy/Cargo.toml"
+  if [ -z "$2" ]; then
+    export MUTANTS_TEST_CMD=true
+  else
+    # A run.py without its own run slots is wrapped in the lock its callers use.
+    lock=; grep -q '^SLOTS' "$repo/tests/integration/run.py" || lock="flock /home/claude/.ub-integration.lock"
+    export MUTANTS_TEST_CMD="$lock python3 tests/integration/run.py $2"
+  fi
   shift 2
 else
   # Only the library: no binary to build for each mutant. wrapper/unix.rs is
-  # the viewer's, compiled into the library.
-  files="-f tangled/ui.rs -f tangled/viewer.rs -f tangled/wrapper/unix.rs" tests=--lib
+  # the viewer's, and blocklist.rs the converter (viewer::blocklist), both
+  # compiled into the library.
+  files="-f tangled/ui.rs -f tangled/viewer.rs -f tangled/wrapper/unix.rs -f tangled/blocklist.rs"
+  set -- "$@" --cargo-test-arg=--lib
   sed -i '/^\[\[bin\]\]/,/^$/d' "$copy/Cargo.toml"
+  # The full-list test reads tests/blocklists/ beside Cargo.toml. It is the
+  # only ignored test wanted: the losses measurement checks nothing.
+  lists=$repo/tests/blocklists
+  for f in easylist.txt easylist.json easyprivacy.txt easyprivacy.json; do
+    [ -s "$lists/$f" ] || { echo "no $lists/$f: run tests/blocklists.sh EASYLIST.txt EASYPRIVACY.txt first" >&2; exit 2; }
+  done
+  mkdir -p "$copy/tests" && cp -r "$lists" "$copy/tests/"
+  libtests="--include-ignored --skip viewer::blocklist::tests::what_the_current_lists_lose"
 fi
 if [ "${1:-}" = --in-diff ]; then
   # Diff the tangled forms: prose lines are blank there, and cargo-mutants
@@ -59,7 +83,9 @@ if [ "${1:-}" = --in-diff ]; then
 fi
 cd "$copy"
 status=0
-nice cargo mutants --in-place --no-shuffle -o "$OUT" $files --cargo-test-arg=$tests "$@" || status=$?
+# Arguments after cargo-mutants' `--` go to cargo test, and after a second
+# `--` to the test binaries.
+nice cargo mutants --in-place --no-shuffle -o "$OUT" $files "$@" ${libtests:+-- -- $libtests} || status=$?
 
 m=$OUT/mutants.out
 { for k in caught missed timeout unviable; do printf '%s %s\n' "$k" "$(cat "$m/$k.txt" 2>/dev/null | wc -l)"; done
