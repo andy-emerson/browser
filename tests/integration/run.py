@@ -10488,8 +10488,10 @@ def scenario_anchoring():
 # While the browser is trusted (the switch, D154) a web view is made with
 # the local-network guard's rules and none of the lists'.
 #
-# What the user sees when the lists outgrow WebKit's 150,000-rule cap is
-# an open question, not decided here: no scenario exercises it.
+# When the lists outgrow WebKit's 150,000-rule cap, the last set WebKit
+# accepted stays in force (D145 B; scenario blocklists-caps, M5 T6). The
+# notice D145 adds is shown the D141 way, which M5 T9 builds; no scenario
+# here checks it.
 #
 # The stand-in lists are served by the test server (tests/support/
 # server.py, /lists/<set>/<name>), and the page that asks for listed and
@@ -11292,9 +11294,9 @@ def scenario_blocklists_real_host():
 #            (blocklist-kept {reason: "download-failed"}), and the rules in
 #            force stay. A redirect from HTTPS to plain HTTP is refused the
 #            same way, and the HTTP copy is never asked for.
-#   At a relaunch, a kept set recorded with more rules than WebKit's
-#            150,000 isn't used (nothing is installed at launch; the lists
-#            are downloaded as at a first launch).
+#   At a relaunch, the kept set is loaded from the store whatever its
+#            record's count says (M5 T6, MN-P3 B): WebKit compiled it, and
+#            WebKit's load is the answer.
 #   The downloaded list files are deleted once their compile is done.
 
 HANG_MARK = "ubhelperhangmark"
@@ -11420,8 +11422,10 @@ def scenario_blocklists_hang():
 def scenario_blocklists_limits():
     """T10 review 1, items 2, 3, 5 and 6: an oversized list and a redirect
     from HTTPS to HTTP are failed downloads that keep the rules in force;
-    the downloaded files are deleted after a compile; a kept set recorded
-    over WebKit's cap isn't used at a relaunch."""
+    the downloaded files are deleted after a compile. M5 T6 (MN-P3, ruled
+    B: follow the engine): at a relaunch the kept set is loaded from the
+    store whatever its record's count says, here a count over WebKit's
+    150,000; whether the set loads is WebKit's answer, not the record's."""
     reset_server_log()
     label = "blocklists limits"
     name = f"bl-lim-{time.time_ns()}"
@@ -11452,8 +11456,13 @@ def scenario_blocklists_limits():
         check(f"{label}: ... the rules in force stay, and the oversized set's new filter isn't in force",
               blocked_ok(r.get("page"), allowed=("unlisted", "excepted", "second")), r.get("page"))
 
-        # A relaunch on the same folder, whose kept set is recorded as over
-        # the cap: it isn't used; the lists (held) are asked for afresh.
+        # A relaunch on the same folder, whose kept set's record gives a
+        # count over WebKit's cap (MN-P3, B): the set is loaded from the
+        # store all the same, since WebKit compiled it and WebKit's load is
+        # the answer. Any new download is held, so it can't be what blocks
+        # the first page. This check fails if a launch judges the set by its
+        # record's count (master before M5 T6: nothing installed at launch,
+        # the first page unblocked).
         kept = data / "block-lists" / "installed.toml"
         text = kept.read_text() if kept.exists() else ""
         kept.write_text(re.sub(r"rules\s*=\s*\d+", "rules = 150001", text))
@@ -11463,7 +11472,6 @@ def scenario_blocklists_limits():
         def drive2(st):
             try:
                 q["r1"] = settled_page("c1")
-                q["asked"] = wait_lists_asked(name, what="the lists to be asked for afresh")
                 q["installed"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blocklist-installed"]
             finally:
                 release_lists(name)
@@ -11471,10 +11479,11 @@ def scenario_blocklists_limits():
                   extra={"UB_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: control: the kept set's record was found and changed", "rules = 150001" in kept.read_text()
               if kept.exists() else False, text)
-        check(f"{label}: at a relaunch, a kept set recorded over WebKit's 150,000 rules isn't used: nothing is "
-              "installed at launch, and the first page isn't blocked by it",
-              q.get("installed") == [] and unblocked_ok(q.get("r1")), (q.get("installed"), q.get("r1")))
-        check(f"{label}: ... and the lists are asked for afresh", bool(q.get("asked")), list_requests(name))
+        check(f"{label}: at a relaunch, a kept set whose record gives over WebKit's 150,000 rules is loaded from the "
+              "store all the same (WebKit decides, MN-P3): it is installed at launch, with its record's count",
+              [e["detail"].get("rules") for e in q.get("installed") or []][:1] == [150001], q.get("installed"))
+        check(f"{label}: ... and the first page (loaded at start, any new download held) is blocked by it",
+              blocked_ok(q.get("r1"), allowed=("unlisted", "excepted", "second")), q.get("r1"))
 
         # A first launch whose lists redirect from HTTPS to plain HTTP.
         name2 = f"bl-redir-{time.time_ns()}"
@@ -12166,6 +12175,176 @@ def scenario_list_updates_relaunch():
         no_real_requests(real, label)
 
 
+
+# ------------------------------------------- M5, T6: main's mutation gaps
+#
+# Written before the code (M5 T6), from M4's mutation run
+# (claude/reviews/M4-mutation-testing.md): three ways the lists' updates
+# could break that no scenario caught.
+#
+# - An update that drops an entry unblocks it, in a view that lived
+#   through the swap (D154): the old set is taken off each living view
+#   once the new one is on (wrapper/linux.md, ContentRules::remove_from;
+#   main.md, refresh_blocking). A view made after the swap takes only the
+#   new set, so only a living view can show the old set left behind.
+# - A list of exactly MAX_LIST_BYTES is within the cap: it downloads and
+#   its rules are installed (wrapper/linux.md's read_body: over the cap,
+#   not at it, is a failed download; macOS's the same).
+# - The cap on the rules is WebKit's (MAX_RULES, D145): a converted set of
+#   exactly 150,000 rules is handed to WebKit and installed; one of
+#   150,001 isn't handed over, and the round keeps the set in force
+#   (blocklist-kept {reason: "too-many"}, its error naming the count). The
+#   rule count is the converter's, read back from the blocklist-installed
+#   events: padding lines /ub-pad-<n>. each convert to one rule, which a
+#   control checks (the padded set's install gives exactly 150,000).
+
+MAX_LIST_BYTES = 32 * 1024 * 1024   # wrapper/mod.md
+MAX_RULES = 150_000                 # main.md: WebKit's maxRuleCount (D145)
+
+
+def padded_to(text, size):
+    """`text` followed by comment lines ("!") making it exactly `size`
+    bytes (ASCII, so characters are bytes)."""
+    line = "! padding to bring the list to its size\n"
+    full, rest = divmod(size - len(text.encode()), len(line))
+    tail = "" if rest == 0 else "\n" if rest == 1 else "!" + "x" * (rest - 2) + "\n"
+    out = text + line * full + tail
+    assert len(out.encode()) == size
+    return out
+
+
+def rule_padding(n):
+    """`n` network filters, each its own rule, none matching anything the
+    block-list page asks for."""
+    return "".join(f"/ub-pad-{i}.\n" for i in range(n))
+
+
+def shown_rows():
+    """The rows and their pages, as the last `pane` event so far lists them
+    ([(row id, left id, right id)]), or None."""
+    d = last_pane(events(CURRENT.get("log")), 0)
+    return pane_shape(d) if d else None
+
+
+def list_outcome(t, what, timeout=WAIT):
+    """The first blocklist-installed or blocklist-kept at or after `t`: the
+    round's end, either way."""
+    return logged(lambda e: e["event"] in ("blocklist-installed", "blocklist-kept"), what, after=t, timeout=timeout)
+
+
+def scenario_list_updates_removal():
+    """M5 T6 (mutation gap: ContentRules::remove_from, wrapper/linux.md;
+    D154): the first lists hold SECOND_FILTER, and a page loaded in a new
+    page is blocked by it. Then EasyList changes, without SECOND_FILTER,
+    and the blocklists-fetch step updates the lists; once the new set is
+    installed, the same page's view (the address typed in the focused
+    page, so no new view) loads the page again: the dropped entry reaches
+    the server, and the rest is still blocked. Fails if the old set is
+    left on a living view beside the new one (remove_from doing nothing:
+    "second" still blocked)."""
+    reset_server_log()
+    label = "list updates removal"
+    name = f"lr-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            _, r["p1"] = blocklist_load(st, public("p1"), "p1")
+            r["rows1"] = shown_rows()
+            write_lists(name)
+            t = st.send("blocklists-fetch")
+            r["outcome"] = list_outcome(t, "the changed lists' round to end")
+            if not (r["outcome"] and r["outcome"]["event"] == "blocklist-installed"):
+                return
+            _, r["p2"] = blocklist_load(st, public("p2"), "p2")
+            r["rows2"] = shown_rows()
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
+        check(f"{label}: control: the first set blocks the entry the update drops (and the rest)",
+              blocked_ok(r.get("p1"), blocked=LISTED | {"second"}), r.get("p1"))
+        check(f"{label}: control: the update's set is installed", bool(r.get("outcome"))
+              and r["outcome"]["event"] == "blocklist-installed", r.get("outcome"))
+        check(f"{label}: control: the second load was in the same page (no row added)",
+              r.get("rows1") is not None and r.get("rows1") == r.get("rows2"), (r.get("rows1"), r.get("rows2")))
+        check(f"{label}: in the view that lived through the swap, the entry the update dropped is no longer "
+              "blocked, and the rest still is (the old set was taken off it)",
+              blocked_ok(r.get("p2"), allowed=("unlisted", "excepted", "second")), r.get("p2"))
+        no_real_requests(real, label)
+
+
+def scenario_blocklists_caps():
+    """M5 T6 (mutation gaps: read_body's size cap, wrapper/linux.md;
+    compile_lists' MAX_RULES, main.md; D145). One run, after the first
+    lists are installed, with the blocklists-fetch step:
+
+    1. EasyList with SECOND_FILTER, padded with comments to exactly
+       MAX_LIST_BYTES: it downloads and is installed, and a page is then
+       blocked by SECOND_FILTER. Fails if a list at the cap is refused
+       (`>` made `>=` or `==`: blocklist-kept, download-failed).
+    2. EasyList padded with /ub-pad-<n>. filters so the set converts to
+       exactly MAX_RULES: it is installed with that count (WebKit takes
+       its cap). Fails if a set at the cap is refused (`>=`: too-many).
+    3. EasyList without SECOND_FILTER, padded to MAX_RULES + 1 rules: the
+       round keeps the set in force (blocklist-kept, too-many, its error
+       naming 150001 rules), nothing is installed, and a page is still
+       blocked by step 2's SECOND_FILTER. Fails if a set over the cap is
+       handed to WebKit (`==`: WebKit refuses it, reason refused) or put in
+       force. The notice D145 adds is M5 T9's (D141), not checked here."""
+    reset_server_log()
+    label = "blocklists caps"
+    name = f"bl-caps-{time.time_ns()}"
+    write_lists(name)
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            at_size = padded_to(EASYLIST + SECOND_FILTER, MAX_LIST_BYTES)
+            write_lists(name, easylist=at_size)
+            t1 = st.send("blocklists-fetch")
+            r["size"] = list_outcome(t1, "the round of a list at the size cap to end")
+            if not (r["size"] and r["size"]["event"] == "blocklist-installed"):
+                return
+            _, r["p1"] = blocklist_load(st, public("p1"), "p1")
+            n1 = r["size"]["detail"]["rules"]
+            write_lists(name, easylist=EASYLIST + SECOND_FILTER + rule_padding(MAX_RULES - n1))
+            t2 = st.send("blocklists-fetch")
+            # WebKit compiles 150,000 rules: the bound on the wait is longer.
+            r["at cap"] = list_outcome(t2, "the round of a set at WebKit's rule cap to end", timeout=4 * WAIT)
+            if not r["at cap"]:
+                return
+            write_lists(name, easylist=EASYLIST + rule_padding(MAX_RULES - n1 + 2))
+            t3 = st.send("blocklists-fetch")
+            r["over cap"] = list_outcome(t3, "the round of a set over WebKit's rule cap to end", timeout=4 * WAIT)
+            r["over installs"] = [e["detail"] for e in events(CURRENT.get("log"))
+                                  if e["event"] == "blocklist-installed" and e["t"] >= t3]
+            _, r["p3"] = blocklist_load(st, public("p3"), "p3")
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
+        size = r.get("size")
+        check(f"{label}: a list of exactly {MAX_LIST_BYTES} bytes (the size cap) downloads and its set is installed",
+              bool(size) and size["event"] == "blocklist-installed", size)
+        check(f"{label}: ... and is in force: its new filter blocks", blocked_ok(r.get("p1"), blocked=LISTED | {"second"}),
+              r.get("p1"))
+        cap = r.get("at cap")
+        check(f"{label}: a set converted to exactly {MAX_RULES} rules (WebKit's cap) is installed, with that count",
+              bool(cap) and cap["event"] == "blocklist-installed" and cap["detail"].get("rules") == MAX_RULES, cap)
+        over = r.get("over cap")
+        check(f"{label}: a set converted to {MAX_RULES + 1} rules isn't handed to WebKit: the round keeps the set in "
+              f"force (blocklist-kept, too-many, naming {MAX_RULES + 1} rules)",
+              bool(over) and over["event"] == "blocklist-kept" and over["detail"].get("reason") == "too-many"
+              and str(MAX_RULES + 1) in over["detail"].get("error", ""), over)
+        check(f"{label}: ... nothing is installed", r.get("over installs") == [], r.get("over installs"))
+        check(f"{label}: ... and the set in force still blocks, its SECOND_FILTER included (D145: the last set "
+              "WebKit accepted stays)", blocked_ok(r.get("p3"), blocked=LISTED | {"second"}), r.get("p3"))
+        no_real_requests(real, label)
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -12243,6 +12422,8 @@ SCENARIOS = {
     "list-updates-relaunch": scenario_list_updates_relaunch,
     "list-updates-page-load": scenario_list_updates_page_load,
     "list-updates-no-expiry": scenario_list_updates_no_expiry,
+    "list-updates-removal": scenario_list_updates_removal,
+    "blocklists-caps": scenario_blocklists_caps,
 }
 
 

@@ -252,3 +252,27 @@ fn a_list_is_due_once_its_stated_expiry_has_passed() {
     assert!(list_due(None, 0.0));
 }
 ```
+
+## State only the test hooks read (D59, MN-P6)
+
+D59's scope (the Human, 2026-11-17, M4 code review MN-P6, ruled B): state
+that only the test hooks read is in a test-hooks build only. A launcher's
+running view records whether its page has said it is ready, which only
+`ui-rects` reads and only `UB_TEST_CHROME_NAV` is timed by; in a plain build
+it holds its generation and its web view, and nothing else. This is checked
+when the tests are compiled, not when they run: the pattern below names
+every field and has no `..`, so a plain build whose `LauncherView` has
+another field doesn't compile (E0027, "pattern does not mention field
+`ready`", on master before M5 T6). A test-hooks build doesn't compile it:
+where the flag is kept there is the code's choice. The bar's and the pane's
+flags, and `bar_seq`, are checked in the plain binary itself
+(`tests/test_hooks.rs`).
+
+```rust
+#[cfg(not(feature = "test-hooks"))]
+#[allow(dead_code)]
+fn a_plain_launcher_view_is_its_generation_and_its_view(launcher: LauncherView) -> (u64, WebView) {
+    let LauncherView { gen, view } = launcher;
+    (gen, view)
+}
+```
