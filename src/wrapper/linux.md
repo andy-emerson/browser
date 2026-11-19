@@ -271,10 +271,13 @@ impl Divider {
 `wrapper/mod.md` hands over a content view's builder, which already carries wry's
 navigation handler (every navigation is checked there, the same on every
 platform), the downloads to follow, `opener`, given for a new page a page
-opened, and `on_failed`, what to do when the main frame's load fails.
+opened, `nav`, the view's navigator, `_judge`, how a download chosen from
+the link menu is judged (unused here: it is for macOS's link menu,
+`macos.md`, "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails.
 The view is built, then its downloads followed (`Downloads::watch`, under
-"Downloads"; a new page's are its opener's, below) and given the failure
-hook, before it loads anything,
+"Downloads"; a new page's are its opener's, below), given the failure
+hook, and its drops watched (`watch_drops`, under "Watching drops on a
+page"), before it loads anything,
 since `main.rs` navigates it only later.
 
 A new page's view is built on its opener's (WebKitGTK's related view,
@@ -320,6 +323,8 @@ pub fn build_content(
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
+    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    _judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
@@ -335,6 +340,7 @@ pub fn build_content(
         false
     });
     add_anchoring(&view)?;
+    watch_drops(&view, nav);
     Ok(view)
 }
 ```
@@ -539,7 +545,8 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
 
 A drop on a web page works only on an element that takes it (D97, D144);
 a navigation of the content view to exactly the address dropped is
-refused, once (`wrapper/mod.md`). `watch_drops` marks that address in the
+refused, once (`wrapper/mod.md`). `watch_drops`, called by
+`build_content` for every content view, marks that address in the
 view's navigator. GTK hands the view the drag's data in
 `drag-data-received` when WebKit asks for it, which it does as the drag
 enters, and this handler reads it there before WebKit does, taking
@@ -556,7 +563,7 @@ these handlers stops the signal, so WebKit and the page see the drag as
 before.
 
 ```rust
-pub fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>) {
+fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>) {
     let webview = view.webview();
     let me: gtk::Widget = webview.clone().upcast();
     let seen: Rc<RefCell<Option<(gdk::DragContext, String)>>> = Rc::default();
@@ -602,6 +609,8 @@ pub fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>
     });
 }
 ```
+
+## Taking drops on the launcher
 
 `take_drops` is how a view given `takes` is built: on Linux with no
 drag-and-drop handler of wry's. The guard above takes its drops, and
@@ -654,13 +663,14 @@ pub struct ContentRules {
 }
 ```
 
-`apply` adds the filter to a view's user content manager; WebKit keeps
-its own reference while it is added. `main.rs` calls it with the guard's
-rules on every content view before the view loads anything, so no request
-of the page escapes them, and gives the page no view if it fails.
+A filter is added to a rule store (`RuleStore`): a user content
+manager, held for as long as `main.rs` keeps the store; WebKit keeps its
+own reference to the filter while it is added. `main.rs` adds the guard's
+rules to every content view's own store (`rule_store`) before the view
+loads anything, so no request of the page escapes them, and gives the
+page no view if it has no store.
 
-The lists' rules go to the rule store that governs a view (`RuleStore`):
-a user content manager, held for as long as `main.rs` keeps the store.
+The lists' rules go to the rule store that governs a view.
 A page opened from another is governed by its opener's manager, not by
 its own (above, "Building a content view"): the `blocklists-popups`
 scenario at the M4 merge, 9417d2b, and at a301a19 a pop-up whose opener
@@ -676,11 +686,6 @@ by its identifier, and each set of the lists has its own (`main.md`,
 
 ```rust
 impl ContentRules {
-    pub fn apply(&self, view: &WebView) -> Result<(), String> {
-        self.add_to(&rule_store(view)?);
-        Ok(())
-    }
-
     pub fn add_to(&self, store: &RuleStore) {
         unsafe { webkit2gtk_sys::webkit_user_content_manager_add_filter(manager_ptr(&store.0), self.filter) };
     }
@@ -1026,14 +1031,12 @@ before anything happens, and the page sees an error (the
 `fullscreen-focus` integration scenario checks this, and that nothing of
 the browser's changes). The page's `requestFullscreen` stays defined, as
 it was when the page loaded, so a page can't tell a refusal from any
-other. The setting is only changed when it differs.
+other.
 
 ```rust
 pub fn allow_full_screen(view: &WebView, on: bool) {
     if let Some(settings) = WebViewExt::settings(&view.webview()) {
-        if settings.enables_fullscreen() != on {
-            settings.set_enable_fullscreen(on);
-        }
+        settings.set_enable_fullscreen(on);
     }
 }
 ```
@@ -1097,13 +1100,15 @@ impl Container {
 
 A page leaves full screen when its document is asked to, by a script in a
 world of the browser's own, `untitled-full-screen`, whose
-`document.exitFullscreen` a page's script can't replace. It is run with
+`document.exitFullscreen` a page's script can't replace. With nothing
+full screen, `exitFullscreen()` rejects, which the script's `catch` takes.
+It is run with
 `evaluate_javascript` (WebKitGTK 2.40), which replaced the deprecated
 `run_javascript_in_world`.
 
 ```rust
 fn exit_full_screen(view: &webkit2gtk::WebView) {
-    let exit = "void (document.fullscreenElement && document.exitFullscreen().catch(() => {}))";
+    let exit = "void document.exitFullscreen().catch(() => {})";
     view.evaluate_javascript(exit, Some("untitled-full-screen"), None, None::<&gio::Cancellable>, |_| {});
 }
 ```
@@ -1269,8 +1274,8 @@ from the download's own signals:
   WebKitGTK gives it as a `file:` URI, so it is turned back into a path.
 - `received-data`: how much has arrived, and how much the response said
   it would be (`promised`, below).
-- `failed`: it ended early: cancelled if the error says it was cancelled
-  and the user cancelled it (`cancel`, below), and failed otherwise.
+- `failed`: it ended early: cancelled if the user cancelled it (`cancel`,
+  below), and failed otherwise.
 - `finished`: it ended, after `failed` if it failed. It is finished only if
   it didn't fail and all the bytes the response promised arrived: WebKitGTK
   reports a download whose connection was cut as finished, and such a
@@ -1278,12 +1283,11 @@ from the download's own signals:
   running either way.
 
 What the response promised is its length (`Content-Length`; 0 is WebKit's
-"not said"), and only when it has no `Content-Encoding`: the length is
-then the bytes the file will have. With an encoding (gzip, say) it is the
-length of the encoded bytes, while WebKit counts and writes the decoded
-ones, so it says nothing about the file: no total is shown, and the
-download ends as WebKit says. A known limit: a download with no length,
-or with an encoding, whose connection is cut can't be told from a whole
+"not said"), and only when its encoding is plain (`plain_encoding`,
+`wrapper/mod.md`, which says why): the length is then the bytes the file
+will have. Otherwise no total is shown, and the download ends as WebKit
+says. A known limit: a download with no length, or with an encoding that
+isn't plain, whose connection is cut can't be told from a whole
 one here, and is shown finished, as WebKit reports it.
 
 The handlers hold no reference to the download, which holds them, so
@@ -1308,10 +1312,9 @@ impl Downloads {
         });
         let failed = Rc::new(Cell::new(false));
         let (report, failing, asked) = (self.report.clone(), failed.clone(), self.cancelled.clone());
-        download.connect_failed(move |_, error| {
+        download.connect_failed(move |_, _error| {
             failing.set(true);
-            let cancelled =
-                error.matches(webkit2gtk::DownloadError::CancelledByUser) && asked.borrow_mut().remove(&id);
+            let cancelled = asked.borrow_mut().remove(&id);
             report(id, DownloadEvent::State(if cancelled { DownloadState::Cancelled } else { DownloadState::Failed }));
         });
         let (report, running) = (self.report.clone(), self.running.clone());
@@ -1327,14 +1330,14 @@ impl Downloads {
 ```
 
 `promised` reads it from the response: the length, unless there is none
-or the response has a `Content-Encoding` other than `identity`.
+or the response's encoding isn't plain (`plain_encoding`, `wrapper/mod.md`).
 
 ```rust
 fn promised(download: &webkit2gtk::Download) -> Option<u64> {
     let response = download.response()?;
     let encoding = response.http_headers().and_then(|h| h.one("Content-Encoding"));
-    let encoded = encoding.is_some_and(|e| !e.trim().is_empty() && !e.trim().eq_ignore_ascii_case("identity"));
-    Some(response.content_length()).filter(|n| *n > 0 && !encoded)
+    let plain = super::plain_encoding(encoding.as_deref());
+    Some(response.content_length()).filter(|n| *n > 0 && plain)
 }
 ```
 
@@ -1346,10 +1349,10 @@ cancelling may report at once, and `finished` then changes `running`
 itself. Whether the part already
 written stays on disk is WebKit's, kept as it is: WebKitGTK writes to
 `<name>.wkdownload` beside an empty `<name>`, and removes both when the
-download is cancelled. On Linux a download can be cancelled, and not
-paused (D101): `CAN_CANCEL` tells the list to offer cancelling, and
-`CAN_PAUSE` not to offer pausing, so `pause` and `resume`, which both
-platforms have, do nothing here.
+download is cancelled. On Linux a download can be cancelled, as on every
+platform, and not paused (D101): `CAN_PAUSE` tells the list not to offer
+pausing, so `pause` and `resume`, which both platforms have, do nothing
+here.
 
 ```rust
 impl Downloads {
@@ -1366,7 +1369,6 @@ impl Downloads {
     pub fn resume(&self, _id: u64) {}
 }
 
-pub const CAN_CANCEL: bool = true;
 pub const CAN_PAUSE: bool = false;
 ```
 
@@ -1374,14 +1376,16 @@ pub const CAN_PAUSE: bool = false;
 
 WebKitGTK draws a page's alert, confirm and prompt and the HTTP sign-in
 box itself, inside the page's own view, and gives them the keyboard
-(D114), so there is nothing to do here. `focus_dialog` exists so that
-`wrapper/mod.md`'s `focus` can ask it on every platform; macOS draws its
-dialogs itself (D152) and needs it. Here it never takes the keyboard, so
-the view is always given it, as before.
+(D114), so there is nothing to do here. `focus`, which gives a view the
+keyboard, so gives it to the view: a dialog WebKitGTK shows in it takes
+the keyboard there itself. (macOS draws its dialogs itself, D152, and its
+`focus` gives a dialog showing over the page the keyboard instead.) wry's
+`focus` returns a result but never an error (wry 0.57.1), so it is
+dropped.
 
 ```rust
-pub fn focus_dialog(_view: &WebView) -> bool {
-    false
+pub fn focus(view: &WebView) {
+    let _ = view.focus();
 }
 ```
 
@@ -1434,7 +1438,7 @@ pub fn fetch(
     let insecure = Rc::new(Cell::new(false));
     let (on_restart, flag) = (cancel.clone(), insecure.clone());
     message.connect_restarted(move |m| {
-        if m.uri().map_or(true, |u| u.scheme() != "https") {
+        if m.uri().is_none_or(|u| u.scheme() != "https") {
             flag.set(true);
             on_restart.cancel();
         }

@@ -137,8 +137,12 @@ in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
 window is heard (`on_close`), a new page's view as well. The first view
 built also hooks the link menu of wry's view class, once for all views
-(`hook_link_menu`, under "Downloading from the link menu"). Then the
-anchoring script is added (below), to every view, a new page's too, since
+(`hook_link_menu`, under "Downloading from the link menu"). The front
+piece is made with `judge`, how a download chosen from that menu is
+judged (there). The builder is given wry's
+drag-and-drop handler, which marks an address dropped on the page in the
+view's navigator, `nav` (`watch_drop`, under "Watching drops on a page").
+Then the anchoring script is added (below), to every view, a new page's too, since
 each has a user content controller of its own.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
@@ -166,7 +170,7 @@ content controller, which carries the same scripts and rules as any
 view's: wry adds its own (its initialization scripts and IPC handler) to a
 controller no other view of its uses, and the browser adds the
 local-network guard's rules and, while it is untrusted, the block lists'
-(`ContentRules::apply`, from `main.rs`, D154), and the anchoring script.
+(`ContentRules::add_to`, from `main.rs`, D154), and the anchoring script.
 Unchecked on a Mac: that the preferences
 are shared without this, and whether WebKit takes a new page's view built
 on a configuration with other preferences and another user content
@@ -178,8 +182,11 @@ pub fn build_content(
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
+    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    judge: impl Fn(String) -> bool + 'static,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
+    let builder = builder.with_drag_drop_handler(watch_drop(nav));
     let builder = match opener {
         None => builder,
         Some(o) => {
@@ -196,7 +203,7 @@ pub fn build_content(
     };
     let view = container.build(builder)?;
     hook_link_menu(&view);
-    front_delegates(&view, downloads);
+    front_delegates(&view, downloads, judge);
     add_anchoring(&view)?;
     Ok(view)
 }
@@ -312,13 +319,32 @@ unchecked on a Mac.
 pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static, _takes: Option<super::Drops>) {}
 ```
 
-`watch_drops` does nothing on macOS: a drop on a page is seen only through
-wry's drag-and-drop handler, which `wrapper/mod.md` gives the content view
-for it (`watch_drop`), and no press or key ends the mark. Unchecked on a Mac.
+## Watching drops on a page
+
+A drop on a web page works only on an element that takes it (D97, D144):
+a navigation of the content view to exactly the address dropped is
+refused, once (`wrapper/mod.md`), and the address is marked here. wry's
+drag-and-drop handler is the only place a drop is seen on macOS, and it
+gives only file paths: `watch_drop`, the handler `build_content` gives
+every content view, marks the first one's `file:` URL in the view's
+navigator, and returns `false`, so the drop goes on to WebKit and the page
+as before. So on macOS a dropped link isn't marked, and no press or key
+ends a mark (the user's own navigation still does). Unchecked on a Mac.
 
 ```rust
-pub fn watch_drops(_view: &WebView, _nav: Rc<std::cell::RefCell<untitled::ui::ViewNavigator>>) {}
+fn watch_drop(nav: Rc<RefCell<untitled::ui::ViewNavigator>>) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
+    move |event| {
+        if let wry::DragDropEvent::Drop { paths, .. } = event {
+            if let Some(url) = paths.first().and_then(|p| url::Url::from_file_path(p).ok()) {
+                nav.borrow_mut().dropped(url.as_str());
+            }
+        }
+        false
+    }
+}
 ```
+
+## Taking drops on the launcher
 
 A view given `takes` (the launcher, D118, D143) takes drops through wry's
 drag-and-drop handler, which on macOS sits in the view's own dragging
@@ -367,9 +393,10 @@ pub struct ContentRules {
 }
 ```
 
-`apply` adds the list to the view's user content controller.
-`view.manager()` is wry's handle on the view's live controller. The
-lists' rules go to the rule store that governs a view (`RuleStore`): here
+A list is added to a rule store (`RuleStore`), a user content
+controller: `main.rs` adds the guard's to every content view's own
+(`rule_store`, `view.manager()`, wry's handle on the view's live
+controller). The lists' rules go to the rule store that governs a view: here
 every view's own controller, a new page's too, since each has a
 controller of its own (`build_content`), so `OPENER_GOVERNS` is false.
 That is unchecked on a Mac: on Linux, separate managers didn't stop the
@@ -381,11 +408,6 @@ same isn't known (manual check, pop-up of a closed opener).
 
 ```rust
 impl ContentRules {
-    pub fn apply(&self, view: &WebView) -> Result<(), String> {
-        unsafe { view.manager().addContentRuleList(&self.list) };
-        Ok(())
-    }
-
     pub fn add_to(&self, store: &RuleStore) {
         unsafe { store.0.addContentRuleList(&self.list) };
     }
@@ -625,7 +647,9 @@ observer, and removes it when dropped, as `UrlWatch` does, but only if it
 was added: removing an observer that was never added raises an exception.
 Before macOS 13 the property doesn't exist, the observer isn't added,
 nothing is reported, and the page goes full screen without the backstop;
-that gap is accepted until it is checked.
+that gap is accepted until it is checked. The callback holds the view
+strongly, as the observer does: the watch holds both, and is dropped with
+the page, and KVO holds neither, so the view is never kept alive by it.
 
 `FULL_SCREEN_OWN_WINDOW` tells `main.rs` that WebKit moves the page to a
 window of its own, so `main.rs` leaves the main window's layout as it is
@@ -688,12 +712,11 @@ impl Container {
     ) -> FullScreenWatch {
         let webview: Retained<WKWebView> = Retained::into_super(view.webview());
         let active = std::cell::Cell::new(false);
-        let weak = objc2::rc::Weak::from_retained(&webview);
+        let watched = webview.clone();
         let on_change = move || {
-            let Some(webview) = weak.load() else { return };
-            let state: isize = unsafe { msg_send![&*webview, fullscreenState] };
+            let state: isize = unsafe { msg_send![&*watched, fullscreenState] };
             match state {
-                1 | 2 if !active.get() && !allow() => exit_full_screen(&webview),
+                1 | 2 if !active.get() && !allow() => exit_full_screen(&watched),
                 1 | 2 if !active.get() => {
                     active.set(true);
                     on(FullScreen::Entered);
@@ -727,14 +750,15 @@ impl Container {
 A page leaves full screen when its document is asked to, by a script in a
 content world of the browser's own, `untitled-full-screen`, whose
 `document.exitFullscreen` a page's script can't replace (macOS 11 and
-later).
+later). With nothing full screen, `exitFullscreen()` rejects, which the
+script's `catch` takes.
 
 ```rust
 fn exit_full_screen(webview: &WKWebView) {
     unsafe {
         let world: *mut AnyObject =
             msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("untitled-full-screen")];
-        let script = NSString::from_str("void (document.fullscreenElement && document.exitFullscreen().catch(() => {}))");
+        let script = NSString::from_str("void document.exitFullscreen().catch(() => {})");
         let _: () = msg_send![
             webview,
             evaluateJavaScript: &*script,
@@ -950,10 +974,12 @@ pub struct Downloads {
 A running download: its number, its address (wry's hooks name a download
 only by that), whether wry has said where it is saved, whether its
 response's length is known to be the file's (`plain`: an HTTP response
-with no `Content-Encoding`, as on Linux; D128), WebKit's object for it
+whose encoding is plain, `plain_encoding` in `wrapper/mod.md`, as on
+Linux; D128), WebKit's object for it
 (the latest, once resumed), whether that is a resumed one (`resumed`:
 then wry doesn't know it), its delegate, its progress watch while it
-runs, its resume data while it is paused, and whether a resume from that
+runs, whether it is paused (`paused`: `None` while it runs; once paused,
+its resume data, `None` until WebKit gives it), and whether a resume from that
 data is under way (`resuming`: WebKit hasn't yet handed back the new
 download).
 
@@ -980,7 +1006,7 @@ struct Running {
     resumed: bool,
     delegate: Retained<NSObject>,
     progress: Option<ProgressWatch>,
-    paused: Option<Retained<NSData>>,
+    paused: Option<Option<Retained<NSData>>>,
     resuming: bool,
 }
 ```
@@ -1121,14 +1147,14 @@ impl Downloads {
             let mut running = self.running.borrow_mut();
             let Some(r) = running.iter_mut().find(|r| r.id == id && r.paused.is_none()) else { return };
             r.progress = None;
-            r.paused = Some(NSData::new());
+            r.paused = Some(None);
             r.download.clone()
         };
         let running = self.running.clone();
         let keep = RcBlock::new(move |data: *mut NSData| {
-            let Some(data) = (unsafe { Retained::retain(data) }) else { return };
+            let Some(data) = (unsafe { Retained::retain(data) }).filter(|d| d.length() > 0) else { return };
             if let Some(r) = running.borrow_mut().iter_mut().find(|r| r.id == id) {
-                r.paused = Some(data);
+                r.paused = Some(Some(data));
             }
         });
         unsafe { download.cancel(Some(&keep)) };
@@ -1153,7 +1179,7 @@ impl Downloads {
             let mut running = self.running.borrow_mut();
             let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download)) else { return };
             r.progress = None;
-            r.paused = Some(data.retain());
+            r.paused = Some(Some(data.retain()));
             r.id
         };
         (self.report)(id, DownloadEvent::State(DownloadState::Paused));
@@ -1167,7 +1193,7 @@ impl Downloads {
         let (old, data, delegate) = {
             let running = self.running.borrow();
             let Some(r) = running.iter().find(|r| r.id == id && !r.resuming) else { return };
-            let Some(data) = r.paused.clone().filter(|d| d.length() > 0) else { return };
+            let Some(Some(data)) = r.paused.clone() else { return };
             (r.download.clone(), data, r.delegate.clone())
         };
         let Some(webview): Option<Retained<WKWebView>> = (unsafe { msg_send![&*old, webView] }) else { return };
@@ -1198,7 +1224,6 @@ impl Downloads {
     }
 }
 
-pub const CAN_CANCEL: bool = true;
 pub const CAN_PAUSE: bool = true;
 ```
 
@@ -1345,7 +1370,7 @@ started is still followed: that download's entry keeps it too
 (`Downloads::follow`).
 
 ```rust
-fn front_delegates(view: &WebView, downloads: &Downloads) {
+fn front_delegates(view: &WebView, downloads: &Downloads, judge: impl Fn(String) -> bool + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
@@ -1356,7 +1381,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
         downloads: downloads.clone(),
         on_close: RefCell::new(None),
         download_next: Cell::new(false),
-        judge: RefCell::new(None),
+        judge: Box::new(judge),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1396,9 +1421,9 @@ The front holds wry's two delegates, wry's download delegate once it has
 seen one, the downloads it hands new downloads to, what to do when
 the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
-(`download_next`), and how such a download is judged, once
-`judge_menu_downloads` has said (`judge`; both under "Downloading from
-the link menu").
+(`download_next`), and how such a download is judged (`judge`, given
+when the front piece is made; both under "Downloading from the link
+menu").
 
 ```rust
 struct FrontDelegateIvars {
@@ -1408,7 +1433,7 @@ struct FrontDelegateIvars {
     downloads: Downloads,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
     download_next: Cell<bool>,
-    judge: RefCell<Option<Box<dyn Fn(String) -> bool>>>,
+    judge: Box<dyn Fn(String) -> bool>,
 }
 ```
 
@@ -1452,8 +1477,7 @@ weakly).
 impl FrontDelegate {
     fn take_download(&self, download: &WKDownload, plain: bool) {
         let wry: Option<Retained<AnyObject>> = unsafe { msg_send![download, delegate] };
-        let me: *const AnyObject = (self as *const FrontDelegate).cast();
-        if let Some(wry) = wry.filter(|d| !std::ptr::eq(Retained::as_ptr(d), me)) {
+        if let Some(wry) = wry {
             *self.ivars().download.borrow_mut() = Some(wry);
         }
         let _: () = unsafe { msg_send![download, setDelegate: self] };
@@ -1462,8 +1486,9 @@ impl FrontDelegate {
 }
 ```
 
-`plain_response` says whether a navigation's response is HTTP with no
-`Content-Encoding` (or `identity`), so that its length is the file's. A
+`plain_response` says whether a navigation's response is HTTP with a
+plain encoding (`plain_encoding`, `wrapper/mod.md`), so that its length
+is the file's. A
 download that became one from a navigation's action has no response yet,
 and counts as not plain: no total is shown for it, and it ends as WebKit
 says.
@@ -1478,10 +1503,7 @@ fn plain_response(navigation_response: &AnyObject) -> bool {
     }
     let encoding: Option<Retained<NSString>> =
         unsafe { msg_send![&*response, valueForHTTPHeaderField: ns_string!("Content-Encoding")] };
-    encoding.is_none_or(|e| {
-        let e = e.to_string();
-        e.trim().is_empty() || e.trim().eq_ignore_ascii_case("identity")
-    })
+    super::plain_encoding(encoding.map(|e| e.to_string()).as_deref())
 }
 ```
 
@@ -1780,18 +1802,9 @@ says it works; WebKit's source shows its menu items' target, `WKMenuTarget`,
 keeps the menu's owner after the menu closes, which fits); and the menu
 identifiers (under "The items").
 
-`judge_menu_downloads` gives a content view's front piece the request
-policy's check, from `wrapper/mod.md`, where the policy is, as `on_close`
-gives it its callback.
-
-```rust
-pub fn judge_menu_downloads(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
-    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    if let Some(front) = front_of(&webview) {
-        *front.ivars().judge.borrow_mut() = Some(Box::new(judge));
-    }
-}
-```
+A content view's front piece is made with the request policy's check
+(`judge`), from `wrapper/mod.md`, where the policy is, which
+`build_content` is given and hands to `front_delegates`.
 
 **The hook.** The menu is heard with NSView's public
 `willOpenMenu:withEvent:`, which AppKit sends the view a context menu
@@ -1961,11 +1974,10 @@ impl FrontDelegate {
 
 **The download.** `download_instead` first judges the new window's
 request with the request policy, as every navigation is judged (D20), by
-the callback `judge_menu_downloads` gave (`wrapper/mod.md`'s `allowed`,
+the check the front piece was made with (`wrapper/mod.md`'s `allowed`,
 which a clicked link's navigation passes through `judge`), so the menu is
 no way around it: a refused one isn't downloaded, and the bar says why, as
-for a refused click. With no callback (never, for a content view), nothing
-is downloaded. An allowed one is downloaded
+for a refused click. An allowed one is downloaded
 in the view that asked, with WebKit's public `startDownloadUsingRequest:`,
 so the download is the page's request, made with the page's own
 configuration (its site-data store, its content rules: D154's blocking
@@ -2005,7 +2017,7 @@ impl FrontDelegate {
         let request: Option<Retained<objc2_foundation::NSURLRequest>> = unsafe { msg_send![action, request] };
         let Some(request) = request else { return };
         let url = request.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-        if !self.ivars().judge.borrow().as_ref().is_some_and(|judge| judge(url)) {
+        if !(self.ivars().judge)(url) {
             return;
         }
         let (me, view, action) = (self.retain(), webview.retain(), action.retain());
@@ -2488,7 +2500,7 @@ impl DialogPanel {
 goes into it only if it was in its page already: a dialog from a row
 that isn't shown, or from the other page of a pair, doesn't take the
 keyboard from the page the user is in. It gets the keyboard when its page
-is focused (`focus_dialog`).
+is focused (`focus`).
 
 ```rust
 impl DialogPanel {
@@ -2830,18 +2842,21 @@ fn holds_focus(view: &NSView) -> bool {
 }
 ```
 
-`focus_dialog` is asked first whenever a page's view is to be given the
-keyboard (`wrapper/mod.md`, `focus`): if a dialog shows on it, the dialog
-takes the keyboard, and the answer is true, so the page's view is never
-given it (the page sees no focus and blur); a row selected again goes
-straight back to its dialog.
+`focus` gives a view the keyboard, as `main.rs` asks for whenever a page
+is focused. If a dialog shows on the view, the dialog takes the keyboard
+instead, and the page's view is never given it (the page sees no focus and
+blur); a row selected again goes straight back to its dialog. wry's
+`focus` returns a result but never an error (wry 0.57.1), so it is
+dropped.
 
 ```rust
-pub fn focus_dialog(view: &WebView) -> bool {
+pub fn focus(view: &WebView) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let Some(panel) = panel_of(&webview) else { return false };
+    let Some(panel) = panel_of(&webview) else {
+        let _ = view.focus();
+        return;
+    };
     panel.take_focus();
-    true
 }
 ```
 

@@ -1609,7 +1609,13 @@ def make_handler(port):
                           whose progress keeps changing while the list is
                           clicked. It stops when the browser closes the
                           connection.
-            /dl/release   lets /dl/slow?gate=<gate> go on."""
+            /dl/release   lets /dl/slow?gate=<gate> go on.
+
+            Two more for any but /dl/gzip: `length=none` sends no
+            Content-Length (the response is HTTP/1.0, so its end is the
+            connection's close), a download of a size not given; and
+            `encoding=<value>` sends that Content-Encoding (`identity`, the
+            bytes as they are) over the plain body."""
             from urllib.parse import parse_qs, quote, urlsplit
             q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, keep_blank_values=True).items()}
             if path == "/dl/release":
@@ -1642,7 +1648,10 @@ def make_handler(port):
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", disposition)
-            self.send_header("Content-Length", str(size))
+            if "encoding" in q:
+                self.send_header("Content-Encoding", q["encoding"])
+            if q.get("length") != "none":
+                self.send_header("Content-Length", str(size))
             self.end_headers()
             if path == "/dl/file":
                 self.wfile.write(body)

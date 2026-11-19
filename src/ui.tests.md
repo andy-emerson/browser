@@ -4003,12 +4003,12 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
     assert!(!list.apply(1, DownloadEvent::State(DownloadState::Finished)), "stays cancelled");
     assert!(!list.apply(1, DownloadEvent::Progress { received: 10, total: Some(10) }), "no progress after the end");
     assert!(!list.apply(9, DownloadEvent::State(DownloadState::Finished)), "never started");
-    let state = list.state(true, false);
+    let state = list.state(false);
     assert_eq!(state.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["d2", "d1"]);
     let first = &state.items[1];
     assert_eq!((first.name.as_deref(), first.path.as_deref()), (Some("a.txt"), Some("/d/a.txt")));
     assert_eq!((first.state, first.received, first.total), (DownloadState::Cancelled, 5, Some(10)));
-    assert!(!state.open && list.toggle() && list.state(false, false).open);
+    assert!(!state.open && list.toggle() && list.state(false).open);
 }
 ```
 

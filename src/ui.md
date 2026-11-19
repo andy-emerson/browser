@@ -1705,14 +1705,14 @@ pub struct DownloadItem {
 ```
 
 What the bar is sent: whether the list is open, whether a download can be
-cancelled here (`cancel`) and paused and resumed (`pause`), which the
-platform says, and the items, newest first.
+paused and resumed here (`pause`), which the platform says, and the
+items, newest first. A download can be cancelled on every platform, so
+that isn't sent.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DownloadsState {
     pub open: bool,
-    pub cancel: bool,
     pub pause: bool,
     pub items: Vec<DownloadItem>,
 }
@@ -1769,7 +1769,7 @@ impl DownloadList {
 
 The list opens and closes with the bar's button (`toggle`, which says
 whether it is now open). `state` is what the bar is sent, with whether the
-platform can cancel a download, and pause and resume one.
+platform can pause and resume a download.
 
 ```rust
 impl DownloadList {
@@ -1782,8 +1782,8 @@ impl DownloadList {
         self.open
     }
 
-    pub fn state(&self, cancel: bool, pause: bool) -> DownloadsState {
-        DownloadsState { open: self.open, cancel, pause, items: self.items.clone() }
+    pub fn state(&self, pause: bool) -> DownloadsState {
+        DownloadsState { open: self.open, pause, items: self.items.clone() }
     }
 }
 ```
