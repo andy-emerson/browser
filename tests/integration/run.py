@@ -10107,7 +10107,7 @@ def scenario_download_buttons():
                 out["ended-clicked"].append(k)
         click_rect(wid, shown["b"][0])
         out["b-msg"] = logged(lambda e: e["event"] == "chrome-message"
-                              and step_message({"type": "cancel-download", "id": ids["b"]})(e["detail"]["message"]),
+                              and step_message({"type": "cancel-download", "id": int(ids["b"][1:])})(e["detail"]["message"]),
                               "B's cancel-download, from its Cancel clicked last", after=t)
         out["b-end"] = dl_latest(lambda i: i.get("id") == ids["b"] and i.get("state") == "cancelled",
                                  "B cancelled", after=t)
@@ -10144,7 +10144,7 @@ def scenario_download_buttons():
     check(f"{label}: control: a real click on B's Cancel (enabled) sends its cancel-download, and B is cancelled",
           bool(b_msg) and bool(out.get("b-end")), (sent, out.get("b-end")))
     check(f"{label}: a real click on an ended item's Cancel (A finished, C failed) sends nothing: it is disabled",
-          out.get("ended-clicked") == ["a", "c"] and bool(b_msg) and len(sent) >= 1 and step_message({"type": "cancel-download", "id": ids.get("b")})(sent[0])
+          out.get("ended-clicked") == ["a", "c"] and bool(b_msg) and len(sent) >= 1 and step_message({"type": "cancel-download", "id": int(ids.get("b", "d0")[1:])})(sent[0])
           and not any(f'"{ids.get(k)}"' in m for m in sent for k in ("a", "c")), (out.get("ended-clicked"), sent))
     final = [i for i in dl_items(dl_states(ev)[-1] if dl_states(ev) else None) if i.get("id") in (ids.get("a"), ids.get("c"))]
     check(f"{label}: A stays finished and C failed", sorted(i.get("state") for i in final) == ["failed", "finished"],
