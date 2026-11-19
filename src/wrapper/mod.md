@@ -387,8 +387,8 @@ the trusted view's contract (D7):
   which blocks the system's handling of anything dropped from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
   page (D45; spike T1). A view given `takes` (the launcher and the bar)
-  has no such handler on Linux, and wry's handler returning `true` on
-  macOS (`wrapper::take_drops`); it
+  has no such handler on Linux, and on macOS has wry's handler, which
+  returns `true` (`wrapper::take_drops`); it
   takes a drop from outside natively instead, still out of its page's sight, and hands
   what it carried to `takes` (`wrapper::guard_drags` and
   `wrapper::take_drops`, which set up wry's handler for it by platform;

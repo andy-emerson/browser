@@ -467,11 +467,14 @@ drop from outside itself, here, natively, and still never shows it to its page: 
 offering addresses (`text/uri-list`: files, folders and links) or text is
 told it may copy, and its drop asks the source for its data here, as
 addresses if it offers them and otherwise as text. On the bar that is
-said of a file too, though the bar then takes no file (`ui::bar_drop`):
-what a drag offers before its drop is only the kinds of data it has, and
-a list of addresses can hold links as well as files, so only the data,
-asked for at the drop, says which; the drop's source is then told nothing
-was dropped. GTK delivers the data
+said of a file too, though the bar then takes no file (`ui::bar_drop`),
+and the drop's source is then told nothing was dropped. A list of
+addresses can hold links as well as files, and which it holds is in its
+data. GTK lets a motion handler ask for the data before the drop and
+answer later (`drag-motion`'s documented way; WebKit does it), so the
+cursor could show none for files; that isn't built (more state here, and
+the source asked for its data at every drag over the bar; recorded as
+open work). GTK delivers the data
 in `drag-data-received`, which this handler takes only for the drop it
 asked for and then ends, so WebKit's own handler, which would pass the
 data to the page, never runs; nothing else of WebKit's asks for data from
