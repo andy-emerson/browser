@@ -817,8 +817,9 @@ build, the first time, it is also given the test hooks' navigation
 `navigate_typed`; back, forward, reload and stop act on the focused page.
 `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
-is sent its state, open or closed: it is sent each change while closed
-too, so this is the same state, sent once more whichever way it went. The downloads list opens and closes the same
+is sent its state whichever way it went: that keeps it current without
+depending on whether a hidden page runs the scripts it is sent, which is
+unchecked. The downloads list opens and closes the same
 way (`toggle_downloads`): it shows in the bar's view, which is taller while
 it is open (`ui::bar_height`). Cancelling, pausing or resuming a download
 names it by the number of the id the list gave it (the message holds the
@@ -1932,9 +1933,11 @@ impl Browser {
 `push_bar` sends the bar its state (`ui::Ui::bar`), with a notice, unless
 the UI says it is unchanged. What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
-is loading, and whether back and forward are possible. A web page's view
-has always been asked for an address (`open_page` loads one, and a new
-page opens with its opener's request), so `requested` is always true.
+is loading, and whether back and forward are possible. `requested` is
+always true: a page the user opens has been asked for an address
+(`open_page` loads one), and a page another page opens counts as
+requested even when it was opened with an empty address
+(`window.open()`), as it did before (`take_born`).
 The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
