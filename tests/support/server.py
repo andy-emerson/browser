@@ -393,8 +393,17 @@ fetch('/report/load-push-ran?at=' + encodeURIComponent(location.pathname));
 <img src="/slow">""",
     # Changes its title to "T n" every 300 ms, and reports the same n, so a
     # hidden page's timer can be seen from the server and in its saved title.
+    # It also reports a drag that enters it or moves over it, once per
+    # entry (/report/title-timer-drag?type=dragenter|dragover), so a test
+    # can tell GTK has moved a drag onto its view (B45, T19).
     "/title-timer": """<!doctype html><title>T 0</title><script>
 let n = 0; setInterval(() => { n++; document.title = 'T ' + n; fetch('/tick?n=' + n); }, 300);
+let told = false;
+for (const type of ['dragenter', 'dragover']) addEventListener(type, () => {
+  if (!told) { told = true; fetch('/report/title-timer-drag?type=' + type); }
+});
+addEventListener('dragleave', () => { told = false; });
+addEventListener('drop', () => { told = false; });
 </script>""",
     # A plain white page with nothing on it, for reading brightness.
     "/bright": """<!doctype html><title>bright</title>

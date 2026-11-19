@@ -6207,6 +6207,42 @@ def shown_in_pane(items, ub):
     return bool(items) and ub in items and items[ub][1] is True
 
 
+def marker_at(items, row, below):
+    """Whether the pane's answer `items` shows its drop marker as the line at
+    the lower edge of `row` (`below`) or at its upper edge."""
+    r = items or {}
+    box = (r.get(f"row {row}") or (None,))[0]
+    mark = r.get("div#marker")
+    return bool(box and mark and mark[1] and mark[0][1] == (box[1] + box[3] if below else box[1]) - 1)
+
+
+def settled(rects, label, p, ok, since, redrawn):
+    """Waits for the pane to have handled a drag at the pointer's place `p`:
+    asks the pane (`rects(label)`) until `ok(answer)`. WebKit and GTK may
+    not have handled the pointer's last moves (B45, found in T19): GTK's
+    drag source sends the destination a motion only from an idle, and only
+    once the destination has answered the one before (gtkdnd.c,
+    gtk_drag_update_idle), and a release drops at the last motion sent,
+    throwing away any still pending (gtk_drag_end); and WebKitGTK's drop
+    target ignores motions while it fetches the drag's data, then enters
+    the drag at (0, 0) (DropTargetGtk3.cpp; gtkdnd.c gives a position only
+    with a drop). So while the answer isn't right, the pointer moves by a
+    pixel within the same half row (a fresh motion), and the pane is asked
+    again once `redrawn(since())` says the screen has been drawn since the
+    move (`since` is taken just before it). Returns whether the answer was
+    seen right; the usual wait's length ends the asking."""
+    end, nudge = time.monotonic() + WAIT, 0
+    while time.monotonic() < end:
+        if ok(rects(label)):
+            return True
+        nudge = 1 - nudge
+        mark = since()
+        xdo("mousemove", str(p[0]), str(p[1] + nudge))
+        if not redrawn(mark):
+            return False
+    return False
+
+
 def pane_shape(detail):
     """A `pane` event's rows as [(row id, left id, right id or None)]."""
     return [(r.get("id"), (r.get("left") or {}).get("id"), (r.get("right") or {}).get("id"))
@@ -6508,35 +6544,11 @@ def scenario_pane_ui_refresh():
             return wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
                        f"{n} redraws of the pane", alive=CURRENT.get("proc"))
 
-        def settled(label, p, row, below):
-            """Waits for the pane to have handled the drag at the pointer's
-            place `p` (over `row`, in its lower half if `below`): its drop
-            marker is the line at that edge of the row. WebKit and GTK may
-            not have handled the pointer's last moves (B45, found in T19):
-            GTK's drag source sends the destination a motion only from an
-            idle, and only once the destination has answered the one before
-            (gtkdnd.c, gtk_drag_update_idle), and a release drops at the
-            last motion sent, throwing away any still pending
-            (gtk_drag_end); and WebKitGTK's drop target ignores motions
-            while it fetches the drag's data, then enters the drag at (0, 0)
-            (DropTargetGtk3.cpp; gtkdnd.c gives a position only with a
-            drop). So the pane is asked; while its marker isn't there, the
-            pointer moves by a pixel within the same half row (a fresh
-            motion) and it is asked again after the next redraw. Returns
-            whether the marker was seen there; the usual wait's length
-            ends the asking, as the redraws never stop (the title timer)."""
-            end, nudge = time.monotonic() + WAIT, 0
-            while time.monotonic() < end:
-                r = rects(label) or {}
-                box = (r.get(f"row {row}") or (None,))[0]
-                mark = r.get("div#marker")
-                if box and mark and mark[1] and mark[0][1] == (box[1] + box[3] if below else box[1]) - 1:
-                    return True
-                nudge = 1 - nudge
-                xdo("mousemove", str(p[0]), str(p[1] + nudge))
-                if not redraws(1, time.time()):
-                    return False
-            return False
+        def settled_at(label, p, row, below):
+            # The pane's marker at that edge of the row (settled); the title
+            # timer redraws the pane several times a second.
+            return settled(rects, label, p, lambda r: marker_at(r, row, below), time.time,
+                           lambda t: redraws(1, t))
 
         def user_msg(after, what):
             # The pane's next message from the user's drag (not the scripted move).
@@ -6567,7 +6579,7 @@ def scenario_pane_ui_refresh():
             redraws(3, seen["t"]["a"])  # and through three since the drag began
             # The pane has the pointer there, so the drop goes there (a check
             # below, beside the drop's message).
-            seen["settled"]["a"] = settled("a-settled", dst, "e2", True)
+            seen["settled"]["a"] = settled_at("a-settled", dst, "e2", True)
         seen["t"]["a-drop"] = time.time()
         release_and_end(since)
         # After the drop's message, two redraws: a drop marker the redraws
@@ -6592,15 +6604,19 @@ def scenario_pane_ui_refresh():
         glide((g[0], g[1] + 20), over)
         # The marker shows once the pane has handled the drag over e6
         # (settled); the control below is whether it did.
-        seen["settled"]["b"] = settled("b-held", over, "e6", True)
+        seen["settled"]["b"] = settled_at("b-held", over, "e6", True)
         screenshot("t10-refresh-b-held")
-        # Not settled: nothing the harness can read says GTK has sent the
-        # page's view a motion (the pane's dragleave keeps its last point
-        # inside, so its marker stays until dragend), so under load the
-        # release may still drop on the pane, at the last motion GTK sent
-        # there (settled, above; seen once in T19's round 2, a Move sent).
+        # Released only once the page under the pointer (e2's /title-timer)
+        # reports the drag entering it or moving over it: GTK has then moved
+        # the drag to the page's view, so the release drops there, not on
+        # the pane at the last motion GTK sent it (settled, above; seen once
+        # in T19's round 2, a Move sent). The pane's own dragleave keeps its
+        # last point inside, so its marker can't say this.
         off = (bo[0] + 700, bo[1] + 500)
+        seen["t"]["b-off"] = time.time()
         glide(over, off)
+        seen["page drag"] = wait_server(lambda p: p.startswith("/report/title-timer-drag?"),
+                                        "the page under the pointer to report the drag", after=seen["t"]["b-off"])
         seen["t"]["b-release"] = time.time()
         release_and_end(since)
         # No message is awaited (none must come): two redraws after the
@@ -6620,7 +6636,7 @@ def scenario_pane_ui_refresh():
             path = [(g[0] + (dst[0] - g[0]) * i // 20, g[1] + (dst[1] - g[1]) * i // 20) for i in range(1, 21)]
             began = press_and_begin(*g, path, PANE_DRAG_START)
             if began:
-                seen["settled"]["c"] = settled("c-held", dst, "e8", False)
+                seen["settled"]["c"] = settled_at("c-held", dst, "e8", False)
             release_and_end(began)
             user_msg(seen["t"]["c"], "the message of drag C")
             redraws(2, time.time())
@@ -6670,6 +6686,8 @@ def scenario_pane_ui_refresh():
     # B.
     check("pane refresh: control: during drag B, over e6's lower half, the drop marker shows below e6",
           seen["settled"].get("b") is True and marker("b-held"), (R.get("b-held") or {}).get("div#marker"))
+    check("pane refresh: control: before B's release, the page under the pointer reported the drag over it",
+          bool(seen.get("page drag")), seen.get("page drag"))
     got = user_msgs(T.get("b"), T.get("c"))
     check("pane refresh: B, released off the pane after redraws, sends no message", T.get("b") and got == [], got)
     check("pane refresh: after B, no drop marker is left", R.get("b-after") is not None and not marker("b-after"),
@@ -6745,16 +6763,14 @@ def scenario_pane_folders():
             for i in range(1, steps + 1):
                 xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
 
-        def marked_until(label, want, since):
-            # The pane's answer `label`, asked again after each redrawing of
-            # the pane since `since` until the drop marker's being shown is
-            # `want`. If it never is, the pane stops redrawing and the wait
-            # fails, naming it.
-            while drawn_after(PANE_AREA, f"the pane redrawn for {label}", since):
-                since = XCONN.drawn_count
-                got = rects(label)
-                if got is None or shown_in_pane(got, "div#marker") == want:
-                    return
+        def settled_on(label, p, ok):
+            # The pane's answer `label` judged by `ok` (settled), asked again
+            # once the pane's area has been drawn after each pixel's move:
+            # the drag's icon follows the pointer, so each move draws there.
+            def mark():
+                XCONN.drain()
+                return XCONN.drawn_count
+            return settled(rects, label, p, ok, mark, lambda since: drawn_after(PANE_AREA, f"the pane redrawn for {label}", since))
 
         if not rects("start"):
             return
@@ -6765,15 +6781,11 @@ def scenario_pane_folders():
             return
         seen["t"]["b"] = time.time()
         began = press_and_begin(*g, [(g[0], g[1] + 4 * i) for i in range(1, 6)], PANE_DRAG_START)
-        XCONN.drain()
-        since = XCONN.drawn_count
         glide((g[0], g[1] + 20), low)
-        marked_until("b-low", True, since)
+        settled_on("b-low", low, lambda r: marker_at(r, "e6", True))
         screenshot("pn19-b-low")
-        XCONN.drain()
-        since = XCONN.drawn_count
         glide(low, high, 4)
-        marked_until("b-high", False, since)
+        settled_on("b-high", high, lambda r: r is not None and not shown_in_pane(r, "div#marker"))
         screenshot("pn19-b-high")
         seen["t"]["b-drop"] = time.time()
         release_and_end(began)
@@ -7858,8 +7870,13 @@ def fullscreen_run(mode):
             xdo("key", "x")
             seen["x_seen"] = wait_server(lambda p: p.startswith("/report/fs-key?k=x&"), "the key x to reach the page",
                                          after=seen["t_x"])
-            seen["fs_after_x"] = full_screen_x(wid)
-            seen["t_leave"] = time.time()
+            # The window must stay full screen after x, which no event can
+            # show it will: it is watched for 1 s from the page's report
+            # (each window report the X server makes, and the state at the
+            # end), so a leave WebKit made after the page saw the key would
+            # be seen before the hold is let go.
+            seen["fs_after_x"] = windows_over(wid, seen["x_seen"]["t"] if seen["x_seen"] else time.time(), 1.0)[1]
+            seen["t_leave"] = seen["t_release"] = time.time()
             direct_get(f"http://127.0.0.1:8080/release/{hold}")
             hit = wait_server(lambda p: p.startswith("/report/fs-exit?by=hold"), "the page's exitFullscreen(), on its own",
                               after=seen["t_leave"])
@@ -7998,9 +8015,15 @@ def scenario_fullscreen():
                   "screen", entered and bool(r.get("x_seen")) and r["x_seen"]["path"].endswith("&in=1")
                   and r.get("fs_after_x") and not any(not s[1] for s in x_states),
                   ((r.get("x_seen") or {}).get("path"), r.get("fs_after_x"), x_states))
+            # Only the first: the click after leaving enters full screen
+            # again, and that entry's hold, already let go, is answered at
+            # once, so a second report follows the user's click.
+            first_exit = next((p for _, p in reps if p.startswith("/report/fs-exit?by=hold")), None)
+            exit_t = next((t for t, p in reps if p.startswith("/report/fs-exit?by=hold")), None)
             check("full screen (self): control: the page called document.exitFullscreen() with no user action "
-                  "(the server answered its hold)",
-                  any(p == "/report/fs-exit?by=hold&r=go" for _, p in reps), [p for _, p in reps])
+                  "(the server answered its hold, let go after x and before the next click)",
+                  first_exit == "/report/fs-exit?by=hold&r=go" and exit_t is not None and r.get("t_release") is not None
+                  and r["t_release"] <= exit_t < r["t_click_after"], (first_exit, exit_t, [p for _, p in reps]))
         how = "the page's exitFullscreen()" if mode in ("exit", "self") else "Esc"
         check(f"full screen ({mode}): {how} leaves full screen", entered and after and not after[-1][1], after)
         left_as_before(f"full screen ({mode}): after {how}", r["wins_before"], r["wins_after"], r["fs_after"], main,
