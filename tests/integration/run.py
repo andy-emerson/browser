@@ -11711,6 +11711,98 @@ def once_each(label, got, sy0=DOWN, held="lt"):
           "(no jump and back)", bool(seen) and all(any(near(y, w) for w in ok_at) for y in seen), seen)
 
 
+# Review round 2 of M5 T3: the user's own scrolls, the cost of choosing
+# the anchor on a long page, and the guard after a rewrite that runs no
+# script.
+
+LONG_PARAGRAPHS = 10000
+# ms: the most the browser's script, with the engine's layout, may take
+# over one change on that page (/anchor-long's anc-timed max; see below).
+LONG_BOUND = 20.0
+
+
+def page_run(path, query, drive_fn, label):
+    """One page load of `path` (a page of server.py's) with real X input:
+    drive_fn(run, wid) drives it and returns what it saw."""
+    reset_server_log()
+    run = f"{label}-{time.time_ns()}"
+    got = {}
+
+    def drive():
+        wid = window_id()
+        if not wid or not anchor_report(run, "ready") or not logged(loaded("e1"), f"the page {path} to load"):
+            return
+        got["ready"] = anchor_reports(run, "ready")[0]
+        got.update(drive_fn(run, wid) or {})
+    run_browser(f"https://public.test:8443{path}?run={run}{query}", during=drive, stop_after=True)
+    print(f"     (reported) {path}{query}: " + json.dumps(got))
+    return got
+
+
+def scroll_run(how, mut):
+    """/anchor-scroll: the page scrolled to 500; then, the page changing at
+    every frame with mut, a smooth scroll the page makes to 4000 (smooth)
+    or a real Page Down (key; a click on a line first gives the page the
+    focus, D38). Returns {ready, go, end}."""
+    def drive(run, wid):
+        if how == "key":
+            xdo("mousemove", "--window", wid, "--sync", "600", str(44 + 400))
+            xdo("click", "1")
+        else:
+            xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not release(run, "act"):
+            return {}
+        out = {"go": anchor_report(run, "go")}
+        if how == "key":
+            xdo("key", "Next")
+        out["end"] = anchor_report(run, "end")
+        return out
+    return page_run("/anchor-scroll", f"&how={how}&mut={int(mut)}", drive, f"scroll-{how}-{int(mut)}")
+
+
+def long_run(n=LONG_PARAGRAPHS):
+    """/anchor-long: n paragraphs, the page scrolled near its bottom, the
+    pointer on the bar; five insertions above the view, each timed by the
+    page from the insertion to its own MutationObserver's call, which
+    comes after the browser's script's. Returns {ready, timed}."""
+    def drive(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not release(run, "act"):
+            return {}
+        return {"timed": anchor_report(run, "timed")}
+    return page_run("/anchor-long", f"&n={n}", drive, f"long-{n}")
+
+
+def reopen_guard_run(how):
+    """/anchor-reopen: the page rewrites itself with document.open(),
+    building the new document with DOM calls (dom) or with markup that has
+    no script (plain); the pointer moves off the page and back onto the
+    new button (arrive); the page swaps the button for a link under the
+    still pointer; a real click and a real right click there, then a 1 px
+    move and a click. Returns {ready, rebuilt, over, settled, click, mx}."""
+    def drive(run, wid):
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_POINT))
+        if not release(run, "act"):
+            return {}
+        out = {"rebuilt": anchor_report(run, "rebuilt")}
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        if not out["rebuilt"] or not arrive(wid, "", run):
+            return out
+        out["over"] = anchor_report(run, "over")
+        if not out["over"] or not release(run, "act2"):
+            return out
+        out["settled"] = anchor_report(run, "settled")
+        x = ANCHOR_POINT[0] + 1
+        out["mx"] = x
+        xdo("click", "1")
+        xdo("click", "3")
+        xdo("mousemove", "--window", wid, "--sync", str(x), str(ANCHOR_POINT[1]))
+        xdo("click", "1")
+        out["click"] = anchor_report(run, "click")
+        return out
+    return page_run("/anchor-reopen", f"&how={how}", drive, f"reopen-{how}")
+
+
 def scenario_own_anchoring():
     """M5 T3, the Human's ruling of 2026-11-19 (above). Each run is one page
     load with real X input, on server.py's /anchor page with its T3 modes
@@ -11747,6 +11839,24 @@ def scenario_own_anchoring():
        media and embedded, made interactive) is held under the pointer;
        a p and an a without href (plain) aren't, nor is a div (scenario
        anchoring's flipped run).
+
+    Review round 2 of T3:
+    9. a smooth scroll the page makes and a real Page Down run to their
+       end, with the page still and with it changing at every frame (on
+       /anchor-scroll);
+    10. on a page of 10,000 paragraphs (/anchor-long), the script's work
+       over one change stays under LONG_BOUND ms;
+    11. at the page's top no anchor: a block inserted at the top and the
+       button scrolled into view in one task leave the button at the top;
+    12. a scrolling panel at the top of the view: a block inserted inside
+       it doesn't scroll the page;
+    13. a class put on the body with an insertion suppresses nothing; a
+       change of the body's padding with it suppresses the adjustment;
+    14. the page's own (untrusted) pointer events after a swap don't let
+       the still click through;
+    15. after document.open() with no script in the new document (DOM
+       calls, or plain markup: /anchor-reopen), the still click after a
+       swap is stopped.
 
     The breakage each catches: ours holding plain text under the pointer
     (2's and 6's text runs, 8's plain kinds: M4's script does); ours doing
@@ -11838,6 +11948,98 @@ def scenario_own_anchoring():
                  click=click)
     for kind, what in (("p", "a paragraph"), ("aname", "an a without href")):
         not_held(f"not clickable: {what}, insert above it", anchor_run("ask-insert", click=False, extra=f"&kind={kind}"))
+
+    # 9. The user's own scrolls, and the page's, run to their end while
+    # the page changes: no adjustment of nothing interrupts them.
+    for mut in (False, True):
+        changing = ", the page changing at every frame" if mut else ""
+        got = scroll_run("smooth", mut)
+        ready, end = got.get("ready"), got.get("end")
+        check(f"anchoring, a smooth scroll the page makes from 500 to 4000{changing}: control: it started at 500",
+              ready is not None and near(num(ready, "sy"), 500) and got.get("go") is not None, (ready, got.get("go")))
+        check(f"anchoring, a smooth scroll the page makes from 500 to 4000{changing}: it ends at 4000",
+              end is not None and near(num(end, "sy"), 4000), end)
+        got = scroll_run("key", mut)
+        ready, end = got.get("ready"), got.get("end")
+        h = num(ready or {}, "h")
+        check(f"anchoring, a real Page Down from 500{changing}: control: it started at 500",
+              ready is not None and near(num(ready, "sy"), 500) and h, ready)
+        check(f"anchoring, a real Page Down from 500{changing}: it scrolls at least half a viewport "
+              f"(the page's scroll at its scrollend)",
+              end is not None and h and num(end, "sy") >= 500 + h / 2, (ready, end))
+
+    # 10. The cost of choosing the anchor, on a page of 10,000 paragraphs:
+    # the browser's script, called first for each change, with the
+    # engine's layout of it, takes at most LONG_BOUND ms. (M5 T3's first
+    # build chose the reading anchor by a walk of the page from its top,
+    # and the review measured 13 to 46 ms an event on such a page; the
+    # control, with no script, 0 ms. The bound is far above what choosing
+    # by the place at the top of the view costs, so a slow machine doesn't
+    # fail it, and below what the walk cost there, so a walk does.)
+    got = long_run()
+    ready, timed = got.get("ready"), got.get("timed")
+    check(f"anchoring, {LONG_PARAGRAPHS} paragraphs, five insertions above the view: control: each was held "
+          "(the page scrolled by 5 x 20 px)", timed is not None and near(num(timed, "sy"), num(timed, "sy0") + 100), timed)
+    check(f"anchoring, {LONG_PARAGRAPHS} paragraphs: the browser's script takes at most {LONG_BOUND:.0f} ms "
+          "over a change (the page's own timing of each insertion, its largest)",
+          timed is not None and num(timed, "max") is not None and num(timed, "max") <= LONG_BOUND, timed)
+
+    # 11. At the page's top no anchor is chosen (the spec): a block put in
+    # at the top and the button then scrolled into view, in one task,
+    # leaves the button at the view's top.
+    got = anchor_run("ask-insert-into-view", pointer="bar", click=False)
+    ready, settled = got.get("ready"), got.get("settled")
+    check("anchoring, at the page's top a block inserted above and #b scrolled into view: control: the page was at "
+          "its top, #b at 250", ready is not None and near(num(ready, "sy"), 0) and near(num(ready, "top"), 250), ready)
+    check("anchoring, at the page's top a block inserted above and #b scrolled into view: #b is at the view's top "
+          f"(the page scrolled to {ANCHOR_SHIFT + 250}, nothing more)",
+          settled is not None and near(num(settled, "top"), 0) and near(num(settled, "sy"), ANCHOR_SHIFT + 250), settled)
+
+    # 12. The page's reading anchor is never inside a scrolling panel: the
+    # panel at the top of the view, a block inserted inside it, at its
+    # top, doesn't scroll the page.
+    got = anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False, extra="&down=1000&scroll=1250")
+    ready, settled = got.get("ready"), got.get("settled")
+    check("anchoring, a scrolling panel at the top of the view, a block inserted inside it: control: the page "
+          "was scrolled to 1250, the panel at 0", ready is not None and near(num(ready, "sy"), 1250)
+          and near(num(ready, "pt"), 0), ready)
+    check("anchoring, a scrolling panel at the top of the view, a block inserted inside it: the page doesn't scroll",
+          settled is not None and near(num(settled, "sy"), 1250), (ready, settled))
+
+    # 13. The spec's suppression, narrowed: a class put on the body with
+    # the insertion moves nothing and suppresses nothing; a change of the
+    # body's padding (one of the spec's triggers, on an ancestor of the
+    # anchor) does.
+    reading_held("a class put on the body with an insertion above the view",
+                 anchor_run("ask-insert-top-class", pointer="bar", click=False, extra=DOWN_Q), on_page=False)
+    got = anchor_run("ask-insert-top-style", pointer="bar", click=False, extra=DOWN_Q)
+    view_control("the body's padding changed with an insertion above the view", got, DOWN, on_page=False)
+    check("anchoring, the body's padding changed with an insertion above the view: no adjustment (the spec "
+          "suppresses it; the page's scroll stays at 1000)",
+          got.get("settled") is not None and near(num(got["settled"], "sy"), DOWN), got.get("settled"))
+
+    # 14. The page's own pointer events teach the guard nothing (D135): the
+    # button swapped for a link, then the page's own mouseover and
+    # mousemove on it, from elsewhere on the screen; the still click is
+    # still stopped.
+    swap_checks("the button swapped for a link, then the page's own pointer events on it",
+                anchor_swap_run("ask-swap-fake"))
+
+    # 15. The guard after a rewrite of the page in which no script runs
+    # (document.open(), then DOM calls, or markup with no script, and no
+    # document.close()): the button swapped under the still pointer, the
+    # still click is stopped.
+    for how, what in (("dom", "built with DOM calls"), ("plain", "written with no script")):
+        got = reopen_guard_run(how)
+        clicked = got.get("click")
+        moved = clicked is not None and num(clicked, "cx") == got.get("mx")
+        check(f"click guard, the page rewritten with document.open() and {what}: control: the pointer reached the "
+              "new button, and the page swapped in the link", got.get("over") is not None
+              and got.get("settled") is not None, (got.get("rebuilt"), got.get("over"), got.get("settled")))
+        check(f"click guard, the page rewritten with document.open() and {what}: the still click and right click "
+              "reach none of the page's handlers (its first click report is the second click's, at the moved spot, "
+              "counting one of each, no contextmenu)", moved and clicked.get("n") == "1" and clicked.get("downs") == "1"
+              and clicked.get("pdowns") == "1" and clicked.get("ups") == "1" and clicked.get("ctx") == "0", clicked)
 
 # ------------------------------------------- M4, T10: the block lists
 #
