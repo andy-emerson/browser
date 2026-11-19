@@ -496,20 +496,35 @@ the launcher has (`drag_test_hooks`, below).
 ```rust
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let to = proxy.clone();
-    let take = Rc::new(move |c: Carried| match ui::bar_drop(c.items, c.from_view, c.as_text) {
-        Some(item) => {
-            // Fails only once the event loop has ended; nothing to do then.
-            let _ = to.send_event(AppEvent::BarDropped { item, from_view: c.from_view });
-            true
-        }
-        None => false,
-    });
-    let takes: Drops = Drops { take, takes: Some(|c| ui::bar_drop(c.items.clone(), c.from_view, c.as_text).is_some()) };
+    // Fails only once the event loop has ended; nothing to do then.
+    let takes = bar_drops(move |event| drop(to.send_event(event)));
     build_trusted_view(container, BAR_PAGE, "bar", proxy, drag_test_hooks(), Some(takes), |raw| {
         ui::parse(raw).map(AppEvent::Chrome)
     })
 }
+```
 
+`bar_drops` is what the bar does with a drag from outside, given where to
+send the event for an item it takes (the event loop, in `build_bar`; the
+unit tests, `wrapper/mod.tests.md`, collect them). Both its parts ask
+`ui::bar_drop`: `take` sends the item it takes as `BarDropped` and says it
+took it, and takes nothing that arrived as a file; `takes` answers the
+same without sending.
+
+```rust
+fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
+    let take = Rc::new(move |c: Carried| match ui::bar_drop(c.items, c.from_view, c.as_text) {
+        Some(item) => {
+            send(AppEvent::BarDropped { item, from_view: c.from_view });
+            true
+        }
+        None => false,
+    });
+    Drops { take, takes: Some(|c| ui::bar_drop(c.items.clone(), c.from_view, c.as_text).is_some()) }
+}
+```
+
+```rust
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     build_trusted_view(container, PANE_PAGE, "pane", proxy, None, None, |raw| ui::parse_pane(raw).map(AppEvent::Pane))
 }
