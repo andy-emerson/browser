@@ -55,26 +55,29 @@ Most tests start from the same four rows:
 | Row  | Folder  | Left           | Right    |
 |------|---------|----------------|----------|
 | `r1` |         | `p1`, terminal |          |
+| `r4` |         | `p2`, page     |          |
 | `r2` | `Local` | `e1`, page     | `e2`, page |
 | `r3` | `Local` | `e3`, page     |          |
-| `r4` |         | `p2`, page     |          |
 
 So there is a pair, single rows at the top level and in a folder, and a
-terminal. The ids mix the forms a counter might produce (`e1`, `p1`, `r1`),
+terminal. The rows are in the navigator's one order (PN19): the top-level
+rows first, then the folder's. The ids mix the forms a counter might produce (`e1`, `p1`, `r1`),
 so a new id that merely continues a counter would collide with one of them.
 
 ```rust
 fn sample_rows() -> Vec<Row> {
     vec![
         row("r1", "", page("p1", Kind::Terminal), None),
+        row("r4", "", page("p2", Kind::Page), None),
         row("r2", "Local", page("e1", Kind::Page), Some(page("e2", Kind::Page))),
         row("r3", "Local", page("e3", Kind::Page), None),
-        row("r4", "", page("p2", Kind::Page), None),
     ]
 }
 ```
 
-`sample` is a navigator holding those rows, made as the file makes one.
+`sample` is a navigator holding those rows, made as the file makes one
+(`from_rows`), which keeps them in their order since it is already the
+navigator's.
 
 ```rust
 fn sample() -> Navigator {
@@ -337,8 +340,8 @@ fn selecting_another_row_focuses_its_left() {
 
 ### New
 
-New makes a launcher (D118) in a new single row at the end, at the top level
-(folder `""`), selects that row and focuses its page, and leaves the other
+New makes a launcher (D118) in a new single row after the last top-level row
+(PN19), at the top level (folder `""`), so before the folder's rows; it selects that row and focuses its page, and leaves the other
 rows alone. The launcher is a web page with no address and no title
 (`is_launcher`). It works on an empty navigator too. This fails if New
 makes a terminal or a page with an address, puts the row elsewhere, in a
@@ -346,14 +349,15 @@ folder, or leaves the old selection or focus.
 
 ```rust
 #[test]
-fn new_makes_a_selected_launcher_row_at_the_end() {
+fn new_makes_a_selected_launcher_row_after_the_last_top_level_row() {
     let mut n = sample();
     assert!(n.select("r2"));
     n.click(Side::Right);
     let id = n.new_launcher();
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.rows()[..4], sample_rows().as_slice());
-    let last = &n.rows()[4];
+    assert_eq!(&n.rows()[..2], &sample_rows()[..2]);
+    assert_eq!(&n.rows()[3..], &sample_rows()[2..]);
+    let last = &n.rows()[2];
     assert_eq!(last.left.id, id);
     assert_eq!(last.left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Page });
     assert!(last.left.is_launcher());
@@ -406,8 +410,9 @@ fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
     assert!(n.choose_terminal(&id));
     assert_ne!(n.to_toml(), written, "the choice changes what is written, so main saves it");
     assert_eq!(n.rows().len(), before.len());
-    assert_eq!(&n.rows()[..4], &before[..4]);
-    let last = &n.rows()[4];
+    assert_eq!(&n.rows()[..2], &before[..2]);
+    assert_eq!(&n.rows()[3..], &before[3..]);
+    let last = &n.rows()[2];
     assert_eq!(last.id, row);
     assert_eq!(last.left, Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal });
     assert_eq!(n.selected(), Some(row.as_str()));
@@ -465,12 +470,12 @@ or the selection moves.
 fn what_is_dropped_on_the_launcher_opens_there_and_in_rows_after_it() {
     let mut rows = sample_rows();
     let launcher = Page { id: "p5".into(), title: String::new(), url: String::new(), kind: Kind::Page };
-    rows.insert(2, row("r5", "Local", launcher, None));
+    rows.insert(3, row("r5", "Local", launcher, None));
     let mut n = Navigator::from_rows(rows);
     assert!(n.select("r5"));
     let urls: Vec<String> = ["file:///a.html", "file:///b.html", "https://c.example/"].map(String::from).into();
     assert!(n.dropped("p5", &urls));
-    assert_eq!(row_ids(&n), ["r1", "r2", "r5", "e5", "e7", "r3", "r4"]);
+    assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r5", "e5", "e7", "r3"]);
     let page = |id: &str, url: &str| Page { id: id.into(), title: String::new(), url: url.into(), kind: Kind::Page };
     assert_eq!(get(&n, "r5"), &row("r5", "Local", page("p5", "file:///a.html"), None));
     assert_eq!(get(&n, "e5"), &row("e5", "Local", page("e4", "file:///b.html"), None));
@@ -552,8 +557,8 @@ fn a_typed_url_navigates_the_focused_page_even_a_terminal() {
 }
 ```
 
-With nothing selected, a typed URL makes a new page row at the end, at the
-top level (folder `""`), selected and focused, and leaves the other rows
+With nothing selected, a typed URL makes a new page row after the last
+top-level row (PN19), at the top level (folder `""`), selected and focused, and leaves the other rows
 alone. This fails if `typed` with nothing selected changes an existing row
 or doesn't select the new one.
 
@@ -563,8 +568,9 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
     let mut n = sample();
     let id = n.typed("https://c.example/");
     assert_eq!(n.rows().len(), 5);
-    assert_eq!(&n.rows()[..4], sample_rows().as_slice());
-    let last = &n.rows()[4];
+    assert_eq!(&n.rows()[..2], &sample_rows()[..2]);
+    assert_eq!(&n.rows()[3..], &sample_rows()[2..]);
+    let last = &n.rows()[2];
     assert_eq!(last.left.id, id);
     assert_eq!(last.left.kind, Kind::Page);
     assert_eq!(last.left.url, "https://c.example/");
@@ -579,45 +585,174 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
 }
 ```
 
+### One order for the rows
+
+The navigator keeps its rows in the order the pane shows them (PN19): the
+top-level rows first, then each folder's rows together, the folders in the
+order each first appears. The pane draws the list in that order and works
+out where a drag drops from it, so a list in any other order makes the
+two disagree. `assert_grouped` checks that order: once a folder's rows
+start, no top-level row comes after them, and no folder starts twice.
+
+```rust
+fn assert_grouped(n: &Navigator, what: &str) {
+    let mut done: Vec<&str> = Vec::new();
+    let mut current = "";
+    for r in n.rows() {
+        if r.folder != current {
+            assert!(!r.folder.is_empty(), "{what}: top-level row {} after a folder's rows: {:?}", r.id, row_ids(n));
+            assert!(!done.contains(&r.folder.as_str()), "{what}: folder {:?} starts twice: {:?}", r.folder, row_ids(n));
+            done.push(current);
+            current = r.folder.as_str();
+        }
+    }
+}
+```
+
+A new top-level row, from New or from a typed URL with nothing selected,
+goes right after the last top-level row, before the folders' rows, not at
+the very end of the list. With no top-level rows it goes first. It is
+selected and focused as before. This fails if `push` appends the row
+after the folders' rows, as it did before PN19: the list is then `[r1, r2
+(Local), r3 (Local), new]` while the pane shows `r1, new, Local: r2, r3`.
+
+```rust
+#[test]
+fn a_new_top_level_row_goes_after_the_last_top_level_row() {
+    let folders = || {
+        vec![
+            row("r1", "", page("p1", Kind::Page), None),
+            row("r2", "Local", page("e1", Kind::Page), None),
+            row("r3", "Local", page("e3", Kind::Page), None),
+        ]
+    };
+    let mut n = Navigator::from_rows(folders());
+    let id = n.new_launcher();
+    let made = n.selected().unwrap().to_string();
+    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "New");
+    assert_eq!(focused(&n), Some(id));
+    let made2 = {
+        n.new_launcher();
+        n.selected().unwrap().to_string()
+    };
+    assert_eq!(row_ids(&n), ["r1", made.as_str(), made2.as_str(), "r2", "r3"], "a second New");
+    assert_grouped(&n, "New");
+
+    let mut n = Navigator::from_rows(folders());
+    let id = n.typed("https://c.example/");
+    let made = n.selected().unwrap().to_string();
+    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "a typed URL");
+    assert_eq!(focused(&n), Some(id));
+    assert_grouped(&n, "a typed URL");
+
+    let mut n = Navigator::from_rows(folders().split_off(1));
+    n.new_launcher();
+    let made = n.selected().unwrap().to_string();
+    assert_eq!(row_ids(&n), [made.as_str(), "r2", "r3"], "New with only folders' rows");
+    assert_grouped(&n, "New with only folders' rows");
+}
+```
+
+A file whose rows interleave folders (one written by hand, G15, or by a
+build before this order) is read in that order: its top-level rows first,
+then each folder's, in the order each folder first appears, each group in
+the file's order. The next save writes them so. This holds for version 2
+and for a converted version-1 file. This fails if the rows are read in
+the file's order, as they were before PN19, which the pane then draws in
+another.
+
+```rust
+#[test]
+fn rows_that_interleave_folders_are_read_grouped() {
+    let interleaved = vec![
+        row("e1", "", page("e2", Kind::Page), None),
+        row("e3", "A", page("e4", Kind::Page), None),
+        row("e5", "", page("e6", Kind::Terminal), None),
+        row("e7", "B", page("e8", Kind::Page), Some(page("e9", Kind::Page))),
+        row("e10", "A", page("e11", Kind::Page), None),
+        row("e12", "", page("e13", Kind::Page), None),
+    ];
+    let text = toml::to_string(&File { version: FORMAT_VERSION, rows: interleaved.clone() }).unwrap();
+    let n = Navigator::from_toml(&text).unwrap();
+    assert_eq!(row_ids(&n), ["e1", "e5", "e12", "e3", "e10", "e7"]);
+    assert_grouped(&n, "version 2");
+    let by_id = |id: &str| interleaved.iter().find(|r| r.id == id).unwrap().clone();
+    for r in n.rows() {
+        assert_eq!(*r, by_id(&r.id), "row {} is read whole", r.id);
+    }
+    let again = Navigator::from_toml(&n.to_toml()).unwrap();
+    assert_eq!(again.rows(), n.rows(), "the grouped rows are what is saved");
+
+    let n = Navigator::from_toml(VERSION_1).unwrap();
+    assert_eq!(n.rows().iter().map(|r| r.left.id.as_str()).collect::<Vec<_>>(), ["e1", "e5", "e2"]);
+    assert_grouped(&n, "version 1");
+}
+```
+
 ### Moving a row
 
 `to` is the row's place in the list after the move, clamped to the last
 place. So moving the first of four rows to 1 swaps it with the second, where
-"insert before the row now at 1" would leave the list as it was. The
-selection and focus follow the row, and an unknown row is refused. This
-fails if `to` is read as "insert before", if a large `to` panics instead of
-clamping, or if the move changes a row or loses the selection.
+"insert before the row now at 1" would leave the list as it was. The moves
+stay within each row's folder, except the large `to`: it puts `r1`, a
+top-level row, past the folder's rows, and what such a move should do is
+held (Q2), so only today's clamping is checked here, not the order (see
+`a_move_past_its_folders_rows_keeps_the_order`, below). The selection and
+focus follow the row, and an unknown row is refused. This fails if `to` is
+read as "insert before", if a large `to` panics instead of clamping, or if
+the move changes a row or loses the selection.
 
 ```rust
 #[test]
 fn moving_a_row_reorders_and_clamps() {
     let mut n = sample();
     assert!(n.move_row("r1", 1));
-    assert_eq!(row_ids(&n), ["r2", "r1", "r3", "r4"]);
-    assert!(n.move_row("r3", 1));
-    assert_eq!(row_ids(&n), ["r2", "r3", "r1", "r4"]);
+    assert_eq!(row_ids(&n), ["r4", "r1", "r2", "r3"]);
+    assert!(n.move_row("r3", 2));
+    assert_eq!(row_ids(&n), ["r4", "r1", "r3", "r2"]);
 
     let mut n = sample();
     assert!(n.select("r2"));
     n.click(Side::Right);
     assert!(n.move_row("r4", 0));
     assert_eq!(row_ids(&n), ["r4", "r1", "r2", "r3"]);
-    assert!(n.move_row("r4", 2));
-    assert_eq!(row_ids(&n), ["r1", "r2", "r4", "r3"]);
-    assert!(n.move_row("r1", 99));
-    assert_eq!(row_ids(&n), ["r2", "r4", "r3", "r1"]);
     assert!(n.move_row("r2", 3));
-    assert_eq!(row_ids(&n), ["r4", "r3", "r1", "r2"]);
+    assert_eq!(row_ids(&n), ["r4", "r1", "r3", "r2"]);
+    assert!(n.move_row("r1", 99));
+    assert_eq!(row_ids(&n), ["r4", "r3", "r2", "r1"]);
     assert_eq!(n.selected(), Some("r2"));
     assert_eq!(focused(&n).as_deref(), Some("e2"));
     // The rows themselves are untouched.
     let mut rows = n.rows().to_vec();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
-    assert_eq!(rows, sample_rows());
+    let mut want = sample_rows();
+    want.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(rows, want);
 
     let before = snap(&n);
     assert!(!n.move_row("r9", 0));
     assert_eq!(snap(&n), before);
+}
+```
+
+A move past its folder's rows, a top-level row after the folder's or a
+folder's row before the top level, must leave the rows in the navigator's
+one order (PN19), whether the row stays within its folder or the move is
+refused: which of the two is held for the Human (Q2), and `move_row` is
+left as it was, putting the row where it is told. So this test fails until
+Q2 is ruled and built, and it is the one test where that case fails: the
+random tests below draw their moves within the row's folder. The pane
+never asks for such a move (`target`, in `pane.html`).
+
+```rust
+#[test]
+fn a_move_past_its_folders_rows_keeps_the_order() {
+    let mut n = sample();
+    n.move_row("r1", 99);
+    check_invariants(&n, 1);
+    let mut n = sample();
+    n.move_row("r3", 0);
+    check_invariants(&n, 2);
 }
 ```
 
@@ -652,13 +787,13 @@ page, or if the row is removed.
 fn pairing_out_of_a_pair_leaves_a_single_row() {
     let mut n = sample();
     assert!(n.pair("e2", "r3", Side::Right));
-    assert_eq!(row_ids(&n), ["r1", "r2", "r3", "r4"]);
+    assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r3"]);
     assert_eq!(page_ids(get(&n, "r2")), ["e1"]);
     assert_eq!(page_ids(get(&n, "r3")), ["e3", "e2"]);
 
     let mut n = sample();
     assert!(n.pair("e1", "r3", Side::Left));
-    assert_eq!(row_ids(&n), ["r1", "r2", "r3", "r4"]);
+    assert_eq!(row_ids(&n), ["r1", "r4", "r2", "r3"]);
     assert_eq!(get(&n, "r2").left, page("e2", Kind::Page));
     assert!(get(&n, "r2").right.is_none());
     assert_eq!(page_ids(get(&n, "r3")), ["e1", "e3"]);
@@ -753,15 +888,15 @@ fn unpairing_makes_two_rows_left_first() {
     assert!(n.unpair("r2"));
     let rows = n.rows();
     assert_eq!(rows.len(), 5);
-    assert_eq!(rows[0], sample_rows()[0]);
-    assert_eq!(rows[1].left, page("e1", Kind::Page));
-    assert_eq!(rows[2].left, page("e2", Kind::Page));
-    assert!(rows[1].right.is_none() && rows[2].right.is_none());
-    assert_eq!(rows[1].folder, "Local");
+    assert_eq!(&rows[..2], &sample_rows()[..2]);
+    assert_eq!(rows[2].left, page("e1", Kind::Page));
+    assert_eq!(rows[3].left, page("e2", Kind::Page));
+    assert!(rows[2].right.is_none() && rows[3].right.is_none());
     assert_eq!(rows[2].folder, "Local");
-    assert_eq!(&rows[3..], &sample_rows()[2..]);
-    assert_eq!(rows[1].id, "r2");
-    assert!(!before_ids.contains(&rows[2].id), "the new row's id {} is new", rows[2].id);
+    assert_eq!(rows[3].folder, "Local");
+    assert_eq!(&rows[4..], &sample_rows()[3..]);
+    assert_eq!(rows[2].id, "r2");
+    assert!(!before_ids.contains(&rows[3].id), "the new row's id {} is new", rows[3].id);
 
     let before = snap(&n);
     assert!(!n.unpair("r1"));
@@ -811,9 +946,9 @@ fn a_new_page_goes_in_a_row_after_its_opener() {
     assert!(n.select("r4"));
     let id = n.ids().take();
     assert!(n.open_after("e2", id.clone(), "https://new.example/"));
-    let new = n.rows()[2].clone();
-    assert_eq!(row_ids(&n)[..2], ["r1", "r2"]);
-    assert_eq!(row_ids(&n)[3..], ["r3", "r4"]);
+    let new = n.rows()[3].clone();
+    assert_eq!(row_ids(&n)[..3], ["r1", "r4", "r2"]);
+    assert_eq!(row_ids(&n)[4..], ["r3"]);
     assert_eq!(new.folder, "Local");
     assert_eq!((new.left.id.as_str(), new.left.url.as_str(), new.right.is_none()), (id.as_str(), "https://new.example/", true));
     assert_eq!(n.selected(), Some(new.id.as_str()));
@@ -985,7 +1120,13 @@ operation the model's invariants are checked:
 - the selection is a row that exists, or none, and with none `focus` is
   Left;
 - whenever a row is selected, the focused page is the page on the side
-  `focus` names in that row, so a single row's focus is Left.
+  `focus` names in that row, so a single row's focus is Left;
+- the rows are in the navigator's one order (PN19, `assert_grouped`).
+
+A move is drawn within its row's folder: a move past the folder's rows is
+held (Q2) and has a test of its own, which fails until it is ruled
+(`a_move_past_its_folders_rows_keeps_the_order`). Drawing it here would
+make this test fail at the first such move and check nothing after it.
 
 That no row is empty or holds more than two pages is not checked here: a
 `Row` has one left page and an optional right one, so neither can be built.
@@ -1030,11 +1171,26 @@ fn pick(rng: &mut Lcg, ids: &[String]) -> String {
 }
 ```
 
+`place_in_folder` draws a place for a move of `row` within its folder: the
+place of one of its folder's rows, itself included, which after the move is
+still among them. For an unknown row it draws any place.
+
+```rust
+fn place_in_folder(n: &Navigator, rng: &mut Lcg, row: &str) -> usize {
+    let Some(folder) = n.rows().iter().find(|r| r.id == row).map(|r| r.folder.clone()) else {
+        return rng.below(n.rows().len() + 3);
+    };
+    let places: Vec<usize> = (0..n.rows().len()).filter(|&i| n.rows()[i].folder == folder).collect();
+    places[rng.below(places.len())]
+}
+```
+
 `check_invariants` checks the invariants above, naming the step.
 
 ```rust
 fn check_invariants(n: &Navigator, step: usize) {
     assert_ids_unique(n);
+    assert_grouped(n, &format!("step {step}"));
     match n.selected() {
         None => assert_eq!(focus(n), Side::Left, "step {step}: nothing selected but the focus is Right"),
         Some(sel) => {
@@ -1120,7 +1276,7 @@ fn random_step(
         3 => step_typed(n, before, step),
         4 => {
             let r = pick(rng, rows);
-            let to = rng.below(rows.len() + 3);
+            let to = place_in_folder(n, rng, &r);
             (n.move_row(&r, to), rows.contains(&r))
         }
         5 => step_pair(n, rng, before, rows, pages, step),
@@ -1138,23 +1294,30 @@ fn random_step(
 }
 ```
 
-New: the new launcher is focused, in the last row, which is selected and at
-the top level.
+New: the new launcher is focused, in the last top-level row (PN19), which
+is selected.
 
 ```rust
 fn step_new(n: &mut Navigator, step: usize) -> (bool, bool) {
     let id = n.new_launcher();
     assert_eq!(focused(n), Some(id), "step {step}");
-    let last = n.rows().last().unwrap();
-    assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
-    assert_eq!(last.folder, "", "step {step}");
+    let new = last_top_level(n, step);
+    assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
     (true, true)
+}
+```
+
+`last_top_level` is the last row at the top level, where a new row goes.
+
+```rust
+fn last_top_level(n: &Navigator, step: usize) -> &Row {
+    n.rows().iter().rev().find(|r| r.folder.is_empty()).unwrap_or_else(|| panic!("step {step}: no top-level row"))
 }
 ```
 
 A typed URL: with a page focused, that page is navigated, with an empty
 title, and the selection and the number of rows stay; with nothing selected,
-a new top-level row at the end is selected. Either way the focused page has
+a new row, the last top-level row, is selected. Either way the focused page has
 the URL.
 
 ```rust
@@ -1169,10 +1332,9 @@ fn step_typed(n: &mut Navigator, before: &Snapshot, step: usize) -> (bool, bool)
             assert_eq!(n.rows().len(), before.rows.len(), "step {step}");
         }
         None => {
-            let last = n.rows().last().unwrap();
-            assert_eq!(last.left.id, page, "step {step}");
-            assert_eq!(last.folder, "", "step {step}");
-            assert_eq!(n.selected(), Some(last.id.as_str()), "step {step}");
+            let new = last_top_level(n, step);
+            assert_eq!(new.left.id, page, "step {step}");
+            assert_eq!(n.selected(), Some(new.id.as_str()), "step {step}");
         }
     }
     assert_eq!(n.focused_page().unwrap().url, "https://r.example/", "step {step}");
@@ -2917,7 +3079,8 @@ The pane is sent every row, with the selected one marked, each page with
 its detail line and whether it runs, and the notice. A web page with no
 address yet, added to the sample as `r5`, has the detail "Empty"; a local
 file, `r6`, has "Local file", not "Empty", although it has no host either
-(D90). This fails if a row is marked wrongly, a detail line is wrong, or the
+(D90). Both are added at the end of the list but at the top level, so the
+navigator puts them before the folder's rows (PN19). This fails if a row is marked wrongly, a detail line is wrong, or the
 state is not the rows.
 
 ```rust
@@ -2931,14 +3094,14 @@ fn the_pane_is_sent_the_rows_and_the_notice() {
     let s = ui.pane(|id| id == "e2");
     assert_eq!(s.notice, "a notice");
     let rows: Vec<(&str, bool)> = s.rows.iter().map(|r| (r.id.as_str(), r.selected)).collect();
-    assert_eq!(rows, [("r1", false), ("r2", true), ("r3", false), ("r4", false), ("r5", false), ("r6", false)]);
+    assert_eq!(rows, [("r1", false), ("r4", false), ("r5", false), ("r6", false), ("r2", true), ("r3", false)]);
     let pane_page = |id: &str, detail: &str, running| PanePage { id: id.into(), title: id.into(), detail: detail.into(), running };
     assert_eq!(s.rows[0].left, pane_page("p1", "Terminal", false));
-    assert_eq!(s.rows[1].left, pane_page("e1", "e1.example", false));
-    assert_eq!(s.rows[1].right, Some(pane_page("e2", "e2.example", true)));
-    assert_eq!(s.rows[1].folder, "Local");
-    assert_eq!(s.rows[4].left, pane_page("p3", "Empty", false));
-    assert_eq!(s.rows[5].left, pane_page("p4", "Local file", false));
+    assert_eq!(s.rows[4].left, pane_page("e1", "e1.example", false));
+    assert_eq!(s.rows[4].right, Some(pane_page("e2", "e2.example", true)));
+    assert_eq!(s.rows[4].folder, "Local");
+    assert_eq!(s.rows[2].left, pane_page("p3", "Empty", false));
+    assert_eq!(s.rows[3].left, pane_page("p4", "Local file", false));
 }
 ```
 
@@ -3055,17 +3218,18 @@ through main.
 
 The navigator's sample above has ids the file refuses (`r1`, `p1`), so the
 file tests use their own rows, every id of the form `valid_id` accepts: a
-terminal row, a pair in a folder, a single row in the same folder, and a
-pair with a terminal on the right. The ids are out of order and skip, and
-the highest belongs to a row.
+terminal row and a pair with a terminal on the right at the top level,
+then a pair in a folder and a single row in the same folder. The ids are out of order and skip, and
+the highest belongs to a row. The rows are in the order the navigator
+keeps (top level first, PN19), so the file reads them back as written.
 
 ```rust
 fn file_rows() -> Vec<Row> {
     vec![
         row("e1", "", page("e2", Kind::Terminal), None),
+        row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
         row("e3", "Local", page("e4", Kind::Page), Some(page("e5", Kind::Page))),
         row("e6", "Local", page("e9", Kind::Page), None),
-        row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
     ]
 }
 ```
@@ -3132,7 +3296,7 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
         }
         4 => {
             let r = pick(rng, &rows);
-            let to = rng.below(rows.len() + 2);
+            let to = place_in_folder(n, rng, &r);
             n.move_row(&r, to);
         }
         5 => {
@@ -3208,11 +3372,11 @@ or not at all.
 fn hostile_text_survives_the_file() {
     for t in ["\"quoted\" \\ back", "line\nbreak", "[[row]]", "[row.left]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\n", "kind = \"page\""] {
         let mut rows = file_rows();
-        rows[1].folder = t.to_string();
         rows[2].folder = t.to_string();
-        rows[1].left.title = t.to_string();
-        rows[1].right.as_mut().unwrap().url = format!("https://x/{t}");
-        rows[3].right.as_mut().unwrap().title = t.to_string();
+        rows[3].folder = t.to_string();
+        rows[2].left.title = t.to_string();
+        rows[2].right.as_mut().unwrap().url = format!("https://x/{t}");
+        rows[1].right.as_mut().unwrap().title = t.to_string();
         let n = Navigator::from_rows(rows);
         assert_eq!(reload(&n).rows(), n.rows(), "{t:?}");
     }
@@ -3307,11 +3471,13 @@ kind = "page"
 "#;
 ```
 
-It reads as one row per entry, in order, each entry the row's left page with
+It reads as one row per entry, each entry the row's left page with
 nothing on the right, keeping the entry's id, title, URL and kind, and the
-entry's folder as the row's. The expected values are written out by hand.
-Nothing is selected. This fails if the conversion drops or moves a field, or
-the defaults for a missing URL or folder change.
+entry's folder as the row's. The rows are in the entries' order, grouped as
+the navigator keeps them (top level first, PN19), so the entry in `Local`
+comes last. The expected values are written out by hand. Nothing is
+selected. This fails if the conversion drops or moves a field, the
+defaults for a missing URL or folder change, or the rows aren't grouped.
 
 ```rust
 #[test]
@@ -3320,8 +3486,8 @@ fn a_version_1_file_reads_as_one_row_per_entry() {
     assert_eq!(n.selected(), None);
     let expected = [
         ("e1", "Terminal", "", Kind::Terminal, ""),
-        ("e2", "Notes app", "http://localhost:5173/", Kind::Page, "Local"),
         ("e5", "Docs", "https://docs.example/", Kind::Page, ""),
+        ("e2", "Notes app", "http://localhost:5173/", Kind::Page, "Local"),
     ];
     assert_eq!(n.rows().len(), expected.len());
     for (r, (id, title, url, kind, folder)) in n.rows().iter().zip(expected) {

@@ -137,15 +137,14 @@ network: the hosts plain HTTP may go to (D9), and the hosts a public page's
 own requests may not reach (D20), which is what stops a web page from
 probing a router's admin page or a development server. It covers:
 
-- every loopback host (`is_loopback`, below);
 - names: a single-label name with no dot (an intranet name such as
-  `router`), and names ending in one of the local suffixes;
-- IPv4: all of `127.0.0.0/8`, the private ranges (`10/8`, `172.16/12`,
+  `router`, and `localhost`), and names ending in one of the local suffixes;
+- IPv4: all of loopback `127.0.0.0/8`, the private ranges (`10/8`, `172.16/12`,
   `192.168/16`), link-local `169.254/16`, the unspecified `0.0.0.0` (which
   reaches the local machine on common systems), and carrier-grade NAT
   `100.64.0.0/10`, which the standard library has no test for;
-- IPv6: the unspecified `[::]`, unique local `fc00::/7`, link local
-  `fe80::/10`, and an IPv4-mapped address whose IPv4 address is local by the
+- IPv6: loopback `[::1]`, the unspecified `[::]`, unique local `fc00::/7`,
+  link local `fe80::/10`, and an IPv4-mapped address whose IPv4 address is local by the
   rules above.
 
 Names are judged by their form only. A public name whose DNS points at a
@@ -154,9 +153,6 @@ lookup, and nothing here resolves names.
 
 ```rust
 pub fn is_local_network(host: &Host<&str>) -> bool {
-    if is_loopback(host) {
-        return true;
-    }
     match host {
         Host::Domain(d) => {
             let d = domain_key(d);
@@ -172,7 +168,8 @@ pub fn is_local_network(host: &Host<&str>) -> bool {
         }
         Host::Ipv6(ip) => {
             let s = ip.segments();
-            ip.is_unspecified()
+            ip.is_loopback()
+                || ip.is_unspecified()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link local
                 || ip.to_ipv4_mapped().is_some_and(|v4| is_local_network(&Host::Ipv4(v4)))
@@ -260,7 +257,7 @@ written: an `ignore-previous-rules` action undoes the blocks of the rules
 before it that matched. So the list is in two parts.
 
 First, every request to a local host is blocked, for every page: one pair
-of rules for each host pattern, after the scheme and after credentials.
+of rules for each host pattern.
 
 Last, the exception for local apps: a rule that matches every request, but
 only when the top page is a local app (`if-top-url`, one pattern for each
@@ -277,8 +274,7 @@ fn rules() -> Vec<Value> {
     let hosts = local_hosts();
     let mut rules = Vec::new();
     for h in &hosts {
-        rules.extend(block(&format!("{ANY_SCHEME}{h}")));
-        rules.extend(block(&format!("{AFTER_CREDENTIALS}{h}")));
+        rules.extend(block(&format!("{PREFIX}{h}")));
     }
     let local_pages: Vec<String> = hosts.iter().map(|h| format!("{LOCAL_PAGE}{h}")).collect();
     rules.push(json!({
@@ -317,19 +313,13 @@ const SUBRESOURCE_TYPES: &[&str] = &[
 
 #### Where a host pattern starts
 
-A request's URL is matched with each host pattern twice. The first time,
-the host pattern starts right after the scheme.
+A host pattern starts after the scheme and after any username or password
+(anything up to an `@` before the first `/`, `?` or `#`), so credentials
+can't carry a request past the guard. The credentials are an optional
+group, which WebKit's subset has, as the port's `(:[0-9]+)?` is.
 
 ```rust
-const ANY_SCHEME: &str = r"^[a-z]+://";
-```
-
-The second time, it starts after a username or password (anything up to an
-`@` before the first `/`, `?` or `#`), so credentials can't carry a request
-past the guard.
-
-```rust
-const AFTER_CREDENTIALS: &str = r"^[a-z]+://[^/?#]*@";
+const PREFIX: &str = r"^[a-z]+://([^/?#]*@)?";
 ```
 
 A page is a local app when its own URL is `http:` or `https:` on a local
@@ -371,9 +361,8 @@ fn local_hosts() -> Vec<String> {
 The fixed patterns mirror `is_local_network`, whose prose above explains
 the ranges:
 
-- `localhost`, with an optional trailing dot.
-- Single-label names, the intranet names such as `router`: a host with no dot
-  (or only a trailing one). The character class
+- Single-label names, the intranet names such as `router`, and `localhost`:
+  a host with no dot (or only a trailing one). The character class
   also excludes `@` and `[`, so the pattern can't run into credentials or an
   IPv6 address.
 - IPv4: `127/8`, `10/8`, `192.168/16`, `169.254/16`, `172.16/12` (as three
@@ -395,7 +384,6 @@ the ranges:
 
 ```rust
 const LOCAL_NETWORK: &[&str] = &[
-    r"localhost\.?(:[0-9]+)?/",
     r"[^./:@\[]+\.?(:[0-9]+)?/",
     r"127\.[0-9.]*(:[0-9]+)?/",
     r"10\.[0-9.]*(:[0-9]+)?/",
@@ -461,7 +449,9 @@ accepted (D7). A terminal view may say it is ready, and send:
 
 Only pastes are checked; keystrokes go to the shell unchecked. The field
 types do part of the checking: a negative or fractional size or byte count
-doesn't fit `u16` or `u32` and the message is dropped.
+doesn't fit `u16` or `u32` and the message is dropped. A byte count has no
+other limit: the reader's count of bytes in flight saturates at zero
+(`Pty::ack`), so a count larger than what was sent only empties it.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -475,14 +465,8 @@ pub enum TerminalMessage {
 }
 ```
 
-A terminal sends two kinds of text, with separate limits. Typed text
-(keystrokes) is at most 64 KiB.
-
-```rust
-pub const MAX_TERMINAL_INPUT_BYTES: usize = 64 * 1024;
-```
-
-Pasted text is at most 1 MiB. The paste limit is also given to the terminal
+A terminal sends two kinds of text, typed (keystrokes) and pasted, with
+one limit: at most 1 MiB. The limit is also given to the terminal
 page itself (`wrapper::build_terminal` puts it in
 `window.ubLimits.maxPaste`), so the page knows the largest paste Rust will
 take.
@@ -492,25 +476,22 @@ pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
 ```
 
 A terminal's messages are sized differently from the bar's and the pane's
-(`ui::parse_within` reads them all), because the limits on typed and
-pasted text are limits on the text, not on its JSON. In JSON one byte of
+(`ui::parse_within` reads them all), because the limit on typed and
+pasted text is a limit on the text, not on its JSON. In JSON one byte of
 text can take six bytes (`\u0001`), so the whole message may be up to six
 times the largest paste, plus 1 KiB for the rest of the object; a paste at
 the limit then parses even if every character in it is escaped. Once the
 message is parsed, the limits are applied to what it holds:
 
-- typed text at most `MAX_TERMINAL_INPUT_BYTES`, and a paste at most
-  `MAX_PASTE_BYTES`, measured as UTF-8 after unescaping;
-- an acknowledgement of at most `MAX_PASTE_BYTES`;
+- typed text and a paste each at most `MAX_PASTE_BYTES`, measured as UTF-8
+  after unescaping;
 - a size of 1 to 1000 columns and 1 to 500 rows.
 
 ```rust
 pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     let message: TerminalMessage = crate::ui::parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
     match &message {
-        TerminalMessage::Input { data } if data.len() > MAX_TERMINAL_INPUT_BYTES => None,
-        TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
-        TerminalMessage::Ack { bytes } if *bytes as usize > MAX_PASTE_BYTES => None,
+        TerminalMessage::Input { data } | TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
         TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
         _ => Some(message),
     }
@@ -560,7 +541,12 @@ empty paste passes. The order of the arms matters:
 3. Any other control character (C0, delete, and C1) is refused. This is
    what stops escape sequences, which begin with the escape character
    (U+001B), or with U+009B in its one-character form.
-4. Hidden characters are refused last.
+4. A space other than the plain space (no-break, en, em, thin, ideographic
+   and the rest) is refused as a hidden character: it can make an argument
+   look like two when it is one, or the reverse. These are Unicode's
+   White_Space characters (`char::is_whitespace`) that the arms above
+   haven't taken, so the set is Unicode's, not a list kept here.
+5. Hidden characters (`is_hidden`) are refused last.
 
 ```rust
 pub fn check_paste(text: &str) -> Result<(), Refusal> {
@@ -569,6 +555,7 @@ pub fn check_paste(text: &str) -> Result<(), Refusal> {
             '\t' => {}
             '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' | '\u{0B}' | '\u{0C}' => return Err(Refusal::LineBreak),
             c if c.is_control() => return Err(Refusal::ControlCharacter(c)),
+            c if c.is_whitespace() && c != ' ' => return Err(Refusal::HiddenCharacter(c)),
             c if is_hidden(c) => return Err(Refusal::HiddenCharacter(c)),
             _ => {}
         }
@@ -617,13 +604,10 @@ impl Refusal {
 }
 ```
 
-`is_hidden` lists the characters that are invisible, change how the text
-around them displays, or look like a plain space. It is a hand-kept list of
-code points and ranges, each labelled with what it is. It covers:
+`is_hidden` lists the other characters that are invisible or change how
+the text around them displays. It is a hand-kept list of code points and
+ranges, each labelled with what it is. It covers:
 
-- spaces other than the plain space (no-break, en, em, thin, ideographic and
-  the rest), which can make an argument look like two when it is one, or the
-  reverse;
 - zero-width characters and joiners;
 - the bidirectional controls (embeddings, overrides, isolates, and the
   left-to-right and right-to-left marks), which can make text display in a
@@ -632,8 +616,9 @@ code points and ranges, each labelled with what it is. It covers:
   variation selectors, tag characters and noncharacters;
 - private-use characters, whose appearance depends on the font.
 
-Unassigned code points are not caught. Control characters are not in this
-list; `check_paste` tests them separately with `char::is_control`.
+Unassigned code points are not caught. Control characters and look-alike
+spaces are not in this list; `check_paste` tests them separately, with
+`char::is_control` and `char::is_whitespace`.
 
 One consequence is deliberate: emoji built from several emoji with
 zero-width joiners (a family, say) are refused, because the joiner is
@@ -642,24 +627,19 @@ invisible and a shell command has no need for one.
 ```rust
 fn is_hidden(c: char) -> bool {
     matches!(c,
-        '\u{00A0}'                      // no-break space
-        | '\u{00AD}'                    // soft hyphen
+        '\u{00AD}'                      // soft hyphen
         | '\u{034F}'                    // combining grapheme joiner
         | '\u{0600}'..='\u{0605}'       // Arabic number signs (format characters)
         | '\u{061C}'                    // Arabic letter mark
         | '\u{06DD}' | '\u{070F}'       // end of ayah, Syriac abbreviation mark
         | '\u{0890}' | '\u{0891}' | '\u{08E2}' // Arabic format characters
-        | '\u{1680}'                    // Ogham space mark
         | '\u{115F}' | '\u{1160}'       // Hangul fillers
         | '\u{17B4}' | '\u{17B5}'       // Khmer inherent vowels
         | '\u{180B}'..='\u{180F}'       // Mongolian variation selectors and vowel separator
-        | '\u{2000}'..='\u{200A}'       // en, em, thin, hair and other spaces
         | '\u{200B}'..='\u{200F}'       // zero-width space, joiners, LRM, RLM
         | '\u{202A}'..='\u{202E}'       // bidirectional embeddings and overrides
-        | '\u{202F}' | '\u{205F}'       // narrow no-break and math spaces
         | '\u{2060}'..='\u{206F}'       // word joiner, invisible operators, bidi isolates
         | '\u{2800}'                    // braille blank
-        | '\u{3000}'                    // ideographic space
         | '\u{3164}'                    // Hangul filler
         | '\u{E000}'..='\u{F8FF}'       // private use
         | '\u{FE00}'..='\u{FE0F}'       // variation selectors
@@ -729,14 +709,17 @@ impl ToPage {
 ```
 
 A session starts holding output for its page. When the page is ready
-(`message`), the output held for it is written, and it takes the keyboard
-if it is focused. Keystrokes go to the shell, as do resizes and
+(`message`), the output held for it is written. The page needs no word to
+take the keyboard then: it focuses its terminal itself as it loads
+(`terminal.html`), and a view given the keyboard later is told to by main
+(`Running::focus`). Keystrokes go to the shell, as do resizes and
 acknowledgements of the output the page has written. A paste is checked by
 the paste guard first: an accepted paste is written to the shell and the
 page told so; a refused one is not written, and the page shows why. A
-session whose shell couldn't start has nothing to send keystrokes, resizes
-or acknowledgements to, and drops them. Shell output (`output`) is held
-until the page is ready, and written straight to the page after that.
+session whose shell couldn't start has nothing to send keystrokes, pastes,
+resizes or acknowledgements to, and drops them, telling the page nothing.
+Shell output (`output`) is held until the page is ready, and written
+straight to the page after that.
 
 ```rust
 impl Terminal {
@@ -744,27 +727,20 @@ impl Terminal {
         Terminal { pty, pending: Some(Vec::new()) }
     }
 
-    pub fn message(&mut self, message: TerminalMessage, focused: bool) -> Vec<ToPage> {
+    pub fn message(&mut self, message: TerminalMessage) -> Vec<ToPage> {
         match (message, self.pty.as_ref()) {
             (TerminalMessage::Ready {}, _) => {
-                let held = self.pending.take().filter(|p| !p.is_empty()).map(ToPage::Write);
-                return held.into_iter().chain(focused.then_some(ToPage::Focus)).collect();
+                return self.pending.take().filter(|p| !p.is_empty()).map(ToPage::Write).into_iter().collect();
             }
-            (TerminalMessage::Paste { data }, pty) => match check_paste(&data) {
+            (_, None) => {}
+            (TerminalMessage::Paste { data }, Some(pty)) => match check_paste(&data) {
                 Ok(()) => {
-                    if let Some(pty) = pty {
-                        let _ = pty.write(data.as_bytes());
-                    }
+                    pty.write(data.as_bytes());
                     return vec![ToPage::PasteAccepted { bytes: data.len() }];
                 }
                 Err(refusal) => return vec![ToPage::PasteRefused(refusal)],
             },
-            (_, None) => {}
-            // A write fails only once the terminal has closed, when input
-            // is dropped (`start_writer`).
-            (TerminalMessage::Input { data }, Some(pty)) => {
-                let _ = pty.write(data.as_bytes());
-            }
+            (TerminalMessage::Input { data }, Some(pty)) => pty.write(data.as_bytes()),
             (TerminalMessage::Resize { cols, rows }, Some(pty)) => pty.resize(cols, rows),
             (TerminalMessage::Ack { bytes }, Some(pty)) => pty.ack(bytes as usize),
         }
@@ -963,7 +939,10 @@ read it checks whether the terminal has been closed, so that no output is
 delivered once it has. After handing a chunk on, it adds the chunk to the
 count in flight and, while the count is over the limit, waits for
 acknowledgements or the close. A chunk is sent before it is counted, so the
-count can exceed `MAX_IN_FLIGHT` by up to one read.
+count can exceed `MAX_IN_FLIGHT` by up to one read. Woken by the close, it
+needs no check of its own: its next read sees the close
+(`PtyHandle::read` waits on it first) and ends the loop, or reads data,
+which the check after the read then drops.
 
 ```rust
 fn start_reader(mut reader: PtyHandle, flow: Flow, on_output: impl Fn(Vec<u8>) + Send + 'static) {
@@ -980,28 +959,23 @@ fn start_reader(mut reader: PtyHandle, flow: Flow, on_output: impl Fn(Vec<u8>) +
             while state.0 > MAX_IN_FLIGHT && !state.1 {
                 state = wake.wait(state).expect("flow lock");
             }
-            if state.1 {
-                break;
-            }
         }
     });
 }
 ```
 
 The writer thread writes each queued piece of input in full, and
-`start_writer` returns the queue's sending end, which the `Pty` holds. The
-thread stops at the first write that fails, and since every write fails at
-once after the terminal closes, input still queued then is dropped. It also
-stops when the sending end is dropped.
+`start_writer` returns the queue's sending end, which the `Pty` holds. A
+write that fails is dropped: every write fails at once after the terminal
+closes, so input still queued then is dropped, each piece at once. The
+thread stops when the sending end is dropped, with the `Pty`.
 
 ```rust
 fn start_writer(mut writer: PtyHandle) -> mpsc::Sender<Vec<u8>> {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         for data in rx {
-            if writer.write_all(&data).is_err() {
-                break;
-            }
+            let _ = writer.write_all(&data);
         }
     });
     tx
@@ -1010,11 +984,12 @@ fn start_writer(mut writer: PtyHandle) -> mpsc::Sender<Vec<u8>> {
 
 #### Input, size and acknowledgements
 
-`write` queues input for the shell and never blocks. It fails only once the
-writer thread has stopped, which happens after a write to the terminal has
-failed. `resize` sets the terminal's size when the view's size changes. A
-failed resize changes nothing else: the terminal keeps its old size, the
-shell keeps running, and the next size change tries again. So there is
+`write` queues input for the shell and never blocks. It can't fail while
+the `Pty` lives, since the writer thread holds the queue's other end until
+the `Pty` drops it, so it reports nothing. `resize` sets the terminal's
+size when the view's size changes. A failed resize changes nothing else:
+the terminal keeps its old size, the shell keeps running, and the next size
+change tries again. So there is
 nothing for the caller to do about it, and nothing is reported. `ack`
 records that the view has drawn `bytes` of output and wakes the reader if
 it is paused. The subtraction saturates, so acknowledging more than is in
@@ -1022,8 +997,8 @@ flight brings the count to zero rather than wrapping it round.
 
 ```rust
 impl Pty {
-    pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
-        self.input.send(data.to_vec()).map_err(|_| std::io::Error::other("the shell has ended"))
+    pub fn write(&self, data: &[u8]) {
+        let _ = self.input.send(data.to_vec());
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {

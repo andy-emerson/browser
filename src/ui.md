@@ -64,13 +64,13 @@ The rules it implements:
   is Left. Selecting another row puts the focus on its left; pairing a page
   into the selected row puts it on the dropped page. The focus is runtime
   state only and is never saved (D38).
-- **New.** New makes a launcher in a new row at the end, selects it, and
-  focuses it (D118). The launcher is a page with no address yet; from it
-  the user makes the row a terminal, or types an address in the bar, which
-  makes it that web page. Either keeps the page's id.
+- **New.** New makes a launcher in a new row after the last top-level row,
+  selects it, and focuses it (D118). The launcher is a page with no address
+  yet; from it the user makes the row a terminal, or types an address in
+  the bar, which makes it that web page. Either keeps the page's id.
 - **A typed URL.** With a row selected, a typed URL navigates the focused
   page, even a terminal, which then becomes a web page (D42). With none
-  selected, it makes a new page row at the end, selected and focused.
+  selected, it makes a new page row as New does, selected and focused.
 - **Rearranging.** A row can be moved to another place in the list. A page
   can be paired into a single-page row on either side, leaving its old row;
   a pair can be unpaired into two rows, left first (D40). Pairing works only
@@ -189,9 +189,17 @@ impl Row {
 ### The navigator itself
 
 The navigator holds the rows, the selected row's id with the side that has
-the focus, and where new ids come from (`Ids`). The selection and the
-focus are one `Option`, so with nothing selected there is no focus to go
-stale. The fields are private, so every change goes
+the focus, and where new ids come from (`Ids`). The rows are kept in the
+one order the pane shows them (PN19): the top-level rows first, then each
+folder's rows together, the folders in the order each first appears. The
+pane draws the list in that order and works out where a drag drops from
+it, so the two can't disagree. The operations that add rows keep it: a new
+top-level row goes after the last top-level row, and a new row beside
+another (opened by a page, dropped on the launcher, unpaired) is in that
+row's folder. A move keeps it when its place is among its own folder's
+rows, which is the only place the pane offers (`target`, in `pane.html`);
+`move_row` itself doesn't check. The selection and the focus are one
+`Option`, so with nothing selected there is no focus to go stale. The fields are private, so every change goes
 through the operations below and their rules.
 
 ```rust
@@ -224,7 +232,10 @@ impl Ids {
 ```
 
 A navigator is made empty, or from rows (as the file is read), with nothing
-selected either way. `next` starts above the highest number among the ids of
+selected either way. Rows given in another order (a file written by hand,
+G15, or by a build before this order) are put in the navigator's order
+(`grouped`), each folder's rows in the order given, so every navigator is
+in it however it was made. `next` starts above the highest number among the ids of
 the form `valid_id` accepts, so no new id repeats a present one; ids of
 other forms can't collide with it.
 
@@ -244,7 +255,35 @@ impl Navigator {
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
-        Navigator { rows, selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
+        Navigator { rows: grouped(rows), selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
+    }
+}
+```
+
+`grouped` puts rows in the navigator's order, keeping the order given within
+each folder: each row goes in where a new row of its folder would (`place`),
+after the last row of its folder so far.
+
+```rust
+fn grouped(rows: Vec<Row>) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.insert(place(&out, &r.folder), r);
+    }
+    out
+}
+```
+
+`place` is where a new row of `folder` goes in `rows`, keeping the order:
+right after the folder's last row, or, for a folder with no rows yet, first
+if it is the top level and last otherwise.
+
+```rust
+fn place(rows: &[Row], folder: &str) -> usize {
+    match rows.iter().rposition(|r| r.folder == folder) {
+        Some(i) => i + 1,
+        None if folder.is_empty() => 0,
+        None => rows.len(),
     }
 }
 ```
@@ -314,8 +353,8 @@ focused page with a web page of that URL, keeping its id so its view and its
 place stay, and with an empty title until the engine reports one; `half`
 picks the page, as in `focused_page`. Typed over the launcher, that makes the
 launcher's row the page typed. With nothing selected it adds a page
-row. Both add a single row the same way (`push`): at the end, at the top
-level, selected and focused, and return its page's id. `typed` returns the id of
+row. Both add a single row the same way (`push`): at the top level, after its
+last row (`place`), selected and focused, and return its page's id. `typed` returns the id of
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
@@ -353,7 +392,7 @@ impl Navigator {
         let page = self.new_id();
         let id = self.new_id();
         let left = Page { id: page.clone(), title: String::new(), url: url.to_string(), kind };
-        self.rows.push(Row { id: id.clone(), folder: String::new(), left, right: None });
+        self.rows.insert(place(&self.rows, ""), Row { id: id.clone(), folder: String::new(), left, right: None });
         self.selected = Some((id, Side::Left));
         page
     }
@@ -1977,8 +2016,14 @@ one `[[row]]` table per row, in order, each with an `id`, a `folder`, a
 divider are not saved, so the file changes only when the rows do.
 
 A version-1 file (D31), from before M3, is read as one row per entry, the
-entry becoming the row's left page, with the entry's folder as the row's.
-Each converted row gets a fresh id. Nothing writes version 1 any more.
+entry becoming the row's left page, with the entry's folder as the row's,
+and the rows put in the navigator's order (`from_rows`), as a version-2
+file's are. Each converted row gets a fresh id. Nothing writes version 1 any more.
+
+A file's rows may be in another order than the navigator's: one written by
+hand (G15), or by a build from before that order, may interleave folders.
+They are read in the navigator's order (`from_rows` puts them in it), each
+folder's rows in the file's order, and the next save writes them so.
 
 A file that can't be used is `Damaged`, with what is wrong; `NavigatorFile`,
 below, keeps it aside (D31).

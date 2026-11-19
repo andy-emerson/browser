@@ -1486,6 +1486,14 @@ def scenario_local_network_guard():
             reached = [k for k in REQUEST_KINDS if f"/sub/{k}-{host}" in p]
             check(f"a public page's own requests ({', '.join(REQUEST_KINDS)}) never reach {host}",
                   reached == [], reached)
+        # VP-P5: one host pattern, after an optional `user:pass@`. Control:
+        # an image with credentials reaches a public server, so WebKit sends
+        # such a request at all and only the guard can stop the local ones.
+        check("control: a public page's image with credentials (u:p@) reaches a public HTTPS server",
+              "/sub/ctl-cred" in p, p)
+        for host in LOCAL_TARGETS:
+            check(f"a public page's image with credentials before the host (u:p@{host}) never reaches it",
+                  f"/sub/cred-{host}" not in p, p)
         # With no block rules, only the image to localhost gets through: WebKit's
         # mixed-content blocking stops the others too (seen when the rules were
         # removed for a check), so for them these checks hold even without the guard.
@@ -6082,8 +6090,10 @@ def scenario_pane_ui():
     """T10, D40, D41, D45: the pane's interface, used with the real mouse.
     Four single rows (e2: e1, e4: e3, e6: e5, e8: e7), e2 selected, the
     pane open. The scenario asks the pane where its elements are (the
-    `pane-rects` hook) and then, with xdotool: hovers a pill (its close
-    button appears), drags pill e5 onto the right of row e2 (pair, right)
+    `pane-rects` hook) and then, with xdotool: reads the close buttons
+    with the pointer off the pane (VP-P1: every close button is shown, the
+    Human's rule that buttons never appear or disappear), hovers a pill
+    (they stay shown), moves off it again (still shown), drags pill e5 onto the right of row e2 (pair, right)
     and pill e7 onto the left of row e4 (pair, left), clicks e4's unpair
     button, hovers and clicks e3's close button, drags e4's grip above e2
     (move), clicks New, and clicks row e2 (select). Each action must send
@@ -6103,8 +6113,8 @@ def scenario_pane_ui():
     def drive(st):
         # Each step follows what it needs: an answer to the pane's last
         # question (pane-rects), the pane's redrawing after a hover (the
-        # close button shows or hides), or, after an action, its message
-        # (pane-message) and the pane's state that follows (pane).
+        # row's hover background shows or goes), or, after an action, its
+        # message (pane-message) and the pane's state that follows (pane).
         wid = window_id()
         if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
                                  "the pane to be ready"):
@@ -6171,7 +6181,10 @@ def scenario_pane_ui():
         if p:
             hover(list(map(str, p)), "hover-e5", "close e5", True)
         screenshot("t10-hover")
-        hover(["--window", wid, "700", "600"], "no-hover", "close e5", False)
+        # Off the pill again: the close button must still show (VP-P1). A
+        # pane that hides it again redraws without it, and the wait for it
+        # shown runs out (the pane stops redrawing), failing below.
+        hover(["--window", wid, "700", "600"], "no-hover", "close e5", True)
         rects("pair-right")
         drag_from(at("pair-right", "pill e5"), at("pair-right", "row e2", 0.8), "pair-right")
         rects("pair-left")
@@ -6215,14 +6228,16 @@ def scenario_pane_ui():
     check("pane ui: the New button shows", shown_in_pane(start, "button#new"), (start or {}).get("button#new"))
     check("pane ui: a single row has no unpair button",
           bool(start) and not any(u.startswith("unpair ") for u in start), sorted(u for u in start or {} if "unpair" in u))
-    # The close button on hover. Control: it is hidden without the hover.
-    check("pane ui: control: without a hover, e5's close button is hidden",
-          bool(start) and bool(nohover) and not shown_in_pane(start, "close e5") and not shown_in_pane(nohover, "close e5"),
-          ((start or {}).get("close e5"), (nohover or {}).get("close e5")))
-    check("pane ui: hovering e5's pill shows its close button", shown_in_pane(hover, "close e5"),
-          (hover or {}).get("close e5"))
-    check("pane ui: ... and only its own (e7's stays hidden)", bool(hover) and not shown_in_pane(hover, "close e7"),
-          (hover or {}).get("close e7"))
+    # The close buttons are always shown (VP-P1; the Human's rule: buttons
+    # never appear or disappear). `visible` is checkVisibility with
+    # opacityProperty, so a button at opacity 0 reads as hidden.
+    closes = [f"close {p}" for p in ("e1", "e3", "e5", "e7")]
+    check("pane ui: with the pointer off the pane, every row's close button shows (VP-P1)",
+          bool(start) and all(shown_in_pane(start, u) for u in closes), {u: (start or {}).get(u) for u in closes})
+    check("pane ui: hovering e5's pill, every close button still shows, e5's and the others'",
+          bool(hover) and all(shown_in_pane(hover, u) for u in closes), {u: (hover or {}).get(u) for u in closes})
+    check("pane ui: after the pointer leaves e5's pill, every close button still shows",
+          bool(nohover) and all(shown_in_pane(nohover, u) for u in closes), {u: (nohover or {}).get(u) for u in closes})
     # The running dot. Control: a page not running has none, and gets one once it runs.
     check("pane ui: the running page e1 shows a dot", shown_in_pane(start, "dot e1"), (start or {}).get("dot e1"))
     check("pane ui: pages not running show no dot (e3, e5, e7)",
@@ -6473,6 +6488,157 @@ def scenario_pane_ui_refresh():
     check("pane refresh: after C, e4 is just above e8, and no drop marker is left",
           "e4" in s and "e8" in s and s.index("e4") + 1 == s.index("e8") and R.get("c-after") is not None
           and not marker("c-after"), (s, (R.get("c-after") or {}).get("div#marker")))
+
+
+def scenario_pane_folders():
+    """VP-PN19 (a bug): one order for the rows. A navigator.toml written by
+    hand (G15) interleaves a folder: e2 (top level), e4 (folder Work), e6
+    (top level). The pane shows the top level first, then each folder, so
+    e2, e6, Work: e4; the navigator must keep its rows in that same order,
+    since the pane works out a drop's place from the list. Pane open.
+
+    A. The pane is told the rows grouped: e2, e6, e4 (today: the file's
+       order, e2, e4, e6).
+    B. A real drag of e2's grip over the lower half of e6 marks a drop
+       (control: the marker shows). Moved on to the upper half of e6, the
+       drop would put e2 where it already is, right above e6: the marker
+       must go. Released there, nothing is sent. Today the list's order
+       makes it a move (Move { row: "e2", to: 1 }) that changes nothing on
+       the screen: the marker shows a line above e6, and the drop sends it.
+    C. Control: a fresh drag of e6's grip onto e2's upper half sends
+       Move { row: "e6", to: 0 }, and the pane shows e6, e2, e4.
+    D. New (a pane step) adds its row after the last top-level row, before
+       the folder's: e6, e2, the new row, e4 (today: at the very end).
+    Then navigator.toml holds the rows in that order."""
+    reset_server_log()
+    data = WORK / f"pn19-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    q = json.dumps
+    out = ["version = 2", ""]
+    for row, folder, page, path in [("e2", "", "e1", "pn19-a"), ("e4", "Work", "e3", "pn19-b"), ("e6", "", "e5", "pn19-c")]:
+        out += ["[[row]]", f"id = {q(row)}", f"folder = {q(folder)}", "",
+                "[row.left]", f"id = {q(page)}", 'title = ""', f"url = {q('http://localhost:8080/' + path)}",
+                'kind = "page"', ""]
+    (data / "navigator.toml").write_text("\n".join(out))
+    seen = {"rects": {}, "t": {}}
+    PANE_AREA = (PANE_AT[0], PANE_AT[1], 260, 756)  # on the screen (ui::PANE_WIDTH; the window is at 0, 0)
+
+    def drive(st):
+        wid = window_id()
+        if not wid or not logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
+                                 "the pane to be ready"):
+            return
+        xdo("mousemove", "--window", wid, "700", "600")  # off the pane
+        bo = window_origin(wid)
+
+        def rects(label):
+            t = st.send("pane-rects", label)
+            hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == label,
+                         f"the pane's answer {label}", after=t)
+            seen["rects"][label] = pane_items([hit], label) if hit else None
+            return seen["rects"][label]
+
+        def at(label, ub, fx=0.5, fy=0.5):
+            return pane_point(seen["rects"], bo, label, ub, fx, fy)
+
+        def glide(p, q, steps=10):
+            for i in range(1, steps + 1):
+                xdo("mousemove", str(p[0] + (q[0] - p[0]) * i // steps), str(p[1] + (q[1] - p[1]) * i // steps))
+
+        def marked_until(label, want, since):
+            # The pane's answer `label`, asked again after each redrawing of
+            # the pane since `since` until the drop marker's being shown is
+            # `want`. If it never is, the pane stops redrawing and the wait
+            # fails, naming it.
+            while drawn_after(PANE_AREA, f"the pane redrawn for {label}", since):
+                since = XCONN.drawn_count
+                got = rects(label)
+                if got is None or shown_in_pane(got, "drop-marker") == want:
+                    return
+
+        if not rects("start"):
+            return
+        screenshot("pn19-start")
+        # B.
+        g, low, high = at("start", "grip e2"), at("start", "row e6", 0.5, 0.8), at("start", "row e6", 0.5, 0.2)
+        if not (g and low and high):
+            return
+        seen["t"]["b"] = time.time()
+        began = press_and_begin(*g, [(g[0], g[1] + 4 * i) for i in range(1, 6)], PANE_DRAG_START)
+        XCONN.drain()
+        since = XCONN.drawn_count
+        glide((g[0], g[1] + 20), low)
+        marked_until("b-low", True, since)
+        screenshot("pn19-b-low")
+        XCONN.drain()
+        since = XCONN.drawn_count
+        glide(low, high, 4)
+        marked_until("b-high", False, since)
+        screenshot("pn19-b-high")
+        seen["t"]["b-drop"] = time.time()
+        release_and_end(began)
+        # B sends nothing: a drop's message comes as the drop is handled.
+        # A new scenario, so no earlier span to match: 2 s, more than the
+        # pane-ui scenario's shortest span after an action (1.5 s).
+        watch_on(seen["t"]["b-drop"], 2.0)
+        rects("b-after")
+        # C.
+        g, dst = at("b-after", "grip e6"), at("b-after", "row e2", 0.5, 0.2)
+        if g and dst:
+            seen["t"]["c"] = time.time()
+            drag(*g, *dst, start=PANE_DRAG_START)
+            msg = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] != "Ready",
+                         "the pane's message for drag C", after=seen["t"]["c"])
+            if msg:
+                logged(lambda e: e["event"] == "pane", "the pane's state after drag C", after=msg["t"])
+        # D.
+        seen["t"]["d"] = time.time()
+        if handled(st, "pane", {"type": "new"}):
+            logged(lambda e: e["event"] == "pane", "the pane's state after New", after=seen["t"]["d"])
+        seen["t"]["end"] = time.time()
+
+    log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"})], drive), data_dir=data)
+    ev = events(log)
+    R, T = seen["rects"], seen["t"]
+
+    def msgs(a, b):
+        return [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                and e["t"] >= a and (b is None or e["t"] < b) and e["detail"]["message"] != "Ready"]
+
+    def order(detail):
+        return [r[0] for r in pane_shape(detail)] if detail else None
+
+    # A.
+    first = next((e["detail"] for e in ev if e["event"] == "pane"), None)
+    check("pane folders: control: the pane answered where its elements are", bool(R.get("start")), sorted(R))
+    check("pane folders: control: the pane was told the three rows, e4 in folder Work",
+          first and sorted(order(first)) == ["e2", "e4", "e6"]
+          and {r.get("id"): r.get("folder") for r in first.get("rows", [])} == {"e2": "", "e4": "Work", "e6": ""}, first)
+    check("pane folders: the rows of a file that interleaves a folder are kept top level first: e2, e6, e4",
+          order(first) == ["e2", "e6", "e4"], order(first))
+    # B.
+    check("pane folders: control: dragging e2 over e6's lower half marks a drop",
+          shown_in_pane(R.get("b-low"), "drop-marker"), (R.get("b-low") or {}).get("drop-marker"))
+    check("pane folders: over e6's upper half, where e2 already is, no drop is marked",
+          R.get("b-high") is not None and not shown_in_pane(R.get("b-high"), "drop-marker"),
+          (R.get("b-high") or {}).get("drop-marker"))
+    got = msgs(T.get("b"), T.get("c"))
+    check("pane folders: dropping e2 right above e6, where it already is, sends nothing", T.get("b") and got == [], got)
+    # C.
+    got = msgs(T.get("c"), T.get("d"))
+    check('pane folders: control: dragging e6 onto e2\'s upper half sends Move { row: "e6", to: 0 }',
+          T.get("c") and got == ['Move { row: "e6", to: 0 }'], got)
+    after_c = last_pane(ev, T.get("c") or 0, T.get("d"))
+    check("pane folders: control: after it, the pane shows e6, e2, e4", order(after_c) == ["e6", "e2", "e4"],
+          order(after_c))
+    # D.
+    after_d = last_pane(ev, T.get("d") or 0)
+    o = order(after_d) or []
+    check("pane folders: New adds its row after the last top-level row, before the folder's: e6, e2, new, e4",
+          len(o) == 4 and o[:2] == ["e6", "e2"] and o[3] == "e4", o)
+    nav = nav_shape(read_nav(data))
+    check("pane folders: navigator.toml holds the rows in the same order", nav and [r for r, _ in nav] == o,
+          (nav, o))
 
 
 def rgb_at(wid, points):
@@ -12926,6 +13092,7 @@ SCENARIOS = {
     "focused-history": scenario_focused_history,
     "pane-ui": scenario_pane_ui,
     "pane-ui-refresh": scenario_pane_ui_refresh,
+    "pane-folders": scenario_pane_folders,
     "divider": scenario_divider,
     "relaunch-rows": scenario_relaunch_rows,
     "close-last": scenario_close_last,

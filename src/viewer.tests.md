@@ -504,11 +504,12 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 ### The messages
 
 A terminal's messages parse, and sizes, extra fields, negative numbers and
-other views' messages are dropped. Pastes may be larger than keystrokes,
-and escapes in a paste don't count against its size. Typed text of exactly
-64 KiB is kept. This fails if the terminal's limits are mixed up, or
-measured on the JSON rather than the text, or the typed limit is anything
-but 64 KiB.
+other views' messages are dropped. Typed text and a paste have one limit,
+`MAX_PASTE_BYTES` (VP-P8, ruled B: one 1 MiB text limit): typed text of
+exactly the limit is kept and one byte more is dropped, and escapes in a
+paste don't count against its size. This fails if typed text has a limit
+of its own (M4's 64 KiB), if the limit is measured on the JSON rather
+than the text, or if it is off by one.
 
 ```rust
 #[test]
@@ -519,13 +520,13 @@ fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
-    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert_eq!(parse_terminal(&big), None);
-    let typed = "a".repeat(64 * 1024);
+    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(parse_terminal(&big), None, "typed text over the one limit");
+    let typed = "a".repeat(MAX_PASTE_BYTES);
     let raw = format!(r#"{{"type":"input","data":"{typed}"}}"#);
-    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }));
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
+    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }), "typed text of exactly the limit");
+    let escaped = format!(r#"{{"type":"input","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+    assert!(parse_terminal(&escaped).is_some(), "escapes don't count against typed text's size");
     let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
     assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
     assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
@@ -579,16 +580,22 @@ fn oversized_terminal_messages_are_dropped_before_parsing() {
 }
 ```
 
-Acknowledgements and terminal sizes are accepted up to their limits and
-dropped past them. This fails if a bound in `parse_terminal` is off by one
-or dropped.
+An acknowledgement has no limit but its type's (VP-P8, ruled B: no ack
+limit): any count a `u32` holds is accepted, the largest included, and one
+past it, or a negative one, is dropped by the parse. The reader's count
+saturates (`Pty::ack`), so a large acknowledgement only empties it.
+Terminal sizes are accepted up to their limits and dropped past them. This
+fails if an acknowledgement is bounded by anything but `u32` (as M4's
+was, by `MAX_PASTE_BYTES`), or a size bound in `parse_terminal` is off by one or
+dropped.
 
 ```rust
 #[test]
 fn acknowledgements_and_sizes_are_bounded() {
-    let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
-    assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
-    assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
+    let ack = |n: u64| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
+    assert_eq!(ack(MAX_PASTE_BYTES as u64 + 1), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 + 1 }));
+    assert_eq!(ack(u32::MAX as u64), Some(TerminalMessage::Ack { bytes: u32::MAX }));
+    assert_eq!(ack(u32::MAX as u64 + 1), None);
     let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
     assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
     assert_eq!(resize(1001, 24), None);
@@ -784,7 +791,7 @@ This fails if the writer or the reader thread stops carrying bytes.
 #[test]
 fn input_reaches_the_shell_and_output_comes_back() {
     let (pty, rx) = spawn(&["/bin/sh"]);
-    pty.write(b"echo round-$((20+3))-trip\n").unwrap();
+    pty.write(b"echo round-$((20+3))-trip\n");
     assert!(collect(&rx, "round-23-trip").contains("round-23-trip"));
 }
 ```
@@ -797,7 +804,7 @@ This fails if `resize` stops reaching the terminal, or swaps the two.
 fn resizing_reaches_the_shell() {
     let (pty, rx) = spawn(&["/bin/sh"]);
     pty.resize(101, 37);
-    pty.write(b"stty size\n").unwrap();
+    pty.write(b"stty size\n");
     assert!(collect(&rx, "37 101").contains("37 101"));
 }
 ```
@@ -998,7 +1005,7 @@ the shell's echo of the command line can't match them.
 ```rust
 fn interactive_shell() -> (Pty, mpsc::Receiver<Vec<u8>>, i32) {
     let (pty, rx) = spawn(&["/bin/bash", "--norc", "--noprofile", "-i"]);
-    pty.write(b"unset HISTFILE; printf 'SH%s=%s;RDY%s\\n' -PID $$ X\n").unwrap();
+    pty.write(b"unset HISTFILE; printf 'SH%s=%s;RDY%s\\n' -PID $$ X\n");
     let shell = marker(&collect(&rx, "RDYX"), "SH-PID");
     assert_eq!(session(shell), shell, "the shell leads the terminal's session");
     (pty, rx, shell)
@@ -1132,7 +1139,7 @@ job.
 #[test]
 fn dropping_ends_a_foreground_program() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
+    pty.write(b"sh -c 'printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n");
     let fg = marker(&collect(&rx, "ENDX"), "FG-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: a running foreground job of this terminal's shell that
@@ -1153,7 +1160,7 @@ ends. This fails if closing kills, or sends a signal other than the hangup.
 #[test]
 fn dropping_leaves_a_foreground_program_that_ignores_hangup_running() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'trap \"\" HUP; printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n").unwrap();
+    pty.write(b"sh -c 'trap \"\" HUP; printf \"FG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30'\n");
     let fg = marker(&collect(&rx, "ENDX"), "FG-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: a running foreground job that ignores hangup.
@@ -1220,7 +1227,7 @@ the hangup isn't passed on to background jobs.
 #[test]
 fn dropping_ends_a_background_job() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n");
     let job = marker(&collect(&rx, "ENDX"), "BG-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: a running background job of this terminal's shell.
@@ -1241,10 +1248,10 @@ the hangup reach them.
 #[test]
 fn dropping_leaves_a_background_job_that_ignores_hangup_running() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'trap \"\" HUP; printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'trap \"\" HUP; printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n");
     let job = marker(&collect(&rx, "ENDX"), "BG-PID");
     // A sibling job that doesn't ignore hangup.
-    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ Y; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ Y; exec sleep 30' &\n");
     let sibling = marker(&collect(&rx, "ENDY"), "SB-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: two running background jobs, one ignoring hangup.
@@ -1270,16 +1277,16 @@ leaving that to the shell.
 #[test]
 fn dropping_leaves_a_disowned_job_running() {
     let (pty, rx, shell) = interactive_shell();
-    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"BG%s=%s;END%s\\n\" -PID $$ X; exec sleep 30' &\n");
     let job = marker(&collect(&rx, "ENDX"), "BG-PID");
-    pty.write(b"jobs; printf 'END%s\\n' Y\n").unwrap();
+    pty.write(b"jobs; printf 'END%s\\n' Y\n");
     let before = collect(&rx, "ENDY");
-    pty.write(b"disown -a; jobs; printf 'END%s\\n' Z\n").unwrap();
+    pty.write(b"disown -a; jobs; printf 'END%s\\n' Z\n");
     let after = collect(&rx, "ENDZ");
     // A sibling job, started after the disown, so still the shell's.
-    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ W; exec sleep 30' &\n").unwrap();
+    pty.write(b"sh -c 'printf \"SB%s=%s;END%s\\n\" -PID $$ W; exec sleep 30' &\n");
     let sibling = marker(&collect(&rx, "ENDW"), "SB-PID");
-    pty.write(b"jobs; printf 'END%s\\n' V\n").unwrap();
+    pty.write(b"jobs; printf 'END%s\\n' V\n");
     let listed = collect(&rx, "ENDV");
     std::thread::sleep(Duration::from_millis(300));
     // Control: it was a job, the shell no longer lists it, and it runs on
@@ -1319,7 +1326,7 @@ fn dropping_leaves_a_program_that_started_its_own_process_group_running() {
         "if (!fork) { setpgrp(0, 0); printf(\"OG-PID=%d;PP-PID=%d;ENDX\\n\", $$, getppid()); sleep 30; exit } wait;\n",
     )
     .unwrap();
-    pty.write(format!("perl {}\n", script.display()).as_bytes()).unwrap();
+    pty.write(format!("perl {}\n", script.display()).as_bytes());
     let out = collect(&rx, "ENDX");
     let _ = std::fs::remove_file(&script);
     let own = marker(&out, "OG-PID");
@@ -1361,7 +1368,7 @@ fn dropping_signals_nothing_outside_the_session() {
              printf \"OS%s=%s;END%s\\n\" -PID $$ X; while :; do sleep 0.1; done' &\n",
         r = record.display()
     );
-    pty.write(cmd.as_bytes()).unwrap();
+    pty.write(cmd.as_bytes());
     let outside = marker(&collect(&rx, "ENDX"), "OS-PID");
     std::thread::sleep(Duration::from_millis(300));
     // Control: running, in a session of its own, not ignoring hangup.
@@ -1479,15 +1486,14 @@ shell's, the shell ignores hangup, and the group has no members.
 fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, shell: i32) -> i32 {
     // A shell that ignores hangup passes none on to its jobs, so only the
     // `Pty` itself can signal the group.
-    pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
+    pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n");
     let _ = collect(rx, "TR-SET");
     // A pipeline: `true` leads the job's group and exits; perl leaves the
     // group for one of its own and keeps the job running, so the shell
     // doesn't take the foreground back and the group is left empty.
     pty.write(
         b"true | perl -e '$g = getpgrp(); setpgrp(0, 0); printf(qq(DG%s=%d;MV=%d;OWN=%d;END%s\\n), q(-ID), $g, $$, getpgrp(), q(X)); sleep 30'\n",
-    )
-    .unwrap();
+    );
     let out = collect(rx, "ENDX");
     let group = marker(&out, "DG-ID");
     let moved = marker(&out, "MV");
@@ -1663,7 +1669,7 @@ fn record_reads_across_close() -> (Vec<String>, Duration) {
     let rec = temp("recorder-log");
     let (pty, rx) = spawn(&["/usr/bin/env", "python3", script.to_str().unwrap(), rec.to_str().unwrap()]);
     let pid = marker(&collect(&rx, "ENDX"), "RC-PID");
-    pty.write(b"ab").unwrap();
+    pty.write(b"ab");
     let before = wait_for_text(&rec, &["data:6162"], 5);
     std::thread::sleep(Duration::from_millis(300));
     // Controls: the recorder runs, leads the session, is in the
@@ -1717,10 +1723,10 @@ fn foreground_job(
 ) -> (Pty, mpsc::Receiver<Vec<u8>>, i32, i32) {
     let (pty, rx, shell) = interactive_shell();
     if shell_ignores_hangup {
-        pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n").unwrap();
+        pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n");
         let _ = collect(&rx, "TR-SET");
     }
-    pty.write(line).unwrap();
+    pty.write(line);
     let out = collect(&rx, "ENDX");
     let fg = marker(&out, "FG-PID");
     let group = marker(&out, "PG");
@@ -1791,7 +1797,7 @@ fn dropping_leaves_the_foreground_program_of_a_shell_that_ignores_hangup_running
     let (pty, _rx, shell, fg) = foreground_job(line.as_bytes(), true, true);
     // Control: a typed line reaches its read, and it is waiting in the
     // next one.
-    pty.write(b"ab\n").unwrap();
+    pty.write(b"ab\n");
     let before = wait_for_text(&rec, &["read=data"], 5);
     std::thread::sleep(Duration::from_millis(200));
     let before_now = std::fs::read_to_string(&rec).unwrap_or_default();
@@ -1930,7 +1936,7 @@ fn close_a_terminal_leaving_a_survivor(base: (usize, usize), survivors: &mut Sur
              while :; do if ! printf \"%04096d\" 0 2>/dev/null; then echo write-failed >> {r}; sleep 1; fi; done' & disown\n",
         r = rec.display()
     );
-    pty.write(cmd.as_bytes()).unwrap();
+    pty.write(cmd.as_bytes());
     let sv = marker(&collect(&rx, "ENDX"), "SV-PID");
     survivors.0.push((sv, shell));
     std::thread::sleep(Duration::from_millis(200));
@@ -2091,7 +2097,7 @@ The user's default shell starts and runs a command. This fails if
 #[test]
 fn the_default_shell_starts() {
     let (pty, rx) = spawn_default();
-    pty.write(b"echo default-$((1+1))\n").unwrap();
+    pty.write(b"echo default-$((1+1))\n");
     assert!(collect(&rx, "default-2").contains("default-2"));
 }
 ```
@@ -2115,7 +2121,7 @@ caller's thread.
 fn a_large_write_to_a_program_not_reading_returns_at_once() {
     let (pty, _rx) = spawn(&["/bin/sh", "-c", "sleep 5"]);
     let start = Instant::now();
-    pty.write(&vec![b'a'; 200 * 1024]).unwrap();
+    pty.write(&vec![b'a'; 200 * 1024]);
     assert!(start.elapsed() < Duration::from_millis(100));
 }
 ```
@@ -2386,11 +2392,11 @@ fn another_write_error_is_returned() {
 ## The terminal's session: tests
 
 A session holds the shell's output until its page is ready; then the
-output held is written, as one write, and the keyboard given to the page if
-it is focused. After that, output is written straight away. Each is sent
-as the page's own call, with the output as base64. A page that is ready
-with nothing held, and isn't focused, is sent nothing. This fails if output
-is lost, held after the page is ready, an empty write is sent, or a call is
+output held is written, as one write, and nothing else: the page focuses
+its terminal itself (VP-P7). After that, output is written straight away.
+Each is sent as the page's own call, with the output as base64. A page
+that is ready with nothing held is sent nothing. This fails if output is
+lost, held after the page is ready, an empty write is sent, or a call is
 not the page's.
 
 ```rust
@@ -2400,9 +2406,33 @@ fn a_session_holds_output_until_its_page_is_ready() {
     let mut t = Terminal::new(None);
     assert!(t.output(b"ab".to_vec()).is_none());
     assert!(t.output(b"c".to_vec()).is_none());
-    assert_eq!(scripts(t.message(TerminalMessage::Ready {}, true)), ["window.ub.write('YWJj');", "window.ub && window.ub.focus();"]);
+    assert_eq!(scripts(t.message(TerminalMessage::Ready {})), ["window.ub.write('YWJj');"]);
     assert_eq!(t.output(b"d".to_vec()).map(|p| p.script()).as_deref(), Some("window.ub.write('ZA==');"));
-    assert!(Terminal::new(None).message(TerminalMessage::Ready {}, false).is_empty());
+    assert!(Terminal::new(None).message(TerminalMessage::Ready {}).is_empty());
+}
+```
+
+A session whose shell couldn't start drops every message but the page's
+being ready, a paste included, and tells the page nothing (VP-P7): not that
+a paste was accepted, since nothing took it, and not that one was refused,
+since nothing was checked. Control: the same pastes to a session with a
+shell are answered. This fails if a paste with no shell is answered, or
+the arm for no shell comes after the paste's.
+
+```rust
+#[test]
+fn a_session_with_no_shell_drops_pastes_and_tells_the_page_nothing() {
+    let mut t = Terminal::new(None);
+    for data in ["ok", "a\nb"] {
+        assert!(t.message(TerminalMessage::Paste { data: data.into() }).is_empty(), "{data:?}");
+    }
+    assert!(t.message(TerminalMessage::Input { data: "x".into() }).is_empty());
+    assert!(t.message(TerminalMessage::Ack { bytes: 1 }).is_empty());
+    assert!(t.message(TerminalMessage::Resize { cols: 80, rows: 24 }).is_empty());
+    let (pty, _rx) = spawn(&["/bin/cat"]);
+    let mut t = Terminal::new(Some(pty));
+    assert_eq!(t.message(TerminalMessage::Paste { data: "ok".into() }).len(), 1, "control: an accepted paste is answered");
+    assert_eq!(t.message(TerminalMessage::Paste { data: "a\nb".into() }).len(), 1, "control: a refused paste is answered");
 }
 ```
 
@@ -2422,7 +2452,7 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
     let (tx, rx) = mpsc::channel();
     let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
-    let mut send = |m| t.message(m, true).iter().map(ToPage::script).collect::<Vec<_>>();
+    let mut send = |m| t.message(m).iter().map(ToPage::script).collect::<Vec<_>>();
     let why = check_paste("a\nb").unwrap_err().message();
     assert_eq!(send(TerminalMessage::Paste { data: "a\nb".into() }), [format!("window.ub.notice({});", Value::from(why))]);
     assert!(send(TerminalMessage::Resize { cols: 101, rows: 37 }).is_empty());
@@ -2444,5 +2474,37 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
         }
     }
     assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
+}
+```
+
+An acknowledgement of 4 GiB, the largest a `u32` holds, as the page would
+send it, parses and reaches the shell's reader, which counts nothing more
+in flight, so the shell's paused output comes again. The shell writes
+twice `MAX_IN_FLIGHT` bytes and `end`; at each stop the page acknowledges
+`u32::MAX`, whatever came. This fails if the parse drops a large
+acknowledgement (as M4's limit of `MAX_PASTE_BYTES` did; VP-P8 ruled B), or if
+the reader's count overflows or doesn't saturate at zero.
+
+```rust
+#[test]
+fn an_acknowledgement_of_4_gib_empties_the_count_and_the_shell_continues() {
+    let script = format!("head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let mut t = Terminal::new(Some(pty));
+    let ack = parse_terminal(&format!(r#"{{"type":"ack","bytes":{}}}"#, u32::MAX)).expect("an acknowledgement of u32::MAX parses");
+    assert_eq!(ack, TerminalMessage::Ack { bytes: u32::MAX });
+    let (mut out, mut stops) = (String::new(), 0);
+    while !out.ends_with("end") && stops < 10 {
+        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+            out.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        if !out.ends_with("end") {
+            stops += 1;
+            assert!(t.message(ack.clone()).is_empty());
+        }
+    }
+    assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
+    assert_eq!(out.len(), 2 * MAX_IN_FLIGHT + 3);
 }
 ```

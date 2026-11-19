@@ -9,9 +9,6 @@ because the viewer's `Pty` is built on it, and the library can't depend on
 the binary. Being in the library also lets its unit tests run with the
 viewer's, without a window. Its items are visible to the viewer only.
 
-There is only a Unix version, so each item below is compiled only on Unix
-(`#[cfg(unix)]`).
-
 Each thread has its own handle: a duplicate of the master's file
 descriptor. portable-pty offers a writer of its own for the master, but that
 writer types a newline and the end-of-input character into the terminal when
@@ -29,20 +26,13 @@ The handles read and write the master as a file, and wait on it and on the
 socket by their raw descriptors. `Arc` and `MasterPty` are the viewer's too.
 
 ```rust
-#[cfg(unix)]
 use std::sync::Arc;
-#[cfg(unix)]
 use portable_pty::MasterPty;
-#[cfg(unix)]
 use std::fs::File;
-#[cfg(unix)]
 use std::io::{Error, ErrorKind, Read, Write};
-#[cfg(unix)]
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
-#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 
-#[cfg(unix)]
 use filedescriptor::{pollfd, Error as FdError, POLLERR, POLLHUP, POLLIN, POLLOUT};
 ```
 
@@ -51,7 +41,6 @@ socket only so that dropping it closes it; nothing reads the field, hence
 the `allow`.
 
 ```rust
-#[cfg(unix)]
 pub(super) struct PtyClosing(#[allow(dead_code)] UnixStream);
 ```
 
@@ -59,7 +48,6 @@ A `PtyHandle` is one thread's own descriptor on the master, and a shared
 reference to the socket end it watches for the close.
 
 ```rust
-#[cfg(unix)]
 pub(super) struct PtyHandle {
     file: File,
     closing: Arc<UnixStream>,
@@ -72,7 +60,6 @@ up, which it does once no program has the terminal open any longer; the
 reader and writer each decide what a hangup means for them.
 
 ```rust
-#[cfg(unix)]
 enum PtyReady {
     Master { hung_up: bool },
     Closed,
@@ -90,7 +77,6 @@ to the open file the descriptors share, so it applies to the duplicates and
 to `master`'s own descriptor alike.
 
 ```rust
-#[cfg(unix)]
 pub(super) fn open_pty_handles(master: &dyn MasterPty) -> std::io::Result<(PtyHandle, PtyHandle, PtyClosing)> {
     let fd = master.as_raw_fd().ok_or_else(|| Error::other("the terminal has no file descriptor"))?;
     // SAFETY: `fd` is the master's, which stays open while `master` is borrowed.
@@ -114,11 +100,11 @@ pub(super) fn open_pty_handles(master: &dyn MasterPty) -> std::io::Result<(PtyHa
 `wait` blocks, with no timeout, until the master is ready for `events` or
 the terminal is closed. The close is checked first, so a busy shell whose
 master is always ready can't hold it off. A wait interrupted by a signal is
-retried. An invalid descriptor is an error. If neither is ready, it waits
-again.
+retried. With no timeout, `poll` returns only once one of the two is ready,
+so if the close isn't, the master is. (An invalid descriptor reads as
+ready, and its read or write then fails with `EBADF`.)
 
 ```rust
-#[cfg(unix)]
 impl PtyHandle {
     fn wait(&self, events: libc::c_short) -> std::io::Result<PtyReady> {
         loop {
@@ -137,13 +123,7 @@ impl PtyHandle {
             if fds[1].revents != 0 {
                 return Ok(PtyReady::Closed);
             }
-            let got = fds[0].revents;
-            if got & libc::POLLNVAL != 0 {
-                return Err(Error::other("the terminal's descriptor is invalid"));
-            }
-            if got != 0 {
-                return Ok(PtyReady::Master { hung_up: got & (POLLHUP | POLLERR) != 0 });
-            }
+            return Ok(PtyReady::Master { hung_up: fds[0].revents & (POLLHUP | POLLERR) != 0 });
         }
     }
 }
@@ -160,11 +140,11 @@ non-blocking (`open_pty_handles`), so `read` returns at once and never
 sleeps where a signal could interrupt it, and there is no `EINTR` to
 retry. Only the wait can be interrupted, and it retries itself. `write_all` writes all of `data`, waiting for room as often as it
 needs to, and fails once the terminal is closed or has hung up, which is
-what stops the writer thread. A write that is interrupted or would block
-is retried after the next wait.
+what the writer thread drops a piece of input on. A write that would block
+is retried after the next wait; like a read, a write on the non-blocking
+descriptor is never interrupted.
 
 ```rust
-#[cfg(unix)]
 impl PtyHandle {
     pub(super) fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         loop {
@@ -195,7 +175,7 @@ impl PtyHandle {
             match self.file.write(data) {
                 Ok(0) => return Err(ErrorKind::WriteZero.into()),
                 Ok(n) => data = &data[n..],
-                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e) => return Err(e),
             }
         }

@@ -4,14 +4,19 @@
 <meta charset="utf-8">
 <title>Menu pane</title>
 <style>
+/* Greys only (no colour in our interface): the selected row is a darker
+   grey than a hovered one, the drop marker is drawn in the text's grey, the
+   running dot in a middle grey (in the light scheme a dark dot ran into
+   the title beside it when the title was read), and the notice is a grey
+   box. */
 :root {
-  --bg: #f4f4f6; --line: #dcdde1; --text: #1d1e22; --muted: #5d6068; --hover: #e4e5ea;
-  --shown: #e1e8f7; --accent: #2457c5; --running: #2f9e5b; --notice-bg: #fff4e5; --notice-text: #7a4a00;
+  --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --hover: #e6e6e6;
+  --shown: #d2d2d2; --accent: #1e1e1e; --running: #7a7a7a; --notice-bg: #e2e2e2; --notice-text: #1e1e1e;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #23242a; --line: #34363d; --text: #ececf0; --muted: #a2a5ae; --hover: #33353d;
-    --shown: #2b3550; --accent: #8ab4ff; --running: #5ccf8a; --notice-bg: #3a2c12; --notice-text: #ffd59a;
+    --bg: #242424; --line: #363636; --text: #ededed; --muted: #a4a4a4; --hover: #333333;
+    --shown: #484848; --accent: #ededed; --running: #8c8c8c; --notice-bg: #3a3a3a; --notice-text: #ededed;
   }
 }
 * { box-sizing: border-box; }
@@ -20,6 +25,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 body { display: flex; flex-direction: column; border-right: 1px solid var(--line); }
 button { flex: none; display: flex; align-items: center; justify-content: center; padding: 0; border: 0;
   background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
+/* The keyboard's focus ring in the text's grey, not the engine's accent. */
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .actions { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
 .actions button { flex: 1; height: 32px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-size: 13px; }
 .actions button:hover { background: var(--hover); }
@@ -41,17 +48,14 @@ button { flex: none; display: flex; align-items: center; justify-content: center
 .pill .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill .detail { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .close, .unpair { width: 26px; height: 26px; border-radius: 6px; }
-.close { opacity: 0; }
-.pill:hover .close, .close:focus-visible { opacity: 1; }
 .close:hover, .unpair:hover { background: var(--line); color: var(--text); }
 svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 /* While dragging: what is dragged fades, and where it would go is marked. */
 .dragging { opacity: 0.4; }
 #marker { position: fixed; pointer-events: none; }
-#marker.line { height: 2px; border-radius: 1px; background: var(--accent); }
-#marker.slot { border: 2px dashed var(--accent); border-radius: 6px; background: var(--shown); opacity: 0.85; }
+#marker.line { border-radius: 1px; background: var(--accent); }
+#marker.half { border: 2px dashed var(--accent); border-radius: 6px; background: var(--shown); opacity: 0.85; }
 #notice { margin: 8px; padding: 8px 10px; border-radius: 8px; background: var(--notice-bg); color: var(--notice-text); font-size: 13px; }
-[hidden] { display: none !important; }
 </style>
 </head>
 <body>
@@ -102,11 +106,12 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   let pending = null;
 
   // A page's pill: a dot while it runs, its title (or its detail, while it
-  // has no title), its detail, and a close button shown on hover. Titles are
-  // a page's own text, so they are set as text, never as markup. The rows'
-  // elements have no ids of their own, so each carries a data-ub naming it
-  // and its page or row ("pill e3"), by which the tests find it; the rest
-  // of the page is found by its ids.
+  // has no title), its detail, and a close button, always shown (buttons
+  // never appear or disappear). Titles are a page's own text, so they are
+  // set as text, never as markup. The rows' elements have no ids of their
+  // own, so each carries a data-ub naming it and its page or row ("pill
+  // e3"), by which the tests find it; the rest of the page is found by its
+  // ids.
   function pill(page) {
     const el = make("pill");
     el.dataset.ub = "pill " + page.id;
@@ -159,7 +164,6 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   }
 
   function start(e, el, what) {
-    e.stopPropagation();
     // Empty text, so a page the drag passes over is given nothing.
     e.dataTransfer.setData("text/plain", "");
     e.dataTransfer.effectAllowed = "move";
@@ -174,7 +178,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     if (!box) return;
     marker.className = cls;
     Object.assign(marker.style, { left: box.left + "px", top: box.top + "px", width: box.width + "px",
-      height: cls === "line" ? "" : box.height + "px" });
+      height: box.height + "px" });
   }
 
   function end() {
@@ -192,7 +196,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   // its folder: pairing as the navigator requires (G15), and moving by this
   // page's own choice.
   function target(e) {
-    const el = drag && e.target instanceof Element ? e.target.closest(".row") : null;
+    const el = drag ? e.target.closest(".row") : null;
     const over = el && rowOf.get(el);
     const rows = latest.rows;
     const at = over ? rows.findIndex((r) => r.id === over.id) : -1;
@@ -206,7 +210,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       const gap = at + (below ? 1 : 0);
       const to = gap > from ? gap - 1 : gap;
       if (to === from) return null;
-      const line = { left: box.left + 4, top: (below ? box.bottom : box.top) - 1, width: box.width - 8 };
+      const line = { left: box.left + 4, top: (below ? box.bottom : box.top) - 1, width: box.width - 8, height: 2 };
       return { box: line, cls: "line", msg: { type: "move", row: drag.id, to } };
     }
     const from = rows.find((r) => r.left.id === drag.id || (r.right && r.right.id === drag.id));
@@ -215,7 +219,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     const side = e.clientX < p.left + p.width / 2 ? "left" : "right";
     const half = { left: side === "left" ? box.left + 18 : box.left + box.width / 2 + 8, top: box.top + 4,
       width: box.width / 2 - 12, height: box.height - 8 };
-    return { box: half, cls: "slot", msg: { type: "pair", page: drag.id, row: t.id, side } };
+    return { box: half, cls: "half", msg: { type: "pair", page: drag.id, row: t.id, side } };
   }
 
   list.addEventListener("dragover", (e) => {
@@ -235,27 +239,25 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
   });
   document.addEventListener("dragend", end);
 
-  // Draws the rows and the notice.
+  // Draws the rows and the notice. The rows come in the order they are
+  // shown, top-level rows first, then each folder's together (the
+  // navigator keeps them so, `ui.md`), so the list is drawn in one pass,
+  // with a folder's heading where its rows start.
   function draw(state) {
     latest = state;
     list.replaceChildren();
-    const byFolder = new Map();
+    let folder = "";
     for (const r of state.rows) {
-      if (!byFolder.has(r.folder)) byFolder.set(r.folder, []);
-      byFolder.get(r.folder).push(r);
-    }
-    // Top-level rows first, then each folder in the order it first appears.
-    const folders = [...byFolder.keys()].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : 0));
-    for (const folder of folders) {
-      if (folder !== "") {
+      if (r.folder !== folder) {
+        folder = r.folder;
         const h = document.createElement("div");
         h.className = "heading";
         h.textContent = folder;
         list.appendChild(h);
       }
-      for (const r of byFolder.get(folder)) list.appendChild(row(r));
+      list.appendChild(row(r));
     }
-    notice.textContent = state.notice || "";
+    notice.textContent = state.notice;
     notice.hidden = !state.notice;
   }
 
