@@ -1374,9 +1374,9 @@ def dialog_stop_run():
     dialog stays (D159). That nothing ends it is a check that something
     never happens, so the run watches DIALOG_STOP_WATCH s after Stop is
     handled (watch_on): once T17 ended dialogs, Reload, Back and a typed
-    address sent under the alert committed within 0.02 s of being sent
-    (this scenario's own report, M5 T17, Linux), so 2 s is a hundred times
-    that. Then
+    address sent under the alert committed within 0.03 s of being sent
+    (this scenario's own report, M5 T17, Linux, two runs), so 2 s is over
+    sixty times that. Then
     the scenario answers it (Return) and the page reports that it returned."""
     reset_server_log()
     data = WORK / f"dialog-reload-{time.time_ns()}"
