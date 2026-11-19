@@ -1,5 +1,7 @@
-// What's under the pointer stays still, and a click lands only on it (D127,
-// D132, D135, D140; src/wrapper/mod.md, "Keeping what's under the pointer still").
+// What the user is about to click, or reading, stays still, and a click
+// lands only on what was under the pointer (D127, D132, D135, D140; the
+// Human's ruling of 2026-11-19; src/wrapper/mod.md, "Keeping what's under
+// the pointer still").
 // Run by the engine at the start of every document, in every frame, in an
 // isolated world of the browser's own: it shares the page's DOM but none of
 // its scripts' objects, and it has no channel to the browser. The click
@@ -32,9 +34,14 @@
   // page the engine runs this script in again after document.open() (a
   // mark on this world's window, which the rewrite keeps, says so). A
   // top-level page that has just loaded can't know where the pointer
-  // stopped, so its first event stands in for the stop.
-  const again = window.untitledAnchoring === true;
-  window.untitledAnchoring = true;
+  // stopped, so its first event stands in for the stop. The mark is this
+  // copy's own, so that a copy whose document was rewritten knows it is
+  // no longer the one running: the rewrite takes its listeners away, but
+  // not its observers of the document, which would otherwise anchor a
+  // second time.
+  const me = {};
+  const again = window.untitledAnchoring !== undefined;
+  window.untitledAnchoring = me;
   let away = !topLevel || again;
   let under = null;
   let links = [];
@@ -51,9 +58,14 @@
     for (let at = el && el.closest(actionable); at; at = at.parentElement && at.parentElement.closest(actionable)) out.push(at);
     return out;
   };
+  // In the top-level page this one record is also where the pointer's
+  // anchor comes from, so a new element under the pointer chooses the
+  // anchor again (below).
   const take = (el) => {
+    const was = under;
     under = el;
     links = linksOf(el);
+    if (topLevel && el !== was) remember();
   };
   const frameElement = (el) => el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement
     || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement;
@@ -217,25 +229,128 @@
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, press);
   for (const type of ['click', 'auxclick', 'dblclick']) listen(type, click);
 
-  // ---- Anchoring (D127, D132), in the top-level page only.
-  // The element under the pointer, anything at all, and the places that
-  // keep it where it is on screen: one for each scrolling element around
-  // it, innermost first, then one for the page. Each place is a scroller
-  // (an element, or null for the page), the child of it that holds the
-  // element (the element itself, or the next scrolling element out), and
-  // where that child sits in the scroller's content. A scroll of the
-  // scroller doesn't change that; a change of layout inside it, above the
-  // child, does.
-  let held = null;
-  let places = [];
+  // ---- Anchoring, in the top-level page only (D127, D132; the Human's
+  // ruling of 2026-11-19, which replaces D158's reliance on the engine's
+  // own scroll anchoring). One routine and two anchors:
+  //   - pointer anchoring: while the pointer rests on something clickable,
+  //     the thing under it stays still;
+  //   - our own scroll anchoring: otherwise, the element being read stays
+  //     still, chosen as the CSS scroll-anchoring spec chooses its anchor
+  //     node (https://drafts.csswg.org/css-scroll-anchoring/).
+  // The script doesn't ask whether the engine anchors on its own (WebKitGTK
+  // has it only as an experimental feature, off; WKWebView doesn't).
+  //
+  // Clickable (the Human's list, for now): what is interactive, media and
+  // embedded content, and what a page made interactive. Plain structure
+  // and text aren't. Something inside a clickable element counts as it
+  // (a span in a link is the link), so the element found is the nearest
+  // clickable one from the pointer's out, and that is what stays still.
+  const clickable = 'a[href], button, input, select, textarea, label, summary, details, '
+    + 'img, video, audio, canvas, svg, iframe, object, embed, '
+    + '[role], [tabindex], [onclick], [contenteditable]';
+  // The pointer's anchor comes from the one record the click guard keeps:
+  // the point and the element there when the pointer stopped. If the page
+  // took that element out, the anchor is re-found from the point: whatever
+  // is there now. The guard's own record is not changed by that, so a
+  // click is still stopped until the pointer moves.
+  const pointed = () => {
+    let el = under;
+    if (el !== null && !el.isConnected && sx !== null && !away) el = document.elementFromPoint(cx, cy);
+    return el instanceof Element ? el.closest(clickable) : null;
+  };
+
+  // Our own scroll anchoring chooses its anchor as the spec does, for the
+  // page's own scrolling only. Simplified from the spec, each because
+  // nothing here needs more:
+  //   - Only the page anchors what is read in it. A scrolling element
+  //     inside the page (a panel) has no anchor of its own; something
+  //     clickable in one still stays still by pointer anchoring.
+  //   - The anchor is an element, never a text node, and its box is its
+  //     border box (getBoundingClientRect), not its scrollable overflow.
+  //   - Of the priority candidates, only the focused field: the spec's
+  //     other one, the match of the engine's find in page, can't be seen
+  //     from here. Scroll snapping is not taken into account.
+  //   - The spec excludes an absolutely positioned element whose containing
+  //     block is outside the scroller; for the page that never happens, so
+  //     nothing is excluded for it.
+  //   - "Hidden" (the Human's word): an element without a box (display:
+  //     none, which the hidden attribute gives) is left out with all it
+  //     holds; one with visibility hidden or collapse is never the anchor
+  //     itself, but what it holds can be, since that can be visible.
+  //   - The page's scroll is taken on the block axis only (y).
+  const excluded = (s) => s.display === 'none' || s.position === 'fixed' || s.position === 'sticky'
+    || s.overflowAnchor === 'none';
+  const veiled = (s) => s.visibility === 'hidden' || s.visibility === 'collapse';
+  const clipped = (r) => r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth;
+  const whole = (r) => r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
+  // The spec's candidate examination, over the children of `n` in DOM
+  // order: one excluded is skipped with all it holds; one wholly in the
+  // viewport is the anchor; one partly in it is the anchor unless
+  // something it holds is (the deepest wins); one wholly outside is
+  // skipped. An element with display: contents has no box of its own, so
+  // only what it holds is examined.
+  const examine = (n) => {
+    for (const c of n.children) {
+      const s = getComputedStyle(c);
+      if (excluded(s)) continue;
+      if (s.display === 'contents') {
+        const got = examine(c);
+        if (got) return got;
+        continue;
+      }
+      const r = c.getBoundingClientRect();
+      if (clipped(r)) continue;
+      if (whole(r) && !veiled(s)) return c;
+      const got = examine(c);
+      if (got) return got;
+      if (!veiled(s)) return c;
+    }
+    return null;
+  };
+  // The spec's first choice: the field being typed in, if nothing around
+  // it is excluded and it is in the viewport at all.
+  const textTypes = ['text', 'search', 'url', 'tel', 'email', 'password', 'number'];
+  const typedIn = () => {
+    const f = document.activeElement;
+    if (!(f instanceof Element)) return null;
+    if (!(f.isContentEditable || f.localName === 'textarea' || (f.localName === 'input' && textTypes.includes(f.type)))) {
+      return null;
+    }
+    for (let el = f; el; el = el.parentElement) if (excluded(getComputedStyle(el))) return null;
+    return clipped(f.getBoundingClientRect()) ? null : f;
+  };
+  // No anchor if the page opts out. The spec selects none either while
+  // the page is at its top; here that is decided when the page changes
+  // (keep, below), not when the anchor is chosen. The spec's engine
+  // chooses its anchor in the layout just before the change, which a
+  // script can't see; this one is chosen ahead (at the last scroll, stop
+  // of the pointer or change), and the engine sends the event of a
+  // page's own scroll only at its next frame. A page that scrolls itself from its top and changes before
+  // that frame is then measured from an anchor chosen at the top, an
+  // element of the view as it last was, rather than from none.
+  const reading = () => {
+    if (getComputedStyle(document.documentElement).overflowAnchor === 'none') return null;
+    return typedIn() || examine(document.documentElement);
+  };
+
+  // The anchor, and the places that keep it where it is on screen. For
+  // the pointer's: one for each scrolling element around it, innermost
+  // first, then one for the page, so that whichever changed, a panel or
+  // the page above it, the thing stays still. For the one being read:
+  // the page's only. Each place is a scroller (an element, or null for
+  // the page), the child of it that holds the anchor (the anchor itself,
+  // or the next scrolling element out), and where that child sits in the
+  // scroller's content. A scroll of the scroller doesn't change that; a
+  // change of layout inside it, above the child, does.
+  let anchor = null;
   const scrolls = (el) => ['auto', 'scroll', 'hidden', 'overlay'].includes(getComputedStyle(el).overflowY);
-  const chain = () => {
+  const chain = (el) => {
     const out = [];
-    let child = held;
-    for (let el = held.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-      if (scrolls(el)) {
-        out.push([el, child]);
-        child = el;
+    let child = el;
+    for (let at = el.parentElement; at && at !== document.body && at !== document.documentElement; at = at.parentElement) {
+      if (scrolls(at)) {
+        out.push([at, child]);
+        child = at;
       }
     }
     out.push([null, child]);
@@ -244,10 +359,7 @@
   const offset = (scroller, child) => scroller
     ? child.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
     : child.getBoundingClientRect().top + window.scrollY;
-  const remember = () => {
-    places = held ? chain().map(([scroller, child]) => [scroller, child, offset(scroller, child)]) : [];
-  };
-  // What can move the held element without a change to the DOM (a CSS
+  // What can move the anchor without a change to the DOM (a CSS
   // transition or animation, a web font, an image or a video taking its
   // size) is a change of size of something before it: an earlier sibling
   // of it or of one of its ancestors. Those are watched with a
@@ -255,57 +367,73 @@
   // it draws. Only elements newly watched are added, so its first call for
   // each, which it always makes, comes once.
   let watched = new Set();
-  const sizes = new ResizeObserver(() => keep());
+  const sizes = new ResizeObserver(() => keep([]));
   const watch = () => {
     const want = new Set();
-    for (let el = held; el && el !== document.documentElement; el = el.parentElement) {
+    for (let el = anchor && anchor.el; el && el !== document.documentElement; el = el.parentElement) {
       for (let s = el.previousElementSibling; s; s = s.previousElementSibling) want.add(s);
     }
     for (const el of watched) if (!want.has(el)) sizes.unobserve(el);
     for (const el of want) if (!watched.has(el)) sizes.observe(el);
     watched = want;
   };
-  const hold = (el) => {
-    held = el;
-    remember();
-    watch();
-  };
-  // After a change to the page: each scroller, innermost first, scrolls by
-  // as much as its child moved inside it, so the element stays where it was
-  // on screen whichever part of the page changed. An element no longer in
-  // the page is let go.
-  function keep() {
-    if (!held) return;
-    if (!held.isConnected) {
-      hold(null);
-      return;
-    }
-    for (const [scroller, child, was] of places) {
-      if (!child.isConnected || (scroller && !scroller.isConnected)) break;
-      const moved = offset(scroller, child) - was;
-      if (moved !== 0) (scroller || window).scrollBy({ top: moved, left: 0, behavior: 'instant' });
-    }
-    remember();
+  // Choose the anchor (the pointer's when it applies, else the one being
+  // read) and measure it. Called whenever what it would choose can have
+  // changed: the pointer stopped somewhere else, anything scrolled, and
+  // after every adjustment, so the next change is measured from where
+  // things are now.
+  function remember() {
+    const el = pointed();
+    const read = el ? null : reading();
+    anchor = el || read
+      ? { el: el || read, reading: !el, places: (el ? chain(el) : [[null, read]]).map(([s, c]) => [s, c, offset(s, c)]) }
+      : null;
     watch();
   }
+  // After a change to the page: each scroller, innermost first, scrolls by
+  // exactly as much as the anchor's place in it moved, so the anchor is
+  // where it was on screen; then the anchor is chosen and measured again,
+  // so a second call for the same change (the ResizeObserver's after the
+  // MutationObserver's, say) finds it moved by nothing: one change, one
+  // scroll. An anchor no longer in the page moves nothing.
+  //
+  // The anchor being read is also left alone where the spec suppresses
+  // its adjustment. Simplified: the spec's trigger is a change to the
+  // position, offsets, margins, padding, size or transform of the anchor
+  // or of anything around it up to the scroller; here, a change of any
+  // attribute of those elements (their style, their class), which is how a
+  // script makes one. A change made by a style sheet alone, and the
+  // spec's other trigger, an element in the scroller becoming or ceasing
+  // to be absolutely positioned, aren't seen. And none while the page is
+  // at its top, the spec's last, and its rule for choosing none there.
+  //
+  // A copy whose document was rewritten (above) stops for good.
+  function keep(records) {
+    if (window.untitledAnchoring !== me) {
+      sizes.disconnect();
+      changes.disconnect();
+      return;
+    }
+    if (anchor !== null && anchor.el.isConnected && !(anchor.reading
+      && (!(window.scrollY > 0) || records.some((r) => r.type === 'attributes' && r.target.contains(anchor.el))))) {
+      for (const [scroller, child, was] of anchor.places) {
+        if (!child.isConnected || (scroller && !scroller.isConnected)) break;
+        (scroller || window).scrollBy({ top: offset(scroller, child) - was, left: 0, behavior: 'instant' });
+      }
+    }
+    remember();
+  }
+  const changes = new MutationObserver(keep);
   if (topLevel) {
-    // The pointer reaches an element: hold it, before the page's own
-    // mouseover can change anything. An embedded frame is one element of
-    // this page like any other.
-    listen('mouseover', (e) => hold(e.target instanceof Element ? e.target : null));
-    // The pointer leaves the page: hold nothing.
-    listen('mouseout', (e) => {
-      if (!e.relatedTarget) hold(null);
-    });
     // Any scroll, the page's or an element's, the user's or the page's
-    // own: take the places again, so no scroll is undone by the next change.
+    // own: choose and measure again, so no scroll is undone by the next
+    // change (the spec's anchor is chosen afresh after a scroll too).
     listen('scroll', remember);
     // A resource that finished loading (an image, say) can change its size
     // without any change to the DOM.
-    listen('load', keep);
+    listen('load', () => keep([]));
+    // Changes to the page: the observer is called once the script that
+    // made them has run, before the engine draws the next frame.
+    changes.observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
   }
-
-  // Changes to the page: the observer is called once the script that made
-  // them has run, before the engine draws the next frame.
-  if (topLevel) new MutationObserver(keep).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
 })();
