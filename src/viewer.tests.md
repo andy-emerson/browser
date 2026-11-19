@@ -2412,6 +2412,30 @@ fn a_session_holds_output_until_its_page_is_ready() {
 }
 ```
 
+A session whose shell couldn't start drops every message but the page's
+being ready, a paste included, and tells the page nothing (VP-P7): not that
+a paste was accepted, since nothing took it, and not that one was refused,
+since nothing was checked. Control: the same pastes to a session with a
+shell are answered. This fails if a paste with no shell is answered, or
+the arm for no shell comes after the paste's.
+
+```rust
+#[test]
+fn a_session_with_no_shell_drops_pastes_and_tells_the_page_nothing() {
+    let mut t = Terminal::new(None);
+    for data in ["ok", "a\nb"] {
+        assert!(t.message(TerminalMessage::Paste { data: data.into() }).is_empty(), "{data:?}");
+    }
+    assert!(t.message(TerminalMessage::Input { data: "x".into() }).is_empty());
+    assert!(t.message(TerminalMessage::Ack { bytes: 1 }).is_empty());
+    assert!(t.message(TerminalMessage::Resize { cols: 80, rows: 24 }).is_empty());
+    let (pty, _rx) = spawn(&["/bin/cat"]);
+    let mut t = Terminal::new(Some(pty));
+    assert_eq!(t.message(TerminalMessage::Paste { data: "ok".into() }).len(), 1, "control: an accepted paste is answered");
+    assert_eq!(t.message(TerminalMessage::Paste { data: "a\nb".into() }).len(), 1, "control: a refused paste is answered");
+}
+```
+
 The page's other messages go to the shell. The shell here reads a line,
 echoes it, reports its size, and then writes twice `MAX_IN_FLIGHT` bytes
 and `end`. A paste with a line break is refused, the page told why, and

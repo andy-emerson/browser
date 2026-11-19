@@ -1360,6 +1360,14 @@ def scenario_local_network_guard():
             reached = [k for k in REQUEST_KINDS if f"/sub/{k}-{host}" in p]
             check(f"a public page's own requests ({', '.join(REQUEST_KINDS)}) never reach {host}",
                   reached == [], reached)
+        # VP-P5: one host pattern, after an optional `user:pass@`. Control:
+        # an image with credentials reaches a public server, so WebKit sends
+        # such a request at all and only the guard can stop the local ones.
+        check("control: a public page's image with credentials (u:p@) reaches a public HTTPS server",
+              "/sub/ctl-cred" in p, p)
+        for host in LOCAL_TARGETS:
+            check(f"a public page's image with credentials before the host (u:p@{host}) never reaches it",
+                  f"/sub/cred-{host}" not in p, p)
         # With no block rules, only the image to localhost gets through: WebKit's
         # mixed-content blocking stops the others too (seen when the rules were
         # removed for a check), so for them these checks hold even without the guard.

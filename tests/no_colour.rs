@@ -19,8 +19,10 @@
 //! `Highlight`). `currentColor`, `transparent` and `inherit` name no colour
 //! of their own.
 //!
-//! Not covered: the engine's own colours that the page doesn't name (a
-//! button's keyboard focus ring, a scroll bar). They are WebKit's.
+//! The buttons' keyboard focus ring is the page's own (`button:focus-visible`,
+//! drawn in a grey token), so it is checked with the rest. Not covered: the
+//! engine's own colours that the page doesn't name (a scroll bar, a focus
+//! ring on an element the page gives none). They are WebKit's.
 //!
 //! Controls: each colourful form is found in a sample, each grey form is
 //! passed, a colour in a comment is left out, and the pane's own style

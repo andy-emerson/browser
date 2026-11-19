@@ -232,9 +232,10 @@ impl Ids {
 ```
 
 A navigator is made empty, or from rows (as the file is read), with nothing
-selected either way. `from_rows` keeps the rows in the order given; the
-file's reader puts them in the navigator's order first (`grouped`, under
-"The file"). `next` starts above the highest number among the ids of
+selected either way. Rows given in another order (a file written by hand,
+G15, or by a build before this order) are put in the navigator's order
+(`grouped`), each folder's rows in the order given, so every navigator is
+in it however it was made. `next` starts above the highest number among the ids of
 the form `valid_id` accepts, so no new id repeats a present one; ids of
 other forms can't collide with it.
 
@@ -254,8 +255,22 @@ impl Navigator {
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
-        Navigator { rows, selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
+        Navigator { rows: grouped(rows), selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
     }
+}
+```
+
+`grouped` puts rows in the navigator's order, keeping the order given within
+each folder: each row goes in where a new row of its folder would (`place`),
+after the last row of its folder so far.
+
+```rust
+fn grouped(rows: Vec<Row>) -> Vec<Row> {
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.insert(place(&out, &r.folder), r);
+    }
+    out
 }
 ```
 
@@ -1986,13 +2001,13 @@ divider are not saved, so the file changes only when the rows do.
 
 A version-1 file (D31), from before M3, is read as one row per entry, the
 entry becoming the row's left page, with the entry's folder as the row's,
-and the rows put in the navigator's order, as a version-2 file's are. Each
-converted row gets a fresh id. Nothing writes version 1 any more.
+and the rows put in the navigator's order (`from_rows`), as a version-2
+file's are. Each converted row gets a fresh id. Nothing writes version 1 any more.
 
 A file's rows may be in another order than the navigator's: one written by
 hand (G15), or by a build from before that order, may interleave folders.
-They are read in the navigator's order (`grouped`), each folder's rows in
-the file's order, and the next save writes them so.
+They are read in the navigator's order (`from_rows` puts them in it), each
+folder's rows in the file's order, and the next save writes them so.
 
 A file that can't be used is `Damaged`, with what is wrong; `NavigatorFile`,
 below, keeps it aside (D31).
@@ -2041,7 +2056,7 @@ impl Navigator {
     fn from_version_2(text: &str) -> Result<Navigator, Damaged> {
         let file: File = toml::from_str(text).map_err(damaged)?;
         check_ids(file.rows.iter().flat_map(Row::ids))?;
-        continues(Navigator::from_rows(grouped(file.rows)))
+        continues(Navigator::from_rows(file.rows))
     }
 
     fn from_version_1(text: &str) -> Result<Navigator, Damaged> {
@@ -2055,26 +2070,12 @@ impl Navigator {
             })
             .collect();
         check_ids(rows.iter().map(|r| &r.left.id))?;
-        let mut n = Navigator::from_rows(grouped(rows));
+        let mut n = Navigator::from_rows(rows);
         for i in 0..n.rows.len() {
             n.rows[i].id = n.new_id();
         }
         continues(n)
     }
-}
-```
-
-`grouped` puts rows in the navigator's order, keeping the order given within
-each folder: each row goes in where a new row of its folder would (`place`),
-after the last row of its folder so far.
-
-```rust
-fn grouped(rows: Vec<Row>) -> Vec<Row> {
-    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
-    for r in rows {
-        out.insert(place(&out, &r.folder), r);
-    }
-    out
 }
 ```
 
