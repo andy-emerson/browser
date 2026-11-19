@@ -419,8 +419,10 @@ Linux. wry's drag-and-drop handler gives no more than the paths of the
 files dropped, and nothing of where the drag started, so a link or text
 dropped there was never taken, and a link dropped on the address field
 did nothing (M5 Q14). So the view gets a drop target of its own
-(`DropTarget`), an AppKit view laid over the whole web view and following
-its size, registered for the pasteboard's URL, file URL and plain-text
+(`DropTarget`), an AppKit view laid over the whole web view as its
+sibling (`Over`, under "Dialogs": a subview of the web view isn't asked
+for drags, as the dialog panel showed in M5's Mac run), following its
+frame, registered for the pasteboard's URL, file URL and plain-text
 types, which reads the drag's pasteboard itself (`take_natively`, below).
 A drop on it hands `takes` what it carried, as Linux's does: the
 addresses (URLs, a file's or folder's as its `file:` URL), in the
@@ -438,12 +440,16 @@ bar takes no file (`ui::bar_drop`), so a file dropped there slides back.
 As a drag enters and moves, the target answers "copy" for a drag that
 carries anything it reads, and "none" otherwise.
 
-The target lets every press and the pointer through to the page
-(`hitTest:` answers none), so it changes nothing but drops. AppKit finds
-a drag's destination by the views registered for the drag's types, not
-by `hitTest:` (unchecked on a Mac). Were it not to find the target, the
-drag would go to the web view, where wry's handler takes the files as
-before (`take_drops`, below), so nothing is lost.
+The target lets every press, the wheel, a right-click and the pointer
+through to the page (`hitTest:` answers none, and AppKit then asks the
+views below it, the web view among them), so it changes nothing but
+drops. AppKit finds a drag's destination by the views' frames and
+registered types, not by `hitTest:` (unchecked on a Mac). Were it not to
+find the target, the drag would go to the web view, where wry's handler
+takes the files as before (`take_drops`, below), so nothing is lost. A
+drag that reaches the target is logged (`drag-on-drop-target`) and one
+that reaches wry's handler too (`drop-via-wry`), so the Mac run sees
+which path a drop took.
 
 All of this is unchecked on a Mac. For the launcher this goes beyond
 Q14, which named the bar: the target is given to every view with
@@ -453,22 +459,51 @@ there too, as D143 says and Linux does (to the Human, M5 T20).
 wry's handler, still given to the view as it is built, returns `true` to
 keep any drag the target doesn't take from WebKit and the page.
 
-`take_natively` lays the target over the view: its frame the view's
-bounds, sized with it, the dragged types registered, its subview, which
-holds it for as long as the view lives. The target holds `takes` and the
-view, weakly, to know a drag of the view's own.
+`take_natively` lays the target over the view (`Over`), with the
+dragged types registered. The target holds `takes` and the view, weakly,
+to know a drag of the view's own. The `Over` is kept by the web view
+itself, as an associated object (`OverHeld`), so it goes, the target
+taken out of the window, when the web view goes (a launcher replaced by
+what the user chose): a target left behind would take drops meant for
+whatever is put in its place. Until the web view is freed, which WebKit
+may put off a little after wry takes it out of the window, the target
+takes nothing once its web view is out of the window (`carried`).
 
 ```rust
 fn take_natively(view: &WebView, takes: super::Drops) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let ivars = DropTargetIvars { takes, view: objc2::rc::Weak::from_retained(&webview) };
     let target = webview.mtm().alloc::<DropTarget>().set_ivars(ivars);
-    let target: Retained<DropTarget> = unsafe { msg_send![super(target), initWithFrame: webview.bounds()] };
-    target.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+    let target: Retained<DropTarget> = unsafe { msg_send![super(target), initWithFrame: webview.frame()] };
     let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeFileURL, NSPasteboardTypeString] };
     target.registerForDraggedTypes(&objc2_foundation::NSArray::from_slice(&types));
-    webview.addSubview(&target);
+    let Some(over) = Over::lay(&webview, Retained::into_super(target)) else { return };
+    let held = OverHeld::alloc().set_ivars(over);
+    let held: Retained<OverHeld> = unsafe { msg_send![super(held), init] };
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&webview) as *mut AnyObject,
+            OVER_KEY.as_ptr().cast(),
+            Retained::as_ptr(&held) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
 }
+```
+
+`OverHeld` holds an `Over` for the object it is associated with, and
+drops it, so the sibling goes, when that object is freed. Its key is the
+address of `OVER_KEY`, which nothing else uses.
+
+```rust
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledOverHeld"]
+    #[ivars = Over]
+    struct OverHeld;
+);
+
+static OVER_KEY: [u8; 1] = [0];
 ```
 
 `DropTarget` is that view. As a drag enters and moves it says "copy" if
@@ -497,6 +532,7 @@ define_class!(
 
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, drag: &AnyObject) -> NSDragOperation {
+            crate::testlog::event!("drag-on-drop-target", {});
             self.operation(drag)
         }
 
@@ -525,7 +561,8 @@ impl DropTarget {
 ```
 
 `carried` is what a drag carries, as `takes` is given it, or none for a
-drag of the view's own or one that carries nothing it reads: the
+drag of the view's own, one that carries nothing it reads, or any once
+the web view is gone or out of the window: the
 addresses first (`readObjectsForClasses:` with `NSURL`, which reads the
 file URLs of Finder's drags and the links of a page's), a file reference
 URL (`file:///.file/id=…`) read as the file's path, as wry reads them;
@@ -535,8 +572,8 @@ then, with no address, the plain text, unless it is empty.
 impl DropTarget {
     fn carried(&self, drag: &AnyObject) -> Option<super::Carried> {
         let source: *mut AnyObject = unsafe { msg_send![drag, draggingSource] };
-        let own = self.ivars().view.load();
-        if own.is_some_and(|v| std::ptr::eq(Retained::as_ptr(&v).cast::<AnyObject>(), source)) {
+        let own = self.ivars().view.load().filter(|v| unsafe { v.superview() }.is_some())?;
+        if std::ptr::eq(Retained::as_ptr(&own).cast::<AnyObject>(), source) {
             return None;
         }
         let pasteboard: Retained<NSPasteboard> = unsafe { msg_send![drag, draggingPasteboard] };
@@ -569,6 +606,7 @@ pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebV
     let takes = takes.clone();
     builder.with_drag_drop_handler(move |event| {
         if let wry::DragDropEvent::Drop { paths, .. } = event {
+            crate::testlog::event!("drop-via-wry", {});
             let urls: Vec<String> =
                 paths.iter().filter_map(|p| url::Url::from_file_path(p).ok()).map(String::from).collect();
             if !urls.is_empty() {
