@@ -344,7 +344,7 @@ fn watch_drop(nav: Rc<RefCell<untitled::ui::ViewNavigator>>) -> impl Fn(wry::Dra
 }
 ```
 
-## Taking drops on the launcher
+## Taking drops on the launcher and the bar
 
 A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes
 drops through wry's drag-and-drop handler, which on macOS sits in the view's own dragging

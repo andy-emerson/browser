@@ -449,6 +449,39 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
 }
 ```
 
+A drop on the address field takes its first item, unless that arrived as a
+file: a `file:` address in a list of addresses from outside the browser,
+in any case of the scheme (M5 T12; M5's Q10). The same `file:` address
+dropped as text, or dragged from one of our pages (which main refuses,
+D147), is taken; a web address is taken as text or in a list; an empty
+drop gives nothing; only the first item counts, so a file first gives
+nothing even with a link after it. This fails if a file is taken, if a
+`file:` address as text or from a page is left out, if the scheme's case
+matters, if a web address is left out, or if an item other than the first
+is taken.
+
+```rust
+#[test]
+fn the_bar_takes_the_first_item_unless_it_is_a_file() {
+    let take = |items: &[&str], from_view: bool, as_text: bool| {
+        bar_drop(items.iter().map(|i| i.to_string()).collect(), from_view, as_text)
+    };
+    assert_eq!(take(&[], false, false), None);
+    assert_eq!(take(&[], false, true), None);
+    for file in ["file:///home/u/a.html", "FILE:///home/u/a.html", "File:///home/u/a.html"] {
+        assert_eq!(take(&[file], false, false), None, "a file from outside: {file}");
+        assert_eq!(take(&[file], false, true).as_deref(), Some(file), "as text: {file}");
+        assert_eq!(take(&[file], true, false).as_deref(), Some(file), "from one of our pages: {file}");
+        assert_eq!(take(&[file, "https://a.example/"], false, false), None, "a file first: {file}");
+    }
+    for web in ["https://a.example/", "http://localhost:8080/red", "localhost:8080/red", "file", "fil"] {
+        assert_eq!(take(&[web], false, false).as_deref(), Some(web), "in a list: {web}");
+        assert_eq!(take(&[web], false, true).as_deref(), Some(web), "as text: {web}");
+    }
+    assert_eq!(take(&["https://a.example/1", "file:///x"], false, false).as_deref(), Some("https://a.example/1"));
+}
+```
+
 What is dropped on the launcher opens there (D143): the first URL in the
 launcher's own page, which keeps its id and its row's place, and each of
 the others in a new single row of its own, right after the launcher's row,
@@ -2373,14 +2406,12 @@ fn accepts_each_known_message() {
 
 New is the bar's (M5 T13; D131, D118): the bar sends `new`, which parses
 into the bar's `New`, and the pane, which no longer has New, can't send it.
-The bar's variant is read by its Debug form, so this compiles before the
-variant exists. This fails if the bar's `new` is dropped, or the pane's
-still parses.
+This fails if the bar's `new` is dropped, or the pane's still parses.
 
 ```rust
 #[test]
 fn new_is_the_bars_not_the_panes() {
-    assert_eq!(parse(r#"{"type":"new"}"#).map(|m| format!("{m:?}")).as_deref(), Some("New"));
+    assert_eq!(parse(r#"{"type":"new"}"#), Some(ChromeMessage::New {}));
     assert_eq!(parse_pane(r#"{"type":"new"}"#), None);
 }
 ```
@@ -2624,6 +2655,7 @@ fn old_and_other_messages_are_refused() {
         assert_eq!(parse(raw), None, "the bar can't send pane messages: {raw}");
         assert_eq!(parse_terminal(raw), None, "a terminal can't send pane messages: {raw}");
     }
+    assert_eq!(parse_terminal(r#"{"type":"new"}"#), None, "a terminal can't send the bar's new");
 }
 ```
 

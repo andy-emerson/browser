@@ -3620,8 +3620,10 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 BAR_NOTICE_POINT = (1180, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
 # starts below the bar (44 px); the list's padding takes 8 px, and a row is
-# 40 px tall. T10 redraws the pane and may move it. M5 T13: the pane's
-# buttons (53 px, New alone) are gone, so the rows start 53 px higher.
+# at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
+# first row and y 112 inside the second. T10 redraws the pane and may move
+# it. M5 T13: the pane's buttons (53 px, New alone) are gone, so the rows
+# start 53 px higher.
 PANE_FIRST_ENTRY = ("100", "72")
 TERMINAL_NOTICE_POINT = (1184, 784)
 TERMINAL_AREA = (0, 44, 1200, 756)  # on the screen: the window is at 0, 0
@@ -4143,7 +4145,6 @@ def scenario_test_hooks():
 #            message, given back so the scenario can wait for that answer.
 #            The script, like `screen`'s, is Rust's (test-hooks only), not
 #            the pane page's. The names the scenario looks for:
-#              "button#new"     the New button, until M5 T13 (now the bar's)
 #              "row ROW"        a row; "grip ROW" its grip
 #              "pill PAGE"      a page's pill; "close PAGE" its close button
 #              "unpair ROW"     a pair's unpair button (only on pairs)
@@ -4794,10 +4795,23 @@ SCRIPT_REFUSED = "Refused: a typed address can't run a script"
 FROM_PAGE_REFUSED = "Refused: a page's link can't open a file, data or blob address here"
 PAGE_LINK_SCHEMES = ["file:", "data:", "blob:"]
 # The launcher page's test-hooks drag listener (src/wrapper/mod.md,
-# `launcher_test_hooks`): at load it sends {"type":"test-drag-hook"}, and on
-# any drag event it sees, {"type":"test-saw-drag"}; neither is a launcher
-# message, so each is logged as ipc-dropped with its length.
+# `drag_test_hooks`; M5 T12: the bar's page has it too): at load it sends
+# {"type":"test-drag-hook"}, and on any drag event it sees,
+# {"type":"test-saw-drag"}; neither is a launcher or a bar message, so each
+# is logged as ipc-dropped with its page and its length.
 LAUNCHER_HOOK_LEN = len('{"type":"test-drag-hook"}')
+SAW_DRAG_LEN = len('{"type":"test-saw-drag"}')
+BAR_PAGE = "/index.html"
+
+
+def bar_never_saw_a_drag(ev, label):
+    """M5 T12: the bar takes drops natively, never its page: its drag
+    listener said it was there (once, at load), and never saw a drag."""
+    hook = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped" and e["detail"]["page"] == BAR_PAGE]
+    check(f"{label}: control: the bar's page has the test-hooks drag listener (it said so once at load)",
+          hook.count(LAUNCHER_HOOK_LEN) == 1, hook)
+    check(f"{label}: the bar's page never saw a drag event (the drops are taken natively, out of its sight)",
+          SAW_DRAG_LEN not in hook, hook)
 
 
 def dropped_file():
@@ -5543,6 +5557,7 @@ def scenario_outside_drops():
           n_launchers > 0 and hook.count(LAUNCHER_HOOK_LEN) == n_launchers, (hook, n_launchers))
     check("T4: no launcher's page ever saw a drag event (no other message from it was dropped)",
           [h for h in hook if h != LAUNCHER_HOOK_LEN] == [], hook)
+    bar_never_saw_a_drag(ev, "outside drops")
     print(f"     (reported, not checked) the source's dropEffect: on the page with a drop zone "
           f"{[effects.get(('page', k)) for k in item_ids]}, on the launcher {effects.get(('launcher', 'native'))}; "
           f"drag-refused by the launcher during its drop: "
@@ -7749,7 +7764,7 @@ def late_run(case):
         clicked = wait_server(lambda p: p == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
-            # Row e4, the pane's second row (as PANE_FIRST_ENTRY, one row of 40 px down).
+            # Row e4, the pane's second row (PANE_FIRST_ENTRY, 40 px down: inside it, see there).
             seen["t_select"] = time.time()
             xdo("mousemove", "--window", wid, PANE_FIRST_ENTRY[0], str(int(PANE_FIRST_ENTRY[1]) + 40), "click", "1")
             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4",
@@ -10514,6 +10529,7 @@ def scenario_bar_drops():
     check(f"{label}: the file holds the two rows, e4's page the dropped link's",
           shape == [("e2", [("page", "http://localhost:8080/bright")]), ("e4", [("page", "http://localhost:8080/bright")])],
           nav)
+    bar_never_saw_a_drag(ev, label)
 
 
 def new_on_bar(items):

@@ -466,7 +466,12 @@ A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
 drop from outside itself, here, natively, and still never shows it to its page: a drag
 offering addresses (`text/uri-list`: files, folders and links) or text is
 told it may copy, and its drop asks the source for its data here, as
-addresses if it offers them and otherwise as text. GTK delivers the data
+addresses if it offers them and otherwise as text. On the bar that is
+said of a file too, though the bar then takes no file (`ui::bar_drop`):
+what a drag offers before its drop is only the kinds of data it has, and
+a list of addresses can hold links as well as files, so only the data,
+asked for at the drop, says which; the drop's source is then told nothing
+was dropped. GTK delivers the data
 in `drag-data-received`, which this handler takes only for the drop it
 asked for and then ends, so WebKit's own handler, which would pass the
 data to the page, never runs; nothing else of WebKit's asks for data from
@@ -610,9 +615,9 @@ fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>) {
 }
 ```
 
-## Taking drops on the launcher
+## Taking drops on the launcher and the bar
 
-`take_drops` is how a view given `takes` is built: on Linux with no
+`take_drops` is how a view given `takes` (the launcher, the bar) is built: on Linux with no
 drag-and-drop handler of wry's. The guard above takes its drops, and
 wry's handler would only get in the way: it keeps the paths of any
 `text/uri-list` the view receives, the guard's own request included, and

@@ -698,10 +698,11 @@ pub fn normalize_input(input: &str) -> Option<String> {
 }
 ```
 
-A link dragged from one of the browser's web pages onto the launcher may
+A link dragged from one of the browser's web pages onto the launcher, or
+onto the address field (M5 T12), may
 not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
 the user into opening their own files, or content it made, with a typed
-address's standing. `page_may_hand` says whether a page may hand the launcher an
+address's standing. `page_may_hand` says whether a page may hand the launcher or the bar an
 address (one `normalize_input` gave, so its scheme is in lower case).
 Drops from outside the browser and typed addresses aren't asked.
 
