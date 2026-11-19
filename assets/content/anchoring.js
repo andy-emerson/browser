@@ -7,16 +7,26 @@
 // its scripts' objects, and it has no channel to the browser. The click
 // guard runs in every frame; the anchoring only in the top-level page.
 // Nothing here waits on a clock: it acts only in the engine's own callbacks
-// (events, a MutationObserver and a ResizeObserver).
+// (events, MutationObservers and a ResizeObserver).
 (() => {
   'use strict';
   const topLevel = window.top === window;
 
-  // Every listener is on the window, in the capture phase, so it runs
-  // before any listener of the page's. document.open() takes them away,
-  // and the engine then runs this script afresh for the rewritten
-  // document, so nothing here puts them back.
-  const listen = (type, fn) => window.addEventListener(type, fn, true);
+  // Every listener is in the capture phase, on the window (one on the
+  // document), so it runs before any listener of the page's. Each acts
+  // only on the engine's own events (trusted), never on one the page made
+  // (dispatchEvent), and only while this copy is the one running (the
+  // mark, below). document.open() takes them all away; the engine runs
+  // this script afresh in the rewritten document only if a script runs
+  // in it, so this copy puts them back itself (below, "A rewrite").
+  const installed = [];
+  const listen = (type, fn, target = window) => {
+    const f = (e) => {
+      if (e.isTrusted && window.untitledAnchoring === me) fn(e);
+    };
+    installed.push([target, type, f]);
+    target.addEventListener(type, f, true);
+  };
 
   // ---- The click guard (D135, D140), in every frame.
   // What the user does just happens; what the page does under a still
@@ -32,13 +42,13 @@
   // this one may have been moved or put under it since it stopped. A frame
   // starts away, since it can be put under a still pointer, and so does a
   // page the engine runs this script in again after document.open() (a
-  // mark on this world's window, which the rewrite keeps, says so). A
-  // top-level page that has just loaded can't know where the pointer
-  // stopped, so its first event stands in for the stop. The mark is this
-  // copy's own, so that a copy whose document was rewritten knows it is
-  // no longer the one running: the rewrite takes its listeners away, but
-  // not its observers of the document, which would otherwise anchor a
-  // second time.
+  // mark on this world's window, which the rewrite keeps, says so), and a
+  // copy that sees its document rewritten. A top-level page that has just
+  // loaded can't know where the pointer stopped, so its first event stands
+  // in for the stop. The mark is this copy's own, so that a copy whose
+  // document was rewritten, and then run afresh by the engine, knows it is
+  // no longer the one running: its listeners and observers then do
+  // nothing, so nothing is guarded or anchored twice.
   const me = {};
   const again = window.untitledAnchoring !== undefined;
   window.untitledAnchoring = me;
@@ -146,7 +156,6 @@
   // page had, and looks only at the event it was added for. A turn the
   // page cancels ends, unless its scroll is already going on.
   const start = (e, dx, dy) => {
-    if (!e.isTrusted) return;
     settle();
     if (!canScroll(e.target, dx, dy)) return;
     turn = true;
@@ -160,14 +169,13 @@
   listen('wheel', (e) => start(e, Math.sign(e.deltaX), Math.sign(e.deltaY)));
   let keying = false;
   listen('keydown', (e) => {
-    if (!e.isTrusted) return;
     keying = true;
     const keyed = keyTurn[e.key];
     if (keyed && !editing(e.target, e.key)) start(e, keyed[0], keyed[1]);
     else settle();
   });
   listen('keyup', (e) => {
-    if (!e.isTrusted || !keying) return;
+    if (!keying) return;
     keying = false;
     if (!turn) retake();
   });
@@ -207,7 +215,7 @@
   // a drag can make an ancestor). Anything else is stopped, its default
   // action (following a link, say) prevented and its activation spent. A
   // click from the keyboard (detail 0) and the page's own events (not
-  // trusted) are left alone.
+  // trusted, which no listener here acts on) are left alone.
   let pressed = false;
   const stop = (e) => {
     e.stopImmediatePropagation();
@@ -215,7 +223,6 @@
     spend();
   };
   const press = (e) => {
-    if (!e.isTrusted) return;
     if (e.type === 'pointerdown' || e.type === 'mousedown') {
       pressed = e.target === under && same();
       settle();
@@ -223,11 +230,38 @@
     if (e.target !== under || !same()) stop(e);
   };
   const click = (e) => {
-    if (!e.isTrusted || e.detail === 0) return;
+    if (e.detail === 0) return;
     if (!pressed || !same() || !(e.target === under || e.target.contains(under))) stop(e);
   };
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'contextmenu']) listen(type, press);
   for (const type of ['click', 'auxclick', 'dblclick']) listen(type, click);
+
+  // A rewrite: document.open() empties the document (a change of its
+  // children, which this observer sees once the page's script has run)
+  // and takes every listener away. If the engine then runs this script
+  // afresh (it does when a script runs in the new document), the new copy
+  // takes over by its mark. If it doesn't (the page builds the new
+  // document with DOM calls, or writes markup with no script in it), this
+  // copy goes on: it puts its listeners back (adding one that is still
+  // there does nothing, so a page that only replaced its root element
+  // loses nothing), and starts again away, as a new copy would, with
+  // nothing under the pointer, no turn and no press.
+  const rewrites = new MutationObserver((records) => {
+    if (window.untitledAnchoring !== me) {
+      rewrites.disconnect();
+      return;
+    }
+    if (!records.some((r) => r.removedNodes.length > 0)) return;
+    for (const [target, type, f] of installed) target.addEventListener(type, f, true);
+    away = true;
+    turn = false;
+    reached = false;
+    scrolling = false;
+    keying = false;
+    pressed = false;
+    take(null);
+  });
+  rewrites.observe(document, { childList: true });
 
   // ---- Anchoring, in the top-level page only (D127, D132; the Human's
   // ruling of 2026-11-19, which replaces D158's reliance on the engine's
