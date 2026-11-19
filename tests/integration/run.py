@@ -1231,88 +1231,177 @@ def scenario_dialogs():
 DR_MID, DR_EDGE = (600, 420), (100, 120)  # a full-width page's middle (where the alert is drawn) and its corner
 
 
+DIALOG_PAGE = "https://public.test:8443/dialogs?kind=alert"
+
+
 def scenario_dialog_reload():
     """M5 T7, for T17 (dialogs end when you navigate; D159's intent, the
-    Human, 2026-11-19): on Linux, Reload while the page's alert is showing.
-    WebKitGTK draws the alert itself, over the page, while the page's
-    script waits in `alert()`. On macOS the reload waited behind the alert
-    until it was answered. The claim checked here is the one T17 makes for
-    every system: the navigation never waits behind a dialog. Reload, sent
-    with the alert unanswered, commits and loads the page again, and the
-    alert is gone. If it fails because the reload doesn't come, the
-    scenario then answers the alert (Return) and reports whether the
-    reload came after that: the reload waited behind the alert, as on
-    macOS.
+    Human, 2026-11-19): the focused page's navigations while its alert is
+    showing. WebKitGTK draws the alert itself, over the page, while the
+    page's script waits in `alert()`. Before T17 a reload waited behind the
+    alert until it was answered, on Linux and on macOS. The claim checked
+    here is the one T17 makes for every system: Reload, Back and a typed
+    address never wait behind a dialog: each, sent with the alert
+    unanswered, commits and loads a page, and the alert is gone, answered
+    (the page reports `alert()` returned). If one fails because the load
+    doesn't come, the scenario then answers the alert (Return) and reports
+    whether the load came after that: it waited behind the alert. And Stop
+    doesn't end the alert: the page stays, so its dialog stays.
 
-    One page row (e2: e1, /dialogs?kind=alert, one colour, which shows an
-    alert on a click). The alert is seen on the screen (the page's middle
-    unlike its corner) and the page's click reached the server first."""
-    reset_server_log()
-    data = WORK / f"dialog-reload-{time.time_ns()}"
-    url = "https://public.test:8443/dialogs?kind=alert"
-    write_rows(data, [("e2", ("e1", url, "page"), None)])
-    seen = {}
+    Each is its own run, on one page row (e2: e1, /dialogs?kind=alert, one
+    colour, which shows an alert on a click). Back's run first goes from
+    that page to /dialogs?kind=alert&n=2 (typed, no alert), so it has a page
+    to go back to. The alert is seen on the screen (the page's middle unlike
+    its corner) and the page's click reached the server first."""
+    to = f"{DIALOG_PAGE}&n=2"
+    dialog_nav_run("reload", {"type": "reload"}, DIALOG_PAGE)
+    dialog_nav_run("back", {"type": "back"}, DIALOG_PAGE, first=to)
+    dialog_nav_run("a typed address", {"type": "navigate", "input": to}, to)
+    dialog_stop_run()
 
-    def drive(st):
-        sel = handled(st, "pane", {"type": "select", "row": "e2"})
-        wid = window_id()
-        if not sel or not wid or not logged(loaded("e1"), "the page to load", after=sel["t"]):
-            return
-        points = [DR_MID, DR_EDGE]
-        seen["before"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
-                               "the page drawn (one colour)")
+
+def dialog_alert_shown(st, seen, first=None):
+    """The common start of a dialog-reload run: the row selected, the page
+    loaded (and, with `first`, then gone on to that address, typed), and
+    the page's alert drawn over it after a click. Returns the window's id,
+    or None if any step didn't happen (the controls then fail)."""
+    sel = handled(st, "pane", {"type": "select", "row": "e2"})
+    wid = window_id()
+    if not sel or not wid or not logged(loaded("e1"), "the page to load", after=sel["t"]):
+        return None
+    if first:
         t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
-        xdo("mousemove", "--window", wid, *map(str, DR_EDGE))
-        if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=alert"), "the page's click", after=t):
-            return
-        seen["during"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] != v[1],
-                               "the alert drawn over the page")
-        screenshot("dialog-reload-alert")
-        if not seen["during"] or seen["during"][0] == seen["during"][1]:
-            return
-        t = seen["t"] = time.time()
-        if not handled(st, "bar", {"type": "reload"}):
-            return
-        seen["reloaded"] = logged(loaded("e1"), "the page loaded again, the alert unanswered", after=t)
-        if seen["reloaded"]:
-            seen["after"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
-                                  "the alert gone, the page drawn again")
-            return
-        screenshot("dialog-reload-waiting")
-        seen["still"] = window_pixels(wid, points)
-        seen["answered"] = time.time()
-        xdo("key", "Return")
-        seen["late"] = logged(loaded("e1"), "the page loaded again, once the alert was answered",
-                              after=seen["answered"])
-    log = steps_run(None, drive, data_dir=data)
-    ev = events(log)
-    t = seen.get("t")
+        if not handled(st, "bar", {"type": "navigate", "input": first}) or not finished(first, after=t):
+            return None
+    points = [DR_MID, DR_EDGE]
+    seen["before"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
+                           "the page drawn (one colour)")
+    t = time.time()
+    xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+    xdo("mousemove", "--window", wid, *map(str, DR_EDGE))
+    if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=alert"), "the page's click", after=t):
+        return None
+    seen["during"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] != v[1],
+                           "the alert drawn over the page")
+    if not seen["during"] or seen["during"][0] == seen["during"][1]:
+        return None
+    return wid
+
+
+def dialog_controls(label, seen):
     during = seen.get("during") or [None, None]
-    after = seen.get("after") or [None, None]
-    srv = server_log()
-    label = "dialog reload"
     check(f"{label}: control: the page was drawn, one colour", seen.get("before") == [GREEN, GREEN],
           seen.get("before"))
     check(f"{label}: control: the alert was drawn over the page (its middle unlike its corner)",
           during[0] is not None and during[0] != during[1], during)
-    check(f"{label}: control: Reload reached the browser with the alert showing", t is not None, seen)
+
+
+def dialog_nav_run(what, message, lands, first=None):
+    """One run: the navigation `message` sent from the bar with the alert
+    showing, which should load `lands` in the page at once."""
+    reset_server_log()
+    data = WORK / f"dialog-reload-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", DIALOG_PAGE, "page"), None)])
+    seen = {}
+    points = [DR_MID, DR_EDGE]
+
+    def drive(st):
+        wid = dialog_alert_shown(st, seen, first)
+        if not wid:
+            return
+        screenshot(f"dialog-reload-{what.split()[-1]}-alert")
+        t = seen["t"] = time.time()
+        if not handled(st, "bar", message):
+            return
+        seen["landed"] = logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == lands,
+                                f"{lands} loaded, the alert unanswered", after=t)
+        if seen["landed"]:
+            seen["after"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
+                                  "the alert gone, the page drawn again")
+            return
+        screenshot(f"dialog-reload-{what.split()[-1]}-waiting")
+        seen["still"] = window_pixels(wid, points)
+        seen["answered"] = time.time()
+        xdo("key", "Return")
+        seen["late"] = logged(loaded("e1"), "the page loaded, once the alert was answered",
+                              after=seen["answered"])
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    after = seen.get("after") or [None, None]
+    srv = server_log()
+    label = f"dialog reload: {what}"
+    dialog_controls(label, seen)
+    check(f"{label}: control: it reached the browser with the alert showing", t is not None, seen)
     commits = [e["t"] for e in ev if t and e["event"] == "page-load" and e["detail"]["started"]
                and e["detail"]["entry"] == "e1" and e["t"] >= t]
     answered = seen.get("answered")
-    check(f"{label}: Reload under an alert doesn't wait behind it: the page commits again before the alert is "
-          "answered", bool(commits) and (answered is None or commits[0] < answered),
+    check(f"{label} under an alert doesn't wait behind it: the page commits before the alert is "
+          "answered by the user", bool(commits) and (answered is None or commits[0] < answered),
           (commits, answered))
-    check(f"{label}: ... and loads again, with the alert gone (the page one colour again)",
-          bool(seen.get("reloaded")) and after == [GREEN, GREEN], (seen.get("reloaded"), after))
-    asked = [e["t"] for e in srv if t and e["path"] == "/dialogs?kind=alert" and e["t"] >= t]
-    reports = [e["path"] for e in srv if t and e["path"].startswith("/report/dialog?") and e["t"] >= t]
-    print(f"     (reported, not checked) after Reload: the page asked for again at "
+    check(f"{label}: ... and loads {lands}, with the alert gone (the page one colour again)",
+          bool(seen.get("landed")) and after == [GREEN, GREEN], (seen.get("landed"), after))
+    reports = [e for e in srv if t and e["path"].startswith("/report/dialog?") and e["t"] >= t]
+    check(f"{label}: ... the alert answered, once (the page reported alert() returned)",
+          [e["path"] for e in reports] == ["/report/dialog?kind=alert&r=undefined"]
+          and (answered is None or reports[0]["t"] < answered), (reports, answered))
+    asked = [e["t"] for e in srv if t and e["path"].startswith("/dialogs?kind=alert") and e["t"] >= t]
+    print(f"     (reported, not checked) after {what}: the page asked for at "
           f"{[round(a - t, 2) for a in asked] if t else None} s, the commits at "
           f"{[round(c - t, 2) for c in commits] if t else None} s; the alert answered by the scenario at "
           f"{round(answered - t, 2) if answered and t else None} s (None: not needed); the screen while waiting "
-          f"{seen.get('still')}; the reload after the answer {'came' if seen.get('late') else 'did not come'}"
-          f"{'' if answered else ' (not reached)'}; the alert's own report {reports}")
+          f"{seen.get('still')}; the load after the answer {'came' if seen.get('late') else 'did not come'}"
+          f"{'' if answered else ' (not reached)'}")
+
+
+DIALOG_STOP_WATCH = 2.0   # s: see dialog_stop_run
+
+
+def dialog_stop_run():
+    """Stop with the alert showing leaves the alert: the page stays, so its
+    dialog stays (D159). That nothing ends it is a check that something
+    never happens, so the run watches DIALOG_STOP_WATCH s after Stop is
+    handled (watch_on): after Reload, Back or a typed address the alert's
+    report reached the server within 0.1 s of the message being handled
+    (this scenario's own report, M5 T17), so 2 s is twenty times that. Then
+    the scenario answers it (Return) and the page reports that it returned."""
+    reset_server_log()
+    data = WORK / f"dialog-reload-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", DIALOG_PAGE, "page"), None)])
+    seen = {}
+    points = [DR_MID, DR_EDGE]
+
+    def drive(st):
+        wid = dialog_alert_shown(st, seen)
+        if not wid:
+            return
+        t = seen["t"] = time.time()
+        stopped = handled(st, "bar", {"type": "stop"})
+        if not stopped:
+            return
+        watch_on(stopped["t"], DIALOG_STOP_WATCH)
+        seen["watched"] = time.time()
+        seen["still"] = window_pixels(wid, points)
+        screenshot("dialog-reload-stop")
+        seen["answered"] = time.time()
+        xdo("key", "Return")
+        seen["report"] = wait_server(lambda p: p.startswith("/report/dialog?"), "the alert's answer reported",
+                                     after=seen["answered"])
+    steps_run(None, drive, data_dir=data)
+    t = seen.get("t")
+    still = seen.get("still") or [None, None]
+    srv = server_log()
+    label = "dialog reload: stop"
+    dialog_controls(label, seen)
+    check(f"{label}: control: Stop reached the browser with the alert showing", seen.get("watched") is not None,
+          seen)
+    reports = [e for e in srv if t and e["path"].startswith("/report/dialog?") and e["t"] >= t]
+    answered = seen.get("answered")
+    check(f"{label}: Stop under an alert leaves it: still drawn {DIALOG_STOP_WATCH} s later",
+          still[0] is not None and still[0] != still[1], still)
+    check(f"{label}: ... and unanswered until the user answers it (then answered once)",
+          answered is not None and [e["path"] for e in reports] == ["/report/dialog?kind=alert&r=undefined"]
+          and reports[0]["t"] >= answered, (reports, answered))
 
 
 # ------------------------------------------- requests (D9, D20, D60; B11)

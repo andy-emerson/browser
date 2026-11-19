@@ -279,7 +279,9 @@ fetch('/report/opener-check?' + new URLSearchParams({
     # reports the click and, during the click, shows that dialog and reports what it
     # returned once it is answered, as
     # /report/dialog?kind=..&r=<the result: "undefined" for alert, "true" or
-    # "false" for confirm, the text or "null" for prompt>. With &on=load it
+    # "false" for confirm, the text or "null" for prompt>; that report is a
+    # keepalive fetch, so it outlives a Stop or a navigation that waited
+    # for the answer (M5 T17). With &on=load it
     # shows the dialog as the page loads instead, with no click.
     "/dialogs": """<!doctype html><title>dialogs</title>
 <style>html, body { margin: 0; height: 100%; background: #0c0; }
@@ -290,7 +292,7 @@ const q = new URLSearchParams(location.search);
 const kind = q.get('kind');
 const ask = () => {
   const r = kind === 'alert' ? alert('ub-alert') : kind === 'confirm' ? confirm('ub-confirm') : prompt('ub-prompt', '');
-  fetch('/report/dialog?' + new URLSearchParams({ kind, r: String(r) }));
+  fetch('/report/dialog?' + new URLSearchParams({ kind, r: String(r) }), { keepalive: true });
 };
 document.getElementById('b').addEventListener('click', () => {
   fetch('/report/dialog-clicked?' + new URLSearchParams({ kind }), { keepalive: true });
