@@ -229,7 +229,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
       set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
       set(r.pause, "hidden", !(item.state === "running" && list.pause));
       set(r.resume, "hidden", !(item.state === "paused" && list.pause));
-      set(r.cancel, "hidden", !((item.state === "running" || item.state === "paused") && list.cancel));
+      set(r.cancel, "hidden", !(item.state === "running" || item.state === "paused"));
       if (ol.children[i] !== r.li) ol.insertBefore(r.li, ol.children[i] ?? null);
     });
     $("list").querySelector(".empty").hidden = list.items.length > 0;

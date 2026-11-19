@@ -24,7 +24,8 @@ platform (D49). Each platform's document takes these in this order:
   isolated world (D127);
 - which view was **clicked**, keeping the **focus** on one view, and
   refusing **drags** from outside a trusted view, or taking them natively
-  on the launcher;
+  on the launcher, and watching **drops** on a page (D97, D144) as the view
+  is built;
 - the **content rules**: compiling the local-network guard's
   content-blocking rules (see `viewer.md`) and attaching them to a
   content view; compiling the block lists' rules into a store, loading
@@ -42,7 +43,7 @@ platform (D49). Each platform's document takes these in this order:
   (D94, D101);
 - a page's **dialogs** (alert, confirm, prompt, the HTTP sign-in box),
   where the engine leaves them to the app, drawn inside the page's view
-  (D152), and given the keyboard in the page's place (`focus_dialog`);
+  (D152), and given the keyboard in the page's place (`focus`);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -68,7 +69,7 @@ Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
-`ContentRules` (with its `apply`, `add_to` and `remove_from`), `OPENER_GOVERNS`, `RuleStore`, `rule_store`, `compile_content_rules`,
+`ContentRules` (with its `add_to` and `remove_from`), `OPENER_GOVERNS`, `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `harden_content_view`,
 `on_close` and `CloseWatch`,
@@ -76,7 +77,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_CANCEL` and `CAN_PAUSE`, `is_loading`, `focus_dialog`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -312,7 +313,9 @@ message handler or a custom scheme, or if a bridge is made anywhere else.
 So every setting a content view's builder is given stays in the body of
 `build_content_view` itself, where that test reads it, except the download
 hooks, which differ by platform (`wrapper::download_hooks`), and which it
-reads there. The handlers' own
+reads there, and what the platform's `build_content` adds (on macOS, the
+opener's configuration and wry's drag-and-drop handler, which marks a
+drop), which it reads too. The handlers' own
 work doesn't: it lives in `open_new_window`,
 `pass_title` and `record_page_load`, and the bridge's
 in `deliver`. The test follows the calls: it reads `build_content_view`,
@@ -477,8 +480,7 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
     let me = to.clone();
     let dropped = to.clone();
     let takes: Drops = Rc::new(move |items, from_view| dropped.send(ViewEvent::Dropped { items, from_view }));
-    let setup = Some(launcher_test_hooks().to_string()).filter(|s| !s.is_empty());
-    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), setup, Some(takes), move |raw| {
+    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), launcher_test_hooks(), Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
     })?;
     report_clicks(&view, to);
@@ -495,15 +497,18 @@ is a launcher message, so each is dropped and logged (`ipc-dropped`, with
 its length, `deliver` above). A plain build has no setup script.
 
 ```rust
-fn launcher_test_hooks() -> &'static str {
+fn launcher_test_hooks() -> Option<String> {
     #[cfg(feature = "test-hooks")]
-    return r#"(() => {
+    return Some(
+        r#"(() => {
   const send = (type) => window.ipc.postMessage(JSON.stringify({ type }));
   for (const ev of ["dragenter", "dragover", "drop"]) document.addEventListener(ev, () => send("test-saw-drag"), true);
   send("test-drag-hook");
-})();"#;
+})();"#
+            .to_string(),
+    );
     #[cfg(not(feature = "test-hooks"))]
-    return "";
+    return None;
 }
 ```
 
@@ -664,13 +669,15 @@ then leaves the decision to WebKit's default, which allows it.
 
 Then the platform builds the view (`wrapper::build_content`), with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
-below), and what to
+below), the navigator, in which the platform marks an address dropped on
+the page (below), how a download chosen from the link menu is judged,
+which only macOS needs: as a navigation is (`allowed`, below),
+and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
 in the navigator (`ui.md`). The platform also gives the view the anchoring
-script, in an isolated world (below). On macOS a download chosen from the
-link menu is judged as a navigation is (`allowed`, below). Last, clicks on
-the view are reported.
+script, in an isolated world (below). Last, clicks on the view are
+reported.
 
 ```rust
 pub fn build_content_view(
@@ -692,20 +699,19 @@ pub fn build_content_view(
             move |url| judge(&judged, &nav, url)
         });
     let builder = crate::wrapper::download_hooks(builder, downloads);
-    #[cfg(target_os = "macos")]
-    let builder = builder.with_drag_drop_handler(watch_drop(&nav));
-    let drops = nav.clone();
-    let failed = to.clone();
-    let view = crate::wrapper::build_content(container, builder, downloads, opener, move || {
-        testlog::event!("main-load-failed", { "entry": failed.key.page });
-        nav.borrow_mut().cancel();
-    })?;
-    crate::wrapper::watch_drops(&view, drops);
-    #[cfg(target_os = "macos")]
-    crate::wrapper::judge_menu_downloads(&view, {
-        let to = to.clone();
-        move |url| allowed(&to, url)
-    });
+    let (menu, failed, marks) = (to.clone(), to.clone(), nav.clone());
+    let view = crate::wrapper::build_content(
+        container,
+        builder,
+        downloads,
+        opener,
+        marks,
+        move |url| allowed(&menu, url),
+        move || {
+            testlog::event!("main-load-failed", { "entry": failed.key.page });
+            nav.borrow_mut().cancel();
+        },
+    )?;
     report_clicks(&view, to);
     Ok(view)
 }
@@ -714,29 +720,9 @@ pub fn build_content_view(
 A drop on a web page works only on an element that takes it (D97, D144):
 a navigation of the view to exactly the address dropped is refused, once,
 and other navigations leave the mark (`ViewNavigator::refuses_drop`, in
-`judge` below). The platform
-marks that address. On Linux `wrapper::watch_drops` does, from the drop's
-own data, and ends the mark when the view gets a mouse button or a key. On
-macOS wry's drag-and-drop handler is the only place a drop is seen, and it
-gives only file paths: `watch_drop` marks the first one's `file:` URL, and
-returns `false`, so the drop goes on to WebKit and the page as before. So
-on macOS a dropped link isn't marked, and no press or key ends a mark (the
-user's own navigation still does). All of the macOS part is unchecked on a Mac.
-
-```rust
-#[cfg(target_os = "macos")]
-fn watch_drop(nav: &Rc<RefCell<ViewNavigator>>) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
-    let nav = nav.clone();
-    move |event| {
-        if let wry::DragDropEvent::Drop { paths, .. } = event {
-            if let Some(url) = paths.first().and_then(|p| url::Url::from_file_path(p).ok()) {
-                nav.borrow_mut().dropped(url.as_str());
-            }
-        }
-        false
-    }
-}
-```
+`judge` below). The platform marks that address, in the navigator
+`build_content` is given, each in its own way (`linux.md` and `macos.md`,
+"Watching drops on a page").
 
 A page opens a new page only on the user's click: WebKit refuses one asked
 for without the user's action before any handler hears of it (D20). One it
@@ -879,11 +865,24 @@ fn fitted(name: &str, suffix: &str, whole: &str) -> String {
         Some(i) if i > 0 && fixed + (name.len() - i) < MAX_NAME => name.split_at(i),
         _ => (name, ""),
     };
-    let mut end = (MAX_NAME - fixed - ext.len()).min(stem.len());
-    while !stem.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = stem.floor_char_boundary(MAX_NAME - fixed - ext.len());
     format!("{}{MARK}{suffix}{ext}", &stem[..end])
+}
+```
+
+A download's response promises the file's length only when its bytes are
+the file's: with no `Content-Encoding`, or one that is empty or
+`identity`. With any other (gzip, say) the length is that of the encoded
+bytes, while WebKit writes the decoded ones, so no total is shown and the
+download ends as WebKit says (D128). `plain_encoding` is that rule, given
+the response's `Content-Encoding` if it has one, for both platforms.
+
+```rust
+pub fn plain_encoding(encoding: Option<&str>) -> bool {
+    encoding.is_none_or(|e| {
+        let e = e.trim();
+        e.is_empty() || e.eq_ignore_ascii_case("identity")
+    })
 }
 ```
 
@@ -936,9 +935,9 @@ may go ahead. A refusal is also sent to the event loop with its reason, so
 the bar can say why the page didn't go where it tried to. Besides every
 navigation (`judge`), on macOS it judges a download chosen from the link
 menu, which is no navigation, so that the menu is no way around the
-policy (`wrapper::judge_menu_downloads`, `macos.md`, "Downloading from the
-link menu"): a refused one isn't downloaded, and the bar says why, as for
-a refused click.
+policy (given to `wrapper::build_content`; `macos.md`, "Downloading from
+the link menu"): a refused one isn't downloaded, and the bar says why, as
+for a refused click.
 
 ```rust
 fn allowed(to: &ViewSender, url: String) -> bool {
@@ -1190,23 +1189,6 @@ view's key, so `main.rs` can move the focus to it (D38).
 fn report_clicks(view: &WebView, to: &ViewSender) {
     let to = to.clone();
     crate::wrapper::on_click(view, move || to.send(ViewEvent::Clicked));
-}
-```
-
-### Focusing a view
-
-`focus` gives a view the keyboard. Where a dialog of ours shows over the
-page, the dialog takes it instead, and the view is never given it, so the
-page sees no focus and blur (`focus_dialog`, macOS only; on Linux WebKitGTK
-draws its own dialogs, and `focus_dialog` always answers false). wry's
-`focus` returns a result but never an error (wry 0.57.1), so it is
-dropped, as `main.rs` did.
-
-```rust
-pub fn focus(view: &WebView) {
-    if !crate::wrapper::focus_dialog(view) {
-        let _ = view.focus();
-    }
 }
 ```
 

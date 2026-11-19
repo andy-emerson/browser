@@ -1367,9 +1367,10 @@ built by `wrapper::build_content_view`. Before it loads anything it is
 hardened (`wrapper::harden_content_view`) and given the content rules: the
 local-network guard's, and, while the browser is untrusted, the block
 lists' in force (D154; "Block lists"), which only a newer set of lists
-replaces (`refresh_blocking`); a view the rules can't be applied to is not
-used. `content_view` returns the view with the rule store that governs it
-(`Maker::store_for`). Content views are built by
+replaces (`refresh_blocking`). The guard's go to the view's own rule store
+(`wrapper::rule_store`), as the lists' go to the store that governs it; a
+view with no rule store of its own is not used. `content_view` returns the
+view with the rule store that governs it (`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations.
 
@@ -1422,17 +1423,15 @@ impl Maker {
         };
         wrapper::harden_content_view(&view);
         mock_capture(&view);
-        if let Err(e) = self.rules.apply(&view) {
-            open_failed(id, "content rules failed to apply", e);
-            return None;
-        }
-        let store = match self.store_for(&view, opener.map(|(o, _)| o)) {
-            Ok(store) => store,
+        let own = match wrapper::rule_store(&view) {
+            Ok(own) => own,
             Err(e) => {
-                open_failed(id, "the block lists' rules failed to apply", e);
+                open_failed(id, "content rules failed to apply", e);
                 return None;
             }
         };
+        self.rules.add_to(&own);
+        let store = self.store_for(own, opener.map(|(o, _)| o));
         self.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
         Some((view, store))
     }
@@ -1987,14 +1986,14 @@ fn update_bar(bar: &WebView, script: &str, seq: u64) {
 ```
 
 `push_downloads` sends the bar the downloads list's state
-(`ui::DownloadList::state`), with whether the platform can cancel a
-download (`wrapper::CAN_CANCEL`) and pause and resume one
-(`wrapper::CAN_PAUSE`), and logs it as `downloads`.
+(`ui::DownloadList::state`), with whether the platform can pause and
+resume a download (`wrapper::CAN_PAUSE`; every platform can cancel one),
+and logs it as `downloads`.
 
 ```rust
 impl Browser {
     fn push_downloads(&self) {
-        let state = self.ui.downloads.state(wrapper::CAN_CANCEL, wrapper::CAN_PAUSE);
+        let state = self.ui.downloads.state(wrapper::CAN_PAUSE);
         testlog::event!("downloads", state);
         if let Ok(json) = serde_json::to_string(&state) {
             let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));
@@ -2451,28 +2450,27 @@ struct Store {
 }
 ```
 
-`store_for` is the store that governs a view just made: its opener's, by
-the opener's page id, where the opener governs; otherwise a new one, the
-view's own, given the lists' rules a view made now takes (`blocking`), and
-kept, weakly, in `stores`.
+`store_for` is the store that governs a view just made, given the view's
+own rule store, `own`: its opener's, by the opener's page id, where the
+opener governs; otherwise a new one, the view's own, given the lists'
+rules a view made now takes (`blocking`), and kept, weakly, in `stores`.
 
 ```rust
 impl Maker {
-    fn store_for(&self, view: &WebView, opener: Option<&str>) -> Result<Rc<Store>, String> {
+    fn store_for(&self, own: wrapper::RuleStore, opener: Option<&str>) -> Rc<Store> {
         let governed = opener
             .filter(|_| wrapper::OPENER_GOVERNS)
             .and_then(|o| self.governing.borrow().get(o).and_then(std::rc::Weak::upgrade));
         if let Some(store) = governed {
-            return Ok(store);
+            return store;
         }
-        let rules = wrapper::rule_store(view)?;
         let lists = self.blocking();
         if let Some(lists) = &lists {
-            lists.add_to(&rules);
+            lists.add_to(&own);
         }
-        let store = Rc::new(Store { rules, lists: RefCell::new(lists) });
+        let store = Rc::new(Store { rules: own, lists: RefCell::new(lists) });
         self.stores.borrow_mut().push(Rc::downgrade(&store));
-        Ok(store)
+        store
     }
 }
 ```
