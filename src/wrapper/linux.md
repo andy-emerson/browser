@@ -2430,7 +2430,12 @@ impl Dialogs {
 
 `withdraw` takes down the sign-in box of a request WebKit has cancelled
 itself, and forgets it: WebKit has answered it, and answering it again
-would complete its challenge twice.
+would complete its challenge twice. WebKit holds, and so cancels, only the
+view's newest request (`priv->authenticationRequest`, replaced by each new
+one): an older one still asked, say a second protected image's while the
+first's box shows, is cancelled by no one but the browser, at the failed
+load (`end_dialogs(Gone::Load)`; the `dialog-box` scenario's two sign-ins,
+which fail with that ending taken out).
 
 ```rust
 impl Dialogs {
