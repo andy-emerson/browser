@@ -415,14 +415,21 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 Keys go only to the focused view (D38). `main.rs` calls `set_focusable` on
 every page's view, `on` for the focused one only, and then gives that one
 the keyboard. A view with `can-focus` off can't take the keyboard, so GTK
-never moves it to another page (spike T2). The container also remembers the
+never moves it to another page (spike T2). A content view with a dialog's
+panel over it can't take the keyboard either, focused or not, so no key
+reaches the page under a box, by Tab or otherwise: its `Dialogs` keeps what
+`main.rs` asked for and applies it only once the panel has gone
+(`Dialogs::set_focusable`, under "Dialogs"). The container also remembers the
 focused view, weakly, so a dropped view is forgotten.
 
 ```rust
 impl Container {
     pub fn set_focusable(&self, view: &WebView, on: bool) {
+        match dialogs_of(&view.webview()) {
+            Some(dialogs) => dialogs.set_focusable(on),
+            None => view.webview().set_can_focus(on),
+        }
         let webview: gtk::Widget = view.webview().upcast();
-        webview.set_can_focus(on);
         let mut focused = self.focused.borrow_mut();
         if on {
             *focused = Some(webview.downgrade());
@@ -1686,8 +1693,10 @@ fn is_sign_in(request: &webkit2gtk::AuthenticationRequest) -> bool {
 handlers hold the `Dialogs`), the container it is in, where it was last
 placed (`at`, the `Fixed`'s coordinates and the view's size), the dialogs
 in the order they were asked, the panel while any is queued, the shown
-dialog's widgets, and the view's click handler (`on_click`), which a press
-on the panel calls as a press on the page would. The first dialog is
+dialog's widgets, the view's click handler (`on_click`), which a press
+on the panel calls as a press on the page would, and whether `main.rs`
+wants the view able to take the keyboard (`focusable`; it can only while
+no panel is over it). The first dialog is
 shown, the rest wait behind it: WebKit asks one page dialog at a time
 (the page's process waits in it), but a sign-in box can come while one
 shows, or another sign-in.
@@ -1701,6 +1710,7 @@ struct Dialogs {
     panel: RefCell<Option<gtk::Layout>>,
     shown: RefCell<Option<Shown>>,
     clicked: RefCell<Option<Rc<dyn Fn()>>>,
+    focusable: Cell<bool>,
 }
 ```
 
@@ -1767,6 +1777,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed) {
         panel: RefCell::new(None),
         shown: RefCell::new(None),
         clicked: RefCell::new(None),
+        focusable: Cell::new(webview.can_focus()),
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(&webview), dialogs.clone()));
     style_dialogs();
@@ -1940,7 +1951,12 @@ impl Dialogs {
 ```
 
 `panel` is the view's panel, made if there is none: put in the container
-where the view was last placed, at its size, and shown. A panel made after
+where the view was last placed, at its size, and shown. The view can't
+take the keyboard while the panel is over it (`can-focus` off): Tab from
+the bar, or the page's own `focus()`, would otherwise give the page the
+keys under the box. GTK leaves the keyboard where it is when `can-focus`
+goes off, so a view that has it keeps it until the dialog takes it
+(`push`, `take_focus`). A panel made after
 the view is above it: GTK stacks a window made later over its siblings.
 
 ```rust
@@ -1950,6 +1966,9 @@ impl Dialogs {
             return panel.clone();
         }
         let panel = new_panel(self);
+        if let Some(webview) = self.webview.upgrade() {
+            webview.set_can_focus(false);
+        }
         let (x, y, width, height) = self.at.get();
         panel.set_size_request(width, height);
         self.fixed.put(&panel, x, y);
@@ -1971,7 +1990,7 @@ impl Dialogs {
     fn push(self: &Rc<Self>, asked: Asked) {
         crate::testlog::event!("dialog-asked", { "kind": asked.kind });
         self.queue.borrow_mut().push_back(asked);
-        let focused = self.webview.upgrade().is_some_and(|w| w.is_focus());
+        let focused = self.webview.upgrade().is_some_and(|w| w.is_focus()) || self.holds_focus();
         self.settle(focused);
     }
 }
@@ -1988,6 +2007,21 @@ impl Dialogs {
         self.fixed.move_(&panel, x, y);
         panel.set_size_request(width, height);
         self.centre();
+    }
+}
+```
+
+`set_focusable` is `Container::set_focusable`'s for a content view: it
+keeps what `main.rs` wants, and lets the view take the keyboard only while
+no panel is over it.
+
+```rust
+impl Dialogs {
+    fn set_focusable(&self, on: bool) {
+        self.focusable.set(on);
+        if let Some(webview) = self.webview.upgrade() {
+            webview.set_can_focus(on && self.panel.borrow().is_none());
+        }
     }
 }
 ```
@@ -2117,7 +2151,8 @@ impl Dialogs {
 }
 ```
 
-`close` takes the panel off the container, and gives the keyboard back to
+`close` takes the panel off the container, lets the view take the
+keyboard again if `main.rs` wants it to, and gives the keyboard back to
 the page if the panel had it (`focused`, read before anything was taken
 down).
 
@@ -2126,7 +2161,9 @@ impl Dialogs {
     fn close(&self, focused: bool) {
         let Some(panel) = self.panel.borrow_mut().take() else { return };
         self.fixed.remove(&panel);
-        if let (true, Some(webview)) = (focused, self.webview.upgrade()) {
+        let Some(webview) = self.webview.upgrade() else { return };
+        webview.set_can_focus(self.focusable.get());
+        if focused {
             webview.grab_focus();
         }
     }
