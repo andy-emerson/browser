@@ -46,7 +46,7 @@ use objc2_foundation::{
 };
 use objc2_foundation::{
     NSSize, NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
-    NSURLCredential, NSURLCredentialPersistence, NSURLProtectionSpace, NSURLSessionAuthChallengeDisposition,
+    NSURLAuthenticationMethodNTLM, NSURLCredential, NSURLCredentialPersistence, NSURLProtectionSpace, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSDragOperation, NSEvent, NSFocusRingType, NSFont,
@@ -2103,7 +2103,7 @@ impl FrontDelegate {
 ## Dialogs
 
 D152: on macOS WebKit leaves a page's `alert`, `confirm` and `prompt`, and
-the HTTP sign-in box (a Basic or Digest challenge), to the app, and wry
+the HTTP sign-in box (a Basic, Digest or NTLM challenge), to the app, and wry
 draws none of them (B49). So the front piece (under "In front of wry's
 delegates") has them drawn inside the page's own view, as WebKitGTK draws
 them on Linux: a panel of our own (`DialogPanel`) is laid over the page's
@@ -3283,11 +3283,21 @@ fn text_field(mtm: MainThreadMarker, panel: &DialogPanel, spec: &FieldSpec) -> R
 ### The sign-in box
 
 The sign-in box is drawn only for the challenges a person answers with a
-name and password: HTTP Basic and Digest. Every other challenge, the
-server's certificate (server trust) and a client certificate among them,
+name and password: HTTP Basic and Digest, and NTLM (B60), for which
+Foundation takes a name and password as for the others (a credential made
+with `credentialWithUser:password:persistence:`; Apple's documentation of
+`NSURLAuthenticationMethodNTLM`). WebKitGTK shows its box for NTLM too
+(libsoup asks its app for a name and password). Negotiate (Kerberos) gets
+no box, on either system: it is the system's own sign-in, from the
+tickets the user already holds, which Foundation's default handling uses
+(as libsoup does with GSSAPI on Linux); a server that offers NTLM or
+Basic beside it, as most do, asks for that next, which gets the box.
+Every other challenge, the server's certificate (server trust) and a
+client certificate among them, and Negotiate,
 is answered `PerformDefaultHandling`, which is what WebKit does by itself
 when its delegate doesn't answer challenges at all, so those are handled
-exactly as without the front. A sign-in box says the server's realm (its
+exactly as without the front. Unchecked on a Mac: an NTLM server's box
+and sign-in, and Negotiate with and without a ticket. A sign-in box says the server's realm (its
 own name for what is behind the box), under the heading. A name WebKit
 proposes (from an earlier try) is filled in. A wrong password is answered
 by the server with another challenge, which WebKit brings here again.
@@ -3295,7 +3305,8 @@ by the server with another challenge, which WebKit brings here again.
 ```rust
 fn is_sign_in(challenge: &NSURLAuthenticationChallenge) -> bool {
     let method = challenge.protectionSpace().authenticationMethod();
-    let methods = unsafe { [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest] };
+    let methods =
+        unsafe { [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM] };
     methods.iter().any(|m| method.isEqualToString(m))
 }
 ```
