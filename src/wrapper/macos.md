@@ -209,7 +209,7 @@ pub fn build_content(
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
     let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
-    let builder = builder.with_drag_drop_handler(watch_drop(nav.clone(), built.clone()));
+    let builder = builder.with_drag_drop_handler(watch_drop(nav, built.clone()));
     let builder = match opener {
         None => builder,
         Some(o) => {
@@ -229,7 +229,7 @@ pub fn build_content(
     let view = container.build(builder)?;
     let _ = built.set(objc2::rc::Weak::from_retained(&Retained::into_super(view.webview())));
     hook_link_menu(&view);
-    front_delegates(&view, downloads, nav, trusted, judge);
+    front_delegates(&view, downloads, trusted, judge);
     if opener.is_none() || !OPENER_GOVERNS {
         add_anchoring(&view)?;
     }
@@ -1629,13 +1629,7 @@ started is still followed: that download's entry keeps it too
 (`Downloads::follow`).
 
 ```rust
-fn front_delegates(
-    view: &WebView,
-    downloads: &Downloads,
-    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
-    trusted: bool,
-    judge: impl Fn(String) -> bool + 'static,
-) {
+fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: impl Fn(String) -> bool + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
@@ -1648,7 +1642,6 @@ fn front_delegates(
         download_next: Cell::new(false),
         judge: Box::new(judge),
         trusted,
-        nav,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1690,10 +1683,8 @@ the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
 (`download_next`), and how such a download is judged (`judge`, given
 when the front piece is made; both under "Downloading from the link
-menu"), the view's trust, which never changes in a living view
-(D154), for the sign-in passwords ("The sign-in box"), and the view's
-navigator, which says whether a navigation the user started is pending,
-for the page's dialogs asked meanwhile (`ask_page`, under "Dialogs").
+menu"), and the view's trust, which never changes in a living view
+(D154), for the sign-in passwords ("The sign-in box").
 
 ```rust
 struct FrontDelegateIvars {
@@ -1705,7 +1696,6 @@ struct FrontDelegateIvars {
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
     trusted: bool,
-    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
 }
 ```
 
@@ -1888,7 +1878,7 @@ define_class!(
 
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
         fn alert_panel(&self, webview: &WKWebView, message: &NSString, frame: &AnyObject, done: &block2::DynBlock<dyn Fn()>) {
-            self.ask_page(webview, Asked::new(frame_host(frame), message, Vec::new(), Reply::Alert(done.copy())));
+            ask(webview, Asked::new(frame_host(frame), message, Vec::new(), Reply::Alert(done.copy())));
         }
 
         #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
@@ -1899,7 +1889,7 @@ define_class!(
             frame: &AnyObject,
             done: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
         ) {
-            self.ask_page(webview, Asked::new(frame_host(frame), message, Vec::new(), Reply::Confirm(done.copy())));
+            ask(webview, Asked::new(frame_host(frame), message, Vec::new(), Reply::Confirm(done.copy())));
         }
 
         #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
@@ -1913,7 +1903,7 @@ define_class!(
         ) {
             let text = default_text.map_or_else(NSString::new, |t| t.retain());
             let fields = vec![FieldSpec { secure: false, text, placeholder: None }];
-            self.ask_page(webview, Asked::new(frame_host(frame), prompt, fields, Reply::Prompt(done.copy())));
+            ask(webview, Asked::new(frame_host(frame), prompt, fields, Reply::Prompt(done.copy())));
         }
 
         #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
@@ -3186,9 +3176,7 @@ page is being left). WebKit doesn't tell of a navigation's start
 (`webView:didStartProvisionalNavigation:`) while a page's dialog holds
 its process: in M4's Mac run a Reload under an alert waited until the
 alert was answered. So the navigations the user starts end the page's
-dialogs themselves, first (`end_page_dialogs`, below; M5 T17), and a
-page's dialog asked while that navigation is pending is ended as it
-comes (`ask_page`, below; M5 Q21).
+dialogs themselves, first (`end_page_dialogs`, below; M5 T17).
 The front piece says which has gone (`Gone`, from `end_dialogs_of`, "In
 front of wry's delegates"), and `end_dialogs` closes every dialog of the
 view, shown or queued, that belonged to it, and answers it as cancelled:
@@ -3291,8 +3279,8 @@ start (`webView:didStartProvisionalNavigation:`) only once the dialog
 was answered. The page is being left, so everything it shows or has
 queued goes, sign-in boxes too, as at a navigation's start. A dialog the
 page asks after this, before its process reaches the navigation (a
-script's `alert(2)` right after the `alert(1)` ended here), is ended as
-it comes (`ask_page`, below; M5 Q21). This runs as `main.rs` handles the
+script's `alert(2)` right after the `alert(1)` ended here), is shown, and
+the navigation waits behind it: a known limit (M5 T17, to the Human). This runs as `main.rs` handles the
 user's action (the bar's message, a key), not inside a call from the
 page's view; the panel is handed to the autorelease pool all the same
 (`end_dialogs`), so a call of the panel's own under way would find it
@@ -3302,45 +3290,6 @@ still there.
 pub fn end_page_dialogs(view: &WebView) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     end_dialogs_of(&webview, Gone::Page);
-}
-```
-
-A page's dialog that comes while a navigation the user started is
-pending in its view is ended as it comes, answered as cancelled, and
-never shown (M5 Q21, the Human's default): `end_page_dialogs` ended the
-ones showing as the navigation began, and a page that asks again at once
-(`alert(1); alert(2)`, or a loop) would otherwise hold the navigation
-back behind the next one. Safari and Chrome do the same in effect.
-`ask_page` is how the front piece asks a page's alert, confirm and prompt.
-Pending is the view's navigator's word (`ViewNavigator::user_pending`,
-the rule both systems follow: from the user's start until its commit or
-its failure), while WebKit says the view is loading (`isLoading`). The
-navigator's mark isn't cleared on macOS when a load fails, nor by a
-navigation within the page (Back to an entry the page pushed, an address
-that differs only after `#`), which WebKit never reports as a commit; so
-the mark alone would end every dialog of a page like that until its next
-commit. WebKit's own loading state covers those: it is set from the
-moment the browser asks for a navigation (WebKit counts the request it
-was asked for as loading, `PageLoadState`'s pending request) until the
-commit, the failure or the navigation within the page is done. Unchecked
-on a Mac: that `isLoading` is already true when the page's next dialog
-comes; were it not, that dialog would be shown and the navigation wait
-behind it, as before. A sign-in box is the navigation's own, so it is
-never ended here (`authentication_challenge`). The answer comes inside
-WebKit's call, which WebKit allows. The navigator is only ever borrowed
-briefly, by the browser's own code, never across a call into WebKit; were
-it borrowed, the dialog is shown.
-
-```rust
-impl FrontDelegate {
-    fn ask_page(&self, webview: &WKWebView, asked: Asked) {
-        let pending = self.ivars().nav.try_borrow().is_ok_and(|n| n.user_pending());
-        if pending && unsafe { webview.isLoading() } {
-            crate::testlog::event!("page-dialog-ended", { "why": "user-navigation-pending" });
-            return drop(asked);
-        }
-        ask(webview, asked);
-    }
 }
 ```
 

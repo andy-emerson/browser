@@ -1785,13 +1785,10 @@ shows would wait behind it, and the browser look stuck; Safari and Chrome
 close a page's dialogs when you navigate away (D159). On macOS, where the
 dialogs are ours (D152), ending them first lets the navigation go at
 once; on Linux that depends on whether WebKitGTK's own box can be taken
-down (`linux.md`, "Dialogs"). A page that asks again as soon as its
-dialog returns (`alert(1); alert(2)`) asks before its process reaches the
-navigation: a page dialog that comes while the user's navigation is
-pending (the navigator's mark, `ViewNavigator::user_pending`) is ended as
-it comes, answered as cancelled (M5 Q21). On macOS that is built
-(`macos.md`, `ask_page`); on Linux it comes with the Linux dialogs (until
-then, the navigation there waits behind it). A new kind of user navigation goes
+down (`linux.md`, "Dialogs"). A known limit on both: a page that asks
+again as soon as its dialog returns (`alert(1); alert(2)`) shows the next
+one before its process reaches the navigation, which then waits behind
+that one (M5 T17, to the Human). A new kind of user navigation goes
 through here too, so it can't miss them. A view just made has no dialogs, so for a
 saved page opened this ends nothing.
 

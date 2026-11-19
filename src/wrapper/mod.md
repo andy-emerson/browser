@@ -45,8 +45,7 @@ platform (D49). Each platform's document takes these in this order:
   where the engine leaves them to the app, drawn inside the page's view
   (D152), given the keyboard in the page's place (`focus`), and ended,
   answered as cancelled, when the user navigates the page
-  (`end_page_dialogs`, D159), and as they come while that navigation is
-  pending (M5 Q21; on macOS);
+  (`end_page_dialogs`, D159);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at

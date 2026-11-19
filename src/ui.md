@@ -1949,13 +1949,7 @@ set, or this is the view's first commit. A page's own navigation that
 commits while the user's is still pending is reported as the user's too;
 the caller only saves the navigator for it, which is harmless.
 `user_started` sets the mark, and `cancel` clears it, for a stopped or
-failed load. `committed` gives the page showing, if any. `user_pending`
-says whether the mark is set: a navigation the user started is pending,
-from `user_started` until its commit or its failure. A page dialog that
-comes meanwhile is ended at once, answered as cancelled (M5 Q21; D159
-ends those showing when the navigation starts, and this those asked
-after), so a page that asks again and again can't hold the user's
-navigation back; the platforms' dialogs ask it.
+failed load. `committed` gives the page showing, if any.
 
 ```rust
 impl ViewNavigator {
@@ -1976,10 +1970,6 @@ impl ViewNavigator {
 
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
-    }
-
-    pub fn user_pending(&self) -> bool {
-        self.user
     }
 }
 ```
