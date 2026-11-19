@@ -692,7 +692,9 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
-what to do when this view's page opens a new page.
+what to do when this view's page opens a new page. `trusted` is the trust
+switch as the view is made (D154), which the view keeps for its life: a
+flip ends every web page.
 
 The view is built incognito, which gives it a site-data store of its own,
 in memory only (D46; spike T4); a view built on its opener shares the
@@ -715,8 +717,10 @@ then leaves the decision to WebKit's default, which allows it.
 Then the platform builds the view (`wrapper::build_content`), with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
-the page (below), how a download chosen from the link menu is judged,
-which only macOS needs: as a navigation is (`allowed`, below),
+the page (below), the view's trust, which only macOS needs, for the
+sign-in passwords it keeps until quit, apart by trust (`macos.md`, "The
+sign-in box"), how a download chosen from the link menu is judged,
+which only macOS needs too: as a navigation is (`allowed`, below),
 and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
@@ -732,6 +736,7 @@ pub fn build_content_view(
     downloads: &Downloads,
     opener: Option<&NewWindowFeatures>,
     open: NewWindow,
+    trusted: bool,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
     let builder = WebViewBuilder::new()
@@ -751,6 +756,7 @@ pub fn build_content_view(
         downloads,
         opener,
         marks,
+        trusted,
         move |url| allowed(&menu, url),
         move || {
             testlog::event!("main-load-failed", { "entry": failed.key.page });

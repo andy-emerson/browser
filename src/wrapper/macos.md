@@ -46,7 +46,7 @@ use objc2_foundation::{
 };
 use objc2_foundation::{
     NSSize, NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
-    NSURLCredential, NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition,
+    NSURLCredential, NSURLCredentialPersistence, NSURLProtectionSpace, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSDragOperation, NSEvent, NSFocusRingType, NSFont,
@@ -143,7 +143,8 @@ window is heard (`on_close`), a new page's view as well. The first view
 built also hooks the link menu of wry's view class, once for all views
 (`hook_link_menu`, under "Downloading from the link menu"). The front
 piece is made with `judge`, how a download chosen from that menu is
-judged (there). The builder is given wry's
+judged (there), and with the view's trust, which keeps the sign-in
+passwords it uses apart by trust ("The sign-in box"). The builder is given wry's
 drag-and-drop handler, which marks an address dropped on the page in the
 view's navigator, `nav` (`watch_drop`, under "Watching drops on a page").
 Then the anchoring script is added (below), to every view but a new page's,
@@ -192,12 +193,14 @@ page; and that adding the local-network guard's rules to the shared
 controller once more, as `main.rs` does for every view, is harmless.
 
 ```rust
+#[allow(clippy::too_many_arguments)]
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
@@ -220,7 +223,7 @@ pub fn build_content(
     };
     let view = container.build(builder)?;
     hook_link_menu(&view);
-    front_delegates(&view, downloads, judge);
+    front_delegates(&view, downloads, trusted, judge);
     if opener.is_none() || !OPENER_GOVERNS {
         add_anchoring(&view)?;
     }
@@ -1422,7 +1425,7 @@ started is still followed: that download's entry keeps it too
 (`Downloads::follow`).
 
 ```rust
-fn front_delegates(view: &WebView, downloads: &Downloads, judge: impl Fn(String) -> bool + 'static) {
+fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: impl Fn(String) -> bool + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
@@ -1434,6 +1437,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads, judge: impl Fn(String)
         on_close: RefCell::new(None),
         download_next: Cell::new(false),
         judge: Box::new(judge),
+        trusted,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1475,7 +1479,8 @@ the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
 (`download_next`), and how such a download is judged (`judge`, given
 when the front piece is made; both under "Downloading from the link
-menu").
+menu"), and the view's trust, which never changes in a living view
+(D154), for the sign-in passwords ("The sign-in box").
 
 ```rust
 struct FrontDelegateIvars {
@@ -1486,6 +1491,7 @@ struct FrontDelegateIvars {
     on_close: RefCell<Option<Box<dyn Fn()>>>,
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
+    trusted: bool,
 }
 ```
 
@@ -1700,14 +1706,18 @@ define_class!(
             if !is_sign_in(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
-            let space = challenge.protectionSpace();
-            let realm = space.realm().unwrap_or_else(NSString::new);
+            let key = SignInKey { trusted: self.ivars().trusted, space: challenge.protectionSpace() };
+            if let Some(kept) = key.answer_from_kept(challenge) {
+                return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
+            }
+            let realm = key.space.realm().unwrap_or_else(NSString::new);
             let name = challenge.proposedCredential().and_then(|c| c.user()).unwrap_or_else(NSString::new);
             let fields = vec![
                 FieldSpec { secure: false, text: name, placeholder: Some(ns_string!("Name")) },
                 FieldSpec { secure: true, text: NSString::new(), placeholder: Some(ns_string!("Password")) },
             ];
-            ask(webview, Asked::new(Some(space.host()), &realm, fields, Reply::SignIn(done.copy())));
+            let host = Some(key.space.host());
+            ask(webview, Asked::new(host, &realm, fields, Reply::SignIn(done.copy(), key)));
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
@@ -2132,7 +2142,7 @@ enum Reply {
     Alert(RcBlock<dyn Fn()>),
     Confirm(RcBlock<dyn Fn(objc2::runtime::Bool)>),
     Prompt(RcBlock<dyn Fn(*mut NSString)>),
-    SignIn(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>),
+    SignIn(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>, SignInKey),
 }
 ```
 
@@ -2141,12 +2151,17 @@ enum Reply {
 whether OK was pressed; a prompt answers its field, or `null` if
 cancelled; a sign-in answers a credential made from its two fields.
 
-A sign-in's credential has persistence ForSession: WebKit keeps it in
-memory, for that server and realm, in the view's site-data store, so the
-page's own requests (its images, a reload) don't each ask again (G28).
-Each view's store lives only in memory and goes with its view (a page
-opened by another shares its opener's, D126), so the password lasts until
-its view goes; the browser itself keeps nothing.
+A sign-in's name and password are kept until the browser quits, in its
+memory only, never on disk (M5 T18, the Human's ruling; G28: "kept in
+memory only until quit in both modes for now"; saving them is M6), as
+Safari keeps one entered without "Remember": the browser keeps the
+credential for its protection space, and answers that space's next
+challenge from it, in any view, before a box is shown (`SignInKey`,
+under "The sign-in box"). The credential also has persistence
+ForSession, so WebKit keeps a copy in the view's own site-data store, in
+memory, and the page's own requests (its images, a reload) don't each
+ask: WebKit's copy goes with the view (a trust flip, D154, or a row
+reloaded), the browser's stays.
 
 A cancelled sign-in is answered `RejectProtectionSpace`, so that the load
 goes on without a credential and the server's own 401 page shows, as on
@@ -2171,13 +2186,14 @@ impl Reply {
                 let text = typed.as_ref().and_then(|t| t.first());
                 done.call((text.map_or(std::ptr::null_mut(), |t| Retained::as_ptr(t) as *mut NSString),));
             }
-            Reply::SignIn(done) => match typed.as_deref() {
+            Reply::SignIn(done, key) => match typed.as_deref() {
                 Some([name, password]) => {
                     let credential = NSURLCredential::credentialWithUser_password_persistence(
                         name,
                         password,
                         NSURLCredentialPersistence::ForSession,
                     );
+                    key.keep(&credential);
                     done.call((
                         NSURLSessionAuthChallengeDisposition::UseCredential,
                         Retained::as_ptr(&credential) as *mut NSURLCredential,
@@ -2804,7 +2820,7 @@ enum Gone {
 ```rust
 impl Asked {
     fn is_sign_in(&self) -> bool {
-        matches!(self.reply, Some(Reply::SignIn(_)))
+        matches!(self.reply, Some(Reply::SignIn(..)))
     }
 
     fn ends_with(&self, gone: Gone) -> bool {
@@ -3047,6 +3063,110 @@ fn is_sign_in(challenge: &NSURLAuthenticationChallenge) -> bool {
     methods.iter().any(|m| method.isEqualToString(m))
 }
 ```
+
+**Kept until quit** (M5 T18). A name and password entered in a sign-in
+box are used again for the same protection space until the browser
+quits, as Safari does with one entered without "Remember", and are
+never written anywhere. A protection space is Foundation's own name for
+what a credential is for: the server's protocol, host and port, its
+realm, the sign-in method, and whether it is a proxy
+(`NSURLProtectionSpace`, compared with its own `isEqual:`). `SignInKey`
+is a challenge's space, with the trust of the view that was asked
+(`FrontDelegate`'s `trusted`, which never changes in a living view,
+D154). A trusted view's sign-ins and an untrusted view's are kept apart:
+trust decides what a page may keep (G28; M6 will save a trusted mode's
+passwords and not an untrusted one's), no decision says that a password
+entered in one mode is used in the other, and apart is the narrower
+choice (to the Human, M5 T18). So a page that signed in, its view ended
+by a flip of the switch, asks once more in the other mode, and not again
+in either until quit.
+
+`KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
+since every challenge and every answer comes on the main thread, and
+nothing else ever reads it. It is never saved, and goes with the process.
+
+```rust
+struct SignInKey {
+    trusted: bool,
+    space: Retained<NSURLProtectionSpace>,
+}
+
+struct KeptSignIn {
+    trusted: bool,
+    space: Retained<NSURLProtectionSpace>,
+    credential: Retained<NSURLCredential>,
+}
+
+thread_local! {
+    static KEPT_SIGN_INS: RefCell<Vec<KeptSignIn>> = const { RefCell::new(Vec::new()) };
+}
+```
+
+`keep` keeps a credential the user gave in a box for its key, in place
+of any kept before; `kept` finds it; `forget` drops it.
+
+```rust
+impl SignInKey {
+    fn is(&self, kept: &KeptSignIn) -> bool {
+        let space: &AnyObject = &self.space;
+        kept.trusted == self.trusted && kept.space.isEqual(Some(space))
+    }
+
+    fn keep(&self, credential: &NSURLCredential) {
+        KEPT_SIGN_INS.with_borrow_mut(|all| {
+            all.retain(|k| !self.is(k));
+            all.push(KeptSignIn { trusted: self.trusted, space: self.space.clone(), credential: credential.retain() });
+        });
+    }
+
+    fn kept(&self) -> Option<Retained<NSURLCredential>> {
+        KEPT_SIGN_INS.with_borrow(|all| all.iter().find(|k| self.is(k)).map(|k| k.credential.clone()))
+    }
+
+    fn forget(&self) {
+        KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| !self.is(k)));
+    }
+}
+```
+
+`answer_from_kept` is the credential a challenge is answered with, with
+no box, if one is kept for its key. A challenge that comes after the
+kept credential failed (the server refused it: the password was changed,
+or the name has no access) is not answered from it: WebKit counts the
+failures (`previousFailureCount`) and proposes the credential that
+failed. Then the kept one is forgotten and the box is shown, the name
+filled in. A failure of another credential (one WebKit held for the view
+from before) is answered with the kept one, once: if that fails too, the
+next challenge proposes it, and the box comes.
+
+```rust
+impl SignInKey {
+    fn answer_from_kept(&self, challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLCredential>> {
+        let kept = self.kept()?;
+        let failed = challenge.previousFailureCount() > 0
+            && challenge.proposedCredential().is_some_and(|p| same_credential(&p, &kept));
+        if failed {
+            self.forget();
+            return None;
+        }
+        Some(kept)
+    }
+}
+
+fn same_credential(a: &NSURLCredential, b: &NSURLCredential) -> bool {
+    let same = |x: Option<Retained<NSString>>, y: Option<Retained<NSString>>| match (x, y) {
+        (Some(x), Some(y)) => x.isEqualToString(&y),
+        (None, None) => true,
+        _ => false,
+    };
+    same(a.user(), b.user()) && same(a.password(), b.password())
+}
+```
+
+A known limit: two challenges for the same space that come before the
+first is answered (two protected images at once) show two boxes, one
+after the other; a third that comes after the first box's OK is
+answered from what it kept.
 
 ## Downloading
 

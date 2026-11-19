@@ -317,13 +317,20 @@ it, for the main frame only, so there is no frame load to filter out. The
 handler returns `false`, which leaves the failure to WebKit's own handling
 (its error page) as before.
 
+The view's trust (`_trusted`) and the link menu's judge (`_judge`) are
+macOS's alone: WebKitGTK keeps a sign-in's password itself, and its link
+menu's downloads go through its own call. The boundary's one function
+takes all eight things a platform needs to build the view.
+
 ```rust
+#[allow(clippy::too_many_arguments)]
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    _trusted: bool,
     _judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {

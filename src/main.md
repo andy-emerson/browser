@@ -1452,7 +1452,9 @@ local-network guard's, and, while the browser is untrusted, the block
 lists' in force (D154; "Block lists"), which only a newer set of lists
 replaces (`refresh_blocking`). The guard's go to the view's own rule store
 (`wrapper::rule_store`), as the lists' go to the store that governs it; a
-view with no rule store of its own is not used. `content_view` returns the
+view with no rule store of its own is not used. The view is told the
+switch as it is made, which it keeps for its life (on macOS its sign-in
+passwords are kept apart by it; `wrapper::build_content_view`). `content_view` returns the
 view with the rule store that governs it (`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations.
@@ -1494,7 +1496,7 @@ impl Maker {
         opener: Option<(&str, &NewWindowFeatures)>,
     ) -> Option<(WebView, Rc<Store>)> {
         let features = opener.map(|(_, f)| f);
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, features, self.new_window(id)) {
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, features, self.new_window(id), self.trusted.get()) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
