@@ -71,8 +71,7 @@
   // wheel turn that scrolls nothing teaches nothing, since nothing moved.
   // A key that scrolls nothing (typing, or a key the page cancelled) is
   // the user doing something too: once it is released, what is under the
-  // pointer is taken once, unless the page scrolled while it was held,
-  // since a scroll the page makes is no action of the user's.
+  // pointer is taken once, whatever the page did while it was held.
   let turn = false;
   let reached = false;
   let scrolling = false;
@@ -148,10 +147,8 @@
   };
   listen('wheel', (e) => start(e, Math.sign(e.deltaX), Math.sign(e.deltaY)));
   let keying = false;
-  let pageScrolled = false;
   listen('keydown', (e) => {
     if (!e.isTrusted) return;
-    if (!keying) pageScrolled = false;
     keying = true;
     const keyed = keyTurn[e.key];
     if (keyed && !editing(e.target, e.key)) start(e, keyed[0], keyed[1]);
@@ -160,14 +157,13 @@
   listen('keyup', (e) => {
     if (!e.isTrusted || !keying) return;
     keying = false;
-    if (!turn && !pageScrolled) retake();
+    if (!turn) retake();
   });
   listen('scroll', () => {
     if (turn && !scrolling) {
       if (reached) scrolling = true;
       else turn = false;
     }
-    if (!turn && keying) pageScrolled = true;
   });
   listen('scrollend', () => {
     if (!turn) return;

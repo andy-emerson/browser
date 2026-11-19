@@ -45,7 +45,8 @@ What we changed, and why:
   value as punycode with `idna::domain_to_ascii(..).unwrap()`, on the
   assumption that the filter's parsing already checked it. It didn't: the
   parser only hashes those values. So a value IDNA refuses panicked. Here
-  that one filter is unconvertible (`InvalidDomain`) and is skipped.
+  such a name is one that can't be written, as below: an "only on" name
+  makes the filter unconvertible, and an exception name is dropped.
   `from_options` below has the fix.
 - **No crates beyond the standard library, `serde` and `idna`.** Brave's
   `itertools` (one `partition_map`), `regex` (escaping, finding a
@@ -66,9 +67,10 @@ What we changed, and why:
   options, no list metadata, no tokens, no redirect resources or scriptlet
   arguments (a scriptlet is never converted), and no rule fields or types
   that no filter converts to. Where Brave parsed something only for the
-  conversion to refuse it (an action, a scriptlet), the parser refuses it
-  instead. Where Brave unwrapped a search that can't fail, the code
-  returns an error instead.
+  conversion to refuse it (an action, a scriptlet, and the network options
+  `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`,
+  `$generichide` and `$ghide`), the parser refuses it instead. Where Brave
+  unwrapped a search that can't fail, the code returns an error instead.
 - **A second crash** (Brave's `url_filter`, its `unreachable!("Invalid
   scheme information")`), found in review. Parsing can leave a filter with
   no scheme (`|ws://$~websocket`), which Brave assumed it never did. Here
@@ -108,6 +110,21 @@ What we changed, and why:
   are dropped is still refused. A `#@#` filter has no `~` names (the parser
   refuses `~name#@#` as a double negation); its own names still refuse
   it.
+- **A site name IDNA refuses is one that can't be written** (CA-P3 of the
+  M4 review, ruled B). It is treated as one WebKit can't read, above: an
+  "only on" name (or a `#@#` filter's) refuses the filter, an exception
+  name is dropped. Brave drops it from a cosmetic filter, which widens the
+  filter (`xn--zz.example##.ad` hides `.ad` on every site, and so does the
+  un-hide `xn--zz.example#@#.ad`), and panics on one in a network filter
+  (the crash above). None of today's lists has one.
+- **A filter for the page itself blocks the page** (D156). `$document`
+  means the page: `||host^$document` keeps the user off that site. Brave
+  writes it with an empty type list, which WebKit reads as every type, and
+  the first-party document exception then undoes it for the page, so it
+  blocks everything the site loads except the page, the reverse of what it
+  means. Here it is written for documents and placed after that exception
+  (565 blocks and 1 exception in today's EasyList); see `convert` and
+  `for_page`.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -173,8 +190,19 @@ then the exceptions, each in list order.
 
 By default, a list's filters don't block the page the user goes to, only
 what it loads. WebKit's rules have no way to say that, so when any network
-filter converts, a last rule undoes every rule for a first-party document
-(`ignore_previous_fp_documents`).
+filter converts, a rule after those undoes every rule for a first-party
+document (`ignore_previous_fp_documents`).
+
+A filter for the page itself (`$document`, `for_page`) is the one kind that
+does block the page the user goes to (D156): EasyList's scam and pop-under
+sites, `||host^$document`. Its rules come after that exception, which
+would otherwise undo them: the page blocks, then the page exceptions
+(`@@...$document`), each in list order, so that an exception again follows
+what it undoes. Probed with WebKitGTK 2.52.6 (M5's T2): a block for
+documents placed after the exception failed the page's load ("The URL was
+blocked by a content blocker") and sent no request; placed before it, it
+blocked nothing. D156 names only the blocks; the exceptions' place is this
+file's reading of the rule above.
 
 ```rust
 pub fn convert(lists: &[&str]) -> Vec<CbRule> {
@@ -195,18 +223,22 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
 
     let mut ignore_previous_rules = vec![];
     let mut other_rules = vec![];
+    let mut page_blocks = vec![];
+    let mut page_exceptions = vec![];
     let mut any_network_used = false;
 
     for filter in &network_filters {
-        if bad_filter_ids.contains(&filter.get_id()) || filter.is_badfilter() {
+        if bad_filter_ids.contains(&filter.get_id()) {
             continue;
         }
         if let Ok(rules) = network_rules(filter) {
             any_network_used = true;
             for cb_rule in rules {
-                match cb_rule.action.typ {
-                    CbType::IgnorePreviousRules => ignore_previous_rules.push(cb_rule),
-                    _ => other_rules.push(cb_rule),
+                match (cb_rule.action.typ == CbType::IgnorePreviousRules, for_page(filter)) {
+                    (true, false) => ignore_previous_rules.push(cb_rule),
+                    (false, false) => other_rules.push(cb_rule),
+                    (false, true) => page_blocks.push(cb_rule),
+                    (true, true) => page_exceptions.push(cb_rule),
                 }
             }
         }
@@ -214,10 +246,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
 
     for filter in &cosmetic_filters {
         if let Ok(cb_rule) = cosmetic_rule(filter) {
-            match cb_rule.action.typ {
-                CbType::IgnorePreviousRules => ignore_previous_rules.push(cb_rule),
-                _ => other_rules.push(cb_rule),
-            }
+            other_rules.push(cb_rule);
         }
     }
 
@@ -227,6 +256,8 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         other_rules.push(ignore_previous_fp_documents());
     }
 
+    other_rules.extend(page_blocks);
+    other_rules.extend(page_exceptions);
     other_rules
 }
 ```
@@ -313,10 +344,12 @@ so on.
 ### The masks
 
 Brave keeps a filter's meaning as bits in two masks, with `bitflags`. Here
-each mask is a plain `u32` with the few operations the parser uses: `|`,
+the mask is a plain `u32` with the few operations the parser uses: `|`,
 `&` and `!` on whole masks, and `contains` and `set`, which mean what they
 mean in `bitflags`. (`!` also sets the bits no flag uses; every `!` here is
 `&`-ed with a mask that has none of them, so the result is the same.)
+Brave's second mask, of features, held `$badfilter` and the options the
+parser here refuses; what is left of it is one `bool`.
 
 ```rust
 macro_rules! bit_mask {
@@ -369,29 +402,6 @@ macro_rules! bit_mask {
         }
     };
 }
-```
-
-The features mask holds what classifies a filter but isn't matched against
-a request: whether it cancels another (`$badfilter`), and the options that
-change a response rather than block it, which WebKit's rules can't express.
-`ALSO_BLOCK_REDIRECT` marks a `$redirect` (as opposed to `$redirect-rule`),
-which Brave's engine also blocks. Brave's bit values are kept, though only
-their equality matters here.
-
-```rust
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-struct NetworkFilterFeaturesMask(u32);
-
-impl NetworkFilterFeaturesMask {
-    const BAD_FILTER: Self = Self(1 << 0);
-    const IS_REMOVEPARAM: Self = Self(1 << 1);
-    const GENERIC_HIDE: Self = Self(1 << 2);
-    const IS_CSP: Self = Self(1 << 3);
-    const IS_REDIRECT: Self = Self(1 << 4);
-    const ALSO_BLOCK_REDIRECT: Self = Self(1 << 5);
-}
-
-bit_mask!(NetworkFilterFeaturesMask);
 ```
 
 The mask holds the kinds of request a filter applies to (`FROM_*` types),
@@ -477,9 +487,10 @@ impl NetworkFilterMask {
 ### Why a network filter doesn't parse
 
 Each reason a network filter is refused while parsing (Brave's
-`NetworkFilterError`, less the reasons that came from the parts left out).
-They're only told apart for whoever reads the code: any of them skips the
-filter.
+`NetworkFilterError`, less the reasons that came from the parts left out,
+plus `NeverConverted`, an option Brave parsed only for its conversion to
+refuse). They're only told apart for whoever reads the code: any of them
+skips the filter.
 
 ```rust
 #[derive(Debug, PartialEq)]
@@ -487,23 +498,15 @@ enum NetworkFilterError {
     NegatedBadFilter,
     NegatedImportant,
     NegatedOptionMatchCase,
-    NegatedRedirection,
     NegatedTag,
-    NegatedGenericHide,
     NegatedDocument,
     NegatedAll,
-    GenericHideWithoutException,
-    MethodWithGenerichide,
-    EmptyRedirection,
-    EmptyRemoveparam,
-    NegatedRemoveparam,
-    RemoveparamWithException,
-    RemoveparamRegexUnsupported,
-    MultipleModifierOptions,
+    // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`,
+    // `$generichide`, `$ghide`: no WebKit rule can do what they do.
+    NeverConverted,
     UnrecognisedOption,
     FullRegexUnsupported,
     PunycodeError,
-    CspWithContentType,
     MatchCaseWithoutFullRegex,
     NoSupportedDomains,
 }
@@ -577,9 +580,7 @@ impl AbstractNetworkFilter<'_> {
             None
         };
 
-        let right_anchor = if filter_index_end > 0
-            && filter_index_end > filter_index_start
-            && line[..filter_index_end].ends_with('|')
+        let right_anchor = if filter_index_end > filter_index_start && line[..filter_index_end].ends_with('|')
         {
             filter_index_end -= 1;
             Some(NetworkFilterRightAnchor::SinglePipe)
@@ -619,11 +620,6 @@ enum NetworkFilterOption<'a> {
     ThirdParty(bool),
     FirstParty(bool),
     Tag,
-    Redirect(&'a str),
-    RedirectRule(&'a str),
-    Csp(Option<&'a str>),
-    Removeparam(&'a str),
-    Generichide,
     Document,
     Image(bool),
     Media(bool),
@@ -638,36 +634,6 @@ enum NetworkFilterOption<'a> {
     Font(bool),
     All,
     Method(Vec<(bool, HttpMethod)>),
-}
-```
-
-The content types are the options that say which kinds of request a filter
-applies to; a redirection is `$redirect` or `$redirect-rule`.
-
-```rust
-impl NetworkFilterOption<'_> {
-    fn is_content_type(&self) -> bool {
-        matches!(
-            self,
-            Self::Document
-                | Self::Image(..)
-                | Self::Media(..)
-                | Self::Object(..)
-                | Self::Other(..)
-                | Self::Ping(..)
-                | Self::Script(..)
-                | Self::Stylesheet(..)
-                | Self::Subdocument(..)
-                | Self::XmlHttpRequest(..)
-                | Self::Websocket(..)
-                | Self::Font(..)
-                | Self::All
-        )
-    }
-
-    fn is_redirection(&self) -> bool {
-        matches!(self, Self::Redirect(..) | Self::RedirectRule(..))
-    }
 }
 ```
 
@@ -694,20 +660,17 @@ fn parse_pipe_delimited_domains(value: &str) -> Result<Vec<(bool, &str)>, Networ
 }
 ```
 
-`$removeparam` is supported only with a plain parameter name: ASCII
-letters, digits, `_` and `-` (Brave's regular expression
-`^[a-zA-Z0-9_\-]+$`).
-
-```rust
-fn is_valid_param(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-```
-
 The options are separated by commas, each `name` or `name=value`, possibly
 negated with `~` (Brave's `parse_filter_options`). Several names are
 aliases, as in uBlock Origin. An option that is unknown, or negated where
-negation means nothing, refuses the whole filter.
+negation means nothing, refuses the whole filter. So does an option that
+changes a response rather than blocks it (`$redirect`, `$rewrite`,
+`$redirect-rule`, `$csp`, `$removeparam`) or that undoes element hiding
+on a page (`$generichide`, `$ghide`): WebKit's rules can't do either, and
+Brave parsed them only for its conversion to refuse them. Their
+`$badfilter` forms are refused with them, which changes nothing: Brave's
+identity for each carried a bit no convertible filter has, so it never
+cancelled one that converts.
 
 ```rust
 fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>>, NetworkFilterError> {
@@ -735,33 +698,9 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
             ("first-party", negated) | ("1p", negated) => NetworkFilterOption::FirstParty(!negated),
             ("tag", true) => return Err(NetworkFilterError::NegatedTag),
             ("tag", false) => NetworkFilterOption::Tag,
-            ("redirect", true) | ("rewrite", true) => return Err(NetworkFilterError::NegatedRedirection),
-            ("redirect", false) | ("rewrite", false) => {
-                if value.is_empty() {
-                    return Err(NetworkFilterError::EmptyRedirection);
-                }
-                NetworkFilterOption::Redirect(value)
+            ("redirect" | "rewrite" | "redirect-rule" | "csp" | "removeparam" | "generichide" | "ghide", _) => {
+                return Err(NetworkFilterError::NeverConverted);
             }
-            ("redirect-rule", true) => return Err(NetworkFilterError::NegatedRedirection),
-            ("redirect-rule", false) => {
-                if value.is_empty() {
-                    return Err(NetworkFilterError::EmptyRedirection);
-                }
-                NetworkFilterOption::RedirectRule(value)
-            }
-            ("csp", _) => NetworkFilterOption::Csp(if !value.is_empty() { Some(value) } else { None }),
-            ("removeparam", true) => return Err(NetworkFilterError::NegatedRemoveparam),
-            ("removeparam", false) => {
-                if value.is_empty() {
-                    return Err(NetworkFilterError::EmptyRemoveparam);
-                }
-                if !is_valid_param(value) {
-                    return Err(NetworkFilterError::RemoveparamRegexUnsupported);
-                }
-                NetworkFilterOption::Removeparam(value)
-            }
-            ("generichide", true) | ("ghide", true) => return Err(NetworkFilterError::NegatedGenericHide),
-            ("generichide", false) | ("ghide", false) => NetworkFilterOption::Generichide,
             ("document", true) | ("doc", true) => return Err(NetworkFilterError::NegatedDocument),
             ("document", false) | ("doc", false) => NetworkFilterOption::Document,
             ("image", negated) => NetworkFilterOption::Image(!negated),
@@ -816,42 +755,13 @@ fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterEr
 }
 ```
 
-A filter may have only one option that changes a response (`$csp`,
-`$redirect`, `$redirect-rule`, `$removeparam`), and `$csp` can't be limited
-to content types (Brave's `validate_options`).
-
-```rust
-fn validate_options(options: &[NetworkFilterOption<'_>]) -> Result<(), NetworkFilterError> {
-    let mut has_csp = false;
-    let mut has_content_type = false;
-    let mut modifier_options = 0;
-    for option in options {
-        if matches!(option, NetworkFilterOption::Csp(..)) {
-            has_csp = true;
-            modifier_options += 1;
-        } else if option.is_content_type() {
-            has_content_type = true;
-        } else if option.is_redirection() || matches!(option, NetworkFilterOption::Removeparam(..)) {
-            modifier_options += 1;
-        }
-    }
-    if has_csp && has_content_type {
-        return Err(NetworkFilterError::CspWithContentType);
-    }
-    if modifier_options > 1 {
-        return Err(NetworkFilterError::MultipleModifierOptions);
-    }
-    Ok(())
-}
-```
-
 ### The filter
 
-A parsed network filter: its masks, the part of its pattern after any
-hostname (`filter`), the hostname of a `||` filter, written as punycode, the
-pages it applies or doesn't apply on (`$domain=`), whether it has `$to=`
-(which isn't converted), the value of its one response-changing option,
-and the line it was parsed from, which the conversion reads again.
+A parsed network filter: its mask, whether it is a `$badfilter`, the part
+of its pattern after any hostname (`filter`), the hostname of a `||`
+filter, written as punycode, the pages it applies or doesn't apply on
+(`$domain=`), whether it has `$to=` (which isn't converted), and the line
+it was parsed from, which the conversion reads again.
 
 Brave keeps the domains as sorted hashes; here they are the domains
 themselves, sorted and without repeats, which compare the same way.
@@ -859,27 +769,26 @@ themselves, sorted and without repeats, which compare the same way.
 ```rust
 struct NetworkFilter<'a> {
     mask: NetworkFilterMask,
-    features_mask: NetworkFilterFeaturesMask,
+    badfilter: bool,
     filter: Option<Cow<'a, str>>,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
     has_to_option: bool,
-    modifier_option: Option<&'a str>,
     hostname: Option<Cow<'a, str>>,
     raw_line: &'a str,
 }
 ```
 
 What a filter is, apart from whether it is a `$badfilter` (Brave's
-`get_id`, which hashes the same parts). A `$badfilter` cancels the filters
-with its identity.
+`get_id`, which hashes the same parts, with the features mask less
+`$badfilter`, which here is always empty, and the value of a response
+option, which here never parses). A `$badfilter` cancels the filters with
+its identity, itself among them.
 
 ```rust
 #[derive(PartialEq, Eq, Hash)]
 struct FilterId<'a> {
     mask: NetworkFilterMask,
-    features_mask: NetworkFilterFeaturesMask,
-    modifier_option: Option<&'a str>,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
     filter: Option<Cow<'a, str>>,
@@ -888,12 +797,8 @@ struct FilterId<'a> {
 
 impl<'a> NetworkFilter<'a> {
     fn get_id(&self) -> FilterId<'a> {
-        let mut features_mask = self.features_mask;
-        features_mask.set(NetworkFilterFeaturesMask::BAD_FILTER, false);
         FilterId {
             mask: self.mask,
-            features_mask,
-            modifier_option: self.modifier_option,
             opt_domains: self.opt_domains.clone(),
             opt_not_domains: self.opt_not_domains.clone(),
             filter: self.filter.clone(),
@@ -975,26 +880,25 @@ impl<'a> NetworkFilter<'a> {
             options.mask.set(NetworkFilterMask::IS_EXCEPTION, true);
         }
         if let Some(written) = written {
-            validate_options(&written)?;
             for option in written {
                 options.apply(option);
             }
         }
-        Self::with_pattern(line, exception, &pattern, options)
+        Self::with_pattern(line, &pattern, options)
     }
 }
 ```
 
-What the options say, gathered: the mask and features mask so far, the
-content types and methods named positively and negatively, which are
-applied once all are read, the domains and the response option, and
-whether `$match-case` was given, which without full regular expressions
-refuses the filter.
+What the options say, gathered: the mask so far and whether it is a
+`$badfilter`, the content types and methods named positively and
+negatively, which are applied once all are read, the domains, and whether
+`$match-case` was given, which without full regular expressions refuses
+the filter.
 
 ```rust
 struct ParsedOptions<'a> {
     mask: NetworkFilterMask,
-    features_mask: NetworkFilterFeaturesMask,
+    badfilter: bool,
     cpt_mask_positive: NetworkFilterMask,
     cpt_mask_negative: NetworkFilterMask,
     method_mask_positive: NetworkFilterMask,
@@ -1003,7 +907,6 @@ struct ParsedOptions<'a> {
     opt_not_domains: Option<Vec<&'a str>>,
     has_to_option: bool,
     match_case: bool,
-    modifier_option: Option<&'a str>,
 }
 ```
 
@@ -1017,7 +920,7 @@ impl Default for ParsedOptions<'_> {
                 | NetworkFilterMask::FIRST_PARTY
                 | NetworkFilterMask::FROM_HTTPS
                 | NetworkFilterMask::FROM_HTTP,
-            features_mask: NetworkFilterFeaturesMask::default(),
+            badfilter: false,
             cpt_mask_positive: NetworkFilterMask::NONE,
             cpt_mask_negative: NetworkFilterMask::NONE,
             method_mask_positive: NetworkFilterMask::NONE,
@@ -1026,49 +929,27 @@ impl Default for ParsedOptions<'_> {
             opt_not_domains: None,
             has_to_option: false,
             match_case: false,
-            modifier_option: None,
         }
     }
 }
 ```
 
-Each option, applied (the body of Brave's loop over the options). `$csp`
-also applies to documents, which filters otherwise don't block.
+Each option, applied (the body of Brave's loop over the options).
 
 ```rust
 impl<'a> ParsedOptions<'a> {
     fn apply(&mut self, option: NetworkFilterOption<'a>) {
-        use NetworkFilterFeaturesMask as F;
         use NetworkFilterMask as M;
         use NetworkFilterOption as O;
         match option {
             O::Domain(domains) => sort_pipe_delimited_domains(domains, &mut self.opt_domains, &mut self.opt_not_domains),
             O::To => self.has_to_option = true,
-            O::Badfilter => self.features_mask.set(F::BAD_FILTER, true),
+            O::Badfilter => self.badfilter = true,
             O::Important => self.mask.set(M::IS_IMPORTANT, true),
             O::MatchCase => self.match_case = true,
             O::ThirdParty(false) | O::FirstParty(true) => self.mask.set(M::THIRD_PARTY, false),
             O::ThirdParty(true) | O::FirstParty(false) => self.mask.set(M::FIRST_PARTY, false),
             O::Tag => (),
-            O::Redirect(value) => {
-                self.features_mask.set(F::IS_REDIRECT, true);
-                self.features_mask.set(F::ALSO_BLOCK_REDIRECT, true);
-                self.modifier_option = Some(value);
-            }
-            O::RedirectRule(value) => {
-                self.features_mask.set(F::IS_REDIRECT, true);
-                self.modifier_option = Some(value);
-            }
-            O::Removeparam(value) => {
-                self.features_mask.set(F::IS_REMOVEPARAM, true);
-                self.modifier_option = Some(value);
-            }
-            O::Csp(value) => {
-                self.features_mask.set(F::IS_CSP, true);
-                self.mask.set(M::FROM_DOCUMENT, true);
-                self.modifier_option = value;
-            }
-            O::Generichide => self.features_mask.set(F::GENERIC_HIDE, true),
             O::Document => self.cpt_mask_positive.set(M::FROM_DOCUMENT, true),
             O::Image(enabled) => self.content_type(M::FROM_IMAGE, enabled),
             O::Media(enabled) => self.content_type(M::FROM_MEDIA, enabled),
@@ -1111,8 +992,7 @@ impl<'a> ParsedOptions<'a> {
 
 The pattern and the rest, once the options are read. First the content
 types: a negated type implies all the others, and no positive type means
-every type a request can have, but not the top-level document. A
-`$removeparam` filter applies to documents, frames and fetches instead.
+every type a request can have, but not the top-level document.
 
 Then the pattern. A `||` filter's hostname runs up to its first `/`, `*` or
 `^` (a `*` there makes the hostname itself a pattern); a lone `^` after it
@@ -1125,15 +1005,13 @@ them, and so is `$match-case`, which only applies to them.
 impl<'a> NetworkFilter<'a> {
     fn with_pattern(
         line: &'a str,
-        exception: bool,
         written: &NetworkFilterPattern,
         options: ParsedOptions<'a>,
     ) -> Result<Self, NetworkFilterError> {
-        use NetworkFilterFeaturesMask as F;
         use NetworkFilterMask as M;
         let ParsedOptions {
             mut mask,
-            features_mask,
+            badfilter,
             cpt_mask_positive,
             cpt_mask_negative,
             method_mask_positive,
@@ -1142,20 +1020,15 @@ impl<'a> NetworkFilter<'a> {
             opt_not_domains,
             has_to_option,
             match_case,
-            modifier_option,
         } = options;
 
         mask |= cpt_mask_positive;
 
-        if !features_mask.contains(F::IS_REMOVEPARAM) && (cpt_mask_negative & M::FROM_NETWORK_TYPES) != M::NONE {
+        if (cpt_mask_negative & M::FROM_NETWORK_TYPES) != M::NONE {
             mask |= M::FROM_NETWORK_TYPES;
         }
         if (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty() {
-            if features_mask.contains(F::IS_REMOVEPARAM) {
-                mask |= M::FROM_DOCUMENT | M::FROM_SUBDOCUMENT | M::FROM_XMLHTTPREQUEST;
-            } else {
-                mask |= M::FROM_NETWORK_TYPES;
-            }
+            mask |= M::FROM_NETWORK_TYPES;
         }
 
         match written.left_anchor {
@@ -1254,14 +1127,6 @@ impl<'a> NetworkFilter<'a> {
 
         let hostname = hostname.map(|h| decode_hostname(h.as_bytes())).transpose()?;
 
-        if features_mask.contains(F::GENERIC_HIDE) && !exception {
-            return Err(NetworkFilterError::GenericHideWithoutException);
-        }
-
-        if features_mask.contains(F::IS_REMOVEPARAM) && exception {
-            return Err(NetworkFilterError::RemoveparamWithException);
-        }
-
         // Brave's note: uBlock Origin blocks the document `https://example.com`
         // itself for `||example.com`, `||example.com/`, `example.com` and
         // `https://example.com`, by checking the URL after the match. Brave
@@ -1271,7 +1136,6 @@ impl<'a> NetworkFilter<'a> {
             && mask.contains(M::IS_HOSTNAME_ANCHOR)
             && mask.contains(M::IS_RIGHT_ANCHOR)
             && !end_url_anchor
-            && !features_mask.contains(F::IS_REMOVEPARAM)
         {
             mask |= M::FROM_ALL_TYPES;
         }
@@ -1288,18 +1152,13 @@ impl<'a> NetworkFilter<'a> {
             mask &= !method_mask_negative;
         }
 
-        if features_mask.contains(F::GENERIC_HIDE) && mask.intersects(M::FROM_ANY_METHODS) {
-            return Err(NetworkFilterError::MethodWithGenerichide);
-        }
-
         Ok(NetworkFilter {
             mask,
-            features_mask,
+            badfilter,
             filter,
             opt_domains,
             opt_not_domains,
             has_to_option,
-            modifier_option,
             hostname,
             raw_line: line,
         })
@@ -1307,28 +1166,12 @@ impl<'a> NetworkFilter<'a> {
 }
 ```
 
-The features the conversion asks about.
+Whether a filter is a `$badfilter`, which the conversion asks.
 
 ```rust
 impl NetworkFilter<'_> {
     fn is_badfilter(&self) -> bool {
-        self.features_mask.contains(NetworkFilterFeaturesMask::BAD_FILTER)
-    }
-
-    fn is_removeparam(&self) -> bool {
-        self.features_mask.contains(NetworkFilterFeaturesMask::IS_REMOVEPARAM)
-    }
-
-    fn is_generic_hide(&self) -> bool {
-        self.features_mask.contains(NetworkFilterFeaturesMask::GENERIC_HIDE)
-    }
-
-    fn is_csp(&self) -> bool {
-        self.features_mask.contains(NetworkFilterFeaturesMask::IS_CSP)
-    }
-
-    fn is_redirect(&self) -> bool {
-        self.features_mask.contains(NetworkFilterFeaturesMask::IS_REDIRECT)
+        self.badfilter
     }
 }
 ```
@@ -1365,7 +1208,6 @@ conversion: an action, and a scriptlet).
 #[derive(Debug, PartialEq)]
 enum CosmeticFilterError {
     PunycodeError,
-    InvalidActionSpecifier,
     UnsupportedSyntax,
     MissingSharp,
     GenericUnhide,
@@ -1460,7 +1302,7 @@ HTML filtering (`^`), ABP's `{ ... }` style or `remove: true`, uBlock
 Origin's `:style(...)`, `:remove-attr(...)`, `:remove-class(...)` and
 `:remove()`. Brave parsed each of these into an action, or refused it as
 malformed; its conversion refuses every action, so here they are all
-refused (Brave's `parse_after_sharp_nonscript`).
+refused, for the one reason (Brave's `parse_after_sharp_nonscript`).
 
 ```rust
 fn plain_selector(after_sharp: &str) -> Result<&str, CosmeticFilterError> {
@@ -1470,16 +1312,9 @@ fn plain_selector(after_sharp: &str) -> Result<&str, CosmeticFilterError> {
     if after_sharp.ends_with('}') {
         return Err(CosmeticFilterError::ActionRulesUnsupported);
     }
-    for token in [":style(", ":remove-attr(", ":remove-class("] {
-        if after_sharp.contains(token) {
-            return Err(if after_sharp.ends_with(')') {
-                CosmeticFilterError::ActionRulesUnsupported
-            } else {
-                CosmeticFilterError::InvalidActionSpecifier
-            });
-        }
-    }
-    if after_sharp.ends_with(":remove()") {
+    if [":style(", ":remove-attr(", ":remove-class("].iter().any(|token| after_sharp.contains(token))
+        || after_sharp.ends_with(":remove()")
+    {
         return Err(CosmeticFilterError::ActionRulesUnsupported);
     }
     Ok(after_sharp)
@@ -1533,7 +1368,7 @@ impl<'a> CosmeticFilter<'a> {
             return Err(CosmeticFilterError::EmptyRule);
         }
 
-        if line.len() - suffix_start_index > 4 && line[suffix_start_index..].starts_with("+js(") && line.ends_with(')') {
+        if line[suffix_start_index..].starts_with("+js(") && line.ends_with(')') {
             return Err(CosmeticFilterError::ScriptletInjectionsUnsupported);
         }
         let selector = plain_selector(after_sharp)?;
@@ -1601,7 +1436,8 @@ pub enum CbLoadType {
 ```
 
 The resource types a filter converts to (WebKit's `raw` is any untyped
-load, such as a fetch; a frame is a `document`). They are declared in
+load, such as a fetch; a frame is a `document`, and so is the page
+itself). They are declared in
 alphabetical order of their names, which is the order a sorted set keeps
 them in, so every rule's `resource-type` array is sorted. WebKit's
 `svg-document` and `popup` aren't produced by any filter.
@@ -1655,8 +1491,9 @@ impl CbRule {
 }
 ```
 
-The last rule when any network filter converts (see `convert`): an
-exception for every first-party document.
+The rule after every other when any network filter converts, but for the
+page blocks and their exceptions (see `convert`): an exception for every
+first-party document.
 
 ```rust
 fn ignore_previous_fp_documents() -> CbRule {
@@ -1676,8 +1513,8 @@ fn ignore_previous_fp_documents() -> CbRule {
 
 Each reason a parsed filter can't be one of WebKit's rules (Brave's
 `CbRuleCreationFailure`, less the reasons that come only from parts left
-out, plus `InvalidDomain` and `NoScheme`, the two fixed crashes, and the
-filters this file skips where Brave doesn't: `NoParty` and `NoRequestType`
+out, plus `NoScheme`, a fixed crash, and the filters this file skips
+where Brave doesn't: `NoParty` and `NoRequestType`
 (D119) and `SiteNameWebKitCantRead` (D120). As with parsing, any of them
 skips the filter.
 
@@ -1689,25 +1526,20 @@ enum Unconvertible {
     // Only content types WebKit has no name for (`$object`, `$other`,
     // `$ping`, `$websocket`).
     NoSupportedNetworkOptions,
-    NetworkRedirectUnsupported,
-    NetworkGenerichideUnsupported,
-    NetworkCspUnsupported,
-    NetworkRemoveparamUnsupported,
     // Entities (`google.*`) or AdGuard's regular expressions as sites.
     CosmeticEntitiesUnsupported,
     RuleContainsNonAscii,
     // `$to=`, `$from=` and `$domain=` regular expressions.
     FromNotSupported,
-    // A `$domain=` value with no punycode form. Brave panicked here.
-    InvalidDomain,
     // A filter for no scheme (`|ws://$~websocket`). Brave panicked here too.
     NoScheme,
     // A filter for neither party (`$third-party,~third-party`), D119.
     NoParty,
     // A filter for no type of request (every type negated), D119.
     NoRequestType,
-    // A site name WebKit can't read as written (`a^b.com`, an empty one),
-    // D120.
+    // A site name that can't be written: one WebKit can't read as written
+    // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
+    // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
 }
 ```
@@ -1736,6 +1568,14 @@ accepted at the start, middle and end of a name, with and without the
 leading `*`; that check, one character at a time, missed `[`, which fails
 only when followed by what makes a bad class (`a[z-a.com`).
 
+The name `*` alone, which an empty `$domain=` value gives (`$domain=`,
+`$domain=a.com|`), passes this check though WebKit drops the `*` and is
+left with an empty name. It needs no check of its own: probed with
+WebKitGTK 2.52.6 (M5's T2), a set with `"if-domain":["*"]` and one with
+`"unless-domain":["*"]` both compiled, and on the probe's pages (served as
+`localhost` and as `127.0.0.1`) the first applied nowhere and the second
+excepted nothing.
+
 ```rust
 fn webkit_reads_site_name(name: &str) -> bool {
     !name.is_empty()
@@ -1747,8 +1587,9 @@ A network filter can contradict itself so that it matches no request: one
 for neither party, for no type of request, or for no scheme (D119). Brave's
 engine never matches it, but in WebKit's rules an empty party or type list
 means every one, so it would block every load its pattern matches. It is
-unconvertible. (A filter for documents only names a type, so it isn't one
-of these; it gives an empty type list, as Brave's does.)
+unconvertible. (A filter for no scheme is refused by `url_filter`, which
+every filter that gets this far reaches. A filter for documents only names
+a type, so it isn't one of these; see `for_page`.)
 
 ```rust
 fn can_match(v: &NetworkFilter) -> Result<(), Unconvertible> {
@@ -1759,7 +1600,24 @@ fn can_match(v: &NetworkFilter) -> Result<(), Unconvertible> {
     if !v.mask.intersects(M::FROM_ALL_TYPES) {
         return Err(Unconvertible::NoRequestType);
     }
-    scheme(v).map(|_| ())
+    Ok(())
+}
+```
+
+A filter for the page itself is one whose only type is the top-level
+document (`$document`, with no other type; D156). Brave writes it with an
+empty type list, which in WebKit means every type: it would block every
+load its pattern matches but the page, which the first-party document
+exception undoes, the reverse of what the filter means. Probed with
+WebKitGTK 2.52.6 (M5's T2): an empty type list blocked an image as well as
+the page. Here it is written for documents, and `convert` places it after
+that exception. A `$document` filter with another type (`$document,script`)
+is left as Brave writes it, for the other type.
+
+```rust
+fn for_page(v: &NetworkFilter) -> bool {
+    use NetworkFilterMask as M;
+    v.mask & M::FROM_ALL_TYPES == M::FROM_DOCUMENT
 }
 ```
 
@@ -1893,6 +1751,12 @@ fn any_address(scheme: Scheme) -> &'static str {
 }
 ```
 
+A rule's sites, as `if-domain` and `unless-domain`, either or both absent (`from_options` gives them).
+
+```rust
+type Domains = (Option<Vec<String>>, Option<Vec<String>>);
+```
+
 The sites of `$domain=`, read again from the line, as Brave does: the
 first `domain=` after the first `$`, up to the next comma. Negated ones go
 to `unless-domain`, the others to `if-domain`, each lowercased, as
@@ -1907,11 +1771,13 @@ read refuses the filter (D120), since dropping it would widen the
 filter.
 
 The fix for Brave's crash is here: Brave unwrapped the punycode form,
-assuming parsing had checked the domain, and parsing doesn't. A domain with
-no punycode form makes the filter unconvertible instead.
+assuming parsing had checked the domain, and parsing doesn't. A name with
+no punycode form (CA-P3, ruled B) is one that can't be written, as one
+WebKit can't read is: an exception is dropped and an "only on" name
+refuses the filter, rather than this one name refusing it either way.
 
 ```rust
-fn from_options(v: &NetworkFilter) -> Result<(Option<Vec<String>>, Option<Vec<String>>), Unconvertible> {
+fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
     if v.opt_domains.is_none() && v.opt_not_domains.is_none() {
         return Ok((None, None));
     }
@@ -1944,22 +1810,17 @@ fn from_options(v: &NetworkFilter) -> Result<(Option<Vec<String>>, Option<Vec<St
         }
 
         let lowercase = domain.to_lowercase();
-        let normalized_domain = if lowercase.is_ascii() {
-            lowercase
-        } else {
-            idna::domain_to_ascii(&lowercase).map_err(|_| Unconvertible::InvalidDomain)?
-        };
+        let normalized_domain = if lowercase.is_ascii() { Some(lowercase) } else { idna::domain_to_ascii(&lowercase).ok() };
 
-        collection.push(format!("*{normalized_domain}"));
+        collection.push(normalized_domain.map(|d| format!("*{d}")).filter(|name| webkit_reads_site_name(name)));
     }
 
-    unless_domain.retain(|name| webkit_reads_site_name(name));
+    let unless_domain: Vec<String> = unless_domain.into_iter().flatten().collect();
     if any_invalid && if_domain.is_empty() && unless_domain.is_empty() {
         return Err(Unconvertible::FromNotSupported);
     }
-    if !if_domain.iter().all(|name| webkit_reads_site_name(name)) {
-        return Err(Unconvertible::SiteNameWebKitCantRead);
-    }
+    let if_domain: Vec<String> =
+        if_domain.into_iter().collect::<Option<_>>().ok_or(Unconvertible::SiteNameWebKitCantRead)?;
 
     let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
     Ok((non_empty(if_domain), non_empty(unless_domain)))
@@ -1968,8 +1829,8 @@ fn from_options(v: &NetworkFilter) -> Result<(Option<Vec<String>>, Option<Vec<St
 
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
-with only those is refused. `$document` names no type WebKit's rules have
-for it here, so it gives an empty list, as Brave's does.
+with only those is refused. A filter for the page itself is for documents
+(`for_page`, D156); Brave gives it an empty list.
 
 ```rust
 fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>, Unconvertible> {
@@ -2004,12 +1865,15 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
     if any_unsupported && types.is_empty() {
         return Err(Unconvertible::NoSupportedNetworkOptions);
     }
+    if for_page(v) {
+        types.insert(CbResourceType::Document);
+    }
     Ok(Some(types))
 }
 ```
 
-A network filter as rules. Options that change a response, or that have
-no WebKit rule, refuse it, and so does a filter that can match nothing.
+A network filter as rules. Options that have no WebKit rule refuse it,
+and so does a filter that can match nothing.
 An exception undoes; anything else blocks. A
 filter for frames among other types and no party is split in two, as Brave
 splits it: a rule for the other types, and one for frames from third
@@ -2018,28 +1882,14 @@ parties only, so that a page's own frames aren't blocked.
 ```rust
 fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     use NetworkFilterMask as M;
-    if v.is_redirect() {
-        return Err(Unconvertible::NetworkRedirectUnsupported);
-    }
-    if v.is_generic_hide() {
-        return Err(Unconvertible::NetworkGenerichideUnsupported);
-    }
-    if v.is_csp() {
-        return Err(Unconvertible::NetworkCspUnsupported);
-    }
-    if v.is_removeparam() {
-        return Err(Unconvertible::NetworkRemoveparamUnsupported);
-    }
     can_match(v)?;
 
     let load_type = if v.mask.contains(M::THIRD_PARTY | M::FIRST_PARTY) {
         vec![]
     } else if v.mask.contains(M::THIRD_PARTY) {
         vec![CbLoadType::ThirdParty]
-    } else if v.mask.contains(M::FIRST_PARTY) {
-        vec![CbLoadType::FirstParty]
     } else {
-        vec![]
+        vec![CbLoadType::FirstParty]
     };
 
     let url_filter = url_filter(v)?;
@@ -2094,13 +1944,14 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
 
 A cosmetic filter becomes a `css-display-none` rule for its selector, on
 any URL (Brave's `TryFrom<CosmeticFilter> for CbRule`). Its sites are read
-again from the line and written as punycode; a site IDNA refuses is
-dropped, as Brave drops it (which leaves a rule that had only such sites
-applying everywhere). Entities and AdGuard's regular expressions can't be
-WebKit sites, so a filter with only those is refused, and so is a filter
-with a site name WebKit can't read (D120), except that an exception
-(`~name`) WebKit can't read is dropped instead (D134): it can't be a real
-host, so Brave's engine would never match it either. It is dropped before
+again from the line and written as punycode. Entities and AdGuard's
+regular expressions can't be WebKit sites, so a filter with only those is
+refused, and so is a filter with a site name that can't be written, one
+IDNA refuses or WebKit can't read (D120), except that such an exception
+(`~name`) is dropped instead (D134): it can't be a real host, so Brave's
+engine would never match it either. (Brave drops a site IDNA refuses,
+exception or not, which leaves a rule that had only such sites applying
+everywhere.) It is dropped before
 the check for nothing usable, so a filter left with only entities is still
 refused. A `#@#` filter has no `~` names, since the parser refuses
 `~name#@#` as a double negation; its names become `unless-domain` only
@@ -2121,28 +1972,20 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
     let mut any_unsupported = false;
 
     for (location_type, location) in locations_before_sharp(v.raw_line, v.sharp_index) {
+        let written = || idna::domain_to_ascii(location).ok().filter(|name| webkit_reads_site_name(name));
         match location_type {
             LocationType::Entity | LocationType::NotEntity | LocationType::Unsupported => any_unsupported = true,
-            LocationType::Hostname => {
-                if let Ok(encoded) = idna::domain_to_ascii(location) {
-                    hostnames_vec.push(encoded);
-                }
-            }
-            LocationType::NotHostname => {
-                if let Ok(encoded) = idna::domain_to_ascii(location) {
-                    not_hostnames_vec.push(encoded);
-                }
-            }
+            LocationType::Hostname => hostnames_vec.push(written()),
+            LocationType::NotHostname => not_hostnames_vec.push(written()),
         }
     }
 
-    not_hostnames_vec.retain(|name| webkit_reads_site_name(name));
+    let not_hostnames_vec: Vec<String> = not_hostnames_vec.into_iter().flatten().collect();
     if any_unsupported && hostnames_vec.is_empty() && not_hostnames_vec.is_empty() {
         return Err(Unconvertible::CosmeticEntitiesUnsupported);
     }
-    if !hostnames_vec.iter().all(|name| webkit_reads_site_name(name)) {
-        return Err(Unconvertible::SiteNameWebKitCantRead);
-    }
+    let hostnames_vec: Vec<String> =
+        hostnames_vec.into_iter().collect::<Option<_>>().ok_or(Unconvertible::SiteNameWebKitCantRead)?;
 
     let non_empty = |v: Vec<String>| if v.is_empty() { None } else { Some(v) };
     let hostnames_vec = non_empty(hostnames_vec);

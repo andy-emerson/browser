@@ -889,7 +889,10 @@ const SEPARATORS: &[(&str, usize)] = &[("easylist", 73), ("easyprivacy", 306)];
 // (blocks, exceptions) for the page itself.
 const DOCUMENTS: &[(&str, (usize, usize))] = &[("easylist", (565, 1)), ("easyprivacy", (0, 0))];
 
-const TRIMMED: &[(&str, &[(&str, &[&str])])] = &[
+// A trimmed rule: its URL filter, and the names trimmed from it.
+type Trimmed = (&'static str, &'static [&'static str]);
+
+const TRIMMED: &[(&str, &[Trimmed])] = &[
     ("easylist", &[]),
     (
         "easyprivacy",
@@ -1067,8 +1070,8 @@ dropped); `$important` and `$method`, which have no WebKit rule and are
 ignored (an exception then undoes an important filter, and the filter
 applies to every method); a regular expression among the `$domain=` names
 (dropped); and an exception name WebKit can't read (dropped, D134). Among the converted cosmetic
-filters, the same is counted for their sites: a site IDNA refuses
-(dropped, as Brave drops it), an entity (`google.*`) beside usable sites
+filters, the same is counted for their sites: an exception name IDNA
+refuses (dropped, CA-P3; an "only on" one refuses the filter), an entity (`google.*`) beside usable sites
 (dropped), and an exception name WebKit can't read (dropped, D134).
 
 ```rust
@@ -1207,13 +1210,9 @@ fn cosmetic_lost_parts(f: &CosmeticFilter) -> Vec<&'static str> {
     for (kind, name) in locations_before_sharp(f.raw_line, f.sharp_index) {
         match kind {
             L::Entity | L::NotEntity | L::Unsupported => lost.push("an entity or regular expression among the sites"),
-            L::Hostname => {
-                if idna::domain_to_ascii(name).is_err() {
-                    lost.push("a site IDNA refuses (the rule applies more widely)");
-                }
-            }
+            L::Hostname => (),
             L::NotHostname => match idna::domain_to_ascii(name) {
-                Err(_) => lost.push("a site IDNA refuses (the rule applies more widely)"),
+                Err(_) => lost.push("an exception name IDNA refuses (dropped, CA-P3)"),
                 Ok(n) if !webkit_reads_site_name(&n) => lost.push("an exception name WebKit can't read (D134)"),
                 Ok(_) => (),
             },
