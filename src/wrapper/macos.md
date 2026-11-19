@@ -2751,10 +2751,11 @@ another navigation, when a navigation fails before or after it commits
 So a sign-in box ends at each of these, and a page's dialog at each but
 a failure (`ends_with`): what has gone is either a load, or the page with
 its loads (the start of a navigation counts as the page's end, since the
-page is being left). Unchecked on a Mac: that WebKit tells of a
-navigation's start (`webView:didStartProvisionalNavigation:`) while a
-page's dialog is waiting; if it doesn't, the dialog stays until the
-commit, as before.
+page is being left). WebKit doesn't tell of a navigation's start
+(`webView:didStartProvisionalNavigation:`) while a page's dialog holds
+its process: in M4's Mac run a Reload under an alert waited until the
+alert was answered. So the navigations the user starts end the page's
+dialogs themselves, first (`end_page_dialogs`, below; M5 T17).
 The front piece says which has gone (`Gone`, from `end_dialogs_of`, "In
 front of wry's delegates"), and `end_dialogs` closes every dialog of the
 view, shown or queued, that belonged to it, and answers it as cancelled:
@@ -2809,9 +2810,11 @@ gone. Were WebKit to call the front piece back from inside a reply, it
 would find the panel as it now is, as for a reply `end_dialogs` gives:
 neither `answer` nor `end_dialogs` does anything after its replies.
 
-`end_dialogs` runs inside a call from WebKit, not from AppKit, but the
-panel and the box it takes down are handed to the autorelease pool, as
-in `answer`, in case a call of the panel's own is under way.
+`end_dialogs` runs inside a call from WebKit, or from `main.rs` as the
+user navigates (`end_page_dialogs`, below), not from the panel's own
+calls, but the panel and the box it takes down are handed to the
+autorelease pool, as in `answer`, in case a call of the panel's own is
+under way.
 
 ```rust
 impl DialogPanel {
@@ -2844,6 +2847,25 @@ fn end_dialogs_of(webview: &NSView, gone: Gone) {
     if let Some(panel) = panel_of(webview) {
         panel.end_dialogs(gone);
     }
+}
+```
+
+`end_page_dialogs` is how `main.rs` ends them when the user navigates
+the page (Reload, Back, Forward, an address typed), before it asks
+WebKit to navigate (D159): a page's dialog holds its web process, so the
+navigation would otherwise wait behind it, and WebKit would tell of its
+start (`webView:didStartProvisionalNavigation:`) only once the dialog
+was answered. The page is being left, so everything goes, sign-in boxes
+too, as at a navigation's start. This runs as `main.rs` handles the
+user's action (the bar's message, a key), not inside a call from the
+page's view; the panel is handed to the autorelease pool all the same
+(`end_dialogs`), so a call of the panel's own under way would find it
+still there.
+
+```rust
+pub fn end_page_dialogs(view: &WebView) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    end_dialogs_of(&webview, Gone::Page);
 }
 ```
 

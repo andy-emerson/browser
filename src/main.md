@@ -940,11 +940,11 @@ impl Browser {
 }
 ```
 
-Back, forward and reload are the user's own actions, so `user_load` marks
-each in the page's navigator before the view makes the call it is given,
-and the commit saves the navigator like any other navigation the user
-started (D58). `stop_load` clears the user's mark and
-stops the load in the engine. The engine reports the page loading until
+Back, forward and reload are the user's own actions, so `user_load` goes
+through `user_navigates` (below), as an address typed does (`load_user`).
+`stop_load` clears the user's mark and
+stops the load in the engine. Stop leaves the page's dialogs: the page
+stays, so its dialogs stay (D159). The engine reports the page loading until
 the stopped load has finished, as for any load: until then it may still
 give the stopped address as its URL, which `shown_url` would otherwise
 take for the page's own change (D8).
@@ -953,8 +953,7 @@ take for the page's own change (D8).
 impl Browser {
     fn user_load(&self, load: fn(&WebView) -> wry::Result<()>) {
         let Some(page) = self.focused_view() else { return };
-        page.nav.borrow_mut().user_started();
-        let _ = load(&page.view);
+        page.user_navigates(load);
     }
 
     fn stop_load(&self) {
@@ -1719,15 +1718,36 @@ is not checked as typed: only the engine's hook judges it, so a
 `javascript:` address written into the file by hand would run in the new,
 empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
-Loading marks the navigation as the user's in the page's navigator, so its
-commit saves the navigator (D58).
+It loads through `user_navigates`.
 
 ```rust
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
-        let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.nav.borrow_mut().user_started();
-        let _ = wrapper::load_url(&page.view, url);
+        let Some(Running::Page(page)) = self.running.get(id) else { return };
+        page.user_navigates(|view| wrapper::load_url(view, url));
+    }
+}
+```
+
+`user_navigates` is the one place where a navigation the user starts in a
+web page's view begins: an address typed or dropped on the bar, a saved
+page opened, Back, Forward and Reload. It marks the navigation as the
+user's in the page's navigator, so its commit saves the navigator (D58).
+Then it ends the page's dialogs (`wrapper::end_page_dialogs`), answered as
+cancelled, and only then asks the engine to navigate. A page's dialog
+holds its web process, so a navigation asked for while one shows would
+wait behind it, and the browser look stuck; Safari and Chrome close a
+page's dialogs when you navigate away (D159). Ending them first lets the
+navigation go at once. A new kind of user navigation goes through here
+too, so it can't miss them. A view just made has no dialogs, so for a
+saved page opened this ends nothing.
+
+```rust
+impl PageView {
+    fn user_navigates(&self, go: impl FnOnce(&WebView) -> wry::Result<()>) {
+        self.nav.borrow_mut().user_started();
+        wrapper::end_page_dialogs(&self.view);
+        let _ = go(&self.view);
     }
 }
 ```
