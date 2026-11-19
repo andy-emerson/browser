@@ -2164,7 +2164,10 @@ struct FieldSpec {
 ```
 
 `Asked` is one dialog: its heading, its words, its fields, whether it can
-be cancelled, and its reply until it is given.
+be cancelled, and its reply until it is given. Its words are the page's
+message (or a sign-in's realm) cut to the cap every dialog's text has
+(`ui::dialog_text`, M5's Q34), taken here as WebKit hands them over, so a
+huge one never reaches AppKit's layout.
 
 ```rust
 struct Asked {
@@ -2180,7 +2183,8 @@ struct Asked {
 impl Asked {
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
         let cancellable = !matches!(reply, Reply::Alert(_));
-        Asked { heading: dialog_title(host), text: text.retain(), fields, cancellable, reply: Some(reply) }
+        let text = NSString::from_str(&untitled::ui::dialog_text(&text.to_string()));
+        Asked { heading: dialog_title(host), text, fields, cancellable, reply: Some(reply) }
     }
 
     fn answer(mut self, typed: Option<Vec<Retained<NSString>>>) {

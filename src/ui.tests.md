@@ -3,7 +3,8 @@
 The tests of the UI part (`ui.md`), in the order of its sections: the
 navigator, the address field, the layout, the messages, the state sent to
 the views, the UI's state, the user's navigation, the file, and the trust
-switch (written before its code, M4 T17). They are
+switch (written before its code, M4 T17), with the downloads list and a
+dialog's text after them. They are
 the body of the `tests` module inside `ui`, so `super::*` is the UI module,
 private items included.
 
@@ -4505,6 +4506,35 @@ fn a_plain_file_name_is_one_name_in_its_folder() {
     }
     for not in ["", ".", "..", "x/", "x/.", "./x", "a/b", "/", "a\0b"] {
         assert!(!plain_file_name(OsStr::new(not)), "{not:?}");
+    }
+}
+```
+
+## A dialog's text
+
+A dialog shows at most `DIALOG_TEXT_MAX` characters of a page's words,
+then "…" (M5's Q34). Text of that length or less is shown as it is; longer
+text is cut after that many characters, so a character that takes several
+bytes in UTF-8 is never split (`é`, two bytes, and `😀`, four, are placed
+across the cut). This fails if short text is changed, long text isn't cut
+or has no "…", or the cut falls inside a character, which would panic.
+
+```rust
+#[test]
+fn a_dialog_shows_at_most_its_cap_of_a_pages_words() {
+    assert_eq!(dialog_text("Leave this page?"), "Leave this page?");
+    assert_eq!(dialog_text(""), "");
+    let full = "a".repeat(DIALOG_TEXT_MAX);
+    assert_eq!(dialog_text(&full), full, "exactly the cap is not cut");
+    let long = "a".repeat(DIALOG_TEXT_MAX + 1);
+    assert_eq!(dialog_text(&long), format!("{full}…"));
+    let huge = "b".repeat(1 << 20);
+    let shown = dialog_text(&huge);
+    assert_eq!(shown.chars().count(), DIALOG_TEXT_MAX + 1);
+    assert!(shown.ends_with('…'));
+    for wide in ["é", "😀"] {
+        let text = format!("{}{wide}{wide}tail", "a".repeat(DIALOG_TEXT_MAX - 1));
+        assert_eq!(dialog_text(&text), format!("{}{wide}…", "a".repeat(DIALOG_TEXT_MAX - 1)), "{wide}");
     }
 }
 ```

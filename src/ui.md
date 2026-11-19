@@ -2473,3 +2473,30 @@ impl Clock {
     }
 }
 ```
+
+## A dialog's text
+
+A page's dialog (an alert, a confirm, a prompt, and the realm of an HTTP
+sign-in box) shows the page's words, and a page chooses how many. Laying
+out a huge one freezes the whole browser while it lasts: a 1 MB alert took
+about 2 minutes in our own box on Linux, and about 4 in WebKit's (M5's
+Q20). So a dialog shows at most `DIALOG_TEXT_MAX` characters of them,
+then "…", as browsers bound their dialogs (M5's Q34, the Human's
+provisional default). The cap is applied where each platform takes the
+message from WebKit, so it holds on both, and the cut is at a character
+(a Unicode scalar value), never inside one. A combining mark can still be
+parted from the letter before it at the cut; at 10,000 characters that is
+harmless.
+
+```rust
+pub const DIALOG_TEXT_MAX: usize = 10_000;
+```
+
+```rust
+pub fn dialog_text(text: &str) -> String {
+    match text.char_indices().nth(DIALOG_TEXT_MAX) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_string(),
+    }
+}
+```
