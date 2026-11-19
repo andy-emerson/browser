@@ -1873,22 +1873,28 @@ def read_nav(data):
     return parse_nav(f.read_text()) if f.exists() else None
 
 
+# The navigator file's version the browser writes (UB-P1: 3, the launcher's
+# own kind). The scenarios' own files are written in version 2 (write_rows),
+# which the browser reads too; the rows of both have the same shape.
+NAV_VERSION = 3
+
+
 def nav_rows(nav):
-    """A parsed version-2 file's rows as (row id, [page, ...]), left first;
-    each page a dict with id, title, url and kind. None if `nav` is not a
-    version-2 file."""
-    if not nav or nav.get("version") != 2:
+    """A parsed version-2 or version-3 file's rows as (row id, [page, ...]),
+    left first; each page a dict with id, title, url and kind. None if `nav`
+    is neither."""
+    if not nav or nav.get("version") not in (2, NAV_VERSION):
         return None
     return [(r.get("id"), [r["left"]] + ([r["right"]] if r.get("right") else [])) for r in nav.get("row", [])]
 
 
 def nav_pages(nav):
-    """Every page in a parsed version-2 file, in row order, left first."""
+    """Every page in a parsed version-2 or version-3 file, in row order, left first."""
     return [p for _, pages in (nav_rows(nav) or []) for p in pages]
 
 
 def nav_shape(nav):
-    """A version-2 file's rows as [(row id, [page id, ...])], or None."""
+    """A version-2 or version-3 file's rows as [(row id, [page id, ...])], or None."""
     rows = nav_rows(nav)
     return None if rows is None else [(r, [p.get("id") for p in pages]) for r, pages in rows]
 
@@ -1899,8 +1905,8 @@ def saved_page_urls(data):
 
 
 def write_rows(data, rows):
-    """Writes a version-2 navigator.toml into `data` (D44), as the browser
-    would have saved it. `rows` is [(row id, left, right or None)], each page
+    """Writes a version-2 navigator.toml into `data` (D44), as a browser
+    before UB-P1's version 3 would have saved it. `rows` is [(row id, left, right or None)], each page
     (page id, url, kind)."""
     data.mkdir(parents=True, exist_ok=True)
     q = json.dumps
@@ -2558,9 +2564,11 @@ def scenario_terminal():
     check("nothing is shown at launch (D54)", arr and arr[0]["selected"] is None and arr[0]["shown"] == [], arr[:1])
     check("New, then the Terminal button (D118), shows a terminal in a new row", any(a["selected"] == "e2" and a["shown"] == ["e1"] for a in arr), arr[-1:])
     data = LAST_HOME["path"] / ".local" / "share" / "untitled-browser"
-    pages = nav_pages(read_nav(data))
-    check("navigator.toml (version 2) records the terminal, in the default data folder when UB_DATA_DIR is unset",
-          [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "terminal")], pages)
+    nav = read_nav(data)
+    pages = nav_pages(nav)
+    check(f"navigator.toml (version {NAV_VERSION}) records the terminal, in the default data folder when UB_DATA_DIR is unset",
+          (nav or {}).get("version") == NAV_VERSION and [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "terminal")],
+          ((nav or {}).get("version"), pages))
     sc = [seen.get("first") or "", seen.get("full") or ""]
     check("input reaches the shell and output comes back", "m2-42" in sc[0], sc[:1])
     check("full-screen programs draw (alternate screen)", "FULLSCREEN-UP" in sc[1] and "m2-42" not in sc[1], sc[1:2])
@@ -2903,8 +2911,8 @@ def scenario_shell_end():
               and la["selected"] is None, (r["stopped"], la))
         check(f"control ({label}): the pane listed the terminal before it ended", r["listed"], [])
         pages = nav_pages(parse_nav(r["nav"]))
-        check(f"{label}: the ended terminal is removed from the file (version 2)",
-              parse_nav(r["nav"]) is not None and parse_nav(r["nav"]).get("version") == 2
+        check(f"{label}: the ended terminal is removed from the file (version {NAV_VERSION})",
+              parse_nav(r["nav"]) is not None and parse_nav(r["nav"]).get("version") == NAV_VERSION
               and "e1" not in [p.get("id") for p in pages], r["nav"])
         check(f"{label}: the dead terminal's text isn't shown afterwards", r["dead_screens"] == [], r["dead_screens"])
         if pf:
@@ -3252,7 +3260,7 @@ def latest_log(before):
 
 
 def scenario_navigator_writes():
-    """navigator.toml (version 2, D44) is written when its text changes, and
+    """navigator.toml (version 3: D44 with the launcher's kind) is written when its text changes, and
     only then: after each structural action (pair, unpair, move, close) the
     file holds the rows as they now are; selecting rows and clicking views,
     which change only the selection and the focus, don't rewrite it; exit
@@ -3340,9 +3348,11 @@ def scenario_navigator_writes():
         return sum(1 for x, y in zip(states, states[1:]) if x != y)
 
     def shape_at(t):
-        """The rows the file held at wall time t (the last record before it)."""
+        """The version and rows the file held at wall time t (the last
+        record before it)."""
         texts = [x for tt, _, x in polls if tt < t]
-        return nav_shape(parse_nav(texts[-1])) if texts else None
+        nav = parse_nav(texts[-1]) if texts else None
+        return ((nav or {}).get("version"), nav_shape(nav)) if texts else None
 
     # Positive controls: the timeline happened as sent, the polls cover
     # it, the file was settled before the selects, the selects changed the
@@ -3370,7 +3380,7 @@ def scenario_navigator_writes():
     n = changes(t_select, t_unpair) if ok else None
     check("selecting rows and clicking views doesn't rewrite navigator.toml", n == 0, f"{n} rewrites")
     # The claim, structural part: each action rewrites the file, which then
-    # holds version 2 with the rows as they now are.
+    # holds the version the browser writes, with the rows as they now are.
     for label, t, want in [
         ("pairing e3 into e2 on the right", t_pair, [("e2", ["e1", "e3"]), ("e6", ["e5"])]),
         ("unpairing e2 (left first; the right page gets a new row after it)", t_unpair,
@@ -3381,7 +3391,7 @@ def scenario_navigator_writes():
         n = changes(t, t + 0.9) if ok else None
         check(f"{label} rewrites navigator.toml (within 0.9 s)", n and n >= 1, f"{n} rewrites")
         got = shape_at(t + 0.9) if ok else None
-        check(f"after {label}, the file is version 2 with those rows", got == want, (got, want))
+        check(f"after {label}, the file is version {NAV_VERSION} with those rows", got == (NAV_VERSION, want), (got, want))
     last = polls[-1][1] if polls else None
     check("exit with nothing pending doesn't rewrite it", final is not None and final == last, (last, final))
     pages = nav_pages(read_nav(data))
@@ -7210,6 +7220,110 @@ def divider_repair():
     swapped = pair_widths(ev, pairs[2], None, shown=("e3", "e1"))
     check("divider re-pair: formed again with the sides swapped (e3 | e1), it starts at 50/50",
           swapped[:1] == [half], swapped[:3])
+
+
+def scenario_old_launcher():
+    """UB-P1 (the Human, 2026-11-19; review round 2): the launcher is its
+    own kind, and navigator.toml is version 3.
+
+    1. A hand-written version-2 file holds an old-form launcher row (e4:
+       e3, `kind = "page"`, no address) after a page row (e2: e1). A
+       relaunch on it reads e3 as a launcher: selecting e4 opens our
+       launcher view for e3, not a content view. Then a move (e4 to the
+       top) saves the file, which is then version 3, with e3 written
+       `kind = "launcher"` and the page row unchanged.
+    2. The probe, reported and checked only as far as UB-P1 decides: a
+       version-3 file holds a web page with no address (e2: e1, `kind =
+       "page"`, `url = ""`), as a pop-up's row is saved before its first
+       commit. Selecting e2 opens it as a web page (a content view, never
+       the launcher, and the bar is never sent the launcher's state); what
+       WebKitGTK then does with the empty address (wry's `load_url("")`,
+       `webkit_web_view_load_uri`) is watched for 2 s after the view opens
+       and reported: the page-load and navigation events, and what the bar
+       shows.
+
+    Fails before review round 2: the file saved in part 1 is version 2
+    (and the version-3 file in part 2 is refused as unknown)."""
+    reset_server_log()
+    data = WORK / f"old-launcher-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/ol-a", "page"), None),
+                      ("e4", ("e3", "", "page"), None)])
+    written = (data / "navigator.toml").read_text()
+    seen = {}
+
+    def part1(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e4"})
+        if not sel:
+            return
+        seen["opened"] = logged(is_event("entry-opened", entry="e3"), "e3's view to open", after=sel["t"])
+        mv = handled(st, "pane", {"type": "move", "row": "e4", "to": 0})
+        seen["saved"] = mv and logged(lambda e: e["event"] == "navigator-saved", "the move saved", after=mv["t"])
+    log = steps_run(None, part1, data_dir=data)
+    ev = events(log)
+    label = "old launcher"
+    written_pages = {p.get("id"): p for p in nav_pages(parse_nav(written))}
+    check(f"{label}: control: the file read is version 2, e3 a web page with no address",
+          written.startswith("version = 2\n") and written_pages.get("e3", {}).get("kind") == "page"
+          and written_pages.get("e3", {}).get("url") == "", written)
+    opened = seen.get("opened")
+    check(f"{label}: selecting e4 opens e3 as a launcher, our own view (an old file's page with no address)",
+          bool(opened) and opened["detail"]["kind"] == "launcher"
+          and not any(e["event"] == "entry-opened" and e["detail"]["entry"] == "e3" and e["detail"]["kind"] != "launcher"
+                      for e in ev), opened and opened["detail"])
+    nav = read_nav(data)
+    pages = {p.get("id"): p for p in nav_pages(nav)}
+    check(f"{label}: after the next save the file is version {NAV_VERSION}, e3 written as a launcher "
+          "(kind = \"launcher\", no address) and e1 as it was, e4 first",
+          bool(seen.get("saved")) and (nav or {}).get("version") == NAV_VERSION
+          and pages.get("e3", {}).get("kind") == "launcher" and pages.get("e3", {}).get("url") == ""
+          and pages.get("e1", {}).get("kind") == "page" and pages.get("e1", {}).get("url") == "http://localhost:8080/ol-a"
+          and nav_shape(nav) == [("e4", ["e3"]), ("e2", ["e1"])],
+          ((nav or {}).get("version"), nav_shape(nav), pages))
+
+    # 2. The probe: a version-3 page with no address.
+    data = WORK / f"v3-empty-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "navigator.toml").write_text(
+        'version = 3\n\n[[row]]\nid = "e2"\nfolder = ""\n\n[row.left]\nid = "e1"\ntitle = ""\nurl = ""\nkind = "page"\n')
+    probe = {}
+
+    def part2(st):
+        if not bar_ready():
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
+            return
+        probe["opened"] = logged(is_event("entry-opened", entry="e1"), "e1's view to open", after=sel["t"])
+        if probe["opened"]:
+            # Kept timed: what the engine does with an empty address is
+            # unknown, so no event marks that it is done; watched 2 s.
+            watch_on(probe["opened"]["t"], 2.0)
+    log = steps_run(None, part2, data_dir=data)
+    ev = events(log)
+    label = "version-3 empty page"
+    opened = probe.get("opened")
+    check(f"{label}: the file is read (not set aside)", not any(e["event"] == "navigator-damaged" for e in ev),
+          [e["detail"] for e in ev if e["event"] == "navigator-damaged"])
+    check(f"{label}: selecting e2 opens e1 as a web page (a content view), never the launcher",
+          bool(opened) and opened["detail"]["kind"] == "page"
+          and not any(e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher" for e in ev),
+          opened and opened["detail"])
+    t0 = opened["t"] if opened else None
+    after = [e for e in ev if t0 is not None and e["t"] >= t0]
+    sent = [e["detail"] for e in after if e["event"] == "address"]
+    check(f"{label}: the bar is never sent the launcher's state for it", bool(sent) and not any(d.get("empty") for d in sent),
+          [(d.get("url"), d.get("empty"), d.get("loading")) for d in sent])
+    print(f"     (reported, not checked) {label}: page-load events: "
+          f"{[(e['detail']['started'], e['detail']['url']) for e in after if e['event'] == 'page-load' and e['detail']['entry'] == 'e1']}")
+    print(f"     (reported, not checked) {label}: navigation events: "
+          f"{[(e['detail'].get('url'), e['detail'].get('decision')) for e in after if e['event'] == 'navigation']}")
+    print(f"     (reported, not checked) {label}: the bar's states: "
+          f"{[(d.get('url'), d.get('loading'), d.get('notice')) for d in sent]}")
+    print(f"     (reported, not checked) {label}: the file afterwards: {(data / 'navigator.toml').read_text()!r}")
+    print(f"     (reported, not checked) {label}: other events from e1: "
+          f"{sorted({e['event'] for e in after if isinstance(e.get('detail'), dict) and e['detail'].get('entry') == 'e1'})}")
 
 
 def scenario_relaunch_rows():
@@ -13627,6 +13741,7 @@ SCENARIOS = {
     "pane-folders": scenario_pane_folders,
     "divider": scenario_divider,
     "relaunch-rows": scenario_relaunch_rows,
+    "old-launcher": scenario_old_launcher,
     "close-last": scenario_close_last,
     "trust-switch": scenario_trust_switch,
     "trust-switch-popups": scenario_trust_switch_popups,

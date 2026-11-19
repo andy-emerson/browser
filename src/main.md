@@ -12,9 +12,9 @@ Most decisions are made elsewhere. The navigator (`untitled::ui::Navigator`)
 holds the rows, which row is selected and which of its pages has the focus;
 this file turns that into views. A page gets a view when the user first
 selects its row, or makes it with New: a content view for a web page, a
-terminal view with its own shell, or, for a page with no address yet, the
-launcher New opens (D118), a view of ours from which the user chooses what
-the row becomes. The selected row's pages are placed beside
+terminal view with its own shell, or, for a launcher (its own kind of page,
+UB-P1), the launcher New opens (D118), a view of ours from which the user
+chooses what the row becomes. The selected row's pages are placed beside
 the menu pane; every other view is moved out of sight and keeps running
 (D30). The request policy, the address display, the layout and the paste
 check are likewise decided in the UI and the viewer (`ui.md`, `viewer.md`);
@@ -1396,14 +1396,14 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 ### A web page
 
 A web page gets its own `ViewNavigator`, a content view, a URL watch, a
-full-screen watch and a close watch. It has an address here (a saved page
-being selected, or a typed one): nothing empties a page's address
-(`ui::Navigator::set_url`), and a web page with none in the file is read
-as a launcher (D118; `old_launchers` in `ui.md`). The one web page with no
-address is one another page opened with none (`window.open()`), closed
-before its first commit and selected again in the same run: it is a web
-page still, never the launcher (UB-P1), and is given its empty address
-like any other. It loads its address at once, as an address
+full-screen watch and a close watch. It nearly always has an address here
+(a saved page being selected, or a typed one): nothing empties a page's
+address (`ui::Navigator::set_url`). The web page with none is one another
+page opened with none (`window.open()`), before its first commit, whose
+view is built here again: after a trust flip ends it (D154), after its
+view failed to build, or after a relaunch, since its row is saved when it
+is made. It is a web page still, never the launcher (UB-P1), and is given
+its empty address like any other. It loads its address at once, as an address
 the user asked for: selecting a saved page is the user asking for it. A typed address
 was checked before it got here (`navigate_typed`); a saved one isn't
 checked again here, only by the engine's navigation hook, like any other
