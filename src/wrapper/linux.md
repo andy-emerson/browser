@@ -1397,17 +1397,38 @@ pub fn focus(view: &WebView) {
 }
 ```
 
-`end_page_dialogs` would end the page's dialogs when the user navigates
-it (D159; `main.rs`'s `user_navigates`), but on Linux it does nothing
-yet: WebKitGTK gives a host no public way to take down a dialog it drew
-itself (M5 T17, held for the Human). Its `webkit_script_dialog_close`
-answers the page but leaves WebKit's own box drawn over the view; the
-box is WebKit's private widget, which only its own buttons and Escape
-take down. So on Linux a navigation the user starts under a dialog still
-waits until the dialog is answered.
+`end_page_dialogs` ends the page's dialogs when the user navigates it
+(D159; `main.rs`'s `user_navigates`), before the navigation is asked for.
+WebKitGTK gives a host no public way to take down a dialog it drew
+itself: its `webkit_script_dialog_close` answers the page but leaves
+WebKit's own box drawn over the view (`WebKitScriptDialog.cpp`), and
+WebKit closes none on a navigation it is given (`WebPageProxy.cpp`; and
+the navigation's start can't come while the page's process waits in the
+dialog). So this takes down WebKit's own box, as its Close and Escape do:
+the box is a child of the view, a `WebKitScriptDialogImpl` (WebKit's
+private widget, found by its type's name), and destroying it answers the
+page as cancelled: the box's dispose drops the last reference to the
+dialog, which answers it (an alert goes on, a confirm is answered false,
+a prompt `null`; `webkit_script_dialog_close`) (WebKitGTK 2.52.6,
+`WebKitScriptDialogImpl.cpp`). A WebKitGTK that renames the widget would
+leave the box, and the navigation would wait behind it as before. HELD
+FOR THE HUMAN (M5 T17): this reaches WebKit's private widget; not to be
+merged until ruled. The boxes are gathered first and destroyed after, so
+none is destroyed while GTK walks the view's children.
 
 ```rust
-pub fn end_page_dialogs(_view: &WebView) {}
+pub fn end_page_dialogs(view: &WebView) {
+    let webview = view.webview();
+    let mut dialogs = Vec::new();
+    webview.upcast_ref::<gtk::Container>().forall(|child| {
+        if child.type_().name() == "WebKitScriptDialogImpl" {
+            dialogs.push(child.clone());
+        }
+    });
+    for dialog in dialogs {
+        unsafe { dialog.destroy() };
+    }
+}
 ```
 
 ## Downloading
