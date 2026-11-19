@@ -1273,7 +1273,7 @@ def dialog_box_inside_run():
     is dragged so the left page is MIN_PAGE_WIDTH wide, narrower than the
     box; then a click on it asks. The box must be the browser's, and must
     not be drawn outside the left page: the right page beside where the box
-    would spill, and the bar above it, show the same with the dialog and
+    would spill shows the same with the dialog and
     once it is answered (the focus stays on the left page throughout)."""
     reset_server_log()
     data = WORK / f"dialog-box-{time.time_ns()}"
@@ -1304,9 +1304,11 @@ def dialog_box_inside_run():
         lx, ly, lw, lh = seen["view"] = narrow["detail"]["left"]
         mid = ly + lh // 2
         # Beside the left page, where a box wider than it would spill: the
-        # right page just past the divider, and further in; and the bar.
+        # right page just past the divider, and further in. (Not the bar:
+        # its buttons change with the page's state, and the box, centred
+        # and short, is far from it.)
         seen["outside"] = [(lx + lw + DIVIDER_WIDTH + 8, mid), (lx + lw + DIVIDER_WIDTH + 100, mid),
-                           (lx + lw + DIVIDER_WIDTH + 8, mid - 40), (lx + 20, ly // 2)]
+                           (lx + lw + DIVIDER_WIDTH + 8, mid - 40)]
         t = seen["t"] = time.time()
         xdo("mousemove", "--window", wid, str(lx + lw // 2), str(y), "click", "1")
         if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=alert"), "the page's click", after=t):
@@ -1342,8 +1344,8 @@ def dialog_box_inside_run():
     check(f"{label}: ... and wider than the view, so the check below can fail",
           bool(view) and bool(box.get("box")) and box["box"][2] > view[2], (box.get("box"), view))
     outside = (seen.get("outside_during"), seen.get("outside_after"))
-    check(f"{label}: ... and nothing of it is drawn outside the view (beside it on the right page, and on the "
-          "bar above, the same with the dialog and without)", outside[0] is not None and outside[0] == outside[1],
+    check(f"{label}: ... and nothing of it is drawn outside the view (beside it, on the right page, the same "
+          "with the dialog and without)", outside[0] is not None and outside[0] == outside[1],
           outside)
     grid = [p for p in seen.get("grid") or [] if p]
     check(f"{label}: ... drawn in greys only (every {3}rd pixel of the box inside the view: red, green and blue equal)",
