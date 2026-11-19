@@ -16,6 +16,10 @@ macOS is built and tested by the Human, not by the Agent (D49): this file
 isn't compiled where the rest is checked. The parts not yet checked on a
 Mac say so.
 
+The browser needs macOS 13 (Ventura) or later (D155): this file uses
+what macOS 13 has without asking whether it is there (the full-screen
+state, under "Full screen"), and nothing older.
+
 Nothing reports a content view's failed main-frame load here: WKWebView's
 navigation delegate belongs to wry, which reports only commits and finished
 loads (`build_content`). Whether a view is loading is WKWebView's own
@@ -31,10 +35,10 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
-use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, Message};
+use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_foundation::{
     ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
-    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueCoding, NSObjectNSKeyValueObserverRegistration, NSPoint,
+    NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSPoint,
     NSRect, NSRunLoop, NSString, NSURL, NSURLResponse, NSURLSession,
 };
 use objc2_foundation::{
@@ -142,8 +146,8 @@ piece is made with `judge`, how a download chosen from that menu is
 judged (there). The builder is given wry's
 drag-and-drop handler, which marks an address dropped on the page in the
 view's navigator, `nav` (`watch_drop`, under "Watching drops on a page").
-Then the anchoring script is added (below), to every view, a new page's too, since
-each has a user content controller of its own.
+Then the anchoring script is added (below), to every view but a new page's,
+which shares its opener's user content controller, and so its script.
 Nothing reports the main frame's failed load, so `on_failed` is never
 called, and a failed load leaves the user's mark until the next commit
 (`ui.md`, B9). The anchoring script is described in `wrapper/mod.md`
@@ -159,22 +163,33 @@ its own, here the configuration WebKit gives is a copy of the opener's,
 and a configuration's copy holds the same preferences object, not a copy
 of it (as WebKit's `WKWebViewConfiguration` copies it), so a change to one
 page's preferences would reach the other's. So the configuration is given
-a copy of its preferences of its own before the view is built. The same
-holds of its user content controller, which holds the scripts and the
-content rules: a copy of the configuration shares the opener's. Shared,
-the anchoring script added for every view (D127) would run twice in every
-page of both views, wry would add none of its own to the new view, and
-the content rules added for the new view would be added to the opener's
-controller a second time. So the configuration is given a new, empty user
-content controller, which carries the same scripts and rules as any
-view's: wry adds its own (its initialization scripts and IPC handler) to a
-controller no other view of its uses, and the browser adds the
-local-network guard's rules and, while it is untrusted, the block lists'
-(`ContentRules::add_to`, from `main.rs`, D154), and the anchoring script.
-Unchecked on a Mac: that the preferences
-are shared without this, and whether WebKit takes a new page's view built
-on a configuration with other preferences and another user content
-controller, keeping the page's link to its opener.
+a copy of its preferences of its own before the view is built.
+
+The configuration's user content controller, which holds the scripts and
+the content rules, is the opener's, and is kept, as on Linux, where a new
+page follows its opener's rules (`OPENER_GOVERNS`, under "Content
+rules"). wry 0.57.1 allows for this: it counts the views of each
+controller, and for one already in use adds none of its own scripts and
+no IPC handler, and takes its handler off only with the controller's last
+view (`CONTROLLER_REF_COUNT` in its `wkwebview/mod.rs`); a content view
+has neither in any case. The opener's controller already holds the
+anchoring script (D127), which runs in every frame of every view the
+controller serves, so the new page's view isn't given it again: twice, it
+would run twice in every page of both views. The block lists' rules are
+the opener's too: `main.rs` gives a page opened from another its opener's
+store (D154), and adds no rules of its own to it.
+
+`OPENER_GOVERNS` is this file's one switch between that and a controller
+of the new page's own: false, the configuration is given a new, empty
+controller, which carries the same scripts and rules as any view's (wry
+adds its own to a controller no other view of its uses; `main.rs` adds
+the block lists' rules to the view's own store, and the anchoring script
+is added to it here). Unchecked on a Mac, as is all of this: that the
+preferences are shared without the copy; that WebKit takes a new page's
+view built on a configuration with other preferences, keeping the page's
+link to its opener; that the opener's anchoring script reaches the new
+page; and that adding the local-network guard's rules to the shared
+controller once more, as `main.rs` does for every view, is harmless.
 
 ```rust
 pub fn build_content(
@@ -195,8 +210,10 @@ pub fn build_content(
                 let shared: Retained<AnyObject> = msg_send![&*configuration, preferences];
                 let own: Retained<AnyObject> = msg_send![&*shared, copy];
                 let _: () = msg_send![&*configuration, setPreferences: &*own];
-                let controller: Retained<AnyObject> = msg_send![objc2::class!(WKUserContentController), new];
-                let _: () = msg_send![&*configuration, setUserContentController: &*controller];
+                if !OPENER_GOVERNS {
+                    let controller: Retained<AnyObject> = msg_send![objc2::class!(WKUserContentController), new];
+                    let _: () = msg_send![&*configuration, setUserContentController: &*controller];
+                }
             }
             builder.with_webview_configuration(configuration)
         }
@@ -204,7 +221,9 @@ pub fn build_content(
     let view = container.build(builder)?;
     hook_link_menu(&view);
     front_delegates(&view, downloads, judge);
-    add_anchoring(&view)?;
+    if opener.is_none() || !OPENER_GOVERNS {
+        add_anchoring(&view)?;
+    }
     Ok(view)
 }
 ```
@@ -396,12 +415,13 @@ pub struct ContentRules {
 A list is added to a rule store (`RuleStore`), a user content
 controller: `main.rs` adds the guard's to every content view's own
 (`rule_store`, `view.manager()`, wry's handle on the view's live
-controller). The lists' rules go to the rule store that governs a view: here
-every view's own controller, a new page's too, since each has a
-controller of its own (`build_content`), so `OPENER_GOVERNS` is false.
-That is unchecked on a Mac: on Linux, separate managers didn't stop the
-opener's rules governing a new page, and whether WKWebView behaves the
-same isn't known (manual check, pop-up of a closed opener).
+controller). The lists' rules go to the rule store that governs a view: a
+page opened from another shares its opener's controller (`build_content`),
+which so governs it, and `OPENER_GOVERNS` is true, as on Linux. A pop-up
+whose opener has closed keeps that controller, which its view holds, and
+so the opener's rules. Unchecked on a Mac (the manual check's pop-up
+steps); were it to fail there, `OPENER_GOVERNS` false gives each new page
+a controller of its own again, and its own store (`build_content`).
 `add_to` and `remove_from` add a list to a store and take it off:
 `main.rs` takes an older set of the lists off once the newer one is added
 (D154).
@@ -419,7 +439,7 @@ impl ContentRules {
 ```
 
 ```rust
-pub const OPENER_GOVERNS: bool = false;
+pub const OPENER_GOVERNS: bool = true;
 ```
 
 ```rust
@@ -608,9 +628,8 @@ and has never been compiled.
 **Only the shown, focused page.** As on Linux, the refusal is the
 engine's own setting, element full screen in the view's preferences, which
 `main.rs` turns on only for the page that may go full screen
-(`allow_full_screen`), the same way wry turns it on: through the public
-setter on macOS 12.3 and later, and through the `fullScreenEnabled` key
-before that. Whether changing the preferences reached through
+(`allow_full_screen`), through its public setter (macOS 12.3 and later;
+the browser needs 13, D155). Whether changing the preferences reached through
 `configuration()` after the view is built takes effect, and whether the
 page then sees its request refused, is unchecked on a Mac. As a backstop,
 when the state shows a page entering or in full screen and `allow` says
@@ -619,21 +638,12 @@ nothing is reported, so `main.rs` changes nothing.
 
 ```rust
 pub fn allow_full_screen(view: &WebView, on: bool) {
-    unsafe {
-        let preferences = view.webview().configuration().preferences();
-        if preferences.respondsToSelector(sel!(setElementFullscreenEnabled:)) {
-            preferences.setElementFullscreenEnabled(on);
-        } else {
-            let value = NSNumber::numberWithBool(on);
-            let value: &objc2::runtime::AnyObject = &value;
-            preferences.setValue_forKey(Some(value), ns_string!("fullScreenEnabled"));
-        }
-    }
+    unsafe { view.webview().configuration().preferences().setElementFullscreenEnabled(on) };
 }
 ```
 
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
-and later): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
+and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
 followed with KVO, by an observer of the same class the address watch uses
 (`UntitledUrlObserver`, below), which reports `Entered` when the state
 leaves 0 (entering or full screen) and `Left` when it is back to 0. From
@@ -643,11 +653,7 @@ in no window at all; reporting the whole span keeps `main.rs` from placing
 it then. Placing it then is what quit the browser in the first macOS check:
 a page that left full screen and at once asked again was placed while it
 belonged to no window, and wry's `set_bounds` panics on that. `FullScreenWatch` keeps the
-observer, and removes it when dropped, as `UrlWatch` does, but only if it
-was added: removing an observer that was never added raises an exception.
-Before macOS 13 the property doesn't exist, the observer isn't added,
-nothing is reported, and the page goes full screen without the backstop;
-that gap is accepted until it is checked. The callback holds the view
+observer, and removes it when dropped, as `UrlWatch` does. The callback holds the view
 strongly, as the observer does: the watch holds both, and is dropped with
 the page, and KVO holds neither, so the view is never kept alive by it.
 
@@ -668,16 +674,11 @@ the last `FullScreen` event it handled, because events arrive through the
 event loop's queue and can be out of date by then. In the first macOS
 check a page left full screen and at once asked to go back in; by the time
 `main.rs` handled the `Left`, WebKit had already taken the view out of the
-window again, and placing it made wry's `set_bounds` panic. Before macOS
-13, where there is no `fullscreenState`, it says no.
+window again, and placing it made wry's `set_bounds` panic.
 
 ```rust
 pub fn in_own_full_screen_window(view: &WebView) -> bool {
-    let webview = view.webview();
-    if !webview.respondsToSelector(sel!(fullscreenState)) {
-        return false;
-    }
-    let state: isize = unsafe { msg_send![&*webview, fullscreenState] };
+    let state: isize = unsafe { msg_send![&*view.webview(), fullscreenState] };
     state != 0
 }
 ```
@@ -685,16 +686,12 @@ pub fn in_own_full_screen_window(view: &WebView) -> bool {
 ```rust
 pub struct FullScreenWatch {
     observer: Retained<UrlObserver>,
-    added: bool,
 }
 ```
 
 ```rust
 impl Drop for FullScreenWatch {
     fn drop(&mut self) {
-        if !self.added {
-            return;
-        }
         unsafe {
             self.observer.ivars().webview.removeObserver_forKeyPath(&self.observer, &NSString::from_str("fullscreenState"));
         }
@@ -731,18 +728,15 @@ impl Container {
         let ivars = UrlObserverIvars { webview: webview.clone(), on_change: Box::new(on_change) };
         let observer = UrlObserver::alloc().set_ivars(ivars);
         let observer: Retained<UrlObserver> = unsafe { msg_send![super(observer), init] };
-        let added = webview.respondsToSelector(sel!(fullscreenState));
-        if added {
-            unsafe {
-                webview.addObserver_forKeyPath_options_context(
-                    &observer,
-                    &NSString::from_str("fullscreenState"),
-                    NSKeyValueObservingOptions::New,
-                    std::ptr::null_mut(),
-                );
-            }
+        unsafe {
+            webview.addObserver_forKeyPath_options_context(
+                &observer,
+                &NSString::from_str("fullscreenState"),
+                NSKeyValueObservingOptions::New,
+                std::ptr::null_mut(),
+            );
         }
-        FullScreenWatch { observer, added }
+        FullScreenWatch { observer }
     }
 }
 ```
@@ -930,11 +924,13 @@ KVO), cancel, and pause and resume. WebKit pauses a download by
 cancelling it with resume data, and resumes it from that data as a new
 `WKDownload`, to the same file. wry never sees that one: it didn't come
 from a navigation, and wry 0.57.1 names a download by its original
-request's address, unwrapping it, which a resumed download hasn't got
-(T13: a resumed download's end, passed on to wry's download delegate,
-aborted the browser in wry's `download_did_finish`, twice). So the
-front piece hears a resumed download's end, finished or failed, and
-reports it itself (`resumed_ended`), and never passes it on to wry.
+request's address, unwrapping the original request, its URL and its
+string (`download.rs`), which a resumed download hasn't got (T13: a
+resumed download's end, passed on to wry's download delegate, aborted
+the browser in wry's `download_did_finish`, twice). So the front piece
+passes on to wry only the end of a download wry can name (`wry_name`,
+wry's own precondition), and hears the end of any other, a resumed one,
+finished or failed, and reports it itself (`resumed_ended`).
 
 Risks to check on the Mac, none verified:
 
@@ -953,35 +949,36 @@ Risks to check on the Mac, none verified:
   paused with nothing to resume from; Resume then does nothing.
 
 `Downloads` holds the number the next download gets, the downloads not
-yet ended (`running`, oldest first), the resumed `WKDownload`s WebKit
-hasn't yet told the end of (`resumed`, held weakly, so that one WebKit
-lets go of is never kept, and dropped from the list at the next resume), and what to do with each event. A resumed
-download is in `resumed` from the moment WebKit hands it over and it
-takes its entry's place (`resume`) until its end reaches the front piece,
-even once it is no longer followed (one the user cancelled), so that its
-end is never passed on to wry.
+yet ended (`running`, oldest first), and what to do with each event.
 
 ```rust
 #[derive(Clone)]
 pub struct Downloads {
     next: Rc<Cell<u64>>,
     running: Rc<RefCell<Vec<Running>>>,
-    resumed: Rc<RefCell<Vec<objc2::rc::Weak<WKDownload>>>>,
     report: Rc<dyn Fn(u64, DownloadEvent)>,
 }
 ```
 
-A running download: its number, its address (wry's hooks name a download
+`wry_name` is the address wry names a download by: its original
+request's URL, as a string. wry 0.57.1 unwraps each of the three, so a
+download for which this is `None` must never reach wry's download
+delegate. A resumed download is taken to be one (T13 saw it twice; which
+of the three is missing isn't known).
+
+```rust
+fn wry_name(download: &WKDownload) -> Option<String> {
+    let request = unsafe { download.originalRequest() }?;
+    request.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string())
+}
+```
+
+A followed download: its number, its address (wry's hooks name a download
 only by that), whether wry has said where it is saved, whether its
 response's length is known to be the file's (`plain`: an HTTP response
 whose encoding is plain, `plain_encoding` in `wrapper/mod.md`, as on
 Linux; D128), WebKit's object for it
-(the latest, once resumed), whether that is a resumed one (`resumed`:
-then wry doesn't know it), its delegate, its progress watch while it
-runs, whether it is paused (`paused`: `None` while it runs; once paused,
-its resume data, `None` until WebKit gives it), and whether a resume from that
-data is under way (`resuming`: WebKit hasn't yet handed back the new
-download).
+(the latest, once resumed), its delegate, and its phase (`Phase`).
 
 The delegate is the front piece of the view that started the download
 (`FrontDelegate`, under "In front of wry's delegates"), which passes the
@@ -1003,18 +1000,30 @@ struct Running {
     saving: bool,
     plain: bool,
     download: Retained<WKDownload>,
-    resumed: bool,
     delegate: Retained<NSObject>,
-    progress: Option<ProgressWatch>,
-    paused: Option<Option<Retained<NSData>>>,
-    resuming: bool,
+    phase: Phase,
+}
+```
+
+A download is in one of three phases: running, with its progress
+followed; paused, with its resume data once WebKit has given it (`None`
+until then, and for good if WebKit gives none); or resuming, from the
+moment Resume asks WebKit to go on from that data until WebKit hands back
+the new download. Only a running download can be paused, cut off or
+ended; only a paused one with data can be resumed.
+
+```rust
+enum Phase {
+    Running(ProgressWatch),
+    Paused(Option<Retained<NSData>>),
+    Resuming,
 }
 ```
 
 ```rust
 impl Downloads {
     pub fn new(report: impl Fn(u64, DownloadEvent) + 'static) -> Downloads {
-        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), resumed: Rc::default(), report: Rc::new(report) }
+        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), report: Rc::new(report) }
     }
 }
 ```
@@ -1028,15 +1037,10 @@ impl Downloads {
     fn follow(&self, download: &WKDownload, plain: bool, delegate: Retained<NSObject>) {
         let id = self.next.get();
         self.next.set(id + 1);
-        let url = unsafe { download.originalRequest() }
-            .and_then(|r| r.URL())
-            .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-        let progress = Some(self.watch_progress(id, download, plain));
+        let url = wry_name(download).unwrap_or_default();
+        let phase = Phase::Running(self.watch_progress(id, download, plain));
         let download = download.retain();
-        let resumed = false;
-        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, resumed, delegate, progress, paused: None, resuming: false });
+        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, delegate, phase });
         (self.report)(id, DownloadEvent::Started);
     }
 }
@@ -1045,11 +1049,11 @@ impl Downloads {
 wry's hooks place the download and report its end. wry asks where to save
 a download only once, with its address, so the path is taken for the
 oldest running download of that address not yet placed. wry's end hook
-names it by its address too, so its end is taken for the oldest running
-download of that address that isn't paused and isn't a resumed one: one
-we paused or cancelled ends in wry's eyes too (as failed), and is passed
-over, and so is one that has been resumed since, whose end wry never
-hears (`resumed_ended`, below). Two downloads of
+names it by its address too, so its end is taken for the oldest download
+of that address that is running and that wry can name: one we paused or
+cancelled ends in wry's eyes too (as failed), and is passed over, and so
+is one that has been resumed since, whose end wry never hears
+(`resumed_ended`, below). Two downloads of
 the same address at once may be told apart wrongly. A download that ends
 with fewer bytes than promised is failed (D128, `end_state`); one whose
 connection was cut, where WebKit gives resume data, has already been made
@@ -1074,7 +1078,8 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
         })
         .with_download_completed_handler(move |url, _path, ok| {
             let mut running = end.running.borrow_mut();
-            let Some(i) = running.iter().position(|r| r.url == url && r.paused.is_none() && !r.resumed) else { return };
+            let ends = |r: &Running| r.url == url && r.is_running() && wry_name(&r.download).is_some();
+            let Some(i) = running.iter().position(ends) else { return };
             let r = running.remove(i);
             drop(running);
             (end.report)(r.id, DownloadEvent::State(r.end_state(ok)));
@@ -1087,9 +1092,14 @@ engine says it finished and, for a plain response, it has every byte the
 site promised; otherwise failed (D128). A resumed download's progress
 counts the bytes from before the pause too, as T13 saw it go on from
 where it paused (inferred from the shown sizes; WebKit doesn't say).
+`is_running` says whether the download is in its running phase.
 
 ```rust
 impl Running {
+    fn is_running(&self) -> bool {
+        matches!(self.phase, Phase::Running(_))
+    }
+
     fn end_state(&self, ok: bool) -> DownloadState {
         let progress = self.download.progress();
         let short = self.plain
@@ -1106,9 +1116,9 @@ it with resume data, which WebKit hands back later; until then, and if it
 gives none, the download is reported paused, and stays so (resuming
 needs the data). `resume` asks the view that started the download to go
 on from the data, and the new `WKDownload` takes the old one's place,
-with the same delegate (the front piece the entry holds), its progress
-followed, and marked resumed, so that its end is the front piece's alone
-(`resumed_ended`). A download whose view has
+with the same delegate (the front piece the entry holds), and its
+progress followed; wry can't name it, so its end is the front piece's
+alone (`resumed_ended`). A download whose view has
 gone since it paused can't be resumed: WebKit resumes a download through
 a view, and the old download's view is then none, so Resume does nothing
 (unchecked on a Mac). A number not
@@ -1116,13 +1126,15 @@ running is ignored. Whether a cancelled download's part stays on disk is
 WebKit's.
 
 WebKit hands the new `WKDownload` back later, in the block, so one
-resume at a time is under way for a download: `resume` marks the entry
-`resuming`, and Resume does nothing more until the new download is
-handed back, so the same data is never resumed twice into the same file.
-Meanwhile the entry stays paused (it keeps its data), so Pause does
-nothing either, and wry's end hook passes it over. The block takes the
-entry's place only if the entry is still waiting for it (`resuming`),
-and ends the wait. The only other case is a download cancelled
+resume at a time is under way for a download: `resume` puts the entry in
+its resuming phase, and Resume does nothing more until the new download
+is handed back, so the same data is never resumed twice into the same
+file. Meanwhile the entry isn't running, so Pause does nothing either,
+and wry's end hook passes it over. `resume` finds the entry once, and
+reads its view and moves it to resuming under that one look; nothing it
+calls meanwhile calls back into the list. The block takes the entry's
+place only if the entry is still waiting for it (resuming), found once
+too, and makes it running. The only other case is a download cancelled
 meanwhile, whose entry `cancel` has dropped, having reported it
 cancelled: the new download is then cancelled at once, given no delegate
 and reported nothing, so the list stays Cancelled and no download runs
@@ -1145,16 +1157,17 @@ impl Downloads {
     pub fn pause(&self, id: u64) {
         let download = {
             let mut running = self.running.borrow_mut();
-            let Some(r) = running.iter_mut().find(|r| r.id == id && r.paused.is_none()) else { return };
-            r.progress = None;
-            r.paused = Some(None);
+            let Some(r) = running.iter_mut().find(|r| r.id == id && r.is_running()) else { return };
+            r.phase = Phase::Paused(None);
             r.download.clone()
         };
         let running = self.running.clone();
         let keep = RcBlock::new(move |data: *mut NSData| {
             let Some(data) = (unsafe { Retained::retain(data) }).filter(|d| d.length() > 0) else { return };
             if let Some(r) = running.borrow_mut().iter_mut().find(|r| r.id == id) {
-                r.paused = Some(Some(data));
+                if let Phase::Paused(kept) = &mut r.phase {
+                    *kept = Some(data);
+                }
             }
         });
         unsafe { download.cancel(Some(&keep)) };
@@ -1167,9 +1180,11 @@ A download WebKit ends early, its connection cut, comes with resume data
 when WebKit can go on with it (`download:didFailWithError:resumeData:`,
 which the front piece hears before wry does). Then it is never shown
 finished or failed, but paused, and Resume goes on from that data (D128).
-`interrupted` makes it so; it does nothing for a download no longer
-running (one we cancelled), or without resume data, when wry's end hook
-reports it failed.
+`interrupted` makes it so, for a running download only; it does nothing
+for one no longer followed (one we cancelled), one paused or resuming
+already (were WebKit to tell of a download we paused this way too, its
+data from the pause is kept), or one without resume data, when wry's end
+hook reports it failed.
 
 ```rust
 impl Downloads {
@@ -1177,9 +1192,10 @@ impl Downloads {
         let Some(data) = data.filter(|d| d.length() > 0) else { return };
         let id = {
             let mut running = self.running.borrow_mut();
-            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download)) else { return };
-            r.progress = None;
-            r.paused = Some(Some(data.retain()));
+            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download) && r.is_running()) else {
+                return;
+            };
+            r.phase = Phase::Paused(Some(data.retain()));
             r.id
         };
         (self.report)(id, DownloadEvent::State(DownloadState::Paused));
@@ -1190,33 +1206,26 @@ impl Downloads {
 ```rust
 impl Downloads {
     pub fn resume(&self, id: u64) {
-        let (old, data, delegate) = {
-            let running = self.running.borrow();
-            let Some(r) = running.iter().find(|r| r.id == id && !r.resuming) else { return };
-            let Some(Some(data)) = r.paused.clone() else { return };
-            (r.download.clone(), data, r.delegate.clone())
+        let (webview, data) = {
+            let mut running = self.running.borrow_mut();
+            let Some(r) = running.iter_mut().find(|r| r.id == id) else { return };
+            let Phase::Paused(Some(data)) = &r.phase else { return };
+            let data = data.clone();
+            let Some(webview): Option<Retained<WKWebView>> = (unsafe { msg_send![&*r.download, webView] }) else { return };
+            r.phase = Phase::Resuming;
+            (webview, data)
         };
-        let Some(webview): Option<Retained<WKWebView>> = (unsafe { msg_send![&*old, webView] }) else { return };
-        if let Some(r) = self.running.borrow_mut().iter_mut().find(|r| r.id == id) {
-            r.resuming = true;
-        }
         let me = self.clone();
         let resumed = RcBlock::new(move |new: NonNull<WKDownload>| {
             let new = unsafe { new.as_ref() };
-            let waiting = me.running.borrow().iter().any(|r| r.id == id && r.resuming);
-            if !waiting {
-                return unsafe { new.cancel(None) };
-            }
-            let mut resumed = me.resumed.borrow_mut();
-            resumed.retain(|w| w.load().is_some());
-            resumed.push(objc2::rc::Weak::from_retained(&new.retain()));
-            drop(resumed);
-            let _: () = unsafe { msg_send![new, setDelegate: &*delegate] };
             let mut running = me.running.borrow_mut();
-            if let Some(r) = running.iter_mut().find(|r| r.id == id) {
-                let progress = Some(me.watch_progress(id, new, r.plain));
-                (r.download, r.resumed, r.progress, r.paused, r.resuming) = (new.retain(), true, progress, None, false);
-            }
+            let Some(r) = running.iter_mut().find(|r| r.id == id && matches!(r.phase, Phase::Resuming)) else {
+                drop(running);
+                return unsafe { new.cancel(None) };
+            };
+            let _: () = unsafe { msg_send![new, setDelegate: &*r.delegate] };
+            let watch = me.watch_progress(id, new, r.plain);
+            (r.download, r.phase) = (new.retain(), Phase::Running(watch));
             drop(running);
             (me.report)(id, DownloadEvent::State(DownloadState::Running));
         });
@@ -1227,29 +1236,23 @@ impl Downloads {
 pub const CAN_PAUSE: bool = true;
 ```
 
-`is_resumed` says whether a `WKDownload` is one WebKit resumed for us,
-whose end hasn't reached the front piece yet; the front piece then never
-passes its calls on to wry. `resumed_ended` takes that end: the download
-is no longer one to wait for, and if it is still followed, and not just
-made paused by `interrupted` (its connection cut, with resume data), it
-is reported finished or failed (`end_state`) and no longer followed. One
-the user cancelled has already been reported cancelled, and one paused
-waits for Resume. Both are called by the front piece inside WebKit's
-call to it, and the entry may hold the last reference to the front piece
-(its view gone), so the entry is dropped only once `report` has run,
-and the front piece keeps itself alive for the call (`download_finished`).
+`resumed_ended` takes the end of a download wry can't name, a resumed
+one, which the front piece never passes on to wry: if it is still
+followed and running (not just made paused by `interrupted`, its
+connection cut, with resume data), it is reported finished or failed
+(`end_state`) and no longer followed. One the user cancelled has already
+been reported cancelled, and one paused waits for Resume. It is called by
+the front piece inside WebKit's call to it, and the entry may hold the
+last reference to the front piece (its view gone), so the entry is
+dropped only once `report` has run, and the front piece keeps itself
+alive for the call (`download_finished`).
 
 ```rust
 impl Downloads {
-    fn is_resumed(&self, download: &WKDownload) -> bool {
-        self.resumed.borrow().iter().any(|w| w.load().is_some_and(|d| std::ptr::eq(&*d, download)))
-    }
-
     fn resumed_ended(&self, download: &WKDownload, ok: bool) {
-        self.resumed.borrow_mut().retain(|w| w.load().is_some_and(|d| !std::ptr::eq(&*d, download)));
         let ended = {
             let mut running = self.running.borrow_mut();
-            let i = running.iter().position(|r| std::ptr::eq(&*r.download, download) && r.paused.is_none());
+            let i = running.iter().position(|r| std::ptr::eq(&*r.download, download) && r.is_running());
             i.map(|i| running.remove(i))
         };
         if let Some(r) = &ended {
@@ -1515,7 +1518,7 @@ the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
 passes it over. A download's end, finished or failed, is passed on to
-wry's download delegate only for a download wry gave that delegate: a
+wry's download delegate only for a download wry can name (`wry_name`): a
 resumed one, which wry never saw and whose end wry 0.57.1 can't take (it
 unwraps the original request's address, which a resumed download hasn't
 got, and aborted the browser in T13), is ended here alone
@@ -1575,9 +1578,8 @@ define_class!(
         #[unsafe(method(downloadDidFinish:))]
         fn download_finished(&self, download: &WKDownload) {
             let _kept = Retained::autorelease_ptr(self.retain());
-            let downloads = &self.ivars().downloads;
-            if downloads.is_resumed(download) {
-                return downloads.resumed_ended(download, true);
+            if wry_name(download).is_none() {
+                return self.ivars().downloads.resumed_ended(download, true);
             }
             let wry = self.ivars().download.borrow().clone();
             if let Some(wry) = wry {
@@ -1590,7 +1592,7 @@ define_class!(
             let _kept = Retained::autorelease_ptr(self.retain());
             let downloads = &self.ivars().downloads;
             downloads.interrupted(download, data);
-            if downloads.is_resumed(download) {
+            if wry_name(download).is_none() {
                 return downloads.resumed_ended(download, false);
             }
             let wry = self.ivars().download.borrow().clone();
@@ -1659,7 +1661,7 @@ define_class!(
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn navigation_started(&self, webview: &WKWebView, navigation: Option<&AnyObject>) {
             log_load(webview, "started", None);
-            end_dialogs_of(webview, Gone::Started);
+            end_dialogs_of(webview, Gone::Page);
             if let Some(wry) = self.navigation_answering(sel!(webView:didStartProvisionalNavigation:)) {
                 let _: () = unsafe { msg_send![&*wry, webView: webview, didStartProvisionalNavigation: navigation] };
             }
@@ -1889,12 +1891,10 @@ partner (`representedObject`, which holds it). A menu never shows an item
 that does nothing: a Download item whose partner isn't there, or in a view
 with no front piece, is removed. A menu with neither is left alone. WebKit
 makes the items afresh for every menu, so nothing is undone afterwards.
-A menu opening also clears the view's mark: a choice from an earlier menu
-whose window WebKit never asked for no longer counts (below).
 
 The mark is set only when the item is chosen, never as the menu opens, so
-a menu closed without a choice leaves no mark, and nothing is done when it
-closes (no `didCloseMenu:withEvent:`). iCab clears its mark when the menu
+a menu closed without a choice leaves no mark, and nothing is done to the
+mark when a menu opens or closes (no `didCloseMenu:withEvent:`). iCab clears its mark when the menu
 closes, but only after a delay, since AppKit's order of the menu closing
 and the chosen item's action, and WebKit's later request for the window,
 isn't documented; clearing it at once could clear it before the request
@@ -1907,9 +1907,6 @@ menu can be used.
 ```rust
 fn take_download_items(view: &WKWebView, menu: &AnyObject) {
     let front = front_of(view);
-    if let Some(front) = front {
-        front.ivars().download_next.set(false);
-    }
     for (download, partner) in LINK_MENU_DOWNLOADS {
         let Some(item) = item_with(menu, download) else { continue };
         match (front, item_with(menu, partner)) {
@@ -1952,7 +1949,8 @@ later, from the page's process; whatever new window is asked for next in
 this view is taken for it. Unchecked on a Mac: that a page can't ask for a
 window of its own between the two (one needs the user's click, D20); and
 that WebKit always asks: were it not to, the mark would stay until the
-next menu opens or the next new window, which would become a download.
+next new window asked for in this view, which, if it is of type "other"
+(below), would become a download, judged as any.
 
 ```rust
 impl FrontDelegate {
@@ -2005,8 +2003,8 @@ carries "link activated". So if a mark were ever left behind (WebKit
 not asking for the window after all), a clicked `target=_blank` link
 still opens as a new row: the mark is cleared and the request goes on as
 a pop-up. A page's own `window.open` is also "other", so a page racing
-the menu could still have its request taken as the download (it is
-judged first, as above). That the menu's request carries "other" is
+the menu, or a page's next `window.open` after a mark left behind, could
+have its request taken as the download (it is judged first, as above). That the menu's request carries "other" is
 unchecked on a Mac.
 
 ```rust
@@ -2152,15 +2150,15 @@ struct FieldSpec {
 }
 ```
 
-`Asked` is one dialog: its heading, its words, its fields, whether it can
-be cancelled, and its reply until it is given.
+`Asked` is one dialog: its heading, its words, its fields, and its reply
+until it is given. Every dialog but an alert can be cancelled
+(`cancellable`).
 
 ```rust
 struct Asked {
     heading: Retained<NSString>,
     text: Retained<NSString>,
     fields: Vec<FieldSpec>,
-    cancellable: bool,
     reply: Option<Reply>,
 }
 ```
@@ -2168,8 +2166,11 @@ struct Asked {
 ```rust
 impl Asked {
     fn new(host: Option<Retained<NSString>>, text: &NSString, fields: Vec<FieldSpec>, reply: Reply) -> Asked {
-        let cancellable = !matches!(reply, Reply::Alert(_));
-        Asked { heading: dialog_title(host), text: text.retain(), fields, cancellable, reply: Some(reply) }
+        Asked { heading: dialog_title(host), text: text.retain(), fields, reply: Some(reply) }
+    }
+
+    fn cancellable(&self) -> bool {
+        !matches!(self.reply, Some(Reply::Alert(_)))
     }
 
     fn answer(mut self, typed: Option<Vec<Retained<NSString>>>) {
@@ -2186,9 +2187,7 @@ cancelled. That is how a dialog whose view goes away first (its row
 closed, or every web page ended by a trust flip, D154) is answered: the
 view's panel is its subview, so it goes when the view does, and with it
 every dialog it holds, shown or queued. So is every dialog whose page or
-load goes while its view stays (`end_dialogs`, below). A dialog asked when there is no
-main thread to draw it on (never expected: WebKit calls its delegates on
-the main thread) is dropped at once, so it is answered as cancelled too.
+load goes while its view stays (`end_dialogs`, below).
 
 ```rust
 impl Drop for Asked {
@@ -2201,12 +2200,12 @@ impl Drop for Asked {
 ```
 
 `ask` puts a dialog on its view's panel, making the panel if the view has
-none showing.
+none showing. A view is an AppKit object of the main thread, so the
+main thread's marker, which AppKit's calls need, is taken from it.
 
 ```rust
 fn ask(webview: &WKWebView, asked: Asked) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let panel = panel_of(webview).unwrap_or_else(|| DialogPanel::new(mtm, webview));
+    let panel = panel_of(webview).unwrap_or_else(|| DialogPanel::new(webview.mtm(), webview));
     panel.push(asked);
 }
 ```
@@ -2257,7 +2256,8 @@ the box, take the keys and swallow every other event:
   `cancelOperation:` (Esc) is Cancel; an alert or a confirm has no field,
   so the panel takes the keyboard itself (`acceptsFirstResponder`) and
   reads Return (and the keypad's Enter) and Esc by their key codes. Tab
-  moves between the fields (`nextKeyView`).
+  moves between the fields, in a ring (`nextKeyView`), and so stays in a
+  prompt's one field: it never leaves the dialog.
 - Every other event the panel or its fields don't use is swallowed: a
   view passes an event it doesn't handle on to its superview, which here
   is the page's view, and the page would see it. So the panel answers
@@ -2298,7 +2298,9 @@ The field that has the keyboard changes with a press (`hitTest:` is
 asked first for every press, and a field's own press moves the keyboard)
 or a Tab (a field's `insertTab:` and `insertBacktab:` commands, which
 AppKit then carries out), so both have the panel drawn again, and with
-it the grey frame, once AppKit has handled them.
+it the grey frame, once AppKit has handled them: every press, and every
+command a field passes on to AppKit, Tab among them (drawing it again
+after any other command changes nothing).
 
 ```rust
 define_class!(
@@ -2365,9 +2367,7 @@ define_class!(
                 self.answer(false);
                 true
             } else {
-                if command == sel!(insertTab:) || command == sel!(insertBacktab:) {
-                    self.setNeedsDisplay(true);
-                }
+                self.setNeedsDisplay(true);
                 false
             }
         }
@@ -2496,40 +2496,45 @@ impl DialogPanel {
 }
 ```
 
-`push` queues a dialog, and shows it if none is showing. The keyboard
-goes into it only if it was in its page already: a dialog from a row
-that isn't shown, or from the other page of a pair, doesn't take the
-keyboard from the page the user is in. It gets the keyboard when its page
-is focused (`focus`).
+A box is only ever shown for the first dialog in the queue. So one rule
+sets the panel right after any change to the queue (`settle`): with no
+dialog queued, the panel goes (`close`); with one queued and none shown,
+the first is laid out and shown, and takes the keyboard if `focus` says
+so; otherwise nothing changes. A dialog is pushed (`push`), answered
+(`answer`) or ended with its page or load (`end_dialogs`), and each then
+settles the panel, and only then is any reply given.
 
 ```rust
 impl DialogPanel {
-    fn push(&self, asked: Asked) {
-        self.ivars().queue.borrow_mut().push_back(asked);
-        if self.ivars().shown.borrow().is_none() {
-            let page = unsafe { self.superview() };
-            self.show_front(page.is_some_and(|p| holds_focus(&p)));
-        }
-    }
-}
-```
-
-`show_front` lays out the first dialog in the queue and shows it.
-
-```rust
-impl DialogPanel {
-    fn show_front(&self, focus: bool) {
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let shown = match self.ivars().queue.borrow().front() {
-            Some(asked) => lay_out(mtm, self, asked),
-            None => return,
+    fn settle(&self, focus: bool) {
+        let next = match self.ivars().queue.borrow().front() {
+            None => None,
+            Some(asked) if self.ivars().shown.borrow().is_none() => Some(lay_out(self.mtm(), self, asked)),
+            Some(_) => return,
         };
+        let Some(shown) = next else { return self.close(focus) };
         self.addSubview(&shown.dialog);
         *self.ivars().shown.borrow_mut() = Some(shown);
         self.centre();
         if focus {
             self.take_focus();
         }
+    }
+}
+```
+
+`push` queues a dialog and settles the panel, which shows it if none is
+showing. The keyboard goes into it only if it was in its page already: a
+dialog from a row that isn't shown, or from the other page of a pair,
+doesn't take the keyboard from the page the user is in. It gets the
+keyboard when its page is focused (`focus`).
+
+```rust
+impl DialogPanel {
+    fn push(&self, asked: Asked) {
+        self.ivars().queue.borrow_mut().push_back(asked);
+        let page = unsafe { self.superview() };
+        self.settle(page.is_some_and(|p| holds_focus(&p)));
     }
 }
 ```
@@ -2614,13 +2619,15 @@ fn grey_selection(window: &objc2_app_kit::NSWindow) {
 }
 ```
 
-`answer` answers the shown dialog, OK or Cancel, and shows the next, or,
-with none left, takes the panel off its view, which ends it; if the
-keyboard was in the panel, it goes back to the page, or to the next
-dialog. The reply is given once its dialog's box is off the screen and
-out of the queue, so nothing is borrowed while WebKit hears of it; if a
-new dialog was shown meanwhile (pushed while none showed), there is
-nothing more to do.
+`answer` answers the shown dialog, OK or Cancel: it reads the fields,
+takes the box down and the dialog out of the queue, and settles the
+panel, which shows the next, or, with none left, takes the panel off its
+view, which ends it; if the keyboard was in the panel, it goes back to
+the page, or to the next dialog. Only then is the reply given, as
+`end_dialogs` gives its replies (below): the panel is right before WebKit
+hears of the answer, and nothing is borrowed while it does. A dialog
+WebKit or the page asks in reply is queued on the panel as it now is, or
+gets a new one (`ask`).
 
 This runs inside a call to the panel itself, or to one of its fields (a
 button's action, a field's command), which AppKit goes on with after it
@@ -2634,21 +2641,14 @@ impl DialogPanel {
         let _ = Retained::autorelease_ptr(self.retain());
         let focused = holds_focus(self);
         let Some(shown) = self.ivars().shown.borrow_mut().take() else { return };
-        shown.dialog.removeFromSuperview();
         let typed: Option<Vec<Retained<NSString>>> = ok.then(|| shown.fields.iter().map(|f| f.stringValue()).collect());
+        shown.dialog.removeFromSuperview();
         let _ = Retained::autorelease_ptr(shown.dialog);
         let asked = self.ivars().queue.borrow_mut().pop_front();
+        self.settle(focused);
         if let Some(asked) = asked {
             asked.answer(typed);
         }
-        if self.ivars().shown.borrow().is_some() {
-            return;
-        }
-        if !self.ivars().queue.borrow().is_empty() {
-            self.show_front(focused);
-            return;
-        }
-        self.close(focused);
     }
 }
 ```
@@ -2656,8 +2656,8 @@ impl DialogPanel {
 `close` takes the panel off its view, with the page's gestures given back
 (`release_gestures`), and gives the keyboard back to the page if the
 panel had it (`focused`, read before anything was taken down). A panel
-already off its view (closed by a call made while a reply was being
-given, below) is left as it is.
+already off its view is left as it is (by type: `settle` is only asked
+of a panel on its view).
 
 ```rust
 impl DialogPanel {
@@ -2725,7 +2725,9 @@ sign-in box belongs to its load, and ends with the load: at the start of
 another navigation, when a navigation fails before or after it commits
 (Stop among the reasons), at the commit, or when the web process ends.
 So a sign-in box ends at each of these, and a page's dialog at each but
-a failure (`ends_with`). Unchecked on a Mac: that WebKit tells of a
+a failure (`ends_with`): what has gone is either a load, or the page with
+its loads (the start of a navigation counts as the page's end, since the
+page is being left). Unchecked on a Mac: that WebKit tells of a
 navigation's start (`webView:didStartProvisionalNavigation:`) while a
 page's dialog is waiting; if it doesn't, the dialog stays until the
 commit, as before.
@@ -2739,7 +2741,6 @@ WebKitGTK does). The rest stay, in their order.
 ```rust
 #[derive(Clone, Copy, PartialEq)]
 enum Gone {
-    Started,
     Load,
     Page,
 }
@@ -2752,7 +2753,7 @@ impl Asked {
     }
 
     fn ends_with(&self, gone: Gone) -> bool {
-        gone != Gone::Load || self.is_sign_in()
+        gone == Gone::Page || self.is_sign_in()
     }
 }
 ```
@@ -2768,7 +2769,7 @@ leaves.
 
 Each reply is given exactly once. The dialogs that end are all taken out
 of the panel (the shown one's box taken down if it is one of them) and
-the panel set right, before any is answered: the next dialog left is
+the panel settled, before any is answered: the next dialog left is
 shown, or, with none left, the panel is taken off its view. Then each is
 answered by being dropped (`Asked`'s `Drop`), in the order asked. Nothing
 is borrowed while WebKit hears of the answers, so a dialog WebKit or the
@@ -2777,14 +2778,12 @@ one (`ask`), never one being taken apart.
 
 A page that starts a navigation itself from inside its handler
 (`if (confirm("Leave?")) location = "/next"`) is answered by `answer`,
-with the box already down and out of the queue. Its process goes on only
-once the answer reaches it, so the navigation's calls come later, each
-in a call of its own to the front piece, and each closes only what
-belongs to what has gone. Were WebKit to call the front piece back from
-inside a reply, the panel would be changed under `answer`, which looks
-at the panel again after the reply (a dialog shown, the queue, the
-panel's view) before it does anything more, and `close` leaves alone a
-panel already off its view.
+with the panel already settled. Its process goes on only once the answer
+reaches it, so the navigation's calls come later, each in a call of its
+own to the front piece, and each closes only what belongs to what has
+gone. Were WebKit to call the front piece back from inside a reply, it
+would find the panel as it now is, as for a reply `end_dialogs` gives:
+neither `answer` nor `end_dialogs` does anything after its replies.
 
 `end_dialogs` runs inside a call from WebKit, not from AppKit, but the
 panel and the box it takes down are handed to the autorelease pool, as
@@ -2795,8 +2794,7 @@ impl DialogPanel {
     fn end_dialogs(&self, gone: Gone) {
         let _ = Retained::autorelease_ptr(self.retain());
         let focused = holds_focus(self);
-        let front_ends = self.ivars().shown.borrow().is_some()
-            && self.ivars().queue.borrow().front().is_some_and(|a| a.ends_with(gone));
+        let front_ends = self.ivars().queue.borrow().front().is_some_and(|a| a.ends_with(gone));
         if front_ends {
             if let Some(shown) = self.ivars().shown.borrow_mut().take() {
                 shown.dialog.removeFromSuperview();
@@ -2809,11 +2807,7 @@ impl DialogPanel {
             *queue = kept.into();
             ended
         };
-        if self.ivars().queue.borrow().is_empty() {
-            self.close(focused);
-        } else if self.ivars().shown.borrow().is_none() {
-            self.show_front(focused);
-        }
+        self.settle(focused);
         drop(ended);
     }
 }
@@ -2865,9 +2859,12 @@ pub fn focus(view: &WebView) {
 The box is a fixed width, as tall as what it holds, and put in the
 middle of the panel by `centre`. From the top: the heading in bold, the page's words wrapped to
 the box's width (left out if there are none), the fields, and at the
-bottom right OK, with Cancel to its left. None of the buttons is the
-default button (drawn in the accent colour): Return is read by the panel
-itself.
+bottom right OK, with Cancel to its left. The heading, the words and the
+fields are one list of rows, each of known height, placed from the top
+by one loop, `GAP` apart, with `PADDING` around them and above the
+buttons. None of the buttons is the default button (drawn in the accent
+colour): Return is read by the panel itself, and the box is drawn in
+greys and the system's plain controls only.
 
 ```rust
 const BOX_WIDTH: f64 = 360.0;
@@ -2889,32 +2886,23 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     let fields: Vec<Retained<NSTextField>> = asked.fields.iter().map(|spec| text_field(mtm, panel, spec)).collect();
     let target: &AnyObject = panel;
     let ok = unsafe { NSButton::buttonWithTitle_target_action(ns_string!("OK"), Some(target), Some(sel!(answerOK:)), mtm) };
-    let cancel = asked.cancellable.then(|| unsafe {
+    let cancel = asked.cancellable().then(|| unsafe {
         NSButton::buttonWithTitle_target_action(ns_string!("Cancel"), Some(target), Some(sel!(answerCancel:)), mtm)
     });
 
-    let heading_height = heading.fittingSize().height;
-    let words_height = words.as_ref().map_or(0.0, |w| w.fittingSize().height);
+    let mut rows: Vec<(&NSView, f64)> = vec![(&heading, heading.fittingSize().height)];
+    rows.extend(words.iter().map(|w| -> (&NSView, f64) { (w, w.fittingSize().height) }));
+    rows.extend(fields.iter().map(|f| -> (&NSView, f64) { (f, FIELD_HEIGHT) }));
     let button = ok.fittingSize();
-    let mut height = PADDING + heading_height + PADDING + button.height + PADDING;
-    if words.is_some() {
-        height += GAP + words_height;
-    }
-    height += fields.len() as f64 * (GAP + FIELD_HEIGHT);
+    let content: f64 = rows.iter().map(|(_, h)| h).sum::<f64>() + GAP * (rows.len() - 1) as f64;
+    let height = PADDING + content + PADDING + button.height + PADDING;
 
     let dialog = NSView::initWithFrame(mtm.alloc(), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(BOX_WIDTH, height)));
-    let mut top = PADDING;
-    put(&dialog, &heading, PADDING, height - top - heading_height, inner, heading_height);
-    top += heading_height;
-    if let Some(w) = &words {
-        top += GAP;
-        put(&dialog, w, PADDING, height - top - words_height, inner, words_height);
-        top += words_height;
-    }
-    for field in &fields {
-        top += GAP;
-        put(&dialog, field, PADDING, height - top - FIELD_HEIGHT, inner, FIELD_HEIGHT);
-        top += FIELD_HEIGHT;
+    let mut top = height - PADDING;
+    for (row, row_height) in rows {
+        top -= row_height;
+        put(&dialog, row, PADDING, top, inner, row_height);
+        top -= GAP;
     }
     let ok_width = button.width.max(BUTTON_MIN_WIDTH);
     let right = BOX_WIDTH - PADDING - ok_width;
@@ -2924,11 +2912,9 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
         put(&dialog, cancel, right - GAP - width, PADDING, width, button.height);
     }
     // The fields are kept by the box, which `Shown` keeps, as long as the links.
-    if fields.len() > 1 {
-        for (i, field) in fields.iter().enumerate() {
-            let next: &NSView = &fields[(i + 1) % fields.len()];
-            unsafe { field.setNextKeyView(Some(next)) };
-        }
+    for (i, field) in fields.iter().enumerate() {
+        let next: &NSView = &fields[(i + 1) % fields.len()];
+        unsafe { field.setNextKeyView(Some(next)) };
     }
     Shown { dialog, fields }
 }
