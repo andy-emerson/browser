@@ -4015,7 +4015,8 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
 A download's id in a bar message is only ever `d` and a number the list
 could have given, so `cancel-download`, `pause-download` and
 `resume-download` carry nothing else into Rust.
-This fails if the id check is loosened or dropped from `parse`.
+This fails if the id check is loosened or dropped from `parse`, or the
+message stops carrying the id's number.
 
 ```rust
 #[test]
@@ -4025,9 +4026,9 @@ fn cancel_download_takes_only_a_download_id() {
     for bad in ["", "d", "d0", "d01", "e1", "d1x", "d-1", "D1", " d1", "d99999999999999999999"] {
         assert_eq!(download_id(bad), None, "{bad:?}");
     }
-    assert_eq!(parse(r#"{"type":"cancel-download","id":"d7"}"#), Some(ChromeMessage::CancelDownload { id: "d7".into() }));
+    assert_eq!(parse(r#"{"type":"cancel-download","id":"d7"}"#), Some(ChromeMessage::CancelDownload { id: 7 }));
     assert_eq!(parse(r#"{"type":"cancel-download","id":"../x"}"#), None);
-    assert_eq!(parse(r#"{"type":"pause-download","id":"d2"}"#), Some(ChromeMessage::PauseDownload { id: "d2".into() }));
+    assert_eq!(parse(r#"{"type":"pause-download","id":"d2"}"#), Some(ChromeMessage::PauseDownload { id: 2 }));
     assert_eq!(parse(r#"{"type":"resume-download","id":"e2"}"#), None);
     assert_eq!(parse(r#"{"type":"toggle-downloads"}"#), Some(ChromeMessage::ToggleDownloads {}));
     assert_eq!(parse(r#"{"type":"toggle-downloads","id":"d1"}"#), None);

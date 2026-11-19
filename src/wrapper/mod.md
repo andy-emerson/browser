@@ -223,9 +223,7 @@ The block lists' progress (`main.md`, "Block lists"), each step a
 callback or a thread reports:
 
 - `Fetched`: one list's download ended, with what it gave (`Fetched`,
-  above) or what went wrong;
-  `fetch` is the number of the round of downloads it belongs to, and
-  `list` which list it is.
+  above) or what went wrong; `list` is which list it is.
 - `HelperEnded`: the compile helper with process id `pid` has ended and
   been reaped, with its exit status (none if waiting for it failed) and
   what it wrote on its standard output; `set` is the number of the rule
@@ -237,7 +235,7 @@ callback or a thread reports:
 ```rust
 #[derive(Debug)]
 pub enum ListsEvent {
-    Fetched { fetch: u64, list: usize, result: Result<Fetched, String> },
+    Fetched { list: usize, result: Result<Fetched, String> },
     HelperEnded { pid: u32, set: u64, status: Option<std::process::ExitStatus>, output: Vec<u8> },
     Loaded,
 }

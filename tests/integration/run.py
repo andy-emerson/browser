@@ -2097,8 +2097,8 @@ def with_setup(steps, drive, takes_steps=True):
 #
 #   Step ["ui-rects", label]: asks each of our own views that exists (the
 #   bar, the pane, the shown launcher, and any other view of ours) for its
-#   elements that carry a `data-ub` attribute, as ["pane-rects", label]
-#   asks the pane alone.
+#   elements the page names (by id, or by a `data-ub` attribute where it
+#   gives no id), as ["pane-rects", label] asks the pane alone.
 #   ui-rects {label, items}  logged once, after every view asked has
 #            answered: `items` a list of {view, ub, rect, visible}, `view`
 #            the view's name ("bar", "pane", "launcher", or another view's
@@ -2108,8 +2108,9 @@ def with_setup(steps, drive, takes_steps=True):
 #            getBoundingClientRect()). A view that isn't on screen (the
 #            closed pane) reports its elements not visible, or none. Like
 #            pane-rects, a test-hooks script of Rust's, not the views' own.
-#   The launcher's Terminal button carries data-ub="terminal". Where in the
-#   launcher it sits is the build's.
+#   The launcher's Terminal button is its button#terminal (M5 T6, MN-P6:
+#   found by the page's own id, no data-ub). Where in the launcher it sits
+#   is the build's.
 #   UB_TEST_CHROME_NAV (main.md, "Our views' navigation") is given to the
 #   launcher's view once its page says it is ready (as to the bar's and the
 #   pane's; a terminal's gets it as it is built), so chrome-lock sees it
@@ -2125,6 +2126,7 @@ def with_setup(steps, drive, takes_steps=True):
 # message it sends is the launcher's own, whatever it is called.
 
 WINDOW_AREA = (0, 0, 1200, 800)  # on the screen: the window is at 0, 0
+LAUNCHER_TERMINAL = "button#terminal"  # the launcher's Terminal button, by its id
 UI_ASKS = {"n": 0}
 
 
@@ -2157,7 +2159,7 @@ def terminal_button(st, what, timeout=WAIT):
         since = XCONN.drawn_count
         UI_ASKS["n"] += 1
         items = ui_rects(st, f"{what} {UI_ASKS['n']}")
-        if items is None or ui_shown(items, "terminal"):
+        if items is None or ui_shown(items, LAUNCHER_TERMINAL):
             return items
         left = deadline - time.monotonic()
         if left <= 0:
@@ -2180,7 +2182,7 @@ def press_terminal_button(st, what, found=None):
         found["items"] = items
     if not (origin and items):
         return None
-    r = ui_shown(items, "terminal")[0].get("rect")
+    r = ui_shown(items, LAUNCHER_TERMINAL)[0].get("rect")
     if not (isinstance(r, list) and len(r) == 4):
         check(f"the Terminal button's place is known ({what})", False, r)
         return None
@@ -3878,22 +3880,23 @@ def scenario_test_hooks():
 #            running: bool   whether the page has a running view (the dot).
 #   pane-rects {label, items}
 #            logged in answer to the step ["pane-rects", label]:
-#            the pane page's elements that carry a `data-ub` attribute, each
-#            {ub, rect, visible}: `ub` the attribute's value, `rect` its
+#            the pane page's elements it names, each {ub, rect, visible}:
+#            `ub` the element's `data-ub`, or `<tag>#<id>` for one the page
+#            gives an id instead (M5 T6, MN-P6), `rect` its
 #            getBoundingClientRect() as [x, y, width, height] in CSS pixels
 #            of the pane's view, `visible` whether it can be seen (its rect
 #            has a size and el.checkVisibility({opacityProperty: true,
 #            visibilityProperty: true}) is true). `label` is the step's
 #            message, given back so the scenario can wait for that answer.
 #            The script, like `screen`'s, is Rust's (test-hooks only), not
-#            the pane page's. The `data-ub` values the scenario looks for:
-#              "new"            the New button
+#            the pane page's. The names the scenario looks for:
+#              "button#new"     the New button
 #              "row ROW"        a row; "grip ROW" its grip
 #              "pill PAGE"      a page's pill; "close PAGE" its close button
 #              "unpair ROW"     a pair's unpair button (only on pairs)
 #              "dot PAGE"       the running dot (absent, or not visible,
 #                               for a page that isn't running)
-#              "drop-marker"    the mark of where a drag would drop: visible
+#              "div#marker"     the mark of where a drag would drop: visible
 #                               while a drop place is marked, absent or not
 #                               visible otherwise (pane-ui-refresh reads it)
 #            Where the elements sit is the pane's choice: the scenario reads
@@ -3926,10 +3929,10 @@ def scenario_test_hooks():
 # steps are listed under "M4, T17: the trust switch" below. The step
 # "bar-rects" LABEL, as "pane-rects", is for the bar's page: it logs
 # bar-rects {label, items}, each item {ub, rect, visible, tag} for an
-# element with a `data-ub` attribute and for every button (ub "button#<id>"
-# for a button without one), rect in the bar view's CSS pixels. The address
-# field carries data-ub="address-field"; the shield sits inside it, at its
-# left end, and no button is right of it (D131).
+# element the page names and for every button (ub its `data-ub`, or
+# "<tag>#<id>"), rect in the bar view's CSS pixels. The address field is
+# div#display; the shield, button#shield, sits inside it, at its left end,
+# and no button is right of it (D131).
 # Added in M4 T5 (D118): the step "ui-rects" and its event, specified above
 # make_terminal.
 
@@ -5918,7 +5921,7 @@ def scenario_pane_ui():
         rects("move")
         drag_from(at("move", "grip e4"), at("move", "row e2", 0.5, 0.2), "move")
         rects("new")
-        click(at("new", "new"), "new")
+        click(at("new", "button#new"), "new")
         rects("select")
         click(at("select", "pill e1", 0.25), "select")
         rects("final")
@@ -5943,7 +5946,7 @@ def scenario_pane_ui():
         check(f"pane ui: row {row} shows, with a grip and the pill of {page}",
               all(shown_in_pane(start, u) for u in (f"row {row}", f"grip {row}", f"pill {page}")),
               {u: (start or {}).get(u) for u in (f"row {row}", f"grip {row}", f"pill {page}")})
-    check("pane ui: the New button shows", shown_in_pane(start, "new"), (start or {}).get("new"))
+    check("pane ui: the New button shows", shown_in_pane(start, "button#new"), (start or {}).get("button#new"))
     check("pane ui: a single row has no unpair button",
           bool(start) and not any(u.startswith("unpair ") for u in start), sorted(u for u in start or {} if "unpair" in u))
     # The close button on hover. Control: it is hidden without the hover.
@@ -6028,7 +6031,7 @@ def scenario_pane_ui_refresh():
        the state a lost dragend leaves behind doesn't spoil the next drag.
 
     The drop marker is read from the pane-rects hook as the element with
-    data-ub "drop-marker"."""
+    id "marker" (div#marker)."""
     reset_server_log()
     data = WORK / f"t10-refresh-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/title-timer", "page"), None),
@@ -6125,7 +6128,7 @@ def scenario_pane_ui_refresh():
         # again after each redraw until it does (if it never does, the
         # control below fails once the wait ends).
         t = time.time()
-        while not shown_in_pane(rects("b-held"), "drop-marker") and redraws(1, t):
+        while not shown_in_pane(rects("b-held"), "div#marker") and redraws(1, t):
             t = time.time()
         screenshot("t10-refresh-b-held")
         off = (bo[0] + 700, bo[1] + 500)
@@ -6164,7 +6167,7 @@ def scenario_pane_ui_refresh():
                 and not e["detail"]["message"].startswith('Move { row: "e2"')]
 
     def marker(label):
-        return shown_in_pane(R.get(label), "drop-marker")
+        return shown_in_pane(R.get(label), "div#marker")
 
     t_moved = first_time(ev, is_pane_msg('Move { row: "e2"'))
     redraws = [e["t"] for e in ev if e["event"] == "pane" and T.get("a") and T["a"] <= e["t"] < (T.get("a-drop") or 0)]
@@ -6184,14 +6187,14 @@ def scenario_pane_ui_refresh():
     check("pane refresh: after A, e8 is last", after and [r[0] for r in pane_shape(after)] == ["e4", "e6", "e2", "e8"],
           after and pane_shape(after))
     check("pane refresh: after A, no drop marker is left", R.get("a-after") is not None and not marker("a-after"),
-          (R.get("a-after") or {}).get("drop-marker"))
+          (R.get("a-after") or {}).get("div#marker"))
     # B.
     check("pane refresh: control: during drag B, over a row, the drop marker shows", marker("b-held"),
-          (R.get("b-held") or {}).get("drop-marker"))
+          (R.get("b-held") or {}).get("div#marker"))
     got = user_msgs(T.get("b"), T.get("c"))
     check("pane refresh: B, released off the pane after redraws, sends no message", T.get("b") and got == [], got)
     check("pane refresh: after B, no drop marker is left", R.get("b-after") is not None and not marker("b-after"),
-          (R.get("b-after") or {}).get("drop-marker"))
+          (R.get("b-after") or {}).get("div#marker"))
     # C.
     order_c = [r[0] for r in pane_shape(last_pane(ev, T.get("b") or 0, T.get("c")) or {})]
     got = user_msgs(T.get("c"), None)
@@ -6203,7 +6206,7 @@ def scenario_pane_ui_refresh():
     s = [r[0] for r in pane_shape(end)] if end else []
     check("pane refresh: after C, e4 is just above e8, and no drop marker is left",
           "e4" in s and "e8" in s and s.index("e4") + 1 == s.index("e8") and R.get("c-after") is not None
-          and not marker("c-after"), (s, (R.get("c-after") or {}).get("drop-marker")))
+          and not marker("c-after"), (s, (R.get("c-after") or {}).get("div#marker")))
 
 
 def rgb_at(wid, points):
@@ -8148,9 +8151,10 @@ def scenario_permissions():
 #            state. Then each web page's view is dropped (entry-stopped),
 #            and each web page on screen gets a new one (entry-opened),
 #            which loads the page's address as the navigator holds it.
-#   Step "bar-rects" LABEL  as before; the shield carries
-#            data-ub="shield trusted" or "shield untrusted", never
-#            "shield none".
+#   Step "bar-rects" LABEL  as before; the shield is button#shield, its
+#            aria-pressed "true" (trusted) or "false" (untrusted), never
+#            anything else (M5 T6, MN-P6: the page's own state, no data-ub).
+#            bar_items names it "shield trusted" or "shield untrusted".
 #   Gone: trust.toml (neither read nor written), the bar's `shown`
 #            confirmation (bar-shown), trust-held, trust-saved,
 #            trust-damaged, and the "clock" and "bar-acks" steps.
@@ -8160,14 +8164,23 @@ OTHER_ORIGIN = "https://other.test:8443"
 TOGGLE = {"type": "toggle-trust"}
 
 
+def bar_item_name(i):
+    """A bar-rects item's name: its `ub`, but the shield (button#shield) by
+    what its aria-pressed says, "shield trusted" or "shield untrusted"
+    ("shield pressed=<value>" for anything else)."""
+    if i.get("ub") != "button#shield":
+        return i.get("ub")
+    return "shield " + {"true": "trusted", "false": "untrusted"}.get(i.get("pressed"), f"pressed={i.get('pressed')}")
+
+
 def bar_items(ev, label):
     """The answer to the step ["bar-rects", label]: {ub: (rect, visible)},
     or None if none was logged."""
     for e in ev:
         if e["event"] == "bar-rects" and e["detail"]["label"] == label:
             items = e["detail"]["items"]
-            return {i.get("ub"): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
-                    if isinstance(i, dict)}
+            return {bar_item_name(i): (i.get("rect"), i.get("visible"))
+                    for i in (items if isinstance(items, list) else []) if isinstance(i, dict)}
     return None
 
 
@@ -8191,7 +8204,7 @@ def shield_placed(items):
     was seen)."""
     if not items:
         return False, items
-    field = items.get("address-field", (None, None))[0]
+    field = items.get(BAR_FIELD, (None, None))[0]
     shields = [r for ub, (r, v) in items.items() if isinstance(ub, str) and ub.startswith("shield ") and v is True]
     if not (isinstance(field, list) and len(shields) == 1):
         return False, (field, shields)
@@ -8205,8 +8218,10 @@ def shield_placed(items):
 
 
 # The bar's buttons that carry a data-ub of their own (the rest are listed
-# as button#<id>).
-BAR_UB_BUTTONS = {"downloads"}
+# as button#<id>): none since M5 T6 (MN-P6), the Downloads button being
+# button#downloads. The address field is the page's div#display.
+BAR_UB_BUTTONS = set()
+BAR_FIELD = "div#display"
 
 
 def last_bar_rect(ev):
@@ -9046,9 +9061,9 @@ def scenario_logind_wake():
 #   bar-rects {label, items}
 #            logged in answer to the step ["bar-rects", label]: pane-rects'
 #            script (main.md, "Live steps") run in the bar's view, so items
-#            are the bar's elements that carry a `data-ub` attribute, each
-#            {ub, rect, visible}. The Downloads button carries
-#            data-ub="downloads". The bar's view is at the window's top left,
+#            are the bar's elements it names, each {ub, rect, visible}. The
+#            Downloads button is button#downloads (its id; M5 T6, MN-P6).
+#            The bar's view is at the window's top left,
 #            so its CSS pixels are window coordinates (BAR_BUTTONS).
 #
 # A step, as the list's cancel control would act:
@@ -9058,7 +9073,7 @@ def scenario_logind_wake():
 # The list is opened by a real click on the Downloads button. Where the
 # list shows is the code's choice: the scenario reads only its state.
 
-DL_BUTTON = "downloads"  # the Downloads button's data-ub
+DL_BUTTON = "button#downloads"  # the Downloads button, by its id
 
 
 def downloads_home(folder="Fetched"):
@@ -9121,7 +9136,7 @@ def bar_items_live(st, label):
     if not e:
         return None
     items = e["detail"]["items"]
-    return {i.get("ub"): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
+    return {bar_item_name(i): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
             if isinstance(i, dict)}
 
 
@@ -9596,7 +9611,7 @@ def scenario_new_page():
         arr = [e["detail"] for e in ev if e["event"] == "arrange" and a is not None and e["t"] >= a
                and (b is None or e["t"] < b)]
         last = arr[-1] if arr else None
-        btn = ui_shown(items, "terminal")
+        btn = ui_shown(items, LAUNCHER_TERMINAL)
         if not (last and btn and last.get("selected") == "e4" and len(last.get("shown") or []) == 1):
             return False, (last, btn)
         L, r = last.get("left"), btn[0].get("rect")
@@ -9618,7 +9633,7 @@ def scenario_new_page():
         t = st.send("pane-rects", "np-pane")
         hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "np-pane",
                      "the pane's answer np-pane", after=t)
-        at = pane_point({"np-pane": pane_items([hit], "np-pane") if hit else None}, origin, "np-pane", "new")
+        at = pane_point({"np-pane": pane_items([hit], "np-pane") if hit else None}, origin, "np-pane", "button#new")
         if not at:
             return
         seen["t_new"] = time.time()
@@ -9652,8 +9667,8 @@ def scenario_new_page():
     check(f"{label}: control: e1 was loaded and shown before New", "/np-first" in paths(), paths())
     check(f"{label}: control: the pane's New button was clicked", t_new is not None, seen)
     check(f"{label}: control: with no launcher shown, no Terminal button shows (it is part of the launcher)",
-          seen.get("before") is not None and not ui_shown(seen["before"], "terminal"),
-          ui_shown(seen.get("before"), "terminal"))
+          seen.get("before") is not None and not ui_shown(seen["before"], LAUNCHER_TERMINAL),
+          ui_shown(seen.get("before"), LAUNCHER_TERMINAL))
     msgs = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t_new is not None
             and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
     check(f"{label}: the click on New sends New, and only it", msgs == ["New"], msgs)
@@ -9681,7 +9696,7 @@ def scenario_new_page():
     check(f"{label}: the file holds the two rows, row e4 the typed page",
           shape == [("e2", [("page", NP_FIRST)]), ("e4", [("page", NP_TYPED)])], nav)
     check(f"{label}: once the typed page has replaced the launcher, no Terminal button shows",
-          seen.get("loaded") is not None and not ui_shown(seen["loaded"], "terminal"), seen.get("loaded"))
+          seen.get("loaded") is not None and not ui_shown(seen["loaded"], LAUNCHER_TERMINAL), seen.get("loaded"))
 
     # 2. New, then the Terminal button.
     reset_server_log()
@@ -9743,7 +9758,7 @@ def scenario_new_page():
     check(f"{label}: the file holds the two rows, row e4 the terminal (made by the button)",
           made == [True] and shape == [("e2", ["page"]), ("e4", ["terminal"])], nav)
     check(f"{label}: once the terminal has replaced the launcher, no Terminal button shows",
-          seen.get("after") is not None and not ui_shown(seen["after"], "terminal"), seen.get("after"))
+          seen.get("after") is not None and not ui_shown(seen["after"], LAUNCHER_TERMINAL), seen.get("after"))
     check(f"{label}: nothing was loaded from the server (the launcher asks for nothing)",
           not any("np-" in q for q in paths()), paths())
 
@@ -10497,8 +10512,10 @@ def scenario_anchoring():
 # While the browser is trusted (the switch, D154) a web view is made with
 # the local-network guard's rules and none of the lists'.
 #
-# What the user sees when the lists outgrow WebKit's 150,000-rule cap is
-# an open question, not decided here: no scenario exercises it.
+# When the lists outgrow WebKit's 150,000-rule cap, the last set WebKit
+# accepted stays in force (D145 B; scenario blocklists-caps, M5 T6). The
+# notice D145 adds is shown the D141 way, which M5 T9 builds; no scenario
+# here checks it.
 #
 # The stand-in lists are served by the test server (tests/support/
 # server.py, /lists/<set>/<name>), and the page that asks for listed and
@@ -11368,9 +11385,9 @@ def scenario_blocklists_real_host():
 #            (blocklist-kept {reason: "download-failed"}), and the rules in
 #            force stay. A redirect from HTTPS to plain HTTP is refused the
 #            same way, and the HTTP copy is never asked for.
-#   At a relaunch, a kept set recorded with more rules than WebKit's
-#            150,000 isn't used (nothing is installed at launch; the lists
-#            are downloaded as at a first launch).
+#   At a relaunch, the kept set is loaded from the store whatever its
+#            record's count says (M5 T6, MN-P3 B): WebKit compiled it, and
+#            WebKit's load is the answer.
 #   The downloaded list files are deleted once their compile is done.
 
 HANG_MARK = "ubhelperhangmark"
@@ -11496,8 +11513,10 @@ def scenario_blocklists_hang():
 def scenario_blocklists_limits():
     """T10 review 1, items 2, 3, 5 and 6: an oversized list and a redirect
     from HTTPS to HTTP are failed downloads that keep the rules in force;
-    the downloaded files are deleted after a compile; a kept set recorded
-    over WebKit's cap isn't used at a relaunch."""
+    the downloaded files are deleted after a compile. M5 T6 (MN-P3, ruled
+    B: follow the engine): at a relaunch the kept set is loaded from the
+    store whatever its record's count says, here a count over WebKit's
+    150,000; whether the set loads is WebKit's answer, not the record's."""
     reset_server_log()
     label = "blocklists limits"
     name = f"bl-lim-{time.time_ns()}"
@@ -11528,8 +11547,13 @@ def scenario_blocklists_limits():
         check(f"{label}: ... the rules in force stay, and the oversized set's new filter isn't in force",
               blocked_ok(r.get("page"), allowed=("unlisted", "excepted", "second")), r.get("page"))
 
-        # A relaunch on the same folder, whose kept set is recorded as over
-        # the cap: it isn't used; the lists (held) are asked for afresh.
+        # A relaunch on the same folder, whose kept set's record gives a
+        # count over WebKit's cap (MN-P3, B): the set is loaded from the
+        # store all the same, since WebKit compiled it and WebKit's load is
+        # the answer. Any new download is held, so it can't be what blocks
+        # the first page. This check fails if a launch judges the set by its
+        # record's count (master before M5 T6: nothing installed at launch,
+        # the first page unblocked).
         kept = data / "block-lists" / "installed.toml"
         text = kept.read_text() if kept.exists() else ""
         kept.write_text(re.sub(r"rules\s*=\s*\d+", "rules = 150001", text))
@@ -11539,7 +11563,6 @@ def scenario_blocklists_limits():
         def drive2(st):
             try:
                 q["r1"] = settled_page("c1")
-                q["asked"] = wait_lists_asked(name, what="the lists to be asked for afresh")
                 q["installed"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blocklist-installed"]
             finally:
                 release_lists(name)
@@ -11547,10 +11570,11 @@ def scenario_blocklists_limits():
                   extra={"UB_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: control: the kept set's record was found and changed", "rules = 150001" in kept.read_text()
               if kept.exists() else False, text)
-        check(f"{label}: at a relaunch, a kept set recorded over WebKit's 150,000 rules isn't used: nothing is "
-              "installed at launch, and the first page isn't blocked by it",
-              q.get("installed") == [] and unblocked_ok(q.get("r1")), (q.get("installed"), q.get("r1")))
-        check(f"{label}: ... and the lists are asked for afresh", bool(q.get("asked")), list_requests(name))
+        check(f"{label}: at a relaunch, a kept set whose record gives over WebKit's 150,000 rules is loaded from the "
+              "store all the same (WebKit decides, MN-P3): it is installed at launch, with its record's count",
+              [e["detail"].get("rules") for e in q.get("installed") or []][:1] == [150001], q.get("installed"))
+        check(f"{label}: ... and the first page (loaded at start, any new download held) is blocked by it",
+              blocked_ok(q.get("r1"), allowed=("unlisted", "excepted", "second")), q.get("r1"))
 
         # A first launch whose lists redirect from HTTPS to plain HTTP.
         name2 = f"bl-redir-{time.time_ns()}"
@@ -12242,6 +12266,176 @@ def scenario_list_updates_relaunch():
         no_real_requests(real, label)
 
 
+
+# ------------------------------------------- M5, T6: main's mutation gaps
+#
+# Written before the code (M5 T6), from M4's mutation run
+# (claude/reviews/M4-mutation-testing.md): three ways the lists' updates
+# could break that no scenario caught.
+#
+# - An update that drops an entry unblocks it, in a view that lived
+#   through the swap (D154): the old set is taken off each living view
+#   once the new one is on (wrapper/linux.md, ContentRules::remove_from;
+#   main.md, refresh_blocking). A view made after the swap takes only the
+#   new set, so only a living view can show the old set left behind.
+# - A list of exactly MAX_LIST_BYTES is within the cap: it downloads and
+#   its rules are installed (wrapper/linux.md's read_body: over the cap,
+#   not at it, is a failed download; macOS's the same).
+# - The cap on the rules is WebKit's (MAX_RULES, D145): a converted set of
+#   exactly 150,000 rules is handed to WebKit and installed; one of
+#   150,001 isn't handed over, and the round keeps the set in force
+#   (blocklist-kept {reason: "too-many"}, its error naming the count). The
+#   rule count is the converter's, read back from the blocklist-installed
+#   events: padding lines /ub-pad-<n>. each convert to one rule, which a
+#   control checks (the padded set's install gives exactly 150,000).
+
+MAX_LIST_BYTES = 32 * 1024 * 1024   # wrapper/mod.md
+MAX_RULES = 150_000                 # main.md: WebKit's maxRuleCount (D145)
+
+
+def padded_to(text, size):
+    """`text` followed by comment lines ("!") making it exactly `size`
+    bytes (ASCII, so characters are bytes)."""
+    line = "! padding to bring the list to its size\n"
+    full, rest = divmod(size - len(text.encode()), len(line))
+    tail = "" if rest == 0 else "\n" if rest == 1 else "!" + "x" * (rest - 2) + "\n"
+    out = text + line * full + tail
+    assert len(out.encode()) == size
+    return out
+
+
+def rule_padding(n):
+    """`n` network filters, each its own rule, none matching anything the
+    block-list page asks for."""
+    return "".join(f"/ub-pad-{i}.\n" for i in range(n))
+
+
+def shown_rows():
+    """The rows and their pages, as the last `pane` event so far lists them
+    ([(row id, left id, right id)]), or None."""
+    d = last_pane(events(CURRENT.get("log")), 0)
+    return pane_shape(d) if d else None
+
+
+def list_outcome(t, what, timeout=WAIT):
+    """The first blocklist-installed or blocklist-kept at or after `t`: the
+    round's end, either way."""
+    return logged(lambda e: e["event"] in ("blocklist-installed", "blocklist-kept"), what, after=t, timeout=timeout)
+
+
+def scenario_list_updates_removal():
+    """M5 T6 (mutation gap: ContentRules::remove_from, wrapper/linux.md;
+    D154): the first lists hold SECOND_FILTER, and a page loaded in a new
+    page is blocked by it. Then EasyList changes, without SECOND_FILTER,
+    and the blocklists-fetch step updates the lists; once the new set is
+    installed, the same page's view (the address typed in the focused
+    page, so no new view) loads the page again: the dropped entry reaches
+    the server, and the rest is still blocked. Fails if the old set is
+    left on a living view beside the new one (remove_from doing nothing:
+    "second" still blocked)."""
+    reset_server_log()
+    label = "list updates removal"
+    name = f"lr-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            _, r["p1"] = blocklist_load(st, public("p1"), "p1")
+            r["rows1"] = shown_rows()
+            write_lists(name)
+            t = st.send("blocklists-fetch")
+            r["outcome"] = list_outcome(t, "the changed lists' round to end")
+            if not (r["outcome"] and r["outcome"]["event"] == "blocklist-installed"):
+                return
+            _, r["p2"] = blocklist_load(st, public("p2"), "p2")
+            r["rows2"] = shown_rows()
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
+        check(f"{label}: control: the first set blocks the entry the update drops (and the rest)",
+              blocked_ok(r.get("p1"), blocked=LISTED | {"second"}), r.get("p1"))
+        check(f"{label}: control: the update's set is installed", bool(r.get("outcome"))
+              and r["outcome"]["event"] == "blocklist-installed", r.get("outcome"))
+        check(f"{label}: control: the second load was in the same page (no row added)",
+              r.get("rows1") is not None and r.get("rows1") == r.get("rows2"), (r.get("rows1"), r.get("rows2")))
+        check(f"{label}: in the view that lived through the swap, the entry the update dropped is no longer "
+              "blocked, and the rest still is (the old set was taken off it)",
+              blocked_ok(r.get("p2"), allowed=("unlisted", "excepted", "second")), r.get("p2"))
+        no_real_requests(real, label)
+
+
+def scenario_blocklists_caps():
+    """M5 T6 (mutation gaps: read_body's size cap, wrapper/linux.md;
+    compile_lists' MAX_RULES, main.md; D145). One run, after the first
+    lists are installed, with the blocklists-fetch step:
+
+    1. EasyList with SECOND_FILTER, padded with comments to exactly
+       MAX_LIST_BYTES: it downloads and is installed, and a page is then
+       blocked by SECOND_FILTER. Fails if a list at the cap is refused
+       (`>` made `>=` or `==`: blocklist-kept, download-failed).
+    2. EasyList padded with /ub-pad-<n>. filters so the set converts to
+       exactly MAX_RULES: it is installed with that count (WebKit takes
+       its cap). Fails if a set at the cap is refused (`>=`: too-many).
+    3. EasyList without SECOND_FILTER, padded to MAX_RULES + 1 rules: the
+       round keeps the set in force (blocklist-kept, too-many, its error
+       naming 150001 rules), nothing is installed, and a page is still
+       blocked by step 2's SECOND_FILTER. Fails if a set over the cap is
+       handed to WebKit (`==`: WebKit refuses it, reason refused) or put in
+       force. The notice D145 adds is M5 T9's (D141), not checked here."""
+    reset_server_log()
+    label = "blocklists caps"
+    name = f"bl-caps-{time.time_ns()}"
+    write_lists(name)
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            at_size = padded_to(EASYLIST + SECOND_FILTER, MAX_LIST_BYTES)
+            write_lists(name, easylist=at_size)
+            t1 = st.send("blocklists-fetch")
+            r["size"] = list_outcome(t1, "the round of a list at the size cap to end")
+            if not (r["size"] and r["size"]["event"] == "blocklist-installed"):
+                return
+            _, r["p1"] = blocklist_load(st, public("p1"), "p1")
+            n1 = r["size"]["detail"]["rules"]
+            write_lists(name, easylist=EASYLIST + SECOND_FILTER + rule_padding(MAX_RULES - n1))
+            t2 = st.send("blocklists-fetch")
+            # WebKit compiles 150,000 rules: the bound on the wait is longer.
+            r["at cap"] = list_outcome(t2, "the round of a set at WebKit's rule cap to end", timeout=4 * WAIT)
+            if not r["at cap"]:
+                return
+            write_lists(name, easylist=EASYLIST + rule_padding(MAX_RULES - n1 + 2))
+            t3 = st.send("blocklists-fetch")
+            r["over cap"] = list_outcome(t3, "the round of a set over WebKit's rule cap to end", timeout=4 * WAIT)
+            r["over installs"] = [e["detail"] for e in events(CURRENT.get("log"))
+                                  if e["event"] == "blocklist-installed" and e["t"] >= t3]
+            _, r["p3"] = blocklist_load(st, public("p3"), "p3")
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
+        size = r.get("size")
+        check(f"{label}: a list of exactly {MAX_LIST_BYTES} bytes (the size cap) downloads and its set is installed",
+              bool(size) and size["event"] == "blocklist-installed", size)
+        check(f"{label}: ... and is in force: its new filter blocks", blocked_ok(r.get("p1"), blocked=LISTED | {"second"}),
+              r.get("p1"))
+        cap = r.get("at cap")
+        check(f"{label}: a set converted to exactly {MAX_RULES} rules (WebKit's cap) is installed, with that count",
+              bool(cap) and cap["event"] == "blocklist-installed" and cap["detail"].get("rules") == MAX_RULES, cap)
+        over = r.get("over cap")
+        check(f"{label}: a set converted to {MAX_RULES + 1} rules isn't handed to WebKit: the round keeps the set in "
+              f"force (blocklist-kept, too-many, naming {MAX_RULES + 1} rules)",
+              bool(over) and over["event"] == "blocklist-kept" and over["detail"].get("reason") == "too-many"
+              and str(MAX_RULES + 1) in over["detail"].get("error", ""), over)
+        check(f"{label}: ... nothing is installed", r.get("over installs") == [], r.get("over installs"))
+        check(f"{label}: ... and the set in force still blocks, its SECOND_FILTER included (D145: the last set "
+              "WebKit accepted stays)", blocked_ok(r.get("p3"), blocked=LISTED | {"second"}), r.get("p3"))
+        no_real_requests(real, label)
+
 SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
@@ -12320,6 +12514,8 @@ SCENARIOS = {
     "list-updates-relaunch": scenario_list_updates_relaunch,
     "list-updates-page-load": scenario_list_updates_page_load,
     "list-updates-no-expiry": scenario_list_updates_no_expiry,
+    "list-updates-removal": scenario_list_updates_removal,
+    "blocklists-caps": scenario_blocklists_caps,
 }
 
 
