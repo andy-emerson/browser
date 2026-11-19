@@ -1049,15 +1049,25 @@ after the close.
 const KEEPS_RUNNING_FOR: Duration = Duration::from_millis(1500);
 ```
 
-`Closed` is what happened when a terminal was closed: how long the drop
-took; which of the processes expected to end were still running 3 s after;
-which of the processes expected to keep running had ended
-`KEEPS_RUNNING_FOR` after; and anything else still running in the
-terminal's session.
+`Closed` is what happened when a terminal was closed: which of the
+session's processes were still running when the drop returned; which of
+the processes expected to end were still running 3 s after; which of the
+processes expected to keep running had ended `KEEPS_RUNNING_FOR` after;
+and anything else still running in the terminal's session.
+
+Dropping never waits (`viewer.md`, "Closing"). That is checked by order,
+not by a time limit, which a loaded machine can exceed: the drop returned
+while a process it could have waited on, one that keeps the terminal open
+and doesn't end at the hangup, was still running. A drop that waited for
+the shell, its session or the terminal to end would not have returned by
+then. Where every process ends at the hangup, nothing is held, and no
+order can be checked without racing the hangup; the tests with a process
+that keeps running check it.
 
 ```rust
 struct Closed {
-    took: Duration,
+    running_at_return: Vec<i32>,
+    keeps: Vec<i32>,
     not_ended: Vec<i32>,
     ended_early: Vec<i32>,
     others: Vec<i32>,
@@ -1073,7 +1083,7 @@ the session, and each of `keeps`, so no test leaves processes behind.
 fn close(pty: Pty, shell: i32, must_end: &[i32], keeps: &[i32]) -> Closed {
     let start = Instant::now();
     drop(pty);
-    let took = start.elapsed();
+    let running_at_return = in_session(shell);
     let deadline = start + Duration::from_secs(3);
     while must_end.iter().any(|&p| !ended(p)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
@@ -1093,18 +1103,20 @@ fn close(pty: Pty, shell: i32, must_end: &[i32], keeps: &[i32]) -> Closed {
     for p in in_session(shell) {
         unsafe { libc::kill(p, libc::SIGKILL) };
     }
-    Closed { took, not_ended, ended_early, others }
+    Closed { running_at_return, keeps: keeps.to_vec(), not_ended, ended_early, others }
 }
 ```
 
-`Closed::assert` checks the outcome: the drop took under 50 ms, everything
-expected to end did, everything expected to keep running did, and nothing
-else is left in the session.
+`Closed::assert` checks the outcome: the drop returned while everything
+expected to keep running still ran, everything expected to end did,
+everything expected to keep running did, and nothing else is left in the
+session.
 
 ```rust
 impl Closed {
     fn assert(&self, what: &str) {
-        assert!(self.took < Duration::from_millis(50), "dropping waited {:?}", self.took);
+        let waited: Vec<&i32> = self.keeps.iter().filter(|p| !self.running_at_return.contains(p)).collect();
+        assert!(waited.is_empty(), "{what}: the drop returned only after {waited:?} had ended (dropping waited)");
         assert!(self.not_ended.is_empty(), "{what}: still running 3 s after the close: {:?}", self.not_ended);
         assert!(
             self.ended_early.is_empty(),
@@ -1434,7 +1446,7 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
         return;
     }
     let (pty, rx, shell) = interactive_shell();
-    let group = leave_the_foreground_group_empty(&pty, &rx, shell);
+    let (group, moved) = leave_the_foreground_group_empty(&pty, &rx, shell);
 
     // An unrelated program takes the ID as its PID, session and group.
     let script = temp("hangup-recorder.py");
@@ -1467,7 +1479,10 @@ fn dropping_signals_no_unrelated_process_that_reuses_a_dead_foreground_groups_id
     let _ = std::fs::remove_file(&script);
     let _ = std::fs::remove_file(&rec);
 
-    assert!(closed.took < Duration::from_millis(50), "dropping waited {:?}", closed.took);
+    assert!(
+        closed.running_at_return.contains(&moved),
+        "the drop returned only after perl {moved}, which keeps the terminal open, had ended (dropping waited)"
+    );
     assert!(records, "control: the unrelated program records a hangup sent to it");
     assert!(
         hangups.is_empty(),
@@ -1483,7 +1498,7 @@ and the shell both report that group as the foreground one, it isn't the
 shell's, the shell ignores hangup, and the group has no members.
 
 ```rust
-fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, shell: i32) -> i32 {
+fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, shell: i32) -> (i32, i32) {
     // A shell that ignores hangup passes none on to its jobs, so only the
     // `Pty` itself can signal the group.
     pty.write(b"trap '' HUP; printf 'TR%s\\n' -SET\n");
@@ -1521,7 +1536,7 @@ fn leave_the_foreground_group_empty(pty: &Pty, rx: &mpsc::Receiver<Vec<u8>>, she
     );
     assert_eq!(pgrp(moved), moved, "control: perl left the group for its own");
     assert_eq!(session(moved), shell, "control: perl stays in the terminal's session");
-    group
+    (group, moved)
 }
 ```
 
@@ -1660,10 +1675,11 @@ time.sleep(30)
 
 `record_reads_across_close` runs `RECORDER` as the terminal's only program,
 types "ab" as a control, closes the terminal, and returns what it read in
-the 2 s after the close, with how long the drop took.
+the 2 s after the close, and whether the recorder, which ignores hangup and
+holds the terminal open, was still running when the drop returned.
 
 ```rust
-fn record_reads_across_close() -> (Vec<String>, Duration) {
+fn record_reads_across_close() -> (Vec<String>, bool) {
     let script = temp("recorder.py");
     std::fs::write(&script, RECORDER).unwrap();
     let rec = temp("recorder-log");
@@ -1685,7 +1701,7 @@ fn record_reads_across_close() -> (Vec<String>, Duration) {
     let after = wait_for_text(&rec, &["eof", "err:"], 2);
     let _ = std::fs::remove_file(&script);
     let _ = std::fs::remove_file(&rec);
-    (after.lines().skip(control_lines).map(str::to_string).collect(), closed.took)
+    (after.lines().skip(control_lines).map(str::to_string).collect(), closed.running_at_return.contains(&pid))
 }
 ```
 
@@ -1699,8 +1715,8 @@ terminal never hangs up.
 ```rust
 #[test]
 fn dropping_sends_no_bytes_and_a_survivors_read_sees_the_terminal_closed() {
-    let (after, took) = record_reads_across_close();
-    assert!(took < Duration::from_millis(50), "dropping waited {took:?}");
+    let (after, returned_first) = record_reads_across_close();
+    assert!(returned_first, "the drop returned only after the recorder had ended (dropping waited)");
     let typed: Vec<&String> = after.iter().filter(|l| l.starts_with("data:")).collect();
     assert!(typed.is_empty(), "closing sent bytes into the terminal (hex): {typed:?}; whole record after the close: {after:?}");
     assert!(
@@ -1947,10 +1963,8 @@ fn close_a_terminal_leaving_a_survivor(base: (usize, usize), survivors: &mut Sur
     assert_eq!(session(sv), shell);
     assert_ne!(pgrp(sv), pgrp(shell));
     assert!(ignores_hangup(sv));
-    let start = Instant::now();
     drop(pty);
-    let took = start.elapsed();
-    assert!(took < Duration::from_millis(50), "dropping waited {took:?}");
+    assert!(!ended(sv), "the drop returned only after the survivor {sv} had ended (dropping waited)");
     drop(rx);
     // Control that the hangup was sent: the shell ends.
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -2113,43 +2127,63 @@ fn spawn_default() -> (Pty, mpsc::Receiver<Vec<u8>>) {
 ```
 
 A 200 KiB write to a program that isn't reading returns at once, since
-writing only queues. This fails if `write` writes to the terminal on the
+writing only queues. It is checked by order, not by a time limit: the write
+returned while the program, which reads nothing for 5 s and then ends, was
+still running. A write to the terminal on the caller's thread would block
+once the terminal's input queue is full, until the program ended and the
+terminal hung up. This fails if `write` writes to the terminal on the
 caller's thread.
 
 ```rust
 #[test]
 fn a_large_write_to_a_program_not_reading_returns_at_once() {
-    let (pty, _rx) = spawn(&["/bin/sh", "-c", "sleep 5"]);
-    let start = Instant::now();
+    let (pty, rx) = spawn(&["/bin/sh", "-c", "printf 'LW%s=%s;END%s\\n' -PID $$ X; exec sleep 5"]);
+    let pid = marker(&collect(&rx, "ENDX"), "LW-PID");
     pty.write(&vec![b'a'; 200 * 1024]);
-    assert!(start.elapsed() < Duration::from_millis(100));
+    assert!(!ended(pid), "the write returned only after the program {pid} had ended");
 }
 ```
 
-Output stops once `MAX_IN_FLIGHT` bytes (512 KiB, plus at most one 16 KiB
-read) are in flight, and not before, nothing more arrives until
-acknowledged, and more arrives after. This fails if the reader doesn't
-pause, pauses early, or doesn't wake on `ack`.
+Output stops once more than `MAX_IN_FLIGHT` bytes (512 KiB) are in
+flight, and not before; nothing more arrives until acknowledged, and more
+arrives after. It is checked by order, with no time limit but the waits'
+own deadlines, which end only a wait that has failed. The program writes
+one byte over the limit and waits for a line; once all of it has arrived,
+the reader is paused. The test then types the line, and the program writes
+`end` and exits. Once the program has ended, `end` is waiting in the
+terminal, and none of it, nor the echo of the line, has arrived; after the
+acknowledgement it does. This fails if the reader pauses early (the limit's
+worth never arrives) or doesn't wake on `ack` (`end` never arrives). A
+reader that doesn't pause at all delivers `end` as soon as it is written,
+while the program's end reaches the test through the waiter thread only
+after the program has exited, so it is caught unless the reader thread is
+delayed past both; `output_at_the_limit_does_not_pause` pins the limit
+itself.
 
 ```rust
 #[test]
 fn output_pauses_until_acknowledged() {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    let pty = Pty::spawn(Some(&["/bin/sh", "-c", "yes"]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
-    let read_for = |ms| {
-        let mut n = 0;
-        let end = Instant::now() + Duration::from_millis(ms);
-        while let Ok(b) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            n += b.len();
-        }
-        n
-    };
-    let first = read_for(1000);
-    assert!(first <= MAX_IN_FLIGHT + 16 * 1024, "{first}");
-    assert!(first >= 512 * 1024, "{first}");
-    assert!(read_for(300) == 0, "nothing more until acknowledged");
+    let (exit_tx, exit_rx) = mpsc::channel();
+    let script = format!("head -c {} /dev/zero | tr '\\0' a; read line; printf end", MAX_IN_FLIGHT + 1);
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, move |e| {
+        let _ = exit_tx.send(e);
+    })
+    .unwrap();
+    let mut first = 0;
+    while first <= MAX_IN_FLIGHT {
+        first += rx.recv_timeout(Duration::from_secs(10)).expect("the limit's worth and one more byte").len();
+    }
+    assert_eq!(first, MAX_IN_FLIGHT + 1, "only what the program wrote before waiting");
+    pty.write(b"go\n");
+    assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "control: the program wrote end and exited");
+    let held: Vec<Vec<u8>> = rx.try_iter().collect();
+    assert!(held.is_empty(), "nothing more until acknowledged: {:?}", String::from_utf8_lossy(&held.concat()));
     pty.ack(first);
-    assert!(read_for(500) > 0, "more after acknowledging");
+    let mut after = Vec::new();
+    while !after.ends_with(b"end") {
+        after.extend(rx.recv_timeout(Duration::from_secs(10)).expect("more after acknowledging"));
+    }
 }
 ```
 
