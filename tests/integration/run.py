@@ -10313,8 +10313,9 @@ def scenario_anchoring():
     # motion while a wheel scroll it is running goes on (the move arrives
     # after its scrollend), so that is checked in the simulation below.
     # A wheel turn the page cancels scrolls nothing and starts nothing; nor
-    # does a sideways turn over a panel that can't scroll sideways; a
-    # page's scroll while a key is held isn't the key's.
+    # does a sideways turn over a panel that can't scroll sideways. A key
+    # held while the page scrolls itself is typing: its release learns
+    # again (CA-P8 B).
     got = anchor_swap_run("ask-pagescroll", before="wheel", extra="&cw=1")
     check("click guard, a wheel the page cancels: control: the page got the wheel, and nothing but its own "
           "300 px scrolled", got.get("wheel") is not None and near(num(got.get("settled") or {}, "sy"), 300),
@@ -10326,11 +10327,18 @@ def scenario_anchoring():
           and near(num(got.get("settled") or {}, "sy"), 300) and near(num(got.get("settled") or {}, "pt"), 0),
           (got.get("wheel"), got.get("settled")))
     still_checks("the page scrolled itself after a sideways wheel over a panel that can't scroll sideways", got)
+    # CA-P8 (ruled B): one rule after a key that scrolls nothing. Its
+    # release learns what is under the still pointer again, as after
+    # typing, even if the page scrolled while the key was held: the
+    # exception for that case (pageScrolled) is gone.
     got = anchor_swap_run("ask-pagescroll", before="keyhold")
     check("click guard, a key held through the page's scroll: control: the focus click landed, and the page got "
           "the key's release after its scroll", (got.get("focus_click") or {}).get("on") == "b"
           and got.get("keyup") is not None and near(num(got.get("keyup"), "sy"), 300), (got.get("focus_click"), got.get("keyup")))
-    still_checks("the page scrolled itself while a key was held", got, base=1)
+    clicked = got.get("click")
+    check("click guard, a key held through the page's scroll (CA-P8 B): after the key's release, a still click "
+          "lands, as after typing (the page's next click report is that click's, at the unmoved spot, its second "
+          "click)", clicked is not None and num(clicked, "cx") == ANCHOR_POINT[0] and clicked.get("n") == "2", clicked)
     # The simulation (server.py's /anchor-sim): the browser's script, run
     # by the page in its own world against a stand-in window and document,
     # driven by stand-in events, for what real input can't make happen.
@@ -10357,8 +10365,9 @@ def scenario_anchoring():
          "a press on what it scrolled under the pointer is stopped"),
         ("cancelled_wheel_then_page_scroll", False, "a wheel the page cancels starts nothing: a press on what the "
                                                     "page's own scroll then put under the pointer is stopped"),
-        ("key_held_through_page_scroll", False, "a page scroll while a key is held isn't the key's: a press on what "
-                                                "it put under the pointer is stopped"),
+        ("key_held_through_page_scroll", True, "a key held while the page scrolls itself is typing (CA-P8 B): at "
+                                               "the key's release what is now under the pointer is learned, and a "
+                                               "press on it lands"),
         ("sideways_cannot", False, "a sideways wheel over a panel that can't scroll sideways starts nothing: a press "
                                    "on what the page's own scroll then put under the pointer is stopped"),
         ("mid_scroll_turn_then_page_scroll", False, "a turn during the user's scroll leaves nothing open after its "
@@ -10825,6 +10834,73 @@ def scenario_blocklists():
         check(f"{label}: after a relaunch, the first page (loaded at start) is blocked by the rules kept from the "
               "first launch", blocked_ok(r.get("r1")), r.get("r1"))
         no_real_requests(real, f"{label}, run 2")
+
+
+# D156: a `$document` filter blocks the page itself. Its filter in the
+# stand-in EasyList matches the unlisted image's name, so the same filter
+# meets both a page's own image and a top-level page.
+DOCUMENT_FILTER = "/ub-unlisted.$document\n"
+
+
+def page_load_outcome(st, url):
+    """Opens `url` in the focused page with the bar's navigate, as if typed,
+    and waits for the load to finish or fail. Returns ("loaded" or
+    "failed", whether the server was asked for the address's path), or
+    (None, None)."""
+    msg = handled(st, "bar", {"type": "navigate", "input": url})
+    if not msg:
+        return None, None
+    path = url.split(":8443", 1)[1]
+    end = logged(lambda e: e["event"] == "main-load-failed"
+                 or (e["event"] == "page-load" and not e["detail"]["started"] and path in e["detail"]["url"]),
+                 f"the load of {url} to finish or fail", after=msg["t"])
+    if not end:
+        return None, None
+    return ("failed" if end["event"] == "main-load-failed" else "loaded"), path in paths()
+
+
+def scenario_blocklists_document():
+    """D156 (CA-P1 C): a `$document` filter blocks the page itself, and only
+    the page. The stand-in EasyList adds /ub-unlisted.$document. Untrusted
+    (the switch at launch), once the lists are installed:
+
+    - a page (public.test's /blocklist-page) loads, its listed requests
+      are blocked as ever, and its image /sub/ub-unlisted.png, which the
+      `$document` filter's pattern matches, reaches the server: the filter
+      is for documents, not every type. (Brave's conversion, an empty type
+      list, which WebKit reads as every type, blocks it.)
+    - typing https://public.test:8443/ub-unlisted.html opens WebKit's
+      blocked page: the load fails (main-load-failed) and the server is
+      never asked for it. (Brave's conversion, undone by the first-party
+      document exception after it, lets the page load.)
+    - control: typing https://public.test:8443/ub-other.html, which no
+      filter matches, loads, and the server is asked for it."""
+    reset_server_log()
+    label = "blocklists-document"
+    name = f"bld-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + DOCUMENT_FILTER)
+    data = WORK / f"blocklists-document-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    s = {}
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            _, s["d1"] = blocklist_load(st, blocklist_page("public.test", "d1"), "d1")
+            s["listed"] = page_load_outcome(st, f"https://public.test:8443/ub-unlisted.html?tag=d2-{name}")
+            s["other"] = page_load_outcome(st, f"https://public.test:8443/ub-other.html?tag=d3-{name}")
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        check(f"{label}: the rules converted from the lists, with a $document filter, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        check(f"{label}: untrusted, a page's listed requests are blocked, and its image that the $document "
+              "filter's pattern matches reaches the server (the filter is for documents only)",
+              blocked_ok(s.get("d1"), allowed=("unlisted", "excepted", "second")), s.get("d1"))
+        check(f"{label}: a typed address the $document filter matches is blocked: the load fails, and the "
+              "server is never asked for it", s.get("listed") == ("failed", False), s.get("listed"))
+        check(f"{label}: control: a typed address no filter matches loads, and the server is asked for it",
+              s.get("other") == ("loaded", True), s.get("other"))
+        no_real_requests(real, label)
 
 
 def blocklist_load_new(st, url, tag):
@@ -12231,6 +12307,7 @@ SCENARIOS = {
     "trust-switch-loads": scenario_trust_switch_loads,
     "new-page": scenario_new_page,
     "blocklists": scenario_blocklists,
+    "blocklists-document": scenario_blocklists_document,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,
     "blocklists-failures": scenario_blocklists_failures,
