@@ -1960,8 +1960,8 @@ impl Dialogs {
 }
 ```
 
-`push` queues a dialog and settles the panel, which shows it if none is
-showing. The keyboard goes into it only if it was in its page already: a
+`push` queues a dialog (telling the test log its kind) and settles the
+panel, which shows it if none is showing. The keyboard goes into it only if it was in its page already: a
 dialog from a row that isn't shown, or from the other page of a pair,
 doesn't take the keyboard from the page the user is in. It gets the
 keyboard when its page is focused (`focus`).
@@ -1969,6 +1969,7 @@ keyboard when its page is focused (`focus`).
 ```rust
 impl Dialogs {
     fn push(self: &Rc<Self>, asked: Asked) {
+        crate::testlog::event!("dialog-asked", { "kind": asked.kind });
         self.queue.borrow_mut().push_back(asked);
         let focused = self.webview.upgrade().is_some_and(|w| w.is_focus());
         self.settle(focused);
@@ -2307,7 +2308,31 @@ fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
     }
     buttons.add(&button(me, asked.ok, true));
     dialog.pack_end(&buttons, false, false, 0);
+    let parts = fields.clone();
+    dialog.connect_size_allocate(move |_, _| log_parts(&heading, &parts, &buttons));
     Shown { dialog, fields }
+}
+```
+
+`log_parts` tells the test log where the box's heading, fields and
+buttons are, in the window's coordinates, each time the box is laid out
+(after GTK has placed them, as `size-allocate` runs after its own
+handler): the scenarios read the box's own pixels there.
+
+```rust
+fn log_parts(heading: &gtk::Label, fields: &[gtk::Entry], buttons: &gtk::ButtonBox) {
+    if !crate::testlog::enabled() {
+        return;
+    }
+    let rect = |w: &gtk::Widget| -> Option<[i32; 4]> {
+        let top = w.toplevel()?;
+        let (x, y) = w.translate_coordinates(&top, 0, 0)?;
+        let a = w.allocation();
+        Some([x, y, a.width(), a.height()])
+    };
+    let fields: Vec<[i32; 4]> = fields.iter().filter_map(|f| rect(f.upcast_ref())).collect();
+    let buttons: Vec<[i32; 4]> = buttons.children().iter().filter_map(rect).collect();
+    crate::testlog::event!("dialog-parts", { "heading": rect(heading.upcast_ref()), "fields": fields, "buttons": buttons });
 }
 ```
 

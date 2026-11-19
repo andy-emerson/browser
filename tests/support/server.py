@@ -1382,6 +1382,73 @@ for _how in ("none", "empty", "blank"):
     PAGES[f"/open-empty-{_how}"] = open_empty_page(_how)
 
 
+# M5, Q20 (the browser's own dialogs on Linux). Each fills the window with
+# #0c0 and acts on a click anywhere (a full-window button), reporting the
+# click first as /report/<name>-clicked.
+DIALOG_GREEN = ("html, body { margin: 0; height: 100%; background: #0c0; } "
+                "button { position: fixed; inset: 0; width: 100%; height: 100%; background: #0c0; border: 0; }")
+# Every key the page sees, as /key?name=dk&n=<count>&k=<key>; a click asks
+# for /auth from script, whose sign-in box then shows over the page, and
+# reports the status it got as /report/dk-auth?s=<status>.
+PAGES["/dialog-keys"] = """<!doctype html><title>dialog keys</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+let n = 0;
+document.addEventListener('keydown', (e) => fetch('/key?name=dk&n=' + (++n) + '&k=' + encodeURIComponent(e.key), { keepalive: true }));
+document.getElementById('b').addEventListener('click', () => {
+  fetch('/report/dk-clicked', { keepalive: true });
+  fetch('/auth').then(r => fetch('/report/dk-auth?s=' + r.status, { keepalive: true }));
+});
+</script>"""
+# Served from other.test: a click navigates (through other.test's
+# /redirect) to the held page /held-page?gate=<gate> on public.test, which
+# doesn't commit until released; 1.5 s after the click the page, still
+# other.test's, asks a prompt, and reports its answer as
+# /report/redirect-answered?r=<answer>.
+PAGES["/dialog-after-redirect"] = """<!doctype html><title>dialog after redirect</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+const gate = new URLSearchParams(location.search).get('gate') || 'dar';
+document.getElementById('b').addEventListener('click', () => {
+  fetch('/report/redirect-clicked', { keepalive: true });
+  location.href = '/redirect?to=' + encodeURIComponent('https://public.test:8443/held-page?gate=' + gate + '&tag=dar');
+  setTimeout(() => {
+    fetch('/report/redirect-asking', { keepalive: true });
+    const r = prompt('ub-after-redirect');
+    fetch('/report/redirect-answered?r=' + r, { keepalive: true });
+  }, 1500);
+});
+</script>"""
+# A page that asks to be left alone (beforeunload); a click navigates to
+# /blue?from=leave.
+PAGES["/dialog-leave"] = """<!doctype html><title>dialog leave</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'ub-leave'; });
+document.getElementById('b').addEventListener('click', () => {
+  fetch('/report/leave-clicked', { keepalive: true });
+  location.href = '/blue?from=leave';
+});
+</script>"""
+# A click asks a prompt whose message is ?n= lines ("line 0" ...), or, with
+# &words=1, n words "x" on one line; it reports /report/tall-asking first
+# and /report/tall-answered?r=<answer> once answered.
+PAGES["/dialog-tall"] = """<!doctype html><title>dialog tall</title><style>""" + DIALOG_GREEN + """</style>
+<button id="b"></button><script>
+const q = new URLSearchParams(location.search);
+document.getElementById('b').addEventListener('click', () => {
+  const n = +q.get('n');
+  const msg = q.get('words') ? 'x '.repeat(n) : Array.from({length: n}, (_, i) => 'line ' + i).join('\\n');
+  fetch('/report/tall-asking', { keepalive: true });
+  const r = prompt(msg);
+  fetch('/report/tall-answered?r=' + r, { keepalive: true });
+});
+</script>"""
+# Two images behind sign-in boxes of two realms, and one held until the
+# harness releases /release/<gate>, so the page's load is still going on
+# while both boxes are asked.
+PAGES["/dialog-two-sign-ins"] = """<!doctype html><title>two sign-ins</title>
+<style>html, body { margin: 0; height: 100%; background: #eef; }</style>
+<img src="/auth?realm=one&img=1"><img src="/auth?realm=two&img=2"><script>
+document.write('<img src="/hold/' + (new URLSearchParams(location.search).get('gate') || 'two') + '">');
+</script>"""
 PAGES["/public-to-local"] = "<!doctype html><title>public to local</title>\n" + "\n".join(
     [request_html(k, f"https://other.test:8443/sub/ctl-{k}") for k in REQUEST_KINDS]
     + [request_html(k, f"https://{h}:{port}/sub/{k}-{h}") for h, port in LOCAL_TARGETS for k in REQUEST_KINDS]
@@ -1533,12 +1600,16 @@ def make_handler(port):
                 # asks for them; with them, a page. The log's "auth" field
                 # holds what the browser sent.
                 import base64
+                # ?realm=<name> names another realm (M5, Q20), with the
+                # same credentials.
+                from urllib.parse import parse_qs, urlsplit
+                realm = parse_qs(urlsplit(self.path).query).get("realm", ["ub-test"])[0]
                 want = "Basic " + base64.b64encode(b"ub-user:ub-pass").decode()
                 if self.headers.get("Authorization", "") == want:
                     self._send(200, "text/html", b"<!doctype html><title>auth ok</title>signed in")
                 else:
                     self._send(401, "text/html", b"<!doctype html><title>auth</title>no",
-                               {"WWW-Authenticate": 'Basic realm="ub-test"'})
+                               {"WWW-Authenticate": f'Basic realm="{realm}"'})
                 return
             if path == "/dragged-out.png":
                 self._send(200, "image/png", solid_png(120, (200, 60, 30)))
