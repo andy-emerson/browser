@@ -1592,7 +1592,7 @@ def scenario_typed_address_bound():
     steps_run(None, drive, data_dir=data)
     p = paths()
     label = "typed address bound"
-    enc = len(("https://" + long).encode()) + 5 * 2100
+    enc = len(("https://" + long).encode()) + 4 * 2100  # each é: 2 bytes as UTF-8, 6 as %C3%A9
     check(f"{label}: control: the long text is under 8 KiB, its URL over it ({len(long.encode())} -> about {enc} bytes)",
           len(long.encode()) <= MAX_URL < enc, (len(long.encode()), enc))
     f = out.get("fits")
@@ -1986,7 +1986,10 @@ def scenario_blank_field():
     reports it): the address field opens with what it displays. A page
     (/nav) sends itself to about:blank; once that has committed the bar
     shows about:blank, and a real click on the field opens it holding
-    about:blank, so Return at once sends it as typed. A control then types
+    about:blank, so Return at once sends it as typed. The policy allows a
+    typed about:blank (WebKit's to judge, D20), so the page loads it again,
+    as the user's navigation, as Return on a shown address does in other
+    browsers. A control then types
     an address in the same field, and its message arrives: the bar's
     messages reach the browser in the order they are sent, so a message
     for about:blank, if sent, comes before it, with no wait on a time.
@@ -2008,6 +2011,8 @@ def scenario_blank_field():
         t = out["t"] = time.time()
         click_field(wid)
         xdo("key", "Return")
+        out["again"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] is True
+                              and e["detail"]["url"] == "about:blank", "about:blank loaded again", after=t)
         type_address(wid, "public.test:8443/p7-after")
         out["after"] = logged(lambda e: e["event"] == "chrome-message" and "p7-after" in e["detail"]["message"],
                               "the control address typed after", after=t)
@@ -2024,6 +2029,9 @@ def scenario_blank_field():
     check(f"{label}: the field opens with what it displays: Return in it sends about:blank, before the control",
           bool(out.get("after")) and len(navs) >= 2 and step_message({"type": "navigate", "input": "about:blank"})(navs[0])
           and "p7-after" in navs[1], navs)
+    again = out.get("again")
+    check(f"{label}: Return on the committed about:blank loads it again, as the user's navigation",
+          bool(again) and again["detail"].get("user") is True, again and again["detail"])
 
 
 def scenario_attacks():

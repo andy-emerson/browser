@@ -1125,9 +1125,10 @@ the ratio. That share is clamped to the range the minimum widths allow here,
 from a minimum left page to a minimum right page, so the ratio kept is the
 one on screen; an infinite or huge x gives an end of the range. An area too
 narrow for two minimum pages has no range and is split equally whatever the
-ratio, so it gets 0.5. A NaN x, which the wrapper never gives, gives a NaN
-ratio, which `split_area` already lays out in range. The height and the
-content play no part, so any are passed to `arrange`.
+ratio, so it gets 0.5. Only on a NaN x, an input the wrapper never gives,
+is the ratio NaN; `split_area` casts it to 0 and clamps, so the left page
+is at its minimum width. The height and the content play no part, so any
+are passed to `arrange`.
 
 ```rust
 pub fn ratio_at(window_width: u32, pane_open: bool, x: f64) -> f64 {

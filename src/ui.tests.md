@@ -2161,10 +2161,10 @@ fn dragging_past_the_ends_gives_the_ends_of_the_range() {
 ```
 
 A NaN x, which the wrapper never gives, needs no case of its own: where
-two minimum pages don't fit it gives 0.5, like any x, and elsewhere the
-NaN ratio it gives is laid out in range, tiling the area with both pages
-at least the minimum. This fails if a NaN x panics, or gives a ratio the
-layout can't place.
+two minimum pages don't fit it gives 0.5, like any x, and elsewhere it
+gives a NaN ratio, which `split_area` casts to 0 and clamps, so the left
+page is at its minimum width and the views still tile the area. This
+fails if a NaN x panics, or lays out anything but that.
 
 ```rust
 #[test]
@@ -2175,9 +2175,11 @@ fn a_nan_drag_still_lays_out() {
             match ratio_range(w, pane_open) {
                 None => assert_eq!(ratio, 0.5, "w {w}, pane {pane_open}"),
                 Some(_) => {
+                    assert!(ratio.is_nan(), "w {w}, pane {pane_open}: {ratio}");
                     let a = split(w, 800, pane_open, ratio);
                     assert_tiles(&a);
                     assert_minimums(&a);
+                    assert_eq!(a.left.map(|r| r.width), Some(MIN_PAGE_WIDTH), "w {w}, pane {pane_open}");
                 }
             }
         }
