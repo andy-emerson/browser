@@ -1737,10 +1737,9 @@ Then it ends the page's dialogs showing (`wrapper::end_page_dialogs`),
 answered as cancelled, and only then asks the engine to navigate. A
 page's dialog holds its web process, so a navigation asked for while one
 shows would wait behind it, and the browser look stuck; Safari and Chrome
-close a page's dialogs when you navigate away (D159). On macOS, where the
-dialogs are ours (D152), ending them first lets the navigation go at
-once; on Linux that depends on whether WebKitGTK's own box can be taken
-down (`linux.md`, "Dialogs"). A known limit on both: a page that asks
+close a page's dialogs when you navigate away (D159). The dialogs are the
+browser's own on both systems (D152; on Linux, Q20), so ending them
+first lets the navigation go at once. A known limit on both: a page that asks
 again as soon as its dialog returns (`alert(1); alert(2)`) shows the next
 one before its process reaches the navigation, which then waits behind
 that one (M5 T17, to the Human). A new kind of user navigation goes

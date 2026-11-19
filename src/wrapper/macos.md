@@ -2055,13 +2055,12 @@ impl FrontDelegate {
 D152: on macOS WebKit leaves a page's `alert`, `confirm` and `prompt`, and
 the HTTP sign-in box (a Basic or Digest challenge), to the app, and wry
 draws none of them (B49). So the front piece (under "In front of wry's
-delegates") has them drawn inside the page's own view, as WebKitGTK draws
-them on Linux: a panel of our own (`DialogPanel`) is laid over the page's
+delegates") has them drawn inside the page's own view, as the browser
+draws them on Linux too (`linux.md`, "Dialogs"; Q20): a panel of our own (`DialogPanel`) is laid over the page's
 `WKWebView`, covering its area, with the page dimmed under it and the
 dialog in the middle, made of AppKit's standard controls: a heading, the
 page's words, a text field for a prompt, a name and a password field for
-a sign-in, and OK and Cancel (an alert has OK only). Nothing on Linux
-changes (D114).
+a sign-in, and OK and Cancel (an alert has OK only).
 
 The panel belongs to its view, as a subview of it. A row that isn't shown
 has its views moved off the window (`wrapper/mod.md`, D30), so its dialog

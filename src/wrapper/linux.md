@@ -5,7 +5,7 @@ platform code behind the boundary that `wrapper/mod.md` describes, in the
 order that document lists it. `macos.md` follows the same order.
 
 On Linux the engine is WebKitGTK, reached through wry and, where wry doesn't
-reach, through the `webkit2gtk` crate's bindings. Two things make this the
+reach, through the `webkit2gtk` crate's bindings. Three things make this the
 larger of the platform modules:
 
 - Views are GTK widgets. They sit in a `gtk::Fixed` inside tao's window,
@@ -14,8 +14,11 @@ larger of the platform modules:
 - Content rules use WebKitGTK's user content filters, which have no safe
   binding in the `webkit2gtk` crate, so a small, contained amount of FFI is
   used here (under "Content rules": `ContentRules`, the store's `start`,
-  its callbacks and `finish`, and `forget_content_rules`). The one other
-  `unsafe` block is in `harden_content_view`.
+  its callbacks and `finish`, and `forget_content_rules`). The two other
+  `unsafe` blocks are in `harden_content_view` and in answering a sign-in
+  box (`authenticate`, under "Dialogs"), which the crate doesn't bind.
+- The page's dialogs are drawn by the browser (under "Dialogs"), on a
+  panel of its own over the page's view.
 
 The block lists are downloaded with libsoup (`fetch`), the HTTP library
 WebKitGTK itself is built on, through the `soup3` crate the `webkit2gtk`
@@ -148,7 +151,8 @@ function. Inside a `gtk::Fixed`, `set_bounds` only gives the view a
 temporary allocation, which GTK's next layout pass undoes, so here the
 view's position in the `Fixed` and its size request are set as well, and a
 new layout pass is queued. Positions may be negative: a hidden page's view
-is placed left of the window (`wrapper/mod.md`).
+is placed left of the window (`wrapper/mod.md`). A content view's dialog
+panel, if it has one, is placed with it (`follow`, under "Dialogs").
 
 ```rust
 pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
@@ -158,6 +162,9 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
     }
     webview.set_size_request(width, height);
     webview.queue_resize();
+    if let Some(dialogs) = dialogs_of(&webview) {
+        dialogs.follow(x, y, width, height);
+    }
 }
 ```
 
@@ -276,8 +283,8 @@ the link menu is judged (unused here: it is for macOS's link menu,
 `macos.md`, "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails.
 The view is built, then its downloads followed (`Downloads::watch`, under
 "Downloads"; a new page's are its opener's, below), given the failure
-hook, and its drops watched (`watch_drops`, under "Watching drops on a
-page"), before it loads anything,
+hook, its drops watched (`watch_drops`, under "Watching drops on a
+page") and its dialogs (`watch_dialogs`, under "Dialogs"), before it loads anything,
 since `main.rs` navigates it only later.
 
 A new page's view is built on its opener's (WebKitGTK's related view,
@@ -341,6 +348,7 @@ pub fn build_content(
     });
     add_anchoring(&view)?;
     watch_drops(&view, nav);
+    watch_dialogs(&view, &container.fixed);
     Ok(view)
 }
 ```
@@ -385,10 +393,16 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
 
 Content views have no bridge (D7), so a click in one is reported by GTK:
 `button-press-event` on the view's widget, for any mouse button, before
-WebKit handles it (spike T2). The press goes on to WebKit as usual.
+WebKit handles it (spike T2). The press goes on to WebKit as usual. A
+press on a dialog's panel over a content view is a click on its page too
+(`Dialogs`, under "Dialogs"): the panel is given the same handler.
 
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
+    let on: Rc<dyn Fn()> = Rc::new(on);
+    if let Some(dialogs) = dialogs_of(&view.webview()) {
+        *dialogs.clicked.borrow_mut() = Some(on.clone());
+    }
     view.webview().connect_button_press_event(move |_, _| {
         on();
         glib::Propagation::Proceed
@@ -1382,32 +1396,1005 @@ pub const CAN_PAUSE: bool = false;
 
 ## Dialogs
 
-WebKitGTK draws a page's alert, confirm and prompt and the HTTP sign-in
-box itself, inside the page's own view, and gives them the keyboard
-(D114), so there is nothing to do here. `focus`, which gives a view the
-keyboard, so gives it to the view: a dialog WebKitGTK shows in it takes
-the keyboard there itself. (macOS draws its dialogs itself, D152, and its
-`focus` gives a dialog showing over the page the keyboard instead.) wry's
-`focus` returns a result but never an error (wry 0.57.1), so it is
-dropped.
+The browser draws a page's alert, confirm and prompt, its "leave this
+page?" question (`beforeunload`), and the HTTP sign-in box itself, inside
+the page's own view, as on macOS (D152): a box over the page, with the
+page dimmed under it, made of GTK's standard widgets. WebKitGTK would draw
+its own, but a host has no public way to take WebKit's box down
+(`webkit_script_dialog_close` answers the page and leaves the box on
+screen, and WebKit closes none when a navigation starts), so the
+navigations the user starts couldn't end the page's dialogs (D159,
+`end_page_dialogs` below). The Human chose one rule for both systems over
+reaching WebKit's private widget (Q20, 2026-11-19, provisional).
+
+WebKitGTK asks through two signals of the view: `script-dialog` for the
+page's dialogs and `authenticate` for a sign-in. wry 0.57.1 connects
+neither (read from its `webkitgtk/mod.rs`). The handlers here return
+`true`, so WebKit's own handler, which would draw its box, doesn't run,
+and keep WebKit's object for the dialog until it is answered: a
+`ScriptDialog` held by a reference of its own (`webkit_script_dialog_ref`,
+the documented way to answer later), and an `AuthenticationRequest`, a
+GObject held like any other.
+
+The box belongs to its view. It sits on a panel (`gtk::Layout`) that
+covers exactly the view's rectangle in the container, above the view. A
+`Layout` asks for no size of its own (it is a scrollable area), so the
+`Fixed` gives it exactly the size it is set to, the view's, and its
+window clips what it holds to that: a box larger than the page is cut off
+at the page's edge, never drawn over the next page or the bar. `place`,
+the one way a view is moved or sized, moves and sizes its panel with it,
+so the box follows the view when the layout changes, and goes off the
+window with it when its row isn't shown (`wrapper/mod.md`, D30), seen
+again when the row is. The other rows, the other page of a pair, the bar
+and the pane are not under the panel, and stay usable; only that page is
+held.
+
+Two other ways were weighed. A `gtk::Overlay` around the view would have
+to take wry's view out of the `Fixed` it was built into and put it in the
+overlay: wry places a view built into a `Fixed` in the `Fixed`'s
+coordinates (its `set_bounds`), and `place` moves the view within its
+`Fixed` parent, so both would have to change. A window of its own, without
+decorations, over the view, is a new window on the display (the
+`dialogs` scenario checks there is none), isn't clipped to the view, and
+must be moved by hand with the browser's window. The panel needs neither:
+it is a sibling of the view in the same `Fixed`, as the divider is.
+
+The heading is the host of the page that asked, as on macOS; for a
+sign-in box, the host of the server that asked. A page with no host (a
+`file:` page, `about:blank`) is named "This page". WebKitGTK names only
+the view's page with a dialog, not the frame that asked, so a dialog from
+a frame of another site is headed with the page's host (on macOS, with the
+frame's).
 
 ```rust
-pub fn focus(view: &WebView) {
-    let _ = view.focus();
+fn dialog_title(host: Option<&str>) -> String {
+    host.filter(|h| !h.is_empty()).unwrap_or("This page").to_string()
 }
 ```
 
-`end_page_dialogs` would end the page's dialogs when the user navigates
-it (D159; `main.rs`'s `user_navigates`), but on Linux it does nothing
-yet: WebKitGTK gives a host no public way to take down a dialog it drew
-itself (M5 T17, held for the Human). Its `webkit_script_dialog_close`
-answers the page but leaves WebKit's own box drawn over the view; the
-box is WebKit's private widget, which only its own buttons and Escape
-take down. So on Linux a navigation the user starts under a dialog still
-waits until the dialog is answered.
+`page_host` is the host of the view's address.
 
 ```rust
-pub fn end_page_dialogs(_view: &WebView) {}
+fn page_host(webview: &webkit2gtk::WebView) -> Option<String> {
+    let uri = webview.uri()?;
+    url::Url::parse(&uri).ok()?.host_str().map(str::to_string)
+}
+```
+
+### What is asked, and the answer
+
+`Reply` is WebKit's object for one dialog, which is answered through it.
+
+```rust
+enum Reply {
+    Script(webkit2gtk::ScriptDialog),
+    SignIn(webkit2gtk::AuthenticationRequest),
+}
+```
+
+`give` answers it, once, with what was typed into the dialog's fields, or
+`None` if it was cancelled, through WebKitGTK's calls for each kind:
+
+- an alert just goes on (`webkit_script_dialog_close`);
+- a confirm, and the leave question, answer whether OK (Leave) was
+  pressed (`webkit_script_dialog_confirm_set_confirmed`, then `close`);
+  for the leave question true leaves the page, as WebKit's own Leave
+  button answers;
+- a prompt answers its field (`webkit_script_dialog_prompt_set_text`, then
+  `close`), or, cancelled, nothing is set and the page gets `null`;
+- a sign-in answers a credential made from its two fields, kept for the
+  session (`webkit_authentication_request_authenticate`), or, cancelled,
+  no credential: the load goes on without one and the server's own 401
+  page shows, as WebKit's own Cancel does (`WebKitAuthenticationDialog.cpp`).
+
+The `ScriptDialog` is released when the reply goes; WebKit holds no
+reference of its own once its signal has returned. A sign-in's credential
+has persistence ForSession: WebKit keeps it in memory, in the view's
+site-data store, which lives only in memory and goes with its view (D46,
+D126), so the page's own requests don't each ask again (G28).
+
+```rust
+impl Reply {
+    fn give(self, typed: Option<Vec<String>>) {
+        use webkit2gtk::ScriptDialogType;
+        match self {
+            Reply::Script(dialog) => {
+                match dialog.dialog_type() {
+                    ScriptDialogType::Confirm | ScriptDialogType::BeforeUnloadConfirm => {
+                        dialog.confirm_set_confirmed(typed.is_some())
+                    }
+                    ScriptDialogType::Prompt => {
+                        if let Some(text) = typed.as_ref().and_then(|t| t.first()) {
+                            dialog.prompt_set_text(text);
+                        }
+                    }
+                    _ => {}
+                }
+                dialog.close();
+            }
+            Reply::SignIn(request) => {
+                let credential = match typed.as_deref() {
+                    Some([name, password]) => Some(webkit2gtk::Credential::new(
+                        name,
+                        password,
+                        webkit2gtk::CredentialPersistence::ForSession,
+                    )),
+                    _ => None,
+                };
+                authenticate(&request, credential.as_ref());
+            }
+        }
+    }
+}
+```
+
+The `webkit2gtk` crate doesn't bind `webkit_authentication_request_authenticate`,
+so it is called through `webkit2gtk-sys`. The credential, if any, is only
+read during the call (WebKit copies it).
+
+```rust
+fn authenticate(request: &webkit2gtk::AuthenticationRequest, credential: Option<&webkit2gtk::Credential>) {
+    let request = ToGlibPtr::<*mut webkit2gtk_sys::WebKitAuthenticationRequest>::to_glib_none(request).0;
+    let credential = credential.map_or(ptr::null_mut(), |c| {
+        ToGlibPtr::<*const webkit2gtk_sys::WebKitCredential>::to_glib_none(c).0 as *mut _
+    });
+    unsafe { webkit2gtk_sys::webkit_authentication_request_authenticate(request, credential) };
+}
+```
+
+`FieldSpec` is one text field a dialog asks for: whether it hides what is
+typed (a password), what it holds to begin with, and its placeholder.
+
+```rust
+struct FieldSpec {
+    secure: bool,
+    text: String,
+    placeholder: Option<&'static str>,
+}
+```
+
+`Asked` is one dialog: its kind (for the test log), heading, words,
+fields, the titles of its two buttons (an alert has OK only), and its
+reply until it is given.
+
+```rust
+struct Asked {
+    kind: &'static str,
+    heading: String,
+    text: String,
+    fields: Vec<FieldSpec>,
+    ok: &'static str,
+    cancel: Option<&'static str>,
+    reply: Option<Reply>,
+}
+```
+
+Every reply is given exactly once. `answer` gives it and takes it out, so
+it can't be given again; a dialog dropped unanswered gives it as
+cancelled (`Drop`), which is how a dialog ended with its page or load is
+answered (`end_dialogs`, below). `forget` takes the reply out without
+giving it, for a dialog WebKit has answered itself: a sign-in it cancelled
+(`withdraw`), or every dialog of a view being destroyed (WebKit closes its
+script dialog as the view goes, and cancels a sign-in when its last
+reference does, `WebKitWebView.cpp` and `WebKitAuthenticationRequest.cpp`).
+
+```rust
+impl Asked {
+    fn cancellable(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    fn answer(mut self, typed: Option<Vec<String>>) {
+        if let Some(reply) = self.reply.take() {
+            reply.give(typed);
+        }
+    }
+
+    fn forget(mut self) {
+        self.reply = None;
+    }
+
+    fn is_request(&self, request: &webkit2gtk::AuthenticationRequest) -> bool {
+        matches!(&self.reply, Some(Reply::SignIn(r)) if r == request)
+    }
+}
+```
+
+```rust
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            reply.give(None);
+        }
+    }
+}
+```
+
+A page's dialog is asked as WebKit gives it. The leave question's words
+are WebKit's own ("Are you sure you want to leave this page?"), with the
+page's message, if any, below them, and its buttons are WebKit's: Leave
+Page and Stay on Page. A kind WebKit adds later is shown as an alert, OK
+only, and answered as WebKit's defaults answer it.
+
+```rust
+fn script_asked(webview: &webkit2gtk::WebView, dialog: &webkit2gtk::ScriptDialog) -> Asked {
+    use webkit2gtk::ScriptDialogType;
+    let message = dialog.message().map(|m| m.to_string()).unwrap_or_default();
+    let (kind, text, fields, ok, cancel) = match dialog.dialog_type() {
+        ScriptDialogType::Confirm => ("confirm", message, Vec::new(), "OK", Some("Cancel")),
+        ScriptDialogType::Prompt => {
+            let text = dialog.prompt_get_default_text().map(|t| t.to_string()).unwrap_or_default();
+            ("prompt", message, vec![FieldSpec { secure: false, text, placeholder: None }], "OK", Some("Cancel"))
+        }
+        ScriptDialogType::BeforeUnloadConfirm => {
+            let question = "Are you sure you want to leave this page?";
+            let text = if message.is_empty() { question.to_string() } else { format!("{question}\n\n{message}") };
+            ("leave", text, Vec::new(), "Leave Page", Some("Stay on Page"))
+        }
+        _ => ("alert", message, Vec::new(), "OK", None),
+    };
+    let heading = dialog_title(page_host(webview).as_deref());
+    Asked { kind, heading, text, fields, ok, cancel, reply: Some(Reply::Script(dialog.clone())) }
+}
+```
+
+A sign-in box says the server's realm (its own name for what is behind
+the box) under the heading, and fills in a name WebKit proposes (from an
+earlier try).
+
+```rust
+fn sign_in_asked(request: &webkit2gtk::AuthenticationRequest) -> Asked {
+    use webkit2gtk::AuthenticationRequestExt;
+    let host = request.host().map(|h| h.to_string());
+    let realm = request.realm().map(|r| r.to_string()).unwrap_or_default();
+    let name = request.proposed_credential().and_then(|mut c| c.username()).map(|n| n.to_string()).unwrap_or_default();
+    let fields = vec![
+        FieldSpec { secure: false, text: name, placeholder: Some("Name") },
+        FieldSpec { secure: true, text: String::new(), placeholder: Some("Password") },
+    ];
+    Asked {
+        kind: "sign-in",
+        heading: dialog_title(host.as_deref()),
+        text: realm,
+        fields,
+        ok: "OK",
+        cancel: Some("Cancel"),
+        reply: Some(Reply::SignIn(request.clone())),
+    }
+}
+```
+
+The box is drawn for every challenge WebKit's own handler would draw its
+name-and-password box for (`webkitWebViewAuthenticate` in
+`WebKitWebViewGtk.cpp`): every scheme but a client certificate or its
+PIN, which WebKit answers itself, with no credential, and which are left
+to it (`false`).
+
+```rust
+fn is_sign_in(request: &webkit2gtk::AuthenticationRequest) -> bool {
+    use webkit2gtk::{AuthenticationRequestExt, AuthenticationScheme};
+    !matches!(
+        request.scheme(),
+        AuthenticationScheme::ClientCertificateRequested | AuthenticationScheme::ClientCertificatePinRequested
+    )
+}
+```
+
+### A view's dialogs
+
+`Dialogs` is one content view's: the view (weakly: the view's own
+handlers hold the `Dialogs`), the container it is in, where it was last
+placed (`at`, the `Fixed`'s coordinates and the view's size), the dialogs
+in the order they were asked, the panel while any is queued, the shown
+dialog's widgets, and the view's click handler (`on_click`), which a press
+on the panel calls as a press on the page would. The first dialog is
+shown, the rest wait behind it: WebKit asks one page dialog at a time
+(the page's process waits in it), but a sign-in box can come while one
+shows, or another sign-in.
+
+```rust
+struct Dialogs {
+    webview: glib::WeakRef<webkit2gtk::WebView>,
+    fixed: gtk::Fixed,
+    at: Cell<(i32, i32, i32, i32)>,
+    queue: RefCell<std::collections::VecDeque<Asked>>,
+    panel: RefCell<Option<gtk::Layout>>,
+    shown: RefCell<Option<Shown>>,
+    clicked: RefCell<Option<Rc<dyn Fn()>>>,
+}
+```
+
+`Shown` is the shown dialog's widgets: the box and its fields, read when
+it is answered.
+
+```rust
+struct Shown {
+    dialog: gtk::Box,
+    fields: Vec<gtk::Entry>,
+}
+```
+
+Each content view's `Dialogs` is found from the view by its address
+(`DIALOGS`): `end_page_dialogs`, `focus`, `place` and `on_click` are given
+only the view. The entry is made with the view (`watch_dialogs`) and taken
+out when the view is destroyed, so an address is never reused while its
+entry is there. Trusted views have none.
+
+```rust
+thread_local! {
+    static DIALOGS: RefCell<HashMap<usize, Rc<Dialogs>>> = RefCell::default();
+}
+```
+
+```rust
+fn dialogs_key(webview: &webkit2gtk::WebView) -> usize {
+    webview.as_ptr() as usize
+}
+```
+
+```rust
+fn dialogs_of(webview: &webkit2gtk::WebView) -> Option<Rc<Dialogs>> {
+    DIALOGS.with(|d| d.borrow().get(&dialogs_key(webview)).cloned())
+}
+```
+
+`watch_dialogs`, called by `build_content` for every content view, makes
+the view's `Dialogs` and connects:
+
+- `script-dialog` and `authenticate`, which queue the dialog (`push`) and
+  return `true`, so WebKit draws nothing; a sign-in's request is watched
+  for WebKit cancelling it (`cancelled`: WebKit cancels the view's
+  unanswered request when its load starts, finishes or fails,
+  `webkitWebViewCompleteAuthenticationRequest`), which takes its box down
+  (`withdraw`);
+- the endings of D159 (`Gone`, below): the start of a main-frame load and
+  its commit (`load-changed`), a failed load (`load-failed`, which returns
+  `false`, leaving the failure to WebKit as before), and the end of the
+  page's process (`web-process-terminated`);
+- the view's `destroy`, which takes the entry out and the panel off.
+
+The handlers hold the `Dialogs` weakly; the entry holds it strongly.
+
+```rust
+fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed) {
+    let webview = view.webview();
+    let (width, height) = webview.size_request();
+    let dialogs = Rc::new(Dialogs {
+        webview: webview.downgrade(),
+        fixed: fixed.clone(),
+        at: Cell::new((0, 0, width, height)),
+        queue: RefCell::default(),
+        panel: RefCell::new(None),
+        shown: RefCell::new(None),
+        clicked: RefCell::new(None),
+    });
+    DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(&webview), dialogs.clone()));
+    style_dialogs();
+    let me = Rc::downgrade(&dialogs);
+    webview.connect_script_dialog(move |webview, dialog| {
+        if let Some(me) = me.upgrade() {
+            me.push(script_asked(webview, dialog));
+        }
+        true
+    });
+    let me = Rc::downgrade(&dialogs);
+    webview.connect_authenticate(move |_, request| {
+        use webkit2gtk::AuthenticationRequestExt;
+        let Some(dialogs) = me.upgrade().filter(|_| is_sign_in(request)) else { return false };
+        let withdrawn = me.clone();
+        request.connect_cancelled(move |request| {
+            if let Some(me) = withdrawn.upgrade() {
+                me.withdraw(request);
+            }
+        });
+        dialogs.push(sign_in_asked(request));
+        true
+    });
+    let me = Rc::downgrade(&dialogs);
+    webview.connect_load_changed(move |_, event| {
+        if matches!(event, webkit2gtk::LoadEvent::Started | webkit2gtk::LoadEvent::Committed) {
+            if let Some(me) = me.upgrade() {
+                me.end_dialogs(Gone::Page);
+            }
+        }
+    });
+    let me = Rc::downgrade(&dialogs);
+    webview.connect_load_failed(move |_, _, _, _| {
+        if let Some(me) = me.upgrade() {
+            me.end_dialogs(Gone::Load);
+        }
+        false
+    });
+    let me = Rc::downgrade(&dialogs);
+    webview.connect_web_process_terminated(move |_, _| {
+        if let Some(me) = me.upgrade() {
+            me.end_dialogs(Gone::Page);
+        }
+    });
+    webview.connect_destroy(|webview| {
+        if let Some(me) = DIALOGS.with(|d| d.borrow_mut().remove(&dialogs_key(webview))) {
+            me.forget_all();
+        }
+    });
+}
+```
+
+### The panel
+
+The panel dims the page under it and holds the box, and it takes the
+page's place for input while it is there:
+
+- It is drawn dimmed (black at a third, so grey), under the box. A
+  `Layout` has two windows, its own and the one its children are on, and
+  is asked to draw for each; the dimming is drawn once, on the second.
+- A press on it (anywhere, the box's buttons and fields aside, which take
+  their own) is the page's click (`clicked`, so `main.rs` moves the focus
+  to the page, D38), and gives the dialog the keyboard. The pointer's
+  presses, releases, moves and the wheel stop at it. They never reach the
+  page's view, which is its sibling, not its parent: GTK passes an event
+  a window doesn't take to the window's parent, the container's.
+- A drop on it reaches no one: GTK finds a drop's widget as the topmost
+  under the pointer, the panel, which takes no drops, and then looks only
+  up its parents, which don't include the page's view (as for the dimming
+  when it was a widget, B42). So a file dropped on a dialog isn't opened
+  by the page (D97).
+- Return answers OK and Escape Cancel: in a field, its `activate` is OK,
+  and every key a field doesn't use comes on to the panel, its parent,
+  where Escape is Cancel; an alert or a confirm has no field, so the panel
+  takes the keyboard itself (it can be focused) and reads Return (and the
+  keypad's Enter) and Escape. Tab and Shift+Tab move between the fields,
+  in a ring, so the keyboard stays in the dialog. Every other key that
+  reaches the panel stops there, so GTK's own handling of the window
+  (arrows and Tab moving the focus) can't take the keyboard out of the
+  dialog. The buttons can't be focused, so Return is always OK.
+
+```rust
+fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
+    let panel = gtk::Layout::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+    panel.set_can_focus(true);
+    panel.add_events(
+        gdk::EventMask::BUTTON_PRESS_MASK
+            | gdk::EventMask::BUTTON_RELEASE_MASK
+            | gdk::EventMask::POINTER_MOTION_MASK
+            | gdk::EventMask::SCROLL_MASK
+            | gdk::EventMask::SMOOTH_SCROLL_MASK
+            | gdk::EventMask::KEY_PRESS_MASK
+            | gdk::EventMask::KEY_RELEASE_MASK,
+    );
+    panel.connect_draw(|panel, cr| {
+        if !panel.bin_window().is_some_and(|w| gtk::cairo_should_draw_window(cr, &w)) {
+            return glib::Propagation::Proceed;
+        }
+        cr.set_source_rgba(0.0, 0.0, 0.0, DIMMING);
+        cr.rectangle(0.0, 0.0, panel.allocated_width() as f64, panel.allocated_height() as f64);
+        let _ = cr.fill();
+        glib::Propagation::Proceed
+    });
+    let pressed = Rc::downgrade(me);
+    panel.connect_button_press_event(move |_, _| {
+        if let Some(me) = pressed.upgrade() {
+            let clicked = me.clicked.borrow().clone();
+            if let Some(clicked) = clicked {
+                clicked();
+            }
+            me.take_focus();
+        }
+        glib::Propagation::Stop
+    });
+    panel.connect_button_release_event(|_, _| glib::Propagation::Stop);
+    panel.connect_motion_notify_event(|_, _| glib::Propagation::Stop);
+    panel.connect_scroll_event(|_, _| glib::Propagation::Stop);
+    let keyed = Rc::downgrade(me);
+    panel.connect_key_press_event(move |_, event| {
+        use gdk::keys::constants as key;
+        let Some(me) = keyed.upgrade() else { return glib::Propagation::Stop };
+        let k = event.keyval();
+        if k == key::Escape {
+            me.answer(false);
+        } else if k == key::Return || k == key::KP_Enter || k == key::ISO_Enter {
+            me.answer(true);
+        } else if k == key::Tab || k == key::KP_Tab || k == key::ISO_Left_Tab {
+            let back = k == key::ISO_Left_Tab || event.state().contains(gdk::ModifierType::SHIFT_MASK);
+            me.tab(back);
+        }
+        glib::Propagation::Stop
+    });
+    panel
+}
+```
+
+The dimming's darkness, as on macOS.
+
+```rust
+const DIMMING: f64 = 0.33;
+```
+
+A box is only ever shown for the first dialog in the queue. So one rule
+sets the panel right after any change to the queue (`settle`): with no
+dialog queued, the panel goes (`close`); with one queued and none shown,
+the first is laid out and shown, on a panel made if there is none, and
+takes the keyboard if `focus` says so; otherwise nothing changes. A dialog
+is pushed (`push`), answered (`answer`), withdrawn by WebKit (`withdraw`)
+or ended with its page or load (`end_dialogs`), and each then settles the
+panel, and only then is any reply given.
+
+```rust
+impl Dialogs {
+    fn settle(self: &Rc<Self>, focus: bool) {
+        let next = match self.queue.borrow().front() {
+            None => None,
+            Some(asked) if self.shown.borrow().is_none() => Some(lay_out(self, asked)),
+            Some(_) => return,
+        };
+        let Some(shown) = next else { return self.close(focus) };
+        let panel = self.panel();
+        panel.put(&shown.dialog, 0, 0);
+        shown.dialog.show_all();
+        *self.shown.borrow_mut() = Some(shown);
+        self.centre();
+        if focus {
+            self.take_focus();
+        }
+    }
+}
+```
+
+`panel` is the view's panel, made if there is none: put in the container
+where the view was last placed, at its size, and shown. A panel made after
+the view is above it: GTK stacks a window made later over its siblings.
+
+```rust
+impl Dialogs {
+    fn panel(self: &Rc<Self>) -> gtk::Layout {
+        if let Some(panel) = &*self.panel.borrow() {
+            return panel.clone();
+        }
+        let panel = new_panel(self);
+        let (x, y, width, height) = self.at.get();
+        panel.set_size_request(width, height);
+        self.fixed.put(&panel, x, y);
+        panel.show();
+        *self.panel.borrow_mut() = Some(panel.clone());
+        panel
+    }
+}
+```
+
+`push` queues a dialog and settles the panel, which shows it if none is
+showing. The keyboard goes into it only if it was in its page already: a
+dialog from a row that isn't shown, or from the other page of a pair,
+doesn't take the keyboard from the page the user is in. It gets the
+keyboard when its page is focused (`focus`).
+
+```rust
+impl Dialogs {
+    fn push(self: &Rc<Self>, asked: Asked) {
+        self.queue.borrow_mut().push_back(asked);
+        let focused = self.webview.upgrade().is_some_and(|w| w.is_focus());
+        self.settle(focused);
+    }
+}
+```
+
+`follow` is `place`'s: the view was put at `x`, `y`, at `width` by
+`height`, so its panel is too, and the box is put in the middle again.
+
+```rust
+impl Dialogs {
+    fn follow(&self, x: i32, y: i32, width: i32, height: i32) {
+        self.at.set((x, y, width, height));
+        let Some(panel) = self.panel.borrow().clone() else { return };
+        self.fixed.move_(&panel, x, y);
+        panel.set_size_request(width, height);
+        self.centre();
+    }
+}
+```
+
+`centre` puts the box in the middle of the panel: when it is shown, and
+each time the view is placed (`follow`). The panel gives the box its
+smallest size, its fixed width and the height its rows need at that
+width (a `Layout` gives each child its minimum), which is what is centred.
+A box larger than the page is put at the page's bottom left corner and cut
+off at its top and right, as on macOS: its buttons stay in sight. Each time,
+the test log is told where the box, the panel and the view are, in the
+container's coordinates (the window's: the container fills it).
+
+```rust
+impl Dialogs {
+    fn centre(&self) {
+        let Some(panel) = self.panel.borrow().clone() else { return };
+        let shown = self.shown.borrow();
+        let Some(shown) = shown.as_ref() else { return };
+        let (px, py, width, height) = self.at.get();
+        let (size, _) = shown.dialog.preferred_size();
+        let x = ((width - size.width) / 2).max(0);
+        let y = if size.height <= height { (height - size.height) / 2 } else { height - size.height };
+        panel.move_(&shown.dialog, x, y);
+        crate::testlog::event!("dialog-box", {
+            "kind": self.queue.borrow().front().map_or("", |a| a.kind),
+            "heading": self.queue.borrow().front().map_or("", |a| a.heading.as_str()),
+            "box": [px + x, py + y, size.width, size.height],
+            "panel": [px, py, width, height],
+            "view": self.webview.upgrade().map(|w| { let a = w.allocation(); [a.x(), a.y(), a.width(), a.height()] }),
+        });
+    }
+}
+```
+
+`take_focus` gives the keyboard to the shown dialog's first field, or to
+the panel if it has none, unless a field has it already: then it stays
+where it is, in the field the user was typing into. (The panel itself
+having the keyboard doesn't count: an alert just answered leaves it
+there, and the next dialog's field must get it.)
+
+```rust
+impl Dialogs {
+    fn take_focus(&self) {
+        let shown = self.shown.borrow();
+        let Some(shown) = shown.as_ref() else { return };
+        if shown.fields.iter().any(|f| f.is_focus()) {
+            return;
+        }
+        match (shown.fields.first(), self.panel.borrow().as_ref()) {
+            (Some(field), _) => field.grab_focus(),
+            (None, Some(panel)) => panel.grab_focus(),
+            (None, None) => {}
+        }
+    }
+}
+```
+
+`tab` moves the keyboard to the next field, or the one before, in a ring.
+A dialog with no field keeps it where it is.
+
+```rust
+impl Dialogs {
+    fn tab(&self, back: bool) {
+        let shown = self.shown.borrow();
+        let Some(fields) = shown.as_ref().map(|s| &s.fields).filter(|f| !f.is_empty()) else { return };
+        let n = fields.len();
+        let next = match fields.iter().position(|f| f.is_focus()) {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None => 0,
+        };
+        fields[next].grab_focus();
+    }
+}
+```
+
+`holds_focus` says whether the keyboard is in the panel or anything on it.
+
+```rust
+impl Dialogs {
+    fn holds_focus(&self) -> bool {
+        let Some(panel) = self.panel.borrow().clone() else { return false };
+        let window = panel.toplevel().and_then(|t| t.downcast::<gtk::Window>().ok());
+        window.and_then(|w| w.focused_widget()).is_some_and(|f| f == panel.clone().upcast::<gtk::Widget>() || f.is_ancestor(&panel))
+    }
+}
+```
+
+`answer` answers the shown dialog, OK or Cancel: it reads the fields,
+takes the box off the panel and the dialog out of the queue, and settles
+the panel, which shows the next, or, with none left, takes the panel off
+its view's container; if the keyboard was in the panel, it goes back to
+the page, or to the next dialog. Only then is the reply given: the panel
+is right before WebKit hears of the answer, and nothing is borrowed while
+it does, so a dialog WebKit or the page asks in reply is queued on the
+panel as it now is. This runs inside a handler of the box's (a button, a
+field) or the panel's (a key); GTK holds a reference to a widget for as
+long as it delivers an event or a signal to it, so the widgets taken off
+here are freed only afterwards.
+
+```rust
+impl Dialogs {
+    fn answer(self: &Rc<Self>, ok: bool) {
+        let focused = self.holds_focus();
+        let Some(shown) = self.shown.borrow_mut().take() else { return };
+        let typed = ok.then(|| shown.fields.iter().map(|f| f.text().to_string()).collect());
+        self.take_down(&shown);
+        let asked = self.queue.borrow_mut().pop_front();
+        self.settle(focused);
+        if let Some(asked) = asked {
+            asked.answer(typed);
+        }
+    }
+}
+```
+
+`take_down` takes a box off the panel.
+
+```rust
+impl Dialogs {
+    fn take_down(&self, shown: &Shown) {
+        if let Some(panel) = &*self.panel.borrow() {
+            panel.remove(&shown.dialog);
+        }
+    }
+}
+```
+
+`close` takes the panel off the container, and gives the keyboard back to
+the page if the panel had it (`focused`, read before anything was taken
+down).
+
+```rust
+impl Dialogs {
+    fn close(&self, focused: bool) {
+        let Some(panel) = self.panel.borrow_mut().take() else { return };
+        self.fixed.remove(&panel);
+        if let (true, Some(webview)) = (focused, self.webview.upgrade()) {
+            webview.grab_focus();
+        }
+    }
+}
+```
+
+A dialog ends with what it belongs to (D159), as on macOS (`macos.md`,
+"The panel", which says why): a page's dialog (alert, confirm, prompt, the
+leave question) at the start of a main-frame load in its view, at the
+commit of one, or when the web process ends, and not when a load fails; a
+sign-in box at each of these and when a load fails (Stop among the
+reasons). `Gone` says which has gone, a load or the page with its loads,
+and `ends_with` which dialogs end with it. The navigations the user starts
+end the page's dialogs themselves, first (`end_page_dialogs`), since
+WebKit doesn't start a load while a page's dialog holds its process.
+
+```rust
+#[derive(Clone, Copy, PartialEq)]
+enum Gone {
+    Load,
+    Page,
+}
+```
+
+```rust
+impl Asked {
+    fn is_sign_in(&self) -> bool {
+        matches!(self.reply, Some(Reply::SignIn(_)))
+    }
+
+    fn ends_with(&self, gone: Gone) -> bool {
+        gone == Gone::Page || self.is_sign_in()
+    }
+}
+```
+
+`end_dialogs` takes every dialog of the view that ends with what has gone
+out of the queue (the shown one's box taken down if it is one of them),
+settles the panel, and only then answers each as cancelled, in the order
+asked, by dropping it: an alert goes on, a confirm is answered false, a
+prompt `null`, the leave question Stay, and a sign-in goes on without a
+credential, as Cancel does. The rest stay, in their order.
+
+```rust
+impl Dialogs {
+    fn end_dialogs(self: &Rc<Self>, gone: Gone) {
+        let focused = self.holds_focus();
+        let front_ends = self.queue.borrow().front().is_some_and(|a| a.ends_with(gone));
+        if front_ends {
+            if let Some(shown) = self.shown.borrow_mut().take() {
+                self.take_down(&shown);
+            }
+        }
+        let ended: Vec<Asked> = {
+            let mut queue = self.queue.borrow_mut();
+            let (ended, kept): (Vec<Asked>, Vec<Asked>) = queue.drain(..).partition(|a| a.ends_with(gone));
+            *queue = kept.into();
+            ended
+        };
+        self.settle(focused);
+        drop(ended);
+    }
+}
+```
+
+`withdraw` takes down the sign-in box of a request WebKit has cancelled
+itself, and forgets it: WebKit has answered it, and answering it again
+would complete its challenge twice.
+
+```rust
+impl Dialogs {
+    fn withdraw(self: &Rc<Self>, request: &webkit2gtk::AuthenticationRequest) {
+        let focused = self.holds_focus();
+        let at = self.queue.borrow().iter().position(|a| a.is_request(request));
+        let Some(at) = at else { return };
+        if at == 0 {
+            if let Some(shown) = self.shown.borrow_mut().take() {
+                self.take_down(&shown);
+            }
+        }
+        let withdrawn = self.queue.borrow_mut().remove(at);
+        self.settle(focused);
+        if let Some(asked) = withdrawn {
+            asked.forget();
+        }
+    }
+}
+```
+
+`forget_all` is for a view being destroyed: its panel is taken off and
+every dialog forgotten, since WebKit answers what it held as the view
+goes.
+
+```rust
+impl Dialogs {
+    fn forget_all(&self) {
+        self.shown.borrow_mut().take();
+        let all: Vec<Asked> = self.queue.borrow_mut().drain(..).collect();
+        self.close(false);
+        for asked in all {
+            asked.forget();
+        }
+    }
+}
+```
+
+`end_page_dialogs` is how `main.rs` ends them when the user navigates the
+page (Reload, Back, Forward, an address typed), before it asks WebKit to
+navigate (D159): a page's dialog holds its web process, so the navigation
+would otherwise wait behind it. The page is being left, so everything it
+shows or has queued goes, sign-in boxes too, as at a load's start. A
+dialog the page asks after this, before its process reaches the
+navigation (a script's `alert(2)` right after the `alert(1)` ended here),
+is shown, and the navigation waits behind it: a known limit (M5 T17, to
+the Human).
+
+```rust
+pub fn end_page_dialogs(view: &WebView) {
+    if let Some(dialogs) = dialogs_of(&view.webview()) {
+        dialogs.end_dialogs(Gone::Page);
+    }
+}
+```
+
+`focus` gives a view the keyboard, as `main.rs` asks for whenever a page
+is focused. If a dialog shows on the view, the dialog takes the keyboard
+instead, and the page's view is never given it; a row selected again
+goes straight back to its dialog. wry's `focus` returns a result but
+never an error (wry 0.57.1), so it is dropped.
+
+```rust
+pub fn focus(view: &WebView) {
+    match dialogs_of(&view.webview()).filter(|d| d.shown.borrow().is_some()) {
+        Some(dialogs) => dialogs.take_focus(),
+        None => {
+            let _ = view.focus();
+        }
+    }
+}
+```
+
+### The box
+
+The box is a fixed width, as tall as what it holds, and put in the middle
+of the panel by `centre`. From the top: the heading in bold, the page's
+words wrapped to the box's width (left out if there are none), the
+fields, and at the bottom right OK, with Cancel to its left. Its look is
+greys only (the Human's standing rule): `style_dialogs` gives the box,
+its fields and its buttons grey backgrounds, borders, focus and
+selection, in place of the theme's, whose focus and selection are
+coloured.
+
+```rust
+const BOX_WIDTH: i32 = 360;
+const GAP: i32 = 8;
+const BUTTON_MIN_WIDTH: i32 = 80;
+```
+
+```rust
+fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
+    let dialog = gtk::Box::new(gtk::Orientation::Vertical, GAP);
+    dialog.set_widget_name("untitled-dialog");
+    dialog.set_size_request(BOX_WIDTH, -1);
+    let heading = wrapped_label(&asked.heading);
+    heading.style_context().add_class("heading");
+    dialog.pack_start(&heading, false, false, 0);
+    if !asked.text.is_empty() {
+        dialog.pack_start(&wrapped_label(&asked.text), false, false, 0);
+    }
+    let fields: Vec<gtk::Entry> = asked.fields.iter().map(|spec| text_field(me, spec)).collect();
+    for field in &fields {
+        dialog.pack_start(field, false, false, 0);
+    }
+    let buttons = gtk::ButtonBox::new(gtk::Orientation::Horizontal);
+    buttons.set_layout(gtk::ButtonBoxStyle::End);
+    buttons.set_spacing(GAP);
+    if let Some(title) = asked.cancel.filter(|_| asked.cancellable()) {
+        buttons.add(&button(me, title, false));
+    }
+    buttons.add(&button(me, asked.ok, true));
+    dialog.pack_end(&buttons, false, false, 0);
+    Shown { dialog, fields }
+}
+```
+
+`wrapped_label` is a label wrapped to the box's width, at word or, for a
+word longer than the line, character boundaries, set to the left.
+
+```rust
+fn wrapped_label(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_line_wrap(true);
+    label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_xalign(0.0);
+    label
+}
+```
+
+`text_field` makes one of a dialog's fields, holding its first text;
+Return in it (`activate`) answers OK.
+
+```rust
+fn text_field(me: &Rc<Dialogs>, spec: &FieldSpec) -> gtk::Entry {
+    let field = gtk::Entry::new();
+    field.set_text(&spec.text);
+    field.set_placeholder_text(spec.placeholder);
+    if spec.secure {
+        field.set_visibility(false);
+        field.set_input_purpose(gtk::InputPurpose::Password);
+    }
+    let me = Rc::downgrade(me);
+    field.connect_activate(move |_| {
+        if let Some(me) = me.upgrade() {
+            me.answer(true);
+        }
+    });
+    field
+}
+```
+
+`button` makes OK (`ok`) or Cancel, which can't take the keyboard.
+
+```rust
+fn button(me: &Rc<Dialogs>, title: &str, ok: bool) -> gtk::Button {
+    let button = gtk::Button::with_label(title);
+    button.set_can_focus(false);
+    button.set_size_request(BUTTON_MIN_WIDTH, -1);
+    let me = Rc::downgrade(me);
+    button.connect_clicked(move |_| {
+        if let Some(me) = me.upgrade() {
+            me.answer(ok);
+        }
+    });
+    button
+}
+```
+
+`style_dialogs` adds the boxes' style sheet to the screen, once: every
+rule is under the box's name, `#untitled-dialog`, so nothing else is
+touched. Every colour in it is a grey.
+
+```rust
+fn style_dialogs() {
+    thread_local! {
+        static STYLED: Cell<bool> = const { Cell::new(false) };
+    }
+    if STYLED.with(|s| s.replace(true)) {
+        return;
+    }
+    let Some(screen) = gdk::Screen::default() else { return };
+    let css = gtk::CssProvider::new();
+    css.load_from_data(DIALOG_CSS.as_bytes()).expect("valid CSS");
+    gtk::StyleContext::add_provider_for_screen(&screen, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+```
+
+```rust
+const DIALOG_CSS: &str = "
+#untitled-dialog { background-color: #f0f0f0; color: #202020; border: 1px solid #a0a0a0; padding: 16px; }
+#untitled-dialog .heading { font-weight: bold; }
+#untitled-dialog entry { background-color: #ffffff; background-image: none; color: #202020; caret-color: #202020;
+  border: 1px solid #a0a0a0; box-shadow: none; outline-color: #808080; }
+#untitled-dialog entry:focus { border-color: #404040; box-shadow: inset 0 0 0 1px #404040; }
+#untitled-dialog entry selection { background-color: #c0c0c0; color: #202020; }
+#untitled-dialog button { background-color: #e0e0e0; background-image: none; color: #202020;
+  border: 1px solid #a0a0a0; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }
+#untitled-dialog button:hover { background-color: #d4d4d4; }
+#untitled-dialog button:active { background-color: #c0c0c0; }
+";
 ```
 
 ## Downloading

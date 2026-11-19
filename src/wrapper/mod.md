@@ -42,8 +42,8 @@ platform (D49). Each platform's document takes these in this order:
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
 - a page's **dialogs** (alert, confirm, prompt, the HTTP sign-in box),
-  where the engine leaves them to the app, drawn inside the page's view
-  (D152), given the keyboard in the page's place (`focus`), and ended,
+  drawn by the browser inside the page's view, in place of the engine's
+  (D152; on Linux, Q20), given the keyboard in the page's place (`focus`), and ended,
   answered as cancelled, when the user navigates the page
   (`end_page_dialogs`, D159);
 - **downloading** a file with the system's own networking (the block
