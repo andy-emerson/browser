@@ -38,7 +38,7 @@ socket folder.
 
 At launch the browser shows the empty view (D54): nothing is selected and
 nothing runs. So a scenario that needs a terminal makes one first, with the
-pane's `new` and then the launcher's Terminal button (D118; make_terminal,
+bar's `new` (M5 T13) and then the launcher's Terminal button (D118; make_terminal,
 new_terminal), and one that types an address with nothing selected gets a
 new page row (UB_START_URL does the same).
 
@@ -2440,11 +2440,11 @@ def press_terminal_button(st, what, found=None):
 
 
 def make_terminal(st, entry="e1"):
-    """New (the pane's), then the launcher's Terminal button (D118), and
+    """New (the bar's, M5 T13), then the launcher's Terminal button (D118), and
     waits for the terminal's view to be built in the new row, as `entry`
     (entry-opened, kind terminal; the id the launcher's row took, see
     above). Returns that event, or None."""
-    if not handled(st, "pane", {"type": "new"}):
+    if not handled(st, "bar", {"type": "new"}):
         return None
     t = press_terminal_button(st, f"terminal {entry}")
     return t and logged(is_event("entry-opened", entry=entry, kind="terminal"),
@@ -3461,7 +3461,7 @@ def scenario_page_changes_wait_for_the_user():
             # 3 s or later, New at 7.5 s).
             watch_on(typed["t"], 6.0)
             watch_on(t, 4.5)
-            done = handled(st, "pane", {"type": "new"})  # e3 in e4: a user action
+            done = handled(st, "bar", {"type": "new"})  # e3 in e4: a user action
             if done:
                 watch_on(done["t"], 2.5)  # 54ff932: New at 7.5 s, exit at 10 s
     log = steps_run(None, then_new, data_dir=data, extra={"UB_TEST_SHELL": BASH})
@@ -3775,7 +3775,7 @@ def scenario_user_navigation_saves():
         if not c:
             return
         watch_on(t2, 3.0)  # no action: 54ff932's 3 s from the typing to the New
-        new = handled(st, "pane", {"type": "new"})  # e3 in e4: a user action that saves
+        new = handled(st, "bar", {"type": "new"})  # e3 in e4: a user action that saves
         if not new:
             return
         watch_on(new["t"], 1.0)  # 54ff932: 1 s from the New to the select
@@ -4137,7 +4137,7 @@ def scenario_test_hooks():
 #            message, given back so the scenario can wait for that answer.
 #            The script, like `screen`'s, is Rust's (test-hooks only), not
 #            the pane page's. The names the scenario looks for:
-#              "button#new"     the New button
+#              "button#new"     the New button, until M5 T13 (now the bar's)
 #              "row ROW"        a row; "grip ROW" its grip
 #              "pill PAGE"      a page's pill; "close PAGE" its close button
 #              "unpair ROW"     a pair's unpair button (only on pairs)
@@ -5054,7 +5054,7 @@ def scenario_outside_drops():
             # 6. Onto New's launcher (T4, D97, D118): the native file only, once
             # the launcher's page is ready; then its page is waited for.
             t = time.time()
-            if handled(st, "pane", {"type": "new"}) and wait_for(before, is_event("launcher-ready", entry="e7"),
+            if handled(st, "bar", {"type": "new"}) and wait_for(before, is_event("launcher-ready", entry="e7"),
                                                                  "New's launcher e7 to be ready", after=t):
                 seen["launcher_ready"] = True
                 drags("launcher", 300, 600, kinds=("native",))
@@ -5069,7 +5069,7 @@ def scenario_outside_drops():
             # found by its events: (entry, row, when New was sent).
             def launcher(name):
                 t = time.time()
-                if not handled(st, "pane", {"type": "new"}):
+                if not handled(st, "bar", {"type": "new"}):
                     return None
                 opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
                                   f"the {name} launcher to open", after=t)
@@ -6138,7 +6138,9 @@ def scenario_pane_ui():
     button, hovers and clicks e3's close button, drags e4's grip above e2
     (move), clicks New, and clicks row e2 (select). Each action must send
     its validated message (`pane-message`, logged only once ui.md's IPC section accepted
-    it), and the `pane` state that follows must show it done. Screenshots
+    it), and the `pane` state that follows must show it done. M5 T13: New
+    is the bar's (D131), so it is clicked there, and sends the bar's New
+    (`chrome-message`) and no pane message; the pane has no New. Screenshots
     go to $UB_ARTIFACTS as t10-*.png. Outside drops stay refused: see the
     outside-drops scenario."""
     reset_server_log()
@@ -6236,8 +6238,15 @@ def scenario_pane_ui():
         click(at("hover-e3", "close e3"), "close")
         rects("move")
         drag_from(at("move", "grip e4"), at("move", "row e2", 0.5, 0.2), "move")
-        rects("new")
-        click(at("new", "button#new"), "new")
+        # M5 T13: New is on the bar, clicked where the bar says it is.
+        t_new, _ = click_bar_new(st, wid, "pane ui new")
+        if t_new:
+            seen["acts"].append(("new", t_new))
+            msg = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "New",
+                         "the bar's New", after=t_new)
+            if msg:
+                logged(lambda e: e["event"] == "pane", "the pane's state after new", after=msg["t"])
+            watch_on(t_new, SPANS["new"])
         rects("select")
         click(at("select", "pill e1", 0.25), "select")
         rects("final")
@@ -6262,7 +6271,8 @@ def scenario_pane_ui():
         check(f"pane ui: row {row} shows, with a grip and the pill of {page}",
               all(shown_in_pane(start, u) for u in (f"row {row}", f"grip {row}", f"pill {page}")),
               {u: (start or {}).get(u) for u in (f"row {row}", f"grip {row}", f"pill {page}")})
-    check("pane ui: the New button shows", shown_in_pane(start, "button#new"), (start or {}).get("button#new"))
+    check("pane ui: the pane has no New button (M5 T13: New is the bar's)",
+          bool(start) and "button#new" not in start, (start or {}).get("button#new"))
     check("pane ui: a single row has no unpair button",
           bool(start) and not any(u.startswith("unpair ") for u in start), sorted(u for u in start or {} if "unpair" in u))
     # The close button on hover. Control: it is hidden without the hover.
@@ -6304,10 +6314,16 @@ def scenario_pane_ui():
     for i, (name, msg, shape) in enumerate(want):
         a = times.get(name)
         b = next((times[n] for n in order[i + 1:] if n in times), None)
-        got = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+        # New is the bar's (M5 T13): its message is the bar's, and the pane sends none.
+        source = "chrome-message" if name == "new" else "pane-message"
+        got = [e["detail"]["message"] for e in ev if e["event"] == source and a is not None
                and e["t"] >= a and (b is None or e["t"] < b)]
         check(f"pane ui: {name} sends {msg}", msg in got, got)
         check(f"pane ui: {name} sends nothing else", a is not None and got == [msg], got)
+        if name == "new":
+            pgot = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                    and e["t"] >= a and (b is None or e["t"] < b)]
+            check("pane ui: new (the bar's) sends no pane message", pgot == [], pgot)
         after = last_pane(ev, a, b)
         if shape is not None:
             check(f"pane ui: after {name}, the pane shows the rows as they now are",
@@ -8648,7 +8664,7 @@ def scenario_trust_switch():
     shield as soon as the bar shows it, within 500 ms of that change (D130's
     old hold): the click flips the switch (no hold), and e1 loads its new
     address trusted. On the launcher (the
-    pane's New) the shield shows the switch, and a real click on it flips
+    bar's New, M5 T13) the shield shows the switch, and a real click on it flips
     it; the launcher's view is left as it is. The run ends trusted.
 
     Run 2, a relaunch on the same data folder: it starts untrusted: e1
@@ -8747,7 +8763,7 @@ def scenario_trust_switch():
             return
         s["w9 trusted"] = settled_after("w9", f3["t"], "e1's typed address to load again, trusted")
         # The launcher.
-        new = handled(st, "pane", {"type": "new"})
+        new = handled(st, "bar", {"type": "new"})
         if not (new and logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=new["t"])):
             return
         s["t launcher"] = new["t"]
@@ -9187,7 +9203,7 @@ def scenario_lifecycle():
     def bare(st):
         started()
         t = st.send("wake")
-        handled(st, "pane", {"type": "new"})  # a step sent after the wake has been handled: the wake was too
+        handled(st, "bar", {"type": "new"})  # a step sent after the wake has been handled: the wake was too
         times["bare"] = t
     log = steps_run(None, bare, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
@@ -9685,7 +9701,7 @@ def scenario_downloads():
         # 7. The button in the other states.
         handled(st, "bar", {"type": "toggle-pane"})
         button_seen(st, "the pane open", 1200, out["button"])
-        # New (the pane's) makes a terminal, page e3 in row e4: the typed
+        # New (the bar's, M5 T13) makes a terminal, page e3 in row e4: the typed
         # addresses all went to e1, the page the first one made.
         if new_terminal(st, entry="e3"):
             button_seen(st, "a terminal focused", 1200, out["button"])
@@ -10052,10 +10068,11 @@ def scenario_new_page():
     That the launcher refuses navigation as our other views do is
     chrome-lock's; a file dropped on it is T4's (D97).
 
-    1. New by a real click on the pane's New button, with e2 selected and
+    1. New by a real click on the bar's New button (M5 T13: New is the
+       bar's, D131), with e2 selected and
        loaded, then an address typed with real keys and no click: the keys
        can only reach the address field if New left it with the keyboard.
-    2. New (the pane's message), then the Terminal button."""
+    2. New (the bar's message), then the Terminal button."""
     reset_server_log()
     want_focus = [field_focus_colour()]
 
@@ -10107,16 +10124,10 @@ def scenario_new_page():
         if not (wid and bar_ready() and logged(loaded("e1"), "the first page, e1, to load")):
             return
         seen["before"] = ui_rects(st, "np-before")
-        origin = window_origin(wid)
-        t = st.send("pane-rects", "np-pane")
-        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "np-pane",
-                     "the pane's answer np-pane", after=t)
-        at = pane_point({"np-pane": pane_items([hit], "np-pane") if hit else None}, origin, "np-pane", "button#new")
-        if not at:
+        seen["t_new"], _ = click_bar_new(st, wid, "np-bar")
+        if seen["t_new"] is None:
             return
-        seen["t_new"] = time.time()
-        xdo("mousemove", *map(str, at), "click", "1")
-        new = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "New",
+        new = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "New",
                      "the click's New", after=seen["t_new"])
         if not (new and pane_after("after New", lambda d: len(d.get("rows", [])) == 2, new["t"])):
             return
@@ -10143,11 +10154,11 @@ def scenario_new_page():
     check(f"{label}: control: our views answered where their elements are (ui-rects), the pane's among them",
           bool(seen.get("before")) and any(i.get("view") == "pane" for i in seen["before"]), seen.get("before"))
     check(f"{label}: control: e1 was loaded and shown before New", "/np-first" in paths(), paths())
-    check(f"{label}: control: the pane's New button was clicked", t_new is not None, seen)
+    check(f"{label}: control: the bar's New button was clicked", t_new is not None, seen)
     check(f"{label}: control: with no launcher shown, no Terminal button shows (it is part of the launcher)",
           seen.get("before") is not None and not ui_shown(seen["before"], LAUNCHER_TERMINAL),
           ui_shown(seen.get("before"), LAUNCHER_TERMINAL))
-    msgs = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t_new is not None
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_new is not None
             and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
     check(f"{label}: the click on New sends New, and only it", msgs == ["New"], msgs)
     after_new = last_pane(ev, t_new, t_type) if t_new is not None else None
@@ -10186,7 +10197,7 @@ def scenario_new_page():
         wid = window_id()
         if not (wid and bar_ready()):
             return
-        new = handled(st, "pane", {"type": "new"})
+        new = handled(st, "bar", {"type": "new"})
         if not (new and pane_after("after New", lambda d: len(d.get("rows", [])) == 2, new["t"])):
             return
         seen["t_new"] = new["t"]
@@ -10503,9 +10514,14 @@ def new_on_bar(items):
     """D131 for New in a bar-rects answer: New (BAR_NEW) is visible, wholly
     inside the bar's top 44 px, on the field's line (their vertical spans
     overlap), and ends left of the address field (BAR_FIELD). Returns (ok,
-    what was seen)."""
+    what was seen). While the field is open for typing (a launcher asks
+    for an address, D118) the bar shows its input#input in div#display's
+    place (both fill the field's box), so that is the field then (M5 T13's
+    build: div#display is hidden while the input shows)."""
     new = (items or {}).get(BAR_NEW, (None, None))
     field = (items or {}).get(BAR_FIELD, (None, None))
+    if field[1] is not True:
+        field = (items or {}).get("input#input", field)
     (n, nv), (f, fv) = new, field
     if not (nv is True and fv is True and isinstance(n, list) and len(n) == 4 and isinstance(f, list) and len(f) == 4):
         return False, {"new": new, "field": field}
@@ -11828,12 +11844,12 @@ def scenario_blocklists_document():
 
 
 def blocklist_load_new(st, url, tag):
-    """Loads `url` (a /blocklist-page) in a new view: the pane's New makes a
+    """Loads `url` (a /blocklist-page) in a new view: the bar's New makes a
     launcher, and the address typed there replaces it with a web page in
     its row, a view made now. Waits for the page to report that every
     request settled. Returns (the time of the navigate, the names that
     reached the server), or (time, None)."""
-    new = handled(st, "pane", {"type": "new"})
+    new = handled(st, "bar", {"type": "new"})
     if not (new and logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=new["t"])):
         return None, None
     return blocklist_load(st, url, tag)

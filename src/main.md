@@ -817,7 +817,8 @@ the same as the last one sent, and the downloads list's; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
 (`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
-`toggle_pane` opens or closes the pane, which changes the layout, so the
+New makes a launcher in a new row (`ui::Navigator::new_launcher`, D118),
+which `apply` builds and shows. `toggle_pane` opens or closes the pane, which changes the layout, so the
 views are arranged again, and the bar shows the pane's new state. The pane
 is sent its state whichever way it went: that keeps it current without
 depending on whether a hidden page runs the scripts it is sent, which is
@@ -841,6 +842,10 @@ impl Browser {
                 self.push_downloads();
             }
             ChromeMessage::TogglePane {} => self.toggle_pane(),
+            ChromeMessage::New {} => {
+                self.ui.rows.new_launcher();
+                self.apply();
+            }
             ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
             ChromeMessage::CancelDownload { id } => self.downloads.cancel(id),
             ChromeMessage::PauseDownload { id } => self.downloads.pause(id),
@@ -989,10 +994,6 @@ impl Browser {
                 return;
             }
             PaneMessage::Select { row } => self.ui.rows.select(&row),
-            PaneMessage::New {} => {
-                self.ui.rows.new_launcher();
-                true
-            }
             PaneMessage::Move { row, to } => self.ui.rows.move_row(&row, to),
             PaneMessage::Pair { page, row, side } => self.ui.rows.pair(&page, &row, side),
             PaneMessage::Unpair { row } => self.ui.rows.unpair(&row),

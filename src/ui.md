@@ -1198,7 +1198,8 @@ extra field.
 
 The navigation bar may say it has loaded and wants the current state
 (`ready`), ask for back, forward, reload or stop, open or close the menu
-pane (`toggle-pane`), ask to navigate to what the user typed
+pane (`toggle-pane`), ask for a `new` row (which opens the launcher, D118;
+New is the bar's, left of the address field, D131), ask to navigate to what the user typed
 (`navigate`, with the typed text as `input`), or flip the trust switch
 (`toggle-trust`, from the shield, D154), which names nothing. What the user
 typed is not yet a URL; turning it into one is `normalize_input`'s job.
@@ -1219,6 +1220,7 @@ pub enum ChromeMessage {
     Reload {},
     Stop {},
     TogglePane {},
+    New {},
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
@@ -1238,7 +1240,7 @@ pub enum ChromeMessage {
 ```
 
 The menu pane's messages are the navigator's operations: it may say it is
-ready, `select` a row, ask for a `new` row (which opens the launcher, D118), `move` a row to a place,
+ready, `select` a row, `move` a row to a place,
 `pair` a page into a row on a side, `unpair` a row, or `close` a page. Rows
 and pages are named by id. Here an id is only checked for its form; whether
 it names a row or a page is the navigator's to say.
@@ -1249,7 +1251,6 @@ it names a row or a page is the navigator's to say.
 pub enum PaneMessage {
     Ready {},
     Select { row: String },
-    New {},
     Move { row: String, to: usize },
     Pair { page: String, row: String, side: Side },
     Unpair { row: String },
@@ -1305,7 +1306,7 @@ carry a path or other text into Rust as an id.
 pub fn parse_pane(raw: &str) -> Option<PaneMessage> {
     let message: PaneMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     let ids: &[&String] = match &message {
-        PaneMessage::Ready {} | PaneMessage::New {} => &[],
+        PaneMessage::Ready {} => &[],
         PaneMessage::Select { row } | PaneMessage::Move { row, .. } | PaneMessage::Unpair { row } => &[row],
         PaneMessage::Pair { page, row, .. } => &[page, row],
         PaneMessage::Close { page } => &[page],
