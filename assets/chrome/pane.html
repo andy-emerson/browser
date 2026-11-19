@@ -56,11 +56,11 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 </head>
 <body>
 <div class="actions">
-  <button id="new" type="button" data-ub="new">New</button>
+  <button id="new" type="button">New</button>
 </div>
 <div id="notice" role="status" hidden></div>
 <nav id="list" aria-label="Page navigator"></nav>
-<div id="marker" data-ub="drop-marker" hidden></div>
+<div id="marker" hidden></div>
 <template id="row">
   <div class="row">
     <span class="grip" draggable="true" title="Drag to move"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="7" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="7" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="7" cy="13" r="1.4"/></svg></span>
@@ -103,7 +103,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 
   // A page's pill: a dot while it runs, its title (or its detail, while it
   // has no title), its detail, and a close button shown on hover. Titles are
-  // a page's own text, so they are set as text, never as markup.
+  // a page's own text, so they are set as text, never as markup. The rows'
+  // elements have no ids of their own, so each carries a data-ub naming it
+  // and its page or row ("pill e3"), by which the tests find it; the rest
+  // of the page is found by its ids.
   function pill(page) {
     const el = make("pill");
     el.dataset.ub = "pill " + page.id;

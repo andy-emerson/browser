@@ -1182,7 +1182,9 @@ typed is not yet a URL; turning it into one is `normalize_input`'s job.
 It may also open or close the
 downloads list (`toggle-downloads`), and cancel, pause or resume a
 download by its id in the list (`cancel-download`, `pause-download`,
-`resume-download`, D101; pausing is macOS's).
+`resume-download`, D101; pausing is macOS's). Such a message holds the
+id's number, read as it is parsed (`download_number`, below), so main
+gets only a number the list could have given.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1197,9 +1199,18 @@ pub enum ChromeMessage {
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
-    CancelDownload { id: String },
-    PauseDownload { id: String },
-    ResumeDownload { id: String },
+    CancelDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    PauseDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
+    ResumeDownload {
+        #[serde(deserialize_with = "download_number")]
+        id: u64,
+    },
 }
 ```
 
@@ -1252,18 +1263,14 @@ Each view has its own parser, which reads the message with `parse_within`
 and then adds the checks its fields need. The bar's `navigate` is dropped
 if its input is longer than a URL may be (`MAX_URL`, the longest URL a
 page keeps), or is empty or only whitespace. A message naming a download
-is dropped unless its id has the form the list gives ids (`download_id`).
+was already refused by `parse_within` unless its id has the form the list
+gives ids (`download_number`).
 
 ```rust
 pub fn parse(raw: &str) -> Option<ChromeMessage> {
     let message: ChromeMessage = parse_within(raw, MAX_MESSAGE_BYTES)?;
     match &message {
         ChromeMessage::Navigate { input } if input.len() > MAX_URL || input.trim().is_empty() => None,
-        ChromeMessage::CancelDownload { id } | ChromeMessage::PauseDownload { id } | ChromeMessage::ResumeDownload { id }
-            if download_id(id).is_none() =>
-        {
-            None
-        }
         _ => Some(message),
     }
 }
@@ -1791,6 +1798,16 @@ pub fn download_id(id: &str) -> Option<u64> {
     let digits = id.strip_prefix('d')?;
     let valid = (1..=19).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit()) && !digits.starts_with('0');
     valid.then(|| digits.parse().ok()).flatten()
+}
+```
+
+`download_number` reads a bar message's download id as its number
+(`download_id`); any other text makes the message fail to parse.
+
+```rust
+fn download_number<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u64, D::Error> {
+    let id = String::deserialize(de)?;
+    download_id(&id).ok_or_else(|| serde::de::Error::custom("not a download id"))
 }
 ```
 

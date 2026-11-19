@@ -217,9 +217,7 @@ once the loop has ended, when there is no one left to tell.
 
 - the window, and the platform container the views are placed in;
 - the event loop proxy, which every view and shell is given to send events;
-- the bar and pane views, whether each one's page has said it is ready
-  (`bar_ready`, `pane_ready`; see "Our views' navigation"), and the divider
-  between a pair's pages;
+- the bar and pane views, and the divider between a pair's pages;
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
   state, the divider's split and what the bar was last sent;
 - `running`, the running view of each page that has one, by page id;
@@ -234,11 +232,13 @@ once the loop has ended, when there is no one left to tell.
   "Saving the navigator";
 - `lists`, the block lists' rules and their progress (`Lists`, under
   "Block lists");
-- `bar_seq`, the number of the last state sent to the bar, for the
-  tests (`push_bar`); and
 - `downloads`, which follows every content view's downloads and cancels
   one (`wrapper::Downloads`); the list the bar shows of them is the UI's
-  (`ui.downloads`).
+  (`ui.downloads`); and
+- in a test-hooks build only, what only the test hooks read (D59):
+  whether the bar's and the pane's pages have said they are ready
+  (`bar_ready`, `pane_ready`; see "Our views' navigation"), and the number
+  of the last state sent to the bar (`bar_seq`, `bar_number`).
 
 ```rust
 struct Browser {
@@ -247,8 +247,6 @@ struct Browser {
     proxy: EventLoopProxy<AppEvent>,
     bar: WebView,
     pane: WebView,
-    bar_ready: bool,
-    pane_ready: bool,
     divider: wrapper::Divider,
     ui: ui::Ui,
     running: HashMap<String, Running>,
@@ -257,8 +255,13 @@ struct Browser {
     maker: Maker,
     file: ui::NavigatorFile,
     lists: Lists,
-    bar_seq: u64,
     downloads: wrapper::Downloads,
+    #[cfg(feature = "test-hooks")]
+    bar_ready: bool,
+    #[cfg(feature = "test-hooks")]
+    pane_ready: bool,
+    #[cfg(feature = "test-hooks")]
+    bar_seq: u64,
 }
 ```
 
@@ -368,10 +371,11 @@ impl Running {
             Running::Launcher(_) => {
                 let _ = bar.focus();
             }
-            _ => wrapper::focus(self.view()),
-        }
-        if let Running::Terminal(t) = self {
-            let _ = t.view.evaluate_script(&ToPage::Focus.script());
+            Running::Page(p) => wrapper::focus(&p.view),
+            Running::Terminal(t) => {
+                wrapper::focus(&t.view);
+                let _ = t.view.evaluate_script(&ToPage::Focus.script());
+            }
         }
     }
 }
@@ -383,8 +387,6 @@ A web page's running view holds:
 - the web view;
 - its `ViewNavigator` (`untitled::ui`), which holds the committed page
   and the mark of a navigation the user started;
-- `requested`, set once an address was asked for, so the page isn't an
-  empty new page even before anything commits;
 - `_watch`, which reports the view's address, history and loading changes
   for as long as it is kept, `_full_screen`, which reports the page going full
   screen and leaving it (D20), and `_close`, which reports the page closing
@@ -397,7 +399,6 @@ struct PageView {
     gen: u64,
     view: WebView,
     nav: Rc<RefCell<ViewNavigator>>,
-    requested: bool,
     _watch: wrapper::UrlWatch,
     _full_screen: wrapper::FullScreenWatch,
     _close: wrapper::CloseWatch,
@@ -418,13 +419,15 @@ impl PageView {
 }
 ```
 
-A launcher's running view holds its generation, the web view, and whether
-its page has said it is ready (see "Our views' navigation").
+A launcher's running view holds its generation and the web view, and in a
+test-hooks build whether its page has said it is ready (see "Our views'
+navigation"), which only the test hooks read (D59).
 
 ```rust
 struct LauncherView {
     gen: u64,
     view: WebView,
+    #[cfg(feature = "test-hooks")]
     ready: bool,
 }
 ```
@@ -511,8 +514,6 @@ impl Browser {
             proxy,
             bar,
             pane,
-            bar_ready: false,
-            pane_ready: false,
             divider,
             ui,
             running: HashMap::new(),
@@ -520,8 +521,13 @@ impl Browser {
             may_full_screen: Rc::default(),
             maker,
             file,
-            bar_seq: 0,
             downloads,
+            #[cfg(feature = "test-hooks")]
+            bar_ready: false,
+            #[cfg(feature = "test-hooks")]
+            pane_ready: false,
+            #[cfg(feature = "test-hooks")]
+            bar_seq: 0,
         };
         browser.arrange();
         browser
@@ -609,6 +615,19 @@ enum Trigger {
 }
 ```
 
+A trigger's name, as the block lists' log and the test checks give it.
+
+```rust
+impl Trigger {
+    fn name(self) -> &'static str {
+        match self {
+            Trigger::Launch => "launch",
+            Trigger::Wake => "wake",
+        }
+    }
+}
+```
+
 `Lifecycle` holds the registered checks, in the order they were
 registered. It is generic over the context `C` each check is given when it
 runs, so it can be tested without a window (`main.tests.md`, D116); in the
@@ -670,13 +689,7 @@ checked"), then the test hooks' checks (`register_test_checks`, under
 ```rust
 fn start_lifecycle(proxy: &EventLoopProxy<AppEvent>) -> Lifecycle<Browser> {
     let mut lifecycle = Lifecycle::new();
-    lifecycle.register(|browser: &mut Browser, trigger| {
-        let name = match trigger {
-            Trigger::Launch => "launch",
-            Trigger::Wake => "wake",
-        };
-        browser.check_lists(name);
-    });
+    lifecycle.register(|browser: &mut Browser, trigger: Trigger| browser.check_lists(trigger.name()));
     register_test_checks(&mut lifecycle);
     let wake = proxy.clone();
     wrapper::watch_wake(
@@ -798,17 +811,18 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, and the downloads list's; the first time,
-it is also given the test hooks' navigation (`ready_once`, under "Our
-views' navigation"). An address typed in the bar goes to
+the same as the last one sent, and the downloads list's; in a test-hooks
+build, the first time, it is also given the test hooks' navigation
+(`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
 `toggle_pane` opens or closes the pane, which changes the layout, so the
-views are arranged again, and the bar shows the pane's new state. A pane
-that opens is sent its state. The downloads list opens and closes the same
+views are arranged again, and the bar shows the pane's new state. The pane
+is sent its state, open or closed: it is sent each change while closed
+too, so this is the same state, sent once more whichever way it went. The downloads list opens and closes the same
 way (`toggle_downloads`): it shows in the bar's view, which is taller while
 it is open (`ui::bar_height`). Cancelling, pausing or resuming a download
-names it by the id the list gave it (`ui::download_id`; the message was
-checked when parsed), and the platform does it (`wrapper::Downloads`).
+names it by the number of the id the list gave it (the message holds the
+number `ui::parse` read), and the platform does it (`wrapper::Downloads`).
 The shield's toggle goes to `toggle_trust` (see "Trust").
 
 ```rust
@@ -817,6 +831,7 @@ impl Browser {
         testlog::event!("chrome-message", { "message": format!("{message:?}") });
         match message {
             ChromeMessage::Ready {} => {
+                #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
                 self.push_bar("");
@@ -824,17 +839,9 @@ impl Browser {
             }
             ChromeMessage::TogglePane {} => self.toggle_pane(),
             ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
-            ChromeMessage::CancelDownload { id } => self.cancel_download(&id),
-            ChromeMessage::PauseDownload { id } => {
-                if let Some(n) = ui::download_id(&id) {
-                    self.downloads.pause(n);
-                }
-            }
-            ChromeMessage::ResumeDownload { id } => {
-                if let Some(n) = ui::download_id(&id) {
-                    self.downloads.resume(n);
-                }
-            }
+            ChromeMessage::CancelDownload { id } => self.downloads.cancel(id),
+            ChromeMessage::PauseDownload { id } => self.downloads.pause(id),
+            ChromeMessage::ResumeDownload { id } => self.downloads.resume(id),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
             ChromeMessage::Back {} => self.user_load(WebView::go_back),
             ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
@@ -845,24 +852,16 @@ impl Browser {
     }
 
     fn toggle_pane(&mut self) {
-        let open = self.ui.toggle_pane();
+        self.ui.toggle_pane();
         self.arrange();
         self.push_bar("");
-        if open {
-            self.push_pane();
-        }
+        self.push_pane();
     }
 
     fn toggle_downloads(&mut self) {
         self.ui.downloads.toggle();
         self.arrange();
         self.push_downloads();
-    }
-
-    fn cancel_download(&self, id: &str) {
-        if let Some(n) = ui::download_id(id) {
-            self.downloads.cancel(n);
-        }
     }
 }
 ```
@@ -942,8 +941,8 @@ impl Browser {
 Each of the pane's actions is an operation on the navigator. One that
 changes something is applied; one naming a row or page the navigator
 doesn't know changes nothing. The pane's page saying it is ready is sent the
-pane's state, and the first time given the test hooks' navigation, as the
-bar is. Any action other than the pane saying it is
+pane's state, and in a test-hooks build the first time given the test
+hooks' navigation, as the bar is. Any action other than the pane saying it is
 ready is the user acting, so it clears the pane's notice and the bar's: the
 bar is told to hide its notice (`window.ub.clearNotice`) before the action
 is applied, so a notice the action itself brings (a page that couldn't be
@@ -960,6 +959,7 @@ impl Browser {
         }
         let changed = match message {
             PaneMessage::Ready {} => {
+                #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.pane_ready, &self.pane);
                 self.push_pane();
                 return;
@@ -1134,8 +1134,9 @@ impl Browser {
 ### The launcher's messages
 
 The launcher (D118) says when its page is ready, which is logged for the
-tests (`launcher-ready`) and recorded in its running view; the first time,
-it is given the test hooks' navigation, as the bar and the pane are. The user choosing
+tests (`launcher-ready`); in a test-hooks build it is recorded in its
+running view and, the first time, the view is given the test hooks'
+navigation, as the bar and the pane are. The user choosing
 Terminal makes the launcher's page a terminal (`ui::Navigator::choose_terminal`,
 which keeps its id and its row). The launcher's view is then dropped and
 `apply` builds the terminal's in its place, as it builds any page's view,
@@ -1151,7 +1152,10 @@ impl Browser {
         let Some(Running::Launcher(l)) = self.running.get_mut(id) else { return };
         match message {
             LauncherMessage::Ready {} => {
+                #[cfg(feature = "test-hooks")]
                 ready_once(&mut l.ready, &l.view);
+                #[cfg(not(feature = "test-hooks"))]
+                let _ = l;
                 testlog::event!("launcher-ready", { "entry": id });
             }
             LauncherMessage::Terminal {} => {
@@ -1171,8 +1175,10 @@ impl Browser {
 
 What a drag from outside dropped on the launcher (D118, D143) reached the
 browser through the platform's native drop, never the launcher's page
-(`wrapper::guard_drags`), and is taken only while the page's current view
-is still a launcher. Each item is checked as a typed address is
+(`wrapper::guard_drags`). It always comes from a launcher's current
+view: only a launcher's view is given the drop's sender
+(`wrapper::build_launcher`), and `is_current` has dropped one from a view
+since replaced; the navigator refuses any other page as well. Each item is checked as a typed address is
 (`user_address`): text that isn't an address, an address the policy
 refuses, and one longer than a URL may be, are left out. So is a `file:`,
 `data:` or `blob:` address dragged from one of our web pages (`from_view`,
@@ -1192,9 +1198,6 @@ so the bar's old notice goes.
 ```rust
 impl Browser {
     fn dropped(&mut self, id: &str, items: &[String], from_view: bool) {
-        if !matches!(self.running.get(id), Some(Running::Launcher(_))) {
-            return;
-        }
         let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         let mut urls = Vec::new();
         let mut notice = None;
@@ -1357,9 +1360,10 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 ### A web page
 
 A web page gets its own `ViewNavigator`, a content view, a URL watch, a
-full-screen watch and a close watch. A page that already has an address (a saved page being
-selected, or a typed one) loads it at once, as an address the user asked
-for: selecting a saved page is the user asking for it. A typed address
+full-screen watch and a close watch. It always has an address here (a
+saved page being selected, or a typed one), since a web page with none
+opens as the launcher (`open`, D118), and loads it at once, as an address
+the user asked for: selecting a saved page is the user asking for it. A typed address
 was checked before it got here (`navigate_typed`); a saved one isn't
 checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
@@ -1386,13 +1390,10 @@ impl Browser {
             gen,
             view,
             nav,
-            requested: false,
         };
         self.running.insert(id.to_string(), Running::Page(running));
         testlog::event!("entry-opened", { "entry": id, "kind": "page" });
-        if !url.is_empty() {
-            self.load_user(id, url);
-        }
+        self.load_user(id, url);
         true
     }
 
@@ -1483,7 +1484,8 @@ The launcher (D118) is one of our own views (`wrapper::build_launcher`), not
 a web page: it loads only its bundled page, and nothing from the network. It
 holds the Terminal button; there is no address field in it, since the bar's
 takes the address (see `Running::focus`). Once its page is ready it is told
-to load the test hooks' navigation (`ready_once`), which it must refuse (D7).
+to load the test hooks' navigation (`ready_once`, a test-hooks build's),
+which it must refuse (D7).
 Its `entry-opened` event names its kind, `launcher`.
 
 ```rust
@@ -1496,7 +1498,12 @@ impl Browser {
                 return false;
             }
         };
-        self.running.insert(id.to_string(), Running::Launcher(LauncherView { gen, view, ready: false }));
+        self.running.insert(id.to_string(), Running::Launcher(LauncherView {
+            gen,
+            view,
+            #[cfg(feature = "test-hooks")]
+            ready: false,
+        }));
         testlog::event!("entry-opened", { "entry": id, "kind": "launcher" });
         true
     }
@@ -1632,7 +1639,6 @@ impl Browser {
                 gen: b.gen,
                 view: b.view,
                 nav: b.nav,
-                requested: true,
             };
             self.running.insert(b.page.clone(), Running::Page(running));
             testlog::event!("entry-opened", { "entry": b.page, "kind": "page" });
@@ -1675,15 +1681,13 @@ is not checked as typed: only the engine's hook judges it, so a
 empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
 Loading marks the navigation as the user's in the page's navigator, so its
-commit saves the navigator (D58), and marks the page as having been asked
-for an address.
+commit saves the navigator (D58).
 
 ```rust
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
         page.nav.borrow_mut().user_started();
-        page.requested = true;
         let _ = wrapper::load_url(&page.view, url);
     }
 }
@@ -1715,7 +1719,8 @@ impl Browser {
 
 `arrange` places every view, for the window's current size, whether the
 pane is open, and the selected row: the layout first (`ui::Ui::layout`), then the
-bar and the pane, then every page's view. Then the focus (D38): the
+bar and the pane, then every page's view. Then the focus (D38), which is
+always a page of the selected row, so shown (`ui::Navigator::focused_page`): the
 focused page is the only one that may go full screen (`may_full_screen`,
 D20); in a pair, the other page is dimmed (D56), and otherwise nothing is;
 and the focused page is given the keyboard (or, for the launcher, the bar:
@@ -1743,7 +1748,7 @@ impl Browser {
         let places = [a.left, a.right];
         let focus = self.focused();
         self.place_pages(&shown, places, a.area, focus.as_ref());
-        self.allow_full_screen(focus.clone().filter(|f| shown.contains(f)));
+        self.allow_full_screen(focus.clone());
         let dimmed = shown.iter().position(|s| shown.len() == 2 && Some(s) != focus.as_ref());
         self.container.dim(dimmed.and_then(|i| places[i]));
         let dimmed = dimmed.map(|i| shown[i].clone());
@@ -1927,10 +1932,12 @@ impl Browser {
 `push_bar` sends the bar its state (`ui::Ui::bar`), with a notice, unless
 the UI says it is unchanged. What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
-is loading, and whether back and forward are possible; from its running
-view, whether it was asked for an address. The shield shows the trust
-switch, whatever is focused (D154). The state reaches the bar's page as a
-script (`update_bar`, below), numbered for the tests (`bar_seq`). The test
+is loading, and whether back and forward are possible. A web page's view
+has always been asked for an address (`open_page` loads one, and a new
+page opens with its opener's request), so `requested` is always true.
+The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
+whatever is focused (D154). The state reaches the bar's page as a script
+(`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
 `"untrusted"`.
 
@@ -1942,15 +1949,14 @@ impl Browser {
             ui::BarPage {
                 url,
                 loading: wrapper::is_loading(&p.view),
-                requested: p.requested,
+                requested: true,
                 can_go_back: p.view.can_go_back().unwrap_or(false),
                 can_go_forward: p.view.can_go_forward().unwrap_or(false),
             }
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice) else { return };
-        self.bar_seq += 1;
-        let seq = self.bar_seq;
-        let Ok(json) = serde_json::to_string(&state) else { return };
+        let seq = self.bar_number();
+        let json = serde_json::to_string(&state).expect("the bar's state serializes");
         testlog::event!(
             "address",
             {
@@ -1974,7 +1980,6 @@ for the `bar-updated` of the very state it read. Otherwise the script is
 sent as it is. A plain build only ever does that.
 
 ```rust
-
 fn update_bar(bar: &WebView, script: &str, seq: u64) {
     #[cfg(feature = "test-hooks")]
     if testlog::enabled() {
@@ -1986,34 +1991,52 @@ fn update_bar(bar: &WebView, script: &str, seq: u64) {
 }
 ```
 
+The number is kept only in a test-hooks build (`bar_seq`; D59: the
+shipped browser holds nothing only the tests read). In a plain build
+nothing reads it, and `bar_number` is always 0.
+
+```rust
+impl Browser {
+    #[cfg(feature = "test-hooks")]
+    fn bar_number(&mut self) -> u64 {
+        self.bar_seq += 1;
+        self.bar_seq
+    }
+
+    #[cfg(not(feature = "test-hooks"))]
+    fn bar_number(&mut self) -> u64 {
+        0
+    }
+}
+```
+
 `push_downloads` sends the bar the downloads list's state
 (`ui::DownloadList::state`), with whether the platform can cancel a
 download (`wrapper::CAN_CANCEL`) and pause and resume one
-(`wrapper::CAN_PAUSE`), and logs it as `downloads`.
+(`wrapper::CAN_PAUSE`), and logs it as `downloads`. Like the bar's, the
+state is strings, numbers and flags, and can't fail to serialize.
 
 ```rust
 impl Browser {
     fn push_downloads(&self) {
         let state = self.ui.downloads.state(wrapper::CAN_CANCEL, wrapper::CAN_PAUSE);
         testlog::event!("downloads", state);
-        if let Ok(json) = serde_json::to_string(&state) {
-            let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));
-        }
+        let json = serde_json::to_string(&state).expect("the downloads' state serializes");
+        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.downloads({json});"));
     }
 }
 ```
 
 `push_pane` sends the pane its state (`ui::Ui::pane`), telling the UI which
-pages have a running view.
+pages have a running view. It too is strings and flags.
 
 ```rust
 impl Browser {
     fn push_pane(&self) {
         let state = self.ui.pane(|id| self.running.contains_key(id));
         testlog::event!("pane", state);
-        if let Ok(json) = serde_json::to_string(&state) {
-            let _ = self.pane.evaluate_script(&format!("window.ub && window.ub.update({json});"));
-        }
+        let json = serde_json::to_string(&state).expect("the pane's state serializes");
+        let _ = self.pane.evaluate_script(&format!("window.ub && window.ub.update({json});"));
     }
 }
 ```
@@ -2155,8 +2178,6 @@ field now.
 - `kept`, what `installed.toml` names: the number of the set in force (or
   of the last one kept, if the store couldn't load it at launch) and how
   many rules it has;
-- `fetch`, the number of the latest round of downloads, so an answer from
-  an older round is told apart;
 - `stage`, what is under way, if anything;
 - `loaded`, the slot WebKit's answer to a load waits in until the event
   loop takes it (`ListsEvent::Loaded`);
@@ -2170,7 +2191,6 @@ struct Lists {
     dir: PathBuf,
     installed: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
     kept: Option<Kept>,
-    fetch: u64,
     stage: Stage,
     loaded: Rc<RefCell<Option<Result<wrapper::ContentRules, String>>>>,
     checks: Vec<Option<ListCheck>>,
@@ -2356,12 +2376,13 @@ fn list_base() -> String {
 `Lists::open` reads `installed.toml` and loads the set it names from the
 store, waiting for WebKit's answer (`wrapper::load_content_rules`): no
 content view exists yet, and the first page must find the rules in force.
-A file that can't be read names nothing. A set recorded with more rules
-than WebKit takes (`MAX_RULES`) isn't loaded: the helper never compiles
-one, so the record is damaged. A set the store can't load, or won't be
-loaded, is reported on standard error and not used, and the lists are
-downloaded again as at a first launch; its number is still kept, so the
-next set doesn't reuse it.
+A file that can't be read names nothing. The set is loaded whatever
+its record says of its rule count: that number is ours, for the log, and
+the set was compiled by WebKit, which takes no more than its limit, so
+whether it loads is WebKit's answer: the browser follows it. A set
+the store can't load is reported on standard error and not used, and the
+lists are downloaded again as at a first launch; its number is still
+kept, so the next set doesn't reuse it.
 
 The checks are read from the folder of the set put in force; with no set
 in force there are none, so the launch's check downloads both lists
@@ -2373,11 +2394,7 @@ impl Lists {
     fn open(data: &Path) -> Lists {
         let dir = data.join("block-lists");
         let kept = std::fs::read_to_string(dir.join(KEPT_FILE)).ok().and_then(|t| toml::from_str::<Kept>(&t).ok());
-        let usable = kept.filter(|k| k.rules <= MAX_RULES);
-        if let Some(k) = kept.filter(|k| k.rules > MAX_RULES) {
-            eprintln!("the kept block lists record {} rules, over WebKit's {MAX_RULES}: not used", k.rules);
-        }
-        let rules = usable.and_then(|k| match wrapper::load_content_rules(&dir, &set_id(k.set)) {
+        let rules = kept.and_then(|k| match wrapper::load_content_rules(&dir, &set_id(k.set)) {
             Ok(rules) => {
                 testlog::event!("blocklist-installed", { "rules": k.rules });
                 Some(Rc::new(rules))
@@ -2396,7 +2413,6 @@ impl Lists {
             dir,
             installed: Rc::new(RefCell::new(rules)),
             kept,
-            fetch: 0,
             stage: Stage::Idle,
             loaded: Rc::default(),
             checks,
@@ -2484,8 +2500,10 @@ living view). It does nothing while the browser is trusted: every living
 web view was then made trusted (a flip ends every web page), and is left
 alone, as our own views always are. A view made before the first set had
 none, and is blocked from its next request. In each store the new set is
-added before the old is taken off, so blocking never lifts. Stores no
-longer held by any view are dropped from the list as it goes.
+added before the old is taken off, so blocking never lifts. No store
+already holds the new set: it has just come into force (`lists_loaded`,
+the one caller), and no store has been made since. Stores no longer held
+by any view are dropped from the list as it goes.
 
 ```rust
 impl Browser {
@@ -2494,13 +2512,11 @@ impl Browser {
         self.maker.stores.borrow_mut().retain(|weak| {
             let Some(store) = weak.upgrade() else { return false };
             let mut on = store.lists.borrow_mut();
-            if !on.as_ref().is_some_and(|old| Rc::ptr_eq(old, &new)) {
-                new.add_to(&store.rules);
-                if let Some(old) = on.take() {
-                    old.remove_from(&store.rules);
-                }
-                *on = Some(new.clone());
+            new.add_to(&store.rules);
+            if let Some(old) = on.take() {
+                old.remove_from(&store.rules);
             }
+            *on = Some(new.clone());
             true
         });
     }
@@ -2617,8 +2633,8 @@ fn lists_clock_start() -> f64 {
 once, with the validators of its text in force, if any, so a list
 already downloaded is asked about with a conditional request, and a list
 never downloaded is simply downloaded. Each answer is sent to the event
-loop with the round's number. It returns whether it asked: not with
-nothing due, nor while a round is under way (D153).
+loop. It returns whether it asked: not with nothing due, nor while a
+round is under way (D153).
 
 ```rust
 impl Browser {
@@ -2626,8 +2642,6 @@ impl Browser {
         if due.is_empty() || !matches!(self.lists.stage, Stage::Idle) {
             return false;
         }
-        self.lists.fetch += 1;
-        let fetch = self.lists.fetch;
         let answers =
             (0..LIST_NAMES.len()).map(|list| if due.contains(&list) { Answer::Asked } else { Answer::NotAsked }).collect();
         self.lists.stage = Stage::Downloading(answers);
@@ -2636,7 +2650,7 @@ impl Browser {
             let validators = self.lists.checks[list].as_ref().map(ListCheck::validators).unwrap_or_default();
             let proxy = self.proxy.clone();
             wrapper::fetch(&format!("{base}{}", LIST_NAMES[list]), &validators, move |result| {
-                let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Fetched { fetch, list, result }));
+                let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Fetched { list, result }));
             });
         }
         true
@@ -2650,7 +2664,7 @@ impl Browser {
 impl Browser {
     fn handle_lists(&mut self, event: ListsEvent) {
         match event {
-            ListsEvent::Fetched { fetch, list, result } => self.list_fetched(fetch, list, result),
+            ListsEvent::Fetched { list, result } => self.list_fetched(list, result),
             ListsEvent::HelperEnded { pid, set, status, output } => self.helper_ended(pid, set, status, &output),
             ListsEvent::Loaded => self.lists_loaded(),
         }
@@ -2658,7 +2672,11 @@ impl Browser {
 }
 ```
 
-`list_fetched` takes one list's answer. A 304 restarts that list's expiry
+`list_fetched` takes one list's answer. Answers come only while their
+round is downloading: a round starts only when none is under way (D153),
+it stops downloading only once every list it asked about has answered,
+and each download answers once (`wrapper::fetch`). So the stage is the
+only check, and it is there to reach the round's answers. A 304 restarts that list's expiry
 at once, and is kept (`save_checks`) and logged (`blocklist-unchanged`):
 its text in force stays, and nothing is downloaded or compiled for it. A
 304 for a list with no text in force can't be used, and counts as a
@@ -2672,12 +2690,10 @@ asked about has answered, the round goes on (`round_answered`).
 
 ```rust
 impl Browser {
-    fn list_fetched(&mut self, fetch: u64, list: usize, result: Result<wrapper::Fetched, String>) {
-        if fetch != self.lists.fetch || !matches!(self.lists.stage, Stage::Downloading(_)) {
-            return;
-        }
+    fn list_fetched(&mut self, list: usize, result: Result<wrapper::Fetched, String>) {
         let now = self.lists.lists_now();
-        let answer = match result {
+        let Stage::Downloading(answers) = &mut self.lists.stage else { return };
+        answers[list] = match result {
             Err(error) => Answer::Failed(error),
             Ok(wrapper::Fetched::Unchanged) => match self.lists.checks[list].as_mut() {
                 Some(check) => {
@@ -2697,14 +2713,13 @@ impl Browser {
                 Answer::Changed(body, check)
             }
         };
-        if matches!(answer, Answer::Unchanged) {
+        let unchanged = matches!(answers[list], Answer::Unchanged);
+        let answered = (!answers.iter().any(|a| matches!(a, Answer::Asked))).then(|| std::mem::take(answers));
+        if unchanged {
             self.lists.save_checks();
             testlog::event!("blocklist-unchanged", { "list": LIST_NAMES[list] });
         }
-        let Stage::Downloading(answers) = &mut self.lists.stage else { return };
-        answers[list] = answer;
-        if !answers.iter().any(|a| matches!(a, Answer::Asked)) {
-            let answers = std::mem::take(answers);
+        if let Some(answers) = answered {
             self.round_answered(answers);
         }
     }
@@ -2783,10 +2798,7 @@ impl Browser {
         }
         match written {
             Ok(()) => self.start_helper(files, new),
-            Err((reason, error)) => {
-                self.lists.drop_list_files();
-                self.lists_kept(reason, error);
-            }
+            Err((reason, error)) => self.lists_kept(reason, error),
         }
     }
 }
@@ -2802,9 +2814,8 @@ test-hooks build, the hooks it reads. Its process id is logged. A thread
 (`reap`) reads what it writes and waits for it to end, then reaps it and
 sends its exit status and its output to the event loop. A wait that fails
 sends no status, and counts as a crash. A helper still running when the
-browser quits finishes on its own; its answer has no one to go to, and
-the next launch, finding nothing new in `installed.toml`, uses what that
-names.
+browser quits is ended with it (`Helper::end`, D153), and the next
+launch, finding nothing new in `installed.toml`, uses what that names.
 
 ```rust
 impl Browser {
@@ -2823,10 +2834,7 @@ impl Browser {
         });
         let child = match spawned {
             Ok(child) => child,
-            Err(e) => {
-                self.lists.drop_list_files();
-                return self.lists_kept("helper-not-started", e.to_string());
-            }
+            Err(e) => return self.lists_kept("helper-not-started", e.to_string()),
         };
         let pid = child.id();
         testlog::event!("blocklist-helper", { "pid": pid });
@@ -2849,7 +2857,8 @@ never blocks on a full pipe, and the answer counts as unreadable.
 const HELPER_OUTPUT_MAX: usize = 64 * 1024;
 ```
 
-`reap` reads the helper's output to its end, then waits for the helper to
+`reap` reads the helper's output to its end (`start_helper` piped it, so
+it is there), then waits for the helper to
 end without reaping it (`waitid` with `WNOWAIT`), and only then, holding
 the flag's lock, reaps it and marks it reaped: so while the flag is false
 under the lock, the process id is still the helper's. If the browser has
@@ -2860,13 +2869,12 @@ no status.
 fn reap(mut child: std::process::Child, reaped: &std::sync::Mutex<bool>) -> (Option<std::process::ExitStatus>, Vec<u8>) {
     use std::io::Read;
     let mut output = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
-        let read = (&mut out).take(HELPER_OUTPUT_MAX as u64 + 1).read_to_end(&mut output);
-        if read.is_err() || output.len() > HELPER_OUTPUT_MAX {
-            output.clear();
-        }
-        let _ = std::io::copy(&mut out, &mut std::io::sink());
+    let mut out = child.stdout.take().expect("the helper's output is piped");
+    let read = (&mut out).take(HELPER_OUTPUT_MAX as u64 + 1).read_to_end(&mut output);
+    if read.is_err() || output.len() > HELPER_OUTPUT_MAX {
+        output.clear();
     }
+    let _ = std::io::copy(&mut out, &mut std::io::sink());
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     while unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) } != 0
         && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
@@ -2935,8 +2943,12 @@ impl Lists {
 }
 ```
 
-`helper_ended` logs the helper's end. Only the helper of the round under
-way is answered for; any other has nothing more to say. Its answer is read, written only by a helper that exits with status 0
+`helper_ended` logs the helper's end, with its process id. A helper ends
+only while its round is compiling: one is started only as a round starts
+compiling (`start_helper`), and nothing but the helper's end leaves that
+stage, except the quit, which ends the helper itself (`Helper::end`). So
+the stage is the only check, and it is there to reach the round's new
+checks. The helper's answer is read, written only by a helper that exits with status 0
 ("The compile helper"). Anything else (a signal, a non-zero exit, an
 answer it can't read) is a crash. Rules WebKit accepted are loaded from
 the store, and the downloaded lists wait for them to be in force; every
@@ -2948,34 +2960,33 @@ impl Browser {
         use std::os::unix::process::ExitStatusExt;
         let (code, signal) = (status.and_then(|s| s.code()), status.and_then(|s| s.signal()));
         testlog::event!("blocklist-helper-ended", { "pid": pid, "code": code, "signal": signal });
-        if !matches!(&self.lists.stage, Stage::Compiling(h, _) if h.pid == pid) {
-            return;
-        }
-        let Stage::Compiling(_, new) = std::mem::replace(&mut self.lists.stage, Stage::Idle) else { return };
+        let Stage::Compiling(_, new) = &mut self.lists.stage else { return };
+        let new = std::mem::take(new);
+        self.lists.stage = Stage::Idle;
         let answer = status
             .filter(|s| s.success())
-            .and_then(|_| serde_json::from_slice::<Compiled>(output.trim_ascii()).ok());
-        if !matches!(answer, Some(Compiled::Compiled(_))) {
-            self.lists.drop_list_files();
-        }
+            .and_then(|_| serde_json::from_slice::<Outcome>(output.trim_ascii()).ok());
         match answer {
             None => self.lists_kept("helper-crashed", format!("exit status {code:?}, signal {signal:?}")),
-            Some(Compiled::Empty) => self.lists_kept("empty", "the lists gave no rules".into()),
-            Some(Compiled::TooMany(n)) => self.lists_kept("too-many", format!("{n} rules, over WebKit's {MAX_RULES}")),
-            Some(Compiled::Refused(error)) => self.lists_kept("refused", error),
-            Some(Compiled::Compiled(rules)) => self.load_set(Kept { set, rules }, new),
+            Some(Outcome::Empty) => self.lists_kept("empty", "the lists gave no rules".into()),
+            Some(Outcome::TooMany(n)) => self.lists_kept("too-many", format!("{n} rules, over WebKit's {MAX_RULES}")),
+            Some(Outcome::Refused(error)) => self.lists_kept("refused", error),
+            Some(Outcome::Compiled(rules)) => self.load_set(Kept { set, rules }, new),
         }
     }
 }
 ```
 
-`lists_kept` ends a round that changes nothing: the rules in force stay.
-It is reported on standard error and logged with its reason.
+`lists_kept` ends a round that changes nothing: the rules in force stay,
+and the round's downloaded lists, if it wrote any, are deleted
+(`drop_list_files`). It is reported on standard error and logged with its
+reason.
 
 ```rust
 impl Browser {
     fn lists_kept(&mut self, reason: &str, error: String) {
         self.lists.stage = Stage::Idle;
+        self.lists.drop_list_files();
         eprintln!("the block lists weren't updated ({reason}): {error}");
         testlog::event!("blocklist-kept", { "reason": reason, "error": error });
     }
@@ -2998,10 +3009,7 @@ impl Browser {
         });
         match started {
             Ok(()) => self.lists.stage = Stage::Loading(new, checks),
-            Err(e) => {
-                self.lists.drop_list_files();
-                self.lists_kept("not-loaded", e);
-            }
+            Err(e) => self.lists_kept("not-loaded", e),
         }
     }
 }
@@ -3027,10 +3035,7 @@ impl Browser {
         };
         let rules = match outcome {
             Ok(rules) => rules,
-            Err(e) => {
-                self.lists.drop_list_files();
-                return self.lists_kept("not-loaded", e);
-            }
+            Err(e) => return self.lists_kept("not-loaded", e),
         };
         let checks = self.lists.keep_texts(new.set, checks);
         let saved = save_kept(&self.lists.dir, new);
@@ -3116,7 +3121,7 @@ tests.
 const HELPER_ARG: &str = "--compile-block-lists";
 ```
 
-The answer is one of:
+The answer (`Outcome`) is one of:
 
 - `Compiled`: WebKit accepted the rules, this many of them, now in the
   store under the identifier;
@@ -3129,7 +3134,7 @@ The answer is one of:
 ```rust
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum Compiled {
+enum Outcome {
     Compiled(usize),
     Empty,
     TooMany(usize),
@@ -3176,22 +3181,22 @@ answer (`wrapper::compile_content_rules`), which is all the helper is for.
 The rule count is that of the rules converted from the lists.
 
 ```rust
-fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Compiled {
+fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Outcome {
     crash_hook(texts);
     hang_hook(texts);
     let lists: Vec<&str> = texts.iter().map(String::as_str).collect();
     let rules = viewer::blocklist::convert(&lists);
     if rules.is_empty() {
-        return Compiled::Empty;
+        return Outcome::Empty;
     }
     if rules.len() > MAX_RULES {
-        return Compiled::TooMany(rules.len());
+        return Outcome::TooMany(rules.len());
     }
     let mut json = serde_json::to_value(&rules).expect("rules serialize");
     refuse_hook(texts, &mut json);
     match wrapper::compile_content_rules(&json.to_string(), store, identifier) {
-        Ok(_) => Compiled::Compiled(rules.len()),
-        Err(e) => Compiled::Refused(e),
+        Ok(_) => Outcome::Compiled(rules.len()),
+        Err(e) => Outcome::Refused(e),
     }
 }
 ```
@@ -3318,8 +3323,7 @@ impl Hooks {
             run_script_step(browser, &target, message);
         }
         if self.exit_at.map_or(false, |t| Instant::now() >= t) {
-            browser.save();
-            testlog::event!("exit", {});
+            exit_now(browser);
             return ControlFlow::Exit;
         }
         match [self.script.next(), self.exit_at].into_iter().flatten().min() {
@@ -3330,6 +3334,18 @@ impl Hooks {
             None => ControlFlow::Wait,
         }
     }
+}
+```
+
+A test run's end, timed or sent as a live step (`exit`, under "Live
+steps"), saves first and then logs `exit`, so the tests know the
+navigator's file is written.
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn exit_now(browser: &mut Browser) {
+    browser.save();
+    testlog::event!("exit", {});
 }
 ```
 
@@ -3406,8 +3422,9 @@ message goes through. The targets are:
 - `bar` and `pane`: a message as if from the bar or the pane.
 - `pane-rects` and `bar-rects`: log where the pane's or the bar's elements
   are (`log_rects`).
-- `download-cancel`: cancels a download by its id in the list, as the
-  list's own cancel control does.
+- `download-cancel`: cancels a download by its id in the list (raw text,
+  so its number is read here, `ui::download_id`; any other text does
+  nothing), as the list's own cancel control does.
 - `ui-rects`: logs where the elements of each of our views on screen are
   (`log_ui_rects`).
 - `paste`, `type` and `screen`: act on the focused terminal
@@ -3441,7 +3458,11 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
         }
         "pane-rects" => log_rects(&browser.pane, "pane-rects", message.as_str().unwrap_or("").to_string()),
         "bar-rects" => log_rects(&browser.bar, "bar-rects", message.as_str().unwrap_or("").to_string()),
-        "download-cancel" => browser.cancel_download(message.as_str().unwrap_or("")),
+        "download-cancel" => {
+            if let Some(n) = ui::download_id(message.as_str().unwrap_or("")) {
+                browser.downloads.cancel(n);
+            }
+        }
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
         "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
         "blocklists-fetch" => {
@@ -3496,8 +3517,7 @@ the timed exit is. It returns whether the browser is to end.
 #[cfg(feature = "test-hooks")]
 fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value) -> bool {
     if target == "exit" {
-        browser.save();
-        testlog::event!("exit", {});
+        exit_now(browser);
         return true;
     }
     run_script_step(browser, target, message);
@@ -3505,27 +3525,31 @@ fn run_live_step(browser: &mut Browser, target: &str, message: serde_json::Value
 }
 ```
 
-`log_rects` logs where a trusted view's elements are (the pane's for
+`log_rects` logs where one of our own views' elements are (the pane's for
 `pane-rects`, the bar's for `bar-rects`, the event named as the step), with
 the message as a label the tests can wait for. A script of the browser's
-own, not the view's page's, lists each element with a `data-ub` attribute,
-and for the bar every button too, so the tests can check that none sits
-right of the address field (D131): the attribute (`button#<id>` for a
-button without one), its rectangle as `[x, y, width, height]`, whether it
-can be seen (it has a size, and neither it nor what holds it is hidden or
-fully transparent), and its tag.
+own, not the view's page's, lists each element the page names: by its id,
+or, for an element the page makes many of and gives no id (the pane's rows
+and what is in them, the downloads list's controls), by a `data-ub`
+attribute; for the bar every button too, so the tests can check that none
+sits right of the address field (D131). For each it gives its name (the
+`data-ub`, or `<tag>#<id>`, as `button#shield`), its rectangle as
+`[x, y, width, height]`, whether it can be seen (it has a size, and
+neither it nor what holds it is hidden or fully transparent), its
+`aria-pressed` (the shield's state, D154), and its tag.
 
 ```rust
 #[cfg(feature = "test-hooks")]
 fn log_rects(view: &WebView, event: &'static str, label: String) {
-    let selector = if event == "bar-rects" { "[data-ub], button" } else { "[data-ub]" };
+    let selector = if event == "bar-rects" { "[data-ub], [id], button" } else { "[data-ub], [id]" };
     let script = format!(
         "[...document.querySelectorAll('{selector}')].map((el) => {{ \
             const r = el.getBoundingClientRect(); \
             const seen = r.width > 0 && r.height > 0 \
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
-            return {{ ub: el.dataset.ub || 'button#' + el.id, rect: [r.x, r.y, r.width, r.height], visible: seen, \
-                      tag: el.tagName.toLowerCase() }}; }})"
+            return {{ ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, \
+                      rect: [r.x, r.y, r.width, r.height], visible: seen, \
+                      pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase() }}; }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
@@ -3535,17 +3559,19 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
 ```
 
 The `ui-rects` step (below) reads each view's elements with a script of
-the browser's own, not the view's page's (`RECTS`): each element with a
-`data-ub` attribute, its rectangle as `[x, y, width, height]`, and whether
-it can be seen, as `log_rects` reads them.
+the browser's own, not the view's page's (`RECTS`): each element the page
+names, by its `data-ub` or as `<tag>#<id>`, its rectangle as
+`[x, y, width, height]`, and whether it can be seen, as `log_rects` reads
+them.
 
 ```rust
 #[cfg(feature = "test-hooks")]
-const RECTS: &str = "[...document.querySelectorAll('[data-ub]')].map((el) => { \
+const RECTS: &str = "[...document.querySelectorAll('[data-ub], [id]')].map((el) => { \
     const r = el.getBoundingClientRect(); \
     const seen = r.width > 0 && r.height > 0 \
         && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }); \
-    return { ub: el.dataset.ub, rect: [r.x, r.y, r.width, r.height], visible: seen }; })";
+    return { ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, rect: [r.x, r.y, r.width, r.height], \
+             visible: seen }; })";
 ```
 
 `ui-rects` logs these for each of our own views on screen at once (D118):
@@ -3677,12 +3703,8 @@ fn register_test_checks(lifecycle: &mut Lifecycle<Browser>) {
     #[cfg(not(feature = "test-hooks"))]
     let names = String::new();
     for name in names.split(',').filter(|n| !n.is_empty()).map(str::to_string) {
-        lifecycle.register(move |_: &mut Browser, trigger| {
-            let trigger = match trigger {
-                Trigger::Launch => "launch",
-                Trigger::Wake => "wake",
-            };
-            testlog::event!("lifecycle", { "trigger": trigger, "check": name });
+        lifecycle.register(move |_: &mut Browser, trigger: Trigger| {
+            testlog::event!("lifecycle", { "trigger": trigger.name(), "check": name });
         });
     }
 }
@@ -3701,9 +3723,13 @@ Told before, the view would start the refused load in place of its own
 page's, which then never loads: the view would refuse and stay blank, and
 the launcher's button would never show. Being ready matters to the test
 hooks for one more reason: wry drops the answer to a script sent before a
-view's page has committed (`ui-rects`, under "Live steps").
+view's page has committed (`ui-rects`, under "Live steps"). Only the test
+hooks read whether a page has said it is ready, so the record and
+`ready_once` are in a test-hooks build only (D59), and a plain build's
+views are told nothing when their pages are ready.
 
 ```rust
+#[cfg(feature = "test-hooks")]
 fn ready_once(ready: &mut bool, view: &WebView) {
     if !*ready {
         *ready = true;
