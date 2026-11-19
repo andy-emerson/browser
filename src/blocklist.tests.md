@@ -223,6 +223,31 @@ fn a_document_filter_blocks_the_page_itself() {
 }
 ```
 
+The same holds with the option's other spelling and with the options that
+only narrow it: `$doc`; `$document,~third-party` (the page only when the
+user goes to it from the same site, `"load-type":["first-party"]`); and
+`$document,domain=x.com` (only when the user goes to it from x.com). Each
+is converted on its own. This fails if any of them isn't a page block
+(written for documents and placed after the first-party document
+exception), or if its party or sites are lost.
+
+```rust
+#[test]
+fn a_narrowed_document_filter_still_blocks_the_page() {
+    let block = |extra: &str| {
+        format!(r#"[{FP_DOCUMENTS},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"{extra}}}}}]"#)
+    };
+    let doc = r#","resource-type":["document"]"#;
+    for (filter, rules) in [
+        ("||ads.example^$doc", block(doc)),
+        ("||ads.example^$document,~third-party", block(&format!(r#"{doc},"load-type":["first-party"]"#))),
+        ("||ads.example^$document,domain=x.com", block(&format!(r#","if-domain":["*x.com"]{doc}"#))),
+    ] {
+        same_as_brave(&[filter], &rules);
+    }
+}
+```
+
 Among other filters it still comes after the exception, which comes after
 every other rule: blocking network rules, element hiding, the exceptions,
 the first-party document exception, then the page blocks, in list order.
@@ -1115,9 +1140,9 @@ fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
             },
         }
     }
-    let bad: HashSet<FilterId> = network.iter().filter(|f| f.is_badfilter()).map(NetworkFilter::get_id).collect();
+    let bad: HashSet<FilterId> = network.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
     for f in &network {
-        if f.is_badfilter() {
+        if f.badfilter {
             add("network: badfilter: the $badfilter itself".into());
         } else if bad.contains(&f.get_id()) {
             add("network: badfilter: cancelled".into());

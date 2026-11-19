@@ -184,21 +184,25 @@ A `$badfilter` filter cancels every filter that is the same apart from the
 `$badfilter`, and is never converted itself.
 
 WebKit applies the rules in order, and an `ignore-previous-rules` rule (an
-exception, `@@`) undoes only the rules before it. So every exception goes
-after every other rule: blocking network rules first, then element hiding,
-then the exceptions, each in list order.
+exception, `@@`) undoes only the rules before it. So each exception goes
+after what it undoes. The rules come in this order, each group in list
+order:
 
-By default, a list's filters don't block the page the user goes to, only
-what it loads. WebKit's rules have no way to say that, so when any network
-filter converts, a rule after those undoes every rule for a first-party
-document (`ignore_previous_fp_documents`).
+1. the blocking network rules;
+2. element hiding;
+3. the exceptions;
+4. the first-party document exception, when any network filter converts
+   (`ignore_previous_fp_documents`): by default a list's filters don't
+   block the page the user goes to, only what it loads, and WebKit's rules
+   have no other way to say that;
+5. the page blocks: a filter for the page itself (`$document`,
+   `for_page`) is the one kind that does block the page the user goes to
+   (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
+   comes after the exception above, which would otherwise undo it;
+6. the page exceptions (`@@...$document`), after the page blocks they
+   undo.
 
-A filter for the page itself (`$document`, `for_page`) is the one kind that
-does block the page the user goes to (D156): EasyList's scam and pop-under
-sites, `||host^$document`. Its rules come after that exception, which
-would otherwise undo them: the page blocks, then the page exceptions
-(`@@...$document`), each in list order, so that an exception again follows
-what it undoes. Probed with WebKitGTK 2.52.6 (M5's T2): a block for
+Probed with WebKitGTK 2.52.6 (M5's T2): a block for
 documents placed after the exception failed the page's load ("The URL was
 blocked by a content blocker") and sent no request; placed before it, it
 blocked nothing. D156 names only the blocks; the exceptions' place is this
@@ -219,7 +223,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     }
 
     let bad_filter_ids: HashSet<FilterId> =
-        network_filters.iter().filter(|f| f.is_badfilter()).map(NetworkFilter::get_id).collect();
+        network_filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
 
     let mut ignore_previous_rules = vec![];
     let mut other_rules = vec![];
@@ -344,65 +348,10 @@ so on.
 ### The masks
 
 Brave keeps a filter's meaning as bits in two masks, with `bitflags`. Here
-the mask is a plain `u32` with the few operations the parser uses: `|`,
-`&` and `!` on whole masks, and `contains` and `set`, which mean what they
-mean in `bitflags`. (`!` also sets the bits no flag uses; every `!` here is
-`&`-ed with a mask that has none of them, so the result is the same.)
-Brave's second mask, of features, held `$badfilter` and the options the
-parser here refuses; what is left of it is one `bool`.
-
-```rust
-macro_rules! bit_mask {
-    ($name:ident) => {
-        impl $name {
-            fn contains(self, other: Self) -> bool {
-                self.0 & other.0 == other.0
-            }
-
-            fn set(&mut self, other: Self, on: bool) {
-                if on {
-                    self.0 |= other.0;
-                } else {
-                    self.0 &= !other.0;
-                }
-            }
-        }
-
-        impl BitOr for $name {
-            type Output = Self;
-            fn bitor(self, other: Self) -> Self {
-                Self(self.0 | other.0)
-            }
-        }
-
-        impl BitOrAssign for $name {
-            fn bitor_assign(&mut self, other: Self) {
-                self.0 |= other.0;
-            }
-        }
-
-        impl BitAnd for $name {
-            type Output = Self;
-            fn bitand(self, other: Self) -> Self {
-                Self(self.0 & other.0)
-            }
-        }
-
-        impl BitAndAssign for $name {
-            fn bitand_assign(&mut self, other: Self) {
-                self.0 &= other.0;
-            }
-        }
-
-        impl Not for $name {
-            type Output = Self;
-            fn not(self) -> Self {
-                Self(!self.0)
-            }
-        }
-    };
-}
-```
+there is one mask, a plain `u32` with the few operations the parser uses,
+which mean what they mean in `bitflags` (below). Brave's second mask, of
+features, held `$badfilter` and the options the parser here refuses; what
+is left of it is one `bool`.
 
 The mask holds the kinds of request a filter applies to (`FROM_*` types),
 its schemes, its party, its HTTP methods, and the kind of pattern it is.
@@ -466,20 +415,79 @@ impl NetworkFilterMask {
     const NONE: Self = Self(0);
 }
 
-bit_mask!(NetworkFilterMask);
 ```
 
-The main mask is also asked whether it has any bit at all, or any of
-another's, as in `bitflags`.
+The operations the parser uses, as in `bitflags`: whether the mask has
+all of another's bits (`contains`), any of them (`intersects`) or none at
+all (`is_empty`), and setting or clearing some (`set`).
 
 ```rust
 impl NetworkFilterMask {
+    fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
     fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
 
     fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    fn set(&mut self, other: Self, on: bool) {
+        if on {
+            self.0 |= other.0;
+        } else {
+            self.0 &= !other.0;
+        }
+    }
+}
+```
+
+And `|`, `&` and `!` on whole masks. (`!` also sets the bits no flag uses;
+every `!` here is `&`-ed with a mask that has none of them, so the result
+is the same.)
+
+```rust
+impl BitOr for NetworkFilterMask {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+```
+
+```rust
+impl BitOrAssign for NetworkFilterMask {
+    fn bitor_assign(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+}
+```
+
+```rust
+impl BitAnd for NetworkFilterMask {
+    type Output = Self;
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+```
+
+```rust
+impl BitAndAssign for NetworkFilterMask {
+    fn bitand_assign(&mut self, other: Self) {
+        self.0 &= other.0;
+    }
+}
+```
+
+```rust
+impl Not for NetworkFilterMask {
+    type Output = Self;
+    fn not(self) -> Self {
+        Self(!self.0)
     }
 }
 ```
@@ -1162,16 +1170,6 @@ impl<'a> NetworkFilter<'a> {
             hostname,
             raw_line: line,
         })
-    }
-}
-```
-
-Whether a filter is a `$badfilter`, which the conversion asks.
-
-```rust
-impl NetworkFilter<'_> {
-    fn is_badfilter(&self) -> bool {
-        self.badfilter
     }
 }
 ```
