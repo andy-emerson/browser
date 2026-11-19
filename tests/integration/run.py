@@ -4190,6 +4190,10 @@ def scenario_test_hooks():
 #   drag-refused {view}  a trusted view ("bar", "pane" or "terminal")
 #            refused a drag that started outside it (the drag guard, spike
 #            T1, B15); logged at least once per refused drag.
+#   drag-over {view}  a view that takes drops from outside it ("bar",
+#            "launcher") was told of a drag's motion over it and said it
+#            may copy (Linux; M5 T19): the drag has reached that view, so a
+#            release now drops there. Logged at each such motion.
 #
 # Step targets (UB_TEST_STEPS, as UB_TEST_SCRIPT's): "type", "paste" and "screen" act on the
 # focused page when it is a terminal, and do nothing otherwise.
@@ -4829,6 +4833,25 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
     ended."""
     path = [(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20) for i in range(1, 21)] + [(x2, y2 + 1)]
     return release_and_end(press_and_begin(x1, y1, path, start))
+
+
+def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
+    """`drag`, onto a view that takes drops from outside it (`view`: "bar"
+    or "launcher"), released only once that view has been told of the
+    drag's motion over it (drag-over). GTK sends a view a drag's motions
+    late under load, from an idle and only once the last was answered
+    (gtkdnd.c, gtk_drag_update_idle), and a release drops where the last
+    motion sent was (gtk_drag_end): released too soon, the drop lands on
+    whatever the path crossed before, such as the page under the bar (B45,
+    found in T19 for bar-drops: a native file meant for the address field
+    dropped on e3). The path ends inside the view and doesn't leave it once
+    in, so the release then drops there. Returns whether it began, reached
+    the view and ended."""
+    path = [(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20) for i in range(1, 21)] + [(x2, y2 + 1)]
+    t0 = time.time()
+    began = press_and_begin(x1, y1, path, start)
+    over = bool(began) and bool(logged(is_event("drag-over", view=view), f"the drag to reach the {view}", after=t0))
+    return release_and_end(began) and over
 
 
 PANE_DRAG_START = 10  # the pane's pills and grips are draggable elements, not links: WebKit drags them past 3 px
@@ -10757,7 +10780,7 @@ def scenario_bar_drops():
                 xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
                 n = len(source_says("source-dragend"))
                 t0 = time.time()
-                ok = drag(*items[kind], fx, fy)
+                ok = drag_onto("bar", *items[kind], fx, fy)
                 ended = wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
                 seen["outside"].append((kind, ok and bool(ended), t0))
                 return t0
@@ -10766,7 +10789,7 @@ def scenario_bar_drops():
             # at its top left, 60 px each, the link first).
             for n, scheme in enumerate(PAGE_LINK_SCHEMES):
                 t0 = time.time()
-                ok = drag(bo[0] + 150, bo[1] + 44 + 60 * (n + 1) + 30, fx, fy)
+                ok = drag_onto("bar", bo[0] + 150, bo[1] + 44 + 60 * (n + 1) + 30, fx, fy)
                 hit = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Refuse(FromPage)"
                              and str(e["detail"].get("url", "")).startswith(scheme),
                              f"the {scheme} link from the page, dropped on the field, to be refused", after=t0)
@@ -10789,7 +10812,7 @@ def scenario_bar_drops():
             if not e3_loaded(BAR_DRAG, "e3 back on /bar-drag", t0):
                 return
             t0 = seen["link"] = time.time()
-            seen["link_ok"] = drag(bo[0] + 150, bo[1] + 44 + 30, fx, fy)
+            seen["link_ok"] = drag_onto("bar", bo[0] + 150, bo[1] + 44 + 30, fx, fy)
             if e3_loaded("http://localhost:8080/bright", "the dropped link to load in e3", t0):
                 seen["end"] = time.time()
         finally:

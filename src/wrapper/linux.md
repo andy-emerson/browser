@@ -462,7 +462,11 @@ A drag that started in the view itself goes on as usual (spike T1). wry's
 own handlers, where the view has them, were connected when the view was
 built and still run first.
 `on_refused` is called for every refused motion, which GTK reports each
-time the pointer moves over the view, and for a refused drop.
+time the pointer moves over the view, and for a refused drop; `on_over`
+for every motion a view given `takes` is told it may copy, so the tests
+can tell a drag has reached the view before they release it (GTK sends a
+view a drag's motions late under load, and a release drops where the last
+one sent was: B45, T19).
 
 A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
 drop from outside itself, here, natively, and still never shows it to its page: a drag
@@ -489,7 +493,12 @@ Checking the rest is main's. A drag offering neither is refused as on
 any trusted view.
 
 ```rust
-pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Option<super::Drops>) {
+pub fn guard_drags(
+    view: &WebView,
+    on_refused: impl Fn() + 'static,
+    on_over: impl Fn() + 'static,
+    takes: Option<super::Drops>,
+) {
     let webview = view.webview();
     let me: gtk::Widget = webview.clone().upcast();
     let foreign = Rc::new(move |ctx: &gdk::DragContext| ctx.drag_get_source_widget().as_ref() != Some(&me));
@@ -511,6 +520,7 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
             return false;
         }
         if takes_target(w, ctx).is_some() {
+            on_over();
             ctx.drag_status(gdk::DragAction::COPY, time);
         } else {
             refused();

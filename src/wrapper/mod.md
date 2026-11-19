@@ -429,7 +429,12 @@ pub fn build_trusted_view(
         None => builder.with_drag_drop_handler(move |_| page != PANE_PAGE),
     };
     let view = container.build(builder)?;
-    crate::wrapper::guard_drags(&view, move || testlog::event!("drag-refused", { "view": name }), takes);
+    crate::wrapper::guard_drags(
+        &view,
+        move || testlog::event!("drag-refused", { "view": name }),
+        move || testlog::event!("drag-over", { "view": name }),
+        takes,
+    );
     Ok(view)
 }
 ```

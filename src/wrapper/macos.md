@@ -316,7 +316,13 @@ on the bar and the terminals, but not text, and not on the pane; that is
 unchecked on a Mac.
 
 ```rust
-pub fn guard_drags(_view: &WebView, _on_refused: impl Fn() + 'static, _takes: Option<super::Drops>) {}
+pub fn guard_drags(
+    _view: &WebView,
+    _on_refused: impl Fn() + 'static,
+    _on_over: impl Fn() + 'static,
+    _takes: Option<super::Drops>,
+) {
+}
 ```
 
 ## Watching drops on a page
