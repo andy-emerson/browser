@@ -930,9 +930,10 @@ request's address, unwrapping the original request, its URL and its
 string (`download.rs`), which a resumed download hasn't got (T13: a
 resumed download's end, passed on to wry's download delegate, aborted
 the browser in wry's `download_did_finish`, twice). So the front piece
-passes on to wry only the end of a download wry can name (`wry_name`,
-wry's own precondition), and hears the end of any other, a resumed one,
-finished or failed, and reports it itself (`resumed_ended`).
+routes a download's end by its phase: the end of a resumed one, and of
+any wry can't name (`wry_name`, wry's own precondition), finished or
+failed, is heard and reported by the front piece itself (`ends_here`,
+`resumed_ended`), and only the rest is passed on to wry.
 
 Risks to check on the Mac, none verified:
 
@@ -1126,11 +1127,12 @@ gives none, the download is reported paused, and stays so (resuming
 needs the data). `resume` asks the view that started the download to go
 on from the data, and the new `WKDownload` takes the old one's place,
 with the same delegate (the front piece the entry holds), its progress
-followed, running as resumed; wry can't name it, so its end is the front
-piece's alone (`resumed_ended`). That a resumed download has no name for
-wry is T13's finding, not documented: in a test-hooks build with a test
-log the block logs `download-resumed` with the name `wry_name` finds
-(`null` as expected), so the Mac run sees it. A download whose view has
+followed, running as resumed, so its end is the front piece's alone
+(`ends_here`, `resumed_ended`), whether wry could name it or not. That a
+resumed download has no name for wry is T13's finding, not documented:
+in a test-hooks build with a test log the block logs `download-resumed`
+with the name `wry_name` finds (`null` as expected), so the Mac run sees
+it; were it named, its end would still not go to wry. A download whose view has
 gone since it paused can't be resumed: WebKit resumes a download through
 a view, and the old download's view is then none, so Resume does nothing
 (unchecked on a Mac). A number not
@@ -1258,8 +1260,33 @@ impl Downloads {
 pub const CAN_PAUSE: bool = true;
 ```
 
-`resumed_ended` takes the end of a download wry can't name, a resumed
-one, which the front piece never passes on to wry: if it is still
+`ends_here` says whether a download's end is the front piece's alone, and
+so never passed on to wry: it is, when the entry found by pointer is
+running as resumed, or when wry can't name the download (`wry_name`, wry's
+precondition). Its phase is what routes it, not wry's name alone: a
+resumed download is never wry's, nameable or not (DX-P1's premise, that
+no resumed `WKDownload` is nameable, is T13's finding, not documented),
+so its row can't be left Running by wry's end hook passing it over. And
+a download wry can't name never reaches wry, whatever its phase, since
+wry 0.57.1 unwraps that name. Anything else, the original download
+running as WebKit started it among them, and one no longer followed that
+wry can name, goes to wry as before.
+
+```rust
+impl Downloads {
+    fn ends_here(&self, download: &WKDownload) -> bool {
+        let resumed = self
+            .running
+            .borrow()
+            .iter()
+            .any(|r| std::ptr::eq(&*r.download, download) && matches!(r.phase, Phase::Resumed(_)));
+        resumed || wry_name(download).is_none()
+    }
+}
+```
+
+`resumed_ended` takes the end of a download whose end is the front
+piece's (`ends_here`), which the front piece never passes on to wry: if it is still
 followed and running (not just made paused by `interrupted`, its
 connection cut, with resume data), it is reported finished or failed
 (`end_state`) and no longer followed. One the user cancelled has already
@@ -1539,12 +1566,14 @@ wry's first, which gives the download wry's download delegate, and then
 the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
-passes it over. A download's end, finished or failed, is passed on to
-wry's download delegate only for a download wry can name (`wry_name`): a
-resumed one, which wry never saw and whose end wry 0.57.1 can't take (it
-unwraps the original request's address, which a resumed download hasn't
-got, and aborted the browser in T13), is ended here alone
-(`Downloads::resumed_ended`). Each of the two keeps the front piece
+passes it over. A download's end, finished or failed, is routed by its
+phase (`Downloads::ends_here`): a resumed one, which wry never saw, and
+any whose end wry 0.57.1 can't take (it unwraps the original request's
+address, which a resumed download hasn't got, and aborted the browser in
+T13), is ended here alone (`Downloads::resumed_ended`); every other is
+passed on to wry's download delegate. For a failure the route is read
+before `interrupted` runs, since that may change the phase: a resumed
+download cut off is made paused there, and its end is still not wry's. Each of the two keeps the front piece
 alive until the call is over (an autoreleased reference), since ending a
 download can drop the last other reference to it. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
@@ -1600,7 +1629,7 @@ define_class!(
         #[unsafe(method(downloadDidFinish:))]
         fn download_finished(&self, download: &WKDownload) {
             let _kept = Retained::autorelease_ptr(self.retain());
-            if wry_name(download).is_none() {
+            if self.ivars().downloads.ends_here(download) {
                 return self.ivars().downloads.resumed_ended(download, true);
             }
             let wry = self.ivars().download.borrow().clone();
@@ -1613,8 +1642,9 @@ define_class!(
         fn download_failed(&self, download: &WKDownload, error: &NSError, data: Option<&NSData>) {
             let _kept = Retained::autorelease_ptr(self.retain());
             let downloads = &self.ivars().downloads;
+            let ours = downloads.ends_here(download);
             downloads.interrupted(download, data);
-            if wry_name(download).is_none() {
+            if ours {
                 return downloads.resumed_ended(download, false);
             }
             let wry = self.ivars().download.borrow().clone();
