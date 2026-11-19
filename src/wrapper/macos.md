@@ -3382,12 +3382,18 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
 
 ## The menu bar
 
-A Mac app's keyboard commands are its menus' key equivalents: AppKit
-gives a ⌘ key to the main menu first, and the item it matches sends its
-action down the responder chain, to whichever view has the keyboard. With
-no main menu, ⌘C, ⌘V and ⌘Q did nothing (B40). wry expects one too: the
-parent view it puts each web view in hands the keys a web view passes up
-to the main menu (`performKeyEquivalent:`).
+A Mac app's keyboard commands are its menus' key equivalents. AppKit
+offers a key pressed with ⌘ to the window's views first
+(`performKeyEquivalent:`), and only if none takes it, to the main menu,
+whose matching item sends its action down the responder chain, to
+whichever view has the keyboard. Every view here is built as a child of
+the window (`build_as_child`), and wry's web view then refuses every key
+equivalent (its `performKeyEquivalent:` answers NO for a child view, a
+workaround of wry's for menu shortcuts), so the window hands each ⌘ key
+to the main menu. With no main menu, ⌘C, ⌘V and ⌘Q did nothing (B40).
+A side effect of wry's: a ⌘ key that a menu item takes never reaches the
+page as a key press; one no item takes goes on to the view as a normal
+key press.
 
 So the browser has the smallest menu bar a Mac app has, made with `muda`,
 Tauri's menu crate (trusted after M5's T10 review): an app
@@ -3401,8 +3407,12 @@ the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
 terminal's, or a dialog's text field, and each does what the action asks
 the way it does in any Mac app; WebKit turns `copy:` and `paste:` into
 the page's own `copy` and `paste` events, so the terminal's paste still
-goes through its check (D11, D36). An item whose action the first
-responder can't take is greyed by AppKit. Nothing here handles an action
+goes through its check (D11, D36). The items are always enabled: muda
+turns AppKit's automatic enabling off (`setAutoenablesItems(false)`), so
+nothing is ever greyed. An item with nothing to act on (Copy with
+nothing selected, say) does nothing, and AppKit beeps where no view in
+the chain takes the action.
+Nothing here handles an action
 itself, so no menu event ever reaches the browser, and nothing listens
 for one.
 
