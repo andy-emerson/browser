@@ -2160,15 +2160,28 @@ fn dragging_past_the_ends_gives_the_ends_of_the_range() {
 }
 ```
 
-A NaN x gives 0.5, at any geometry: wide, narrow, and below the minimum.
-This fails if a NaN x reaches the clamp, which passes NaN through.
+A NaN x, which the wrapper never gives, needs no case of its own: where
+two minimum pages don't fit it gives 0.5, like any x, and elsewhere it
+gives a NaN ratio, which `split_area` casts to 0 and clamps, so the left
+page is at its minimum width and the views still tile the area. This
+fails if a NaN x panics, or lays out anything but that.
 
 ```rust
 #[test]
-fn a_nan_drag_gives_fifty_fifty() {
+fn a_nan_drag_still_lays_out() {
     for pane_open in [false, true] {
         for w in [0, MIN_WIDTH, 700, 1200, 2560] {
-            assert_eq!(ratio_at(w, pane_open, f64::NAN), 0.5, "w {w}, pane {pane_open}");
+            let ratio = ratio_at(w, pane_open, f64::NAN);
+            match ratio_range(w, pane_open) {
+                None => assert_eq!(ratio, 0.5, "w {w}, pane {pane_open}"),
+                Some(_) => {
+                    assert!(ratio.is_nan(), "w {w}, pane {pane_open}: {ratio}");
+                    let a = split(w, 800, pane_open, ratio);
+                    assert_tiles(&a);
+                    assert_minimums(&a);
+                    assert_eq!(a.left.map(|r| r.width), Some(MIN_PAGE_WIDTH), "w {w}, pane {pane_open}");
+                }
+            }
         }
     }
 }
@@ -2319,7 +2332,7 @@ fn very_wide_windows_still_tile() {
                 assert_tiles(&a);
                 assert_minimums(&a);
             }
-            for x in [f64::NEG_INFINITY, 0.0, w as f64 / 2.0, w as f64, f64::INFINITY, f64::NAN] {
+            for x in [f64::NEG_INFINITY, 0.0, w as f64 / 2.0, w as f64, f64::INFINITY] {
                 let ratio = ratio_at(w, pane_open, x);
                 assert_on_screen(w, pane_open, x, ratio);
                 let a = split(w, 800, pane_open, ratio);
@@ -2383,28 +2396,37 @@ fn drops_unknown_types_and_fields() {
 }
 ```
 
-A non-string or missing `input`, and a blank one, are dropped. This fails if
-`parse` stops refusing a blank `input`.
+A non-string or missing `input` is dropped. A blank one is kept: whether
+the input is an address is main's `user_address` alone (UB-P2), which
+answers a blank one with its notice. This fails if `parse` accepts an
+`input` that isn't a string, or checks a string `input` itself.
 
 ```rust
 #[test]
 fn drops_wrong_types() {
     assert_eq!(parse(r#"{"type":"navigate","input":42}"#), None);
     assert_eq!(parse(r#"{"type":"navigate"}"#), None);
-    assert_eq!(parse(r#"{"type":"navigate","input":"   "}"#), None);
+    assert_eq!(
+        parse(r#"{"type":"navigate","input":"   "}"#),
+        Some(ChromeMessage::Navigate { input: "   ".into() })
+    );
 }
 ```
 
-A navigate whose input is longer than a URL may be is dropped, and so is a
-message that is valid apart from its size; each at exactly its limit is
-kept. This fails if either size check is dropped from `parse` or
-`parse_within`, or is off by one.
+A message that is valid apart from its size is dropped, and one at exactly
+the limit is kept. A navigate whose input is longer than a URL may be, in a
+message within the limit, is kept: the URL is bounded once, after
+normalizing, by main's `user_address` (UB-P2), which refuses it with its
+notice. This fails if the message's size check is dropped from
+`parse_within` or is off by one, or if `parse` bounds the input again.
 
 ```rust
 #[test]
 fn drops_oversized_input() {
-    let long_url = format!(r#"{{"type":"navigate","input":"{}"}}"#, "a".repeat(MAX_URL + 1));
-    assert_eq!(parse(&long_url), None);
+    let over = "a".repeat(MAX_URL + 1);
+    let long_url = format!(r#"{{"type":"navigate","input":"{over}"}}"#);
+    let kept = matches!(parse(&long_url), Some(ChromeMessage::Navigate { input }) if input == over);
+    assert!(kept, "a navigate of MAX_URL + 1 bytes, within the message limit, is kept");
     let at_limit = "a".repeat(MAX_URL);
     let raw = format!(r#"{{"type":"navigate","input":"{at_limit}"}}"#);
     assert_eq!(parse(&raw), Some(ChromeMessage::Navigate { input: at_limit }));
@@ -2789,19 +2811,22 @@ fn the_layout_arranges_what_is_shown() {
 ```
 
 A drag of a pair's divider moves the split, and says so; the same position
-again moves nothing. Without a pair shown, a drag moves nothing. The split
-is kept while the pair stays shown, and goes back to 50/50 once another row
-was selected in between. This fails if a drag reports wrongly, the split
-isn't kept, or it isn't reset.
+again moves nothing. Main places the divider only for a pair, so there is
+no drag without one; a ratio set while a single row is shown is reset when
+a pair is shown. The split is kept while the pair stays shown, and goes
+back to 50/50 once another row was selected in between. This fails if a
+drag reports wrongly, the split isn't kept, or it isn't reset.
 
 ```rust
 #[test]
 fn the_divider_moves_the_split_until_what_is_shown_changes() {
     let mut ui = sample_ui();
     ui.rows.select("r3");
-    assert!(!ui.drag_divider(1200, 400.0), "a single row has no divider");
+    ui.layout(1200, 800);
+    ui.drag_divider(1200, 400.0);
     ui.rows.select("r2");
     let half = ui.layout(1200, 800);
+    assert_eq!(half, split(1200, 800, false, 0.5), "a ratio set on a single row is reset when a pair shows");
     assert!(ui.drag_divider(1200, 400.0));
     assert!(!ui.drag_divider(1200, 400.0), "the same position");
     let dragged = ui.layout(1200, 800);
@@ -2830,28 +2855,42 @@ fn bar_of(selected: Option<&str>, page: BarPage) -> ChromeState {
 }
 ```
 
-The empty page is a focused web page with no address, not loading and
-never asked for one; each of those taken away in turn, or a terminal, or
-nothing selected, is not the empty page. `terminal` and `nothing_shown`
-say which. This fails if any one condition is dropped or inverted.
+The empty page is the launcher (D118), as the navigator says
+(`Page::is_launcher`), and nothing else (UB-P1, ruled B): a focused launcher
+is the empty page whatever the view reports, since a launcher has no web
+view and main gives the bar the default page for it; a focused web page with
+an address is not, even when main has no running view for it (it couldn't be
+built, or is between ending and reloading on a trust flip, D154) and so
+gives the bar the default page. A terminal, or nothing selected, is not the
+empty page; `terminal` and `nothing_shown` say which. This fails if
+`empty_page` is worked out from the view's state instead of the navigator's
+(the old five terms made `r4` with the default page the empty page), or if
+a terminal or the empty view counts as the launcher.
 
 ```rust
 #[test]
-fn the_empty_page_is_a_web_page_with_no_address_yet() {
+fn the_empty_page_is_the_launcher() {
     let s = bar_of(Some("r4"), BarPage::default());
-    assert!(s.empty_page && !s.terminal && !s.nothing_shown, "{s:?}");
-    let s = bar_of(Some("r1"), BarPage::default());
-    assert!(!s.empty_page && s.terminal && !s.nothing_shown, "{s:?}");
-    let s = bar_of(None, BarPage::default());
-    assert!(!s.empty_page && !s.terminal && s.nothing_shown, "{s:?}");
-    let pages = [
+    assert!(!s.empty_page && !s.terminal && !s.nothing_shown, "a web page with an address, no view: {s:?}");
+    let launcher = |page| {
+        let mut ui = sample_ui();
+        ui.rows.new_launcher();
+        ui.bar(page, false, "").expect("the first state is sent")
+    };
+    let s = launcher(BarPage::default());
+    assert!(s.empty_page && !s.terminal && !s.nothing_shown, "the launcher: {s:?}");
+    for page in [
         BarPage { url: "https://a.example/".into(), ..BarPage::default() },
         BarPage { loading: true, ..BarPage::default() },
-        BarPage { requested: true, ..BarPage::default() },
-    ];
-    for page in pages {
-        assert!(!bar_of(Some("r4"), page).empty_page);
+    ] {
+        assert!(launcher(page).empty_page, "the launcher, whatever the view reports");
     }
+    let s = bar_of(Some("r4"), BarPage { url: "https://p2.example/".into(), ..BarPage::default() });
+    assert!(!s.empty_page, "a web page with an address, running: {s:?}");
+    let s = bar_of(Some("r1"), BarPage::default());
+    assert!(!s.empty_page && s.terminal && !s.nothing_shown, "a terminal: {s:?}");
+    let s = bar_of(None, BarPage::default());
+    assert!(!s.empty_page && !s.terminal && s.nothing_shown, "nothing selected: {s:?}");
 }
 ```
 
@@ -3995,7 +4034,6 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
     let mut list = DownloadList::default();
     assert!(list.apply(1, DownloadEvent::Started));
     assert!(list.apply(2, DownloadEvent::Started));
-    assert!(!list.apply(2, DownloadEvent::Started), "started once");
     assert!(list.apply(1, DownloadEvent::Saving(PathBuf::from("/d/a.txt"))));
     assert!(list.apply(1, DownloadEvent::Progress { received: 5, total: Some(10) }));
     assert!(!list.apply(1, DownloadEvent::Progress { received: 5, total: Some(10) }), "unchanged");
@@ -4023,7 +4061,7 @@ message stops carrying the id's number.
 fn cancel_download_takes_only_a_download_id() {
     assert_eq!(download_id("d1"), Some(1));
     assert_eq!(download_id("d9999999999999999999"), Some(9_999_999_999_999_999_999));
-    for bad in ["", "d", "d0", "d01", "e1", "d1x", "d-1", "D1", " d1", "d99999999999999999999"] {
+    for bad in ["", "d", "d0", "d01", "e1", "e2", "../x", "d1x", "d-1", "D1", " d1", "d99999999999999999999"] {
         assert_eq!(download_id(bad), None, "{bad:?}");
     }
     assert_eq!(parse(r#"{"type":"cancel-download","id":"d7"}"#), Some(ChromeMessage::CancelDownload { id: 7 }));

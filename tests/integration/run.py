@@ -969,6 +969,45 @@ def scenario_popup_blank():
                     "/opener-check?name=noopener", "/report/noopener-open-null")
 
 
+def scenario_popup_empty():
+    """M5 T5, UB-P1's check, kept as the record of the engine's answer that
+    the ruling rests on: a page that asks for a new page with no address,
+    window.open() or window.open(''), on a click. WebKitGTK gives the
+    new-window handler an empty URL for both (wry passes the request's URI
+    as it is), so the new page's row is made with no address, and the
+    navigator reads it as the launcher (`Page::is_launcher`, UC1) while it
+    runs as a web page its opener can script, until its first commit
+    (about:blank) gives it an address. window.open('about:blank') is the
+    control: its URL is about:blank, and it is never a launcher.
+
+    This fails if WebKitGTK starts giving such a page an address (then a
+    born page is never a launcher, and UB-P1's risk is gone), or if a born
+    page stops being made as a new running row."""
+    for how, want in (("none", ""), ("empty", ""), ("blank", "about:blank")):
+        reset_server_log()
+        opener = f"https://public.test:8443/open-empty-{how}"
+        data = popup_rows_data(opener)
+        seen = {}
+
+        def drive(st):
+            t = select_opener_and_click(st, opener)
+            if t is None:
+                return
+            got = opened_or_refused(t)
+            if got and got["event"] == "pane":
+                seen["row"] = new_row([got])
+        log = steps_run(None, drive, data_dir=data)
+        ev = events(log)
+        label = f"popup empty ({how})"
+        row = seen.get("row")
+        check(f"{label}: control: the new page opens as a new running row after the opener's",
+              row is not None and [r for r, _, _ in row[0]][::2] == ["e2", "e4"] and len(row[0]) == 3
+              and row[2].get("running") is True, row)
+        asked = [e["detail"].get("url") for e in ev if e["event"] == "new-window"]
+        check(f"{label}: the engine gives the new-window handler the URL {want!r}", asked == [want], asked)
+        print(f"     (reported, not checked) {label}: the new row's page in the pane at first: {row and row[2]}")
+
+
 def visible_ids():
     """The ids of the windows the display shows now (menus included)."""
     return set(xdo("search", "--onlyvisible", "--name", "").split())
@@ -1593,6 +1632,74 @@ def scenario_typed_addresses():
           not any(x.startswith("/sub/file-") for x in p), p)
 
 
+def scenario_typed_address_bound():
+    """M5 T5, UB-P2: one place bounds and refuses a typed address. What the
+    bar sends is turned into the address to load (normalized) and only then
+    held to the length a URL may be (8 KiB, ui::MAX_URL), so a URL is never
+    kept or loaded over it, however short the text typed. Non-ASCII text in
+    a path is percent-encoded when normalized, six bytes for each
+    two-byte character, so text of about 4 KiB can make a URL of about
+    12 KiB. Each address goes through the bar's own message (the `bar`
+    step, which `ui::parse` reads as the bar's), with nothing selected
+    before the first, so all go to page e1.
+
+    - Control: text whose URL fits (about 6 KiB once encoded) loads, the
+      server is asked for it, and it is the page's saved address.
+    - Text of about 4 KiB whose URL is about 12 KiB is not an address: the
+      bar shows "Not an address", the server is never asked for it, and no
+      page keeps it (the saved navigator holds no URL over 8 KiB).
+    - Text over 8 KiB in a message within the message limit, and blank
+      text, get the same notice (they were dropped without one when parse
+      checked them; the bar never sends either).
+
+    Fails on master: the bound is on the text, so the 12 KiB URL is loaded
+    and kept, and the other two get no notice."""
+    reset_server_log()
+    data = WORK / f"bound-{time.time_ns()}"
+    fits = "public.test:8443/ub-p2-fits-" + "\u00e9" * 1000
+    long = "public.test:8443/ub-p2-long-" + "\u00e9" * 2100
+    MAX_URL = 8 * 1024  # ui::MAX_URL
+    over = "a" * (MAX_URL + 1)
+    out = {}
+
+    def outcome(t, what):
+        return logged(lambda e: (e["event"] == "address" and e["detail"]["notice"])
+                      or (e["event"] == "page-load" and not e["detail"]["started"]), what, after=t)
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        t = st.send("bar", {"type": "navigate", "input": fits})
+        out["fits"] = outcome(t, "the fitting address loaded or refused")
+        for key, text in [("long", long), ("over", over), ("blank", "   ")]:
+            t = st.send("bar", {"type": "navigate", "input": text})
+            out[key] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"]
+                              or (e["event"] == "page-load" and not e["detail"]["started"] and "ub-p2-long" in e["detail"]["url"]),
+                              f"the {key} address refused (or loaded)", after=t)
+    steps_run(None, drive, data_dir=data)
+    p = paths()
+    label = "typed address bound"
+    enc = len(("https://" + long).encode()) + 4 * 2100  # each é: 2 bytes as UTF-8, 6 as %C3%A9
+    check(f"{label}: control: the long text is under 8 KiB, its URL over it ({len(long.encode())} -> about {enc} bytes)",
+          len(long.encode()) <= MAX_URL < enc, (len(long.encode()), enc))
+    f = out.get("fits")
+    check(f"{label}: control: an address whose URL fits (about 6 KiB) loads, the server asked for it",
+          bool(f) and f["event"] == "page-load" and any(x.startswith("/ub-p2-fits-") for x in p),
+          (f and f["detail"], [x[:40] for x in p]))
+    for key, what in [("long", "text of about 4 KiB whose URL is about 12 KiB"),
+                      ("over", f"text of {MAX_URL + 1} bytes"), ("blank", "blank text")]:
+        e = out.get(key)
+        check(f"{label}: {what} is not an address: the bar shows the notice",
+              bool(e) and e["event"] == "address" and e["detail"]["notice"].startswith("Not an address"),
+              e and {k: (v[:60] if isinstance(v, str) else v) for k, v in e["detail"].items()})
+    check(f"{label}: the server is never asked for the 12 KiB URL", not any(x.startswith("/ub-p2-long-") for x in p),
+          [x[:40] for x in p])
+    saved = saved_page_urls(data)
+    check(f"{label}: no page keeps a URL over 8 KiB; the page keeps the address that fitted",
+          len(saved) == 1 and all(len(u.encode()) <= MAX_URL for u in saved) and "/ub-p2-fits-" in saved[0],
+          [(u[:40], len(u)) for u in saved])
+
+
 def red_share(wid):
     """The share of a 5 x 5 grid of points in the middle of the content view
     that show red, read from the screen."""
@@ -1959,6 +2066,59 @@ def type_address(wid, text):
     click_field(wid)
     xdo("type", "--delay", "15", text)  # --delay: input pacing, not a wait
     xdo("key", "Return")
+
+
+def scenario_blank_field():
+    """M5 T5, UB-P7 (ruled A: a committed about:blank is shown, as WebKit
+    reports it): the address field opens with what it displays. A page
+    (/nav) sends itself to about:blank; once that has committed the bar
+    shows about:blank, and a real click on the field opens it holding
+    about:blank, so Return at once sends it as typed. The policy allows a
+    typed about:blank (WebKit's to judge, D20), so the page loads it again,
+    as the user's navigation, as Return on a shown address does in other
+    browsers. A control then types
+    an address in the same field, and its message arrives: the bar's
+    messages reach the browser in the order they are sent, so a message
+    for about:blank, if sent, comes before it, with no wait on a time.
+
+    Fails on master: the bar blanks about:blank when the field opens, so
+    the field the display showed about:blank in opens empty, and Return
+    sends nothing."""
+    reset_server_log()
+    out = {}
+    start = "https://public.test:8443/nav?to=about%3Ablank"
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        out["shown"] = bar_shows("about:blank")
+        if not out["shown"]:
+            return
+        t = out["t"] = time.time()
+        click_field(wid)
+        xdo("key", "Return")
+        out["again"] = logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] is True
+                              and e["detail"]["url"] == "about:blank", "about:blank loaded again", after=t)
+        type_address(wid, "public.test:8443/p7-after")
+        out["after"] = logged(lambda e: e["event"] == "chrome-message" and "p7-after" in e["detail"]["message"],
+                              "the control address typed after", after=t)
+    log = steps_run(start, drive)
+    ev = events(log)
+    label = "blank field"
+    check(f"{label}: control: the page went to about:blank, and the bar shows it (WebKit reports it)",
+          bool(out.get("shown")) and commits(log, lambda u: u == "about:blank") != [],
+          (bool(out.get("shown")), commits(log, lambda u: True)))
+    t = out.get("t")
+    navs = [e["detail"]["message"] for e in ev if t and e["t"] >= t and e["event"] == "chrome-message"
+            and e["detail"]["message"].startswith("Navigate")]
+    check(f"{label}: control: the address typed after reaches the browser", bool(out.get("after")), navs)
+    check(f"{label}: the field opens with what it displays: Return in it sends about:blank, before the control",
+          bool(out.get("after")) and len(navs) >= 2 and step_message({"type": "navigate", "input": "about:blank"})(navs[0])
+          and "p7-after" in navs[1], navs)
+    again = out.get("again")
+    check(f"{label}: Return on the committed about:blank loads it again, as the user's navigation",
+          bool(again) and again["detail"].get("user") is True, again and again["detail"])
 
 
 def scenario_attacks():
@@ -9724,6 +9884,107 @@ def scenario_downloads():
           (list(rcwd.iterdir()), [str(x) for x in rhome.rglob("refused*")]))
 
 
+def scenario_download_buttons():
+    """M5 T5, UB-P8 (the Human's rule, D121's: buttons in our interface
+    don't appear and disappear), on Linux. Each item in the downloads list
+    has its Cancel button for as long as it is listed: shown while it runs,
+    and still shown once it has ended (finished or failed), where it is
+    disabled: a real click on it sends nothing. Pause and Resume, which
+    Linux never has (D101), are never made, so they can't appear either.
+
+    Three downloads, the list open (a real click): A and B held part way
+    (/dl/slow with their own gates), C cut off (failed). The bar's elements
+    are read with A and B running, and again once A has finished. Then A's
+    Cancel and C's are clicked, and then B's, which is enabled: the bar's
+    messages reach the browser in the order they are sent, so B's
+    cancel-download arriving with none for A or C before it shows that the
+    clicks on A's and C's sent nothing, with no wait on a time.
+
+    Fails on master: an ended item's Cancel is hidden, and every item has
+    Pause and Resume, hidden."""
+    reset_server_log()
+    DL_SEEN.clear()
+    home, folder = downloads_home()
+    out = {"button": {}}
+
+    def running(name, t):
+        return dl_latest(lambda i: i.get("name") == name and i.get("state") == "running"
+                         and isinstance(i.get("received"), int) and i["received"] > 0, f"{name} running", after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        out["opened"] = open_list(st, wid, "the empty view", out["button"])
+        a = running("p8-a.bin", st.send("bar", {"type": "navigate", "input": dl_url(
+            "slow", "p8-a.bin", SLOW, "A", first=SLOW_FIRST, gate="p8-a")}))
+        b = running("p8-b.bin", st.send("bar", {"type": "navigate", "input": dl_url(
+            "slow", "p8-b.bin", SLOW, "B", first=SLOW_FIRST, gate="p8-b")}))
+        c = download(st, dl_url("broken", "p8-c.bin", 100000, "C", first=20000), "a download cut off", end=("failed",))
+        if not (a and b and c):
+            return
+        out["ids"] = ids = {"a": a.get("id"), "b": b.get("id"), "c": c.get("id")}
+        out["running"] = bar_items_live(st, "A and B running, C failed")
+        t = time.time()
+        direct_get("https://public.test:8443/dl/release?gate=p8-a")
+        out["a-end"] = dl_latest(lambda i: i.get("id") == ids["a"] and i.get("state") == "finished",
+                                 "A finished", after=t)
+        out["ended"] = items = bar_items_live(st, "A finished, B running, C failed")
+        shown = {k: (items or {}).get(f"cancel-{ids[k]}") for k in ids}
+        if not (shown["b"] and shown["b"][1] is True):
+            return
+        t = out["clicked"] = time.time()
+        out["ended-clicked"] = []
+        for k in ("a", "c"):
+            if shown[k] and shown[k][1] is True:
+                click_rect(wid, shown[k][0])
+                out["ended-clicked"].append(k)
+        click_rect(wid, shown["b"][0])
+        out["b-msg"] = logged(lambda e: e["event"] == "chrome-message"
+                              and step_message({"type": "cancel-download", "id": ids["b"]})(e["detail"]["message"]),
+                              "B's cancel-download, from its Cancel clicked last", after=t)
+        out["b-end"] = dl_latest(lambda i: i.get("id") == ids["b"] and i.get("state") == "cancelled",
+                                 "B cancelled", after=t)
+
+    try:
+        log = steps_run(None, drive, extra={"HOME": str(home)})
+    finally:
+        for g in ("p8-a", "p8-b"):
+            try:
+                direct_get(f"https://public.test:8443/dl/release?gate={g}")
+            except Exception:
+                pass
+    ev = events(log)
+    label = "download buttons"
+    ids = out.get("ids") or {}
+    check(f"{label}: control: the list opened by a real click, and the three downloads started",
+          out.get("opened") is not None and len(ids) == 3, (out.get("opened"), ids))
+    run, end = out.get("running") or {}, out.get("ended") or {}
+    for k, what in [("a", "A (running)"), ("b", "B (running)")]:
+        r = run.get(f"cancel-{ids.get(k)}")
+        check(f"{label}: control: {what} has its Cancel, shown", bool(r) and r[1] is True, r)
+    made = sorted(u for items in (run, end) for u in items
+                  if isinstance(u, str) and (u.startswith("pause-") or u.startswith("resume-")))
+    check(f"{label}: Linux has no Pause or Resume (D101): none is made for any item, running or ended",
+          bool(run) and bool(end) and made == [], made)
+    check(f"{label}: control: A finished", bool(out.get("a-end")), out.get("a-end"))
+    for k, what in [("a", "A, finished"), ("c", "C, failed"), ("b", "B, still running")]:
+        r = end.get(f"cancel-{ids.get(k)}")
+        check(f"{label}: {what}, still has its Cancel, shown (it doesn't disappear)", bool(r) and r[1] is True, r)
+    clicked = out.get("clicked")
+    sent = [e["detail"]["message"] for e in ev if clicked and e["t"] >= clicked and e["event"] == "chrome-message"
+            and e["detail"]["message"].startswith("CancelDownload")]
+    b_msg = out.get("b-msg")
+    check(f"{label}: control: a real click on B's Cancel (enabled) sends its cancel-download, and B is cancelled",
+          bool(b_msg) and bool(out.get("b-end")), (sent, out.get("b-end")))
+    check(f"{label}: a real click on an ended item's Cancel (A finished, C failed) sends nothing: it is disabled",
+          out.get("ended-clicked") == ["a", "c"] and bool(b_msg) and len(sent) >= 1 and step_message({"type": "cancel-download", "id": ids.get("b")})(sent[0])
+          and not any(f'"{ids.get(k)}"' in m for m in sent for k in ("a", "c")), (out.get("ended-clicked"), sent))
+    final = [i for i in dl_items(dl_states(ev)[-1] if dl_states(ev) else None) if i.get("id") in (ids.get("a"), ids.get("c"))]
+    check(f"{label}: A stays finished and C failed", sorted(i.get("state") for i in final) == ["failed", "finished"],
+          final)
+
+
 # ------------------------------------------------------------------ M4, T5
 
 NP_FIRST, NP_TYPED = "http://localhost:8080/np-first", "http://localhost:8080/np-typed"
@@ -12607,6 +12868,7 @@ SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
     "downloads": scenario_downloads,
+    "download-buttons": scenario_download_buttons,
     "anchoring": scenario_anchoring,
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
@@ -12638,6 +12900,9 @@ SCENARIOS = {
     "popups": scenario_popups_and_fullscreen,
     "popup-signin": scenario_popup_signin,
     "popup-blank": scenario_popup_blank,
+    "popup-empty": scenario_popup_empty,
+    "typed-address-bound": scenario_typed_address_bound,
+    "blank-field": scenario_blank_field,
     "popup-menu": scenario_popup_menu,
     "dialogs": scenario_dialogs,
     "dialog-reload": scenario_dialog_reload,
