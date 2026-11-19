@@ -5823,8 +5823,8 @@ def focused_page_run(kind):
         wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=t)
         screenshot(f"t9-{kind}-right-focused")
         msg = type_and_wait(wid, T9_TYPED_R.split("//")[1])
-        if watch:
-            watch.ended()
+        if watch and watch.ended():
+            seen["shell_ended"] = time.time()  # seen before the left click, the next step
         # Nothing may load in the left page: the left click no sooner than
         # 2.5 s from the Return (54ff932: 2.5 s), counted from the bar's
         # message, which the Return sends.
@@ -5900,8 +5900,15 @@ def scenario_focused_page():
             opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and ok and e["t"] >= t_typed_r]
             check(f"{label}: control: the terminal's shell was running when the address was typed",
                   w.at(t_typed_r) is True, w.states[:1])
-            check(f"{label}: typing over the terminal ends its shell (D42)",
-                  ok and w.at(t_typed_r + 1.5) is False, [s for t, s in w.states if t >= t_typed_r][:3])
+            # The drive waits for the shell's end (its pidfd) before the left
+            # click, so the end is placed by events, not by a span: after the
+            # typed address (the control above) and before the left click,
+            # the run's next step, long before the quit (B23: a fixed 1.5 s
+            # from the address failed under load).
+            ended = r.get("shell_ended")
+            check(f"{label}: typing over the terminal ends its shell (D42), before the next step (the left click)",
+                  ok and ended is not None and t_typed_r < ended < t_left,
+                  (ended, [s for t, s in w.states if t >= t_typed_r][:3]))
             check(f"{label}: ... its view is dropped and a web page's view takes its place",
                   stopped is not None and {"entry": "e3", "kind": "page"} in opened, (stopped, opened))
             check(f"{label}: ... in the same place, the right of the pair",
@@ -6338,8 +6345,40 @@ def scenario_pane_ui_refresh():
 
         def redraws(n, after):
             # The pane redraws when it is sent a new state (the title timer).
-            wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
+            # Returns the wait's value: true once the redraws are seen, None
+            # if they never come (a failed check).
+            return wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
                        f"{n} redraws of the pane", alive=CURRENT.get("proc"))
+
+        def settled(label, p, row, below):
+            """Waits for the pane to have handled the drag at the pointer's
+            place `p` (over `row`, in its lower half if `below`): its drop
+            marker is the line at that edge of the row. WebKit and GTK may
+            not have handled the pointer's last moves (B45, found in T19):
+            GTK's drag source sends the destination a motion only from an
+            idle, and only once the destination has answered the one before
+            (gtkdnd.c, gtk_drag_update_idle), and a release drops at the
+            last motion sent, throwing away any still pending
+            (gtk_drag_end); and WebKitGTK's drop target ignores motions
+            while it fetches the drag's data, then enters the drag at (0, 0)
+            (DropTargetGtk3.cpp; gtkdnd.c gives a position only with a
+            drop). So the pane is asked; while its marker isn't there, the
+            pointer moves by a pixel within the same half row (a fresh
+            motion) and it is asked again after the next redraw. Returns
+            whether the marker was seen there; the usual wait's length
+            ends the asking, as the redraws never stop (the title timer)."""
+            end, nudge = time.monotonic() + WAIT, 0
+            while time.monotonic() < end:
+                r = rects(label) or {}
+                box = (r.get(f"row {row}") or (None,))[0]
+                mark = r.get("div#marker")
+                if box and mark and mark[1] and mark[0][1] == (box[1] + box[3] if below else box[1]) - 1:
+                    return True
+                nudge = 1 - nudge
+                xdo("mousemove", str(p[0]), str(p[1] + nudge))
+                if not redraws(1, time.time()):
+                    return False
+            return False
 
         def user_msg(after, what):
             # The pane's next message from the user's drag (not the scripted move).
@@ -6368,6 +6407,7 @@ def scenario_pane_ui_refresh():
             glide(mid, dst)
             redraws(2, time.time())  # over e2's lower half, through two redraws
             redraws(3, seen["t"]["a"])  # and through three since the drag began
+            settled("a-settled", dst, "e2", True)  # the pane has the pointer there: the drop goes there
         seen["t"]["a-drop"] = time.time()
         release_and_end(since)
         # After the drop's message, two redraws: a drop marker the redraws
@@ -6390,12 +6430,9 @@ def scenario_pane_ui_refresh():
         seen["t"]["b"] = time.time()
         since = press(g)
         glide((g[0], g[1] + 20), over)
-        # The marker shows once the pane has handled the drag over e6: asked
-        # again after each redraw until it does (if it never does, the
-        # control below fails once the wait ends).
-        t = time.time()
-        while not shown_in_pane(rects("b-held"), "div#marker") and redraws(1, t):
-            t = time.time()
+        # The marker shows once the pane has handled the drag over e6
+        # (settled); if it never does, the control below fails.
+        settled("b-held", over, "e6", True)
         screenshot("t10-refresh-b-held")
         off = (bo[0] + 700, bo[1] + 500)
         glide(over, off)
@@ -6413,7 +6450,13 @@ def scenario_pane_ui_refresh():
         g, dst = at("c", "grip e4"), at("c", "row e8", 0.5, 0.2)
         if g and dst:
             seen["t"]["c"] = time.time()
-            drag(*g, *dst, start=PANE_DRAG_START)
+            # A drag as `drag` makes one, with the release once the pane has
+            # the pointer above e8 (settled).
+            path = [(g[0] + (dst[0] - g[0]) * i // 20, g[1] + (dst[1] - g[1]) * i // 20) for i in range(1, 21)]
+            began = press_and_begin(*g, path, PANE_DRAG_START)
+            if began:
+                settled("c-held", dst, "e8", False)
+            release_and_end(began)
             user_msg(seen["t"]["c"], "the message of drag C")
             redraws(2, time.time())
             watch_on(seen["t"]["c"], 5.0)  # 54ff932: C at 14.5 s or later, c-after at 19.5 s
@@ -7476,7 +7519,10 @@ def fullscreen_run(mode):
             seen["fs_again"] = windows_over(wid, seen["t_again"], 2.0)[1]  # 54ff932: 2 s after the click
         seen["t_leave"] = time.time()
         if mode == "exit":
-            hit = wait_server(lambda p: p == "/report/fs-exit", "the page's exitFullscreen()")
+            # The page leaves by its own exitFullscreen() on the key x, sent
+            # once the display has been read in full screen.
+            xdo("key", "x")
+            hit = wait_server(lambda p: p == "/report/fs-exit", "the page's exitFullscreen()", after=seen["t_leave"])
             seen["t_leave"] = hit["t"] if hit else time.time()
         else:
             xdo("key", "Escape")
@@ -11289,19 +11335,40 @@ DOCUMENT_FILTER = "/ub-unlisted.$document\n"
 
 def page_load_outcome(st, url):
     """Opens `url` in the focused page with the bar's navigate, as if typed,
-    and waits for the load to finish or fail. Returns ("loaded" or
+    and waits for the load to commit or fail. Returns ("loaded" or
     "failed", whether the server was asked for the address's path), or
-    (None, None)."""
+    (None, None).
+
+    Only events that belong to this load count. WebKit's loads overlap: a
+    failed load is followed by WebKit's own error page, which the next
+    navigation cancels, and that cancel is a main-frame failure too; and a
+    finished load is reported with the view's address when the report is
+    made (wry), which may already be the typed one, before its own load has
+    done anything (both seen under load, B45). So the load starts with the
+    browser's judgement of this address (`navigation`, Allow); it failed if
+    the main frame fails after that, and it loaded if a load commits at this
+    address (`page-load` started) and then finishes. (Whether the commit is
+    marked as the user's isn't asked: the cancelled error page's failure
+    can end that mark before this load commits, seen once, reported with
+    T19.)"""
     msg = handled(st, "bar", {"type": "navigate", "input": url})
     if not msg:
         return None, None
     path = url.split(":8443", 1)[1]
+    nav = logged(lambda e: e["event"] == "navigation" and e["detail"]["url"] == url
+                 and e["detail"]["decision"] == "Allow", f"the browser to allow {url}", after=msg["t"])
+    if not nav:
+        return None, None
     end = logged(lambda e: e["event"] == "main-load-failed"
-                 or (e["event"] == "page-load" and not e["detail"]["started"] and path in e["detail"]["url"]),
-                 f"the load of {url} to finish or fail", after=msg["t"])
+                 or (e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["url"] == url),
+                 f"the load of {url} to commit or fail", after=nav["t"])
     if not end:
         return None, None
-    return ("failed" if end["event"] == "main-load-failed" else "loaded"), path in paths()
+    if end["event"] == "main-load-failed":
+        return "failed", path in paths()
+    done = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == url,
+                  f"the load of {url} to finish", after=end["t"])
+    return ("loaded" if done else None), path in paths()
 
 
 def scenario_blocklists_document():
@@ -12631,7 +12698,12 @@ def scenario_list_updates_relaunch():
     runs for launch with both due; each list is asked once, with run 1's
     validators; the page loaded at start is blocked by the kept rules
     while the new list downloads (no gap at launch); once released, the
-    new set is installed and the next load blocks its new entry."""
+    new set is installed and the next load blocks its new entry. Both
+    lists changed in run 3 (EasyPrivacy by a comment), as on the Mac in
+    M4's step 111. Run 4, a relaunch a day after run 3 (six days on): the
+    check that run 3's round recorded outlives the relaunch, so the check
+    runs for launch with nothing due, and nothing is asked (on the Mac, a
+    relaunch after such a round found both due)."""
     reset_server_log()
     label = "list updates relaunch"
     name = f"lr-{time.time_ns()}"
@@ -12658,6 +12730,7 @@ def scenario_list_updates_relaunch():
         check(f"{label}: ... and nothing is asked", got2 == [], got2)
 
         write_list(name, "easylist.txt", EASYLIST + SECOND_FILTER, hold=True)
+        write_list(name, "easyprivacy.txt", EASYPRIVACY + "! changed for run 3\n")
 
         def drive3(st):
             try:
@@ -12691,6 +12764,16 @@ def scenario_list_updates_relaunch():
         check(f"{label}: ... once it arrives, the new set is installed, and the next load blocks its new entry",
               bool(r.get("installed3")) and blocked_ok(r.get("r3b"), blocked=LISTED | {"second"}),
               (r.get("installed3"), r.get("r3b")))
+
+        def drive4(st):
+            r["u4"] = ListDrive(st).update("launch", 0, "a relaunch a day after run 3's round")
+            watch_on(started(), 3.0)  # a request the launch might make
+        t4 = time.time()
+        steps_run(None, drive4, data_dir=data, extra={**base, "UB_TEST_LISTS_CLOCK": str(6 * DAY)})
+        got4 = asked_between(name, t4)
+        check(f"{label}: a relaunch a day after an update round: the lists' check runs for launch, with nothing due",
+              bool(r.get("installed3")) and bool(r.get("u4")) and r["u4"]["due"] == [], r.get("u4"))
+        check(f"{label}: ... and nothing is asked", got4 == [], got4)
         no_real_requests(real, label)
 
 

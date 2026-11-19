@@ -119,9 +119,11 @@ document.getElementById('b').addEventListener('click', () => {
     # /report/fs-key?k=&in=. ?mode=keep: the page tries to keep full screen:
     # it cancels Esc (keydown, keyup and keypress, capturing, preventDefault
     # and stopImmediatePropagation) and asks for full screen again whenever
-    # it leaves it, and on each Esc. ?mode=exit: 8 s after entering full
-    # screen the page leaves it itself (document.exitFullscreen()), reporting
-    # /report/fs-exit. The page shows a large word (PAGE) and no text about
+    # it leaves it, and on each Esc. ?mode=exit: on the key x, while in full
+    # screen, the page leaves it itself (document.exitFullscreen()), reporting
+    # /report/fs-exit; the harness presses x once it has read the display in
+    # full screen (it was an 8 s timer, which under load could end full
+    # screen before the harness had read it: B24's "page fills" failure). The page shows a large word (PAGE) and no text about
     # Esc, so any text about Esc on the display can only be the browser's.
     "/fullscreen-keys": """<!doctype html><title>fullscreen keys</title>
 <style>html, body { margin: 0; height: 100%; background: #fff; }
@@ -143,16 +145,16 @@ document.getElementById('b').addEventListener('click', () => { report('fs-click'
 document.addEventListener('fullscreenchange', () => {
   state();
   if (keep && !document.fullscreenElement) ask();
-  if (mode === 'exit' && document.fullscreenElement) setTimeout(() => {
-    report('fs-exit');
-    document.exitFullscreen();
-  }, 8000);
 });
 document.addEventListener('fullscreenerror', () => report('fs-error'));
 for (const type of ['keydown', 'keyup', 'keypress']) {
   addEventListener(type, (e) => {
     if (e.key !== 'Escape') {
       if (type === 'keydown') report('fs-key?k=' + encodeURIComponent(e.key) + '&in=' + (document.fullscreenElement ? 1 : 0));
+      if (type === 'keydown' && mode === 'exit' && e.key === 'x' && document.fullscreenElement) {
+        report('fs-exit');
+        document.exitFullscreen();
+      }
       return;
     }
     if (type === 'keydown') report('fs-esc?in=' + (document.fullscreenElement ? 1 : 0));
