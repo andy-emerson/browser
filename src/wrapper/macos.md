@@ -2303,7 +2303,8 @@ The panel holds its view's dialogs in the order they were asked; the
 first is shown, and the rest wait behind it (a page that asks again
 before it is answered, or a sign-in box while a prompt shows), and the
 page view's gesture recognizers it has turned off for as long as it is
-over the page (`held`, below). `Shown` is the shown dialog's controls:
+over the page (`held`, below), and the page view's pointer tracking it
+has taken off (`tracking`, below). `Shown` is the shown dialog's controls:
 the box that holds them, and its fields, read when it is answered.
 
 ```rust
@@ -2318,6 +2319,7 @@ struct PanelIvars {
     queue: RefCell<std::collections::VecDeque<Asked>>,
     shown: RefCell<Option<Shown>>,
     held: RefCell<Vec<Retained<NSGestureRecognizer>>>,
+    tracking: RefCell<Vec<Retained<AnyObject>>>,
 }
 ```
 
@@ -2367,11 +2369,15 @@ the box, take the keys and swallow every other event:
   is registered for, so every drag the page could take stops at the
   panel, and refuses it: no operation as it enters and moves, and no drop
   (`prepareForDragOperation:`). The registration goes with the panel.
-- What the panel can't swallow: WebKit follows the pointer over the page
-  with a tracking area of its own, whose events AppKit sends straight to
-  the page's view, not through the views over it, so the page may still
-  see the pointer move (`mousemove`) and change the cursor while a dialog
-  shows. Unchecked on a Mac; the manual check notes it.
+- WebKit follows the pointer over the page with a tracking area of its
+  own (an `NSTrackingArea` on the page's view), whose events AppKit sends
+  straight to the area's owner, not through the views over it, so the
+  page saw the pointer move (`mousemove`) and changed the cursor while a
+  dialog showed (B58; T13: mousemove went from 4 to 6 under a box). So
+  while the panel is over its page, the page view's tracking areas that
+  follow the pointer are taken off it (`hold_tracking`, with the
+  gestures), and those it took off are put back when the panel goes
+  (`release_tracking`).
 - OK and Cancel are buttons whose target is the panel.
 
 The field that has the keyboard changes with a press (`hitTest:` is
@@ -2415,6 +2421,7 @@ define_class!(
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
             self.hold_gestures();
+            self.hold_tracking();
             self.setNeedsDisplay(true);
             unsafe { msg_send![super(self), hitTest: point] }
         }
@@ -2564,13 +2571,19 @@ view's gestures.
 ```rust
 impl DialogPanel {
     fn new(mtm: MainThreadMarker, webview: &NSView) -> Retained<DialogPanel> {
-        let ivars = PanelIvars { queue: RefCell::default(), shown: RefCell::new(None), held: RefCell::default() };
+        let ivars = PanelIvars {
+            queue: RefCell::default(),
+            shown: RefCell::new(None),
+            held: RefCell::default(),
+            tracking: RefCell::default(),
+        };
         let panel = mtm.alloc::<DialogPanel>().set_ivars(ivars);
         let panel: Retained<DialogPanel> = unsafe { msg_send![super(panel), initWithFrame: webview.bounds()] };
         panel.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         panel.registerForDraggedTypes(&webview.registeredDraggedTypes());
         webview.addSubview(&panel);
         panel.hold_gestures();
+        panel.hold_tracking();
         panel
     }
 }
@@ -2829,8 +2842,8 @@ fn hold_key_up() {
 }
 ```
 
-`close` takes the panel off its view, with the page's gestures given back
-(`release_gestures`), and gives the keyboard back to the page if the
+`close` takes the panel off its view, with the page's gestures and pointer
+tracking given back (`release_gestures`, `release_tracking`), and gives the keyboard back to the page if the
 panel had it (`focused`, read before anything was taken down). A panel
 already off its view is left as it is: a check at run time that it has
 a `superview`, though `settle` is only asked of a panel on its view.
@@ -2841,6 +2854,7 @@ impl DialogPanel {
         let Some(page) = (unsafe { self.superview() }) else { return };
         let window = self.window();
         self.release_gestures(&page);
+        self.release_tracking(&page);
         self.removeFromSuperview();
         if let (true, Some(window)) = (focused, window) {
             let to: &NSResponder = &page;
@@ -2881,6 +2895,57 @@ impl DialogPanel {
             let on_page = attached.iter().any(|g| std::ptr::eq(&*g, &*recognizer));
             if on_page && !recognizer.isEnabled() {
                 recognizer.setEnabled(true);
+            }
+        }
+    }
+}
+```
+
+`hold_tracking` takes off the page's view each of its tracking areas
+that follows the pointer (one whose options hold mouse moves, entering
+and leaving, or cursor updates: `NSTrackingMouseMoved`,
+`NSTrackingMouseEnteredAndExited`, `NSTrackingCursorUpdate`), and keeps
+it in `tracking`. It is asked when the panel is made and at each press,
+as `hold_gestures` is, so an area WebKit puts back meanwhile is taken
+off again. `release_tracking` puts back each area it took off, unless
+the view has a tracking area with the same owner by then (WebKit made a
+new one in its place, which is left as it is, so the page isn't followed
+twice). The areas are AppKit's objects, read and changed through
+NSView's public `trackingAreas`, `removeTrackingArea:` and
+`addTrackingArea:`. Unchecked on a Mac: that WebKit's tracking is all in
+areas of the page's own view (WebKit's source shows one, owned by an
+object of its own that hands the events to the page); that taking it off
+and putting it back leaves WebKit following the pointer as before; and
+that the cursor over the panel is then AppKit's arrow.
+
+```rust
+const TRACKS_POINTER: usize = 0x01 | 0x02 | 0x04;
+
+impl DialogPanel {
+    fn hold_tracking(&self) {
+        let Some(page) = (unsafe { self.superview() }) else { return };
+        let areas: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![&*page, trackingAreas] };
+        let follow: Vec<Retained<AnyObject>> = areas
+            .iter()
+            .filter(|a| {
+                let options: usize = unsafe { msg_send![&**a, options] };
+                options & TRACKS_POINTER != 0
+            })
+            .collect();
+        let mut tracking = self.ivars().tracking.borrow_mut();
+        for area in follow {
+            let _: () = unsafe { msg_send![&*page, removeTrackingArea: &*area] };
+            tracking.push(area);
+        }
+    }
+
+    fn release_tracking(&self, page: &NSView) {
+        let owner = |a: &AnyObject| -> *const AnyObject { unsafe { msg_send![a, owner] } };
+        for area in self.ivars().tracking.take() {
+            let areas: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![page, trackingAreas] };
+            let replaced = areas.iter().any(|a| owner(&*a) == owner(&*area));
+            if !replaced {
+                let _: () = unsafe { msg_send![page, addTrackingArea: &*area] };
             }
         }
     }
