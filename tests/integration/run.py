@@ -1189,6 +1189,93 @@ def scenario_dialogs():
                signed_in)
 
 
+DR_MID, DR_EDGE = (600, 420), (100, 120)  # a full-width page's middle (where the alert is drawn) and its corner
+
+
+def scenario_dialog_reload():
+    """M5 T7, for T17 (dialogs end when you navigate; D159's intent, the
+    Human, 2026-11-19): on Linux, Reload while the page's alert is showing.
+    WebKitGTK draws the alert itself, over the page, while the page's
+    script waits in `alert()`. On macOS the reload waited behind the alert
+    until it was answered. The claim checked here is the one T17 makes for
+    every system: the navigation never waits behind a dialog. Reload, sent
+    with the alert unanswered, commits and loads the page again, and the
+    alert is gone. If it fails because the reload doesn't come, the
+    scenario then answers the alert (Return) and reports whether the
+    reload came after that: the reload waited behind the alert, as on
+    macOS.
+
+    One page row (e2: e1, /dialogs?kind=alert, one colour, which shows an
+    alert on a click). The alert is seen on the screen (the page's middle
+    unlike its corner) and the page's click reached the server first."""
+    reset_server_log()
+    data = WORK / f"dialog-reload-{time.time_ns()}"
+    url = "https://public.test:8443/dialogs?kind=alert"
+    write_rows(data, [("e2", ("e1", url, "page"), None)])
+    seen = {}
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not sel or not wid or not logged(loaded("e1"), "the page to load", after=sel["t"]):
+            return
+        points = [DR_MID, DR_EDGE]
+        seen["before"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
+                               "the page drawn (one colour)")
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        xdo("mousemove", "--window", wid, *map(str, DR_EDGE))
+        if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=alert"), "the page's click", after=t):
+            return
+        seen["during"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] != v[1],
+                               "the alert drawn over the page")
+        screenshot("dialog-reload-alert")
+        if not seen["during"] or seen["during"][0] == seen["during"][1]:
+            return
+        t = seen["t"] = time.time()
+        if not handled(st, "bar", {"type": "reload"}):
+            return
+        seen["reloaded"] = logged(loaded("e1"), "the page loaded again, the alert unanswered", after=t)
+        if seen["reloaded"]:
+            seen["after"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
+                                  "the alert gone, the page drawn again")
+            return
+        screenshot("dialog-reload-waiting")
+        seen["still"] = window_pixels(wid, points)
+        seen["answered"] = time.time()
+        xdo("key", "Return")
+        seen["late"] = logged(loaded("e1"), "the page loaded again, once the alert was answered",
+                              after=seen["answered"])
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    during = seen.get("during") or [None, None]
+    after = seen.get("after") or [None, None]
+    srv = server_log()
+    label = "dialog reload"
+    check(f"{label}: control: the page was drawn, one colour", seen.get("before") == [GREEN, GREEN],
+          seen.get("before"))
+    check(f"{label}: control: the alert was drawn over the page (its middle unlike its corner)",
+          during[0] is not None and during[0] != during[1], during)
+    check(f"{label}: control: Reload reached the browser with the alert showing", t is not None, seen)
+    commits = [e["t"] for e in ev if t and e["event"] == "page-load" and e["detail"]["started"]
+               and e["detail"]["entry"] == "e1" and e["t"] >= t]
+    answered = seen.get("answered")
+    check(f"{label}: Reload under an alert doesn't wait behind it: the page commits again before the alert is "
+          "answered", bool(commits) and (answered is None or commits[0] < answered),
+          (commits, answered))
+    check(f"{label}: ... and loads again, with the alert gone (the page one colour again)",
+          bool(seen.get("reloaded")) and after == [GREEN, GREEN], (seen.get("reloaded"), after))
+    asked = [e["t"] for e in srv if t and e["path"] == "/dialogs?kind=alert" and e["t"] >= t]
+    reports = [e["path"] for e in srv if t and e["path"].startswith("/report/dialog?") and e["t"] >= t]
+    print(f"     (reported, not checked) after Reload: the page asked for again at "
+          f"{[round(a - t, 2) for a in asked] if t else None} s, the commits at "
+          f"{[round(c - t, 2) for c in commits] if t else None} s; the alert answered by the scenario at "
+          f"{round(answered - t, 2) if answered and t else None} s (None: not needed); the screen while waiting "
+          f"{seen.get('still')}; the reload after the answer {'came' if seen.get('late') else 'did not come'}"
+          f"{'' if answered else ' (not reached)'}; the alert's own report {reports}")
+
+
 # ------------------------------------------- requests (D9, D20, D60; B11)
 
 LAN_IP = "192.168.77.1"
@@ -5211,6 +5298,25 @@ def scenario_outside_drops():
               "leaves it as it was)", n0 is not None and loads_of(entry, n0, None) == [dropped_url]
               and opened_as(entry, a) == ["launcher", "page"], (loads_of(entry, n0, None) if n0 else None,
                                                                  opened_as(entry, a)))
+    # M5 T7 (M4's mutation gap at linux.md's `drag_finish`): a drop a
+    # launcher takes is reported to the program it came from as taken
+    # (GTK's drag-finish with success), as for any drop a program accepts:
+    # the source sees it end with the copy it offered (dropEffect copy).
+    # Telling it the drop failed would show "none", as for the drops our
+    # trusted views refuse (above). Each drop here opened a page in the
+    # launcher's row (checked above). Only the drags from the native
+    # source (the file, the files, the folder) tell the two apart: with
+    # the drop reported failed (M4's mutant, applied by hand, M5 T7), they
+    # ended "none", while the two dragged from the source's web page (the
+    # link, the address) still ended "copy", as WebKit reports its own
+    # drag's end. Those two are kept as what a page sees.
+    for view, kind in [("launcher", "native"), ("launcher-many", "natives"), ("launcher-link", "served"),
+                       ("launcher-address", "address"), ("launcher-folder", "folder"),
+                       ("launcher-from-page", "native")]:
+        check(f"T7: the source is told the {kind} drop the {view} took succeeded (dropEffect copy)",
+              effects.get((view, kind)) == "copy", effects)
+    print(f"     (reported, not checked) the source's dropEffect for the drops the launcher refused after reading "
+          f"them (text, js, long): {[e for (v, _), e in effects.items() if v == 'launcher-refused']}")
     # The launcher's page never sees a drag (test-hooks listener, above).
     hook = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped" and e["detail"]["page"] == "/launcher.html"]
     n_launchers = len([e for e in ev if e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher"])
@@ -9194,6 +9300,7 @@ def clean_name(n):
 
 
 SLOW = 1 << 20  # a slow download's size
+NAME_MAX = 255 - len(".wkdownload")  # the longest download name kept (src/wrapper/mod.md, MAX_NAME)
 SLOW_FIRST = 1 << 18  # what it sends before its gate
 
 
@@ -9214,7 +9321,11 @@ def scenario_downloads():
     data folder holds names a download; the files stay. With no Downloads
     folder set, or one set that doesn't exist, a download goes to a newly
     created $HOME/Downloads (D112). Pause and resume are macOS-only and in
-    the manual check."""
+    the manual check. M5 T7 (M4's mutation gaps): a name of exactly the
+    longest kept is kept whole, and longer ones are cut to exactly that
+    length; the third name the browser numbers is "(2)"; a download with no
+    size given shows no total, and one sent with `Content-Encoding:
+    identity` shows its length."""
     reset_server_log()
     DL_SEEN.clear()
     home, folder = downloads_home()
@@ -9237,6 +9348,22 @@ def scenario_downloads():
     long = [("L" * 300 + ".txt", "L1", {}, ".txt"),
             ("\u3042" * 100 + ".txt", "L2", {"star": "1"}, ".txt"),
             ("N" * 300, "L3", {}, "")]
+    # M5 T7 (the mutation gaps of M4's report). The longest name kept is
+    # NAME_MAX bytes (255 less ".wkdownload", which WebKitGTK adds while it
+    # writes: src/wrapper/mod.md, MAX_NAME): a name of exactly that many is
+    # kept whole, and one a byte longer is cut to exactly that many. A
+    # limit set lower (the surviving mutant made it 23 bytes) cuts the
+    # first; one set higher keeps the second whole. Then a download whose
+    # response gives no size (no Content-Length): it has no total, and
+    # ends finished, whole; a total read from the missing length (0, which
+    # WebKit gives for "not said") would show a total of 0. And one sent
+    # with `Content-Encoding: identity`, its bytes as they are: its total
+    # is its length, as with no encoding (taking `identity` for an encoding
+    # would hide it).
+    edge = [("E" * (NAME_MAX - 4) + ".txt", "X1", {}, "kept"),
+            ("O" * (NAME_MAX - 3) + ".txt", "X2", {}, "cut"),
+            ("unsized.txt", "X3", {"length": "none"}, "unsized"),
+            ("plain-identity.txt", "X4", {"encoding": "identity"}, "identity")]
 
     def drive(st):
         wid = window_id()
@@ -9260,6 +9387,10 @@ def scenario_downloads():
         # 3b. Over-long names.
         for name, fill, q, _ in long:
             out["items"][fill] = download(st, dl_url("file", name, 2000, fill, **q), f"a name of {len(name.encode())} bytes",
+                                          end=("finished", "failed"))
+        # 3c. A name at the limit and one over it; no size given; identity.
+        for name, fill, q, what in edge:
+            out["items"][fill] = download(st, dl_url("file", name, 7000, fill, **q), f"the download {what!r}",
                                           end=("finished", "failed"))
         # 4. Progress: caught part way, then let go.
         t = st.send("bar", {"type": "navigate", "input": dl_url("slow", "slow.bin", SLOW, "S", first=SLOW_FIRST,
@@ -9379,8 +9510,8 @@ def scenario_downloads():
         for i in dl_items(d):
             if i.get("id") not in started:
                 started.append(i.get("id"))
-    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + len(long) + 6}), newest first",
-          len(started) == 3 + len(hostile) + len(long) + 6 and [i.get("id") for i in items] == started[::-1],
+    check(f"{label}: the list holds this run's downloads (all {3 + len(hostile) + len(long) + len(edge) + 6}), newest first",
+          len(started) == 3 + len(hostile) + len(long) + len(edge) + 6 and [i.get("id") for i in items] == started[::-1],
           ([i.get("name") for i in items], started))
     part = out.get("part") or {}
     check(f"{label}: progress: a running download shows bytes received part way, of its total",
@@ -9414,6 +9545,12 @@ def scenario_downloads():
     check(f"{label}: a name that isn't a plain file name ('..', '.', empty) is saved as 'download', numbered (D123)",
           len(named) == 3 and len(set(named)) == 3
           and all(isinstance(n, str) and re.fullmatch(r"download( \(\d+\))?", n) for n in named), named)
+    # M5 T7: the browser's own numbering (`numbered`, for a name it
+    # replaced), as wry numbers: the first free of the name, then (1), (2),
+    # in turn. The third is the one that needs the count to go up from (1):
+    # a count that went down gave "download (0)".
+    check(f"{label}: ... numbered in turn: the third of the same name is 'download (2)' (after 'download', "
+          "'download (1)')", named == ["download", "download (1)", "download (2)"], named)
     # The run's XDG_RUNTIME_DIR (WORK/run) is left out: it holds sockets and
     # the document portal's FUSE mount (run/doc), which can't be stat'ed
     # once the portal has gone, and no download is written there.
@@ -9435,6 +9572,36 @@ def scenario_downloads():
               f" before it is cut at a whole character and ends with '…'",
               isinstance(n, str) and n.endswith(ext) and isinstance(cut, str) and cut.endswith("…")
               and stem.startswith(cut[:-1]) and len(cut) > 1, n)
+
+    # M5 T7: a name at the limit, one over it (NAME_MAX), no size given,
+    # Content-Encoding: identity.
+    for name, fill, q, what in edge:
+        it = out["items"].get(fill) or {}
+        check(f"{label}: the download {what!r} ends finished, saved whole in the folder",
+              it.get("state") == "finished" and under(it.get("path"), folder)
+              and file_text(it.get("path")) == dl_body(fill, 7000), it)
+    kept, cut = out["items"].get("X1") or {}, out["items"].get("X2") or {}
+    check(f"{label}: a name of exactly {NAME_MAX} bytes (the longest kept, D136) is kept whole",
+          kept.get("name") == edge[0][0] and Path(kept.get("path") or "/").name == edge[0][0], kept.get("name"))
+    n = cut.get("name")
+    check(f"{label}: a name of {NAME_MAX + 1} bytes is cut to exactly {NAME_MAX} (the extension kept, the rest "
+          "marked with '…')", n == "O" * (NAME_MAX - len("….txt".encode())) + "….txt"
+          and len(n.encode()) == NAME_MAX, (n, len(n.encode()) if isinstance(n, str) else None))
+    for fill, ext in (("L1", ".txt"), ("L3", "")):
+        n = (out["items"].get(fill) or {}).get("name")
+        check(f"{label}: an over-long name ({fill}, all one-byte characters) is cut to exactly {NAME_MAX} bytes, "
+              "the longest allowed", isinstance(n, str) and len(n.encode()) == NAME_MAX,
+              (n, len(n.encode()) if isinstance(n, str) else None))
+    for fill, what in (("X3", "no size given (no Content-Length)"), ("X4", "Content-Encoding: identity")):
+        it = out["items"].get(fill) or {}
+        # Its states once bytes have come: the first, from before the
+        # response's first bytes, has no total for any download.
+        shown = [i.get("total") for d in lists for i in dl_items(d) if it.get("id") and i.get("id") == it.get("id")
+                 and (i.get("received") or 0) > 0]
+        want = None if fill == "X3" else 7000
+        check(f"{label}: a download with {what} shows {'no total' if want is None else 'its length as its total'} "
+              f"once its bytes come, and every byte received", shown != [] and all(t == want for t in shown)
+              and it.get("received") == 7000, (sorted(set(map(str, shown))), it.get("received")))
 
     # Cancel and failure.
     cid = out.get("cancel-id")
@@ -12203,6 +12370,7 @@ SCENARIOS = {
     "popup-blank": scenario_popup_blank,
     "popup-menu": scenario_popup_menu,
     "dialogs": scenario_dialogs,
+    "dialog-reload": scenario_dialog_reload,
     "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,

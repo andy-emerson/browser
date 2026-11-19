@@ -1,0 +1,133 @@
+# The wrapper: tests
+
+The tests of the wrapper's download names that need no window: how long a
+name may be (`MAX_NAME`, D136), how a name too long is cut (`fitted`), and
+how a name already taken is numbered in a folder (`numbered`). Everything
+else in the wrapper is tested through the integration suite
+(`tests/integration/run.py`), and so are these through the engine: the
+`downloads` scenario saves names at and over the limit, and three of the
+same name, through WebKit. These tests are the body of the `tests` module
+inside `wrapper`, so `super::*` is the wrapper, private items included.
+
+They were written for M4's mutation gaps (M5 T7): mutants of these three
+that no test noticed. Each test says which.
+
+```rust
+use super::*;
+```
+
+## How long a name may be
+
+A file name may be 255 bytes, and WebKitGTK writes a download under its
+name with `.wkdownload` added until it ends, so the longest name given is
+244 bytes. A name of exactly that many is kept whole: a limit set lower
+cuts it (the mutant that made it `255 / ".wkdownload".len()`, 23 bytes,
+did), and the test then fails.
+
+```rust
+#[test]
+fn a_name_of_exactly_the_longest_length_is_kept_whole() {
+    let name = format!("{}.txt", "E".repeat(240));
+    assert_eq!(name.len(), 244);
+    assert_eq!(fitted(&name, "", &name), name);
+}
+```
+
+A name a byte longer is cut to exactly the longest length: its extension
+kept, the part before it cut and marked with "…". A limit set higher
+keeps it longer than WebKitGTK can write; one set lower cuts it shorter
+than it need be. Either fails here.
+
+```rust
+#[test]
+fn a_name_one_byte_too_long_is_cut_to_exactly_the_longest_length() {
+    let name = format!("{}.txt", "O".repeat(241));
+    assert_eq!(name.len(), 245);
+    let cut = fitted(&name, "", &name);
+    assert_eq!(cut, format!("{}….txt", "O".repeat(237)));
+    assert_eq!(cut.len(), 244);
+}
+```
+
+A suggested name of 255 bytes, the most a file system takes, is too long
+here (the `.wkdownload` WebKitGTK adds wouldn't fit), and is cut the same
+way to 244.
+
+```rust
+#[test]
+fn a_name_of_255_bytes_is_cut_to_the_longest_length() {
+    let name = format!("{}.txt", "M".repeat(251));
+    assert_eq!(name.len(), 255);
+    let cut = fitted(&name, "", &name);
+    assert_eq!(cut, format!("{}….txt", "M".repeat(237)));
+    assert_eq!(cut.len(), 244);
+}
+```
+
+A number added to a name at the limit makes it too long, so the name is
+cut to make room for the number, and the whole is still exactly the
+longest length.
+
+```rust
+#[test]
+fn a_numbered_name_at_the_limit_is_cut_to_make_room_for_its_number() {
+    let name = format!("{}.txt", "E".repeat(240));
+    let numbered = fitted(&name, " (2)", &format!("{} (2).txt", "E".repeat(240)));
+    assert_eq!(numbered, format!("{}… (2).txt", "E".repeat(233)));
+    assert_eq!(numbered.len(), 244);
+}
+```
+
+## Numbering a name already taken
+
+Each test has a folder of its own, made empty under the system's
+temporary folder and removed at the end, holding the files named.
+
+```rust
+struct Folder(PathBuf);
+
+impl Folder {
+    fn with(test: &str, files: &[&str]) -> Folder {
+        let path = std::env::temp_dir().join(format!("ub-wrapper-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        for f in files {
+            std::fs::write(path.join(f), b"there already\n").unwrap();
+        }
+        Folder(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+```
+
+A name no file has is kept, and a name taken gets "(1)" before its first
+dot, as wry numbers.
+
+```rust
+#[test]
+fn a_free_name_is_kept_and_a_taken_one_numbered_from_1() {
+    let empty = Folder::with("free", &[]);
+    assert_eq!(numbered(&empty.0, OsStr::new("same.txt")), empty.0.join("same.txt"));
+    let one = Folder::with("taken", &["same.txt"]);
+    assert_eq!(numbered(&one.0, OsStr::new("same.txt")), one.0.join("same (1).txt"));
+}
+```
+
+The third of the same name, with the name and its "(1)" both taken, is
+"(2)": the count goes up. The mutant that made it go down (`n -= 1`)
+gave "(0)", and no test had two files already named alike.
+
+```rust
+#[test]
+fn the_third_of_the_same_name_is_numbered_2() {
+    let two = Folder::with("third", &["same.txt", "same (1).txt"]);
+    assert_eq!(numbered(&two.0, OsStr::new("same.txt")), two.0.join("same (2).txt"));
+    let three = Folder::with("fourth", &["download", "download (1)", "download (2)"]);
+    assert_eq!(numbered(&three.0, OsStr::new("download")), three.0.join("download (3)"));
+}
+```
