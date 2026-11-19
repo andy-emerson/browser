@@ -50,8 +50,9 @@ if [ "${1:-}" = --integration ]; then
   [ $# -ge 2 ] || die "--integration needs a SCENARIO list (\"\" for main's unit tests only)"
   scenarios=$2; shift 2
   files="-f tangled/main.rs -f tangled/wrapper/*.rs -e tangled/wrapper/macos.rs -e tangled/wrapper/unix.rs"
-  # main's unit tests (the binary's), then the scenarios.
-  opts="--cargo-test-arg=--bins --cargo-test-arg=--test=mutants_integration"
+  # main's unit tests (the binary's), then the scenarios. The `--` is as in
+  # the library mode below; mutants_integration ignores its arguments.
+  opts="--cargo-test-arg=--bins --cargo-test-arg=--test=mutants_integration --cargo-test-arg=--"
   # The dev profile's debug information stays, whatever the caller's
   # environment says: tests/test_hooks.rs, which run.py runs, finds the
   # plain binary's fields by their names in it.
