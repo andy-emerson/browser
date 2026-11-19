@@ -715,7 +715,7 @@ and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, with the address that failed (so a test
 can tell which load it was, since WebKit's loads overlap), and ends the mark of the user's navigation
-in the navigator (`ui.md`). The platform also gives the view the anchoring
+that failed, by that address, in the navigator (`ViewNavigator::failed`, `ui.md`). The platform also gives the view the anchoring
 script, in an isolated world (below). Last, clicks on the view are
 reported.
 
@@ -749,7 +749,7 @@ pub fn build_content_view(
         move |url| allowed(&menu, url),
         move |url: &str| {
             testlog::event!("main-load-failed", { "entry": failed.key.page, "url": url });
-            nav.borrow_mut().cancel();
+            nav.borrow_mut().failed(url);
         },
     )?;
     report_clicks(&view, to);

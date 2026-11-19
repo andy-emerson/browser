@@ -312,8 +312,9 @@ new view's own hook on a fresh context the view doesn't use. Read from
 wry's source; no scenario downloads from a new page.
 
 wry reports a load only when it commits and when it finishes, not when it
-fails (which includes a load the user stopped); then the mark of the
-user's navigation ends (`ui.md`). WebKitGTK's `load-failed` signal reports
+fails (which includes a load the user stopped, and one a newer
+navigation ended); then the mark of the user's navigation that failed
+ends (`ui.md`). WebKitGTK's `load-failed` signal reports
 it, for the main frame only, so there is no frame load to filter out. The
 handler returns `false`, which leaves the failure to WebKit's own handling
 (its error page) as before.

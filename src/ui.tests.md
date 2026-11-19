@@ -3190,7 +3190,7 @@ fn a_dropped_address_refuses_only_the_next_navigation_to_it() {
     assert!(n.refuses_drop("https://a.example/"), "not used up by the other navigation");
     assert!(!n.refuses_drop("https://a.example/"), "used up by its refusal");
     n.dropped("file:///tmp/a.html");
-    n.user_started();
+    n.user_started(None);
     assert!(!n.refuses_drop("file:///tmp/a.html"), "ended by the user's navigation");
     n.dropped("file:///tmp/a.html");
     n.pressed();
@@ -3209,23 +3209,64 @@ fn a_commit_is_the_users_when_marked_or_first() {
     let mut n = ViewNavigator::default();
     assert!(n.commit("https://a.example/"), "the first commit");
     assert!(!n.commit("https://b.example/"), "a page's own commit");
-    n.user_started();
+    n.user_started(Some("https://c.example/"));
     assert!(n.commit("https://c.example/"), "the user's commit");
+    n.user_started(None);
+    n.user_started(Some("https://e.example/"));
+    assert!(n.commit("https://redirected.example/"), "the user's commit, at another address");
     assert!(!n.commit("https://d.example/"), "the mark was used up");
 }
 ```
 
-A stopped or failed load clears the mark, so the page's next commit isn't
-taken as the user's. This fails if `cancel` leaves the mark.
+The user's stop clears every mark, so the page's next commit isn't taken
+as the user's. This fails if `cancel` leaves a mark.
 
 ```rust
 #[test]
 fn cancel_clears_the_mark() {
     let mut n = ViewNavigator::default();
     n.commit("https://a.example/");
-    n.user_started();
+    n.user_started(Some("https://b.example/"));
+    n.user_started(None);
     n.cancel();
     assert!(!n.commit("https://b.example/"));
+}
+```
+
+A failed load ends only its own mark: the one with its address, written in
+any form the parser reads as the same, or else one with no address. The
+superseded load's failure (the user typed `/slow`, then `/red`) leaves the
+mark of `/red`, whose commit is then the user's. A failure at an address no
+mark has, with only addressed marks, is a load the user didn't start, and
+ends nothing. This fails if a failure ends another load's mark, or doesn't
+end its own.
+
+```rust
+#[test]
+fn a_failure_ends_only_its_own_loads_mark() {
+    let mut n = ViewNavigator::default();
+    n.commit("https://a.example/");
+    n.user_started(Some("https://a.example/slow"));
+    n.user_started(Some("https://a.example/red"));
+    n.failed("https://A.example/slow");
+    assert!(n.commit("https://a.example/red"), "the superseded load's failure left the newer mark");
+
+    n.user_started(Some("https://a.example/red"));
+    n.failed("https://a.example/elsewhere");
+    assert!(n.commit("https://a.example/red"), "a failure at another address leaves the mark");
+
+    n.user_started(Some("https://a.example/one"));
+    n.failed("https://a.example/one");
+    assert!(!n.commit("https://a.example/page"), "its own failure ends the mark");
+
+    n.user_started(Some("https://a.example/two"));
+    n.user_started(None);
+    n.failed("https://a.example/back");
+    assert!(n.commit("https://a.example/two"), "a failure with no mark of its address ends one with none");
+
+    n.user_started(None);
+    n.failed("https://a.example/back");
+    assert!(!n.commit("https://a.example/page"), "back's failure ends back's mark");
 }
 ```
 

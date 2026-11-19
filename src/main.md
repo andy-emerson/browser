@@ -942,8 +942,9 @@ impl Browser {
 
 Back, forward and reload are the user's own actions, so `user_load` marks
 each in the page's navigator before the view makes the call it is given,
-and the commit saves the navigator like any other navigation the user
-started (D58). `stop_load` clears the user's mark and
+with no address, since the engine chooses it, and the commit saves the
+navigator like any other navigation the user started (D58). `stop_load`
+clears the user's marks and
 stops the load in the engine. The engine reports the page loading until
 the stopped load has finished, as for any load: until then it may still
 give the stopped address as its URL, which `shown_url` would otherwise
@@ -953,7 +954,7 @@ take for the page's own change (D8).
 impl Browser {
     fn user_load(&self, load: fn(&WebView) -> wry::Result<()>) {
         let Some(page) = self.focused_view() else { return };
-        page.nav.borrow_mut().user_started();
+        page.nav.borrow_mut().user_started(None);
         let _ = load(&page.view);
     }
 
@@ -1636,7 +1637,7 @@ impl Maker {
             testlog::event!("new-window-refused", { "entry": opener, "url": url });
             return NewWindowResponse::Deny;
         };
-        nav.borrow_mut().user_started();
+        nav.borrow_mut().user_started(Some(&url));
         let response = wrapper::created(&view);
         self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, store });
         let _ = self.proxy.send_event(AppEvent::Born);
@@ -1726,7 +1727,7 @@ commit saves the navigator (D58).
 impl Browser {
     fn load_user(&mut self, id: &str, url: &str) {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.nav.borrow_mut().user_started();
+        page.nav.borrow_mut().user_started(Some(url));
         let _ = wrapper::load_url(&page.view, url);
     }
 }

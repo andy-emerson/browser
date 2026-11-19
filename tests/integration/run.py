@@ -3858,6 +3858,62 @@ def scenario_user_navigation_saves():
           okb and FIRST in after_back, after_back[-1:])
 
 
+def scenario_user_mark_superseded():
+    """The user's mark belongs to its load (D58; ui.md, "The user's
+    navigation"). On a page that has committed once (so the next commit is
+    not the view's first, which is always the user's), the user types /slow
+    (a response that takes 2 s), and, once the server has its request,
+    types an address that redirects to /red. WebKit ends the /slow load,
+    and reports it failed: that failure is the superseded load's, so it
+    must not end the mark of the load that replaced it. /red then commits
+    as the user's (`user: true`), and the navigator is saved at that commit
+    (D58): the file holds /red, with no further action of the user's.
+    Typing saves the address typed (`Rows::typed`), so the redirect is what
+    makes the commit's save visible: only that save writes /red."""
+    data = WORK / f"user-mark-{time.time_ns()}"
+    FIRST, SLOW, RED = ("http://localhost:8080/commit-first", "http://localhost:8080/slow",
+                        "http://localhost:8080/red")
+    reset_server_log()
+    s = {}
+
+    def commit(url, after):
+        return logged(lambda e: e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["url"] == url,
+                      f"{url} to commit", after=after)
+
+    def drive(st):
+        if not commit(FIRST, st.send("bar", {"type": "navigate", "input": "localhost:8080/commit-first"})):
+            return
+        t = st.send("bar", {"type": "navigate", "input": "localhost:8080/slow"})
+        if not wait_server(lambda p: p == "/slow", "the server to have /slow's request", after=t):
+            return
+        t = s["red typed"] = st.send("bar", {"type": "navigate", "input": "localhost:8080/redirect?to=/red"})
+        c = s["red"] = commit(RED, t)
+        if not c:
+            return
+        s["failed"] = logged(is_event("main-load-failed", entry="e1", url=SLOW), "/slow's load to be reported failed",
+                             after=t)
+        # Read each time the data folder changes (the save renames a new
+        # file over the old), until it holds /red or the wait fails.
+        s["file"] = wait_until(lambda: next((p.get("url") for p in nav_pages(read_nav(data) or {})
+                                             if p.get("id") == "e1" and p.get("url") == RED), None),
+                               "the navigator file to hold /red", files=(data,), alive=CURRENT.get("proc"))
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    red = s.get("red")
+    failed = s.get("failed")
+    check("user mark: control: /slow's load was ended by the next and reported failed, before /red committed",
+          bool(failed and red) and failed["t"] <= red["t"], (failed, red and red["t"]))
+    after = [e["detail"]["message"] for e in ev if e["event"] in ("chrome-message", "pane-message")
+             and s.get("red typed") and e["t"] >= s["red typed"] and e["detail"]["message"] != "Ready"]
+    check("user mark: control: after the redirect to /red was typed, the user did nothing more (the exit step is "
+          "no message, and the bar's Ready is the bar's own)", len(after) == 1 and "redirect" in after[0], after)
+    check("a typed address that supersedes a slow one commits as the user's (the superseded load's failure "
+          "doesn't end its mark)", bool(red) and red["detail"]["user"] is True, red and red["detail"])
+    check("... and the navigator is saved at that commit: the file holds the address committed",
+          s.get("file") == RED, read_nav(data))
+
+
 def descendants(pid):
     """The processes under `pid`, from /proc's lists of children."""
     todo, seen = [pid], []
@@ -13705,6 +13761,7 @@ SCENARIOS = {
     "notices": scenario_notices,
     "test-hooks": scenario_test_hooks,
     "user-navigation-saves": scenario_user_navigation_saves,
+    "user-mark-superseded": scenario_user_mark_superseded,
     "signals": scenario_signals,
     "signal-at-startup": scenario_signal_at_startup,
     "navigation-state": scenario_navigation_state,
