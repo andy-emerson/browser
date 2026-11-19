@@ -715,8 +715,46 @@ else ask();
 #                 anc-settled comes two frames after its transitionend;
 #   wheel         nothing changes; on the release of /hold/<run>-measure the
 #                 page reports its state (anc-measure).
+# M5 T3 (the Human, 2026-11-19: pointer anchoring over what is clickable,
+# our own scroll anchoring otherwise):
+#   ask-insert-top the 300 px block goes in at the very top of the body, on
+#                 the release: with down=<N> (below) the page is scrolled
+#                 past it, so the block comes in above the viewport, above
+#                 the element at the top of the view (#lead);
+#   ask-insert-twice the same insertion twice: on the release of act, then
+#                 (after its anc-settled, what=first) on the release of
+#                 act2, with anc-settled again (what=<mode>);
+#   ask-swap-insert on the release the button is replaced by a link of the
+#                 same size in the same place (#swap, to anc-nav, as
+#                 ask-swap); anc-settled (what=swap) two frames later; then
+#                 on the release of /hold/<run>-act2 the block goes into
+#                 #slot, above it, and anc-settled again (what=<mode>).
+# And two more parameters of the query:
+#   down=<N>      a spacer N px tall (#down) goes in at the top of the body
+#                 before the page is built, and at load (before anc-ready)
+#                 the page scrolls itself to N: everything is where it is in
+#                 the unscrolled page on screen (#lead at the view's top, #b
+#                 at 250..370 px in the viewport), with the page scrolled
+#                 away from its top;
+#   kind=<k>      #b is, instead of the button, built before the page is
+#                 (the Human's list of clickable things, 2026-11-19, and
+#                 some that aren't): link (an a href, to anc-nav), inlink
+#                 (a span#b inside an a href), input, select, textarea,
+#                 label, summary (in an open details), details (open, the
+#                 pointer on its content), img, video, audio (controls),
+#                 canvas, svg (empty), role (a div with role=button),
+#                 tabindex (a div with tabindex=0), onclick (a div with an
+#                 onclick attribute), editable (a div, contenteditable);
+#                 plain ones: p (a paragraph), aname (an a without href);
+#                 margin (#b is a 10 px wide div at the left, so the
+#                 pointer's spot, x 900, is on the page's body, nothing but
+#                 the page: its mouseover there is anc-over). With any kind
+#                 a click on a link isn't followed (the page cancels it), so
+#                 the probe can run after.
 # Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
-# the viewport, getBoundingClientRect>&sy=<scrollY>&...:
+# the viewport, getBoundingClientRect>&sy=<scrollY>&lt=<the top of #lead,
+# the 150 px space at the top of the page (with down=, the element at the
+# top of the view): what the reader sees first>&...:
 #   anc-ready     once loaded (after the load event);
 #   anc-over      the button's first mouseover, measured before the page
 #                 changes anything, with the pointer's cx, cy (clientX, Y);
@@ -798,10 +836,11 @@ const q = new URLSearchParams(location.search);
 const again = window.ancAgain === true;
 const mode = again ? (q.get('then') || '') : (q.get('mode') || ''), run = q.get('run') || '';
 const sfx = again ? '2' : '';
+const down = Number(q.get('down') || 0), kind = q.get('kind') || '';
 const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
   gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
   json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys,
-  efp: Document.prototype.elementFromPoint };
+  efp: Document.prototype.elementFromPoint, scrollTo: window.scrollTo.bind(window) };
 const traps = {}, installed = [];
 const hit = (n) => { traps[n] = (traps[n] || 0) + 1; };
 const owner = (o, p) => { while (o && !Object.prototype.hasOwnProperty.call(o, p)) o = Object.getPrototypeOf(o); return o; };
@@ -850,8 +889,10 @@ const shown = () => btn() || document.getElementById('swap');
 const top = () => shown() ? Math.round(F.gbcr.call(shown()).top * 100) / 100 : '';
 const panel = () => document.getElementById('panel');
 const pt = () => panel() ? { pt: stGet.call(panel()) } : {};
+const lead = () => document.getElementById('lead');
+const lt = () => lead() ? Math.round(F.gbcr.call(lead()).top * 100) / 100 : '';
 const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
-  ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
+  lt: lt(), ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
 const frames = (f) => F.raf(() => F.raf(f));
 const hold = (name) => F.fetch('/hold/' + run + '-' + name + sfx).then((r) => r.text());
 // A frame's document whose whole body is a link to anc-nav (target=_top),
@@ -915,6 +956,30 @@ const change = () => {
     a.appendChild(b);
   } else if (mode === 'ask-pagescroll') {
     window.scrollBy({ top: 300, left: 0, behavior: 'instant' });
+  } else if (mode === 'ask-insert-top') {
+    document.body.insertBefore(block(), document.body.firstChild);
+  } else if (mode === 'ask-insert-twice') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    frames(() => {
+      report('settled', { what: 'first' });
+      hold('act2').then(() => {
+        document.body.insertBefore(block(), document.body.firstChild);
+        frames(() => report('settled', { what: mode }));
+      });
+    });
+    return;
+  } else if (mode === 'ask-swap-insert') {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
+    btn().replaceWith(a);
+    frames(() => {
+      report('settled', { what: 'swap' });
+      hold('act2').then(() => {
+        document.getElementById('slot').appendChild(block());
+        frames(() => report('settled', { what: mode }));
+      });
+    });
+    return;
   } else if (mode === 'ask-grow') {
     const banner = document.getElementById('banner');
     banner.style.transition = 'height 0.3s linear';
@@ -944,7 +1009,8 @@ const probe = () => {
   const fw = F.gopn(f.contentWindow);
   f.remove();
   const d = dom();
-  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0 : 1;
+  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0
+    : mode === 'ask-insert-twice' ? 2 : 1;
   const want = { elements: built.elements + added, html: built.html, body: built.body,
     button: built.button, sheets: built.sheets, adopted: built.adopted };
   const seen = {
@@ -972,6 +1038,37 @@ if (location.pathname === '/anchor-frame') {
 }
 on(document, 'DOMContentLoaded', () => {
   built = dom();
+  // down=<N>: a spacer at the top; the page scrolls past it at load.
+  if (down) {
+    const d = document.createElement('div');
+    d.id = 'down';
+    d.style.height = down + 'px';
+    document.body.insertBefore(d, document.body.firstChild);
+  }
+  // kind=<k>: #b is something other than a button.
+  const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const kinds = { link: '<a id="b" href="NAV">link</a>',
+    inlink: '<a href="NAV" style="display: block"><span id="b">in a link</span></a>',
+    input: '<input id="b">', select: '<select id="b"><option>one</option></select>',
+    textarea: '<textarea id="b"></textarea>', label: '<label id="b">label</label>',
+    summary: '<details open><summary id="b">summary</summary></details>',
+    details: '<details id="b" open style="padding-top: 40px">details</details>',
+    img: '<img id="b" alt="" src="' + gif + '">', video: '<video id="b"></video>',
+    audio: '<audio id="b" controls></audio>', canvas: '<canvas id="b"></canvas>', svg: '<svg id="b"></svg>',
+    role: '<div id="b" role="button">role button</div>', tabindex: '<div id="b" tabindex="0">tabindex</div>',
+    onclick: '<div id="b" onclick="void 0">onclick</div>', editable: '<div id="b" contenteditable="true">editable</div>',
+    p: '<p id="b">a paragraph</p>', aname: '<a id="b">an a without href</a>',
+    margin: '<div id="b" style="width: 10px"></div>' };
+  if (kinds[kind]) {
+    const t = document.createElement('template');
+    t.innerHTML = kinds[kind].replace('NAV', '/report/anc-nav?run=' + encodeURIComponent(run));
+    btn().replaceWith(t.content);
+  }
+  if (down || kinds[kind]) built = dom();
+  // kind=margin: the pointer's spot is on the body itself.
+  if (kind === 'margin') on(document, 'mouseover', (e) => {
+    if (e.target === document.body || e.target === document.documentElement) over(e.clientX, e.clientY);
+  });
   if (mode === 'type') {
     // A field in the button's place; the first letter typed into it shows
     // a suggestion (#sugg) over it, under the still pointer.
@@ -1041,6 +1138,7 @@ const follow = (e, sent) => {
   const a = e.target.closest && e.target.closest('a[href]');
   if (!a) return;
   e.preventDefault();
+  if (kind) return;
   sent.then(() => { window.top.location.href = a.href; });
 };
 // A form is submitted the same way: once the click's report is sent.
@@ -1059,6 +1157,7 @@ on(window, 'keyup', () => report('keyup'), true);
 on(window, 'wheel', () => report('wheel'), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
+  if (down) F.scrollTo({ top: down, left: 0, behavior: 'instant' });
   report('ready');
   if (mode.startsWith('ask-')) hold('act').then(change);
   if (mode === 'wheel' || mode === 'keys') hold('measure').then(() => frames(() => {
@@ -1080,7 +1179,7 @@ body { height: 5000px; background: #fff; font: 16px sans-serif; }
 .stripe { height: 100px; }
 </style>
 """
-ANCHOR_TOP = """<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
+ANCHOR_TOP = """<body><div id="lead" style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
 # The rest of the page: 40 stripes 100 px tall (#s0..#s39), so that a
 # scroll puts a different element under the pointer.
 ANCHOR_REST = ("""<div id="after"></div>
