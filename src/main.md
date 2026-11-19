@@ -2492,11 +2492,11 @@ impl Maker {
 
 A rule store is what governs a web view's content rules: the store holds
 the lists' rules it was given (`lists`), none while the browser is
-trusted or before any lists are ready. On Linux a page opened from another
-page is governed by its root opener's store (`wrapper::OPENER_GOVERNS`;
-`wrapper/linux.md`), so it is given its opener's, and keeps hold of it for
-as long as it lives, after its opener has closed too; a page opened from
-that page gets the same. On macOS each view has a store of its own. A
+trusted or before any lists are ready. A page opened from another page
+is governed by its root opener's store (`wrapper::OPENER_GOVERNS`, true
+on both systems; `wrapper/linux.md`, `wrapper/macos.md`), so it is given
+its opener's, and keeps hold of it for as long as it lives, after its
+opener has closed too; a page opened from that page gets the same. A
 store is freed once no living view holds it: every page holds its own
 (`PageView::_store`, `Born::store`), and the browser holds the stores only
 weakly.
