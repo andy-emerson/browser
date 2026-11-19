@@ -51,10 +51,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #display .domain { color: var(--text); font-weight: 600; }
 #display .tail { color: var(--muted); }
 #input { outline: none; user-select: text; }
-/* The focused field's border is written out, the light scheme's first
-   (the integration tests read it to see the field focused on screen). */
-#input:focus { border-color: #1e1e1e; box-shadow: 0 0 0 2px var(--focus-glow); }
-@media (prefers-color-scheme: dark) { #input:focus { border-color: #ededed; } }
+#input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-glow); }
 #downloads[aria-expanded="true"] { background: var(--hover); }
 /* The downloads list fills the bar's view below its buttons: the view is
    taller while the list is open (ui.md, bar_height). */
