@@ -278,7 +278,9 @@ impl Divider {
 `wrapper/mod.md` hands over a content view's builder, which already carries wry's
 navigation handler (every navigation is checked there, the same on every
 platform), the downloads to follow, `opener`, given for a new page a page
-opened, `nav`, the view's navigator, `_judge`, how a download chosen from
+opened, `nav`, the view's navigator, `trusted`, the trust switch as the
+view is made (for the sign-in passwords kept until quit, apart by trust,
+under "Dialogs"), `_judge`, how a download chosen from
 the link menu is judged (unused here: it is for macOS's link menu,
 `macos.md`, "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails.
 The view is built, then its downloads followed (`Downloads::watch`, under
@@ -325,12 +327,14 @@ handler returns `false`, which leaves the failure to WebKit's own handling
 (its error page) as before.
 
 ```rust
+#[allow(clippy::too_many_arguments)]
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    trusted: bool,
     _judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
@@ -348,7 +352,7 @@ pub fn build_content(
     });
     add_anchoring(&view)?;
     watch_drops(&view, nav);
-    watch_dialogs(&view, &container.fixed);
+    watch_dialogs(&view, &container.fixed, trusted);
     Ok(view)
 }
 ```
@@ -1485,12 +1489,13 @@ fn page_host(webview: &webkit2gtk::WebView) -> Option<String> {
 
 ### What is asked, and the answer
 
-`Reply` is WebKit's object for one dialog, which is answered through it.
+`Reply` is WebKit's object for one dialog, which is answered through it,
+and, for a sign-in, what its password is kept under (`SignInKey`, below).
 
 ```rust
 enum Reply {
     Script(webkit2gtk::ScriptDialog),
-    SignIn(webkit2gtk::AuthenticationRequest),
+    SignIn(webkit2gtk::AuthenticationRequest, SignInKey),
 }
 ```
 
@@ -1504,16 +1509,18 @@ enum Reply {
   button answers;
 - a prompt answers its field (`webkit_script_dialog_prompt_set_text`, then
   `close`), or, cancelled, nothing is set and the page gets `null`;
-- a sign-in answers a credential made from its two fields, kept for the
-  session (`webkit_authentication_request_authenticate`), or, cancelled,
+- a sign-in answers a credential made from its two fields
+  (`webkit_authentication_request_authenticate`), which is also kept until
+  quit (`SignInKey::keep`), or, cancelled,
   no credential: the load goes on without one and the server's own 401
   page shows, as WebKit's own Cancel does (`WebKitAuthenticationDialog.cpp`).
 
 The `ScriptDialog` is released when the reply goes; WebKit holds no
 reference of its own once its signal has returned. A sign-in's credential
 has persistence ForSession: WebKit keeps it in memory, in the view's
-site-data store, which lives only in memory and goes with its view (D46,
-D126), so the page's own requests don't each ask again (G28).
+site-data store, which goes with its view (D46, D126), so the page's own
+requests don't each ask again; the browser keeps it beyond the view,
+until quit (M5 T18, G28; "Kept until quit", below).
 
 ```rust
 impl Reply {
@@ -1534,13 +1541,16 @@ impl Reply {
                 }
                 dialog.close();
             }
-            Reply::SignIn(request) => {
+            Reply::SignIn(request, key) => {
                 let credential = match typed.as_deref() {
-                    Some([name, password]) => Some(webkit2gtk::Credential::new(
-                        name,
-                        password,
-                        webkit2gtk::CredentialPersistence::ForSession,
-                    )),
+                    Some([name, password]) => {
+                        key.keep(name, password);
+                        Some(webkit2gtk::Credential::new(
+                            name,
+                            password,
+                            webkit2gtk::CredentialPersistence::ForSession,
+                        ))
+                    }
                     _ => None,
                 };
                 authenticate(&request, credential.as_ref());
@@ -1613,7 +1623,7 @@ impl Asked {
     }
 
     fn is_request(&self, request: &webkit2gtk::AuthenticationRequest) -> bool {
-        matches!(&self.reply, Some(Reply::SignIn(r)) if r == request)
+        matches!(&self.reply, Some(Reply::SignIn(r, _)) if r == request)
     }
 }
 ```
@@ -1662,7 +1672,7 @@ the box) under the heading, and fills in a name WebKit proposes (from an
 earlier try).
 
 ```rust
-fn sign_in_asked(request: &webkit2gtk::AuthenticationRequest) -> Asked {
+fn sign_in_asked(request: &webkit2gtk::AuthenticationRequest, key: SignInKey) -> Asked {
     use webkit2gtk::AuthenticationRequestExt;
     let host = request.host().map(|h| h.to_string());
     let realm = request.realm().map(|r| r.to_string()).unwrap_or_default();
@@ -1678,7 +1688,7 @@ fn sign_in_asked(request: &webkit2gtk::AuthenticationRequest) -> Asked {
         fields,
         ok: "OK",
         cancel: Some("Cancel"),
-        reply: Some(Reply::SignIn(request.clone())),
+        reply: Some(Reply::SignIn(request.clone(), key)),
     }
 }
 ```
@@ -1699,6 +1709,120 @@ fn is_sign_in(request: &webkit2gtk::AuthenticationRequest) -> bool {
 }
 ```
 
+**Kept until quit** (M5 T18, as on macOS). A name and password entered in
+a sign-in box are used again for the same server and realm until the
+browser quits, in any view, and are never written anywhere. Each view's
+site-data store is its own and goes with it (D46), so WebKit's own
+keeping (ForSession) ends with the view; this is the browser's.
+`SignInKey` is what a password is for, as a protection space is on
+macOS: the server's protocol, host and port, its realm, the sign-in
+scheme, and whether it is a proxy, read from WebKit's request; and the
+trust of the view that was asked (`Dialogs`' `trusted`, which never
+changes in a living view, D154). A trusted view's sign-ins and an
+untrusted view's are kept apart (Q24's default, as on macOS).
+
+`KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
+since every request and every answer comes on the main thread, and
+nothing else reads it. It is never saved, and goes with the process.
+
+```rust
+#[derive(Clone, PartialEq)]
+struct SignInKey {
+    trusted: bool,
+    protocol: Option<String>,
+    host: Option<String>,
+    port: u32,
+    realm: Option<String>,
+    scheme: webkit2gtk::AuthenticationScheme,
+    proxy: bool,
+}
+```
+
+```rust
+struct KeptSignIn {
+    key: SignInKey,
+    name: String,
+    password: String,
+}
+```
+
+```rust
+thread_local! {
+    static KEPT_SIGN_INS: RefCell<Vec<KeptSignIn>> = const { RefCell::new(Vec::new()) };
+}
+```
+
+`of` is a request's key in a view of trust `trusted`; `keep` keeps a name
+and password the user gave in a box, in place of any kept before; `kept`
+finds them; `forget` drops them.
+
+```rust
+impl SignInKey {
+    fn of(request: &webkit2gtk::AuthenticationRequest, trusted: bool) -> SignInKey {
+        use webkit2gtk::AuthenticationRequestExt;
+        let text = |s: Option<glib::GString>| s.map(|s| s.to_string());
+        SignInKey {
+            trusted,
+            protocol: request.security_origin().and_then(|o| text(o.protocol())),
+            host: text(request.host()),
+            port: request.port(),
+            realm: text(request.realm()),
+            scheme: request.scheme(),
+            proxy: request.is_for_proxy(),
+        }
+    }
+
+    fn keep(&self, name: &str, password: &str) {
+        KEPT_SIGN_INS.with_borrow_mut(|all| {
+            all.retain(|k| k.key != *self);
+            all.push(KeptSignIn { key: self.clone(), name: name.to_string(), password: password.to_string() });
+        });
+    }
+
+    fn kept(&self) -> Option<(String, String)> {
+        KEPT_SIGN_INS.with_borrow(|all| all.iter().find(|k| k.key == *self).map(|k| (k.name.clone(), k.password.clone())))
+    }
+
+    fn forget(&self) {
+        KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| k.key != *self));
+    }
+}
+```
+
+`answer_from_kept` is the credential a request is answered with, with no
+box, if one is kept for its key. A request that comes after a failure
+(the server refused what it was given: WebKit's `is_retry`) is not
+answered from the kept one if WebKit proposes that very credential, or
+none (then which one failed can't be told): the kept one is forgotten and
+the box is shown. So a refusal is never answered from the kept password
+twice running, and can't loop. A failure that proposes another credential
+(one WebKit held for the view from before) is answered with the kept one,
+once: if that fails too, the next request proposes it. A password typed in
+a box is kept as it is given, before the server has answered, so a wrong
+one is kept, refused, forgotten, and the box shows again.
+
+```rust
+impl SignInKey {
+    fn answer_from_kept(&self, request: &webkit2gtk::AuthenticationRequest) -> Option<webkit2gtk::Credential> {
+        use webkit2gtk::AuthenticationRequestExt;
+        let (name, password) = self.kept()?;
+        let proposes_kept = |mut c: webkit2gtk::Credential| {
+            c.username().is_some_and(|u| u == name.as_str()) && c.password().is_some_and(|p| p == password.as_str())
+        };
+        if request.is_retry() && request.proposed_credential().is_none_or(proposes_kept) {
+            self.forget();
+            return None;
+        }
+        Some(webkit2gtk::Credential::new(&name, &password, webkit2gtk::CredentialPersistence::ForSession))
+    }
+}
+```
+
+A known limit, as on macOS: two requests for the same key that come
+before the first is answered (two protected images at once) show two
+boxes, one after the other; one that comes after the first box's OK is
+answered from what it kept.
+
 ### A view's dialogs
 
 `Dialogs` is one content view's: the view (weakly: the view's own
@@ -1708,7 +1832,8 @@ in the order they were asked, the panel while any is queued, the shown
 dialog's widgets, the view's click handler (`on_click`), which a press
 on the panel calls as a press on the page would, and whether `main.rs`
 wants the view able to take the keyboard (`focusable`; it can only while
-no panel is over it), and the committed page's host (`page_host`). The first dialog is
+no panel is over it), the committed page's host (`page_host`), and the
+view's trust (`trusted`, under which its sign-in passwords are kept). The first dialog is
 shown, the rest wait behind it: WebKit asks one page dialog at a time
 (the page's process waits in it), but a sign-in box can come while one
 shows, or another sign-in.
@@ -1724,6 +1849,7 @@ struct Dialogs {
     clicked: RefCell<Option<Rc<dyn Fn()>>>,
     focusable: Cell<bool>,
     page_host: RefCell<Option<String>>,
+    trusted: bool,
 }
 ```
 
@@ -1768,7 +1894,8 @@ fn dialogs_of(webview: &webkit2gtk::WebView) -> Option<Rc<Dialogs>> {
 the view's `Dialogs` and connects:
 
 - `script-dialog` and `authenticate`, which queue the dialog (`push`) and
-  return `true`, so WebKit draws nothing; a sign-in's request is watched
+  return `true`, so WebKit draws nothing (a sign-in whose password is kept
+  is answered with it at once, no box: `answer_from_kept`, below); a sign-in's request is watched
   for WebKit cancelling it (`cancelled`: WebKit cancels the view's
   unanswered request when its load starts, finishes or fails,
   `webkitWebViewCompleteAuthenticationRequest`), which takes its box down
@@ -1782,7 +1909,7 @@ the view's `Dialogs` and connects:
 The handlers hold the `Dialogs` weakly; the entry holds it strongly.
 
 ```rust
-fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed) {
+fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
     let webview = view.webview();
     let (width, height) = webview.size_request();
     let dialogs = Rc::new(Dialogs {
@@ -1795,6 +1922,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed) {
         clicked: RefCell::new(None),
         focusable: Cell::new(webview.can_focus()),
         page_host: RefCell::new(None),
+        trusted,
     });
     DIALOGS.with(|d| d.borrow_mut().insert(dialogs_key(&webview), dialogs.clone()));
     style_dialogs();
@@ -1810,13 +1938,18 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed) {
     webview.connect_authenticate(move |_, request| {
         use webkit2gtk::AuthenticationRequestExt;
         let Some(dialogs) = me.upgrade().filter(|_| is_sign_in(request)) else { return false };
+        let key = SignInKey::of(request, dialogs.trusted);
+        if let Some(credential) = key.answer_from_kept(request) {
+            authenticate(request, Some(&credential));
+            return true;
+        }
         let withdrawn = me.clone();
         request.connect_cancelled(move |request| {
             if let Some(me) = withdrawn.upgrade() {
                 me.withdraw(request);
             }
         });
-        dialogs.push(sign_in_asked(request));
+        dialogs.push(sign_in_asked(request, key));
         true
     });
     let me = Rc::downgrade(&dialogs);
@@ -2257,7 +2390,7 @@ enum Gone {
 ```rust
 impl Asked {
     fn is_sign_in(&self) -> bool {
-        matches!(self.reply, Some(Reply::SignIn(_)))
+        matches!(self.reply, Some(Reply::SignIn(..)))
     }
 
     fn ends_with(&self, gone: Gone) -> bool {

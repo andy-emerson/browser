@@ -191,13 +191,19 @@ link to its opener; that the opener's anchoring script reaches the new
 page; and that adding the local-network guard's rules to the shared
 controller once more, as `main.rs` does for every view, is harmless.
 
+The view's trust (`_trusted`) is for the sign-in passwords kept until
+quit, apart by trust; Linux keeps them (`linux.md`, "Dialogs"), and macOS's
+keeping is M5 T18's.
+
 ```rust
+#[allow(clippy::too_many_arguments)]
 pub fn build_content(
     container: &Container,
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    _trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
     _on_failed: impl Fn() + 'static,
 ) -> wry::Result<WebView> {
