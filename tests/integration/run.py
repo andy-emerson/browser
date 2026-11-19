@@ -11716,8 +11716,8 @@ def once_each(label, got, sy0=DOWN, held="lt"):
 # script.
 
 LONG_PARAGRAPHS = 10000
-# ms: the most the browser's script, with the engine's layout, may take
-# over one change on that page (/anchor-long's anc-timed max; see below).
+# ms: the most the browser's script may take over one change on that page,
+# the engine's layout apart (/anchor-long's anc-timed max; see below).
 LONG_BOUND = 20.0
 
 
@@ -11969,13 +11969,15 @@ def scenario_own_anchoring():
               end is not None and h and num(end, "sy") >= 500 + h / 2, (ready, end))
 
     # 10. The cost of choosing the anchor, on a page of 10,000 paragraphs:
-    # the browser's script, called first for each change, with the
-    # engine's layout of it, takes at most LONG_BOUND ms. (M5 T3's first
-    # build chose the reading anchor by a walk of the page from its top,
-    # and the review measured 13 to 46 ms an event on such a page; the
-    # control, with no script, 0 ms. The bound is far above what choosing
-    # by the place at the top of the view costs, so a slow machine doesn't
-    # fail it, and below what the walk cost there, so a walk does.)
+    # the browser's script, called first for each change, takes at most
+    # LONG_BOUND ms, the engine's layout of the change (which any anchoring
+    # needs, and the page makes at once) timed apart. M5 T3's first build
+    # chose the reading anchor by a walk of the page from its top: 23 to
+    # 50 ms a change here (largest of five 31 and 50 ms, two runs). Choosing
+    # it by the engine's hit test at the top of the view: about 1 ms (the
+    # engine's clock has 1 ms steps). The bound is 20 times that, so a slow
+    # or busy machine doesn't fail it, and below what the walk cost, so a
+    # walk does.
     got = long_run()
     ready, timed = got.get("ready"), got.get("timed")
     check(f"anchoring, {LONG_PARAGRAPHS} paragraphs, five insertions above the view: control: each was held "

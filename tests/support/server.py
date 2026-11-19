@@ -1268,12 +1268,14 @@ addEventListener('load', () => {
 # /anchor-long?run=<run>&n=<N>: N paragraphs 20 px tall, scrolled near
 # the bottom at load (anc-ready). On the release of /hold/<run>-act, five
 # times, a frame apart: a paragraph goes in at the very top of the body
-# (above the view), and the page's own MutationObserver, made after the
+# (above the view), the page has the engine lay the page out at once
+# (offsetHeight), and the page's own MutationObserver, made after the
 # browser's script's (at the start of the document), and so called after
-# it, takes the time since the insertion: what the browser's script spent
+# it, takes the time since that layout: what the browser's script spent
 # on the change (its adjustment, and choosing and measuring the anchor
-# again), plus the engine's layout. anc-timed with max and mean (ms), and
-# sy before and after.
+# again), with the layout, which any anchoring needs, timed apart.
+# anc-timed with max and mean of each (ms; the engine's clock has 1 ms
+# steps), and sy before and after.
 PAGES["/anchor-long"] = """<!doctype html><title>anchor long</title>
 <style>html, body { margin: 0; } body { font: 16px sans-serif; } p { margin: 0; height: 20px; }</style>
 <body><script>
@@ -1286,14 +1288,18 @@ const f = document.createDocumentFragment();
 for (let i = 0; i < n; i++) { const p = document.createElement('p'); p.textContent = 'paragraph ' + i; f.appendChild(p); }
 document.body.appendChild(f);
 const frames = () => new Promise((r) => F.raf(() => F.raf(r)));
+const layouts = [];
 const once = () => new Promise((res) => {
-  let t0 = 0;
-  const mo = new MutationObserver(() => { mo.disconnect(); res(performance.now() - t0); });
+  let t1 = 0;
+  const mo = new MutationObserver(() => { mo.disconnect(); res(performance.now() - t1); });
   mo.observe(document.body, { childList: true });
   const p = document.createElement('p');
   p.textContent = 'inserted';
-  t0 = performance.now();
+  const t0 = performance.now();
   document.body.insertBefore(p, document.body.firstChild);
+  void document.body.offsetHeight;
+  t1 = performance.now();
+  layouts.push(t1 - t0);
 });
 addEventListener('load', async () => {
   scrollTo({ top: document.documentElement.scrollHeight - innerHeight - 200, left: 0, behavior: 'instant' });
@@ -1302,8 +1308,9 @@ addEventListener('load', async () => {
   await F.fetch('/hold/' + run + '-act');
   const sy0 = scrollY, times = [];
   for (let i = 0; i < 5; i++) { times.push(await once()); await frames(); }
-  report('timed', { max: Math.max(...times).toFixed(2), mean: (times.reduce((a, b) => a + b, 0) / times.length).toFixed(2),
-    sy0, times: times.map((t) => t.toFixed(2)).join(',') });
+  const mean = (a) => (a.reduce((x, y) => x + y, 0) / a.length).toFixed(2);
+  report('timed', { max: Math.max(...times).toFixed(2), mean: mean(times), sy0, times: times.map((t) => t.toFixed(2)).join(','),
+    lmax: Math.max(...layouts).toFixed(2), lmean: mean(layouts) });
 });
 })();
 </script>"""
@@ -1424,7 +1431,7 @@ const env = () => {
   let at = null;
   const doc = { documentElement: html, body, scrollingElement: { scrollHeight: 5000, scrollWidth: 1200 },
     createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at,
-    elementsFromPoint: () => (at ? [at, body, html] : [body, html]) };
+    elementsFromPoint: () => (at ? [at, body, html] : [body, html]), addEventListener() {} };
   const style = (el) => ({ overflowY: el.style.overflowY || 'visible', overflowX: el.style.overflowX || 'visible' });
   class Observer { observe() {} unobserve() {} }
   new Function('window', 'document', 'getComputedStyle', 'Element', 'HTMLIFrameElement', 'HTMLFrameElement',
