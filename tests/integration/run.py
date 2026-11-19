@@ -3821,6 +3821,10 @@ def scenario_notices():
 NOT_AN_ADDRESS_SENTENCE = "Not an address. Type a web address, such as example.com"
 PLAIN_HTTP_REFUSED = "Refused: plain HTTP is only allowed on your local network"
 T9_PAGE = "http://localhost:8080/bright"
+# A point in the content area clear of the error page's text (window
+# coordinates; the page's text is in a 600 px column at the middle, from
+# 72 px down).
+ERROR_POINT = (1120, 700)
 
 
 def is_error_page(entry, address=None):
@@ -3893,15 +3897,27 @@ def scenario_refusal_pages():
               "This address was refused", PLAIN_HTTP_REFUSED)]
     seen = {"cases": {}}
 
+    error_bg = css_colour("error/error.html", "--bg")
+    white = "rgb(255,255,255)"
+
     def drive(st):
-        if not (window_id() and bar_ready()):
+        wid = window_id()
+        if not (wid and bar_ready()):
             return
+
+        def on_screen(ok, what):
+            # The screen at ERROR_POINT, once it shows what `ok` says.
+            return shows(lambda: window_pixels(wid, [ERROR_POINT]), ok, what)
+
         # 1. The empty view.
         r = refusal_run(st, "", "hello", "the empty view")
         seen["empty"] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
+        seen["empty"]["drawn"] = on_screen(lambda v: v == [error_bg], "the empty view's error page drawn")
         screenshot("t9-error-empty-view")
         tb, gone = back_from_refusal(st, "", "the empty view")
         seen["empty"].update(back=tb, gone=gone)
+        seen["empty"]["undrawn"] = on_screen(lambda v: v is not None and v != [error_bg],
+                                             "the empty view drawn again without the error page")
         after = gone and logged(lambda e: e["event"] == "address" and e["detail"].get("refused") is False,
                                 "the bar's state after Back from the empty view's error page", after=gone["t"])
         seen["empty"]["after"] = after
@@ -3915,12 +3931,15 @@ def scenario_refusal_pages():
             r = refusal_run(st, "e1", text, label)
             c = seen["cases"][label] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
             c["nav_during"] = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
-            screenshot(f"t9-error-{label.split()[-1].strip(':/')}")
+            c["drawn"] = on_screen(lambda v: v == [error_bg], f"the error page drawn ({label})")
+            screenshot("t9-error-" + {"a typed non-address": "non-address", "a typed javascript: URL": "javascript",
+                                      "a typed public http:// address": "public-http"}[label])
             tb, gone = back_from_refusal(st, "e1", label)
             c.update(back=tb, gone=gone)
             c["after"] = gone and bar_shows(T9_PAGE, after=gone["t"])
             if not c["after"]:
                 return
+            c["undrawn"] = on_screen(lambda v: v == [white], f"{T9_PAGE} drawn again ({label})")
         seen["end"] = time.time()
 
     log = steps_run(None, drive, data_dir=data)
@@ -3949,6 +3968,8 @@ def scenario_refusal_pages():
     held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
     check(f"{label}, empty view: the field holds the typed text throughout, with no notice",
           bool(held) and all(field_holds("hello")(e) for e in held), [e["detail"] for e in held])
+    check(f"{label}, empty view: on screen, the error page is drawn, and gone after Back",
+          em.get("drawn") == [error_bg] and em.get("undrawn") not in (None, [error_bg]), (em.get("drawn"), em.get("undrawn")))
     rows = [e["detail"]["rows"] for e in between(em.get("t"), em.get("back"), lambda e: e["event"] == "pane")]
     check(f"{label}, empty view: the navigator still holds its one row (none made for the refusal)",
           all(len(r) == 1 for r in rows), rows[-1:])
@@ -3976,6 +3997,8 @@ def scenario_refusal_pages():
               bool(arr) and arr[-1]["detail"].get("errors") == {"e1": arr[-1]["detail"]["left"]}
               and arr[-1]["detail"]["shown"] == ["e1"] and "e1" in arr[-1]["detail"]["running"],
               arr[-1:] and arr[-1]["detail"])
+        check(f"{name}: on screen, the error page is drawn in e1's place, and {T9_PAGE} again after Back",
+              c.get("drawn") == [error_bg] and c.get("undrawn") == ["rgb(255,255,255)"], (c.get("drawn"), c.get("undrawn")))
         held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
         check(f"{name}: the field holds the refused address throughout, with no notice ({address})",
               bool(held) and all(field_holds(address)(e) for e in held), [e["detail"] for e in held])
