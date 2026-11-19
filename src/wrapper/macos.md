@@ -3379,3 +3379,102 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
     listening("nsworkspace", true);
 }
 ```
+
+## The menu bar
+
+A Mac app's keyboard commands are its menus' key equivalents: AppKit
+gives a ⌘ key to the main menu first, and the item it matches sends its
+action down the responder chain, to whichever view has the keyboard. With
+no main menu, ⌘C, ⌘V and ⌘Q did nothing (B40). wry expects one too: the
+parent view it puts each web view in hands the keys a web view passes up
+to the main menu (`performKeyEquivalent:`).
+
+So the browser has the smallest menu bar a Mac app has, made with `muda`,
+Tauri's menu crate (trusted after M5's T10 review): an app
+menu, About and Quit, and an Edit menu, Undo, Redo, Cut, Copy, Paste and
+Select All. Every item is one of muda's predefined items, which are
+AppKit's own: each sends AppKit's standard action (`undo:`, `redo:`,
+`cut:`, `copy:`, `paste:`, `selectAll:`) with no target, so it goes to
+the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
+⌘A). The first responder is the view the browser gave the keyboard to
+(`focus`): a page's WKWebView, the bar's (the address field) or the
+terminal's, or a dialog's text field, and each does what the action asks
+the way it does in any Mac app; WebKit turns `copy:` and `paste:` into
+the page's own `copy` and `paste` events, so the terminal's paste still
+goes through its check (D11, D36). An item whose action the first
+responder can't take is greyed by AppKit. Nothing here handles an action
+itself, so no menu event ever reaches the browser, and nothing listens
+for one.
+
+Quit sends `terminate:` to the application (⌘Q). AppKit then asks tao's
+application delegate, which ends tao's loop: the browser hears that as
+the loop's end, and saves there (`main.md`, "The event loop"). About
+opens AppKit's standard About panel (`orderFrontStandardAboutPanelWithOptions:`)
+with the browser's name and the version Cargo gives the package. The
+items are titled with the name ("About Untitled Browser", "Quit Untitled
+Browser"), since muda would otherwise take the running program's name,
+which for a binary outside an app bundle is its file's name. The app
+menu's own title is never shown: macOS puts the application's name there.
+
+Settings… (and the Home address it would hold) are left out until where
+settings are stored is decided.
+
+`muda` is in `Cargo.toml` for macOS only, with none of its features: its
+one default feature is its GTK backend, for Linux, and its AppKit backend
+is always on, on macOS. Linux has no menu bar yet (`linux.md`).
+
+`menu_bar` is called once, from `main` on the main thread, after the
+event loop is made (so tao has set up the application), and before it
+runs. The menu bar lasts as long as the `MenuBar` it returns: muda takes
+the menu off the application when its last handle goes, and About's
+panel reads the item's details through a weak reference. `main` keeps it
+until the process ends. A failure to build the menus is the browser
+failing to start, as for the window: muda fails only on a key it can't
+parse, and these items' keys are its own.
+
+Unchecked on a Mac, since this file isn't built here: that it compiles
+against muda 0.21.2 (the `PredefinedMenuItem` constructors, `Submenu::with_items`,
+`AboutMetadataBuilder`, `Menu::init_for_nsapp`, read in its source); that
+each key works in a page, the address field and the terminal; and that
+⌘Q saves and quits (`m5/mac-list.md`, "T10").
+
+```rust
+pub struct MenuBar {
+    _menu: muda::Menu,
+}
+
+pub fn menu_bar(name: &str) -> MenuBar {
+    use muda::{AboutMetadataBuilder, Menu, PredefinedMenuItem, Submenu};
+    let about = AboutMetadataBuilder::new()
+        .name(Some(name))
+        .version(Some(env!("CARGO_PKG_VERSION")))
+        .build();
+    let app = Submenu::with_items(
+        name,
+        true,
+        &[
+            &PredefinedMenuItem::about(Some(&format!("About {name}")), Some(about)),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::quit(Some(&format!("Quit {name}"))),
+        ],
+    )
+    .expect("app menu");
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ],
+    )
+    .expect("Edit menu");
+    let menu = Menu::with_items(&[&app, &edit]).expect("menu bar");
+    menu.init_for_nsapp();
+    MenuBar { _menu: menu }
+}
+```

@@ -75,6 +75,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSView",
     "NSWindow",
 ] }
+# The menu bar: an app menu and an Edit menu (wrapper/macos.md, "The menu
+# bar"; B40). Tauri's, made for tao 0.37 and wry 0.57. Its default feature
+# is the GTK backend, which macOS doesn't build; none are turned on.
+muda = { version = "0.21.2", default-features = false }
 
 [dev-dependencies]
 regex = "1"

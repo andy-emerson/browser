@@ -54,6 +54,9 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, so the browser can save and exit cleanly;
 - **waking from sleep**, the system's word for it turned into a call the
   event loop hears about, for the lifecycle triggers (D108).
+- the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
+  AppKit's own items, so the standard ⌘ keys work in every view (B40); on
+  Linux none yet.
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -81,7 +84,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
-`catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
+`catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
+(with its `MenuBar`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a

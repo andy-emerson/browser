@@ -79,8 +79,8 @@ use wrapper::{AppEvent, ListsEvent, ViewEvent};
 
 ## The program
 
-`main` catches termination signals, builds the event loop, opens the
-window, launches the browser in it, announces launch to the checks
+`main` catches termination signals, builds the event loop, gives the
+application its menu bar, opens the window, launches the browser in it, announces launch to the checks
 registered with the lifecycle triggers, starts the test hooks, and then
 runs the loop until the browser ends.
 
@@ -123,9 +123,16 @@ Otherwise a wake from sleep is announced to the registered checks (see
 (`Browser::handle_event`), and the loop ends if the event ended the
 browser.
 
-`main` keeps its own handles to the window and the proxy, and gives the
-browser clones. The loop never returns, so these handles are never dropped:
-when the loop ends, tao drops the closure, and the `Browser` in it, before
+The menu bar (`wrapper::menu_bar`) is made once the event loop is, since
+on macOS the loop sets up the application whose menu bar it is; on Linux
+there is none yet, and the call makes nothing. Its items are AppKit's
+own, so they need nothing from the browser, and nothing it does reaches
+the loop except Quit, which ends it (see "The event loop").
+
+`main` keeps its own handles to the window, the menu bar and the proxy,
+and gives the browser clones of the window and the proxy. The loop never
+returns, so these handles are never dropped: when the loop ends, tao drops
+the closure, and the `Browser` in it, before
 the process exits, and the window still lives until the process exits,
 after the views and shells have gone.
 
@@ -137,6 +144,7 @@ fn main() {
     let termination = wrapper::catch_termination();
     testlog::event!("termination-caught", {});
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+    let _menu_bar = wrapper::menu_bar(NAME);
     let proxy = event_loop.create_proxy();
     let quit = proxy.clone();
     termination.on(move || {
@@ -161,6 +169,13 @@ fn main() {
 }
 ```
 
+The browser's name, as the window's title and in the menu bar's About and
+Quit.
+
+```rust
+const NAME: &str = "Untitled Browser";
+```
+
 The window opens at 1200 by 800, and can't be made smaller than the
 layout's minimum.
 
@@ -168,7 +183,7 @@ layout's minimum.
 fn open_window(event_loop: &EventLoop<AppEvent>) -> Rc<Window> {
     Rc::new(
         WindowBuilder::new()
-            .with_title("Untitled Browser")
+            .with_title(NAME)
             .with_inner_size(LogicalSize::new(1200.0, 800.0))
             .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64))
             .build(event_loop)
@@ -711,6 +726,12 @@ browser ends:
   that no save has written yet, and ends the browser.
 - `Quit` does the same: so a termination signal saves the navigator and
   ends the browser with status 0, as closing the window does.
+- The loop's end (tao's `LoopDestroyed`) saves too. On macOS the menu
+  bar's Quit (⌘Q) is AppKit's own: it ends the application through tao's
+  application delegate, which the browser hears only as the loop's end,
+  just before the process exits. Every other way out has saved already,
+  and a save with nothing changed writes nothing, so this save then does
+  nothing.
 - A resize rearranges the views (`resized`).
 - Messages from the bar and the pane go to their handlers, what was
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
@@ -734,6 +755,10 @@ impl Browser {
             Event::UserEvent(AppEvent::Quit) => {
                 self.save();
                 testlog::event!("quit", {});
+                return true;
+            }
+            Event::LoopDestroyed => {
+                self.save();
                 return true;
             }
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
