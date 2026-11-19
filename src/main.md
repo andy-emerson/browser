@@ -1364,8 +1364,7 @@ impl Browser {
 ## Opening a page's view
 
 `open` starts a page's view, with a new generation, as a web page's, a
-launcher's (a web page with no address yet, `Page::is_launcher`; D118) or a
-terminal's, and makes the `wrapper::ViewSender` every event of the view is
+launcher's (D118) or a terminal's, as the page's kind says, and makes the `wrapper::ViewSender` every event of the view is
 sent through, with the view's key. It returns false if the view couldn't
 be built.
 
@@ -1376,7 +1375,7 @@ impl Browser {
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
         match page.kind {
-            Kind::Page if page.is_launcher() => self.open_launcher(id, gen, &to),
+            Kind::Launcher => self.open_launcher(id, gen, &to),
             Kind::Page => self.open_page(id, gen, &to, &page.url),
             Kind::Terminal => self.open_terminal(id, gen, &to),
         }
@@ -1397,9 +1396,14 @@ fn open_failed(id: &str, what: &str, e: impl std::fmt::Display) {
 ### A web page
 
 A web page gets its own `ViewNavigator`, a content view, a URL watch, a
-full-screen watch and a close watch. It always has an address here (a
-saved page being selected, or a typed one), since a web page with none
-opens as the launcher (`open`, D118), and loads it at once, as an address
+full-screen watch and a close watch. It has an address here (a saved page
+being selected, or a typed one): nothing empties a page's address
+(`ui::Navigator::set_url`), and a web page with none in the file is read
+as a launcher (D118; `old_launchers` in `ui.md`). The one web page with no
+address is one another page opened with none (`window.open()`), closed
+before its first commit and selected again in the same run: it is a web
+page still, never the launcher (UB-P1), and is given its empty address
+like any other. It loads its address at once, as an address
 the user asked for: selecting a saved page is the user asking for it. A typed address
 was checked before it got here (`navigate_typed`); a saved one isn't
 checked again here, only by the engine's navigation hook, like any other
@@ -1971,16 +1975,15 @@ impl Browser {
 `push_bar` sends the bar its state (`ui::Ui::bar`), with a notice, unless
 the UI says it is unchanged. What the UI reads of the focused page's view
 (`ui::BarPage`) comes from the engine: its address (`shown_url`), whether it
-is loading, and whether back and forward are possible. `requested` is
-always true: a page the user opens has been asked for an address
-(`open_page` loads one), and a page another page opens counts as
-requested even when it was opened with an empty address
-(`window.open()`), as it did before (`take_born`).
+is loading, and whether back and forward are possible. Whether the bar
+shows the launcher's state is the navigator's, by the focused page's kind
+(`ui::Ui::bar`), not the view's: a page another page opened with an empty
+address (`window.open()`, `take_born`) is a web page, never the launcher.
 The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
-`"untrusted"`.
+`"untrusted"`, and the launcher's state (`empty_page`) as `empty`.
 
 ```rust
 impl Browser {
@@ -1990,7 +1993,6 @@ impl Browser {
             ui::BarPage {
                 url,
                 loading: wrapper::is_loading(&p.view),
-                requested: true,
                 can_go_back: p.view.can_go_back().unwrap_or(false),
                 can_go_forward: p.view.can_go_forward().unwrap_or(false),
             }
@@ -2002,7 +2004,7 @@ impl Browser {
             "address",
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
-                "loading": state.loading, "seq": seq,
+                "loading": state.loading, "empty": state.empty_page, "seq": seq,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
         );

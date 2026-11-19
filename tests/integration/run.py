@@ -975,14 +975,19 @@ def scenario_popup_empty():
     window.open() or window.open(''), on a click. WebKitGTK gives the
     new-window handler an empty URL for both (wry passes the request's URI
     as it is), so the new page's row is made with no address, and the
-    navigator reads it as the launcher (`Page::is_launcher`, UC1) while it
-    runs as a web page its opener can script, until its first commit
-    (about:blank) gives it an address. window.open('about:blank') is the
-    control: its URL is about:blank, and it is never a launcher.
+    page is a web page with no address until its first commit
+    (about:blank) gives it one. window.open('about:blank') is the control:
+    its URL is about:blank. UB-P1, as the Human ruled it on 2026-11-19: the
+    launcher is its own kind, so such a page is never taken for the
+    launcher; with it focused, before its first commit, the bar is never
+    sent the launcher's state (`emptyPage`, which opens the address field
+    for typing), as the `address` event's `empty` records it.
 
-    This fails if WebKitGTK starts giving such a page an address (then a
-    born page is never a launcher, and UB-P1's risk is gone), or if a born
-    page stops being made as a new running row."""
+    This fails if WebKitGTK starts giving such a page an address (then the
+    URL checks fail, and the case is gone), if a born page stops being
+    made as a new running row, or if the bar is sent the launcher's state
+    for it (as it was under UB-P1's ruling B, which told the launcher by a
+    page having no address)."""
     for how, want in (("none", ""), ("empty", ""), ("blank", "about:blank")):
         reset_server_log()
         opener = f"https://public.test:8443/open-empty-{how}"
@@ -1006,6 +1011,16 @@ def scenario_popup_empty():
         asked = [e["detail"].get("url") for e in ev if e["event"] == "new-window"]
         check(f"{label}: the engine gives the new-window handler the URL {want!r}", asked == [want], asked)
         print(f"     (reported, not checked) {label}: the new row's page in the pane at first: {row and row[2]}")
+        page = row and row[2].get("id")
+        focused = [e["t"] for e in ev if e["event"] == "arrange" and page and e["detail"].get("focus") == page]
+        commit = [e["t"] for e in ev if e["event"] == "page-load" and e["detail"]["entry"] == page
+                  and e["detail"]["started"] is True]
+        start, end = (focused or [None])[0], (commit or [float("inf")])[0]
+        sent = [e["detail"] for e in ev if e["event"] == "address" and start is not None and start <= e["t"] < end]
+        check(f"{label}: UB-P1: with the new page focused, before its first commit, the bar is sent its "
+              "state, and never as the launcher (its address field isn't opened for typing: emptyPage)",
+              bool(sent) and not any(d.get("empty") for d in sent),
+              (start, end, [(d.get("url"), d.get("empty")) for d in sent]))
 
 
 def visible_ids():
