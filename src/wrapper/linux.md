@@ -610,6 +610,8 @@ fn watch_drops(view: &WebView, nav: Rc<RefCell<untitled::ui::ViewNavigator>>) {
 }
 ```
 
+## Taking drops on the launcher
+
 `take_drops` is how a view given `takes` is built: on Linux with no
 drag-and-drop handler of wry's. The guard above takes its drops, and
 wry's handler would only get in the way: it keeps the paths of any
@@ -1281,12 +1283,11 @@ from the download's own signals:
   running either way.
 
 What the response promised is its length (`Content-Length`; 0 is WebKit's
-"not said"), and only when it has no `Content-Encoding`: the length is
-then the bytes the file will have. With an encoding (gzip, say) it is the
-length of the encoded bytes, while WebKit counts and writes the decoded
-ones, so it says nothing about the file: no total is shown, and the
-download ends as WebKit says. A known limit: a download with no length,
-or with an encoding, whose connection is cut can't be told from a whole
+"not said"), and only when its encoding is plain (`plain_encoding`,
+`wrapper/mod.md`, which says why): the length is then the bytes the file
+will have. Otherwise no total is shown, and the download ends as WebKit
+says. A known limit: a download with no length, or with an encoding that
+isn't plain, whose connection is cut can't be told from a whole
 one here, and is shown finished, as WebKit reports it.
 
 The handlers hold no reference to the download, which holds them, so

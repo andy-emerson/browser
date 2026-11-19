@@ -137,9 +137,9 @@ in front of wry's delegates (`front_delegates`, under "In front of wry's
 delegates"), so that its downloads are followed and a page closing its
 window is heard (`on_close`), a new page's view as well. The first view
 built also hooks the link menu of wry's view class, once for all views
-(`hook_link_menu`, under "Downloading from the link menu"), and the
-front piece is given `judge`, how a download chosen from that menu is
-judged (`judge_menu_downloads`, there). The builder is given wry's
+(`hook_link_menu`, under "Downloading from the link menu"). The front
+piece is made with `judge`, how a download chosen from that menu is
+judged (there). The builder is given wry's
 drag-and-drop handler, which marks an address dropped on the page in the
 view's navigator, `nav` (`watch_drop`, under "Watching drops on a page").
 Then the anchoring script is added (below), to every view, a new page's too, since
@@ -203,8 +203,7 @@ pub fn build_content(
     };
     let view = container.build(builder)?;
     hook_link_menu(&view);
-    front_delegates(&view, downloads);
-    judge_menu_downloads(&view, judge);
+    front_delegates(&view, downloads, judge);
     add_anchoring(&view)?;
     Ok(view)
 }
@@ -344,6 +343,8 @@ fn watch_drop(nav: Rc<RefCell<untitled::ui::ViewNavigator>>) -> impl Fn(wry::Dra
     }
 }
 ```
+
+## Taking drops on the launcher
 
 A view given `takes` (the launcher, D118, D143) takes drops through wry's
 drag-and-drop handler, which on macOS sits in the view's own dragging
@@ -973,7 +974,8 @@ pub struct Downloads {
 A running download: its number, its address (wry's hooks name a download
 only by that), whether wry has said where it is saved, whether its
 response's length is known to be the file's (`plain`: an HTTP response
-with no `Content-Encoding`, as on Linux; D128), WebKit's object for it
+whose encoding is plain, `plain_encoding` in `wrapper/mod.md`, as on
+Linux; D128), WebKit's object for it
 (the latest, once resumed), whether that is a resumed one (`resumed`:
 then wry doesn't know it), its delegate, its progress watch while it
 runs, whether it is paused (`paused`: `None` while it runs; once paused,
@@ -1368,7 +1370,7 @@ started is still followed: that download's entry keeps it too
 (`Downloads::follow`).
 
 ```rust
-fn front_delegates(view: &WebView, downloads: &Downloads) {
+fn front_delegates(view: &WebView, downloads: &Downloads, judge: impl Fn(String) -> bool + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
@@ -1379,7 +1381,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads) {
         downloads: downloads.clone(),
         on_close: RefCell::new(None),
         download_next: Cell::new(false),
-        judge: RefCell::new(None),
+        judge: Box::new(judge),
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1419,9 +1421,9 @@ The front holds wry's two delegates, wry's download delegate once it has
 seen one, the downloads it hands new downloads to, what to do when
 the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
-(`download_next`), and how such a download is judged, once
-`judge_menu_downloads` has said (`judge`; both under "Downloading from
-the link menu").
+(`download_next`), and how such a download is judged (`judge`, given
+when the front piece is made; both under "Downloading from the link
+menu").
 
 ```rust
 struct FrontDelegateIvars {
@@ -1431,7 +1433,7 @@ struct FrontDelegateIvars {
     downloads: Downloads,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
     download_next: Cell<bool>,
-    judge: RefCell<Option<Box<dyn Fn(String) -> bool>>>,
+    judge: Box<dyn Fn(String) -> bool>,
 }
 ```
 
@@ -1800,19 +1802,9 @@ says it works; WebKit's source shows its menu items' target, `WKMenuTarget`,
 keeps the menu's owner after the menu closes, which fits); and the menu
 identifiers (under "The items").
 
-`judge_menu_downloads` gives a content view's front piece the request
-policy's check, from `wrapper/mod.md`, where the policy is, as `on_close`
-gives it its callback. `build_content` calls it, with the check
-`wrapper/mod.md` gave it, as soon as the front piece is in place.
-
-```rust
-fn judge_menu_downloads(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
-    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    if let Some(front) = front_of(&webview) {
-        *front.ivars().judge.borrow_mut() = Some(Box::new(judge));
-    }
-}
-```
+A content view's front piece is made with the request policy's check
+(`judge`), from `wrapper/mod.md`, where the policy is, which
+`build_content` is given and hands to `front_delegates`.
 
 **The hook.** The menu is heard with NSView's public
 `willOpenMenu:withEvent:`, which AppKit sends the view a context menu
@@ -1982,11 +1974,10 @@ impl FrontDelegate {
 
 **The download.** `download_instead` first judges the new window's
 request with the request policy, as every navigation is judged (D20), by
-the callback `judge_menu_downloads` gave (`wrapper/mod.md`'s `allowed`,
+the check the front piece was made with (`wrapper/mod.md`'s `allowed`,
 which a clicked link's navigation passes through `judge`), so the menu is
 no way around it: a refused one isn't downloaded, and the bar says why, as
-for a refused click. With no callback (never, for a content view), nothing
-is downloaded. An allowed one is downloaded
+for a refused click. An allowed one is downloaded
 in the view that asked, with WebKit's public `startDownloadUsingRequest:`,
 so the download is the page's request, made with the page's own
 configuration (its site-data store, its content rules: D154's blocking
@@ -2026,7 +2017,7 @@ impl FrontDelegate {
         let request: Option<Retained<objc2_foundation::NSURLRequest>> = unsafe { msg_send![action, request] };
         let Some(request) = request else { return };
         let url = request.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default();
-        if !self.ivars().judge.borrow().as_ref().is_some_and(|judge| judge(url)) {
+        if !(self.ivars().judge)(url) {
             return;
         }
         let (me, view, action) = (self.retain(), webview.retain(), action.retain());
@@ -2509,7 +2500,7 @@ impl DialogPanel {
 goes into it only if it was in its page already: a dialog from a row
 that isn't shown, or from the other page of a pair, doesn't take the
 keyboard from the page the user is in. It gets the keyboard when its page
-is focused (`focus_dialog`).
+is focused (`focus`).
 
 ```rust
 impl DialogPanel {
@@ -2852,26 +2843,20 @@ fn holds_focus(view: &NSView) -> bool {
 ```
 
 `focus` gives a view the keyboard, as `main.rs` asks for whenever a page
-is focused. `focus_dialog` is asked first: if a dialog shows on the view,
-the dialog takes the keyboard, and the answer is true, so the page's view
-is never given it (the page sees no focus and blur); a row selected again
-goes straight back to its dialog. wry's `focus` returns a result but
-never an error (wry 0.57.1), so it is dropped.
+is focused. If a dialog shows on the view, the dialog takes the keyboard
+instead, and the page's view is never given it (the page sees no focus and
+blur); a row selected again goes straight back to its dialog. wry's
+`focus` returns a result but never an error (wry 0.57.1), so it is
+dropped.
 
 ```rust
 pub fn focus(view: &WebView) {
-    if !focus_dialog(view) {
-        let _ = view.focus();
-    }
-}
-```
-
-```rust
-fn focus_dialog(view: &WebView) -> bool {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let Some(panel) = panel_of(&webview) else { return false };
+    let Some(panel) = panel_of(&webview) else {
+        let _ = view.focus();
+        return;
+    };
     panel.take_focus();
-    true
 }
 ```
 
