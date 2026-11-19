@@ -379,7 +379,8 @@ the trusted view's contract (D7):
 
 - **Data.** The view is incognito: it keeps no cookies, storage or cache on
   disk, and shares nothing with the websites' store (D28). Its developer
-  tools are off.
+  tools are off (wry's default turns them on in a debug build;
+  `tests/no_devtools.rs`).
 - **The page.** It registers the `app` scheme, served by `serve` (below),
   and loads `page` from it. `setup`, if given, is a script run before the
   page's own; terminals use it to pass the paste limit.
@@ -699,7 +700,12 @@ flip ends every web page.
 
 The view is built incognito, which gives it a site-data store of its own,
 in memory only (D46; spike T4); a view built on its opener shares the
-opener's instead (`build_content`). It is built with no URL: nothing loads
+opener's instead (`build_content`). Its developer tools are off, as a
+trusted view's are: wry turns them on in every debug build (wry 0.57.1's
+default under `debug_assertions`), which `cargo build` is, and the page's
+right-click menu then showed WebKit's Inspect Element (B52, on a Mac;
+WebKitGTK's the same). `tests/no_devtools.rs` holds every view's builder
+to it. It is built with no URL: nothing loads
 until `main.rs` navigates it, after it has hardened the view and attached
 the content rules, and after the hooks below are in place. A view built on
 its opener is the exception: the engine loads the new page in it once the
@@ -742,6 +748,7 @@ pub fn build_content_view(
     let judged = to.clone();
     let builder = WebViewBuilder::new()
         .with_incognito(true)
+        .with_devtools(false)
         .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
         .with_on_page_load_handler(record_page_load(to, &nav))
