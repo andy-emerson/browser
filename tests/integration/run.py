@@ -1241,7 +1241,7 @@ def scenario_dialog_reload():
     page's script waits in `alert()`. Before T17 a reload waited behind the
     alert until it was answered, on Linux and on macOS. The claim checked
     here is the one T17 makes for every system: Reload, Back, Forward and
-    a typed address never wait behind a dialog: each, sent with the alert
+    a typed address don't wait behind the dialog showing: each, sent with the alert
     unanswered, commits and loads a page, and the alert is gone, answered
     (the page reports `alert()` returned). Reload under a confirm and under
     a prompt too: each is answered as cancelled (`false`, `null`), once. If one fails because the load
