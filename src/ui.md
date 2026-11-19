@@ -1126,12 +1126,24 @@ half of it for the pages. The bar's page fills whatever is below its
 buttons with the list (`assets/chrome/index.html`), so the two can't
 disagree.
 
+The open notice panel (D141) adds `NOTICE_HEIGHT` the same way, room for
+a notice of a few lines. Only one of the two is open at a time (main
+closes the other), and the downloads list wins if both are asked for.
+
 ```rust
 pub const DOWNLOADS_HEIGHT: u32 = 240;
+pub const NOTICE_HEIGHT: u32 = 96;
 
-pub fn bar_height(window_height: u32, downloads_open: bool) -> u32 {
+pub fn bar_height(window_height: u32, downloads_open: bool, notice_open: bool) -> u32 {
     let below = window_height.max(MIN_HEIGHT) - BAR_HEIGHT;
-    BAR_HEIGHT + if downloads_open { DOWNLOADS_HEIGHT.min(below / 2) } else { 0 }
+    let extra = if downloads_open {
+        DOWNLOADS_HEIGHT
+    } else if notice_open {
+        NOTICE_HEIGHT
+    } else {
+        0
+    };
+    BAR_HEIGHT + extra.min(below / 2)
 }
 ```
 
@@ -1261,6 +1273,9 @@ download by its id in the list (`cancel-download`, `pause-download`,
 `resume-download`, D101; pausing is macOS's). Such a message holds the
 id's number, read as it is parsed (`download_number`, below), so main
 gets only a number the list could have given.
+The notice icon at the field's right end (D141) says whether its panel,
+which shows the notice, is open (`notice-panel`, with `open`), so main
+makes the bar's view tall enough for it, as for the downloads list.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1276,6 +1291,7 @@ pub enum ChromeMessage {
     Navigate { input: String },
     ToggleTrust {},
     ToggleDownloads {},
+    NoticePanel { open: bool },
     CancelDownload {
         #[serde(deserialize_with = "download_number")]
         id: u64,
@@ -1321,6 +1337,18 @@ launcher can't name another page to turn into a terminal.
 pub enum LauncherMessage {
     Ready {},
     Terminal {},
+}
+```
+
+The error page (D141, `assets/error/error.html`) may only say it has
+loaded (`ready`). It has nothing to ask for: Back, in the bar, is how the
+user leaves it.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ErrorPageMessage {
+    Ready {},
 }
 ```
 
@@ -1377,6 +1405,14 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
 }
 ```
 
+The error page's one message is read the same way.
+
+```rust
+pub fn parse_error_page(raw: &str) -> Option<ErrorPageMessage> {
+    parse_within(raw, MAX_MESSAGE_BYTES)
+}
+```
+
 `parse_within` is the common first step for every view. It reads a message
 no larger than `max` bytes, or returns `None` to drop it, in three steps:
 
@@ -1417,8 +1453,9 @@ page reads (`assets/chrome/index.html`).
   (D35; the split is made by `display`). Its `before`, `domain` and `after`
   are sent as fields of the bar's state itself.
 - `loading`, `can_go_back` and `can_go_forward` set the bar's buttons.
-- `notice` is a short message, such as why a navigation was refused, or
-  empty for none.
+- `notice` is a short message, such as that a shell ended with an error,
+  or empty for none. The bar shows it behind its notice icon, never in the
+  address field (D141).
 - `pane_open` is whether the menu pane is open.
 - `terminal` is set when the focused page is a terminal, so there is no
   address to display.
@@ -1429,6 +1466,10 @@ page reads (`assets/chrome/index.html`).
 - `trusted` is the trust switch (D154), which the shield at the left end
   of the address field shows (D131), whatever is focused. The shield never
   hides and is never greyed out (D121, D154).
+- `refused` is set when the focused page, or the empty view, shows the
+  error page (D141): `url` is then the address that was refused, which the
+  field keeps, Back goes back from it, and there is nothing to reload or
+  go forward to.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1446,6 +1487,7 @@ pub struct ChromeState {
     pub empty_page: bool,
     pub nothing_shown: bool,
     pub trusted: bool,
+    pub refused: bool,
 }
 ```
 
@@ -1489,8 +1531,9 @@ pub struct PanePage {
 }
 ```
 
-A refused navigation's reason (`viewer::Reason`) becomes the bar's notice
-as a sentence for the user.
+A refused navigation's reason (`viewer::Reason`) becomes a sentence for
+the user: on the error page, when the user asked for the address (below),
+and otherwise in the notice behind the bar's notice icon.
 
 ```rust
 impl crate::viewer::Reason {
@@ -1503,6 +1546,85 @@ impl crate::viewer::Reason {
             Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
         }
     }
+}
+```
+
+### The error page
+
+An address the user asked for and the browser refused (D141) is shown the
+way other browsers show one: our own error page in the view, in the page's
+place, while the address field keeps the address (`main.md`, "Refused
+addresses"). Nothing on it comes from a page. Three things are refused
+this way, each with its own heading (`Refused`):
+
+- `NotAnAddress`: typed or dropped text that isn't an address (blank, not
+  one by `normalize_input`, or a URL longer than `MAX_URL`);
+- `Policy`: an address the request policy refuses as typed (D20), with
+  the policy's reason;
+- `FromPage`: a `file:`, `data:` or `blob:` link dragged from one of our
+  web pages onto the launcher or the bar (D147).
+
+The sentences are the ones the bar's notice gave before (`Reason::notice`
+for the policy's), so what the user reads is unchanged; the heading is
+new.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    NotAnAddress,
+    Policy(crate::viewer::Reason),
+    FromPage,
+}
+
+impl Refused {
+    pub fn heading(self) -> &'static str {
+        match self {
+            Refused::NotAnAddress => "This isn't an address",
+            Refused::Policy(_) => "This address was refused",
+            Refused::FromPage => "This link was refused",
+        }
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            Refused::NotAnAddress => "Not an address. Type a web address, such as example.com",
+            Refused::Policy(reason) => reason.notice(),
+            Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
+        }
+    }
+}
+```
+
+What the error page is given: the heading, the address as the user gave
+it (`address`, below), and the reason. It is handed to the page as JSON
+data and set as text (`assets/error/error.html`), never as markup, so an
+address holding `<` shows as typed.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refusal {
+    pub heading: &'static str,
+    pub address: String,
+    pub reason: &'static str,
+}
+```
+
+`refusal` makes it from what the user typed or dropped. For an address the
+policy refused, or a page's link, the address is the URL the text
+normalized to, so it reads as the browser would have loaded it (a refused
+`example.com` typed with `http://` reads `http://example.com/`). Text that
+isn't an address is kept as it was given, trimmed: even when it made a
+URL, that URL was too long to be one. The text reached the browser in a
+bar message or a drop, both bounded, so it needs no bound of its own here.
+
+```rust
+pub fn refusal(input: &str, why: Refused) -> Refusal {
+    let given = || input.trim().to_string();
+    let address = match why {
+        Refused::NotAnAddress => given(),
+        Refused::Policy(_) | Refused::FromPage => normalize_input(input).unwrap_or_else(given),
+    };
+    Refusal { heading: why.heading(), address, reason: why.reason() }
 }
 ```
 
@@ -1519,15 +1641,18 @@ bar's state are computed with:
   never saved (D39);
 - `last_bar`, the last state sent to the bar, so an unchanged state isn't
   sent again;
+- `notice_open`, whether the bar's notice panel is open (D141), which makes
+  the bar's view taller (`bar_height`);
 - `downloads`, the downloads list (below), which main changes directly.
 
 A `Ui` starts from the navigator as read, with the notice reading it left;
 if there is one, the pane opens so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
 pane and says whether it is now open; `set_pane_notice` sets the pane's
-notice, or drops it when given an empty one; and `forget_bar`
-forgets the last state sent, when the bar's page has just loaded and has
-to be sent its state whatever it is.
+notice, or drops it when given an empty one; `set_notice_open` sets
+whether the bar's notice panel is open and says whether that changed; and
+`forget_bar` forgets the last state sent, when the bar's page has just
+loaded and has to be sent its state whatever it is.
 
 ```rust
 pub struct Ui {
@@ -1538,6 +1663,7 @@ pub struct Ui {
     ratio: f64,
     split_of: Vec<String>,
     last_bar: Option<ChromeState>,
+    notice_open: bool,
 }
 
 impl Ui {
@@ -1550,6 +1676,7 @@ impl Ui {
             ratio: 0.5,
             split_of: Vec::new(),
             last_bar: None,
+            notice_open: false,
         }
     }
 
@@ -1565,6 +1692,12 @@ impl Ui {
         self.pane_notice = notice;
     }
 
+    pub fn set_notice_open(&mut self, open: bool) -> bool {
+        let changed = self.notice_open != open;
+        self.notice_open = open;
+        changed
+    }
+
     pub fn forget_bar(&mut self) {
         self.last_bar = None;
     }
@@ -1572,7 +1705,7 @@ impl Ui {
 ```
 
 `layout` is the arrangement (`arrange`) for a window of this size: the bar,
-taller while the downloads list is open (`bar_height`),
+taller while the downloads list or the notice panel is open (`bar_height`),
 the pane if open, and the selected row's page, full width, or its two pages
 side by side at `ratio`, with the divider between them (D37, D39). The
 split starts at 50/50, and goes back to it whenever what is shown changes:
@@ -1601,7 +1734,7 @@ impl Ui {
             1 => Content::Single,
             _ => Content::Split { ratio: self.ratio },
         };
-        let bar = bar_height(window_height, self.downloads.is_open());
+        let bar = bar_height(window_height, self.downloads.is_open(), self.notice_open);
         arrange_under(bar, window_width, window_height, self.pane_open, content)
     }
 
@@ -1617,7 +1750,8 @@ impl Ui {
 What main reads of the focused page's view for the bar: the address to
 show (`ViewNavigator::shown`), whether it is loading, and whether back and
 forward are possible. With no web page focused, it is the default:
-nothing.
+nothing. While the error page shows (`refused`), main gives the refused
+address instead, with Back possible and nothing loading.
 
 ```rust
 #[derive(Default)]
@@ -1626,6 +1760,7 @@ pub struct BarPage {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub refused: bool,
 }
 ```
 
@@ -1645,6 +1780,10 @@ the same notice twice still shows. The address is split for display by
 - `nothing_shown`: no row is selected, the empty view (D54). The bar then
   shows a hint instead of an address.
 
+While the error page shows (`BarPage::refused`), the field holds the
+refused address, whatever the page under it is: neither of these is set,
+nor is `terminal`.
+
 `pane` is the pane's state: every row, with its folder, whether it is
 selected, and its pages; and the pane's notice. Each page has its title, a
 detail line (the page's host; "Local file" for any `file:` page, whatever
@@ -1656,10 +1795,11 @@ has a running view, which only main knows (`running`).
 ```rust
 impl Ui {
     pub fn bar(&mut self, page: BarPage, trusted: bool, notice: &str) -> Option<ChromeState> {
-        let terminal = self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
-        let nothing_shown = self.rows.selected().is_none();
+        let ours = !page.refused;
+        let terminal = ours && self.rows.focused_page().is_some_and(|p| p.kind == Kind::Terminal);
+        let nothing_shown = ours && self.rows.selected().is_none();
         let state = ChromeState {
-            empty_page: self.rows.focused_page().is_some_and(Page::is_launcher),
+            empty_page: ours && self.rows.focused_page().is_some_and(Page::is_launcher),
             display: display(&page.url),
             url: page.url,
             loading: page.loading,
@@ -1670,6 +1810,7 @@ impl Ui {
             terminal,
             nothing_shown,
             trusted,
+            refused: page.refused,
         };
         if notice.is_empty() && self.last_bar.as_ref() == Some(&state) {
             return None;

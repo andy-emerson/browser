@@ -1466,15 +1466,16 @@ def run_typing(addresses, start=None, then=None, watch=()):
 
 def type_and_wait(wid, text):
     """Types `text` into the address field with Return, and waits for the
-    browser to have dealt with it: the bar's message reached it, and then a
-    notice (refused, or not an address) or a page load that finished or
-    failed. Returns the bar's message event, or None."""
+    browser to have dealt with it: the bar's message reached it, and then
+    the error page (refused, or not an address; M5 T9, D141), a notice, or
+    a page load that finished or failed. Returns the bar's message event,
+    or None."""
     t = time.time()
     type_address(wid, text)
     msg = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"].startswith("Navigate")
                  and text in e["detail"]["message"], f"the typed {text!r} to reach the browser", after=t)
     if msg:
-        logged(lambda e: (e["event"] == "address" and e["detail"]["notice"])
+        logged(lambda e: (e["event"] == "address" and e["detail"]["notice"]) or e["event"] == "error-page"
                or (e["event"] == "page-load" and not e["detail"]["started"]) or e["event"] == "main-load-failed",
                f"the browser to open or refuse the typed {text!r}", after=msg["t"])
     return msg
@@ -1669,11 +1670,12 @@ def scenario_typed_address_bound():
     - Control: text whose URL fits (about 6 KiB once encoded) loads, the
       server is asked for it, and it is the page's saved address.
     - Text of about 4 KiB whose URL is about 12 KiB is not an address: the
-      bar shows "Not an address", the server is never asked for it, and no
-      page keeps it (the saved navigator holds no URL over 8 KiB).
+      error page says "Not an address" (M5 T9, D141; the bar's notice
+      before), the server is never asked for it, and no page keeps it (the
+      saved navigator holds no URL over 8 KiB).
     - Text over 8 KiB in a message within the message limit, and blank
-      text, get the same notice (they were dropped without one when parse
-      checked them; the bar never sends either).
+      text, get the same error page (they were dropped without one when
+      parse checked them; the bar never sends either).
 
     Fails on master: the bound is on the text, so the 12 KiB URL is loaded
     and kept, and the other two get no notice."""
@@ -1686,7 +1688,7 @@ def scenario_typed_address_bound():
     out = {}
 
     def outcome(t, what):
-        return logged(lambda e: (e["event"] == "address" and e["detail"]["notice"])
+        return logged(lambda e: e["event"] == "error-page"
                       or (e["event"] == "page-load" and not e["detail"]["started"]), what, after=t)
 
     def drive(st):
@@ -1696,7 +1698,7 @@ def scenario_typed_address_bound():
         out["fits"] = outcome(t, "the fitting address loaded or refused")
         for key, text in [("long", long), ("over", over), ("blank", "   ")]:
             t = st.send("bar", {"type": "navigate", "input": text})
-            out[key] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"]
+            out[key] = logged(lambda e: e["event"] == "error-page"
                               or (e["event"] == "page-load" and not e["detail"]["started"] and "ub-p2-long" in e["detail"]["url"]),
                               f"the {key} address refused (or loaded)", after=t)
     steps_run(None, drive, data_dir=data)
@@ -1712,8 +1714,9 @@ def scenario_typed_address_bound():
     for key, what in [("long", "text of about 4 KiB whose URL is about 12 KiB"),
                       ("over", f"text of {MAX_URL + 1} bytes"), ("blank", "blank text")]:
         e = out.get(key)
-        check(f"{label}: {what} is not an address: the bar shows the notice",
-              bool(e) and e["event"] == "address" and e["detail"]["notice"].startswith("Not an address"),
+        check(f"{label}: {what} is not an address: the error page says so, for e1 (M5 T9)",
+              bool(e) and e["event"] == "error-page" and e["detail"]["entry"] == "e1"
+              and e["detail"]["reason"].startswith("Not an address"),
               e and {k: (v[:60] if isinstance(v, str) else v) for k, v in e["detail"].items()})
     check(f"{label}: the server is never asked for the 12 KiB URL", not any(x.startswith("/ub-p2-long-") for x in p),
           [x[:40] for x in p])
@@ -1995,9 +1998,16 @@ def scenario_ui():
         last["t"] = time.time()
         type_and_wait(wid, "public.test:8443/public-page")
         press("62", "Back", two, "https://public.test:8443/public-page")
-        # Not an address.
+        # Not an address: the error page (M5 T9, D141), and the field keeps
+        # "hello"; Back (the second button) leaves it, to typed-two again.
         type_and_wait(wid, "hello")
         screenshot("ui-4-notice")
+        held = logged(lambda e: e["event"] == "address" and e["detail"]["url"] == "hello", "the field to keep hello")
+        if held and bar_ran(held):
+            t = last["t"] = time.time()
+            xdo("mousemove", "--window", wid, "62", "22", "click", "1")
+            logged(is_event("error-page-gone", entry="e1"), "Back to leave the error page", after=t)
+            bar_shows(two, after=t)
         # Activating the field shows the whole URL as editable text: End,
         # then a suffix, then Return sends the URL with the suffix (the keys
         # once the field is active, see click_field).
@@ -2033,7 +2043,11 @@ def scenario_ui():
     sent = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"]
     check("the activated address field holds the whole URL as editable text (End, a suffix, Return)",
           'Navigate { input: "http://localhost:8080/typed-two?edited" }' in sent, sent[-4:])
-    check("a non-address shows a notice", any(e["event"] == "address" and e["detail"]["notice"].startswith("Not an address") for e in ev), [])
+    check("a non-address shows the error page (M5 T9, D141), and the field keeps it",
+          any(e["event"] == "error-page" and e["detail"]["reason"].startswith("Not an address") for e in ev)
+          and any(e["event"] == "address" and e["detail"]["url"] == "hello" and e["detail"].get("refused") for e in ev), [])
+    check("Back leaves the error page, to the page under it (M5 T9)",
+          any(e["event"] == "error-page-gone" for e in ev), [])
     sizes = [e["detail"] for e in ev if e["event"] == "layout"]
     check("views re-laid out on resize (as the engine reports them)",
           any(s["width"] == 900 and s["height"] == 600 and s["bar"] == [0, 0, 900, 44]
@@ -2789,8 +2803,9 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
     terminal has been seen showing it running. The steps after the end
     observe, each once the one before has been handled: the focused
     terminal's text (a screen step, which a terminal that has gone doesn't
-    answer), a bar notice that has nothing to do with the shell (typing a
-    non-address: a control that bar notices are seen at all), then the
+    answer), a refusal that has nothing to do with the shell (typing a
+    non-address, which shows the error page in the empty view since M5
+    T9: a control that the bar's messages are handled), then the
     second New (the bar's, M5 T13) and the Terminal button (D118; a control that the browser still handles messages),
     sent a set time after the end, and the run ends a set time after it
     (RESPAWN_WINDOW, AFTER_NEW_WINDOW: the spans in which no terminal must
@@ -2827,8 +2842,8 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         # nothing must answer.
         st.send("screen")
         t = st.send("bar", {"type": "navigate", "input": "hello"})
-        wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"].startswith(NOT_AN_ADDRESS),
-                 "the bar's notice", after=t)
+        wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == "",
+                 "the error page in the empty view", after=t)
         # No terminal must be made automatically after the end: the second
         # New is sent RESPAWN_WINDOW s after it (watch_on).
         watch_on(stopped["t"], RESPAWN_WINDOW[bool(pidfile)])
@@ -2860,8 +2875,9 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         "early_screen": [seen.get("running_screen")] if seen.get("running_screen") else [],
         "dead_screens": [e["detail"]["text"][-120:] for e in after_end
                          if e["event"] == "screen" and e["detail"]["entry"] == "e1"],
-        "shell_notices": [n for n in notices if not n.startswith(NOT_AN_ADDRESS)],
-        "control_notice": any(n.startswith(NOT_AN_ADDRESS) for n in notices),
+        "shell_notices": notices,
+        "control_notice": any(e["event"] == "error-page" and e["detail"]["reason"].startswith(NOT_AN_ADDRESS)
+                              for e in after_end),
         "opened_pre": [e["detail"]["entry"] for e in pre if e["event"] == "entry-opened"
                        and e["detail"]["kind"] == "terminal"],
         "opened_post": [e["detail"]["entry"] for e in post if e["event"] == "entry-opened"
@@ -2877,7 +2893,8 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
 
 def scenario_shell_end():
     """D53: a shell that ends by itself closes its terminal as the close
-    button does; an error end gets a one-line bar notice, a clean one none;
+    button does; an error end gets a one-line bar notice (behind the notice
+    icon since M5 T9, D141), a clean one none;
     a terminal whose shell ended is never replaced automatically, so a shell
     that ends at once can't start an endless cycle of new terminals."""
     cases = []  # (label, shell, error?, pidfile)
@@ -2900,7 +2917,7 @@ def scenario_shell_end():
                   r["early_screen"] and "SHELL-END-RUNNING" in r["early_screen"][0], r["early_screen"])
             check(f"control ({label}): its process was running before it ended",
                   r["pid"] is not None and r["alive_before"], r["proc"])
-        check(f"control ({label}): a bar notice (a typed non-address) is seen after the end",
+        check(f"control ({label}): a typed non-address is refused after the end (its error page)",
               r["control_notice"], r["shell_notices"])
         check(f"control ({label}): the browser ran to its exit (the harness's exit step)", r["ran_to_exit"], [])
         # Claim 1: it closes as the close button does: the page is removed
@@ -3207,7 +3224,7 @@ def scenario_pane_and_navigator():
         if not new_terminal(st):
             return
         typed = st.send("bar", {"type": "navigate", "input": "http://public.test/"})
-        logged(lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
+        logged(lambda e: e["event"] == "error-page" and e["detail"]["reason"].startswith("Refused: plain HTTP"),
                "the typed address refused", after=typed)
         t = st.send("pane", {"type": "close", "page": "e1"})
         logged(lambda e: e["event"] == "stale-event" and e["detail"]["key"].startswith("e1#"),
@@ -3222,8 +3239,14 @@ def scenario_pane_and_navigator():
     opened = [e["detail"] for e in ev if e["event"] == "entry-opened"]
     nav = read_nav(data)
     # Positive control: the typed address was handled, and refused.
-    check("the typed address was refused with a notice",
-          any(e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP") for e in ev), [])
+    refused = [e for e in ev if e["event"] == "error-page" and e["detail"]["reason"].startswith("Refused: plain HTTP")]
+    check("the typed address was refused, with the error page over the terminal (M5 T9, D141)",
+          [e["detail"]["entry"] for e in refused] == ["e1"], [e["detail"] for e in refused])
+    t_close = next(iter(pane_message_times(ev, "Close")), None)
+    early = [e["detail"] for e in ev if e["event"] in ("entry-stopped", "shell-exited")
+             and t_close is not None and e["t"] < t_close]
+    check("the terminal under the error page keeps its shell until it is closed (M5 T9)",
+          t_close is not None and early == [], early)
     check("a typed address the policy refuses makes no page",
           not any(o["kind"] == "page" for o in opened)
           and not any(p.get("kind") == "page" for p in nav_pages(nav)), (opened, nav))
@@ -3575,8 +3598,8 @@ def css_colour(page, name):
 def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(), page="chrome/index.html"):
     """Runs the browser, triggers a notice (`trigger`, a live step
     (target, message), once the bar is ready and the steps in `setup`, if
-    any, have been done: "new" (a terminal, ready) or "pane" (the pane
-    opened)), and
+    any, have been done: "new" (a terminal, ready), "new2" (a second one,
+    e3, in a second row) or "pane" (the pane opened)), and
     reads the display's colour at `point` (window coordinates, inside the
     notice's padding): before the notice (the last reading, taken at each
     redraw, before the notice is logged), once it shows (the point shows
@@ -3596,6 +3619,8 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
             return
         for step in setup:
             if step == "new" and not new_terminal(st):
+                return
+            if step == "new2" and not new_terminal(st, "e3"):
                 return
             if step == "pane":
                 t = st.send("bar", {"type": "toggle-pane"})
@@ -3647,10 +3672,14 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
     return seen
 
 
-# Inside the notices' padding, clear of their text: the bar's notice ends
-# 8 px inside the field's right edge, which is 8 px inside the window's;
-# the terminal's notice ends 12 px from the content view's right and bottom.
-BAR_NOTICE_POINT = (1180, 22)
+# Inside the notices' padding, clear of their text. M5 T9 (D141): the
+# bar's notice is behind its icon at the field's right end, which is 8 px
+# inside the window's: the icon (26 px, 3 px inside the field's end, so
+# x 1163 to 1189) is on the notice's grey while there is one, and its
+# glyph's circle (12 px across, at its middle, x 1176) starts at x 1169,
+# so x 1166 at the bar's middle is on the grey, clear of the glyph. The
+# terminal's notice ends 12 px from the content view's right and bottom.
+BAR_NOTICE_POINT = (1166, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
 # starts below the bar (44 px); the list's padding takes 8 px, and a row is
 # at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
@@ -3675,7 +3704,10 @@ def drawn_after(area, what, since=None):
 def scenario_notices():
     """No timers: the bar's notice and the terminal's notice stay until the
     user's next action in that view, rather than hiding after 4 or 6 s.
-    Observed on the display, at a point inside each notice."""
+    Observed on the display, at a point inside each notice. M5 T9 (D141):
+    the bar's notice is its notice icon, on the notice's grey while it has
+    one; a refused address, the notice here before, is an error page now
+    (refusal-pages), so the bar's notice is a shell's error end."""
     def check_run(label, r, hold):
         # Positive controls: the notice was logged; the point was read before
         # it and shows something else once it appears (so the point is on
@@ -3694,13 +3726,15 @@ def scenario_notices():
     # The bar's action is a click on its field (click_field): it hides the
     # notice as the press arrives, before the field is activated, and
     # click_field returns once the field is drawn activated, so that drawing
-    # has the notice hidden too.
+    # has the notice hidden too. The notice is a terminal's shell ending
+    # with an error (exit 3, typed into it).
+    shell_error = ("type", "exit 3\r")
 
-    bar = notice_pixel_run(
-        "bar", BAR_NOTICE_POINT, ("bar", {"type": "navigate", "input": "http://public.test/"}),
-        lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
-        click_field, hold=6.5)
-    check_run("bar (refused address)", bar, 6.5)
+    def shell_notice(e):
+        return e["event"] == "address" and bool(ERROR_NOTICE.search(e["detail"]["notice"]))
+
+    bar = notice_pixel_run("bar", BAR_NOTICE_POINT, shell_error, shell_notice, click_field, hold=6.5, setup=["new"])
+    check_run("bar (a shell's error end, the notice icon)", bar, 6.5)
 
     def type_key(wid):
         # To the focused view, the terminal New made. Its page hides the
@@ -3719,9 +3753,10 @@ def scenario_notices():
     check_run("terminal (refused paste)", term, 7.0)
 
     # The bar's notice also goes with a user action in the side pane: a
-    # click on a row there. A terminal is made and the pane opened by the
-    # script before the notice (the pane as the bar's menu message, so no
-    # click in the bar is made), and the click selects the first row, the
+    # click on a row there. Two terminals are made and the pane opened by
+    # the script before the notice (the pane as the bar's menu message, so
+    # no click in the bar is made); the second's shell ends with an error,
+    # which closes its row, and the click selects the first row, the first
     # terminal's row e2. Control: the click reached the pane (its select
     # message is logged after the notice), and nothing was clicked in the
     # bar. The click's position assumes today's pane layout
@@ -3762,9 +3797,8 @@ def scenario_notices():
     cleared = {}
 
     pane = notice_pixel_run(
-        "bar-pane-click", BAR_NOTICE_POINT, ("bar", {"type": "navigate", "input": "http://public.test/"}),
-        lambda e: e["event"] == "address" and e["detail"]["notice"].startswith("Refused: plain HTTP"),
-        click_pane_entry, hold=4.0, setup=["new", "pane"])
+        "bar-pane-click", BAR_NOTICE_POINT, shell_error, shell_notice,
+        click_pane_entry, hold=4.0, setup=["new", "new2", "pane"])
     ev = pane["events"]
     t_notice = pane["t_notice"]
     arr = arranges(ev)
@@ -3779,7 +3813,310 @@ def scenario_notices():
     gap = cleared.get("at") and cleared.get("ran") and cleared["at"] - cleared["ran"]
     check("bar notice, pane click: the notice was seen gone within 1 s of the bar running the select's state",
           isinstance(gap, float) and gap < 1.0, cleared)
-    check_run("bar (refused address), cleared from the pane", pane, 4.0)
+    check_run("bar (a shell's error end), cleared from the pane", pane, 4.0)
+
+
+# M5 T9 (D141): the sentences the error page gives, as ui.md's Refused
+# gives them (the bar's notices' before T9).
+NOT_AN_ADDRESS_SENTENCE = "Not an address. Type a web address, such as example.com"
+PLAIN_HTTP_REFUSED = "Refused: plain HTTP is only allowed on your local network"
+T9_PAGE = "http://localhost:8080/bright"
+
+
+def is_error_page(entry, address=None):
+    """A predicate: the error page shown for `entry` (the empty id for the
+    empty view's; D141), for `address` if given."""
+    return lambda e: e["event"] == "error-page" and e["detail"]["entry"] == entry \
+        and (address is None or e["detail"]["address"] == address)
+
+
+def field_holds(address, refused=True):
+    """A predicate: the bar's state, as sent, holds `address` in the field
+    (an `address` event: url), with no notice, and `refused` as given."""
+    return lambda e: e["event"] == "address" and e["detail"]["url"] == address \
+        and e["detail"].get("refused") is refused and not e["detail"]["notice"]
+
+
+def refusal_run(st, entry, text, what):
+    """Sends `text` as an address typed in the bar (the bar's own message),
+    and waits for its error page to be shown for `entry`, its text to be
+    read (error-page-text, a test hook), and the bar to have run the state
+    holding the refused address; returns (the time sent, the error-page
+    event, the text event, the bar's state event), Nones for what wasn't
+    seen."""
+    t = st.send("bar", {"type": "navigate", "input": text})
+    shown = logged(is_error_page(entry), f"the error page for {what}", after=t)
+    read = shown and logged(is_event("error-page-text", entry=entry), f"the error page's text for {what}", after=t)
+    held = shown and logged(lambda e: field_holds(shown["detail"]["address"])(e),
+                            f"the bar to hold the refused address for {what}", after=shown["t"])
+    return t, shown, read, held and bar_ran(held) and held
+
+
+def back_from_refusal(st, entry, what):
+    """The bar's Back, handled; waits for the error page shown for `entry`
+    to go (error-page-gone). Returns (the time, the gone event)."""
+    t = time.time()
+    handled(st, "bar", {"type": "back"})
+    gone = logged(is_event("error-page-gone", entry=entry), f"Back to leave the error page ({what})", after=t)
+    return t, gone
+
+
+def scenario_refusal_pages():
+    """M5 T9 (D141; Q19's provisional default, design B): an address the
+    user typed and the browser refused shows our own error page in the
+    view, in the place of the page it was typed for, and the address field
+    holds the refused address throughout, with no notice. Back returns to
+    the page as it was (not reloaded), and nothing of the refusal is saved.
+    A navigator with one row, e2 (e1, /bright):
+
+    1. With nothing selected (the empty view, D54), "hello" (not an
+       address): the error page fills the content area; no row is made;
+       Back leaves it, to the empty view.
+    2. e2 selected, e1 showing /bright, then in turn: "hello", a typed
+       `javascript:` URL, and a public `http://` address. Each: the error
+       page in e1's place (its heading, the address and the reason, read
+       from the page's text), e1's own view still running under it, the
+       field holding the refused address with `refused` and no notice
+       until Back, the saved file unchanged while it shows; Back shows
+       /bright again with no load of e1.
+    Then the run quits (saving): the file holds e2 (e1, /bright) only.
+
+    Fails on the code before T9: no error page is shown (error-page is
+    never logged) and the bar gets a notice in the field instead."""
+    reset_server_log()
+    data = WORK / f"t9-refusals-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T9_PAGE, "page"), None)])
+    cases = [("a typed non-address", "hello", "hello", "This isn't an address", NOT_AN_ADDRESS_SENTENCE),
+             ("a typed javascript: URL", "javascript:alert(1)", "javascript:alert(1)", "This address was refused",
+              SCRIPT_REFUSED),
+             ("a typed public http:// address", "http://public.test/", "http://public.test/",
+              "This address was refused", PLAIN_HTTP_REFUSED)]
+    seen = {"cases": {}}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        # 1. The empty view.
+        r = refusal_run(st, "", "hello", "the empty view")
+        seen["empty"] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
+        screenshot("t9-error-empty-view")
+        tb, gone = back_from_refusal(st, "", "the empty view")
+        seen["empty"].update(back=tb, gone=gone)
+        after = gone and logged(lambda e: e["event"] == "address" and e["detail"].get("refused") is False,
+                                "the bar's state after Back from the empty view's error page", after=gone["t"])
+        seen["empty"]["after"] = after
+        # 2. e2 selected, then each typed refusal.
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and finished(T9_PAGE, after=t)
+                and bar_shows(T9_PAGE, after=t)):
+            return
+        seen["loaded"] = time.time()
+        for label, text, address, _, _ in cases:
+            r = refusal_run(st, "e1", text, label)
+            c = seen["cases"][label] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
+            c["nav_during"] = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
+            screenshot(f"t9-error-{label.split()[-1].strip(':/')}")
+            tb, gone = back_from_refusal(st, "e1", label)
+            c.update(back=tb, gone=gone)
+            c["after"] = gone and bar_shows(T9_PAGE, after=gone["t"])
+            if not c["after"]:
+                return
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    label = "T9 error page"
+
+    def between(a, b, pred):
+        return [e for e in ev if a is not None and e["t"] >= a and (b is None or e["t"] < b) and pred(e)]
+
+    # 1. The empty view.
+    em = seen.get("empty", {})
+    sh, gone = em.get("shown"), em.get("gone")
+    check(f"{label}, empty view: a typed non-address shows the error page in the empty view (its own place)",
+          bool(sh) and sh["detail"]["heading"] == "This isn't an address" and sh["detail"]["address"] == "hello"
+          and sh["detail"]["reason"] == NOT_AN_ADDRESS_SENTENCE, sh and sh["detail"])
+    arr = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "arrange")
+    check(f"{label}, empty view: it is placed in the content area, and no row is selected or made",
+          bool(arr) and arr[-1]["detail"].get("errors") == {"": arr[-1]["detail"]["area"]}
+          and arr[-1]["detail"]["selected"] is None and arr[-1]["detail"]["shown"] == [],
+          arr[-1:] and arr[-1]["detail"])
+    read = em.get("read")
+    check(f"{label}, empty view: the page says what was refused and why (its text)",
+          bool(read) and all(x in read["detail"]["text"] for x in ("This isn't an address", "hello",
+                                                                     NOT_AN_ADDRESS_SENTENCE)),
+          read and read["detail"])
+    held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
+    check(f"{label}, empty view: the field holds the typed text throughout, with no notice",
+          bool(held) and all(field_holds("hello")(e) for e in held), [e["detail"] for e in held])
+    rows = [e["detail"]["rows"] for e in between(em.get("t"), em.get("back"), lambda e: e["event"] == "pane")]
+    check(f"{label}, empty view: the navigator still holds its one row (none made for the refusal)",
+          all(len(r) == 1 for r in rows), rows[-1:])
+    after = em.get("after")
+    check(f"{label}, empty view: Back leaves the error page, to the empty view (nothing selected, no error page)",
+          bool(gone) and bool(after) and after["detail"]["url"] == ""
+          and not any(e["detail"].get("errors") for e in between(gone and gone["t"], seen.get("loaded"),
+                                                                 lambda e: e["event"] == "arrange")),
+          after and after["detail"])
+
+    # 2. Over e1.
+    first_open = [e for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == "e1"]
+    for case_label, text, address, heading, reason in cases:
+        c = seen["cases"].get(case_label, {})
+        sh, read, gone = c.get("shown"), c.get("read"), c.get("gone")
+        name = f"{label}, {case_label}"
+        check(f"{name}: the error page shows for e1, with its heading, the address and the reason",
+              bool(sh) and sh["detail"] == {"entry": "e1", "address": address, "heading": heading, "reason": reason},
+              sh and sh["detail"])
+        check(f"{name}: the page says so (its text holds the heading, the address and the reason)",
+              bool(read) and all(x in read["detail"]["text"] for x in (heading, address, reason)),
+              read and read["detail"])
+        arr = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "arrange")
+        check(f"{name}: it is placed where e1 is (the row's left), and e1's own view still runs under it",
+              bool(arr) and arr[-1]["detail"].get("errors") == {"e1": arr[-1]["detail"]["left"]}
+              and arr[-1]["detail"]["shown"] == ["e1"] and "e1" in arr[-1]["detail"]["running"],
+              arr[-1:] and arr[-1]["detail"])
+        held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
+        check(f"{name}: the field holds the refused address throughout, with no notice ({address})",
+              bool(held) and all(field_holds(address)(e) for e in held), [e["detail"] for e in held])
+        nav = parse_nav(c.get("nav_during", ""))
+        check(f"{name}: while it shows, the saved file holds e1's own address, not the refused one",
+              nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)],
+              c.get("nav_during"))
+        loads = between(c.get("t"), c.get("after") and c["after"]["t"],
+                        lambda e: e["event"] in ("page-load", "entry-stopped", "entry-opened")
+                        and e["detail"].get("entry") == "e1")
+        check(f"{name}: Back leaves it and shows e1 as it was ({T9_PAGE}, no load, not stopped or rebuilt)",
+              bool(gone) and bool(c.get("after")) and loads == [], [(e["event"], e["detail"]) for e in loads])
+    check(f"{label}: control: e1's view was built once, at its row's selection", len(first_open) == 1,
+          [e["detail"] for e in first_open])
+    refused = [a for _, _, a, _, _ in cases] + ["hello"]
+    nav = read_nav(data)
+    check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, and no refused address ever",
+          nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)]
+          and not any(a in (data / "navigator.toml").read_text() for a in refused if a != "hello"),
+          nav)
+    in_field = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["detail"]["notice"]]
+    check(f"{label}: no notice is given for any of them (they are error pages)", in_field == [], in_field)
+
+
+def notice_icon(ev, label):
+    """The notice icon (button#notice), the panel (section#notice-panel)
+    and the panel's text (p#notice-text) in the bar-rects answer `label`:
+    {name: item}."""
+    for e in ev:
+        if e["event"] == "bar-rects" and e["detail"]["label"] == label:
+            return {i.get("ub"): i for i in e["detail"]["items"] if isinstance(i, dict)
+                    and i.get("ub") in ("button#notice", "section#notice-panel", "p#notice-text", BAR_FIELD)}
+    return {}
+
+
+def icon_at_field_end(items):
+    """Whether the visible notice icon lies inside the address field, at its
+    right end (its right edge within 12 px of the field's, wholly in the
+    field's right quarter)."""
+    icon, field = items.get("button#notice", {}), items.get(BAR_FIELD, {})
+    i, f = icon.get("rect"), field.get("rect")
+    if not (icon.get("visible") is True and isinstance(i, list) and isinstance(f, list)):
+        return False
+    inside = f[0] - 0.5 <= i[0] and i[0] + i[2] <= f[0] + f[2] + 0.5 and f[1] - 0.5 <= i[1] and i[1] + i[3] <= f[1] + f[3] + 0.5
+    return inside and (f[0] + f[2]) - (i[0] + i[2]) <= 12 and i[0] >= f[0] + 3 * f[2] / 4
+
+
+def scenario_notice_icon():
+    """M5 T9 (D141; Q19's provisional default, design A for every notice
+    that isn't a refused address): a shell that ended with an error is
+    told by the notice icon at the address field's right end, never in the
+    field. The icon is always there (D121's rule): greyed out (disabled)
+    with no notice, not greyed with one. A click on it opens its panel in
+    the bar's own view, made taller for it (the content area starts lower),
+    holding the notice's text; a second click closes it. A click on the
+    field (the user's next action) takes the notice away: the panel
+    closes, the bar's view is its own height again, and the icon is greyed.
+    The field holds no notice throughout (the bar's state: no address, the
+    empty view, `refused` false).
+
+    Fails on the code before T9: there is no icon (button#notice is a
+    div#notice, the notice in the field)."""
+    seen = {}
+
+    def area_top(after, top, what):
+        return logged(lambda e: e["event"] == "arrange" and (e["detail"]["area"] or [0, 0])[1] == top,
+                      what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        bar_rects(st, "t9 icon before")
+        if not new_terminal(st):
+            return
+        t = st.send("type", "exit 3\r")
+        if not logged(is_event("entry-stopped", entry="e1"), "the terminal to close after exit 3", after=t):
+            return
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "the bar's notice", after=t)
+        if not (sent and bar_ran(sent)):
+            return
+        seen["notice"] = sent
+        items = notice_icon(events(CURRENT["log"]), "t9 icon lit") if bar_rects(st, "t9 icon lit") is not None else {}
+        rect = (items.get("button#notice") or {}).get("rect")
+        if not isinstance(rect, list):
+            return
+        screenshot("t9-icon-lit")
+        x, y = str(int(rect[0] + rect[2] / 2)), str(int(rect[1] + rect[3] / 2))
+        for n, (want, top) in enumerate([(True, 44 + 96), (False, 44), (True, 44 + 96)]):
+            t = time.time()
+            xdo("mousemove", "--window", wid, x, y, "click", "1")
+            xdo("mousemove", "--window", wid, "600", "500")
+            msg = logged(is_event("chrome-message", message=f"NoticePanel {{ open: {str(want).lower()} }}"),
+                         f"the icon's click {n + 1} to {'open' if want else 'close'} the panel", after=t)
+            seen[f"click{n}"] = msg and area_top(msg["t"], top, f"the content area to start at {top}")
+            if not seen[f"click{n}"]:
+                return
+            bar_rects(st, f"t9 panel {n}")
+            if n == 0:
+                screenshot("t9-icon-panel")
+        t = seen["field"] = time.time()
+        click_field(wid)
+        msg = logged(is_event("chrome-message", message="NoticePanel { open: false }"),
+                     "the click on the field to close the panel", after=t)
+        seen["closed"] = msg and area_top(msg["t"], 44, "the content area to start at 44 again")
+        xdo("key", "Escape")
+        bar_rects(st, "t9 icon after")
+
+    log = steps_run(None, drive, extra={"UB_TEST_SHELL": BASH})
+    ev = events(log)
+    label = "T9 notice icon"
+    before, lit = notice_icon(ev, "t9 icon before"), notice_icon(ev, "t9 icon lit")
+    panels = [notice_icon(ev, f"t9 panel {n}") for n in range(3)]
+    after = notice_icon(ev, "t9 icon after")
+    note = seen.get("notice")
+    check(f"{label}: control: the shell's error end gave the bar a notice",
+          bool(note) and bool(ERROR_NOTICE.search(note["detail"]["notice"])), note and note["detail"])
+    for name, items, disabled in [("with no notice", before, True), ("with the notice", lit, False),
+                                  ("after the field's click", after, True)]:
+        icon = items.get("button#notice") or {}
+        check(f"{label}: {name}, the icon is there at the field's right end, {'greyed out' if disabled else 'not greyed'}",
+              icon_at_field_end(items) and icon.get("disabled") is disabled, icon)
+        check(f"{label}: {name}, the panel is closed", (items.get("section#notice-panel") or {}).get("visible") is False,
+              items.get("section#notice-panel"))
+    text = (panels[0].get("p#notice-text") or {}).get("text")
+    check(f"{label}: a click on the icon opens the panel in the bar's view (taller: the content starts at 140), "
+          "holding the notice", bool(seen.get("click0")) and (panels[0].get("section#notice-panel") or {}).get("visible") is True
+          and bool(note) and text == note["detail"]["notice"], (seen.get("click0") and seen["click0"]["detail"]["area"], text))
+    panel = panels[0].get("section#notice-panel") or {}
+    check(f"{label}: the panel is drawn below the bar's buttons, in the bar's own view",
+          isinstance(panel.get("rect"), list) and panel["rect"][1] >= 44, panel)
+    check(f"{label}: a second click closes it (the content starts at 44 again), and a third opens it",
+          bool(seen.get("click1")) and (panels[1].get("section#notice-panel") or {}).get("visible") is False
+          and bool(seen.get("click2")) and (panels[2].get("section#notice-panel") or {}).get("visible") is True,
+          [p.get("section#notice-panel") for p in panels])
+    check(f"{label}: the user's next action (a click on the field) takes the notice away and closes the panel",
+          bool(seen.get("closed")), seen.get("closed") and seen["closed"]["detail"])
+    held = [e["detail"] for e in ev if e["event"] == "address" and note and e["t"] >= note["t"]
+            and e["t"] < seen.get("field", float("inf"))]
+    check(f"{label}: the field holds no notice and no address throughout (the empty view's state)",
+          bool(held) and all(d["url"] == "" and d.get("refused") is False for d in held), held)
 
 
 def scenario_user_navigation_saves():
@@ -4282,6 +4619,21 @@ def scenario_test_hooks():
 # and no button is right of it (D131).
 # Added in M4 T5 (D118): the step "ui-rects" and its event, specified above
 # make_terminal.
+# M5 T9 (D141): notices out of the address field.
+#   error-page {entry, address, heading, reason}  the error page shown in
+#            the place of page `entry` ("" for the empty view's), for an
+#            address the user asked for that was refused.
+#   error-page-gone {entry}; error-page-ready {entry}; error-page-text
+#            {entry, text} (a test hook: the page's text, read by the
+#            browser's own script once the page is ready)
+#   address  gains `refused`: the field holds a refused address (its url);
+#            `notice` is the notice behind the bar's icon, never in the field
+#   arrange  gains `errors`: {entry: [x, y, w, h]} for each error page placed
+#   focus    gains `error` true when the focused page's error page took it
+#   bar-rects items gain `disabled` (a disabled control) and `text` (for an
+#            element marked data-ub-text: the notice panel's p#notice-text);
+#            the notice icon is button#notice, its panel section#notice-panel
+#   chrome-message "NoticePanel { open: true }" / "... false }"
 
 L_PAIR, R_PAIR = (300, 400), (900, 400)  # inside each half of a pair, pane closed, 1200 wide
 
@@ -5280,14 +5632,21 @@ def scenario_outside_drops():
                 wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == got[0]
                          and e["detail"]["url"].startswith(folder_url), "the dropped folder's navigation")
                 screenshot("drops-launcher-folder")
-            # 11. Drops the launcher refuses, each with its reason in the bar.
+            # 11. Drops the launcher refuses, each with its error page in the
+            # launcher's place, saying why (M5 T9, D141); the bar's Back
+            # leaves it, to the launcher, for the next drop.
             got = launcher("refused")
             if got:
                 for kind, notice in (("text", NOT_AN_ADDRESS), ("js", SCRIPT_REFUSED), ("long", NOT_AN_ADDRESS)):
                     t = time.time()
                     drags("launcher-refused", 300, 600, kinds=(kind,))
-                    wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == notice,
-                             f"the bar's notice for the refused {kind} drop", after=t)
+                    if wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == got[0]
+                                and e["detail"]["reason"].startswith(notice),
+                                f"the error page for the refused {kind} drop", after=t):
+                        t = time.time()
+                        handled(st, "bar", {"type": "back"})
+                        wait_for(before, is_event("error-page-gone", entry=got[0]),
+                                 f"Back to leave the {kind} drop's error page", after=t)
             # 12. D147, D148: links dragged from one of our own web pages.
             # e3 is paired on the right of a new launcher's row, then shows
             # /drag-links; each of its links (at its bottom left) is dragged
@@ -5296,9 +5655,12 @@ def scenario_outside_drops():
             # drag source's windows, which overlap the window's middle. A
             # drag from e3 focuses e3 as it starts, so the launcher is the
             # dimmed half of the pair when each drop lands (D148: the
-            # dimming lets drops through). Each refusal's notice is changed
-            # (a typed non-address) before the next drag, so the next one
-            # is a change the bar logs.
+            # dimming lets drops through). Each refusal's error page shows in
+            # the launcher's place (M5 T9, D141), and is left before the
+            # next drag: a click on it (at the drop's point) focuses the
+            # launcher, and the bar's Back leaves it; a click on e3's empty
+            # top right then focuses e3 again, as the drags do, so the
+            # launcher is the dimmed half for the native file.
             got = launcher("from-page")
             if got and handled(st, "pane", {"type": "pair", "page": "e3", "row": got[1], "side": "right"}):
                 arranged = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == [got[0], "e3"]
@@ -5318,12 +5680,21 @@ def scenario_outside_drops():
                         t = time.time()
                         ok = drag(*to(rx + 100, ry + rh - 150 + 60 * n), *to(dx, dy))
                         seen.setdefault("from_page", []).append((scheme, ok, t))
-                        if wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == FROM_PAGE_REFUSED,
-                                    f"the bar's notice for the {scheme} link dragged from a page", after=t):
+                        if wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == got[0]
+                                    and e["detail"]["reason"] == FROM_PAGE_REFUSED,
+                                    f"the error page for the {scheme} link dragged from a page", after=t):
                             t2 = time.time()
-                            st.send("bar", {"type": "navigate", "input": "hello"})
-                            wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == NOT_AN_ADDRESS,
-                                     "the bar's notice to change", after=t2)
+                            xdo("mousemove", *map(str, to(dx, dy)), "click", "1")
+                            if wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == got[0],
+                                        "the click on the error page to focus the launcher's side", after=t2):
+                                t2 = time.time()
+                                handled(st, "bar", {"type": "back"})
+                                wait_for(before, is_event("error-page-gone", entry=got[0]),
+                                         f"Back to leave the {scheme} link's error page", after=t2)
+                            t2 = time.time()
+                            xdo("mousemove", *map(str, to(rx + rw - 40, ry + 40)), "click", "1")
+                            wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["focus"] == "e3",
+                                     "a click on e3 to focus it again", after=t2)
                     seen["from_page_native"] = time.time()
                     seen["from_page_dimmed"] = [e["detail"]["dimmed"] for e in events(latest_log(before))
                                                 if e["event"] == "arrange"][-1:]
@@ -5626,11 +5997,19 @@ def scenario_outside_drops():
     if "refused" in launchers:
         entry, row, a = launchers["refused"]
         b = until("refused")
+        pages = [e["detail"] for e in ev if e["event"] == "error-page" and e["t"] >= a and (b is None or e["t"] < b)]
+        check("T4, M5 T9: drops the launcher refuses each show the error page in the launcher's place, saying why, in "
+              "order: text that isn't an address, a javascript: link, an over-long URL",
+              [(p["entry"], p["reason"].split(".")[0]) for p in pages]
+              == [(entry, NOT_AN_ADDRESS), (entry, SCRIPT_REFUSED), (entry, NOT_AN_ADDRESS)], pages)
+        held = [e["detail"] for e in ev if e["event"] == "address" and e["t"] >= a and (b is None or e["t"] < b)
+                and e["detail"].get("refused")]
+        check("M5 T9: while each shows, the field holds what was dropped, with no notice",
+              bool(held) and {d["url"] for d in held} == {p["address"] for p in pages}
+              and not any(d["notice"] for d in held), held)
         notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
                    and (b is None or e["t"] < b) and e["detail"]["notice"]]
-        check("T4: drops the launcher refuses each say why in the bar, in order: text that isn't an address, a "
-              "javascript: link, an over-long URL", notices == [NOT_AN_ADDRESS, SCRIPT_REFUSED, NOT_AN_ADDRESS],
-              notices)
+        check("M5 T9: no notice is given for them", notices == [], notices)
         js = [e["detail"] for e in ev if e["event"] == "navigation" and e["t"] >= a and (b is None or e["t"] < b)
               and e["detail"].get("user") is True]
         check("T4: the javascript: link dropped on the launcher is refused by the policy as typed (Refuse(Script))",
@@ -5652,9 +6031,15 @@ def scenario_outside_drops():
               "half of the pair, D148) are each refused, in order (D147, Refuse(FromPage))",
               [r.get("url", "").split(":")[0] + ":" for r in refusals] == PAGE_LINK_SCHEMES
               and all(r.get("decision") == "Refuse(FromPage)" for r in refusals), refusals)
-        notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
-                   and (n0 is None or e["t"] < n0) and e["detail"]["notice"] == FROM_PAGE_REFUSED]
-        check("T4: the bar says why, for each of the three", len(notices) == 3, notices)
+        pages = [e["detail"] for e in ev if e["event"] == "error-page" and e["t"] >= a and (n0 is None or e["t"] < n0)]
+        check("T4, M5 T9: the error page says why, in the launcher's place, for each of the three, holding the link's "
+              "address", [(p["entry"], p["reason"], p["address"].split(":")[0] + ":") for p in pages]
+              == [(entry, FROM_PAGE_REFUSED, s) for s in PAGE_LINK_SCHEMES], pages)
+        held = [e["detail"] for e in ev if e["event"] == "address" and e["t"] >= a and (n0 is None or e["t"] < n0)
+                and e["detail"].get("refused")]
+        check("M5 T9: while each shows (the launcher focused), the field holds the link's address, with no notice",
+              bool(held) and {d["url"] for d in held} <= {p["address"] for p in pages}
+              and not any(d["notice"] for d in held), held)
         before_native = [e["detail"]["kind"] for e in ev if e["event"] == "entry-opened" and e["detail"]["entry"] == entry
                          and e["t"] >= a and (n0 is None or e["t"] < n0)]
         check("T4: the launcher stays a launcher while the page's links are refused", before_native == ["launcher"],
@@ -9067,8 +9452,9 @@ def shield_placed(items):
     """D131 in a bar-rects answer: the visible shield lies inside the
     address field's rect, in its left end (its left edge within 12 px of
     the field's, and wholly in the field's left quarter), and every visible
-    button other than the shield ends left of the field. Returns (ok, what
-    was seen)."""
+    button other than the shield ends left of the field, but the notice
+    icon, which is inside the field at its right end (M5 T9, D141; checked
+    by notice-icon). Returns (ok, what was seen)."""
     if not items:
         return False, items
     field = items.get(BAR_FIELD, (None, None))[0]
@@ -9079,7 +9465,7 @@ def shield_placed(items):
     inside = fx - 0.5 <= sx and sx + sw <= fx + fw + 0.5 and fy - 0.5 <= sy and sy + sh <= fy + fh + 0.5
     at_left = sx - fx <= 12 and sx + sw <= fx + fw / 4
     right = [ub for ub, (r, v) in items.items()
-             if v is True and isinstance(ub, str) and not ub.startswith("shield ")
+             if v is True and isinstance(ub, str) and not ub.startswith("shield ") and ub != "button#notice"
              and (ub.startswith("button#") or ub in BAR_UB_BUTTONS) and isinstance(r, list) and r[0] + r[2] > fx + 0.5]
     return inside and at_left and not right, {"field": field, "shield": shields[0], "right of the field": right}
 
@@ -10872,7 +11258,10 @@ def scenario_bar_drops():
 
     1. (D147) a file:, a data: and a blob: link dragged from e3, our own
        web page, are each refused (Refuse(FromPage)), and e3 stays: no
-       load in e3 until the next drag; nothing of them loads, ever.
+       load in e3 until the next drag; nothing of them loads, ever. Each
+       shows the error page in e3's place, the field holding the link's
+       address (M5 T9, D141), and the bar's Back leaves it, to e3, for the
+       next drag.
     2. A native file from outside (the drag source's file window, as a
        file manager drags one) does nothing: no navigation of it, no load
        in e3, its page never runs, no new row, and the source is told no
@@ -10962,13 +11351,21 @@ def scenario_bar_drops():
                              and str(e["detail"].get("url", "")).startswith(scheme),
                              f"the {scheme} link from the page, dropped on the field, to be refused", after=t0)
                 seen["from_page"].append((scheme, ok, t0, bool(hit)))
+                page = logged(is_error_page("e3"), f"the error page for the {scheme} link", after=t0)
+                held = page and logged(field_holds(page["detail"]["address"]),
+                                       f"the field to hold the {scheme} link's address", after=page["t"])
+                seen.setdefault("pages", []).append((scheme, page and page["detail"], held and held["detail"]))
+                if held and bar_ran(held):
+                    back_from_refusal(st, "e3", f"the {scheme} link")
             # 2. A native file from outside.
             seen["native"] = outside("native")
-            # 3. A javascript: URL from outside.
+            # 3. A javascript: URL from outside: its error page shows in e3's
+            # place (M5 T9), and the next drop, an address, replaces it.
             t0 = seen["js"] = outside("js")
             logged(lambda e: e["event"] == "navigation" and str(e["detail"].get("url", "")).startswith("javascript:")
                    and str(e["detail"].get("decision", "")).startswith("Refuse"),
                    "the javascript: URL dropped on the field to be refused", after=t0)
+            seen["js_page"] = logged(is_error_page("e3"), "the error page for the javascript: URL", after=t0)
             # 4. A URL as text from outside.
             t0 = seen["address"] = outside("address")
             if not (e3_loaded("http://localhost:8080/red", "the dropped address to load in e3", t0)
@@ -11030,6 +11427,12 @@ def scenario_bar_drops():
           first is not None and seen.get("native") is not None and stay == [], stay)
     leaked = commits_of(lambda u: any(u.startswith(s) for s in PAGE_LINK_SCHEMES) and u != dropped_url)
     check(f"{label}: nothing of the page's file:, data: or blob: links commits anywhere in the run", leaked == [], leaked)
+    pages = seen.get("pages", [])
+    check(f"{label}: M5 T9: each of the three shows the error page in e3's place, \"This link was refused\", why, and "
+          "the link's address, which the field holds (with no notice)",
+          [(s, (p or {}).get("heading"), (p or {}).get("reason"), str((p or {}).get("address", "")).startswith(s),
+            (h or {}).get("url") == (p or {}).get("address")) for s, p, h in pages]
+          == [(s, "This link was refused", FROM_PAGE_REFUSED, True, True) for s in PAGE_LINK_SCHEMES], pages)
     # 2. A native file: nothing.
     nat = seen.get("native")
     nat_ev = [(e["event"], e["detail"]) for e in ev if nat is not None and e["t"] >= nat
@@ -11049,6 +11452,10 @@ def scenario_bar_drops():
           bool(js_ev) and all(str(d.get("decision", "")).startswith("Refuse") for d in js_ev), js_ev)
     check(f"{label}: ... and nothing of it commits", commits_of(lambda u: u.startswith("javascript:")) == [],
           commits_of(lambda u: u.startswith("javascript:")))
+    jp = seen.get("js_page")
+    check(f"{label}: ... M5 T9: its error page shows in e3's place, \"This address was refused\"",
+          bool(jp) and jp["detail"]["heading"] == "This address was refused" and jp["detail"]["reason"] == SCRIPT_REFUSED
+          and jp["detail"]["address"].startswith("javascript:"), jp and jp["detail"])
     # 4. A URL as text from outside.
     a0, a1 = seen.get("address"), seen.get("back")
     red = [d for k, d in e3_events(a0, a1, ("page-load",)) if d.get("started") and d.get("url") == "http://localhost:8080/red"]
@@ -13991,6 +14398,8 @@ SCENARIOS = {
     "navigator-writes": scenario_navigator_writes,
     "page-changes": scenario_page_changes_wait_for_the_user,
     "notices": scenario_notices,
+    "refusal-pages": scenario_refusal_pages,
+    "notice-icon": scenario_notice_icon,
     "test-hooks": scenario_test_hooks,
     "user-navigation-saves": scenario_user_navigation_saves,
     "user-mark-superseded": scenario_user_mark_superseded,
