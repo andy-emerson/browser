@@ -4860,10 +4860,11 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
     return release_and_end(press_and_begin(x1, y1, path, start))
 
 
-def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
+def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told="drag-over"):
     """`drag`, onto a view that takes drops from outside it (`view`: "bar"
-    or "launcher"), released only once that view has been told of the
-    drag's motion over it (drag-over). GTK sends a view a drag's motions
+    or "launcher"), released only once that view has answered the drag's
+    motion over it: drag-over, that it may copy, or with `told`
+    "drag-refused", that it refuses the drag (the bar, a file: Q18). GTK sends a view a drag's motions
     late under load, from an idle and only once the last was answered
     (gtkdnd.c, gtk_drag_update_idle), and a release drops where the last
     motion sent was (gtk_drag_end): released too soon, the drop lands on
@@ -4886,7 +4887,7 @@ def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
         # reports (the drag's icon follows the pointer), until the usual
         # wait ends; a failed wait names how many moves were made.
         end, nudge, moves = time.monotonic() + WAIT, 0, 0
-        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
+        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event(told, view=view)(e)
                             and e["t"] >= t0), None)
         while time.monotonic() < end and not (over := hit()):
             nudge = 1 - nudge
@@ -10879,7 +10880,10 @@ def scenario_bar_drops():
     2. A native file from outside (the drag source's file window, as a
        file manager drags one) does nothing: no navigation of it, no load
        in e3, its page never runs, no new row, and the source is told no
-       drop happened (dropEffect none, B15).
+       drop happened (dropEffect none, B15). While it is over the field
+       the bar refuses it (drag-refused, never drag-over), so the cursor
+       shows no drop (Q18); the drags of 3, 4 and 5 are told they may copy
+       (drag-over, never drag-refused).
     3. (D20) a javascript: URL from outside, as text and a URI list, is
        refused as a typed one is, and nothing of it commits.
     4. A URL as text from outside (localhost:8080/red) opens in the
@@ -10893,7 +10897,10 @@ def scenario_bar_drops():
 
     What fails on the code before T12: the bar refuses every drag from
     outside it (drag-refused), so 1 logs no Refuse(FromPage), and 3, 4 and
-    5 never load. 2 is the same before and after (it guards the change)."""
+    5 never load. 2 is the same before and after (it guards the change).
+    What fails on the code before Q18: the bar tells the native file's drag
+    it may copy (drag-over, no drag-refused), so the drag waits for a
+    refusal that never comes."""
     if not DRAG_SOURCE.exists():
         check("bar drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
@@ -10951,7 +10958,7 @@ def scenario_bar_drops():
                 xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
                 n = len(source_says("source-dragend"))
                 t0 = time.time()
-                ok = drag_onto("bar", *items[kind], fx, fy)
+                ok = drag_onto("bar", *items[kind], fx, fy, told="drag-refused" if kind == "native" else "drag-over")
                 ended = wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
                 seen["outside"].append((kind, ok and bool(ended), t0))
                 return t0
@@ -11046,6 +11053,22 @@ def scenario_bar_drops():
           [p for p in paths() if "t12" in p])
     check(f"{label}: ... the source is told no drop happened (dropEffect none, B15)",
           dict(ends).get("s-native-file") == "none", ends)
+
+    def bar_told(a, b):
+        return [e["event"] for e in ev if a is not None and b is not None and a <= e["t"] < b
+                and e["event"] in ("drag-over", "drag-refused") and e["detail"].get("view") == "bar"]
+
+    told = bar_told(nat, seen.get("js"))
+    check(f"{label}: ... while it is dragged over the field, the bar refuses it (drag-refused, never drag-over: "
+          "the cursor shows no drop, Q18)", "drag-refused" in told and "drag-over" not in told, told)
+    for what, a, b in (("the javascript: URL", seen.get("js"), seen.get("address")),
+                       ("the URL as text", seen.get("address"), seen.get("back")),
+                       ("the page's link", seen.get("link"), seen.get("end"))):
+        told = bar_told(a, b)
+        check(f"{label}: {what}, dragged over the field, is told it may copy (drag-over, never drag-refused)",
+              "drag-over" in told and "drag-refused" not in told, told)
+    check(f"{label}: the URL as text's source is told it was copied (dropEffect copy)",
+          dict(ends).get("s-address") == "copy", ends)
     # 3. D20: a javascript: URL.
     js_ev = [e["detail"] for e in ev if e["event"] == "navigation" and str(e["detail"].get("url", "")).startswith("javascript:")]
     check(f"{label}: a javascript: URL dropped on the address field is refused as a typed one is",

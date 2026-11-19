@@ -362,17 +362,20 @@ more than file paths, and nothing of where the drag started, so a drag
 from one of our web pages is taken as one from outside (D147 isn't kept
 here yet). On the bar, which takes no file (`ui::bar_drop`), that means a
 drop does nothing: a link or a URL dropped on the address field is not
-opened on macOS yet (M5 T12). All of this is unchecked on a Mac.
+opened on macOS yet (M5 T12). wry's handler decides what the cursor shows
+during the drag, so `Drops::takes`, which on Linux refuses a file while it
+is dragged over the bar (Q18), isn't asked here. All of this is unchecked
+on a Mac.
 
 ```rust
 pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebViewBuilder<'a> {
-    let takes = takes.clone();
+    let take = takes.take.clone();
     builder.with_drag_drop_handler(move |event| {
         if let wry::DragDropEvent::Drop { paths, .. } = event {
             let urls: Vec<String> =
                 paths.iter().filter_map(|p| url::Url::from_file_path(p).ok()).map(String::from).collect();
             if !urls.is_empty() {
-                takes(super::Carried { items: urls, from_view: false, as_text: false });
+                take(super::Carried { items: urls, from_view: false, as_text: false });
             }
         }
         true

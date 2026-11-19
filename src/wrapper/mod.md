@@ -170,15 +170,20 @@ pub enum FullScreen {
 }
 ```
 
-`Drops` is called with what a drag from outside dropped on a view that
-takes drops (the launcher, D118, D143; the bar, M5 T12) carried
-(`Carried`), as the platform's native drop gave it, never the page: each
-address it dropped (`file:` URLs for files and folders, and links), in the
-source's order, or the text it dropped as one item (`as_text`); and
-whether the drag came from one of the browser's own views, which is a web
-page dragging a link (D147). Nothing in it is checked yet, except by the
-bar for what it takes at all (`ui::bar_drop`). It returns whether the view
-took the drop, which the drag's source is told.
+`Drops` is what a view that takes drops (the launcher, D118, D143; the
+bar, M5 T12) does with a drag from outside. Its `take` is called with what
+the drag dropped there carried (`Carried`), as the platform's native drop
+gave it, never the page: each address it dropped (`file:` URLs for files
+and folders, and links), in the source's order, or the text it dropped as
+one item (`as_text`); and whether the drag came from one of the browser's
+own views, which is a web page dragging a link (D147). Nothing in it is
+checked yet, except by the bar for what it takes at all (`ui::bar_drop`).
+It returns whether the view took the drop, which the drag's source is
+told. `takes`, where a view takes only some of what is dragged to it (the
+bar, which takes no file; M5's Q18), says whether it would take what a drag
+carries, so the cursor can show whether a drop would do anything before
+the user lets go, where the platform reads the data that early (Linux).
+`None` takes anything that offers addresses or text (the launcher).
 
 ```rust
 pub struct Carried {
@@ -187,7 +192,10 @@ pub struct Carried {
     pub as_text: bool,
 }
 
-pub type Drops = Rc<dyn Fn(Carried) -> bool>;
+pub struct Drops {
+    pub take: Rc<dyn Fn(Carried) -> bool>,
+    pub takes: Option<fn(&Carried) -> bool>,
+}
 ```
 
 ## Events
@@ -477,8 +485,9 @@ parser, and the event their messages become. The bar's messages become
 from outside (M5 T12): a link, or a URL as text, dropped on it opens in
 the focused row as a typed address would. It takes one item, and none
 that arrived as a file (`ui::bar_drop`), so a file dropped on it does
-nothing, and on Linux its source is told so (on macOS wry's handler
-answers that it took every drop); the item it took becomes
+nothing, and on Linux a file is refused while it is dragged over the bar,
+which `takes` asks `ui::bar_drop` (Q18), and its source is told nothing
+was dropped (on macOS wry's handler answers that it took every drop); the item it took becomes
 `AppEvent::BarDropped`, and is checked in `main.rs`. The bar is nearly
 all address field, and a drop anywhere on its view is taken as one on
 the field. In a test-hooks build its setup script is the drag listener
@@ -487,7 +496,7 @@ the launcher has (`drag_test_hooks`, below).
 ```rust
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
     let to = proxy.clone();
-    let takes: Drops = Rc::new(move |c: Carried| match ui::bar_drop(c.items, c.from_view, c.as_text) {
+    let take = Rc::new(move |c: Carried| match ui::bar_drop(c.items, c.from_view, c.as_text) {
         Some(item) => {
             // Fails only once the event loop has ended; nothing to do then.
             let _ = to.send_event(AppEvent::BarDropped { item, from_view: c.from_view });
@@ -495,6 +504,7 @@ pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry:
         }
         None => false,
     });
+    let takes: Drops = Drops { take, takes: Some(|c| ui::bar_drop(c.items.clone(), c.from_view, c.as_text).is_some()) };
     build_trusted_view(container, BAR_PAGE, "bar", proxy, drag_test_hooks(), Some(takes), |raw| {
         ui::parse(raw).map(AppEvent::Chrome)
     })
@@ -519,10 +529,11 @@ in `main.rs`.
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let me = to.clone();
     let dropped = to.clone();
-    let takes: Drops = Rc::new(move |c: Carried| {
+    let take = Rc::new(move |c: Carried| {
         dropped.send(ViewEvent::Dropped { items: c.items, from_view: c.from_view });
         true
     });
+    let takes: Drops = Drops { take, takes: None };
     let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), drag_test_hooks(), Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
     })?;
