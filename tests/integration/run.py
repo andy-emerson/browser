@@ -4828,6 +4828,11 @@ def scenario_outside_drops():
     The drag source is the T1 spike's source window (a second process), and
     the source is told no drop happened. Each drag is matched to the item
     the source reports it ended, so a moved layout can't swap them.
+    M5 T12: the address field now takes a link or text natively (still
+    never its page): with e1 focused, the link opens in e1, the text (not
+    an address) and the native file open nothing, the file told so, and
+    the file URI, which reaches GTK as text, is a URL as text (bar-drops
+    has the rest).
 
     M4 T4 (D97, D118), on the same run:
     - a page that takes drops (/drop-target, e1: it calls preventDefault on
@@ -4895,22 +4900,19 @@ def scenario_outside_drops():
     def drive(st):
         seen["start"] = time.time()
         wid = window_id()
-        make_terminal(st, "e5")  # e5 in e6, shown full width: New, then the Terminal button (D118)
         env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(dropped),
                          "SPIKE_FILES": "\n".join(str(f) for f in many), "SPIKE_FOLDER": str(folder)})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            # The source's window on screen and its page's script run; the
-            # terminal ready.
+            # The source's window on screen and its page's script run.
             sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
                              "the drag source's window", x=True, pids=[src.pid])
             sid = sid[0] if sid else None
             fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
                              "the drag source's file window", x=True, pids=[src.pid])
             fid = fid[0] if fid else None
-            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")
-                    and wait_for(before, lambda e: e["event"] == "terminal-ready", "New's terminal to be ready")):
+            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")):
                 return
             bo, so, fo = window_origin(wid), window_origin(sid), window_origin(fid)
             seen["origins"] = (bo, so, fo)
@@ -4947,8 +4949,25 @@ def scenario_outside_drops():
                     seen["drags"].append((view, kind, t0, time.time()))
             # 1. Onto the address field, then Return. (Return reaches the bar
             # after the drop; what it would send is read from the whole run.)
+            # M5 T12: a link dropped there opens in the focused row, so the
+            # focused row is e2's page, e1 (not a terminal, which the link
+            # would replace, D42), and e1 is typed back to /drop-target
+            # after, for step 4.
+            if not (handled(st, "pane", {"type": "select", "row": "e2"}) and wait_for(before, loaded("e1"), "e1 to load")):
+                return
             drags("bar", 300, 22, lambda: (xdo("key", "Return"), seen.update(returned=time.time())))
             screenshot("drops-bar")
+            t = seen["bar_back"] = time.time()
+            st.send("bar", {"type": "navigate", "input": "localhost:8080/drop-target"})
+            if not wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                            and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "http://localhost:8080/drop-target",
+                            "e1 typed back to /drop-target", after=t):
+                return
+            t = time.time()
+            # e5 in e6, shown full width: New, then the Terminal button (D118)
+            if not (make_terminal(st, "e5") and wait_for(before, lambda e: e["event"] == "terminal-ready",
+                                                         "New's terminal to be ready", after=t)):
+                return
             # 2. Onto the terminal (New's and the Terminal button's, D118; shown full width).
             drags("terminal", 300, 600)
             # 3. Onto the open pane.
@@ -5182,6 +5201,7 @@ def scenario_outside_drops():
                 continue
             if m.get("ev") == "source-dragend":
                 ends.append((m.get("id"), m.get("dropEffect")))
+    link_out = "https://example.invalid/outside"
     names = [(v, k) for v, k, _, _ in seen["drags"]]
     effects = dict(zip(names, [e for _, e in ends])) if len(ends) == len(names) else {}
     item_ids = {"text": "s-text", "file": "s-file", "link": "s-link", "native": "s-native-file",
@@ -5219,8 +5239,19 @@ def scenario_outside_drops():
     check("nothing dropped on the address field reaches the bar (Return sends none of the text, file or link)",
           not any(x in m for m in bar_msgs for x in ["outside-text", "/etc/hostname", str(dropped), "example.invalid"]),
           bar_msgs)
+    # M5 T12: the bar takes a link or text dropped on the address field
+    # (bar-drops checks it), and a file dropped there does nothing: the
+    # source is told so, but the bar's guard doesn't refuse its motion
+    # (no drag-refused), since a drag's data is read only at the drop. The
+    # file URI (s-file) reaches GTK from the source's WebKit page as text
+    # only, so it is a URL as text, not a file (ui::bar_drop; M5's Q10).
     for view, kind, t0, t1 in seen["drags"]:
-        if view not in ("bar", "terminal", "pane"):
+        if view == "bar":
+            if kind == "native":
+                check("the source is told no drop of the native file happened on the bar, which takes no file "
+                      "(M5 T12; dropEffect none, B15)", effects.get(("bar", "native")) == "none", effects)
+            continue
+        if view not in ("terminal", "pane"):
             continue
         kind = {"native": "native file"}.get(kind, kind)
         check(f"the {view} refuses the outside {kind} drag (drag-refused logged during it)",
@@ -5228,6 +5259,25 @@ def scenario_outside_drops():
         check(f"the source is told no drop of the {kind} happened on the {view} (dropEffect none, B15)",
               effects.get((view, {"native file": "native"}.get(kind, kind))) == "none", effects)
     window = {v + "/" + k: (t0, t1) for v, k, t0, t1 in seen["drags"]}
+    # M5 T12, in step 1: the link dropped on the address field opens in the
+    # focused row, e1; the text, which isn't an address, and the native
+    # file open nothing; the file URI, as text, may open as typed, but is
+    # cut short by the next drag. Whether the link's commit is marked the
+    # user's isn't checked here: the file URI's cut-short load, failing,
+    # clears the mark (ViewNavigator::cancel) on Linux. bar-drops checks
+    # it, with one drop at a time.
+    b0, b1 = window.get("bar/text", (None,))[0], seen.get("bar_back")
+    e1_bar = [(e["detail"].get("entry"), e["detail"].get("url")) for e in ev if b0 is not None and b1 is not None
+              and b0 <= e["t"] < b1 and e["event"] == "page-load" and e["detail"]["started"]]
+    check("M5 T12: of the four dropped on the address field, the link opens, in the focused row (e1); nothing else "
+          "commits but the file URI dropped as text", ("e1", link_out) in e1_bar
+          and set(e1_bar) <= {("e1", link_out), ("e1", "file:///etc/hostname")},
+          [(e["event"], e["detail"]) for e in ev if b0 is not None and b1 is not None and b0 <= e["t"] < b1
+           and e["event"] in ("page-load", "navigation", "address", "chrome-message")])
+    nat_bar = [e["detail"] for e in ev if e["event"] in ("page-load", "navigation") and b0 is not None and b1 is not None
+               and b0 <= e["t"] < b1 and e["detail"].get("url") == dropped_url]
+    check("M5 T12: the native file dropped on the address field does nothing (no navigation or load of it)",
+          b0 is not None and nat_bar == [], nat_bar)
 
     # T4 (D97): a page with a drop zone gets the file as a file, and stays.
     # macOS only (D143): WebKitGTK gives no page a dropped file (see the

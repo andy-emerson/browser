@@ -712,7 +712,8 @@ browser ends:
 - `Quit` does the same: so a termination signal saves the navigator and
   ends the browser with status 0, as closing the window does.
 - A resize rearranges the views (`resized`).
-- Messages from the bar and the pane go to their handlers, a motion
+- Messages from the bar and the pane go to their handlers, what was
+  dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
   of the divider to `drag_divider`, a download's event to the downloads
   list (`download_changed`), a new page's view built to `adopt`
   (under "New pages"), and the block lists' progress to `handle_lists`.
@@ -737,6 +738,7 @@ impl Browser {
             }
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
             Event::UserEvent(AppEvent::Pane(message)) => self.handle_pane(message),
+            Event::UserEvent(AppEvent::BarDropped { item, from_view }) => self.bar_dropped(&item, from_view),
             Event::UserEvent(AppEvent::Divider(x)) => self.drag_divider(x),
             Event::UserEvent(AppEvent::Download { id, event }) => self.download_changed(id, event),
             Event::UserEvent(AppEvent::Born) => self.adopt(),
@@ -908,6 +910,27 @@ impl Browser {
             self.stop(&page);
         }
         self.apply();
+    }
+}
+```
+
+A link, or a URL as text, dropped on the bar (M5 T12) opens as that
+address typed would: it goes to `navigate_typed`, with the same checks
+and the same place, the focused row. As other browsers do: a link dropped
+on Chrome's or Firefox's address bar opens in the current tab. The bar
+took only one item, and no file (`ui::bar_drop`). A `file:`, `data:` or
+`blob:` address dragged from one of our web pages is refused first, as
+on the launcher (`refused_from_page`, D147). It is the user acting, so
+the bar's old notice goes.
+
+```rust
+impl Browser {
+    fn bar_dropped(&mut self, item: &str, from_view: bool) {
+        let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
+        match self.refused_from_page(item, from_view) {
+            Some(notice) => self.push_bar(notice),
+            None => self.navigate_typed(item),
+        }
     }
 }
 ```
@@ -1203,10 +1226,8 @@ impl Browser {
         let mut urls = Vec::new();
         let mut notice = None;
         for item in items {
-            let from_page = ui::normalize_input(item).filter(|u| from_view && !ui::page_may_hand(u));
-            if let Some(url) = from_page {
-                testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
-                notice.get_or_insert("Refused: a page's link can't open a file, data or blob address here");
+            if let Some(why) = self.refused_from_page(item, from_view) {
+                notice.get_or_insert(why);
                 continue;
             }
             match self.user_address(item) {
@@ -1223,6 +1244,21 @@ impl Browser {
         if let Some(notice) = notice {
             self.push_bar(notice);
         }
+    }
+}
+```
+
+`refused_from_page` is D147's check, for a drop on the launcher or the
+bar: an item dragged from one of our web pages (`from_view`) that is a
+`file:`, `data:` or `blob:` address is refused, logged as the policy's
+refusals are, and the notice for it returned.
+
+```rust
+impl Browser {
+    fn refused_from_page(&self, item: &str, from_view: bool) -> Option<&'static str> {
+        let url = ui::normalize_input(item).filter(|u| from_view && !ui::page_may_hand(u))?;
+        testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
+        Some("Refused: a page's link can't open a file, data or blob address here")
     }
 }
 ```
@@ -1649,7 +1685,8 @@ impl Browser {
 
 ## Loading what the user asked for
 
-`user_address` turns what the user typed, or dropped on the launcher, into
+`user_address` turns what the user typed, or dropped on the launcher or the
+bar, into
 the address to load (`ui::normalize_input`), and checks it against the
 request policy, as typed. It returns the address, or the notice the bar
 shows instead: that it isn't an address, or why the policy refuses it. It

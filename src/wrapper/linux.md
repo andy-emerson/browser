@@ -462,19 +462,20 @@ built and still run first.
 `on_refused` is called for every refused motion, which GTK reports each
 time the pointer moves over the view, and for a refused drop.
 
-A view given `takes` (the launcher, D118, D143) takes a drop from outside
-itself, here, natively, and still never shows it to its page: a drag
+A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
+drop from outside itself, here, natively, and still never shows it to its page: a drag
 offering addresses (`text/uri-list`: files, folders and links) or text is
 told it may copy, and its drop asks the source for its data here, as
 addresses if it offers them and otherwise as text. GTK delivers the data
 in `drag-data-received`, which this handler takes only for the drop it
 asked for and then ends, so WebKit's own handler, which would pass the
 data to the page, never runs; nothing else of WebKit's asks for data from
-outside, since its motion handler never runs. The source is told the drop
-succeeded if it carried anything, and `takes` is given the addresses, in
-the source's order, or the text as one item, and whether the drag started
-in one of the browser's own views (GTK names its source widget only then;
-D147). Checking them is main's. A drag offering neither is refused as on
+outside, since its motion handler never runs. `takes` is given the
+addresses, in the source's order, or the text as one item, saying which,
+and whether the drag started in one of the browser's own views (GTK names
+its source widget only then; D147). The source is told the drop succeeded
+if it carried anything and `takes` took it (the bar takes no file).
+Checking the rest is main's. A drag offering neither is refused as on
 any trusted view.
 
 ```rust
@@ -532,11 +533,10 @@ pub fn guard_drags(view: &WebView, on_refused: impl Fn() + 'static, takes: Optio
         }
         w.stop_signal_emission_by_name("drag-data-received");
         let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
-        let items = if uris.is_empty() { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
-        ctx.drag_finish(!items.is_empty(), false, time);
-        if !items.is_empty() {
-            takes(items, from_view.get());
-        }
+        let as_text = uris.is_empty();
+        let items = if as_text { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
+        let taken = !items.is_empty() && takes(super::Carried { items, from_view: from_view.get(), as_text });
+        ctx.drag_finish(taken, false, time);
     });
 }
 ```
