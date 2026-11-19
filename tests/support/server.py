@@ -422,6 +422,26 @@ for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dr
   });
 }
 </script>""",
+    # Four things a page offers to drag, for M5 T12 (a link dropped on the
+    # address field), at the page's top left, 60 px each, clear of the drag
+    # source's windows (which start at x 500): a plain link to /bright, as
+    # WebKit drags any link, in the first 60 px; then, as a page's script
+    # offers them (text/uri-list and text/plain, as /drag-links does), a
+    # file: address, a data: address and a blob: address the page made.
+    "/bar-drag": """<!doctype html><title>bar drag</title>
+<style>html, body { margin: 0; height: 100%; background: #eee; }
+a, div { position: fixed; left: 0; width: 300px; height: 60px; line-height: 60px; display: block; }
+#l { top: 0; } #f { top: 60px; } #d { top: 120px; } #b { top: 180px; }</style>
+<a id="l" href="/bright">a link</a><div id="f" draggable="true">a file link</div>
+<div id="d" draggable="true">a data link</div><div id="b" draggable="true">a blob link</div><script>
+const blob = URL.createObjectURL(new Blob(["<title>made</title>"], { type: "text/html" }));
+for (const [id, uri] of [["f", "file:///etc/hostname"], ["d", "data:text/html,dropped"], ["b", blob]]) {
+  document.getElementById(id).addEventListener("dragstart", (e) => {
+    e.dataTransfer.setData("text/uri-list", uri);
+    e.dataTransfer.setData("text/plain", uri);
+  });
+}
+</script>""",
     # A page that doesn't take drops but reacts to one, for M4 T4 (D144):
     # it lets drops be dispatched to it (dragover cancelled), and its drop
     # handler, without cancelling the drop, adds an iframe of /bright, whose

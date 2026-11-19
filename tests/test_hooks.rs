@@ -11,7 +11,7 @@
 //! is not a hook, `UB_DATA_DIR` (the data folder, which the browser reads in
 //! normal use), must be found, which is the control that the search works.
 //! The names include the messages of the launcher page's drag listener, a
-//! test-hooks script (`launcher_test_hooks`, `src/wrapper/mod.md`).
+//! test-hooks script (`drag_test_hooks`, `src/wrapper/mod.md`).
 //!
 //! `tests/integration/run.py` checks the same from outside, by running the
 //! plain binary with `UB_EXIT_AFTER_MS` set and seeing that it doesn't exit.
@@ -27,7 +27,7 @@ const HOOKS: &[&str] = &[
     "UB_EXIT_AFTER_MS",
     "UB_TEST_STEPS",
     "UB_TEST_LIFECYCLE",
-    // The launcher page's drag listener (src/wrapper/mod.md, launcher_test_hooks).
+    // The launcher's and the bar's drag listener (src/wrapper/mod.md, drag_test_hooks).
     "test-saw-drag",
     "test-drag-hook",
     // M4 T10 (run.py, "M4, T10: the block lists"): the lists' stand-in

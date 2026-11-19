@@ -82,6 +82,11 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   <button id="downloads" type="button" aria-label="Downloads" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
   </button>
+  <!-- New (D118, D131): always here, left of the field, where the address
+       it asks for is typed next. -->
+  <button id="new" type="button" aria-label="New" title="New">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
   <div class="field">
     <div id="display" role="button" tabindex="0" aria-label="Address"><span class="muted"></span><span class="domain"></span><span class="tail"></span></div>
     <input id="input" type="text" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off" hidden>
@@ -105,7 +110,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   let state = { url: "", before: "", domain: "", after: "", loading: false, canGoBack: false, canGoForward: false,
     notice: "", paneOpen: false, terminal: false, emptyPage: false, nothingShown: false, trusted: false };
   // Shown when no row is selected, the empty view (D54). Provisional, pending the owner's choice.
-  const NOTHING_SHOWN_HINT = "Type an address, or click New in the menu";
+  const NOTHING_SHOWN_HINT = "Type an address, or click New";
 
   const overflows = () => display.scrollWidth > display.clientWidth;
 
@@ -244,7 +249,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   window.ub = {
     // The downloads list's state (`ui::DownloadsState`).
     downloads(list) { renderDownloads(list); },
-    // The user acted elsewhere (in the side pane): the notice goes.
+    // The user acted elsewhere (in the side pane, or by a drop on the bar, M5 T12): the notice goes.
     clearNotice() { notice.hidden = true; },
     // The bar's state (`ui::ChromeState`).
     update(next) {
@@ -273,6 +278,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
   $("menu").addEventListener("click", () => send({ type: "toggle-pane" }));
   $("downloads").addEventListener("click", () => send({ type: "toggle-downloads" }));
+  $("new").addEventListener("click", () => send({ type: "new" }));
   $("back").addEventListener("click", () => send({ type: "back" }));
   $("forward").addEventListener("click", () => send({ type: "forward" }));
   $("reload").addEventListener("click", () => send({ type: state.loading ? "stop" : "reload" }));
@@ -291,7 +297,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     }
   });
   input.addEventListener("blur", () => { if (!state.emptyPage) deactivate(); });
-  // Dropped links and files are ignored by the chrome view (D7).
+  // The page never takes a drop (D7, D45): a drop from outside is taken
+  // natively, out of the page's sight (wrapper::guard_drags; M5 T12), and
+  // one from inside the bar does nothing.
   for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
 
   render();

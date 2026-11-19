@@ -82,8 +82,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
-so it is defined once, below, and so is `Drops`, what a view that takes
-drops from outside is given.
+so it is defined once, below, and so are `Drops` and `Carried`, what a
+view that takes drops from outside is given.
 
 Both platforms compile the content rules by handing them to WebKit and
 waiting for its answer. The browser shows no web content before the rules
@@ -170,15 +170,24 @@ pub enum FullScreen {
 }
 ```
 
-`Drops` is called with what a drag from outside dropped on the launcher
-carried (D118, D143), as the platform's native drop gave it, never the
-page: each address it dropped (`file:` URLs for files and folders, and
-links), in the source's order, or the text it dropped as one item; and
+`Drops` is called with what a drag from outside dropped on a view that
+takes drops (the launcher, D118, D143; the bar, M5 T12) carried
+(`Carried`), as the platform's native drop gave it, never the page: each
+address it dropped (`file:` URLs for files and folders, and links), in the
+source's order, or the text it dropped as one item (`as_text`); and
 whether the drag came from one of the browser's own views, which is a web
-page dragging a link (D147). Nothing in it is checked yet.
+page dragging a link (D147). Nothing in it is checked yet, except by the
+bar for what it takes at all (`ui::bar_drop`). It returns whether the view
+took the drop, which the drag's source is told.
 
 ```rust
-pub type Drops = Rc<dyn Fn(Vec<String>, bool)>;
+pub struct Carried {
+    pub items: Vec<String>,
+    pub from_view: bool,
+    pub as_text: bool,
+}
+
+pub type Drops = Rc<dyn Fn(Carried) -> bool>;
 ```
 
 ## Events
@@ -187,6 +196,11 @@ Every view and shell reports to `main.md`'s event loop as an `AppEvent`,
 sent through tao's proxy. They are defined here, beside the views that send
 them, so the wrapper never names anything of `main`'s. An event from a
 page's view or shell carries its view key (under "View keys").
+
+The bar's messages are `Chrome`, the pane's `Pane`, and what a drag from
+outside dropped on the bar is `BarDropped`: the one item the bar took
+(`ui::bar_drop`), unchecked, and whether it came from one of our views
+(D147; M5 T12).
 
 Besides the views' own, six events come from outside them: `Divider`, sent on every
 motion of a drag of the divider, with the pointer's x in the window;
@@ -208,6 +222,7 @@ steps"), a target and its message; a plain build has no such event.
 pub enum AppEvent {
     Chrome(ChromeMessage),
     Pane(PaneMessage),
+    BarDropped { item: String, from_view: bool },
     View { key: ViewKey, event: ViewEvent },
     Divider(f64),
     Download { id: u64, event: DownloadEvent },
@@ -294,8 +309,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   to Rust, and every message it sends is validated (by `ui.md` for the bar,
   the pane and the launcher, by `viewer.md` for a terminal) and dropped if
   it isn't valid. They never navigate away from that page, never show
-  their page a drag from outside (D45; the launcher takes one natively,
-  D118), open no windows, have no developer tools, and keep no data on
+  their page a drag from outside (D45; the launcher and the bar take one
+  natively, D118, M5 T12), open no windows, have no developer tools, and keep no data on
   disk (D28).
 - **Content views** show web pages, and are untrusted. They have no message
   bridge of any kind, so no website has a path to the Rust side, the
@@ -368,11 +383,13 @@ the trusted view's contract (D7):
 - **Drags.** A drag that starts outside the view is refused before the
   page sees it (`wrapper::guard_drags`), and logged with `name`, once for
   each refused pointer motion over the view and once for a refused drop.
-  wry's drag-and-drop handler returns `true` on the bar and the terminals,
+  wry's drag-and-drop handler returns `true` on the terminals,
   which blocks the system's handling of anything dropped from inside, too.
   On the pane it returns `false`, so drags that start in the pane reach its
-  page (D45; spike T1). A view given `takes` (the launcher) takes a drop
-  from outside natively instead, still out of its page's sight, and hands
+  page (D45; spike T1). A view given `takes` (the launcher and the bar)
+  has no such handler on Linux, and on macOS has wry's handler, which
+  returns `true` (`wrapper::take_drops`); it
+  takes a drop from outside natively instead, still out of its page's sight, and hands
   what it carried to `takes` (`wrapper::guard_drags` and
   `wrapper::take_drops`, which set up wry's handler for it by platform;
   D118, D143).
@@ -451,11 +468,31 @@ fn deliver(
 
 The trusted views differ only in their page, their name, their
 parser, and the event their messages become. The bar's messages become
-`AppEvent::Chrome`, the pane's `AppEvent::Pane`.
+`AppEvent::Chrome`, the pane's `AppEvent::Pane`. The bar also takes drops
+from outside (M5 T12): a link, or a URL as text, dropped on it opens in
+the focused row as a typed address would. It takes one item, and none
+that arrived as a file (`ui::bar_drop`), so a file dropped on it does
+nothing, and on Linux its source is told so (on macOS wry's handler
+answers that it took every drop); the item it took becomes
+`AppEvent::BarDropped`, and is checked in `main.rs`. The bar is nearly
+all address field, and a drop anywhere on its view is taken as one on
+the field. In a test-hooks build its setup script is the drag listener
+the launcher has (`drag_test_hooks`, below).
 
 ```rust
 pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
-    build_trusted_view(container, BAR_PAGE, "bar", proxy, None, None, |raw| ui::parse(raw).map(AppEvent::Chrome))
+    let to = proxy.clone();
+    let takes: Drops = Rc::new(move |c: Carried| match ui::bar_drop(c.items, c.from_view, c.as_text) {
+        Some(item) => {
+            // Fails only once the event loop has ended; nothing to do then.
+            let _ = to.send_event(AppEvent::BarDropped { item, from_view: c.from_view });
+            true
+        }
+        None => false,
+    });
+    build_trusted_view(container, BAR_PAGE, "bar", proxy, drag_test_hooks(), Some(takes), |raw| {
+        ui::parse(raw).map(AppEvent::Chrome)
+    })
 }
 
 pub fn build_pane(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry::Result<WebView> {
@@ -469,7 +506,7 @@ in each row New made and the user hasn't chosen for yet, so its messages
 carry its view key (below), through `to`, and become `ViewEvent::Launcher`.
 Its parser is the UI's (`ui::parse_launcher`). Clicks on it are reported
 like a content view's, so a click puts the focus on its side (D38). It
-needs no setup script. It takes drops from outside (D118, D143): what one
+has the drag listener below as its setup script in a test-hooks build. It takes drops from outside (D118, D143): what one
 carried becomes `ViewEvent::Dropped`, with the same key, and is checked
 in `main.rs`.
 
@@ -477,8 +514,11 @@ in `main.rs`.
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
     let me = to.clone();
     let dropped = to.clone();
-    let takes: Drops = Rc::new(move |items, from_view| dropped.send(ViewEvent::Dropped { items, from_view }));
-    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), launcher_test_hooks(), Some(takes), move |raw| {
+    let takes: Drops = Rc::new(move |c: Carried| {
+        dropped.send(ViewEvent::Dropped { items: c.items, from_view: c.from_view });
+        true
+    });
+    let view = build_trusted_view(container, LAUNCHER_PAGE, "launcher", to.proxy.clone(), drag_test_hooks(), Some(takes), move |raw| {
         ui::parse_launcher(raw).map(|message| me.event(ViewEvent::Launcher(message)))
     })?;
     report_clicks(&view, to);
@@ -486,16 +526,17 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
 }
 ```
 
-In a test-hooks build the launcher's setup script holds a drag listener,
-the tests' evidence that a drop on the launcher never reaches its page: it
-sends `{"type":"test-saw-drag"}` on any `dragenter`, `dragover` or `drop`
-the page sees, before the page's own listeners, and
-`{"type":"test-drag-hook"}` once, as the control that it is there. Neither
-is a launcher message, so each is dropped and logged (`ipc-dropped`, with
-its length, `deliver` above). A plain build has no setup script.
+In a test-hooks build the setup script of each view that takes drops (the
+launcher and the bar) holds a drag listener, the tests' evidence that a
+drop on it never reaches its page: it sends `{"type":"test-saw-drag"}` on
+any `dragenter`, `dragover` or `drop` the page sees, before the page's own
+listeners, and `{"type":"test-drag-hook"}` once, as the control that it is
+there. Neither is a launcher or a bar message, so each is dropped and
+logged (`ipc-dropped`, with the page and its length, `deliver` above). A
+plain build has no setup script.
 
 ```rust
-fn launcher_test_hooks() -> Option<String> {
+fn drag_test_hooks() -> Option<String> {
     #[cfg(feature = "test-hooks")]
     return Some(
         r#"(() => {

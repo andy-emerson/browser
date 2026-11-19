@@ -27,9 +27,6 @@ button { flex: none; display: flex; align-items: center; justify-content: center
   background: transparent; color: var(--muted); font: inherit; cursor: pointer; }
 /* The keyboard's focus ring in the text's grey, not the engine's accent. */
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.actions { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
-.actions button { flex: 1; height: 32px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-size: 13px; }
-.actions button:hover { background: var(--hover); }
 #list { flex: 1; overflow-y: auto; padding: 8px 6px 12px; }
 .heading { padding: 10px 8px 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 .row { position: relative; display: flex; align-items: center; min-height: 44px; margin-bottom: 2px; padding-right: 2px;
@@ -59,9 +56,6 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 </style>
 </head>
 <body>
-<div class="actions">
-  <button id="new" type="button">New</button>
-</div>
 <div id="notice" role="status" hidden></div>
 <nav id="list" aria-label="Page navigator"></nav>
 <div id="marker" hidden></div>
@@ -269,7 +263,6 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     },
   };
 
-  button(document.getElementById("new"), { type: "new" });
   // WebKit lets a drag drop only where its dragenter and dragover were
   // cancelled; and nothing dropped here is ever opened or inserted.
   for (const ev of ["dragenter", "dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault(), true);

@@ -38,7 +38,7 @@ socket folder.
 
 At launch the browser shows the empty view (D54): nothing is selected and
 nothing runs. So a scenario that needs a terminal makes one first, with the
-pane's `new` and then the launcher's Terminal button (D118; make_terminal,
+bar's `new` (M5 T13) and then the launcher's Terminal button (D118; make_terminal,
 new_terminal), and one that types an address with nothing selected gets a
 new page row (UB_START_URL does the same).
 
@@ -2298,6 +2298,11 @@ def pane_message_times(ev, name):
     return [e["t"] for e in ev if e["event"] == "pane-message" and e["detail"]["message"].split(" ")[0] == name]
 
 
+def bar_message_times(ev, name):
+    """As pane_message_times, for the bar's messages (New is the bar's, M5 T13)."""
+    return [e["t"] for e in ev if e["event"] == "chrome-message" and e["detail"]["message"].split(" ")[0] == name]
+
+
 def steps_run(start_url, drive, **kw):
     """run_browser with live steps (Steps): `drive(steps)` sends them as it
     sees what each must follow, and the run ends with an `exit` step once
@@ -2448,11 +2453,11 @@ def press_terminal_button(st, what, found=None):
 
 
 def make_terminal(st, entry="e1"):
-    """New (the pane's), then the launcher's Terminal button (D118), and
+    """New (the bar's, M5 T13), then the launcher's Terminal button (D118), and
     waits for the terminal's view to be built in the new row, as `entry`
     (entry-opened, kind terminal; the id the launcher's row took, see
     above). Returns that event, or None."""
-    if not handled(st, "pane", {"type": "new"}):
+    if not handled(st, "bar", {"type": "new"}):
         return None
     t = press_terminal_button(st, f"terminal {entry}")
     return t and logged(is_event("entry-opened", entry=entry, kind="terminal"),
@@ -2763,7 +2768,7 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
     terminal's text (a screen step, which a terminal that has gone doesn't
     answer), a bar notice that has nothing to do with the shell (typing a
     non-address: a control that bar notices are seen at all), then the
-    pane's second New and the Terminal button (D118; a control that the browser still handles messages),
+    second New (the bar's, M5 T13) and the Terminal button (D118; a control that the browser still handles messages),
     sent a set time after the end, and the run ends a set time after it
     (RESPAWN_WINDOW, AFTER_NEW_WINDOW: the spans in which no terminal must
     be made by itself). Returns what was observed; `pre` is the events
@@ -2814,7 +2819,7 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         watch_on(t, AFTER_NEW_WINDOW)
     log = steps_run(None, watch, data_dir=data, extra={"UB_TEST_SHELL": shell})
     ev = events(log)
-    news = [i for i, e in enumerate(ev) if e["event"] == "pane-message" and e["detail"]["message"] == "New"]
+    news = [i for i, e in enumerate(ev) if e["event"] == "chrome-message" and e["detail"]["message"] == "New"]  # the bar's (M5 T13)
     i_new = news[1] if len(news) > 1 else None
     pre = ev[:i_new] if i_new is not None else ev
     post = ev[i_new:] if i_new is not None else []
@@ -3469,7 +3474,7 @@ def scenario_page_changes_wait_for_the_user():
             # 3 s or later, New at 7.5 s).
             watch_on(typed["t"], 6.0)
             watch_on(t, 4.5)
-            done = handled(st, "pane", {"type": "new"})  # e3 in e4: a user action
+            done = handled(st, "bar", {"type": "new"})  # e3 in e4: a user action
             if done:
                 watch_on(done["t"], 2.5)  # 54ff932: New at 7.5 s, exit at 10 s
     log = steps_run(None, then_new, data_dir=data, extra={"UB_TEST_SHELL": BASH})
@@ -3477,7 +3482,7 @@ def scenario_page_changes_wait_for_the_user():
     ev = events(log)
     t_typed = t_of(ev, lambda e: e["event"] == "chrome-message" and "late-title" in e["detail"]["message"])
     t_title = title_seen(ev)
-    t_new = next(iter(pane_message_times(ev, "New")), None)
+    t_new = next(iter(bar_message_times(ev, "New")), None)
     ok = bool(t_typed and t_title and t_new)
     # Positive controls: the timeline happened (typed address, the page's
     # title reaching the browser, then the user's New, with 3 s of quiet
@@ -3622,9 +3627,12 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
 # the terminal's notice ends 12 px from the content view's right and bottom.
 BAR_NOTICE_POINT = (1180, 22)
 # The first row in the open pane, as the pane is laid out today: the pane
-# starts below the bar (44 px); its buttons take 53 px, the list's padding
-# 8 px, and a row is 40 px tall. T10 redraws the pane and may move it.
-PANE_FIRST_ENTRY = ("100", "125")
+# starts below the bar (44 px); the list's padding takes 8 px, and a row is
+# at least 44 px tall, with 2 px below it (pane.html), so y 72 is inside the
+# first row and y 112 inside the second. T10 redraws the pane and may move
+# it. M5 T13: the pane's buttons (53 px, New alone) are gone, so the rows
+# start 53 px higher.
+PANE_FIRST_ENTRY = ("100", "72")
 TERMINAL_NOTICE_POINT = (1184, 784)
 TERMINAL_AREA = (0, 44, 1200, 756)  # on the screen: the window is at 0, 0
 
@@ -3783,7 +3791,7 @@ def scenario_user_navigation_saves():
         if not c:
             return
         watch_on(t2, 3.0)  # no action: 54ff932's 3 s from the typing to the New
-        new = handled(st, "pane", {"type": "new"})  # e3 in e4: a user action that saves
+        new = handled(st, "bar", {"type": "new"})  # e3 in e4: a user action that saves
         if not new:
             return
         watch_on(new["t"], 1.0)  # 54ff932: 1 s from the New to the select
@@ -3808,7 +3816,7 @@ def scenario_user_navigation_saves():
     t_typed = t_of(lambda e: e["event"] == "chrome-message" and "commit-second" in e["detail"]["message"])
     t_commit2 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
                      and e["detail"]["url"] == SECOND)
-    t_new = next(iter(pane_message_times(ev, "New")), None)
+    t_new = next(iter(bar_message_times(ev, "New")), None)
     t_back = t_of(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Back")
     t_commit1 = t_of(lambda e: e["event"] == "page-load" and e["detail"]["started"]
                      and e["detail"]["url"] == FIRST and t_back is not None and e["t"] > t_back)
@@ -4145,7 +4153,6 @@ def scenario_test_hooks():
 #            message, given back so the scenario can wait for that answer.
 #            The script, like `screen`'s, is Rust's (test-hooks only), not
 #            the pane page's. The names the scenario looks for:
-#              "button#new"     the New button
 #              "row ROW"        a row; "grip ROW" its grip
 #              "pill PAGE"      a page's pill; "close PAGE" its close button
 #              "unpair ROW"     a pair's unpair button (only on pairs)
@@ -4796,10 +4803,23 @@ SCRIPT_REFUSED = "Refused: a typed address can't run a script"
 FROM_PAGE_REFUSED = "Refused: a page's link can't open a file, data or blob address here"
 PAGE_LINK_SCHEMES = ["file:", "data:", "blob:"]
 # The launcher page's test-hooks drag listener (src/wrapper/mod.md,
-# `launcher_test_hooks`): at load it sends {"type":"test-drag-hook"}, and on
-# any drag event it sees, {"type":"test-saw-drag"}; neither is a launcher
-# message, so each is logged as ipc-dropped with its length.
+# `drag_test_hooks`; M5 T12: the bar's page has it too): at load it sends
+# {"type":"test-drag-hook"}, and on any drag event it sees,
+# {"type":"test-saw-drag"}; neither is a launcher or a bar message, so each
+# is logged as ipc-dropped with its page and its length.
 LAUNCHER_HOOK_LEN = len('{"type":"test-drag-hook"}')
+SAW_DRAG_LEN = len('{"type":"test-saw-drag"}')
+BAR_PAGE = "/index.html"
+
+
+def bar_never_saw_a_drag(ev, label):
+    """M5 T12: the bar takes drops natively, never its page: its drag
+    listener said it was there (once, at load), and never saw a drag."""
+    hook = [e["detail"]["len"] for e in ev if e["event"] == "ipc-dropped" and e["detail"]["page"] == BAR_PAGE]
+    check(f"{label}: control: the bar's page has the test-hooks drag listener (it said so once at load)",
+          hook.count(LAUNCHER_HOOK_LEN) == 1, hook)
+    check(f"{label}: the bar's page never saw a drag event (the drops are taken natively, out of its sight)",
+          SAW_DRAG_LEN not in hook, hook)
 
 
 def dropped_file():
@@ -4836,6 +4856,11 @@ def scenario_outside_drops():
     The drag source is the T1 spike's source window (a second process), and
     the source is told no drop happened. Each drag is matched to the item
     the source reports it ended, so a moved layout can't swap them.
+    M5 T12: the address field now takes a link or text natively (still
+    never its page): with e1 focused, the link opens in e1, the text (not
+    an address) and the native file open nothing, the file told so, and
+    the file URI, which reaches GTK as text, is a URL as text (bar-drops
+    has the rest).
 
     M4 T4 (D97, D118), on the same run:
     - a page that takes drops (/drop-target, e1: it calls preventDefault on
@@ -4903,22 +4928,19 @@ def scenario_outside_drops():
     def drive(st):
         seen["start"] = time.time()
         wid = window_id()
-        make_terminal(st, "e5")  # e5 in e6, shown full width: New, then the Terminal button (D118)
         env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(dropped),
                          "SPIKE_FILES": "\n".join(str(f) for f in many), "SPIKE_FOLDER": str(folder)})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            # The source's window on screen and its page's script run; the
-            # terminal ready.
+            # The source's window on screen and its page's script run.
             sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
                              "the drag source's window", x=True, pids=[src.pid])
             sid = sid[0] if sid else None
             fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
                              "the drag source's file window", x=True, pids=[src.pid])
             fid = fid[0] if fid else None
-            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")
-                    and wait_for(before, lambda e: e["event"] == "terminal-ready", "New's terminal to be ready")):
+            if not (wid and sid and fid and wait_until(lambda: source_says("source-loaded"), "the drag source's page")):
                 return
             bo, so, fo = window_origin(wid), window_origin(sid), window_origin(fid)
             seen["origins"] = (bo, so, fo)
@@ -4955,8 +4977,25 @@ def scenario_outside_drops():
                     seen["drags"].append((view, kind, t0, time.time()))
             # 1. Onto the address field, then Return. (Return reaches the bar
             # after the drop; what it would send is read from the whole run.)
+            # M5 T12: a link dropped there opens in the focused row, so the
+            # focused row is e2's page, e1 (not a terminal, which the link
+            # would replace, D42), and e1 is typed back to /drop-target
+            # after, for step 4.
+            if not (handled(st, "pane", {"type": "select", "row": "e2"}) and wait_for(before, loaded("e1"), "e1 to load")):
+                return
             drags("bar", 300, 22, lambda: (xdo("key", "Return"), seen.update(returned=time.time())))
             screenshot("drops-bar")
+            t = seen["bar_back"] = time.time()
+            st.send("bar", {"type": "navigate", "input": "localhost:8080/drop-target"})
+            if not wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                            and e["detail"]["entry"] == "e1" and e["detail"]["url"] == "http://localhost:8080/drop-target",
+                            "e1 typed back to /drop-target", after=t):
+                return
+            t = time.time()
+            # e5 in e6, shown full width: New, then the Terminal button (D118)
+            if not (make_terminal(st, "e5") and wait_for(before, lambda e: e["event"] == "terminal-ready",
+                                                         "New's terminal to be ready", after=t)):
+                return
             # 2. Onto the terminal (New's and the Terminal button's, D118; shown full width).
             drags("terminal", 300, 600)
             # 3. Onto the open pane.
@@ -5043,7 +5082,7 @@ def scenario_outside_drops():
             # 6. Onto New's launcher (T4, D97, D118): the native file only, once
             # the launcher's page is ready; then its page is waited for.
             t = time.time()
-            if handled(st, "pane", {"type": "new"}) and wait_for(before, is_event("launcher-ready", entry="e7"),
+            if handled(st, "bar", {"type": "new"}) and wait_for(before, is_event("launcher-ready", entry="e7"),
                                                                  "New's launcher e7 to be ready", after=t):
                 seen["launcher_ready"] = True
                 drags("launcher", 300, 600, kinds=("native",))
@@ -5058,7 +5097,7 @@ def scenario_outside_drops():
             # found by its events: (entry, row, when New was sent).
             def launcher(name):
                 t = time.time()
-                if not handled(st, "pane", {"type": "new"}):
+                if not handled(st, "bar", {"type": "new"}):
                     return None
                 opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
                                   f"the {name} launcher to open", after=t)
@@ -5190,6 +5229,7 @@ def scenario_outside_drops():
                 continue
             if m.get("ev") == "source-dragend":
                 ends.append((m.get("id"), m.get("dropEffect")))
+    link_out = "https://example.invalid/outside"
     names = [(v, k) for v, k, _, _ in seen["drags"]]
     effects = dict(zip(names, [e for _, e in ends])) if len(ends) == len(names) else {}
     item_ids = {"text": "s-text", "file": "s-file", "link": "s-link", "native": "s-native-file",
@@ -5227,8 +5267,19 @@ def scenario_outside_drops():
     check("nothing dropped on the address field reaches the bar (Return sends none of the text, file or link)",
           not any(x in m for m in bar_msgs for x in ["outside-text", "/etc/hostname", str(dropped), "example.invalid"]),
           bar_msgs)
+    # M5 T12: the bar takes a link or text dropped on the address field
+    # (bar-drops checks it), and a file dropped there does nothing: the
+    # source is told so, but the bar's guard doesn't refuse its motion
+    # (no drag-refused), since a drag's data is read only at the drop. The
+    # file URI (s-file) reaches GTK from the source's WebKit page as text
+    # only, so it is a URL as text, not a file (ui::bar_drop; M5's Q10).
     for view, kind, t0, t1 in seen["drags"]:
-        if view not in ("bar", "terminal", "pane"):
+        if view == "bar":
+            if kind == "native":
+                check("the source is told no drop of the native file happened on the bar, which takes no file "
+                      "(M5 T12; dropEffect none, B15)", effects.get(("bar", "native")) == "none", effects)
+            continue
+        if view not in ("terminal", "pane"):
             continue
         kind = {"native": "native file"}.get(kind, kind)
         check(f"the {view} refuses the outside {kind} drag (drag-refused logged during it)",
@@ -5236,6 +5287,25 @@ def scenario_outside_drops():
         check(f"the source is told no drop of the {kind} happened on the {view} (dropEffect none, B15)",
               effects.get((view, {"native file": "native"}.get(kind, kind))) == "none", effects)
     window = {v + "/" + k: (t0, t1) for v, k, t0, t1 in seen["drags"]}
+    # M5 T12, in step 1: the link dropped on the address field opens in the
+    # focused row, e1; the text, which isn't an address, and the native
+    # file open nothing; the file URI, as text, may open as typed, but is
+    # cut short by the next drag. Whether the link's commit is marked the
+    # user's isn't checked here: the file URI's cut-short load, failing,
+    # clears the mark (ViewNavigator::cancel) on Linux. bar-drops checks
+    # it, with one drop at a time.
+    b0, b1 = window.get("bar/text", (None,))[0], seen.get("bar_back")
+    e1_bar = [(e["detail"].get("entry"), e["detail"].get("url")) for e in ev if b0 is not None and b1 is not None
+              and b0 <= e["t"] < b1 and e["event"] == "page-load" and e["detail"]["started"]]
+    check("M5 T12: of the four dropped on the address field, the link opens, in the focused row (e1); nothing else "
+          "commits but the file URI dropped as text", ("e1", link_out) in e1_bar
+          and set(e1_bar) <= {("e1", link_out), ("e1", "file:///etc/hostname")},
+          [(e["event"], e["detail"]) for e in ev if b0 is not None and b1 is not None and b0 <= e["t"] < b1
+           and e["event"] in ("page-load", "navigation", "address", "chrome-message")])
+    nat_bar = [e["detail"] for e in ev if e["event"] in ("page-load", "navigation") and b0 is not None and b1 is not None
+               and b0 <= e["t"] < b1 and e["detail"].get("url") == dropped_url]
+    check("M5 T12: the native file dropped on the address field does nothing (no navigation or load of it)",
+          b0 is not None and nat_bar == [], nat_bar)
 
     # T4 (D97): a page with a drop zone gets the file as a file, and stays.
     # macOS only (D143): WebKitGTK gives no page a dropped file (see the
@@ -5495,6 +5565,7 @@ def scenario_outside_drops():
           n_launchers > 0 and hook.count(LAUNCHER_HOOK_LEN) == n_launchers, (hook, n_launchers))
     check("T4: no launcher's page ever saw a drag event (no other message from it was dropped)",
           [h for h in hook if h != LAUNCHER_HOOK_LEN] == [], hook)
+    bar_never_saw_a_drag(ev, "outside drops")
     print(f"     (reported, not checked) the source's dropEffect: on the page with a drop zone "
           f"{[effects.get(('page', k)) for k in item_ids]}, on the launcher {effects.get(('launcher', 'native'))}; "
           f"drag-refused by the launcher during its drop: "
@@ -6098,7 +6169,9 @@ def scenario_pane_ui():
     button, hovers and clicks e3's close button, drags e4's grip above e2
     (move), clicks New, and clicks row e2 (select). Each action must send
     its validated message (`pane-message`, logged only once ui.md's IPC section accepted
-    it), and the `pane` state that follows must show it done. Screenshots
+    it), and the `pane` state that follows must show it done. M5 T13: New
+    is the bar's (D131), so it is clicked there, and sends the bar's New
+    (`chrome-message`) and no pane message; the pane has no New. Screenshots
     go to $UB_ARTIFACTS as t10-*.png. Outside drops stay refused: see the
     outside-drops scenario."""
     reset_server_log()
@@ -6199,8 +6272,15 @@ def scenario_pane_ui():
         click(at("hover-e3", "close e3"), "close")
         rects("move")
         drag_from(at("move", "grip e4"), at("move", "row e2", 0.5, 0.2), "move")
-        rects("new")
-        click(at("new", "button#new"), "new")
+        # M5 T13: New is on the bar, clicked where the bar says it is.
+        t_new, _ = click_bar_new(st, wid, "pane ui new")
+        if t_new:
+            seen["acts"].append(("new", t_new))
+            msg = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "New",
+                         "the bar's New", after=t_new)
+            if msg:
+                logged(lambda e: e["event"] == "pane", "the pane's state after new", after=msg["t"])
+            watch_on(t_new, SPANS["new"])
         rects("select")
         click(at("select", "pill e1", 0.25), "select")
         rects("final")
@@ -6225,7 +6305,8 @@ def scenario_pane_ui():
         check(f"pane ui: row {row} shows, with a grip and the pill of {page}",
               all(shown_in_pane(start, u) for u in (f"row {row}", f"grip {row}", f"pill {page}")),
               {u: (start or {}).get(u) for u in (f"row {row}", f"grip {row}", f"pill {page}")})
-    check("pane ui: the New button shows", shown_in_pane(start, "button#new"), (start or {}).get("button#new"))
+    check("pane ui: the pane has no New button (M5 T13: New is the bar's)",
+          bool(start) and "button#new" not in start, (start or {}).get("button#new"))
     check("pane ui: a single row has no unpair button",
           bool(start) and not any(u.startswith("unpair ") for u in start), sorted(u for u in start or {} if "unpair" in u))
     # The close buttons are always shown (VP-P1; the Human's rule: buttons
@@ -6269,10 +6350,16 @@ def scenario_pane_ui():
     for i, (name, msg, shape) in enumerate(want):
         a = times.get(name)
         b = next((times[n] for n in order[i + 1:] if n in times), None)
-        got = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+        # New is the bar's (M5 T13): its message is the bar's, and the pane sends none.
+        source = "chrome-message" if name == "new" else "pane-message"
+        got = [e["detail"]["message"] for e in ev if e["event"] == source and a is not None
                and e["t"] >= a and (b is None or e["t"] < b)]
         check(f"pane ui: {name} sends {msg}", msg in got, got)
         check(f"pane ui: {name} sends nothing else", a is not None and got == [msg], got)
+        if name == "new":
+            pgot = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and a is not None
+                    and e["t"] >= a and (b is None or e["t"] < b)]
+            check("pane ui: new (the bar's) sends no pane message", pgot == [], pgot)
         after = last_pane(ev, a, b)
         if shape is not None:
             check(f"pane ui: after {name}, the pane shows the rows as they now are",
@@ -7843,7 +7930,7 @@ def late_run(case):
         clicked = wait_server(lambda p: p == "/report/fsd-clicked?n=A", "the page to report the click",
                               after=seen["t_click"])
         if clicked and case == "hidden":
-            # Row e4, the pane's second row (as PANE_FIRST_ENTRY, one row of 40 px down).
+            # Row e4, the pane's second row (PANE_FIRST_ENTRY, 40 px down: inside it, see there).
             seen["t_select"] = time.time()
             xdo("mousemove", "--window", wid, PANE_FIRST_ENTRY[0], str(int(PANE_FIRST_ENTRY[1]) + 40), "click", "1")
             wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4",
@@ -8764,7 +8851,7 @@ def scenario_trust_switch():
     shield as soon as the bar shows it, within 500 ms of that change (D130's
     old hold): the click flips the switch (no hold), and e1 loads its new
     address trusted. On the launcher (the
-    pane's New) the shield shows the switch, and a real click on it flips
+    bar's New, M5 T13) the shield shows the switch, and a real click on it flips
     it; the launcher's view is left as it is. The run ends trusted.
 
     Run 2, a relaunch on the same data folder: it starts untrusted: e1
@@ -8863,7 +8950,7 @@ def scenario_trust_switch():
             return
         s["w9 trusted"] = settled_after("w9", f3["t"], "e1's typed address to load again, trusted")
         # The launcher.
-        new = handled(st, "pane", {"type": "new"})
+        new = handled(st, "bar", {"type": "new"})
         if not (new and logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=new["t"])):
             return
         s["t launcher"] = new["t"]
@@ -9303,7 +9390,7 @@ def scenario_lifecycle():
     def bare(st):
         started()
         t = st.send("wake")
-        handled(st, "pane", {"type": "new"})  # a step sent after the wake has been handled: the wake was too
+        handled(st, "bar", {"type": "new"})  # a step sent after the wake has been handled: the wake was too
         times["bare"] = t
     log = steps_run(None, bare, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
@@ -9801,7 +9888,7 @@ def scenario_downloads():
         # 7. The button in the other states.
         handled(st, "bar", {"type": "toggle-pane"})
         button_seen(st, "the pane open", 1200, out["button"])
-        # New (the pane's) makes a terminal, page e3 in row e4: the typed
+        # New (the bar's, M5 T13) makes a terminal, page e3 in row e4: the typed
         # addresses all went to e1, the page the first one made.
         if new_terminal(st, entry="e3"):
             button_seen(st, "a terminal focused", 1200, out["button"])
@@ -10168,10 +10255,11 @@ def scenario_new_page():
     That the launcher refuses navigation as our other views do is
     chrome-lock's; a file dropped on it is T4's (D97).
 
-    1. New by a real click on the pane's New button, with e2 selected and
+    1. New by a real click on the bar's New button (M5 T13: New is the
+       bar's, D131), with e2 selected and
        loaded, then an address typed with real keys and no click: the keys
        can only reach the address field if New left it with the keyboard.
-    2. New (the pane's message), then the Terminal button."""
+    2. New (the bar's message), then the Terminal button."""
     reset_server_log()
     want_focus = [field_focus_colour()]
 
@@ -10223,16 +10311,10 @@ def scenario_new_page():
         if not (wid and bar_ready() and logged(loaded("e1"), "the first page, e1, to load")):
             return
         seen["before"] = ui_rects(st, "np-before")
-        origin = window_origin(wid)
-        t = st.send("pane-rects", "np-pane")
-        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "np-pane",
-                     "the pane's answer np-pane", after=t)
-        at = pane_point({"np-pane": pane_items([hit], "np-pane") if hit else None}, origin, "np-pane", "button#new")
-        if not at:
+        seen["t_new"], _ = click_bar_new(st, wid, "np-bar")
+        if seen["t_new"] is None:
             return
-        seen["t_new"] = time.time()
-        xdo("mousemove", *map(str, at), "click", "1")
-        new = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "New",
+        new = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "New",
                      "the click's New", after=seen["t_new"])
         if not (new and pane_after("after New", lambda d: len(d.get("rows", [])) == 2, new["t"])):
             return
@@ -10259,11 +10341,11 @@ def scenario_new_page():
     check(f"{label}: control: our views answered where their elements are (ui-rects), the pane's among them",
           bool(seen.get("before")) and any(i.get("view") == "pane" for i in seen["before"]), seen.get("before"))
     check(f"{label}: control: e1 was loaded and shown before New", "/np-first" in paths(), paths())
-    check(f"{label}: control: the pane's New button was clicked", t_new is not None, seen)
+    check(f"{label}: control: the bar's New button was clicked", t_new is not None, seen)
     check(f"{label}: control: with no launcher shown, no Terminal button shows (it is part of the launcher)",
           seen.get("before") is not None and not ui_shown(seen["before"], LAUNCHER_TERMINAL),
           ui_shown(seen.get("before"), LAUNCHER_TERMINAL))
-    msgs = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t_new is not None
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_new is not None
             and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
     check(f"{label}: the click on New sends New, and only it", msgs == ["New"], msgs)
     after_new = last_pane(ev, t_new, t_type) if t_new is not None else None
@@ -10302,7 +10384,7 @@ def scenario_new_page():
         wid = window_id()
         if not (wid and bar_ready()):
             return
-        new = handled(st, "pane", {"type": "new"})
+        new = handled(st, "bar", {"type": "new"})
         if not (new and pane_after("after New", lambda d: len(d.get("rows", [])) == 2, new["t"])):
             return
         seen["t_new"] = new["t"]
@@ -10355,6 +10437,441 @@ def scenario_new_page():
           seen.get("after") is not None and not ui_shown(seen["after"], LAUNCHER_TERMINAL), seen.get("after"))
     check(f"{label}: nothing was loaded from the server (the launcher asks for nothing)",
           not any("np-" in q for q in paths()), paths())
+
+
+# ------------------------------------------------- M5 T12 and T13: the bar
+#
+# M5 T12: a link, or a URL as text, dropped on the address field opens in
+# the focused row as a typed address would, with the same checks (D20's
+# request policy, D147's refusals); a file dropped there does nothing. As
+# in other browsers: a link dropped on Chrome's or Firefox's address bar
+# opens in the current tab.
+# M5 T13: New sits on the bar, left of the address field (D131), opens the
+# launcher (D118) as the pane's New did, and is gone from the pane.
+#
+# What these scenarios read, beyond what is specified above:
+#   navigation {url, user, decision}  a dropped address the checks refuse
+#            is logged as a typed one is (main.md, `user_address`): its
+#            decision Refuse(...) as the policy gives it, and for a file:,
+#            data: or blob: address dragged from one of our web pages
+#            Refuse(FromPage), as on the launcher (D147).
+#   page-load {entry, started, user, url}  a dropped address that opens
+#            commits as a typed one does: user true.
+#   bar-rects  the bar's New is button#new (its id), listed as every bar
+#            button is; the address field is div#display (BAR_FIELD).
+#   pane-rects the pane holds no button#new, shown or not.
+#   chrome-message "New"  the bar's New, by a real click on button#new.
+# Where on the bar New sits among the other buttons is the build's, so long
+# as it is left of the field; the order right of the field is not checked
+# (the Human is trying the shield and Downloads there, not a decision).
+
+BAR_NEW = "button#new"  # the bar's New button, by its id
+BAR_DRAG = "http://localhost:8080/bar-drag"
+T13_FIRST, T13_TYPED = "http://localhost:8080/t13-first", "http://localhost:8080/t13-typed"
+
+
+def field_drop_point(items):
+    """Where a drag is dropped on the address field (window coordinates,
+    the bar's CSS pixels being the window's): 60 px into the field from its
+    left end, past the shield inside it, at its middle height. None if the
+    bar's answer has no visible field."""
+    f = (items or {}).get(BAR_FIELD, (None, None))
+    r, visible = f
+    if not (visible is True and isinstance(r, list) and len(r) == 4):
+        return None
+    return int(r[0] + 60), int(r[1] + r[3] / 2)
+
+
+def scenario_bar_drops():
+    """M5 T12: drops on the address field. Two rows from the file: e2
+    (e1, /bright, never selected) and e4 (e3, /bar-drag, selected). Each
+    drop lands 60 px into the address field (field_drop_point). In order:
+
+    1. (D147) a file:, a data: and a blob: link dragged from e3, our own
+       web page, are each refused (Refuse(FromPage)), and e3 stays: no
+       load in e3 until the next drag; nothing of them loads, ever.
+    2. A native file from outside (the drag source's file window, as a
+       file manager drags one) does nothing: no navigation of it, no load
+       in e3, its page never runs, no new row, and the source is told no
+       drop happened (dropEffect none, B15).
+    3. (D20) a javascript: URL from outside, as text and a URI list, is
+       refused as a typed one is, and nothing of it commits.
+    4. A URL as text from outside (localhost:8080/red) opens in the
+       focused row, e3, as typed: committed with user true, the server
+       asked for /red, still two rows, the bar showing it.
+    5. e3 back on /bar-drag (typed), a plain link dragged from it (to
+       /bright) opens in e3 as typed (user true: not the link's own click,
+       which would commit with user false).
+    Then the run quits (saving): the file holds the same two rows, e4's
+    page /bright, e2's page as it was.
+
+    What fails on the code before T12: the bar refuses every drag from
+    outside it (drag-refused), so 1 logs no Refuse(FromPage), and 3, 4 and
+    5 never load. 2 is the same before and after (it guards the change)."""
+    if not DRAG_SOURCE.exists():
+        check("bar drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    reset_server_log()
+    data = WORK / f"bar-drops-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright", "page"), None),
+                      ("e4", ("e3", BAR_DRAG, "page"), None)])
+    dropped = WORK / "t12-dropped.html"
+    dropped.write_text("""<!doctype html><title>T12 dropped file</title>
+<script>new Image().src = 'https://other.test:8443/report/t12-file-loaded';</script>""")
+    dropped_url = "file://" + str(dropped)
+    src_out = WORK / f"t12-source-{time.time_ns()}.log"
+    seen = {"outside": [], "from_page": []}
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def e3_loaded(url, what, after):
+        return logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                      and e["detail"]["entry"] == "e3" and e["detail"]["url"] == url, what, after=after)
+
+    def drive(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(dropped)})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-source").split(),
+                             "the drag source's window", x=True, pids=[src.pid])
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and sid and fid and bar_ready()
+                    and wait_until(lambda: source_says("source-loaded"), "the drag source's page")):
+                return
+            bo, so, fo = window_origin(wid), window_origin(sid[0]), window_origin(fid[0])
+            if not (bo and so and fo):
+                return
+            t = seen["select"] = time.time()
+            if not (handled(st, "pane", {"type": "select", "row": "e4"})
+                    and e3_loaded(BAR_DRAG, "e3 to show /bar-drag", t)):
+                return
+            at = field_drop_point(bar_rects(st, "t12 field"))
+            seen["field"] = at
+            if not at:
+                return
+            fx, fy = bo[0] + at[0], bo[1] + at[1]
+            # The source page's items (40 px each) and the file window's.
+            items = {"js": (so[0] + 100, so[1] + 220), "address": (so[0] + 100, so[1] + 140),
+                     "native": (fo[0] + 200, fo[1] + 20)}
+
+            def outside(kind):
+                # A click on the source's empty part first clears any
+                # selection a drag left (see scenario_outside_drops).
+                xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
+                n = len(source_says("source-dragend"))
+                t0 = time.time()
+                ok = drag(*items[kind], fx, fy)
+                ended = wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
+                seen["outside"].append((kind, ok and bool(ended), t0))
+                return t0
+
+            # 1. From our own page: file:, data:, blob: (the page's items
+            # at its top left, 60 px each, the link first).
+            for n, scheme in enumerate(PAGE_LINK_SCHEMES):
+                t0 = time.time()
+                ok = drag(bo[0] + 150, bo[1] + 44 + 60 * (n + 1) + 30, fx, fy)
+                hit = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Refuse(FromPage)"
+                             and str(e["detail"].get("url", "")).startswith(scheme),
+                             f"the {scheme} link from the page, dropped on the field, to be refused", after=t0)
+                seen["from_page"].append((scheme, ok, t0, bool(hit)))
+            # 2. A native file from outside.
+            seen["native"] = outside("native")
+            # 3. A javascript: URL from outside.
+            t0 = seen["js"] = outside("js")
+            logged(lambda e: e["event"] == "navigation" and str(e["detail"].get("url", "")).startswith("javascript:")
+                   and str(e["detail"].get("decision", "")).startswith("Refuse"),
+                   "the javascript: URL dropped on the field to be refused", after=t0)
+            # 4. A URL as text from outside.
+            t0 = seen["address"] = outside("address")
+            if not (e3_loaded("http://localhost:8080/red", "the dropped address to load in e3", t0)
+                    and bar_shows("http://localhost:8080/red", after=t0)):
+                return
+            # 5. Back to /bar-drag, then its plain link.
+            t0 = seen["back"] = time.time()
+            st.send("bar", {"type": "navigate", "input": "localhost:8080/bar-drag"})
+            if not e3_loaded(BAR_DRAG, "e3 back on /bar-drag", t0):
+                return
+            t0 = seen["link"] = time.time()
+            seen["link_ok"] = drag(bo[0] + 150, bo[1] + 44 + 30, fx, fy)
+            if e3_loaded("http://localhost:8080/bright", "the dropped link to load in e3", t0):
+                seen["end"] = time.time()
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+
+    log = steps_run(None, drive, data_dir=data, stop_after=True)
+    ev = events(log)
+    label = "bar drops"
+    ends = []
+    for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
+        if line.startswith("IPC source "):
+            try:
+                m = json.loads(line[len("IPC source "):])
+            except json.JSONDecodeError:
+                continue
+            if m.get("ev") == "source-dragend":
+                ends.append((m.get("id"), m.get("dropEffect")))
+    # Controls.
+    check(f"{label}: control: the field's place was read from the bar (bar-rects)", seen.get("field") is not None, seen)
+    check(f"{label}: control: the three links were dragged from the page (file:, data:, blob:)",
+          [(s, ok) for s, ok, _, _ in seen["from_page"]] == [(s, True) for s in PAGE_LINK_SCHEMES], seen["from_page"])
+    check(f"{label}: control: the three drags from outside were made and ended (native file, javascript:, address)",
+          [(k, ok) for k, ok, _ in seen["outside"]] == [("native", True), ("js", True), ("address", True)],
+          seen["outside"])
+    check(f"{label}: control: the source saw each drag end, of the item meant",
+          [i for i, _ in ends] == ["s-native-file", "s-js", "s-address"], ends)
+    check(f"{label}: control: the page's own link was dragged", seen.get("link_ok") is True, seen)
+
+    def e3_events(a, b, names=("page-load", "navigation")):
+        return [(e["event"], e["detail"]) for e in ev if a is not None and b is not None and a <= e["t"] < b
+                and e["event"] in names and e["detail"].get("entry") == "e3"]
+
+    def commits_of(pred):
+        return [e["detail"] for e in ev if e["event"] == "page-load" and e["detail"]["started"] and pred(e["detail"]["url"])]
+
+    # 1. D147: a page's file:, data: and blob: links.
+    for scheme, _, _, hit in seen["from_page"]:
+        check(f"{label}: a {scheme} link dragged from a web page onto the address field is refused (Refuse(FromPage), "
+              "D147)", hit, [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("decision") != "Allow"])
+    first = seen["from_page"][0][2] if seen["from_page"] else None
+    stay = e3_events(first, seen.get("native"), ("page-load",))
+    check(f"{label}: e3 stays as it was through the three refused drops (no load in e3)",
+          first is not None and seen.get("native") is not None and stay == [], stay)
+    leaked = commits_of(lambda u: any(u.startswith(s) for s in PAGE_LINK_SCHEMES) and u != dropped_url)
+    check(f"{label}: nothing of the page's file:, data: or blob: links commits anywhere in the run", leaked == [], leaked)
+    # 2. A native file: nothing.
+    nat = seen.get("native")
+    nat_ev = [(e["event"], e["detail"]) for e in ev if nat is not None and e["t"] >= nat
+              and e["event"] in ("navigation", "page-load") and e["detail"].get("url") == dropped_url]
+    check(f"{label}: a file dropped on the address field does nothing: no navigation or load of it, ever",
+          nat is not None and nat_ev == [], nat_ev)
+    check(f"{label}: ... e3 is left as it is (no load in e3 until the next drag)",
+          nat is not None and seen.get("js") is not None and e3_events(nat, seen["js"], ("page-load",)) == [],
+          e3_events(nat, seen.get("js"), ("page-load",)))
+    check(f"{label}: ... its page never runs (it never reported itself)", "/report/t12-file-loaded" not in paths(),
+          [p for p in paths() if "t12" in p])
+    check(f"{label}: ... the source is told no drop happened (dropEffect none, B15)",
+          dict(ends).get("s-native-file") == "none", ends)
+    # 3. D20: a javascript: URL.
+    js_ev = [e["detail"] for e in ev if e["event"] == "navigation" and str(e["detail"].get("url", "")).startswith("javascript:")]
+    check(f"{label}: a javascript: URL dropped on the address field is refused as a typed one is",
+          bool(js_ev) and all(str(d.get("decision", "")).startswith("Refuse") for d in js_ev), js_ev)
+    check(f"{label}: ... and nothing of it commits", commits_of(lambda u: u.startswith("javascript:")) == [],
+          commits_of(lambda u: u.startswith("javascript:")))
+    # 4. A URL as text from outside.
+    a0, a1 = seen.get("address"), seen.get("back")
+    red = [d for k, d in e3_events(a0, a1, ("page-load",)) if d.get("started") and d.get("url") == "http://localhost:8080/red"]
+    check(f"{label}: a URL dropped from outside as text opens in the focused row (committed in e3), as typed (user)",
+          len(red) == 1 and red[0].get("user") is True, e3_events(a0, a1))
+    check(f"{label}: ... the server is asked for it", "/red" in paths(), paths())
+    elsewhere = [e["detail"] for e in ev if a0 is not None and e["t"] >= a0 and e["event"] == "page-load"
+                 and e["detail"].get("url") == "http://localhost:8080/red" and e["detail"].get("entry") != "e3"]
+    check(f"{label}: ... and nowhere else (no other page loads it)", elsewhere == [], elsewhere)
+    # 5. A link from a page.
+    l0 = seen.get("link")
+    bright = [d for k, d in e3_events(l0, float("inf"), ("page-load",))
+              if d.get("started") and d.get("url") == "http://localhost:8080/bright"]
+    check(f"{label}: a link dragged from a web page onto the address field opens in the focused row (committed "
+          "in e3), as typed (user, not the link's own click)",
+          len(bright) == 1 and bright[0].get("user") is True, e3_events(l0, float("inf")))
+    # The rows: no row made or lost by any drop; the file as the end left it.
+    sel = seen.get("select")
+    rows = [pane_shape(e["detail"]) for e in ev if e["event"] == "pane" and sel is not None and e["t"] >= sel]
+    check(f"{label}: no drop makes or ends a row: the pane lists e2 and e4 throughout, from the select on",
+          bool(rows) and all(r == [("e2", "e1", None), ("e4", "e3", None)] for r in rows), rows)
+    e1_loads = [e["detail"] for e in ev if e["event"] == "page-load" and e["detail"].get("entry") == "e1"]
+    check(f"{label}: the unselected row's page, e1, is never loaded (the drops go to the focused row only)",
+          e1_loads == [], e1_loads)
+    nav = read_nav(data)
+    shape = [(r, [(p.get("kind"), p.get("url")) for p in pages]) for r, pages in nav_rows(nav) or []] if nav else None
+    check(f"{label}: the file holds the two rows, e4's page the dropped link's",
+          shape == [("e2", [("page", "http://localhost:8080/bright")]), ("e4", [("page", "http://localhost:8080/bright")])],
+          nav)
+    bar_never_saw_a_drag(ev, label)
+
+
+def new_on_bar(items):
+    """D131 for New in a bar-rects answer: New (BAR_NEW) is visible, wholly
+    inside the bar's top 44 px, on the field's line (their vertical spans
+    overlap), and ends left of the address field (BAR_FIELD). Returns (ok,
+    what was seen). While the field is open for typing (a launcher asks
+    for an address, D118) the bar shows its input#input in div#display's
+    place (both fill the field's box), so that is the field then (M5 T13's
+    build: div#display is hidden while the input shows)."""
+    new = (items or {}).get(BAR_NEW, (None, None))
+    field = (items or {}).get(BAR_FIELD, (None, None))
+    if field[1] is not True:
+        field = (items or {}).get("input#input", field)
+    (n, nv), (f, fv) = new, field
+    if not (nv is True and fv is True and isinstance(n, list) and len(n) == 4 and isinstance(f, list) and len(f) == 4):
+        return False, {"new": new, "field": field}
+    inside = n[0] >= 0 and n[1] >= 0 and n[1] + n[3] <= 44 and n[2] > 0 and n[3] > 0
+    line = n[1] < f[1] + f[3] and f[1] < n[1] + n[3]
+    left = n[0] + n[2] <= f[0] + 0.5
+    return inside and line and left, {"new": n, "field": f}
+
+
+def click_bar_new(st, wid, label):
+    """A real click on the bar's New, where the bar's page says it is (read
+    with bar-rects, labelled `label`), then the pointer moved into the
+    content area. Returns (the click's time or None, the bar-rects items)."""
+    items = bar_rects(st, label)
+    r, visible = (items or {}).get(BAR_NEW, (None, None))
+    if not (visible is True and isinstance(r, list) and len(r) == 4):
+        return None, items
+    t = time.time()
+    xdo("mousemove", "--window", wid, str(int(r[0] + r[2] / 2)), str(int(r[1] + r[3] / 2)), "click", "1")
+    xdo("mousemove", "--window", wid, "700", "500")
+    return t, items
+
+
+def scenario_new_on_bar():
+    """M5 T13: New on the bar (D131, D118). Buttons never appear or
+    disappear, so New is checked visible and left of the address field in
+    every state the runs pass through.
+
+    1. From a file with one row (e2: e1, /t13-first), e2 selected and
+       loaded: New is on the bar, left of the field. The pane opened: it
+       answers where its elements are (its row e2 among them), and holds no
+       New (no button#new at all, shown or hidden); the bar's New is still
+       there. A real click on the bar's New sends the bar's New (and no pane
+       message), opens a launcher (D118) in a new row e4 at the end,
+       selected and focused, its page e3 ready, and leaves the keyboard in
+       the address field: shown focused, and an address typed with no
+       click opens in the launcher's row. New stays on the bar, left of the
+       field, with the launcher and with the typed page.
+    2. From no file (the empty view): New is on the bar, left of the field;
+       a click on it opens a launcher e1 in row e2, selected; its Terminal
+       button makes a terminal there; New is still on the bar with the
+       terminal focused.
+
+    What fails on the code before T13: the bar has no New, so every
+    "New is on the bar" check and every click on it fails, and the pane
+    still has its New."""
+    reset_server_log()
+    want_focus = [field_focus_colour()]
+    seen = {}
+    data = WORK / f"t13-page-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", T13_FIRST, "page"), None)])
+
+    def page_run(st):
+        wid = window_id()
+        t = time.time()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "e1 to load", after=t)):
+            return
+        seen["page"] = bar_rects(st, "t13 page")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "toggle-pane"})
+                and logged(lambda e: e["event"] == "arrange" and e["detail"]["pane"] is True, "the pane to open", after=t)):
+            return
+        t = st.send("pane-rects", "t13-pane")
+        hit = logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "t13-pane",
+                     "the pane's answer t13-pane", after=t)
+        seen["pane"] = pane_items([hit], "t13-pane") if hit else None
+        t_new, seen["pane open"] = click_bar_new(st, wid, "t13 pane open")
+        seen["t_new"] = t_new
+        if t_new is None:
+            return
+        opened = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                        "the bar's New to open a launcher", after=t_new)
+        entry = opened and opened["detail"]["entry"]
+        seen["entry"] = entry
+        if not (entry and logged(is_event("launcher-ready", entry=entry), f"the launcher {entry} to be ready",
+                                 after=t_new)):
+            return
+        seen["arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == entry,
+                                 "the launcher focused", after=t_new)
+        seen["field"] = shows(lambda: XCONN.rgb(wid, [FIELD_BORDER]), lambda v: v == want_focus,
+                              "the address field focused after the bar's New")
+        seen["launcher"] = bar_rects(st, "t13 launcher")
+        seen["t_type"] = time.time()
+        xdo("type", "--delay", "15", "localhost:8080/t13-typed")  # --delay: input pacing, not a wait
+        xdo("key", "Return")
+        if logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["entry"] == entry
+                  and e["detail"]["url"] == T13_TYPED, "the typed address to load in the launcher's row",
+                  after=seen["t_type"]):
+            seen["typed"] = bar_rects(st, "t13 typed")
+
+    log = steps_run(None, page_run, data_dir=data)
+    ev = events(log)
+    label = "New on the bar"
+    t_new, t_type = seen.get("t_new"), seen.get("t_type")
+    for state in ("page", "pane open", "launcher", "typed"):
+        ok, why = new_on_bar(seen.get(state))
+        check(f"{label}: New is on the bar, left of the address field ({state})", ok, why)
+    pane = seen.get("pane")
+    check(f"{label}: control: the pane answered where its elements are, its row e2 among them",
+          shown_in_pane(pane, "row e2"), sorted(pane or {})[:12])
+    check(f"{label}: the pane has no New (no button#new, shown or hidden)",
+          pane is not None and BAR_NEW not in pane, (pane or {}).get(BAR_NEW))
+    check(f"{label}: control: the bar's New was clicked", t_new is not None, seen.get("pane open"))
+    msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_new is not None
+            and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
+    check(f"{label}: the click on the bar's New sends the bar's New, and only it", msgs == ["New"], msgs)
+    pmsgs = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t_new is not None
+             and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
+    check(f"{label}: ... and no pane message", pmsgs == [], pmsgs)
+    after = last_pane(ev, t_new, t_type) if t_new is not None else None
+    entry = seen.get("entry")
+    rows = [(r.get("id"), r.get("selected"), (r.get("left") or {}).get("id")) for r in (after or {}).get("rows", [])]
+    check(f"{label}: it opens a launcher (D118) in a new row e4 at the end, selected, holding the launcher e3",
+          entry == "e3" and rows == [("e2", False, "e1"), ("e4", True, "e3")], (entry, rows))
+    arr = (seen.get("arrange") or {}).get("detail") or {}
+    check(f"{label}: ... the launcher's row shown and the launcher focused",
+          arr.get("selected") == "e4" and arr.get("shown") == ["e3"] and arr.get("focus") == "e3", arr)
+    check(f"{label}: ... and the address field has the keyboard: shown focused on screen",
+          seen.get("field") == want_focus, (seen.get("field"), want_focus))
+    typed = [e["detail"] for e in ev if e["event"] == "page-load" and e["detail"]["started"] and t_type is not None
+             and e["t"] >= t_type and e["detail"]["url"] == T13_TYPED]
+    check(f"{label}: ... so an address typed with no click opens in the launcher's row (e3)",
+          [d.get("entry") for d in typed] == ["e3"], typed)
+
+    # 2. The empty view, then a terminal.
+    data = WORK / f"t13-empty-{time.time_ns()}"
+    data.mkdir(parents=True, exist_ok=True)
+    seen = {}
+
+    def empty_run(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        seen["empty"] = bar_rects(st, "t13 empty")
+        t_new, _ = click_bar_new(st, wid, "t13 empty click")
+        seen["t_new"] = t_new
+        if t_new is None:
+            return
+        opened = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                        "the bar's New to open a launcher from the empty view", after=t_new)
+        seen["entry"] = opened and opened["detail"]["entry"]
+        seen["arrange"] = opened and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == seen["entry"],
+                                            "the launcher focused", after=t_new)
+        t = press_terminal_button(st, "t13 terminal")
+        made = t and logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "terminal",
+                            "the Terminal button to make a terminal", after=t)
+        if made and logged(is_event("terminal-ready", entry=made["detail"]["entry"]), "the terminal to be ready",
+                           after=made["t"]):
+            seen["terminal"] = bar_rects(st, "t13 terminal")
+
+    log = steps_run(None, empty_run, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    ev = events(log)
+    starts = [e["detail"] for e in ev if e["event"] == "arrange"][:1]
+    check(f"{label}: control: the run starts in the empty view (nothing selected)",
+          bool(starts) and starts[0].get("selected") is None, starts)
+    for state in ("empty", "terminal"):
+        ok, why = new_on_bar(seen.get(state))
+        check(f"{label}: New is on the bar, left of the address field ({state})", ok, why)
+    arr = (seen.get("arrange") or {}).get("detail") or {}
+    check(f"{label}: from the empty view, the bar's New opens a launcher (e1 in a new row e2), selected and focused",
+          seen.get("entry") == "e1" and arr.get("selected") == "e2" and arr.get("focus") == "e1", (seen.get("entry"), arr))
 
 
 # ------------------------------------------------------------ anchoring (D127)
@@ -11515,12 +12032,12 @@ def scenario_blocklists_document():
 
 
 def blocklist_load_new(st, url, tag):
-    """Loads `url` (a /blocklist-page) in a new view: the pane's New makes a
+    """Loads `url` (a /blocklist-page) in a new view: the bar's New makes a
     launcher, and the address typed there replaces it with a web page in
     its row, a view made now. Waits for the page to report that every
     request settled. Returns (the time of the navigate, the names that
     reached the server), or (time, None)."""
-    new = handled(st, "pane", {"type": "new"})
+    new = handled(st, "bar", {"type": "new"})
     if not (new and logged(lambda e: e["event"] == "launcher-ready", "the launcher to be ready", after=new["t"])):
         return None, None
     return blocklist_load(st, url, tag)
@@ -13100,6 +13617,8 @@ SCENARIOS = {
     "trust-switch-popups": scenario_trust_switch_popups,
     "trust-switch-loads": scenario_trust_switch_loads,
     "new-page": scenario_new_page,
+    "bar-drops": scenario_bar_drops,
+    "new-on-bar": scenario_new_on_bar,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-first-launch": scenario_blocklists_first_launch,
