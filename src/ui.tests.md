@@ -579,6 +579,109 @@ fn a_typed_url_with_nothing_selected_makes_a_new_row() {
 }
 ```
 
+### One order for the rows
+
+The navigator keeps its rows in the order the pane shows them (PN19): the
+top-level rows first, then each folder's rows together, the folders in the
+order each first appears. The pane draws the list in that order and works
+out where a drag drops from it, so a list in any other order makes the
+two disagree. `assert_grouped` checks that order: once a folder's rows
+start, no top-level row comes after them, and no folder starts twice.
+
+```rust
+fn assert_grouped(n: &Navigator, what: &str) {
+    let mut done: Vec<&str> = Vec::new();
+    let mut current = "";
+    for r in n.rows() {
+        if r.folder != current {
+            assert!(!r.folder.is_empty(), "{what}: top-level row {} after a folder's rows: {:?}", r.id, row_ids(n));
+            assert!(!done.contains(&r.folder.as_str()), "{what}: folder {:?} starts twice: {:?}", r.folder, row_ids(n));
+            done.push(current);
+            current = r.folder.as_str();
+        }
+    }
+}
+```
+
+A new top-level row, from New or from a typed URL with nothing selected,
+goes right after the last top-level row, before the folders' rows, not at
+the very end of the list. With no top-level rows it goes first. It is
+selected and focused as before. This fails, today, because `push` appends
+the row after the folders' rows: the list is then `[r1, r2 (Local),
+r3 (Local), new]` while the pane shows `r1, new, Local: r2, r3`.
+
+```rust
+#[test]
+fn a_new_top_level_row_goes_after_the_last_top_level_row() {
+    let folders = || {
+        vec![
+            row("r1", "", page("p1", Kind::Page), None),
+            row("r2", "Local", page("e1", Kind::Page), None),
+            row("r3", "Local", page("e3", Kind::Page), None),
+        ]
+    };
+    let mut n = Navigator::from_rows(folders());
+    let id = n.new_launcher();
+    let made = n.selected().unwrap().to_string();
+    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "New");
+    assert_eq!(focused(&n), Some(id));
+    let made2 = {
+        n.new_launcher();
+        n.selected().unwrap().to_string()
+    };
+    assert_eq!(row_ids(&n), ["r1", made.as_str(), made2.as_str(), "r2", "r3"], "a second New");
+    assert_grouped(&n, "New");
+
+    let mut n = Navigator::from_rows(folders());
+    let id = n.typed("https://c.example/");
+    let made = n.selected().unwrap().to_string();
+    assert_eq!(row_ids(&n), ["r1", made.as_str(), "r2", "r3"], "a typed URL");
+    assert_eq!(focused(&n), Some(id));
+    assert_grouped(&n, "a typed URL");
+
+    let mut n = Navigator::from_rows(folders().split_off(1));
+    n.new_launcher();
+    let made = n.selected().unwrap().to_string();
+    assert_eq!(row_ids(&n), [made.as_str(), "r2", "r3"], "New with only folders' rows");
+    assert_grouped(&n, "New with only folders' rows");
+}
+```
+
+A file whose rows interleave folders (one written by hand, G15, or by a
+build before this order) is read in that order: its top-level rows first,
+then each folder's, in the order each folder first appears, each group in
+the file's order. The next save writes them so. This holds for version 2
+and for a converted version-1 file. This fails, today, because the rows
+are read in the file's order, which the pane then draws in another.
+
+```rust
+#[test]
+fn rows_that_interleave_folders_are_read_grouped() {
+    let interleaved = vec![
+        row("e1", "", page("e2", Kind::Page), None),
+        row("e3", "A", page("e4", Kind::Page), None),
+        row("e5", "", page("e6", Kind::Terminal), None),
+        row("e7", "B", page("e8", Kind::Page), Some(page("e9", Kind::Page))),
+        row("e10", "A", page("e11", Kind::Page), None),
+        row("e12", "", page("e13", Kind::Page), None),
+    ];
+    let text = toml::to_string(&File { version: FORMAT_VERSION, rows: interleaved.clone() }).unwrap();
+    let n = Navigator::from_toml(&text).unwrap();
+    assert_eq!(row_ids(&n), ["e1", "e5", "e12", "e3", "e10", "e7"]);
+    assert_grouped(&n, "version 2");
+    let by_id = |id: &str| interleaved.iter().find(|r| r.id == id).unwrap().clone();
+    for r in n.rows() {
+        assert_eq!(*r, by_id(&r.id), "row {} is read whole", r.id);
+    }
+    let again = Navigator::from_toml(&n.to_toml()).unwrap();
+    assert_eq!(again.rows(), n.rows(), "the grouped rows are what is saved");
+
+    let n = Navigator::from_toml(VERSION_1).unwrap();
+    assert_eq!(n.rows().iter().map(|r| r.left.id.as_str()).collect::<Vec<_>>(), ["e1", "e5", "e2"]);
+    assert_grouped(&n, "version 1");
+}
+```
+
 ### Moving a row
 
 `to` is the row's place in the list after the move, clamped to the last
@@ -3016,17 +3119,18 @@ through main.
 
 The navigator's sample above has ids the file refuses (`r1`, `p1`), so the
 file tests use their own rows, every id of the form `valid_id` accepts: a
-terminal row, a pair in a folder, a single row in the same folder, and a
-pair with a terminal on the right. The ids are out of order and skip, and
-the highest belongs to a row.
+terminal row and a pair with a terminal on the right at the top level,
+then a pair in a folder and a single row in the same folder. The ids are out of order and skip, and
+the highest belongs to a row. The rows are in the order the navigator
+keeps (top level first, PN19), so the file reads them back as written.
 
 ```rust
 fn file_rows() -> Vec<Row> {
     vec![
         row("e1", "", page("e2", Kind::Terminal), None),
+        row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
         row("e3", "Local", page("e4", Kind::Page), Some(page("e5", Kind::Page))),
         row("e6", "Local", page("e9", Kind::Page), None),
-        row("e12", "", page("e8", Kind::Page), Some(page("e7", Kind::Terminal))),
     ]
 }
 ```
@@ -3169,11 +3273,11 @@ or not at all.
 fn hostile_text_survives_the_file() {
     for t in ["\"quoted\" \\ back", "line\nbreak", "[[row]]", "[row.left]", "nul\u{0}esc\u{1b}", "'''", "\u{202e}rtl", "crlf\r\n", "kind = \"page\""] {
         let mut rows = file_rows();
-        rows[1].folder = t.to_string();
         rows[2].folder = t.to_string();
-        rows[1].left.title = t.to_string();
-        rows[1].right.as_mut().unwrap().url = format!("https://x/{t}");
-        rows[3].right.as_mut().unwrap().title = t.to_string();
+        rows[3].folder = t.to_string();
+        rows[2].left.title = t.to_string();
+        rows[2].right.as_mut().unwrap().url = format!("https://x/{t}");
+        rows[1].right.as_mut().unwrap().title = t.to_string();
         let n = Navigator::from_rows(rows);
         assert_eq!(reload(&n).rows(), n.rows(), "{t:?}");
     }
@@ -3268,11 +3372,13 @@ kind = "page"
 "#;
 ```
 
-It reads as one row per entry, in order, each entry the row's left page with
+It reads as one row per entry, each entry the row's left page with
 nothing on the right, keeping the entry's id, title, URL and kind, and the
-entry's folder as the row's. The expected values are written out by hand.
-Nothing is selected. This fails if the conversion drops or moves a field, or
-the defaults for a missing URL or folder change.
+entry's folder as the row's. The rows are in the entries' order, grouped as
+the navigator keeps them (top level first, PN19), so the entry in `Local`
+comes last. The expected values are written out by hand. Nothing is
+selected. This fails if the conversion drops or moves a field, the
+defaults for a missing URL or folder change, or the rows aren't grouped.
 
 ```rust
 #[test]
@@ -3281,8 +3387,8 @@ fn a_version_1_file_reads_as_one_row_per_entry() {
     assert_eq!(n.selected(), None);
     let expected = [
         ("e1", "Terminal", "", Kind::Terminal, ""),
-        ("e2", "Notes app", "http://localhost:5173/", Kind::Page, "Local"),
         ("e5", "Docs", "https://docs.example/", Kind::Page, ""),
+        ("e2", "Notes app", "http://localhost:5173/", Kind::Page, "Local"),
     ];
     assert_eq!(n.rows().len(), expected.len());
     for (r, (id, title, url, kind, folder)) in n.rows().iter().zip(expected) {

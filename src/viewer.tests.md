@@ -504,11 +504,12 @@ fn no_pattern_uses_alternation_or_counted_repeats() {
 ### The messages
 
 A terminal's messages parse, and sizes, extra fields, negative numbers and
-other views' messages are dropped. Pastes may be larger than keystrokes,
-and escapes in a paste don't count against its size. Typed text of exactly
-64 KiB is kept. This fails if the terminal's limits are mixed up, or
-measured on the JSON rather than the text, or the typed limit is anything
-but 64 KiB.
+other views' messages are dropped. Typed text and a paste have one limit,
+`MAX_PASTE_BYTES` (VP-P8, ruled B: one 1 MiB text limit): typed text of
+exactly the limit is kept and one byte more is dropped, and escapes in a
+paste don't count against its size. This fails if typed text has a limit
+of its own (today's 64 KiB), if the limit is measured on the JSON rather
+than the text, or if it is off by one.
 
 ```rust
 #[test]
@@ -519,13 +520,13 @@ fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":-1,"rows":24}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":99999}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"input","data":"x","extra":1}"#), None);
-    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert_eq!(parse_terminal(&big), None);
-    let typed = "a".repeat(64 * 1024);
+    let big = format!(r#"{{"type":"input","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(parse_terminal(&big), None, "typed text over the one limit");
+    let typed = "a".repeat(MAX_PASTE_BYTES);
     let raw = format!(r#"{{"type":"input","data":"{typed}"}}"#);
-    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }));
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_TERMINAL_INPUT_BYTES + 1));
-    assert!(parse_terminal(&paste).is_some(), "pastes may be larger than keystrokes");
+    assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }), "typed text of exactly the limit");
+    let escaped = format!(r#"{{"type":"input","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+    assert!(parse_terminal(&escaped).is_some(), "escapes don't count against typed text's size");
     let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
     assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
     assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
@@ -579,16 +580,22 @@ fn oversized_terminal_messages_are_dropped_before_parsing() {
 }
 ```
 
-Acknowledgements and terminal sizes are accepted up to their limits and
-dropped past them. This fails if a bound in `parse_terminal` is off by one
-or dropped.
+An acknowledgement has no limit but its type's (VP-P8, ruled B: no ack
+limit): any count a `u32` holds is accepted, the largest included, and one
+past it, or a negative one, is dropped by the parse. The reader's count
+saturates (`Pty::ack`), so a large acknowledgement only empties it.
+Terminal sizes are accepted up to their limits and dropped past them. This
+fails if an acknowledgement is bounded by anything but `u32` (today's
+`MAX_PASTE_BYTES`), or a size bound in `parse_terminal` is off by one or
+dropped.
 
 ```rust
 #[test]
 fn acknowledgements_and_sizes_are_bounded() {
-    let ack = |n: usize| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
-    assert_eq!(ack(MAX_PASTE_BYTES), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 }));
-    assert_eq!(ack(MAX_PASTE_BYTES + 1), None);
+    let ack = |n: u64| parse_terminal(&format!(r#"{{"type":"ack","bytes":{n}}}"#));
+    assert_eq!(ack(MAX_PASTE_BYTES as u64 + 1), Some(TerminalMessage::Ack { bytes: MAX_PASTE_BYTES as u32 + 1 }));
+    assert_eq!(ack(u32::MAX as u64), Some(TerminalMessage::Ack { bytes: u32::MAX }));
+    assert_eq!(ack(u32::MAX as u64 + 1), None);
     let resize = |c: u32, r: u32| parse_terminal(&format!(r#"{{"type":"resize","cols":{c},"rows":{r}}}"#));
     assert_eq!(resize(1000, 500), Some(TerminalMessage::Resize { cols: 1000, rows: 500 }));
     assert_eq!(resize(1001, 24), None);
@@ -2444,5 +2451,37 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
         }
     }
     assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
+}
+```
+
+An acknowledgement of 4 GiB, the largest a `u32` holds, as the page would
+send it, parses and reaches the shell's reader, which counts nothing more
+in flight, so the shell's paused output comes again. The shell writes
+twice `MAX_IN_FLIGHT` bytes and `end`; at each stop the page acknowledges
+`u32::MAX`, whatever came. This fails if the parse drops a large
+acknowledgement (today's limit of `MAX_PASTE_BYTES`, VP-P8 ruled B), or if
+the reader's count overflows or doesn't saturate at zero.
+
+```rust
+#[test]
+fn an_acknowledgement_of_4_gib_empties_the_count_and_the_shell_continues() {
+    let script = format!("head -c {} /dev/zero | tr '\\0' a; printf end", 2 * MAX_IN_FLIGHT);
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let mut t = Terminal::new(Some(pty));
+    let ack = parse_terminal(&format!(r#"{{"type":"ack","bytes":{}}}"#, u32::MAX)).expect("an acknowledgement of u32::MAX parses");
+    assert_eq!(ack, TerminalMessage::Ack { bytes: u32::MAX });
+    let (mut out, mut stops) = (String::new(), 0);
+    while !out.ends_with("end") && stops < 10 {
+        while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(300)) {
+            out.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        if !out.ends_with("end") {
+            stops += 1;
+            assert!(t.message(ack.clone(), true).is_empty());
+        }
+    }
+    assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
+    assert_eq!(out.len(), 2 * MAX_IN_FLIGHT + 3);
 }
 ```
