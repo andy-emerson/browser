@@ -1482,9 +1482,8 @@ impl Ui {
         self.pane_open
     }
 
-    pub fn toggle_pane(&mut self) -> bool {
+    pub fn toggle_pane(&mut self) {
         self.pane_open = !self.pane_open;
-        self.pane_open
     }
 
     pub fn set_pane_notice(&mut self, notice: String) {

@@ -2160,7 +2160,7 @@ fn dragging_past_the_ends_gives_the_ends_of_the_range() {
 }
 ```
 
-A NaN x, which the wrapper never gives, needs no case of its own: where
+A NaN x, which the wrapper never gives, is laid out as follows: where
 two minimum pages don't fit it gives 0.5, like any x, and elsewhere it
 gives a NaN ratio, which `split_area` casts to 0 and clamps, so the left
 page is at its minimum width and the views still tile the area. This

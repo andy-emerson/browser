@@ -2074,7 +2074,7 @@ def scenario_blank_field():
     (/nav) sends itself to about:blank; once that has committed the bar
     shows about:blank, and a real click on the field opens it holding
     about:blank, so Return at once sends it as typed. The policy allows a
-    typed about:blank (WebKit's to judge, D20), so the page loads it again,
+    typed about:blank (`viewer::check` refuses nothing of it), so the page loads it again,
     as the user's navigation, as Return on a shown address does in other
     browsers. A control then types
     an address in the same field, and its message arrives: the bar's

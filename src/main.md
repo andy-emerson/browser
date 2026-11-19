@@ -2152,9 +2152,9 @@ To compile one changed list with the other, the browser keeps the text of
 each list in force, beside the set it built (`lists-<set>`), rather than
 a compiled set for each list. The converter reads both lists as one: an
 exception (`@@`) in one undoes a filter of the other, a `$badfilter` in
-one cancels the other's filter, every exception goes after every block,
-and one last rule spares the page the user goes to (`blocklist.md`,
-"Converting lists"). Two compiled sets, each from one list, would lose all
+one cancels the other's filter, and the rules are written in one order
+for both, the page blocks after the rule that spares the page the user
+goes to (D156; `blocklist.md`, "Converting lists"). Two compiled sets, each from one list, would lose all
 of that, since WebKit applies each set's `ignore-previous-rules` within
 that set only, and WebKit's limit (`MAX_RULES`, D145) would no longer be
 the limit of what is in force. So the list that didn't change keeps its
