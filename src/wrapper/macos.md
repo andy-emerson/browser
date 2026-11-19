@@ -1616,7 +1616,11 @@ passed on to wry's download delegate. For a failure the route is read
 before `interrupted` runs, since that may change the phase: a resumed
 download cut off is made paused there, and its end is still not wry's. Each of the two keeps the front piece
 alive until the call is over (an autoreleased reference), since ending a
-download can drop the last other reference to it. A page closing its window
+download can drop the last other reference to it. wry's download
+delegate declares the failure's resume data as never nil (its method takes
+`&NSData`, wry 0.57.1), where WebKit passes nil when it has none, which
+would make a null reference in wry's code (B66; wry never reads it): it
+is given an empty `NSData` instead. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
 doesn't answer that call, so it isn't passed on. The page's three dialogs
 and the navigation's sign-in challenge are answered here alone ("Dialogs",
@@ -1690,6 +1694,8 @@ define_class!(
             }
             let wry = self.ivars().download.borrow().clone();
             if let Some(wry) = wry {
+                let none = NSData::new();
+                let data: &NSData = data.unwrap_or(&*none);
                 let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
             }
         }
