@@ -1602,10 +1602,6 @@ reference does, `WebKitWebView.cpp` and `WebKitAuthenticationRequest.cpp`).
 
 ```rust
 impl Asked {
-    fn cancellable(&self) -> bool {
-        self.cancel.is_some()
-    }
-
     fn answer(mut self, typed: Option<Vec<String>>) {
         if let Some(reply) = self.reply.take() {
             reply.give(typed);
@@ -1731,13 +1727,16 @@ struct Dialogs {
 }
 ```
 
-`Shown` is the shown dialog's widgets: the box and its fields, read when
-it is answered.
+`Shown` is the shown dialog's widgets: the box, the scrolled area its
+words are in (`fit` sizes it), its fields, read when it is answered, and
+its buttons' row.
 
 ```rust
 struct Shown {
     dialog: gtk::Box,
+    message: Option<gtk::ScrolledWindow>,
     fields: Vec<gtk::Entry>,
+    buttons: gtk::ButtonBox,
 }
 ```
 
@@ -2047,14 +2046,13 @@ impl Dialogs {
 }
 ```
 
-`centre` puts the box in the middle of the panel: when it is shown, and
-each time the view is placed (`follow`). The panel gives the box its
-smallest size, its fixed width and the height its rows need at that
-width (a `Layout` gives each child its minimum), which is what is centred.
-A box larger than the page is put at the page's bottom left corner and cut
-off at its top and right, as on macOS: its buttons stay in sight. Each time,
-the test log is told where the box, the panel and the view are, in the
-container's coordinates (the window's: the container fills it).
+`centre` sizes the box to the page (`fit`) and puts it in the middle of
+the panel: when it is shown, and each time the view is placed (`follow`).
+A box still taller than the page (a page too short for even its heading,
+fields and buttons) is put at the page's bottom and cut off at its top,
+so its buttons stay in sight. Each time, the test log is told where the
+box, the panel and the view are, in the container's coordinates (the
+window's: the container fills it).
 
 ```rust
 impl Dialogs {
@@ -2063,18 +2061,65 @@ impl Dialogs {
         let shown = self.shown.borrow();
         let Some(shown) = shown.as_ref() else { return };
         let (px, py, width, height) = self.at.get();
-        let (size, _) = shown.dialog.preferred_size();
-        let x = ((width - size.width) / 2).max(0);
-        let y = if size.height <= height { (height - size.height) / 2 } else { height - size.height };
+        let (w, h) = fit(shown, width, height);
+        let x = ((width - w) / 2).max(0);
+        let y = if h <= height { (height - h) / 2 } else { height - h };
         panel.move_(&shown.dialog, x, y);
         crate::testlog::event!("dialog-box", {
             "kind": self.queue.borrow().front().map_or("", |a| a.kind),
             "heading": self.queue.borrow().front().map_or("", |a| a.heading.as_str()),
-            "box": [px + x, py + y, size.width, size.height],
+            "box": [px + x, py + y, w, h],
             "panel": [px, py, width, height],
             "view": self.webview.upgrade().map(|w| { let a = w.allocation(); [a.x(), a.y(), a.width(), a.height()] }),
         });
     }
+}
+```
+
+`fit` sizes the box to a page `width` by `height`, as WebKit's own box
+kept to its share of the view (`webkitWebViewScriptDialog`: 80% of it):
+
+- Its width is `BOX_WIDTH`, or the page's if the page is narrower, so OK
+  and Cancel are always inside it. The words and the heading wrap to it,
+  and the buttons go one above the other if they don't fit side by side.
+- Its height is what it holds, at most four fifths of the page's. The
+  page's words are in a scrolled area (`message`), which takes what is
+  left once the heading, the fields and the buttons have theirs, and
+  scrolls; so however long the words, the heading is at the top of the
+  box and the buttons at its bottom. It keeps at least
+  `MIN_MESSAGE_HEIGHT` for the words.
+
+The box is measured with nothing set from before (its own height, the
+area's), then given its size (`set_size_request`), which the panel gives
+it: a `Layout` gives each child its smallest size, and the box's smallest
+height would otherwise be one with the scrolled area squeezed shut.
+
+```rust
+fn fit(shown: &Shown, width: i32, height: i32) -> (i32, i32) {
+    let w = BOX_WIDTH.min(width).max(1);
+    let inner = (w - 2 * (PADDING + BORDER)).max(1);
+    shown.buttons.set_orientation(gtk::Orientation::Horizontal);
+    if shown.buttons.preferred_width().0 > inner {
+        shown.buttons.set_orientation(gtk::Orientation::Vertical);
+    }
+    if let Some(message) = &shown.message {
+        message.set_min_content_height(-1);
+        message.set_max_content_height(-1);
+    }
+    shown.dialog.set_size_request(w, -1);
+    let (_, full) = shown.dialog.preferred_height_for_width(w);
+    let cap = height * 4 / 5;
+    let mut h = full;
+    if let (true, Some(message)) = (full > cap, &shown.message) {
+        let (_, words) = message.preferred_height_for_width(inner);
+        let rest = full - words;
+        let room = (cap - rest).max(MIN_MESSAGE_HEIGHT);
+        message.set_max_content_height(room);
+        message.set_min_content_height(room);
+        h = rest + room;
+    }
+    shown.dialog.set_size_request(w, h);
+    (w, h)
 }
 ```
 
@@ -2328,10 +2373,10 @@ pub fn focus(view: &WebView) {
 
 ### The box
 
-The box is a fixed width, as tall as what it holds, and put in the middle
-of the panel by `centre`. From the top: the heading in bold, the page's
-words wrapped to the box's width (left out if there are none), the
-fields, and at the bottom right OK, with Cancel to its left. Its look is
+The box is sized by `fit` and put in the middle of the panel by `centre`.
+From the top: the heading in bold, the page's words wrapped to the box's
+width in a scrolled area (left out if there are none), the fields, and at
+the bottom right OK, with Cancel to its left. Its look is
 greys only (the Human's standing rule): `style_dialogs` gives the box,
 its fields and its buttons grey backgrounds, borders, focus and
 selection, in place of the theme's, whose focus and selection are
@@ -2340,20 +2385,33 @@ coloured.
 ```rust
 const BOX_WIDTH: i32 = 360;
 const GAP: i32 = 8;
-const BUTTON_MIN_WIDTH: i32 = 80;
+const BUTTON_MIN_WIDTH: i32 = 72;
+const MIN_MESSAGE_HEIGHT: i32 = 40;
+```
+
+The box's padding and border, as `DIALOG_CSS` sets them (16 px, 1 px):
+what is inside it is narrower by twice each.
+
+```rust
+const PADDING: i32 = 16;
+const BORDER: i32 = 1;
 ```
 
 ```rust
 fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
     let dialog = gtk::Box::new(gtk::Orientation::Vertical, GAP);
     dialog.set_widget_name("untitled-dialog");
-    dialog.set_size_request(BOX_WIDTH, -1);
     let heading = wrapped_label(&asked.heading);
     heading.style_context().add_class("heading");
     dialog.pack_start(&heading, false, false, 0);
-    if !asked.text.is_empty() {
-        dialog.pack_start(&wrapped_label(&asked.text), false, false, 0);
-    }
+    let message = (!asked.text.is_empty()).then(|| {
+        let area = gtk::ScrolledWindow::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        area.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        area.set_propagate_natural_height(true);
+        area.add(&wrapped_label(&asked.text));
+        dialog.pack_start(&area, true, true, 0);
+        area
+    });
     let fields: Vec<gtk::Entry> = asked.fields.iter().map(|spec| text_field(me, spec)).collect();
     for field in &fields {
         dialog.pack_start(field, false, false, 0);
@@ -2361,14 +2419,14 @@ fn lay_out(me: &Rc<Dialogs>, asked: &Asked) -> Shown {
     let buttons = gtk::ButtonBox::new(gtk::Orientation::Horizontal);
     buttons.set_layout(gtk::ButtonBoxStyle::End);
     buttons.set_spacing(GAP);
-    if let Some(title) = asked.cancel.filter(|_| asked.cancellable()) {
+    if let Some(title) = asked.cancel {
         buttons.add(&button(me, title, false));
     }
     buttons.add(&button(me, asked.ok, true));
     dialog.pack_end(&buttons, false, false, 0);
-    let parts = fields.clone();
-    dialog.connect_size_allocate(move |_, _| log_parts(&heading, &parts, &buttons));
-    Shown { dialog, fields }
+    let (parts, row) = (fields.clone(), buttons.clone());
+    dialog.connect_size_allocate(move |_, _| log_parts(&heading, &parts, &row));
+    Shown { dialog, message, fields, buttons }
 }
 ```
 
@@ -2407,12 +2465,14 @@ fn wrapped_label(text: &str) -> gtk::Label {
 }
 ```
 
-`text_field` makes one of a dialog's fields, holding its first text;
+`text_field` makes one of a dialog's fields, holding its first text,
+narrow enough at its smallest for the narrowest page (`fit`);
 Return in it (`activate`) answers OK.
 
 ```rust
 fn text_field(me: &Rc<Dialogs>, spec: &FieldSpec) -> gtk::Entry {
     let field = gtk::Entry::new();
+    field.set_width_chars(4);
     field.set_text(&spec.text);
     field.set_placeholder_text(spec.placeholder);
     if spec.secure {
@@ -2477,6 +2537,9 @@ const DIALOG_CSS: &str = "
   border: 1px solid #a0a0a0; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }
 #untitled-dialog button:hover { background-color: #d4d4d4; }
 #untitled-dialog button:active { background-color: #c0c0c0; }
+#untitled-dialog scrolledwindow, #untitled-dialog viewport { background-color: #f0f0f0; background-image: none; border: none; }
+#untitled-dialog scrollbar { background-color: #e8e8e8; border: none; }
+#untitled-dialog scrollbar slider { background-color: #a0a0a0; border: none; }
 ";
 ```
 
