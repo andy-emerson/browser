@@ -31,7 +31,8 @@
 
 use std::path::Path;
 
-/// The pages checked. (The bar and the terminal page are other tasks'.)
+/// The pages checked whole. (The bar and the terminal page are other
+/// tasks'; the bar's focus rings are checked below, B56.)
 const PAGES: &[&str] = &["assets/chrome/pane.html"];
 
 /// The CSS colour keywords that are greys.
@@ -191,4 +192,52 @@ fn the_pane_names_no_colour() {
         let colourful: Vec<&String> = found.iter().filter(|(_, grey)| !grey).map(|(c, _)| c).collect();
         assert!(colourful.is_empty(), "{rel} names colours that aren't greys: {colourful:?}");
     }
+}
+
+/// The rules of a page's style sheets whose selector holds `:focus`, each
+/// as (selector, declarations), comments left out.
+fn focus_rules(html: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for style in re(r"(?s)<style[^>]*>(.*?)</style>").captures_iter(html) {
+        let css = re(r"(?s)/\*.*?\*/").replace_all(&style[1], "");
+        for rule in re(r"([^{}]*)\{([^{}]*)\}").captures_iter(&css) {
+            if rule[1].contains(":focus") {
+                out.push((rule[1].trim().to_string(), rule[2].to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// M5 T20, B56: the bar's own focus rings are grey (the standing rule, no
+/// colour): the address field's frame and glow while it has the keyboard,
+/// and the buttons' keyboard ring, which without a rule of the page's own
+/// is the engine's, drawn in the system's accent colour (blue on a Mac).
+/// Each `:focus` rule of the bar's page is read, with every custom property
+/// it uses (`var(--name)`) in each of its definitions (light and dark).
+/// The rest of the bar (its notices) is T9's, so only the focus rules are
+/// held to greys here. Fails if a focus rule names a colour, uses a token
+/// that is a colour in either scheme, or if the field's or the buttons'
+/// rule is missing.
+#[test]
+fn the_bars_focus_rings_are_grey() {
+    let html = read("assets/chrome/index.html");
+    let rules = focus_rules(&html);
+    assert!(rules.iter().any(|(s, _)| s.contains("#input:focus")), "the address field's focus rule: {rules:?}");
+    assert!(rules.iter().any(|(s, _)| s.contains("button:focus-visible")), "the buttons' focus rule: {rules:?}");
+    let mut colours = Vec::new();
+    for (selector, declarations) in &rules {
+        colours.extend(colours_in(declarations, true).into_iter().map(|c| (selector.clone(), c)));
+        for name in re(r"var\(\s*(--[a-z0-9-]+)").captures_iter(declarations) {
+            let defined = re(&format!(r"{}\s*:\s*([^;}}]*)", regex::escape(&name[1])));
+            let values: Vec<String> = defined.captures_iter(&html).map(|v| v[1].to_string()).collect();
+            assert!(!values.is_empty(), "{selector} uses {} with no definition", &name[1]);
+            for value in values {
+                colours.extend(colours_in(&value, true).into_iter().map(|c| (format!("{selector} {}", &name[1]), c)));
+            }
+        }
+    }
+    assert!(!colours.is_empty(), "the focus rules name no colour at all: {rules:?}");
+    let colourful: Vec<_> = colours.iter().filter(|(_, (_, grey))| !grey).collect();
+    assert!(colourful.is_empty(), "the bar's focus rings use colours that aren't greys: {colourful:?}");
 }

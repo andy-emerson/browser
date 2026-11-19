@@ -2654,7 +2654,6 @@ impl DialogPanel {
         if in_box {
             return;
         }
-        grey_selection(&window);
         let field = self.ivars().shown.borrow().as_ref().and_then(|s| s.fields.first().cloned());
         let _ = match &field {
             Some(field) => {
@@ -2671,22 +2670,28 @@ impl DialogPanel {
 }
 ```
 
-The field being typed into is edited by the window's field editor, one
-text view the window shares among all its text fields; in this window
-the only text fields are the dialogs' (the bar and the pane are web
-pages). Its selected text is drawn on the system's accent colour and its
-caret in it, which D152's dialogs don't take: `grey_selection` gives the
-selection the system's grey for selected text in a window that isn't
-key (`unemphasizedSelectedTextBackgroundColor`) and the caret the text's
-own colour. A field's focus ring, the accent colour too, is turned off
+The field being typed into is edited by a field editor, a text view that
+AppKit puts inside the field while it has the keyboard: the window's
+shared one for a plain field, and a secure one of AppKit's own for the
+password field. Its selected text is drawn on the system's accent colour
+and its caret in it, which D152's dialogs don't take (B56). So each of a
+dialog's fields is one of ours (`DialogField`, `DialogSecureField`,
+below), which, each time it takes the keyboard (by a click, a Tab, or
+`take_focus`), greys the editor it is then being edited by
+(`grey_editor`): the selection in the system's grey for selected text in
+a window that isn't key (`unemphasizedSelectedTextBackgroundColor`) and
+the caret in the text's own colour. It is done after AppKit has set the
+editor up for the field (inside `becomeFirstResponder`, `selectText:`),
+so whatever AppKit sets there for the field is greyed after it, and the
+password field's own editor too, which the window's shared one never
+reached. A field's focus ring, the accent colour too, is turned off
 (`text_field`), and the panel draws a grey frame instead (`drawRect:`).
-Unchecked on a Mac: that AppKit doesn't set these back when the field
-editor moves to another field.
+Unchecked on a Mac: that the editor is the field's `currentEditor` once
+`becomeFirstResponder` has returned.
 
 ```rust
-fn grey_selection(window: &objc2_app_kit::NSWindow) {
-    let editor: Option<Retained<AnyObject>> =
-        unsafe { msg_send![window, fieldEditor: true, forObject: std::ptr::null::<AnyObject>()] };
+fn grey_editor(field: &NSTextField) {
+    let editor: Option<Retained<AnyObject>> = unsafe { msg_send![field, currentEditor] };
     let Some(editor) = editor else { return };
     let grey = NSColor::unemphasizedSelectedTextBackgroundColor();
     let grey: &AnyObject = &grey;
@@ -2697,6 +2702,48 @@ fn grey_selection(window: &objc2_app_kit::NSWindow) {
         let _: () = msg_send![&*editor, setInsertionPointColor: &*NSColor::textColor()];
     }
 }
+```
+
+`DialogField` and `DialogSecureField` are AppKit's text field and secure
+text field, which grey their editor whenever they take the keyboard. They
+hold nothing of their own.
+
+```rust
+define_class!(
+    #[unsafe(super(NSTextField))]
+    #[name = "UntitledDialogField"]
+    struct DialogField;
+
+    impl DialogField {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if became {
+                grey_editor(self);
+            }
+            became
+        }
+    }
+);
+```
+
+```rust
+define_class!(
+    #[unsafe(super(NSSecureTextField))]
+    #[name = "UntitledDialogSecureField"]
+    struct DialogSecureField;
+
+    impl DialogSecureField {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if became {
+                grey_editor(self);
+            }
+            became
+        }
+    }
+);
 ```
 
 `answer` answers the shown dialog, OK or Cancel: it reads the fields,
@@ -3009,7 +3056,13 @@ bottom right OK, with Cancel to its left. The heading, the words and the
 fields are one list of rows, each of known height, placed from the top
 by one loop, `GAP` apart, with `PADDING` around them and above the
 buttons. None of the buttons is the default button (drawn in the accent
-colour): Return is read by the panel itself.
+colour): Return is read by the panel itself. A push button pressed is
+drawn in the accent colour too, from macOS 11 on (B56, "probably",
+unchecked), unless it is given a bezel colour of its own: each is given
+the system's grey for a control's face (`controlColor`, white in the
+light scheme and a translucent white in the dark), so pressed it is a
+darker grey (`grey_button`). Unchecked on a Mac: how a push button with
+that bezel colour looks, unpressed and pressed.
 
 ```rust
 const BOX_WIDTH: f64 = 360.0;
@@ -3034,6 +3087,10 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     let cancel = asked.cancellable().then(|| unsafe {
         NSButton::buttonWithTitle_target_action(ns_string!("Cancel"), Some(target), Some(sel!(answerCancel:)), mtm)
     });
+    grey_button(&ok);
+    if let Some(cancel) = &cancel {
+        grey_button(cancel);
+    }
 
     let mut rows: Vec<(&NSView, f64)> = vec![(&heading, heading.fittingSize().height)];
     rows.extend(words.iter().map(|w| -> (&NSView, f64) { (w, w.fittingSize().height) }));
@@ -3065,6 +3122,15 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
 }
 ```
 
+`grey_button` gives a button the grey bezel (above), so that it is never
+drawn in the accent colour, pressed or not.
+
+```rust
+fn grey_button(button: &NSButton) {
+    button.setBezelColor(Some(&NSColor::controlColor()));
+}
+```
+
 `put` places a control in the box, at `x`, `y` from the box's bottom left.
 
 ```rust
@@ -3074,7 +3140,8 @@ fn put(dialog: &NSView, control: &NSView, x: f64, y: f64, width: f64, height: f6
 }
 ```
 
-`text_field` makes one of a dialog's fields, holding its first text, with
+`text_field` makes one of a dialog's fields, one of ours that greys its
+editor (above), holding its first text, with
 no focus ring (in the accent colour; the panel draws a grey frame), and
 with the panel as its delegate, which reads its Return and Esc. A field holds
 its delegate weakly; the panel outlives its fields.
@@ -3082,10 +3149,14 @@ its delegate weakly; the panel outlives its fields.
 ```rust
 fn text_field(mtm: MainThreadMarker, panel: &DialogPanel, spec: &FieldSpec) -> Retained<NSTextField> {
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(BOX_WIDTH, FIELD_HEIGHT));
-    let field = if spec.secure {
-        Retained::into_super(NSSecureTextField::initWithFrame(mtm.alloc(), frame))
+    let field: Retained<NSTextField> = if spec.secure {
+        let secure = mtm.alloc::<DialogSecureField>().set_ivars(());
+        let secure: Retained<DialogSecureField> = unsafe { msg_send![super(secure), initWithFrame: frame] };
+        Retained::into_super(Retained::into_super(secure))
     } else {
-        NSTextField::initWithFrame(mtm.alloc(), frame)
+        let plain = mtm.alloc::<DialogField>().set_ivars(());
+        let plain: Retained<DialogField> = unsafe { msg_send![super(plain), initWithFrame: frame] };
+        Retained::into_super(plain)
     };
     field.setStringValue(&spec.text);
     field.setPlaceholderString(spec.placeholder);
