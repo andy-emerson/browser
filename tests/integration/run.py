@@ -4097,7 +4097,7 @@ def scenario_test_hooks():
 #   navigation     {entry, url, user, redirect, form, decision}
 #   new-window-refused {entry, url}; download-refused {entry, url} (until
 #                                 M4 T2: a download is now saved, see "M4")
-#   main-load-failed {entry}
+#   main-load-failed {entry, url}   url: the address whose load failed
 #   screen {entry, text}; paste {entry, accepted, ...}
 #   address        {url, domain, notice, terminal}   for the focused page
 #   layout         {width, height, bar, content}     content: the applied
@@ -5902,8 +5902,8 @@ def focused_page_run(kind):
         wait_for(before, is_event("focus", page="e3"), "the click to focus e3", after=t)
         screenshot(f"t9-{kind}-right-focused")
         msg = type_and_wait(wid, T9_TYPED_R.split("//")[1])
-        if watch:
-            watch.ended()
+        if watch and watch.ended():
+            seen["shell_ended"] = time.time()  # seen before the left click, the next step
         # Nothing may load in the left page: the left click no sooner than
         # 2.5 s from the Return (54ff932: 2.5 s), counted from the bar's
         # message, which the Return sends.
@@ -5979,8 +5979,15 @@ def scenario_focused_page():
             opened = [e["detail"] for e in ev if e["event"] == "entry-opened" and ok and e["t"] >= t_typed_r]
             check(f"{label}: control: the terminal's shell was running when the address was typed",
                   w.at(t_typed_r) is True, w.states[:1])
-            check(f"{label}: typing over the terminal ends its shell (D42)",
-                  ok and w.at(t_typed_r + 1.5) is False, [s for t, s in w.states if t >= t_typed_r][:3])
+            # The drive waits for the shell's end (its pidfd) before the left
+            # click, so the end is placed by events, not by a span: after the
+            # typed address (the control above) and before the left click,
+            # the run's next step, long before the quit (B23: a fixed 1.5 s
+            # from the address failed under load).
+            ended = r.get("shell_ended")
+            check(f"{label}: typing over the terminal ends its shell (D42), before the next step (the left click)",
+                  ok and ended is not None and t_typed_r < ended < t_left,
+                  (ended, [s for t, s in w.states if t >= t_typed_r][:3]))
             check(f"{label}: ... its view is dropped and a web page's view takes its place",
                   stopped is not None and {"entry": "e3", "kind": "page"} in opened, (stopped, opened))
             check(f"{label}: ... in the same place, the right of the pair",
@@ -6406,7 +6413,7 @@ def scenario_pane_ui_refresh():
                       ("e4", ("e3", "http://localhost:8080/t10r-b", "page"), None),
                       ("e6", ("e5", "http://localhost:8080/t10r-c", "page"), None),
                       ("e8", ("e7", "http://localhost:8080/t10r-d", "page"), None)])
-    seen = {"rects": {}, "t": {}}
+    seen = {"rects": {}, "t": {}, "settled": {}}
     before = set(WORK.glob("events-*.log"))
 
     def drive(st):
@@ -6440,8 +6447,40 @@ def scenario_pane_ui_refresh():
 
         def redraws(n, after):
             # The pane redraws when it is sent a new state (the title timer).
-            wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
+            # Returns the wait's value: true once the redraws are seen, None
+            # if they never come (a failed check).
+            return wait_until(lambda: len([e for e in events(latest_log(before)) if e["event"] == "pane" and e["t"] >= after]) >= n,
                        f"{n} redraws of the pane", alive=CURRENT.get("proc"))
+
+        def settled(label, p, row, below):
+            """Waits for the pane to have handled the drag at the pointer's
+            place `p` (over `row`, in its lower half if `below`): its drop
+            marker is the line at that edge of the row. WebKit and GTK may
+            not have handled the pointer's last moves (B45, found in T19):
+            GTK's drag source sends the destination a motion only from an
+            idle, and only once the destination has answered the one before
+            (gtkdnd.c, gtk_drag_update_idle), and a release drops at the
+            last motion sent, throwing away any still pending
+            (gtk_drag_end); and WebKitGTK's drop target ignores motions
+            while it fetches the drag's data, then enters the drag at (0, 0)
+            (DropTargetGtk3.cpp; gtkdnd.c gives a position only with a
+            drop). So the pane is asked; while its marker isn't there, the
+            pointer moves by a pixel within the same half row (a fresh
+            motion) and it is asked again after the next redraw. Returns
+            whether the marker was seen there; the usual wait's length
+            ends the asking, as the redraws never stop (the title timer)."""
+            end, nudge = time.monotonic() + WAIT, 0
+            while time.monotonic() < end:
+                r = rects(label) or {}
+                box = (r.get(f"row {row}") or (None,))[0]
+                mark = r.get("div#marker")
+                if box and mark and mark[1] and mark[0][1] == (box[1] + box[3] if below else box[1]) - 1:
+                    return True
+                nudge = 1 - nudge
+                xdo("mousemove", str(p[0]), str(p[1] + nudge))
+                if not redraws(1, time.time()):
+                    return False
+            return False
 
         def user_msg(after, what):
             # The pane's next message from the user's drag (not the scripted move).
@@ -6470,6 +6509,9 @@ def scenario_pane_ui_refresh():
             glide(mid, dst)
             redraws(2, time.time())  # over e2's lower half, through two redraws
             redraws(3, seen["t"]["a"])  # and through three since the drag began
+            # The pane has the pointer there, so the drop goes there (a check
+            # below, beside the drop's message).
+            seen["settled"]["a"] = settled("a-settled", dst, "e2", True)
         seen["t"]["a-drop"] = time.time()
         release_and_end(since)
         # After the drop's message, two redraws: a drop marker the redraws
@@ -6492,13 +6534,15 @@ def scenario_pane_ui_refresh():
         seen["t"]["b"] = time.time()
         since = press(g)
         glide((g[0], g[1] + 20), over)
-        # The marker shows once the pane has handled the drag over e6: asked
-        # again after each redraw until it does (if it never does, the
-        # control below fails once the wait ends).
-        t = time.time()
-        while not shown_in_pane(rects("b-held"), "div#marker") and redraws(1, t):
-            t = time.time()
+        # The marker shows once the pane has handled the drag over e6
+        # (settled); the control below is whether it did.
+        seen["settled"]["b"] = settled("b-held", over, "e6", True)
         screenshot("t10-refresh-b-held")
+        # Not settled: nothing the harness can read says GTK has sent the
+        # page's view a motion (the pane's dragleave keeps its last point
+        # inside, so its marker stays until dragend), so under load the
+        # release may still drop on the pane, at the last motion GTK sent
+        # there (settled, above; seen once in T19's round 2, a Move sent).
         off = (bo[0] + 700, bo[1] + 500)
         glide(over, off)
         seen["t"]["b-release"] = time.time()
@@ -6515,7 +6559,13 @@ def scenario_pane_ui_refresh():
         g, dst = at("c", "grip e4"), at("c", "row e8", 0.5, 0.2)
         if g and dst:
             seen["t"]["c"] = time.time()
-            drag(*g, *dst, start=PANE_DRAG_START)
+            # A drag as `drag` makes one, with the release once the pane has
+            # the pointer above e8 (settled).
+            path = [(g[0] + (dst[0] - g[0]) * i // 20, g[1] + (dst[1] - g[1]) * i // 20) for i in range(1, 21)]
+            began = press_and_begin(*g, path, PANE_DRAG_START)
+            if began:
+                seen["settled"]["c"] = settled("c-held", dst, "e8", False)
+            release_and_end(began)
             user_msg(seen["t"]["c"], "the message of drag C")
             redraws(2, time.time())
             watch_on(seen["t"]["c"], 5.0)  # 54ff932: C at 14.5 s or later, c-after at 19.5 s
@@ -6549,6 +6599,11 @@ def scenario_pane_ui_refresh():
     check("pane refresh: control: when A was dropped, the rows were e4, e6, e8, e2 (e8 at index 2)",
           mid and [r[0] for r in pane_shape(mid)] == ["e4", "e6", "e8", "e2"], mid and pane_shape(mid))
     got = user_msgs(T.get("a"), T.get("b"))
+    # Controls: the pane had the pointer where each drop must go (its marker
+    # there) before the release; without it a drop may land at a motion GTK
+    # sent earlier (settled), and the message checks would test GTK's lag.
+    check("pane refresh: control: before A's release, the pane showed its drop marker below e2",
+          seen["settled"].get("a") is True, seen["settled"].get("a"))
     check('pane refresh: A, dropped below e2 after a redraw, sends Move { row: "e8", to: 3 } (the current index)',
           got == ['Move { row: "e8", to: 3 }'], got)
     after = last_pane(ev, T.get("a-drop") or 0, T.get("b"))
@@ -6557,8 +6612,8 @@ def scenario_pane_ui_refresh():
     check("pane refresh: after A, no drop marker is left", R.get("a-after") is not None and not marker("a-after"),
           (R.get("a-after") or {}).get("div#marker"))
     # B.
-    check("pane refresh: control: during drag B, over a row, the drop marker shows", marker("b-held"),
-          (R.get("b-held") or {}).get("div#marker"))
+    check("pane refresh: control: during drag B, over e6's lower half, the drop marker shows below e6",
+          seen["settled"].get("b") is True and marker("b-held"), (R.get("b-held") or {}).get("div#marker"))
     got = user_msgs(T.get("b"), T.get("c"))
     check("pane refresh: B, released off the pane after redraws, sends no message", T.get("b") and got == [], got)
     check("pane refresh: after B, no drop marker is left", R.get("b-after") is not None and not marker("b-after"),
@@ -6568,6 +6623,8 @@ def scenario_pane_ui_refresh():
     got = user_msgs(T.get("c"), None)
     want_to = order_c.index("e8") - 1 if "e8" in order_c and "e4" in order_c and order_c.index("e4") < order_c.index("e8") \
         else (order_c.index("e8") if "e8" in order_c else None)
+    check("pane refresh: control: before C's release, the pane showed its drop marker above e8",
+          seen["settled"].get("c") is True, seen["settled"].get("c"))
     check(f"pane refresh: C, a fresh drag of e4 above e8, sends Move {{ row: \"e4\", to: {want_to} }}",
           T.get("c") and got == [f'Move {{ row: "e4", to: {want_to} }}'], (order_c, got))
     end = last_pane(ev, T.get("c") or 0)
@@ -7729,7 +7786,27 @@ def fullscreen_run(mode):
             seen["fs_again"] = windows_over(wid, seen["t_again"], 2.0)[1]  # 54ff932: 2 s after the click
         seen["t_leave"] = time.time()
         if mode == "exit":
-            hit = wait_server(lambda p: p == "/report/fs-exit", "the page's exitFullscreen()")
+            # The page leaves by its own exitFullscreen() on the key x, sent
+            # once the display has been read in full screen.
+            xdo("key", "x")
+            hit = wait_server(lambda p: p == "/report/fs-exit", "the page's exitFullscreen()", after=seen["t_leave"])
+            seen["t_leave"] = hit["t"] if hit else time.time()
+        elif mode == "self":
+            # First an ordinary key, x: WebKit leaves full screen only on Esc,
+            # f and F, before the page sees them, so x reaches the page (its
+            # report says it was still in full screen) and the window stays
+            # full screen. Then, with no user action, the page leaves by its
+            # own exitFullscreen(): the server answers the page's hold, which
+            # the harness lets go now that it has read the display.
+            seen["t_x"] = time.time()
+            xdo("key", "x")
+            seen["x_seen"] = wait_server(lambda p: p.startswith("/report/fs-key?k=x&"), "the key x to reach the page",
+                                         after=seen["t_x"])
+            seen["fs_after_x"] = full_screen_x(wid)
+            seen["t_leave"] = time.time()
+            direct_get(f"http://127.0.0.1:8080/release/{hold}")
+            hit = wait_server(lambda p: p.startswith("/report/fs-exit?by=hold"), "the page's exitFullscreen(), on its own",
+                              after=seen["t_leave"])
             seen["t_leave"] = hit["t"] if hit else time.time()
         else:
             xdo("key", "Escape")
@@ -7758,9 +7835,15 @@ def fullscreen_run(mode):
         watch_on(seen["t_leave"], 28.7)
 
     reset_server_log()
-    with fullscreen_wm():
-        st = Steps()
-        run_browser(f"https://public.test:8443/fullscreen-keys?mode={mode}", during=drive, steps=st)
+    hold = f"fs-self-{time.time_ns()}"
+    extra = f"&hold={hold}" if mode == "self" else ""
+    try:
+        with fullscreen_wm():
+            st = Steps()
+            run_browser(f"https://public.test:8443/fullscreen-keys?mode={mode}{extra}", during=drive, steps=st)
+    finally:
+        if mode == "self":
+            direct_get(f"http://127.0.0.1:8080/release/{hold}")
     seen["reports"] = fs_reports()
     return seen
 
@@ -7785,7 +7868,9 @@ def scenario_fullscreen():
     exit button). Leaving is WebKitGTK's: Esc, even when the page cancels
     the key and asks again, a bare `f` (webkitWebViewBaseKeyPressEvent
     leaves on Esc, f and F before the page sees the key), or the page's own
-    exitFullscreen(). The main window then comes back exactly as before,
+    exitFullscreen(), on the user's key x (`exit`) or with no user action
+    (`self`, when the server answers the page's held request); an
+    ordinary key, x, reaches the page and doesn't leave. The main window then comes back exactly as before,
     the same page in it, still working. macOS follows its own engine (D66:
     WebKit's own full-screen window), which can't be run here.
 
@@ -7795,7 +7880,7 @@ def scenario_fullscreen():
     viewport, the clicks it sees, its load). There is no window manager, so
     tests/support/fullscreen-wm.py grants the window's requests as one
     would."""
-    for mode in ["plain", "keep", "exit"]:
+    for mode in ["plain", "keep", "exit", "self"]:
         r = fullscreen_run(mode)
         reps = r["reports"]
         t_click, t_leave = r.get("t_click"), r.get("t_leave")
@@ -7850,7 +7935,17 @@ def scenario_fullscreen():
         if mode == "exit":
             check("full screen (exit): control: the page called document.exitFullscreen()",
                   any(p == "/report/fs-exit" for _, p in reps), [p for _, p in reps])
-        how = "the page's exitFullscreen()" if mode == "exit" else "Esc"
+        if mode == "self":
+            t_x = r.get("t_x")
+            x_states = [s for s in states if t_x is not None and t_x <= s[0] < t_leave]
+            check("full screen (self): an ordinary key, x, reaches the page in full screen and the browser stays full "
+                  "screen", entered and bool(r.get("x_seen")) and r["x_seen"]["path"].endswith("&in=1")
+                  and r.get("fs_after_x") and not any(not s[1] for s in x_states),
+                  ((r.get("x_seen") or {}).get("path"), r.get("fs_after_x"), x_states))
+            check("full screen (self): control: the page called document.exitFullscreen() with no user action "
+                  "(the server answered its hold)",
+                  any(p == "/report/fs-exit?by=hold&r=go" for _, p in reps), [p for _, p in reps])
+        how = "the page's exitFullscreen()" if mode in ("exit", "self") else "Esc"
         check(f"full screen ({mode}): {how} leaves full screen", entered and after and not after[-1][1], after)
         left_as_before(f"full screen ({mode}): after {how}", r["wins_before"], r["wins_after"], r["fs_after"], main,
                        r["shot_before"], r["shot_after"], r["ocr_after"], entered)
@@ -11972,19 +12067,41 @@ DOCUMENT_FILTER = "/ub-unlisted.$document\n"
 
 def page_load_outcome(st, url):
     """Opens `url` in the focused page with the bar's navigate, as if typed,
-    and waits for the load to finish or fail. Returns ("loaded" or
+    and waits for the load to commit or fail. Returns ("loaded" or
     "failed", whether the server was asked for the address's path), or
-    (None, None)."""
+    (None, None).
+
+    Only events that belong to this load count. WebKit's loads overlap: a
+    failed load is followed by WebKit's own error page, which the next
+    navigation cancels, and that cancel is a main-frame failure too; and a
+    finished load is reported with the view's address when the report is
+    made (wry), which may already be the typed one, before its own load has
+    done anything (both seen under load, found in T19). So the load starts
+    with the browser's judgement of this address (`navigation`, Allow); it
+    failed if the main frame's load of this address fails after that (the
+    failure names the address that failed), and it loaded if a load commits
+    at this address (`page-load` started) and then finishes. (Whether the commit is
+    marked as the user's isn't asked: the cancelled error page's failure
+    can end that mark before this load commits, seen once, reported with
+    T19.)"""
     msg = handled(st, "bar", {"type": "navigate", "input": url})
     if not msg:
         return None, None
     path = url.split(":8443", 1)[1]
-    end = logged(lambda e: e["event"] == "main-load-failed"
-                 or (e["event"] == "page-load" and not e["detail"]["started"] and path in e["detail"]["url"]),
-                 f"the load of {url} to finish or fail", after=msg["t"])
+    nav = logged(lambda e: e["event"] == "navigation" and e["detail"]["url"] == url
+                 and e["detail"]["decision"] == "Allow", f"the browser to allow {url}", after=msg["t"])
+    if not nav:
+        return None, None
+    end = logged(lambda e: (e["event"] == "main-load-failed" and e["detail"].get("url") == url)
+                 or (e["event"] == "page-load" and e["detail"]["started"] and e["detail"]["url"] == url),
+                 f"the load of {url} to commit or fail", after=nav["t"])
     if not end:
         return None, None
-    return ("failed" if end["event"] == "main-load-failed" else "loaded"), path in paths()
+    if end["event"] == "main-load-failed":
+        return "failed", path in paths()
+    done = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"] and e["detail"]["url"] == url,
+                  f"the load of {url} to finish", after=end["t"])
+    return ("loaded" if done else None), path in paths()
 
 
 def scenario_blocklists_document():
@@ -13314,7 +13431,12 @@ def scenario_list_updates_relaunch():
     runs for launch with both due; each list is asked once, with run 1's
     validators; the page loaded at start is blocked by the kept rules
     while the new list downloads (no gap at launch); once released, the
-    new set is installed and the next load blocks its new entry."""
+    new set is installed and the next load blocks its new entry. Both
+    lists changed in run 3 (EasyPrivacy by a comment), as on the Mac in
+    M4's step 111. Run 4, a relaunch a day after run 3 (six days on): the
+    check that run 3's round recorded outlives the relaunch, so the check
+    runs for launch with nothing due, and nothing is asked (on the Mac, a
+    relaunch after such a round found both due)."""
     reset_server_log()
     label = "list updates relaunch"
     name = f"lr-{time.time_ns()}"
@@ -13341,6 +13463,7 @@ def scenario_list_updates_relaunch():
         check(f"{label}: ... and nothing is asked", got2 == [], got2)
 
         write_list(name, "easylist.txt", EASYLIST + SECOND_FILTER, hold=True)
+        write_list(name, "easyprivacy.txt", EASYPRIVACY + "! changed for run 3\n")
 
         def drive3(st):
             try:
@@ -13374,6 +13497,16 @@ def scenario_list_updates_relaunch():
         check(f"{label}: ... once it arrives, the new set is installed, and the next load blocks its new entry",
               bool(r.get("installed3")) and blocked_ok(r.get("r3b"), blocked=LISTED | {"second"}),
               (r.get("installed3"), r.get("r3b")))
+
+        def drive4(st):
+            r["u4"] = ListDrive(st).update("launch", 0, "a relaunch a day after run 3's round")
+            watch_on(started(), 3.0)  # a request the launch might make
+        t4 = time.time()
+        steps_run(None, drive4, data_dir=data, extra={**base, "UB_TEST_LISTS_CLOCK": str(6 * DAY)})
+        got4 = asked_between(name, t4)
+        check(f"{label}: a relaunch a day after an update round: the lists' check runs for launch, with nothing due",
+              bool(r.get("installed3")) and bool(r.get("u4")) and r["u4"]["due"] == [], r.get("u4"))
+        check(f"{label}: ... and nothing is asked", got4 == [], got4)
         no_real_requests(real, label)
 
 

@@ -273,7 +273,8 @@ navigation handler (every navigation is checked there, the same on every
 platform), the downloads to follow, `opener`, given for a new page a page
 opened, `nav`, the view's navigator, `_judge`, how a download chosen from
 the link menu is judged (unused here: it is for macOS's link menu,
-`macos.md`, "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails.
+`macos.md`, "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
+address that failed.
 The view is built, then its downloads followed (`Downloads::watch`, under
 "Downloads"; a new page's are its opener's, below), given the failure
 hook, and its drops watched (`watch_drops`, under "Watching drops on a
@@ -325,7 +326,7 @@ pub fn build_content(
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
     _judge: impl Fn(String) -> bool + 'static,
-    on_failed: impl Fn() + 'static,
+    on_failed: impl Fn(&str) + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
         Some(o) => builder.with_related_view(o.opener.webview.clone()),
@@ -335,8 +336,8 @@ pub fn build_content(
     if opener.is_none() {
         downloads.watch(&view);
     }
-    view.webview().connect_load_failed(move |_webview, _event, _uri, _error| {
-        on_failed();
+    view.webview().connect_load_failed(move |_webview, _event, uri, _error| {
+        on_failed(uri);
         false
     });
     add_anchoring(&view)?;

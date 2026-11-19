@@ -184,7 +184,7 @@ pub fn build_content(
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
     judge: impl Fn(String) -> bool + 'static,
-    _on_failed: impl Fn() + 'static,
+    _on_failed: impl Fn(&str) + 'static,
 ) -> wry::Result<WebView> {
     let builder = builder.with_drag_drop_handler(watch_drop(nav));
     let builder = match opener {
