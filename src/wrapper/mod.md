@@ -397,7 +397,8 @@ the trusted view's contract (D7):
   page (D45; spike T1). A view given `takes` (the launcher and the bar)
   has no such handler on Linux, and on macOS has wry's handler, which
   returns `true` (`wrapper::take_drops`); it
-  takes a drop from outside natively instead, still out of its page's sight, and hands
+  takes a drop from outside natively instead (on macOS a drop target of
+  ours over the view), still out of its page's sight, and hands
   what it carried to `takes` (`wrapper::guard_drags` and
   `wrapper::take_drops`, which set up wry's handler for it by platform;
   D118, D143).
@@ -480,8 +481,7 @@ parser, and the event their messages become. The bar's messages become
 from outside (M5 T12): a link, or a URL as text, dropped on it opens in
 the focused row as a typed address would. It takes one item, and none
 that arrived as a file (`ui::bar_drop`), so a file dropped on it does
-nothing, and on Linux its source is told so (on macOS wry's handler
-answers that it took every drop); the item it took becomes
+nothing, and its source is told so; the item it took becomes
 `AppEvent::BarDropped`, and is checked in `main.rs`. The bar is nearly
 all address field, and a drop anywhere on its view is taken as one on
 the field. In a test-hooks build its setup script is the drag listener
