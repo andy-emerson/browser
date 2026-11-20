@@ -545,9 +545,12 @@ and nothing is pressed. `gtk_widget_event` hands it to the view's
 handlers at once, the browser's own among them, which pass it by while
 it is handed over (`standing_in`), so it never makes the browser forget
 anything, whatever place it last saw. The page does see it: a
-`mousemove` at the press's place with `movementX` and `movementY` 0,
-where a press that reached WebKit would have given it none (WebKit sends
-the same kind after a scroll under a still pointer). GTK 3 gives no setter for a
+`mousemove` at the press's place, where a press that reached WebKit would
+have given it none. Its `movementX` and `movementY` are 0 when the last
+thing WebKit saw was a motion at that place (as WebKit's own after a
+scroll under a still pointer); after a grab they carry the jump since
+WebKit's last motion (700 in the grab run), since WebKit measures
+movement from motions, not crossings (T3 round 6 review). GTK 3 gives no setter for a
 motion event's fields, so they are written into the event GDK made, the
 one `unsafe` block: the window's reference is the event's own, released
 when the event is freed (as `gdk_event_free` does for every event).

@@ -1124,9 +1124,9 @@ browser holds the press back before the engine sees it:
   a press held back never reaches it, so the browser gives the engine a
   move to the press's place instead: what is under the pointer is
   updated as at the press, and nothing is pressed. The page sees that
-  move: a `mousemove` at the press's place with `movementX` and
-  `movementY` 0, which a press that reached the engine wouldn't have
-  given it (as the engine's own after a scroll under a still pointer).
+  move: a `mousemove` at the press's place, which a press that reached
+  the engine wouldn't have given it; its movement is 0 unless the
+  engine's last motion was elsewhere (after a grab it carries the jump).
   It never makes the browser forget what the copies said.
 - The script's own guard is unchanged, and still learns only the place
   from a document's first event after the pointer was away (below): it
