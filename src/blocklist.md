@@ -174,6 +174,17 @@ What we changed, and why:
 - **A filter with a NUL is skipped** (D129). WebKit cuts a pattern off at
   a NUL (U+0000) and refuses the whole rule set; Brave writes the NUL into
   the rule. Here a line with a NUL anywhere is skipped; see `parse_filter`.
+- **Limits, stated** (M5's review, left for the Human to rule):
+  - a page exception (`@@||site^$document`) undoes the rules on its
+    page's own load only. WebKit adds a list's hiding again on each later
+    load the page makes, which the exception, for documents, doesn't
+    match, so the hiding comes back once the page loads something; and it
+    doesn't undo the blocks of the page's own requests, which in the
+    list's syntax it does (probed, WebKitGTK 2.52.6: hiding back after the
+    page's first image; a listed script on the excepted page blocked);
+  - `$generichide` (and `$ghide`) exceptions are refused, as Brave refuses
+    them, though WebKit could express them by order (the converter-skips
+    audit, part B).
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -2090,9 +2101,23 @@ no anchor), so a page whose own address named another site
 got that site's blocks and its exceptions, and escaped its `~` blocks (Q46,
 reproduced in Q6's reviews and in the `blocklists-sites` scenario).
 `if-top-url` and `unless-top-url` are expressions over the top page's
-address, so they are written here to read only its host: the scheme, then
-the name itself or a subdomain of it, then a port, path, query, fragment
-or the end. A site includes its subdomains, as the list means it, for
+address, so they are written here to read only its host: `blob:` or not
+(a `blob:` page's address is that of the page that made it, after
+`blob:`, and its site is that page's: before, a `blob:` page a.test made
+lost a.test's rules, which `if-domain` had kept), the scheme, a user part
+or not (anything up to an `@` before the first `/`, `?` or `#`), then the
+name itself or a subdomain of it (a host part has no `@`), a trailing dot
+or not (`a.test.` is the same host), a port or not, then a path, query or
+fragment, or the end. Probed with WebKitGTK 2.52.6 (M5's second review,
+`…/scratchpad/m5lists/r2/pd_top3.py`), on sixteen pages, for
+`if-top-url` and `unless-top-url`: these expressions match each page as
+its own site, among them `u@a.test` and `u:p@sub.a.test:81` (a.test's),
+`x.a.test:pw@b.test` and `a.test:1@b.test` (b.test's: the expressions
+before read the user part as the host and a port, so a page on b.test
+could claim a.test's rules by going to such an address), `a.test.`, and
+`blob:` pages made by a.test's page and by b.test's. The unit tests check
+the same, and more, by what the expressions match ("What the expressions
+match", `blocklist.tests.md`). A site includes its subdomains, as the list means it, for
 hiding filters too (Brave wrote a hiding filter's names for the exact host
 only).
 
@@ -2127,17 +2152,13 @@ on b.test's page whose address had `?to=http://a.test/`, had
 a.test's own page a.test's.
 
 WebKit's expressions have no `|` (it refused `([:/?#]|$)`), so each name
-gives two expressions, one ending in a port, path, query or fragment and
-one at the end. The names are those `from_options` gives (lowercase,
+gives two expressions, one ending in a path, query or fragment and one at
+the end. The names are those `from_options` gives (lowercase,
 punycode for one that isn't ASCII, those WebKit can't read already dropped
 or refused), less the `*` it puts first, or those `cosmetic_rule` gives. An
 IP address is a name like any other (`1.2.3.4` matches `x.1.2.3.4` too,
 which no address has). No list filter names a port; one that did
-(`domain=a.test:8080`) would match only that port's page, as probed. A top
-address with a user part (`https://u@a.test/`) isn't matched, as with
-`if-domain`; one whose user part looks like a host
-(`http://x.a.test:pw@b.test/`) is matched as a.test, a false match
-`if-domain` made too (Q6's second review, probed).
+(`domain=a.test:8080`) would match only that port's page.
 
 An entity (`google.*`, the site under any suffix) can't be written as a
 host, nor can the empty name (`$domain=`, `$domain=a.com|`). Among the
@@ -2168,8 +2189,11 @@ fn top_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec
         if host.is_empty() || host.contains('*') {
             continue;
         }
-        let start = format!("^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{}", escape_special_chars(host));
-        expressions.push(format!("{start}[:/?#]"));
+        let start = format!(
+            "^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{}\\.?(:[0-9]*)?",
+            escape_special_chars(host)
+        );
+        expressions.push(format!("{start}[/?#]"));
         expressions.push(format!("{start}$"));
     }
     if expressions.is_empty() && as_written {

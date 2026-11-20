@@ -78,6 +78,9 @@ that can't be a host (an entity, `google.*`, or the empty name an empty
 `$domain=` gives) is dropped, and a rule left with none is dropped too, as
 ours refuses its filter; among the exceptions, an empty name is dropped and
 an entity drops the rule. It gives `None` for a rule it drops.
+These copies of the expressions' shape (`top_expressions`, and `top`
+below) say only what ours writes; whether that shape matches the right
+pages is tested apart, on addresses, by "What the expressions match".
 `expected` reads rules written as Brave writes them (the reference, or a
 test's own) and rewrites their sites so.
 
@@ -90,8 +93,8 @@ fn top_expressions(name: &str) -> Vec<Value> {
         }
         host.push(c);
     }
-    let start = format!("^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{host}");
-    vec![Value::String(format!("{start}[:/?#]")), Value::String(format!("{start}$"))]
+    let start = format!("^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{host}\\.?(:[0-9]*)?");
+    vec![Value::String(format!("{start}[/?#]")), Value::String(format!("{start}$"))]
 }
 
 fn as_top_sites(mut rule: Value) -> Option<Value> {
@@ -515,7 +518,8 @@ expressions, or if the filter's party is lost.
 ```rust
 fn top(name: &str) -> String {
     let host = name.replace('.', r"\\.");
-    format!(r#"["^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{host}[:/?#]","^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{host}$"]"#)
+    let start = format!(r"^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{host}\\.?(:[0-9]*)?");
+    format!(r#"["{start}[/?#]","{start}$"]"#)
 }
 
 fn popup_rule(typ: &str, extra: &str) -> String {
@@ -663,6 +667,196 @@ fn an_exceptions_sites_are_the_top_pages_host_and_both_kinds_are_refused() {
     for filter in ["||ads.example^$domain=a.example|~b.a.example", "a.example,~b.a.example##.ad"] {
         assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
     }
+}
+```
+
+### What the expressions match
+
+The expressions `top_sites` writes are checked here by what they match,
+not by their shape: each is run against a table of top-page addresses by
+a small matcher of the regular-expression subset they use (written here,
+apart from WebKit and from the converter), and the answer is compared with
+the page's site as the `url` crate parses the address. A page is on a
+site if its host, less a trailing dot, is the name or ends in `.` and the
+name; a `blob:` page's site is that of the origin inside it (the page that
+made it). The table holds the addresses the reviews probed with WebKitGTK
+2.52.6 (Q6, Q46, M5's second review): a user part (`u@a.test`,
+`u:p@sub.a.test:81`, and `x.a.test:pw@b.test` and `a.test:1@b.test`,
+which are b.test's pages), another site's address in the query or the
+fragment (as `history.replaceState` writes one too), a port, a trailing
+dot, `blob:` pages, and names that only start or end like the name. The
+same pages, probed with WebKit (`…/scratchpad/m5lists/r2/pd_top3.py`): the
+expressions before this review matched `x.a.test:pw@b.test` and
+`a.test:1@b.test` as a.test's, and missed `u@a.test`, `u:p@sub.a.test:81`,
+`a.test.` and a `blob:` page made by a.test's page; these match each of the
+sixteen as its site, for `if-top-url` and `unless-top-url`. This fails if
+an expression matches a page not on its site, or misses one that is.
+
+The matcher: `^` at the start, `$` at the end, literal and escaped
+characters, classes (`[...]`, `[^...]`, with ranges), groups, and `?` and
+`*` after any of them; it answers whether the expression matches the
+start of the address (the whole of it with `$`), lowercased, as WebKit's
+top-page conditions aren't case sensitive.
+
+```rust
+#[derive(Debug)]
+enum Atom {
+    Char(char),
+    Class(bool, Vec<(char, char)>),
+    Group(Vec<(Atom, char)>),
+}
+
+fn parse_expression(p: &[char], i: &mut usize) -> Vec<(Atom, char)> {
+    let mut seq = vec![];
+    while *i < p.len() && p[*i] != ')' {
+        let atom = match p[*i] {
+            '\\' => {
+                *i += 1;
+                Atom::Char(p[*i])
+            }
+            '(' => {
+                *i += 1;
+                let inner = parse_expression(p, i);
+                Atom::Group(inner)
+            }
+            '[' => {
+                *i += 1;
+                let negated = p[*i] == '^';
+                if negated {
+                    *i += 1;
+                }
+                let mut ranges = vec![];
+                while p[*i] != ']' {
+                    let lo = if p[*i] == '\\' {
+                        *i += 1;
+                        p[*i]
+                    } else {
+                        p[*i]
+                    };
+                    if p[*i + 1] == '-' && p[*i + 2] != ']' {
+                        ranges.push((lo, p[*i + 2]));
+                        *i += 3;
+                    } else {
+                        ranges.push((lo, lo));
+                        *i += 1;
+                    }
+                }
+                Atom::Class(negated, ranges)
+            }
+            c => Atom::Char(c),
+        };
+        *i += 1;
+        let rep = match p.get(*i) {
+            Some(&q) if q == '?' || q == '*' => {
+                *i += 1;
+                q
+            }
+            _ => '1',
+        };
+        seq.push((atom, rep));
+    }
+    seq
+}
+
+fn match_atom(atom: &Atom, s: &[char], at: usize, k: &dyn Fn(usize) -> bool) -> bool {
+    match atom {
+        Atom::Char(c) => s.get(at) == Some(c) && k(at + 1),
+        Atom::Class(negated, ranges) => {
+            s.get(at).is_some_and(|c| ranges.iter().any(|&(lo, hi)| lo <= *c && *c <= hi) != *negated) && k(at + 1)
+        }
+        Atom::Group(seq) => match_seq(seq, s, at, k),
+    }
+}
+
+fn match_seq(seq: &[(Atom, char)], s: &[char], at: usize, k: &dyn Fn(usize) -> bool) -> bool {
+    let Some(((atom, rep), rest)) = seq.split_first() else { return k(at) };
+    let then = |j: usize| match_seq(rest, s, j, k);
+    match rep {
+        '?' => match_atom(atom, s, at, &then) || then(at),
+        '*' => {
+            fn star(atom: &Atom, s: &[char], at: usize, then: &dyn Fn(usize) -> bool) -> bool {
+                match_atom(atom, s, at, &|j| j > at && star(atom, s, j, then)) || then(at)
+            }
+            star(atom, s, at, &then)
+        }
+        _ => match_atom(atom, s, at, &then),
+    }
+}
+
+fn matches_top(expression: &str, address: &str) -> bool {
+    let p: Vec<char> = expression.strip_prefix('^').expect("anchored at the start").chars().collect();
+    let (p, to_end) = match p.split_last() {
+        Some((&'$', rest)) if rest.last() != Some(&'\\') => (rest.to_vec(), true),
+        _ => (p, false),
+    };
+    let mut i = 0;
+    let seq = parse_expression(&p, &mut i);
+    assert_eq!(i, p.len(), "the whole of {expression} is read");
+    let s: Vec<char> = address.to_lowercase().chars().collect();
+    match_seq(&seq, &s, 0, &|j| !to_end || j == s.len())
+}
+
+fn on_site(address: &str, name: &str) -> bool {
+    let url = url::Url::parse(address).expect("a valid address");
+    let host = match url.origin() {
+        url::Origin::Tuple(_, host, _) => host.to_string(),
+        url::Origin::Opaque(_) => return false,
+    };
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    host == name || host.ends_with(&format!(".{name}"))
+}
+
+const TOP_PAGES: &[&str] = &[
+    "http://a.test/",
+    "https://a.test",
+    "http://sub.a.test:8080/x",
+    "http://b.test/",
+    "http://x.a.test:pw@b.test/script",
+    "http://a.test:1@b.test/",
+    "http://a.test@b.test/",
+    "http://u@a.test/",
+    "http://u:p@sub.a.test:81/x",
+    "http://b.test/script?to=http://a.test/",
+    "http://b.test/script?v=http://a.test/",
+    "http://b.test/script#http://a.test/",
+    "http://b.test/?u@a.test/",
+    "http://b.test/#@a.test",
+    "http://a.test./x",
+    "http://a.test.:8080/",
+    "blob:http://a.test/0f2c",
+    "blob:http://b.test/0f2c",
+    "http://a.test.b.test/",
+    "http://xa.test/",
+    "http://a.testx/",
+    "http://A.TEST/",
+];
+
+#[test]
+fn the_expressions_match_the_top_pages_site() {
+    for name in ["a.test", "sub.a.test"] {
+        let Ok(Some(expressions)) = top_sites(&Some(vec![format!("*{name}")]), true) else {
+            panic!("{name} gives expressions");
+        };
+        let wrong: Vec<&str> = TOP_PAGES
+            .iter()
+            .filter(|page| expressions.iter().any(|e| matches_top(e, page)) != on_site(page, name))
+            .copied()
+            .collect();
+        assert!(wrong.is_empty(), "for {name}, these are matched as its pages and aren't, or the reverse: {wrong:?}");
+    }
+}
+```
+
+The matcher itself is checked on a few expressions, so that a matcher
+that matched everything, or nothing, can't pass the test above.
+
+```rust
+#[test]
+fn the_matcher_reads_the_subset() {
+    assert!(matches_top("^a(b)?c$", "ac") && matches_top("^a(b)?c$", "abc") && !matches_top("^a(b)?c$", "abbc"));
+    assert!(matches_top("^[^/:]*x", "abcx") && !matches_top("^[^/:]*x", "a/x"));
+    assert!(matches_top("^a\\.b", "a.b/c") && !matches_top("^a\\.b", "axb"));
+    assert!(matches_top("^[a-c]*$", "abc") && !matches_top("^[a-c]*$", "abd"));
 }
 ```
 
@@ -1415,6 +1609,14 @@ gives:
   (`subdocument`, `frame`) but no party, as a filter for frames is split;
   and those of their rules with the opener's sites, those of each with
   `domain=` names;
+- `separators`: the rules Brave writes with a `^` in the middle of a
+  pattern (one that isn't its last character, once the anchors, the
+  wildcards at either end and one trailing `^` are taken off), for the
+  network filters Brave converts: not pop-ups (it refuses them), not those
+  with an option it refuses (`$redirect`, `$csp`, `$generichide`, `$to`
+  and the like), not those only for types WebKit has no name for; two
+  rules for one with frames among other types and no party, which is
+  split;
 - `sites_dropped`: the network filters but pop-ups (which Brave refuses)
   whose "only on" names are all ones that can't be a host (an entity,
   `name.*`, or empty) or with an entity among their `~` names, whose rules
@@ -1440,6 +1642,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 struct FromText {
     documents: (usize, usize),
     popups: (usize, usize, usize),
+    separators: usize,
     sites_dropped: usize,
     unreadable_only_on: BTreeSet<String>,
     unreadable_exceptions: BTreeSet<String>,
@@ -1496,6 +1699,21 @@ fn from_text(list: &str) -> FromText {
                     if !name.starts_with('/') && unreadable(name) {
                         set.insert(format!("*{}", name.to_lowercase()));
                     }
+                }
+                let refused = ["redirect", "rewrite", "redirect-rule", "csp", "removeparam", "generichide", "ghide", "to"];
+                let positive: Vec<&str> = options.iter().copied().filter(|o| TYPE_OPTIONS.contains(o)).collect();
+                let negated = options.iter().any(|o| o.strip_prefix('~').is_some_and(|o| TYPE_OPTIONS.contains(&o)));
+                let unnamed = |o: &str| matches!(o, "object" | "object-subrequest" | "other" | "ping" | "beacon" | "websocket");
+                let converts = !named("popup")
+                    && !options.iter().any(|o| refused.contains(&o.split('=').next().unwrap_or("").trim_start_matches('~')))
+                    && (positive.is_empty() || negated || !positive.iter().all(|o| unnamed(o)));
+                let mut middle = pattern.strip_prefix("||").or(pattern.strip_prefix('|')).unwrap_or(pattern);
+                middle = middle.strip_suffix('|').unwrap_or(middle).trim_matches('*');
+                middle = middle.strip_suffix('^').unwrap_or(middle);
+                if converts && middle.contains('^') {
+                    let frames = named("subdocument") || named("frame") || (negated && !named("subdocument") && !named("frame"));
+                    let several = positive.iter().filter(|o| !unnamed(o)).count() > 1 || negated;
+                    t.separators += 1 + usize::from(frames && several && !PARTY_OPTIONS.iter().any(|p| named(p)));
                 }
                 let only_on: Vec<&str> = domains.iter().filter(|d| !d.starts_with(['~', '/'])).copied().collect();
                 let no_host = |d: &&str| d.is_empty() || d.contains('*');
@@ -1604,7 +1822,9 @@ which the rest of this test checks), and it is taken out of Brave's once.
 In its place at the end goes our rule for the filter as written; that our
 rule is the right one is checked by the unit tests above, so this checks
 where the rules go and that each was found. Pop-up exceptions are left to
-`our_popups`, as Brave refuses them. Which filters are these is
+`our_popups`, as Brave refuses them: those whose options, as written,
+name `popup` (`$all` names every type, pop-ups among them, but Brave
+converts it, and `our_popups` doesn't take it). Which filters are these is
 `undoes_pages`'s, and their number is checked against the list's text
 (`from_text`). It gives the number of filters it moved, and those whose
 rule it couldn't find.
@@ -1624,7 +1844,8 @@ fn brave_page_exceptions(list: &str, rules: &mut Vec<Value>) -> (usize, Vec<Stri
     };
     let (mut moved, mut missing, mut count) = (vec![], vec![], 0);
     for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
-        if !undoes_pages(f) || f.mask.contains(NetworkFilterMask::FROM_POPUP) {
+        let options = f.raw_line.rfind('$').map_or("", |i| &f.raw_line[i + 1..]);
+        if !undoes_pages(f) || options.split(',').any(|o| o == "popup") {
             continue;
         }
         let Ok(ours) = network_rules(f) else { continue };
@@ -1804,8 +2025,15 @@ fn the_current_lists_convert_as_brave_does() {
         assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
         let our_sites = ours.iter().filter(|r| r["trigger"].get("if-top-url").is_some() || r["trigger"].get("unless-top-url").is_some()).count();
         assert_eq!((sites - sites_dropped, sites_dropped), (our_sites, text.sites_dropped), "{name}: Brave's rules with sites rewritten as the top page's host, and those dropped (left), aren't as many as ours with sites and the list's filters whose sites can't be a host (right)");
+        // Ours against ours (see below): the hiding moved is checked only
+        // against our own hiding rules.
         let our_hiding = ours.iter().filter(|r| r["action"]["type"] == "css-display-none").count();
         assert_eq!(hiding, our_hiding, "{name}: Brave's element hiding rules moved (left) aren't as many as ours (right)");
+        assert_eq!(separators, text.separators, "{name}: Brave's rules with a separator in the middle (left) aren't as many as the list's text gives (right)");
+        // Ours against ours: these count our rules and Brave's after the
+        // changes above, so they only check that the changes moved or
+        // rewrote as many of Brave's rules as ours has; the counts checked
+        // against the list's text (from_text) are those above.
         let our_separators = ours.iter().filter(|r| r["trigger"]["url-filter"].as_str().is_some_and(|f| f.contains(SEPARATOR))).count();
         assert_eq!(separators, our_separators, "{name}: Brave's rules with a separator in the middle (left) aren't as many as ours with the separator class (right)");
         assert!(brave.len() > 10_000, "{name}: only {} rules in the reference", brave.len());
@@ -1813,9 +2041,27 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups",
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups",
                  ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups);
     }
+}
+```
+
+`brave_page_exceptions` takes an `@@...$all` exception out of Brave's
+rules, where Brave writes it as a rule for every type, and puts ours after
+the page blocks, and the list's text counts it among the exceptions that
+name documents. This fails if a list with one would fail the full-list
+check: if it isn't found and moved, or isn't counted.
+
+```rust
+#[test]
+fn an_all_exception_is_moved_and_counted() {
+    let list = "||x.example^$document\n@@||x.example^$all";
+    let exception = serde_json::json!({"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x\\.example"}});
+    let mut brave = vec![exception.clone(), serde_json::json!({"marker": 1})];
+    assert_eq!(brave_page_exceptions(list, &mut brave), (1, vec![]));
+    assert_eq!(brave, vec![serde_json::json!({"marker": 1}), exception]);
+    assert_eq!(from_text(list).documents, (1, 1));
 }
 ```
 
