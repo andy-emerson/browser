@@ -125,6 +125,12 @@ What we changed, and why:
   means. Here it is written for documents and placed after that exception
   (565 blocks and 1 exception in today's EasyList); see `convert` and
   `for_page`.
+- **Element hiding hides on the page itself** (M5). Brave puts every
+  hiding rule before the first-party document exception, which matches the
+  page's own load, so on it WebKit dropped them all, and hid nothing on the
+  page the user goes to until the page loaded something else. Here hiding
+  comes after that exception (and the other exceptions), and before the page
+  exceptions, which still undo it on their pages; see `convert`.
 - **A filter for pop-ups blocks the pop-up** (Q6). Brave's engine refuses
   `$popup` (an option its parser doesn't know), and with it
   `$document,popup`. Here `$popup` is WebKit's own `popup` type, so
@@ -136,11 +142,20 @@ What we changed, and why:
   `$popup` filters in today's EasyList, 42 of them exceptions and 7
   `$document,popup`; none in EasyPrivacy); see `convert`, `for_page` and
   `resource_types`. A negated `$~popup` refuses the filter. A pop-up
-  filter's sites (`$popup,domain=`) are the opener's, so they are written
-  as conditions on the top page's host (`if-top-url`, `unless-top-url`),
-  not as `if-domain`, which WebKit reads from the whole of the top page's
-  address (56 such filters today, 54 of which convert); see
-  `opener_sites`.
+  filter's sites (`$popup,domain=`) are the opener's: the top page, as
+  every filter's sites are (below).
+- **A filter's sites are the top page's host** (Q46). Brave writes a
+  filter's sites (`$domain=`, `site##`) as `if-domain` and
+  `unless-domain`, which WebKit matches against a `scheme://name` written
+  anywhere in the top page's address, its query and fragment included, so
+  a page could claim another site's exceptions, and escape its `~`
+  blocks, by naming it in its own address. Here they are conditions on
+  the top page's host (`if-top-url`, `unless-top-url`), as Q6 first wrote
+  them for pop-ups; a hiding filter's site includes its subdomains, as the
+  list means it (Brave wrote the exact host); an entity or empty name,
+  which WebKit's reading matched nothing for, is dropped from the names as
+  written, and refuses a filter left with none, or with an entity among its
+  exceptions; see `top_sites`.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -159,6 +174,17 @@ What we changed, and why:
 - **A filter with a NUL is skipped** (D129). WebKit cuts a pattern off at
   a NUL (U+0000) and refuses the whole rule set; Brave writes the NUL into
   the rule. Here a line with a NUL anywhere is skipped; see `parse_filter`.
+- **Limits, stated** (M5's review, left for the Human to rule):
+  - a page exception (`@@||site^$document`) undoes the rules on its
+    page's own load only. WebKit adds a list's hiding again on each later
+    load the page makes, which the exception, for documents, doesn't
+    match, so the hiding comes back once the page loads something; and it
+    doesn't undo the blocks of the page's own requests, which in the
+    list's syntax it does (probed, WebKitGTK 2.52.6: hiding back after the
+    page's first image; a listed script on the excepted page blocked);
+  - `$generichide` (and `$ghide`) exceptions are refused, as Brave refuses
+    them, though WebKit could express them by order (the converter-skips
+    audit, part B).
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -205,19 +231,29 @@ after what it undoes. The rules come in this order, each group in list
 order:
 
 1. the blocking network rules;
-2. element hiding;
-3. the exceptions;
-4. the first-party document exception, when any network filter converts
+2. the exceptions;
+3. the first-party document exception, when any network filter converts
    (`ignore_previous_fp_documents`): by default a list's filters don't
    block the page the user goes to, only what it loads, and WebKit's rules
    have no other way to say that;
+4. element hiding, after that exception, which would otherwise undo it on
+   the page the user goes to: the exception matches every page's own
+   load, and on a load an `ignore-previous-rules` rule matches, WebKit
+   drops every earlier action, hiding among them, and leaves out the
+   list's sheet of generic hiding (`ContentExtensionsBackend.cpp` adds it
+   only if no such rule matched). Brave puts hiding before the exceptions,
+   so a page hid nothing on its own load, only once it loaded something
+   else (M5, probed below). After the exceptions of 2 too, so that a
+   network exception matching the page's own load (`@@||site^$subdocument`)
+   doesn't undo it: in the list's syntax only a page exception does;
 5. the page blocks: a filter for the page itself (`$document`,
    `for_page`) is the one kind that does block the page the user goes to
    (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
    comes after the exception above, which would otherwise undo it;
    `$document,popup` is one of them (Q6);
-6. the page exceptions (`@@...$document`), after the page blocks they
-   undo, and the pop-up exceptions (`@@...$popup`, any exception rule
+6. the exceptions that name documents (`@@...$document`,
+   `@@...$document,subdocument`, `@@...$all`: `undoes_pages`), after the
+   page blocks they undo (Q5, ruled 2026-11-19), and the pop-up exceptions (`@@...$popup`, any exception rule
    for pop-ups), after every pop-up block, the page blocks' among them
    (Q5: an exception goes after what it undoes). A pop-up block that isn't
    a page block (`$popup`) is among the blocking rules of 1: the
@@ -227,7 +263,13 @@ order:
    document half, as the list says (the exception names pop-ups, not the
    page).
 
-Probed with WebKitGTK 2.52.6 (M5's T2): a block for
+Probed with WebKitGTK 2.52.6 (M5), with a page that loads nothing, and
+again after it loads an image: hiding before the first-party document
+exception hid nothing on the page until the image loaded (each load a page
+makes adds the hiding its rules give); after it, a generic hide and a
+site's hid at once, on the page and in a frame from another site, and a
+page exception after them still undid them on its page's load. Probed with
+WebKitGTK 2.52.6 (M5's T2): a block for
 documents placed after the exception failed the page's load ("The URL was
 blocked by a content blocker") and sent no request; placed before it, it
 blocked nothing. D156 names only the blocks; the exceptions' place is this
@@ -273,7 +315,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
             any_network_used = true;
             for cb_rule in rules {
                 let exception = cb_rule.action.typ == CbType::IgnorePreviousRules;
-                match (exception, for_page(filter) || (exception && for_popups(&cb_rule))) {
+                match (exception, for_page(filter) || (exception && (undoes_pages(filter) || for_popups(&cb_rule)))) {
                     (true, false) => ignore_previous_rules.push(cb_rule),
                     (false, false) => other_rules.push(cb_rule),
                     (false, true) => page_blocks.push(cb_rule),
@@ -283,16 +325,16 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         }
     }
 
-    for filter in &cosmetic_filters {
-        if let Ok(cb_rule) = cosmetic_rule(filter) {
-            other_rules.push(cb_rule);
-        }
-    }
-
     other_rules.extend(ignore_previous_rules);
 
     if any_network_used {
         other_rules.push(ignore_previous_fp_documents());
+    }
+
+    for filter in &cosmetic_filters {
+        if let Ok(cb_rule) = cosmetic_rule(filter) {
+            other_rules.push(cb_rule);
+        }
     }
 
     other_rules.extend(page_blocks);
@@ -809,8 +851,10 @@ fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterEr
 A parsed network filter: its mask, whether it is a `$badfilter`, the part
 of its pattern after any hostname (`filter`), the hostname of a `||`
 filter, written as punycode, the pages it applies or doesn't apply on
-(`$domain=`), whether it has `$to=` (which isn't converted), and the line
-it was parsed from, which the conversion reads again.
+(`$domain=`), whether it has `$to=` (which isn't converted), the line
+it was parsed from, which the conversion reads again, and whether its
+options name documents (`$document`, `$all`; ours, Q5: see
+`undoes_pages`).
 
 Brave keeps the domains as sorted hashes; here they are the domains
 themselves, sorted and without repeats, which compare the same way.
@@ -825,6 +869,7 @@ struct NetworkFilter<'a> {
     has_to_option: bool,
     hostname: Option<Cow<'a, str>>,
     raw_line: &'a str,
+    names_documents: bool,
 }
 ```
 
@@ -1211,6 +1256,7 @@ impl<'a> NetworkFilter<'a> {
             has_to_option,
             hostname,
             raw_line: line,
+            names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
         })
     }
 }
@@ -1500,24 +1546,19 @@ pub enum CbResourceType {
 }
 ```
 
-The trigger: a regular expression for the URL, the sites a rule applies or
-doesn't apply on (lowercase ASCII or punycode; a `*` first means the site
-and its subdomains), the top pages a pop-up rule applies or doesn't apply
-on (expressions over the top page's address: `opener_sites`), its
-resource types (all when absent) and its load types (all when empty).
-WebKit's other fields (`url-filter-is-case-sensitive`,
-`top-url-filter-is-case-sensitive`, `if-frame-url`) aren't produced by any
-filter.
+The trigger: a regular expression for the URL, the top pages a rule
+applies or doesn't apply on (expressions over the top page's address that
+read only its host: `top_sites`), its resource types (all when absent) and
+its load types (all when empty). WebKit's other fields (`if-domain` and
+`unless-domain`, which read a site anywhere in the top page's address,
+Q46; `url-filter-is-case-sensitive`, `top-url-filter-is-case-sensitive`,
+`if-frame-url`) aren't produced by any filter.
 
 ```rust
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct CbTrigger {
     pub url_filter: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub if_domain: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unless_domain: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_top_url: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1536,17 +1577,15 @@ impl CbRule {
     fn is_ascii(&self) -> bool {
         self.action.selector.iter().all(|s| s.is_ascii())
             && self.trigger.url_filter.is_ascii()
-            && self.trigger.if_domain.iter().flatten().all(|d| d.is_ascii())
-            && self.trigger.unless_domain.iter().flatten().all(|d| d.is_ascii())
             && self.trigger.if_top_url.iter().flatten().all(|d| d.is_ascii())
             && self.trigger.unless_top_url.iter().flatten().all(|d| d.is_ascii())
     }
 }
 ```
 
-The rule after every other when any network filter converts, but for the
-page blocks and their exceptions (see `convert`): an exception for every
-first-party document.
+The rule after every other network rule when any network filter
+converts, but for the page blocks and their exceptions, and before element
+hiding (see `convert`): an exception for every first-party document.
 
 ```rust
 fn ignore_previous_fp_documents() -> CbRule {
@@ -1574,7 +1613,8 @@ skips the filter.
 ```rust
 #[derive(Debug, PartialEq)]
 enum Unconvertible {
-    // WebKit's rules can't have if-domain and unless-domain together.
+    // Sites and exceptions together: WebKit's rules take one condition, and
+    // its expressions can't take a name away.
     UnlessAndIfDomainTogetherUnsupported,
     // Only content types WebKit has no name for (`$object`, `$other`,
     // `$ping`, `$websocket`).
@@ -1594,16 +1634,22 @@ enum Unconvertible {
     // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
     // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
-    // A pop-up filter's site that can't be written as an opener's host: an
-    // entity (`google.*`) or an empty name (Q6).
-    OpenerNotHost,
+    // Sites that can't be written as the top page's host: only entities
+    // (`google.*`) or empty names, or an entity among the exceptions (Q6,
+    // Q46).
+    SiteNotHost,
 }
 ```
 
 ### What WebKit can compile, and what can match
 
 WebKit compiles a rule set all or nothing: one rule it refuses, and it
-refuses them all, which would switch blocking off. WebKitGTK 2.52.6 turns
+refuses them all, which would switch blocking off. The check below was
+made for `if-domain` and `unless-domain`, which Brave writes and which
+WebKit reads as below. Ours writes a filter's names as top-page
+expressions now (Q46, `top_sites`), escaping them itself, but a name the
+check refuses still can't be a real host, so the check, and what D120 and
+D134 do with such a name, stay. WebKitGTK 2.52.6 turns
 each `if-domain` and `unless-domain` name into a regular expression
 (`ContentExtensionParser.cpp`, `getDomainList`): it refuses an empty name
 and one that isn't lowercase ASCII, drops a leading `*` (meaning
@@ -1676,6 +1722,28 @@ fn for_page(v: &NetworkFilter) -> bool {
     use NetworkFilterMask as M;
     let types = v.mask & M::FROM_ALL_TYPES;
     types.contains(M::FROM_DOCUMENT) && (types & !(M::FROM_DOCUMENT | M::FROM_POPUP)).is_empty()
+}
+```
+
+An exception that names documents, alone or with other types
+(`@@...$document,subdocument`, `@@...$document,script`, `@@...$all`),
+undoes the page blocks of its pages (Q5, ruled 2026-11-19: every exception
+that names documents goes after the page blocks, so it undoes them). Brave
+writes the document half of `$document` with another type as nothing (it
+has no type for the page; `$document,subdocument` is written for frames,
+which in WebKit are documents too, and placed with the other exceptions,
+before the page blocks), so the exception undid no page block. Here it is
+written for documents too, from any party, and `convert` places it with
+the page exceptions. It is one whose options name documents as written
+(`names_documents`): a plain `@@||host^` is given every type by the parser,
+the page's among them (Brave's reading of uBlock Origin's `||host^`), but
+names none, and stays with the other exceptions. EasyList of 20 Nov 2026 has three such exceptions
+beside its one `$document` exception, all `$document,subdocument`. (A
+block for documents and another type is left as Brave writes it, D156.)
+
+```rust
+fn undoes_pages(v: &NetworkFilter) -> bool {
+    v.names_documents && v.mask.contains(NetworkFilterMask::IS_EXCEPTION)
 }
 ```
 
@@ -1809,15 +1877,17 @@ fn any_address(scheme: Scheme) -> &'static str {
 }
 ```
 
-A rule's sites, as `if-domain` and `unless-domain`, either or both absent (`from_options` gives them).
+A rule's sites, the names it applies on and those it doesn't, either or
+both absent (`from_options` gives them; `top_sites` writes them).
 
 ```rust
 type Domains = (Option<Vec<String>>, Option<Vec<String>>);
 ```
 
 The sites of `$domain=`, read again from the line, as Brave does: the
-first `domain=` after the first `$`, up to the next comma. Negated ones go
-to `unless-domain`, the others to `if-domain`, each lowercased, as
+first `domain=` after the first `$`, up to the next comma. Negated ones are
+the exceptions (`unless-top-url`), the others the names as written
+(`if-top-url`), each lowercased, as
 punycode, with `*` first for subdomains. Regular expressions are dropped,
 and a list of nothing but them refuses the filter. Both kinds together
 can't be a WebKit rule. An exception WebKit can't read as a site name is
@@ -1888,7 +1958,8 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
 with only those is refused. A filter for the page itself is for documents
-(`for_page`, D156); Brave gives it an empty list. A `$popup` filter is for
+(`for_page`, D156); Brave gives it an empty list. So is an exception that
+names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
 
 ```rust
@@ -1925,7 +1996,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
     if any_unsupported && types.is_empty() {
         return Err(Unconvertible::NoSupportedNetworkOptions);
     }
-    if for_page(v) {
+    if for_page(v) || undoes_pages(v) {
         types.insert(CbResourceType::Document);
     }
     Ok(Some(types))
@@ -1939,7 +2010,8 @@ filter for frames among other types and no party is split in two, as Brave
 splits it: a rule for the other types, and one for frames from third
 parties only, so that a page's own frames aren't blocked. A filter for the
 page itself (`$document,popup`) isn't split: its document is the page,
-which is blocked from any party.
+which is blocked from any party; nor is an exception that names documents
+(Q5), which undoes a page block from any party.
 
 ```rust
 fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
@@ -1967,42 +2039,22 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
 
     let typ = if v.mask.contains(M::IS_EXCEPTION) { CbType::IgnorePreviousRules } else { CbType::Block };
     let action = CbAction { typ, selector: None };
-    let mut resource_type = resource_types(v)?;
-
-    let mut popup_rule = None;
-    let has_sites = if_domain.is_some() || unless_domain.is_some();
-    if let Some(types) = resource_type.as_mut().filter(|t| has_sites && t.contains(&CbResourceType::Popup)) {
-        types.remove(&CbResourceType::Popup);
-        let rule = CbRule {
-            action: action.clone(),
-            trigger: CbTrigger {
-                url_filter: url_filter.clone(),
-                if_top_url: opener_sites(&if_domain, true)?,
-                unless_top_url: opener_sites(&unless_domain, false)?,
-                resource_type: Some(BTreeSet::from([CbResourceType::Popup])),
-                load_type: load_type.clone(),
-                ..CbTrigger::default()
-            },
-        };
-        if !rule.is_ascii() {
-            return Err(Unconvertible::RuleContainsNonAscii);
-        }
-        if types.is_empty() {
-            return Ok(vec![rule]);
-        }
-        popup_rule = Some(rule);
-    }
+    let resource_type = resource_types(v)?;
 
     let single_rule = CbRule {
         action,
-        trigger: CbTrigger { url_filter, if_domain, unless_domain, resource_type, load_type, ..CbTrigger::default() },
+        trigger: CbTrigger {
+            url_filter,
+            if_top_url: top_sites(&if_domain, true)?,
+            unless_top_url: top_sites(&unless_domain, false)?,
+            resource_type,
+            load_type,
+        },
     };
     if !single_rule.is_ascii() {
         return Err(Unconvertible::RuleContainsNonAscii);
     }
-    let mut rules = frame_split(v, single_rule);
-    rules.extend(popup_rule);
-    Ok(rules)
+    Ok(frame_split(v, single_rule))
 }
 ```
 
@@ -2016,6 +2068,7 @@ fn frame_split(v: &NetworkFilter, single_rule: CbRule) -> Vec<CbRule> {
             && resource_types.contains(&CbResourceType::Document)
             && single_rule.trigger.load_type.is_empty()
             && !for_page(v)
+            && !undoes_pages(v)
         {
             let mut non_doc_types = resource_types.clone();
             non_doc_types.remove(&CbResourceType::Document);
@@ -2038,57 +2091,113 @@ fn frame_split(v: &NetworkFilter, single_rule: CbRule) -> Vec<CbRule> {
 }
 ```
 
-A pop-up rule's sites are the opener's: the page that opens the pop-up
-(Q6). WebKit's `if-domain` and `unless-domain` read a site from the whole
-of the top page's address: probed with WebKitGTK 2.52 (Q6's second
-round), a pop-up rule with `"if-domain":["*b.test"]` blocked a pop-up
-opened from a page on a.test whose own address had
-`?to=https://b.test:8769/…` in its query, and didn't once that was gone
-(with or without the first-party document exception). `if-top-url` and
-`unless-top-url` are expressions over the top page's address, so they are
-written here to read only its host: the scheme, then the name itself or
-a subdomain of it, then a port, path, query, fragment or
-the end. The same probe: `if-top-url` naming the opener blocked, and naming
-only the pop-up's site didn't; `unless-top-url` the reverse; an exception
-with `if-top-url` undid the block only for the opener; with
-`"load-type"` beside it, the party still applied. WebKit's expressions have
-no `|` (it refused `([:/?#]|$)`), so each name gives two expressions, one
-ending in a port, path, query or fragment and one at the end. The names
-are those `from_options` gives (lowercase, punycode for one that isn't
-ASCII, those WebKit can't read already dropped or refused), less the `*`
-it puts first. An IP address is a name like any other (`1.2.3.4` matches
-`x.1.2.3.4` too, which no address has). No list filter names a port; one
-that did (`domain=a.test:8080`) would match only that port's opener, as
-probed. A top address with a user part (`https://u@a.test/`) isn't
-matched, as with `if-domain`; one whose user part looks like a host
-(`http://x.a.test:pw@b.test/`) is matched as a.test, a false match the old
-`if-domain` made too (Q6's second review, probed). An
-entity (`google.*`, the site under any suffix) can't be written as a
-host, and an empty name (`$domain=`), which WebKit reads as nowhere, would
-be written as everywhere, so either refuses the filter (`OpenerNotHost`)
-among names as written; among negated ones the empty name is dropped, as
-WebKit's own reading drops it (it excepts nothing), and an entity still
-refuses it. A trigger can have only one of `if-domain`, `unless-domain`,
-`if-top-url` and `unless-top-url` (WebKit refused two: "A trigger cannot
-have more than one condition"), so a filter for pop-ups and other types
-with sites is two rules, the other types keeping their `if-domain`; names
-of both kinds were already refused (`network_rules`).
+A rule's sites, the top pages it applies on (`if-top-url`, for names as
+written) or doesn't (`unless-top-url`, for `~` names). WebKit's
+`if-domain` and `unless-domain` match a `scheme://name` written anywhere
+in the top page's address, its query and fragment included (WebKitGTK
+2.52.6's `getDomainList` writes `[a-z][a-z+.-]*:\/\/([^/]*\.)*name[:/]`, with
+no anchor), so a page whose own address named another site
+(`?to=http://b.test/`, `#http://b.test/`, or after `history.replaceState`)
+got that site's blocks and its exceptions, and escaped its `~` blocks (Q46,
+reproduced in Q6's reviews and in the `blocklists-sites` scenario).
+`if-top-url` and `unless-top-url` are expressions over the top page's
+address, so they are written here to read only its host: `blob:` or not
+(a `blob:` page's address is that of the page that made it, after
+`blob:`, and its site is that page's: before, a `blob:` page a.test made
+lost a.test's rules, which `if-domain` had kept), the scheme, a user part
+or not (anything up to an `@` before the first `/`, `?` or `#`), then the
+name itself or a subdomain of it (a host part has no `@`), a trailing dot
+or not (`a.test.` is the same host), a port or not, then a path, query or
+fragment, or the end. Probed with WebKitGTK 2.52.6 (M5's second review,
+`…/scratchpad/m5lists/r2/pd_top3.py`), on sixteen pages, for
+`if-top-url` and `unless-top-url`: these expressions match each page as
+its own site, among them `u@a.test` and `u:p@sub.a.test:81` (a.test's),
+`x.a.test:pw@b.test` and `a.test:1@b.test` (b.test's: the expressions
+before read the user part as the host and a port, so a page on b.test
+could claim a.test's rules by going to such an address), `a.test.`, and
+`blob:` pages made by a.test's page and by b.test's. The unit tests check
+the same, and more, by what the expressions match ("What the expressions
+match", `blocklist.tests.md`). A site includes its subdomains, as the list means it, for
+hiding filters too (Brave wrote a hiding filter's names for the exact host
+only).
+
+Which page that is: WebKit's top page, for every type, as `if-domain` was
+(WebKitGTK 2.52.6 compiles `if-domain` as a top-page condition). The list
+means the page a request is made from, which for a frame's request is the
+frame's page, and a hiding filter applies in a frame whose own address it
+names. WebKit can't express that: probed with WebKitGTK 2.52.6 (M5),
+`if-frame-url` matched a request made from a frame of another site by that
+frame's address, but not one made from a frame the page writes itself
+(`about:blank`, where list engines judge by the page, and where ad code
+runs), nor a frame's own load (WebKit reads the frame's address before it
+loads), and on a page's or frame's load, which is where hiding rules
+apply, it read the address of the page before; macOS 13's WebKit has no
+`unless-frame-url`. So a frame's requests and hiding are judged by the top
+page.
+
+The pop-up rules (Q6) came first: a pop-up filter's sites are the opener's,
+which is the top page. Probed with WebKitGTK 2.52 (Q6's second round), a
+pop-up rule with `"if-domain":["*b.test"]` blocked a pop-up opened from a
+page on a.test whose own address had `?to=https://b.test:8769/…` in its
+query, and didn't once that was gone (with or without the first-party
+document exception). The same probe: `if-top-url` naming the opener
+blocked, and naming only the pop-up's site didn't; `unless-top-url` the
+reverse; an exception with `if-top-url` undid the block only for the
+opener; with `"load-type"` beside it, the party still applied. And here
+(M5, WebKitGTK 2.52.6): a script block with `if-domain` for a.test applied
+on b.test's page whose address had `?to=http://a.test/`, had
+`#http://a.test/`, or had `?v=http://a.test/` put in by
+`history.replaceState`, and `unless-domain` didn't on those pages; with
+`if-top-url` and `unless-top-url` each of those pages was b.test's, and
+a.test's own page a.test's.
+
+WebKit's expressions have no `|` (it refused `([:/?#]|$)`), so each name
+gives two expressions, one ending in a path, query or fragment and one at
+the end. The names are those `from_options` gives (lowercase,
+punycode for one that isn't ASCII, those WebKit can't read already dropped
+or refused), less the `*` it puts first, or those `cosmetic_rule` gives. An
+IP address is a name like any other (`1.2.3.4` matches `x.1.2.3.4` too,
+which no address has). No list filter names a port; one that did
+(`domain=a.test:8080`) would match only that port's page.
+
+An entity (`google.*`, the site under any suffix) can't be written as a
+host, nor can the empty name (`$domain=`, `$domain=a.com|`). Among the
+names as written each is dropped, as WebKit's reading of it matched
+nothing (`*google.*` is a literal `*`; `*` alone, probed in M5's T2,
+applied nowhere), and a filter left with none is refused (`SiteNotHost`),
+since no condition would apply it everywhere. Among the `~` names the empty
+one is dropped, as WebKit's own reading excepted nothing for it, and an
+entity refuses the filter, since dropping it would apply the filter where
+the list excepts it. (One filter of today's EasyPrivacy has an entity, among
+twenty names as written: `||1.1.1.1/dns-query$xmlhttprequest,domain=...|wayfair.*`.)
+
+A trigger can have only one of `if-domain`, `unless-domain`, `if-top-url`
+and `unless-top-url` (WebKit refused two: "A trigger cannot have more than
+one condition"), so names of both kinds are refused (`network_rules`,
+`cosmetic_rule`): its expressions can't take a subdomain out of a site
+(`$domain=a.com|~b.a.com`). None of today's lists has such a filter.
 
 ```rust
-fn opener_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec<String>>, Unconvertible> {
+fn top_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec<String>>, Unconvertible> {
     let Some(names) = names else { return Ok(None) };
     let mut expressions = vec![];
     for name in names {
         let host = name.strip_prefix('*').unwrap_or(name);
-        if host.contains('*') || (host.is_empty() && as_written) {
-            return Err(Unconvertible::OpenerNotHost);
+        if host.contains('*') && !as_written {
+            return Err(Unconvertible::SiteNotHost);
         }
-        if host.is_empty() {
+        if host.is_empty() || host.contains('*') {
             continue;
         }
-        let start = format!("^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{}", escape_special_chars(host));
-        expressions.push(format!("{start}[:/?#]"));
+        let start = format!(
+            "^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{}\\.?(:[0-9]*)?",
+            escape_special_chars(host)
+        );
+        expressions.push(format!("{start}[/?#]"));
         expressions.push(format!("{start}$"));
+    }
+    if expressions.is_empty() && as_written {
+        return Err(Unconvertible::SiteNotHost);
     }
     Ok(if expressions.is_empty() { None } else { Some(expressions) })
 }
@@ -2108,14 +2217,15 @@ exception or not, which leaves a rule that had only such sites applying
 everywhere.) It is dropped before
 the check for nothing usable, so a filter left with only entities is still
 refused. A `#@#` filter has no `~` names, since the parser refuses
-`~name#@#` as a double negation; its names become `unless-domain` only
+`~name#@#` as a double negation; its names become exceptions only
 because Brave writes "undo hiding here" as "hide everywhere except here",
 and dropping one would hide everywhere, so they refuse it. A
 selector WebKit can't parse
 needs no check here: WebKit skips that one rule and keeps the rest
 (`ContentExtensionParser.cpp`, `loadAction`). An exception
-(`#@#`) becomes the same hiding rule with its sites in `unless-domain`:
-hidden everywhere except there.
+(`#@#`) becomes the same hiding rule with its sites as exceptions
+(`unless-top-url`): hidden everywhere except there. The sites are written
+by `top_sites`, as a network filter's are (Q46).
 
 ```rust
 fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
@@ -2154,7 +2264,12 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
 
     let rule = CbRule {
         action: CbAction { typ: CbType::CssDisplayNone, selector: Some(v.selector.to_string()) },
-        trigger: CbTrigger { url_filter: ".*".to_string(), if_domain, unless_domain, ..Default::default() },
+        trigger: CbTrigger {
+            url_filter: ".*".to_string(),
+            if_top_url: top_sites(&if_domain, true)?,
+            unless_top_url: top_sites(&unless_domain, false)?,
+            ..Default::default()
+        },
     };
 
     if !rule.is_ascii() {
