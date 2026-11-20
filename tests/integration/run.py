@@ -14917,7 +14917,7 @@ def hide_report(st, url, tags):
     """Opens `url` (a /hide-page, or one with frames) in the focused page
     with the bar's navigate, as if typed, and waits for each page tagged in
     `tags` to report what its elements show. Returns {tag: {"g", "s", "n",
-    "u", "x", "y": the element's computed display}}, or None."""
+    "u", "x", "y", "e": the element's computed display}}, or None."""
     msg = handled(st, "bar", {"type": "navigate", "input": url})
     if not msg:
         return None
@@ -14928,7 +14928,7 @@ def hide_report(st, url, tags):
             return None
         from urllib.parse import parse_qs, urlsplit
         path = next(e["path"] for e in server_log() if e["path"].startswith(f"/report/hide?tag={tag}&"))
-        got[tag] = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items() if k in "gsnuxy"}
+        got[tag] = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items() if k in "gsnuxye"}
     return got
 
 
@@ -15099,6 +15099,52 @@ def scenario_blocklists_generichide():
               "filter's is hidden", shown(top, "g") and shown(top, "n") and hidden(top, "s") and shown(top, "u"), top)
         check(f"{label}: control: on other.test the generic filter's element is hidden",
               hidden(other, "g") and shown(other, "u"), other)
+        no_real_requests(real, label)
+
+
+# The converter-skips audit, part B: an entity (`name.*`) is the site under
+# any suffix. The stand-in EasyList adds a hiding filter for other.*.
+ENTITY_FILTER = "other.*##.ub-hide-e\n"
+
+
+def scenario_blocklists_entity():
+    """The converter-skips audit, part B: a hiding filter for an entity
+    (`other.*`: other under any suffix) hides on other.test and not
+    elsewhere. The stand-in EasyList adds ENTITY_FILTER. Untrusted (the
+    switch at launch), once the lists are installed, each /hide-page
+    reports what its elements show at its load event:
+
+    - on other.test, the entity's element (.ub-hide-e) is hidden. (Before,
+      Brave's converter refused a filter whose sites are all entities.)
+    - on public.test, it is shown.
+    In each, the element no filter names is shown (the control). (The
+    expressions approximate the public suffix, and match any host that is
+    `other.` followed by more labels: blocklist.md, `top_sites`.)"""
+    reset_server_log()
+    label = "blocklists-entity"
+    name = f"ble-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + ENTITY_FILTER)
+    data = WORK / f"blocklists-entity-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    s = {}
+    pages = [("other", "https://other.test:8443"), ("public", PUBLIC_ORIGIN)]
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            for key, origin in pages:
+                tag = f"e-{key}-{name}"
+                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}", [tag]) or {}).get(tag)
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
+        hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with an entity's hiding filter, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        other, top = s.get("other"), s.get("public")
+        check(f"{label}: on other.test, the entity other.*'s element is hidden, and the element no filter names "
+              "is shown", hidden(other, "e") and shown(other, "u"), other)
+        check(f"{label}: on public.test, the entity's element is shown", shown(top, "e") and shown(top, "u"), top)
         no_real_requests(real, label)
 
 
@@ -16977,6 +17023,7 @@ SCENARIOS = {
     "blocklists-hiding": scenario_blocklists_hiding,
     "blocklists-unhide": scenario_blocklists_unhide,
     "blocklists-generichide": scenario_blocklists_generichide,
+    "blocklists-entity": scenario_blocklists_entity,
     "blocklists-sites": scenario_blocklists_sites,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,

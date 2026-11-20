@@ -1670,7 +1670,8 @@ enum Unconvertible {
     // Only content types WebKit has no name for (`$object`, `$other`,
     // `$ping`, `$websocket`).
     NoSupportedNetworkOptions,
-    // Entities (`google.*`) or AdGuard's regular expressions as sites.
+    // Only AdGuard's regular expressions as sites (an entity, `google.*`,
+    // is written as a site: see `top_sites`).
     CosmeticEntitiesUnsupported,
     RuleContainsNonAscii,
     // `$to=`, `$from=` and `$domain=` regular expressions.
@@ -1685,9 +1686,9 @@ enum Unconvertible {
     // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
     // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
-    // Sites that can't be written as the top page's host: only entities
-    // (`google.*`) or empty names, or an entity among the exceptions (Q6,
-    // Q46).
+    // Sites that can't be written as the top page's host: only empty
+    // names, or among the exceptions a name with a `*` that isn't an
+    // entity (Q6, Q46).
     SiteNotHost,
     // A hiding filter whose every site a hiding exception (`#@#`) of its
     // selector covers: it hides nowhere.
@@ -2258,16 +2259,31 @@ IP address is a name like any other (`1.2.3.4` matches `x.1.2.3.4` too,
 which no address has). No list filter names a port; one that did
 (`domain=a.test:8080`) would match only that port's page.
 
-An entity (`google.*`, the site under any suffix) can't be written as a
-host, nor can the empty name (`$domain=`, `$domain=a.com|`). Among the
-names as written each is dropped, as WebKit's reading of it matched
-nothing (`*google.*` is a literal `*`; `*` alone, probed in M5's T2,
-applied nowhere), and a filter left with none is refused (`SiteNotHost`),
-since no condition would apply it everywhere. Among the `~` names the empty
-one is dropped, as WebKit's own reading excepted nothing for it, and an
-entity refuses the filter, since dropping it would apply the filter where
-the list excepts it. (One filter of today's EasyPrivacy has an entity, among
-twenty names as written: `||1.1.1.1/dns-query$xmlhttprequest,domain=...|wayfair.*`.)
+An entity (`google.*`: the site under any public suffix, and its
+subdomains; the converter-skips audit, part B) is written as the name
+followed by at least one more label (`google\.[^/:?#@][^/:?#@]*` for the host,
+after any subdomain). That approximates the public suffix, which only the
+suffix list knows, and a pattern for every suffix in it would be thousands
+of expressions per name: it matches every host the entity means, and also
+the name followed by labels that aren't a public suffix (google.example.com,
+or `accounts.google.com.signin.x.test`), which the entity doesn't mean.
+Probed with WebKitGTK 2.52.6 (the audit's H5: such an `if-top-url` hid on
+its page). Brave refuses a hiding filter whose sites are all entities (259
+of EasyList's on 20 Nov 2026), and drops the entity beside others (68 more);
+WebKit's own `if-domain` reading matched nothing for it (`*google.*` is a
+literal `*`). One filter of today's EasyPrivacy has an entity, among twenty
+names as written: `||1.1.1.1/dns-query$xmlhttprequest,domain=...|wayfair.*`.
+An exception under an entity (`google.*##.ad` with `google.de#@#.ad`) is
+not taken out of it (none in today's lists).
+
+The empty name (`$domain=`, `$domain=a.com|`) can't be written as a host,
+nor can a name with a `*` elsewhere. Among the names as written each is
+dropped, as WebKit's reading of it matched nothing (`*` alone, probed in
+M5's T2, applied nowhere), and a filter left with none is refused
+(`SiteNotHost`), since no condition would apply it everywhere. Among the
+`~` names the empty one is dropped, as WebKit's own reading excepted
+nothing for it, and another with a `*` refuses the filter, since dropping
+it would apply the filter where the list excepts it.
 
 A trigger can have only one of `if-domain`, `unless-domain`, `if-top-url`
 and `unless-top-url` (WebKit refused two: "A trigger cannot have more than
@@ -2298,17 +2314,22 @@ fn top_sites(
     let mut expressions = vec![];
     for name in names {
         let host = name.strip_prefix('*').unwrap_or(name);
-        if host.contains('*') && !as_written {
+        let entity = host.strip_suffix(".*").filter(|base| !base.is_empty() && !base.contains('*'));
+        if host.contains('*') && entity.is_none() && !as_written {
             return Err(Unconvertible::SiteNotHost);
         }
-        if host.is_empty() || host.contains('*') {
+        if host.is_empty() || (host.contains('*') && entity.is_none()) {
             continue;
         }
         let under: Vec<&str> = except
             .iter()
             .filter_map(|e| e.strip_suffix(host).and_then(|e| e.strip_suffix('.')).filter(|e| !e.is_empty()))
             .collect();
-        for part in host_parts(host, &under) {
+        let parts = match entity {
+            Some(base) => vec![format!("([^/:?#@]*\\.)?{}\\.[^/:?#@][^/:?#@]*", escape_special_chars(base))],
+            None => host_parts(host, &under),
+        };
+        for part in parts {
             let start = format!("^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?{part}\\.?(:[0-9]*)?");
             expressions.push(format!("{start}[/?#]"));
             expressions.push(format!("{start}$"));
@@ -2425,11 +2446,14 @@ fn hiding_exceptions<'a>(filters: &[CosmeticFilter<'a>]) -> HashMap<&'a str, Vec
     for filter in filters.iter().filter(|f| f.unhide) {
         let names = excepted.entry(filter.selector).or_default();
         for (location_type, location) in locations_before_sharp(filter.raw_line, filter.sharp_index) {
-            if let CosmeticFilterLocationType::Hostname = location_type {
-                let name = idna::domain_to_ascii(location).ok().filter(|name| webkit_reads_site_name(name));
-                if let Some(name) = name.filter(|name| !names.contains(name)) {
-                    names.push(name);
-                }
+            let name = idna::domain_to_ascii(location).ok().filter(|name| webkit_reads_site_name(name));
+            let name = match location_type {
+                CosmeticFilterLocationType::Hostname => name,
+                CosmeticFilterLocationType::Entity => name.map(|name| format!("{name}.*")),
+                _ => None,
+            };
+            if let Some(name) = name.filter(|name| !names.contains(name)) {
+                names.push(name);
             }
         }
     }
@@ -2438,10 +2462,22 @@ fn hiding_exceptions<'a>(filters: &[CosmeticFilter<'a>]) -> HashMap<&'a str, Vec
 ```
 
 A hide's name is covered by an exception's if it is that name or a
-subdomain of it.
+subdomain of it; by an entity's (`google.*`) if it is the same entity, or
+a host that is the entity's name followed by at least one more label, or a
+subdomain of one (as the entity's expressions read it, `top_sites`).
 
 ```rust
 fn covers(exception: &str, name: &str) -> bool {
+    if let Some(base) = exception.strip_suffix(".*") {
+        let mut rest = Some(name);
+        while let Some(host) = rest {
+            if host.strip_prefix(base).and_then(|r| r.strip_prefix('.')).is_some_and(|r| !r.is_empty() && r != "*") {
+                return true;
+            }
+            rest = host.split_once('.').map(|(_, r)| r);
+        }
+        return name == exception;
+    }
     name == exception || name.strip_suffix(exception).is_some_and(|rest| rest.ends_with('.'))
 }
 ```
@@ -2460,9 +2496,11 @@ fn cosmetic_rule(v: &CosmeticFilter, excepted: &[String]) -> Result<CbRule, Unco
     for (location_type, location) in locations_before_sharp(v.raw_line, v.sharp_index) {
         let written = || idna::domain_to_ascii(location).ok().filter(|name| webkit_reads_site_name(name));
         match location_type {
-            LocationType::Entity | LocationType::NotEntity | LocationType::Unsupported => any_unsupported = true,
+            LocationType::Unsupported => any_unsupported = true,
             LocationType::Hostname => hostnames_vec.push(written()),
             LocationType::NotHostname => not_hostnames_vec.push(written()),
+            LocationType::Entity => hostnames_vec.push(written().map(|name| format!("{name}.*"))),
+            LocationType::NotEntity => not_hostnames_vec.push(written().map(|name| format!("{name}.*"))),
         }
     }
 

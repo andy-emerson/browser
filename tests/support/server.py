@@ -1841,10 +1841,11 @@ def site_page(tag):
 # lists' hiding filters name (scenarios blocklists-hiding and the ones after
 # it): #ub-hide-g (a generic filter), .ub-hide-s (a filter for one site),
 # .ub-hide-n (a filter for every site but one), .ub-hide-u (no filter: the
-# control), and .ub-hide-x and .ub-hide-y (filters with hiding exceptions,
-# blocklists-unhide). On its load event, before it asks for anything else,
-# it reports what each shows as /report/hide?tag=T&g=&s=&n=&u=&x=&y= (each
-# element's computed display)
+# control), .ub-hide-x and .ub-hide-y (filters with hiding exceptions,
+# blocklists-unhide) and .ub-hide-e (a filter for an entity, other.*,
+# blocklists-entity). On its load event, before it asks for anything else,
+# it reports what each shows as /report/hide?tag=T&g=&s=&n=&u=&x=&y=&e=
+# (each element's computed display)
 # with the page's own address (&at=). ?frame=<url> puts a frame of that
 # address in the page first. It loads nothing else: WebKit adds a list's
 # hiding to a page on each load the page makes, so a report after one would
@@ -1854,11 +1855,12 @@ def hide_page(tag, frame=""):
     return ("<!doctype html><title>hide page</title><body>"
             '<div id="ub-hide-g">g</div><div class="ub-hide-s">s</div><div class="ub-hide-n">n</div>'
             '<div class="ub-hide-u">u</div><div class="ub-hide-x">x</div><div class="ub-hide-y">y</div>'
+            '<div class="ub-hide-e">e</div>'
             + framed + "<script>"
             "addEventListener('load', () => { const d = (s) => getComputedStyle(document.querySelector(s)).display; "
             f"fetch('/report/hide?' + new URLSearchParams({{ tag: {json.dumps(tag)}, g: d('#ub-hide-g'), "
             "s: d('.ub-hide-s'), n: d('.ub-hide-n'), u: d('.ub-hide-u'), x: d('.ub-hide-x'), "
-            "y: d('.ub-hide-y'), at: location.href }), "
+            "y: d('.ub-hide-y'), e: d('.ub-hide-e'), at: location.href }), "
             "{ keepalive: true }); });</script>")
 
 

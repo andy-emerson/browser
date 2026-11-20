@@ -73,11 +73,13 @@ a `scheme://name` anywhere in the top page's address, its query and
 fragment included; ours writes them as conditions on the top page's host
 (`if-top-url`, `unless-top-url`; see "A filter's sites are the top page's
 host", below). `as_top_sites` rewrites Brave's names so: for each name,
-less a leading `*`, the two expressions `top` writes; an "only on" name
-that can't be a host (an entity, `google.*`, or the empty name an empty
-`$domain=` gives) is dropped, and a rule left with none is dropped too, as
-ours refuses its filter; among the exceptions, an empty name is dropped and
-an entity drops the rule. It gives `None` for a rule it drops.
+less a leading `*`, the two expressions `top` writes (`entity` writes, for
+an entity, `google.*`: "A site under any suffix"); an "only on" name that
+can't be a host (the empty name an empty `$domain=` gives, or one with a
+`*` that isn't an entity) is dropped, and a rule left with none is dropped
+too, as ours refuses its filter; among the exceptions, an empty name is
+dropped and one with another `*` drops the rule. It gives `None` for a
+rule it drops.
 These copies of the expressions' shape (`top_expressions`, and `top`
 below) say only what ours writes; whether that shape matches the right
 pages is tested apart, on addresses, by "What the expressions match".
@@ -86,6 +88,10 @@ test's own) and rewrites their sites so.
 
 ```rust
 fn top_expressions(name: &str) -> Vec<Value> {
+    let (name, any_suffix) = match name.strip_suffix(".*") {
+        Some(base) => (base, "\\.[^/:?#@][^/:?#@]*"),
+        None => (name, ""),
+    };
     let mut host = String::new();
     for c in name.chars() {
         if ".+?^${}()|[]\\".contains(c) {
@@ -93,8 +99,12 @@ fn top_expressions(name: &str) -> Vec<Value> {
         }
         host.push(c);
     }
-    let start = format!("^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{host}\\.?(:[0-9]*)?");
+    let start = format!("^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{host}{any_suffix}\\.?(:[0-9]*)?");
     vec![Value::String(format!("{start}[/?#]")), Value::String(format!("{start}$"))]
+}
+
+fn writable(name: &str) -> bool {
+    !name.is_empty() && name.strip_suffix(".*").unwrap_or(name).chars().all(|c| c != '*') && name != ".*"
 }
 
 fn as_top_sites(mut rule: Value) -> Option<Value> {
@@ -102,10 +112,10 @@ fn as_top_sites(mut rule: Value) -> Option<Value> {
     for (key, top_key, as_written) in [("if-domain", "if-top-url", true), ("unless-domain", "unless-top-url", false)] {
         let Some(Value::Array(names)) = trigger.remove(key) else { continue };
         let names: Vec<&str> = names.iter().filter_map(Value::as_str).map(|n| n.strip_prefix('*').unwrap_or(n)).collect();
-        if !as_written && names.iter().any(|n| n.contains('*')) {
+        if !as_written && names.iter().any(|n| !n.is_empty() && !writable(n)) {
             return None;
         }
-        let hosts: Vec<&str> = names.into_iter().filter(|n| !n.is_empty() && !n.contains('*')).collect();
+        let hosts: Vec<&str> = names.into_iter().filter(|n| writable(n)).collect();
         if hosts.is_empty() {
             if as_written {
                 return None;
@@ -551,9 +561,8 @@ same condition, and `$document,popup,domain=x` is one page block for both
 types, after the first-party document exception. Names that can't be a
 host are as for any filter (D120, D134): an "only on" name WebKit can't
 read refuses the filter, an exception name is dropped. An entity
-(`google.*`, any suffix) can't be written as a host: alone it refuses the
-filter, and as an exception too (none of today's pop-up filters has one).
-Names of both kinds together refuse it, as for any filter: WebKit refuses
+(`google.*`, any suffix) is written as one too ("A site under any
+suffix", below). Names of both kinds together refuse it, as for any filter: WebKit refuses
 `if-top-url` with `unless-top-url` too. This fails if any of these is
 split, keeps `if-domain`, or converts where it shouldn't.
 
@@ -568,9 +577,9 @@ fn a_popup_filter_with_other_types_is_one_rule() {
     assert_eq!(ours(&["||ads.example^$popup,script,domain=x.example"]), expected(&rules));
     let rules = format!(r#"[{FP_DOCUMENTS},{}]"#, rule(r#""document","popup""#));
     assert_eq!(ours(&["||ads.example^$document,popup,domain=x.example"]), expected(&rules));
+    let rules = format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{}"#, entity("google"))));
+    assert_eq!(ours(&["||ads.example^$popup,domain=google.*"]), expected(&rules));
     for filter in [
-        "||ads.example^$popup,domain=google.*",
-        "||ads.example^$popup,domain=~google.*",
         "||ads.example^$popup,domain=a.example|~b.a.example",
         "||ads.example^$popup,domain=a^b.example",
     ] {
@@ -609,14 +618,14 @@ frame from another site, but not for a frame a page writes itself
 2.52.6), nor for a frame's own load or a hiding rule (it reads the frame's
 previous page there), and macOS 13's WebKit has no `unless-frame-url`. So
 a frame's request is judged by the top page, a known difference from the
-list WebKit can't avoid. An "only on" name that can't be a host (an
-entity, `google.*`; the empty name of `$domain=` or `$domain=a.com|`) is
-dropped, since WebKit's reading matched nothing for it; with none left the
-filter is refused (`SiteNotHost`). Among the exceptions an empty name is
-dropped (WebKit's reading excepted nothing for it), and an entity refuses
-the filter (dropping it would apply the filter there). This fails if any
-of these gives other rules than shown, or keeps `if-domain` or
-`unless-domain`.
+list WebKit can't avoid. An "only on" name that can't be a host (the
+empty name of `$domain=` or `$domain=a.com|`) is dropped, since WebKit's
+reading matched nothing for it; with none left the filter is refused
+(`SiteNotHost`). Among the exceptions an empty name is dropped (WebKit's
+reading excepted nothing for it). An entity (`google.*`) is a site under
+any suffix, written as such ("A site under any suffix", below), as names
+as written and as exceptions. This fails if any of these gives other rules
+than shown, or keeps `if-domain` or `unless-domain`.
 
 ```rust
 #[test]
@@ -631,7 +640,10 @@ fn a_filters_sites_are_the_top_pages_host() {
         ("||ads.example^$domain=news.example", block(&format!(r#","if-top-url":{news}"#))),
         ("||ads.example^$domain=news.example|blog.example", block(&format!(r#","if-top-url":{both}"#))),
         ("||ads.example^$domain=~news.example", block(&format!(r#","unless-top-url":{news}"#))),
-        ("||ads.example^$domain=news.example|google.*", block(&format!(r#","if-top-url":{news}"#))),
+        (
+            "||ads.example^$domain=news.example|google.*",
+            block(&format!(r#","if-top-url":{},{}"#, &news[..news.len() - 1], &entity("google")[1..])),
+        ),
         ("||ads.example^$domain=news.example|", block(&format!(r#","if-top-url":{news}"#))),
         ("||ads.example^$domain=~news.example|~", block(&format!(r#","unless-top-url":{news}"#))),
         ("news.example##.ad", hide(&format!(r#","if-top-url":{news}"#))),
@@ -639,8 +651,11 @@ fn a_filters_sites_are_the_top_pages_host() {
         ("~news.example##.ad", hide(&format!(r#","unless-top-url":{news}"#))),
         ("news.example#@#.ad", "[]".to_string()),
         ("||ads.example^$domain=", "[]".to_string()),
-        ("||ads.example^$domain=google.*", "[]".to_string()),
-        ("||ads.example^$domain=~google.*", "[]".to_string()),
+        ("||ads.example^$domain=google.*", block(&format!(r#","if-top-url":{}"#, entity("google")))),
+        ("||ads.example^$domain=~google.*", block(&format!(r#","unless-top-url":{}"#, entity("google")))),
+        ("google.*##.ad", hide(&format!(r#","if-top-url":{}"#, entity("google")))),
+        ("~google.*##.ad", hide(&format!(r#","unless-top-url":{}"#, entity("google")))),
+        ("news.example,google.*##.ad", hide(&format!(r#","if-top-url":{},{}"#, &news[..news.len() - 1], &entity("google")[1..]))),
     ] {
         let rules: Value = serde_json::from_str(&rules).expect("JSON");
         assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
@@ -912,6 +927,54 @@ fn a_generichide_exception_undoes_the_generic_hiding_of_its_pages() {
     ] {
         let rules: Value = serde_json::from_str(&format!("[{}]", rules.join(","))).expect("JSON");
         assert_eq!(ours(&[&list]), normalized(rules), "rules for {list}");
+    }
+}
+```
+
+## A site under any suffix
+
+A site written `name.*` (an entity: `google.*`, `amazon.*`) means `name`
+under any public suffix, and its subdomains: google.com, www.google.co.uk.
+Brave refuses a filter whose sites are only entities (259 of EasyList's
+hiding filters on 20 Nov 2026) and drops the entity beside others (68 more,
+and one network filter of EasyPrivacy); ours writes it as top-page
+expressions (`entity` writes them for a name): the host is `name` and at
+least one more label, or a subdomain of that. That is an approximation of
+the public suffix, which only the suffix list knows: it matches every host
+the entity means, and also `name.` followed by labels that aren't a
+public suffix (`google.example.com`, `accounts.google.com.x.test`), which
+the entity doesn't mean. The expressions are checked by what they match.
+This fails if they miss a page on `google` under a suffix, or match one
+that isn't `google.` followed by more labels.
+
+```rust
+fn entity(name: &str) -> String {
+    let host = name.replace('.', r"\\.");
+    let start = format!(r"^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{host}\\.[^/:?#@][^/:?#@]*\\.?(:[0-9]*)?");
+    format!(r#"["{start}[/?#]","{start}$"]"#)
+}
+
+#[test]
+fn an_entity_is_its_name_under_any_suffix() {
+    let rules = ours(&["google.*##.ad"]);
+    let expressions: Vec<&str> =
+        rules[0]["trigger"]["if-top-url"].as_array().expect("if-top-url").iter().filter_map(Value::as_str).collect();
+    for (page, on) in [
+        ("https://google.com/", true),
+        ("https://www.google.co.uk/search?q=a", true),
+        ("http://google.de:8080", true),
+        ("http://u@maps.google.com.au/x", true),
+        ("http://google.com./", true),
+        ("blob:https://google.fr/1", true),
+        ("https://google.example.com/", true),
+        ("https://googlex.com/", false),
+        ("https://xgoogle.com/", false),
+        ("https://google/", false),
+        ("https://a.test/?u=https://google.com/", false),
+        ("https://google.com@a.test/", false),
+        ("https://a.test/#google.com", false),
+    ] {
+        assert_eq!(expressions.iter().any(|e| matches_top(e, page)), on, "{page}");
     }
 }
 ```
@@ -1342,16 +1405,20 @@ fn an_exception_name_webkit_cant_read_is_dropped() {
 
 A filter left with nothing usable once those names are dropped is still
 refused, as it would be without them: one whose other exceptions are all
-regular expressions (`$domain=~/re/`), or all entities (`~entity.*`). This
-fails if either converts: dropping the bad name must not turn it into a
-rule for every site.
+regular expressions (`$domain=~/re/`), or, for hiding, all AdGuard's
+regular expressions (`~/re/`). An entity (`~entity.*`) is usable now ("A
+site under any suffix"): the filter keeps it. This fails if one of the
+first two converts (dropping the bad name must not turn it into a rule for
+every site), or the third doesn't keep its entity.
 
 ```rust
 #[test]
 fn a_filter_left_with_nothing_usable_is_refused() {
-    let filters = ["||x^$domain=~/re/|~a^b", "~entity.*,~a^b.com##.ad"];
+    let filters = ["||x^$domain=~/re/|~a^b", "~/re/,~a^b.com##.ad"];
     let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
     assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+    let rules = format!(r#"[{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*","unless-top-url":{}}}}}]"#, entity("entity"));
+    assert_eq!(ours(&["~entity.*,~a^b.com##.ad"]), normalized(serde_json::from_str(&rules).expect("JSON")));
 }
 ```
 
@@ -1491,8 +1558,7 @@ EasyPrivacy, and the kinds the converter skips:
   site IDNA refuses is ours, not Brave's: see "Site names IDNA refuses";
   so is an exception, `#@#`: see "A hiding exception undoes the hiding it
   names".)
-- **Cosmetic filters Brave doesn't convert:** entities (`google.*`),
-  scriptlets (`+js`), actions (`:style`, `:remove()`), HTML filtering
+- **Cosmetic filters Brave doesn't convert:** scriptlets (`+js`), actions (`:style`, `:remove()`), HTML filtering
   (`##^`).
 
 Each fails if our rules for that filter differ from Brave's in anything but
@@ -1544,7 +1610,6 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"news.example,blog.example##.promo"#, r#"[{"action":{"type":"css-display-none","selector":".promo"},"trigger":{"url-filter":".*","if-domain":["news.example","blog.example"]}}]"#),
     (r#"~news.example##.sponsored"#, r#"[{"action":{"type":"css-display-none","selector":".sponsored"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}}]"#),
     (r#"bücher.example##.ad"#, r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["xn--bcher-kva.example"]}}]"#),
-    (r#"google.*##.ad"#, r#"[]"#),
     (r#"news.example##+js(set-constant, ads, false)"#, r#"[]"#),
     (r#"news.example##.ad:style(display: none)"#, r#"[]"#),
     (r#"news.example##.ad:remove()"#, r#"[]"#),
@@ -1765,9 +1830,8 @@ gives:
   (`$document`, `$doc` or `$all` named, not negated, with any other types
   but pop-ups);
 - `popups`: the pop-up filters (`popup` named) that convert, which is
-  every one but a full regular expression (`/.../`), a `$badfilter`, one
-  with an entity among its sites (`google.*`), and one with sites of both
-  kinds (`a.com|~b.a.com`);
+  every one but a full regular expression (`/.../`), a `$badfilter`, and
+  one with sites of both kinds (`a.com|~b.a.com`);
   the rules they give, one each, and two for one with frames
   (`subdocument`, `frame`) but no party, as a filter for frames is split;
   and those of their rules with the opener's sites, those of each with
@@ -1781,9 +1845,12 @@ gives:
   rules for one with frames among other types and no party, which is
   split;
 - `sites_dropped`: the network filters but pop-ups (which Brave refuses)
-  whose "only on" names are all ones that can't be a host (an entity,
-  `name.*`, or empty) or with an entity among their `~` names, whose rules
-  ours refuses (Q46);
+  whose "only on" names are all ones that can't be a host (empty, or with a
+  `*` that isn't an entity's `name.*`) or with such a `*` among their `~`
+  names, whose rules ours refuses (Q46);
+- `entity_hides`: the hiding filters (not exceptions) with an entity among
+  their sites, (those with nothing else, which Brave refuses, those with
+  hosts too, whose entities Brave drops);
 - `unreadable_only_on`: the "only on" names that are unreadable: a
   network filter's `domain=` names without `~` and a hiding filter's sites
   without `~`, as Brave's rules write them in `if-domain` (`*` first for a
@@ -1810,6 +1877,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
     generic_hides: usize,
+    entity_hides: (usize, usize),
     unhides: Vec<(Vec<String>, String)>,
     under_a_site: usize,
     documents: (usize, usize),
@@ -1853,6 +1921,19 @@ fn from_text(list: &str) -> FromText {
                 }
                 let after = &line[sharp..];
                 let selector = after.strip_prefix("##").or(after.strip_prefix("#?#")).unwrap_or(after).trim();
+                let names: Vec<&str> = sites.split(',').filter(|n| !n.is_empty()).map(|n| n.trim_start_matches('~')).collect();
+                let entities = names.iter().filter(|n| n.ends_with(".*")).count();
+                let action = selector.ends_with('}')
+                    || selector.ends_with(":remove()")
+                    || [":style(", ":remove-attr(", ":remove-class("].iter().any(|a| selector.contains(a));
+                let plain = !selector.starts_with(['^', '+']) && selector.is_ascii() && !line.starts_with('[') && !action;
+                if entities > 0 && plain && (after.starts_with("##") || after.starts_with("#?#")) {
+                    if names.iter().all(|n| n.ends_with(".*") || n.starts_with('/')) {
+                        t.entity_hides.0 += 1;
+                    } else {
+                        t.entity_hides.1 += 1;
+                    }
+                }
                 hides.push((sites.split(',').filter(|n| !n.is_empty()).map(str::to_lowercase).collect(), selector.to_string()));
                 for site in sites.split(',').filter(|_| !sites.is_empty()) {
                     let (set, name) = match site.strip_prefix('~') {
@@ -1912,10 +1993,11 @@ fn from_text(list: &str) -> FromText {
                     t.separators += 1 + usize::from(frames && several && !PARTY_OPTIONS.iter().any(|p| named(p)));
                 }
                 let only_on: Vec<&str> = domains.iter().filter(|d| !d.starts_with(['~', '/'])).copied().collect();
-                let no_host = |d: &&str| d.is_empty() || d.contains('*');
+                let star = |d: &str| d.contains('*') && !(d.ends_with(".*") && d.len() > 2 && !d[..d.len() - 2].contains('*'));
+                let no_host = |d: &&str| d.is_empty() || star(d);
                 if !options.contains(&"popup")
                     && ((!only_on.is_empty() && only_on.iter().all(no_host))
-                        || domains.iter().any(|d| d.starts_with('~') && d.contains('*')))
+                        || domains.iter().any(|d| d.strip_prefix('~').is_some_and(star)))
                 {
                     t.sites_dropped += 1;
                 }
@@ -1926,9 +2008,8 @@ fn from_text(list: &str) -> FromText {
                 if exception && (document || options.contains(&"all")) && !named("popup") {
                     t.documents.1 += 1;
                 }
-                let entity = domains.iter().any(|d| d.ends_with(".*"));
                 let both = domains.iter().any(|d| d.starts_with('~')) && domains.iter().any(|d| !d.starts_with('~') && !d.starts_with('/'));
-                if options.contains(&"popup") && !entity && !both {
+                if options.contains(&"popup") && !both {
                     let split = (named("subdocument") || named("frame")) && !PARTY_OPTIONS.iter().any(|p| named(p));
                     let rules = 1 + usize::from(split);
                     t.popups.0 += 1;
@@ -2292,6 +2373,44 @@ fn brave_unhide(unhides: &[(Vec<String>, String)], rules: &mut Vec<Value>) -> (u
 }
 ```
 
+`our_entities` takes out of our hiding rules what Brave's converter doesn't
+write for an entity (`google.*`, "A site under any suffix"): it refuses a
+hiding filter whose sites are all entities, and drops the entities beside
+other sites. So each of our expressions of an entity's shape is taken out
+of a hiding rule's sites, and a rule left with no sites of the kind it had
+is taken out. (A network filter's entity Brave writes, as `*name.*`, and
+`as_top_sites` rewrites it as ours does.) It gives how many rules it took
+out and how many it trimmed, which are checked against the text's
+(`entity_hides`).
+
+```rust
+fn our_entities(ours: &mut Vec<Value>) -> (usize, usize) {
+    let shape = "\\.[^/:?#@][^/:?#@]*\\.?(:[0-9]*)?";
+    let (mut dropped, mut trimmed) = (0, 0);
+    ours.retain_mut(|r| {
+        if r["action"]["type"] != "css-display-none" {
+            return true;
+        }
+        let Some(trigger) = r["trigger"].as_object_mut() else { return true };
+        for key in ["if-top-url", "unless-top-url"] {
+            let Some(Value::Array(expressions)) = trigger.get_mut(key) else { continue };
+            let before = expressions.len();
+            expressions.retain(|e| !e.as_str().is_some_and(|e| e.contains(shape)));
+            if expressions.len() == before {
+                continue;
+            }
+            if expressions.is_empty() {
+                dropped += 1;
+                return false;
+            }
+            trimmed += 1;
+        }
+        true
+    });
+    (dropped, trimmed)
+}
+```
+
 `trim_exceptions` drops the exception names WebKit can't read from a rule
 of Brave's, and the whole `unless-domain` if none is left. It gives the
 names it dropped.
@@ -2365,6 +2484,8 @@ fn the_current_lists_convert_as_brave_does() {
             other => panic!("our rules for {name} aren't a list: {other}"),
         };
         let all_ours = ours.len();
+        let entities = our_entities(&mut ours);
+        assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
         let (generic_hides, missing) = our_generic_hides(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $generichide exceptions that aren't in our rules");
         assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
@@ -2389,8 +2510,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules)",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed)",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities);
     }
 }
 ```
@@ -2442,8 +2563,8 @@ ignored (an exception then undoes an important filter, and the filter
 applies to every method); a regular expression among the `$domain=` names
 (dropped); and an exception name WebKit can't read (dropped, D134). Among the converted cosmetic
 filters, the same is counted for their sites: an exception name IDNA
-refuses (dropped, CA-P3; an "only on" one refuses the filter), an entity (`google.*`) beside usable sites
-(dropped), and an exception name WebKit can't read (dropped, D134).
+refuses (dropped, CA-P3; an "only on" one refuses the filter), AdGuard's
+regular expression beside usable sites (dropped), and an exception name WebKit can't read (dropped, D134).
 
 ```rust
 fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
@@ -2594,8 +2715,8 @@ fn cosmetic_lost_parts(f: &CosmeticFilter) -> Vec<&'static str> {
     let mut lost = vec![];
     for (kind, name) in locations_before_sharp(f.raw_line, f.sharp_index) {
         match kind {
-            L::Entity | L::NotEntity | L::Unsupported => lost.push("an entity or regular expression among the sites"),
-            L::Hostname => (),
+            L::Unsupported => lost.push("an AdGuard regular expression among the sites"),
+            L::Entity | L::NotEntity | L::Hostname => (),
             L::NotHostname => match idna::domain_to_ascii(name) {
                 Err(_) => lost.push("an exception name IDNA refuses (dropped, CA-P3)"),
                 Ok(n) if !webkit_reads_site_name(&n) => lost.push("an exception name WebKit can't read (D134)"),
