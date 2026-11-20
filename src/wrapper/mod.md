@@ -1253,30 +1253,31 @@ keeps running unseen (D30).
 
 ```rust
 pub fn set_bounds(view: &WebView, r: ui::Rect) {
-    place_at(view, r.x as i32, r.y as i32, r);
+    place_at(view, r.x as i32, r.y as i32, r, true);
 }
 ```
 
 ```rust
 pub fn set_bounds_offscreen(view: &WebView, r: ui::Rect) {
-    place_at(view, -(r.width as i32) - 100, r.y as i32, r);
+    place_at(view, -(r.width as i32) - 100, r.y as i32, r, false);
 }
 ```
 
 `place_at` gives a view the size of `r` at a position that may differ from
-`r`'s own. It sets the bounds through wry and then calls `wrapper::place`,
-which on Linux also moves the view in its GTK container, because wry's
-bounds alone don't stay put there (`wrapper/linux.md`); on macOS it does
-nothing. wry's `set_bounds` returns a result but never an error on either
+`r`'s own, on the window (`seen`) or off it. It sets the bounds through wry
+and then calls `wrapper::place`, which on Linux also moves the view in its
+GTK container, because wry's bounds alone don't stay put there, and lets a
+dialog over the view take the keyboard only while the view is on the window
+(`wrapper/linux.md`); on macOS it does nothing. wry's `set_bounds` returns a result but never an error on either
 platform (wry 0.57.1), so there is nothing to handle, and it is dropped.
 
 ```rust
-fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect) {
+fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect, seen: bool) {
     let rect = wry::Rect {
         position: wry::dpi::LogicalPosition::new(x, y).into(),
         size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
     };
     let _ = view.set_bounds(rect);
-    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32);
+    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32, seen);
 }
 ```

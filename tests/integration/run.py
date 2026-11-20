@@ -1950,6 +1950,84 @@ DR_MID, DR_EDGE = (600, 420), (100, 120)  # a full-width page's middle (where th
 DIALOG_PAGE = "https://public.test:8443/dialogs?kind=alert"
 
 
+def dialog_focused(a, b=None):
+    """The browser's reports that the keyboard went into a dialog (its
+    panel or a field), logged at or after `a` and before `b`."""
+    return ev_between("dialog-focused", a, b)
+
+
+def scenario_dialog_hidden_row():
+    """M5, Q20's review, round 3: a dialog in a row that isn't shown takes
+    no key. Rows: e2 (e1, the dialogs page, a prompt) and e4 (e3, /blue).
+    A click on e1 asks its prompt, which takes the keyboard. Then e4 is
+    selected, e2's view moved off the window with its box (D30), and the
+    bar's address field clicked, and Tab and a digit pressed ten times:
+    the keyboard must never go into e1's prompt, and the prompt stays
+    unanswered. Then e2 again, and a click on the box: the prompt takes the
+    keyboard again, and the text typed and Return answer it with that text alone
+    (no digit typed while it was hidden)."""
+    reset_server_log()
+    data = WORK / f"dialog-hidden-row-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/dialogs?kind=prompt", "page"), None),
+                      ("e4", ("e3", "https://public.test:8443/blue?n=4", "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=prompt"), "the page's click", after=t):
+            return
+        seen["box"] = dialog_box_event(t, "prompt")
+        seen["focused_first"] = logged(lambda e: e["event"] == "dialog-focused", "the prompt taking the keyboard",
+                                       after=t)
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e4"}) or \
+                not logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e3"], "e4 shown", after=t):
+            return
+        seen["other"] = shows(lambda: window_pixels(wid, [DR_MID, DR_EDGE]), lambda v: v == [BLUE, BLUE],
+                              "e4's page drawn, no box over it")
+        tk = seen["t"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "22", "click", "1")
+        for i in range(10):
+            xdo("key", "Tab")
+            xdo("type", str(i))
+        watch_on(tk, 2.0)
+        seen["end"] = time.time()
+        seen["hidden_reports"] = [e["path"] for e in server_log() if e["path"].startswith("/report/dialog?")]
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e2"}) or \
+                not logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "e2 again", after=t):
+            return
+        seen["back"] = box_drawn(wid, "the prompt drawn again")
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["focused_back"] = logged(lambda e: e["event"] == "dialog-focused", "the prompt taking the keyboard again",
+                                      after=t)
+        ta = time.time()
+        xdo("type", "back")
+        xdo("key", "Return")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/dialog?"), "the prompt answered", after=ta)
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: a prompt in a row that isn't shown"
+    check(f"{label}: control: the prompt was the browser's box, and took the keyboard",
+          bool(seen.get("box")) and bool(seen.get("focused_first")))
+    check(f"{label}: control: the other row was shown, with no box over it", seen.get("other") == [BLUE, BLUE],
+          seen.get("other"))
+    t, end = seen.get("t"), seen.get("end")
+    hidden = dialog_focused(t, end) if t else None
+    check(f"{label}: Tab from the bar and digits never put the keyboard in the hidden row's prompt",
+          bool(t) and hidden == [], hidden)
+    check(f"{label}: ... and the prompt is not answered while hidden", seen.get("hidden_reports") == [],
+          seen.get("hidden_reports"))
+    check(f"{label}: back on its row (and a click on the box), it takes the keyboard again",
+          drawn(seen.get("back")) and bool(seen.get("focused_back")), (seen.get("back"), seen.get("focused_back")))
+    check(f"{label}: ... and it takes keys: the text typed and Return answer it with that text alone",
+          bool(seen.get("answer")) and seen["answer"]["path"] == "/report/dialog?kind=prompt&r=back",
+          seen.get("answer"))
+
+
 def scenario_dialog_reload():
     """M5 T7, for T17 (dialogs end when you navigate; D159's intent, the
     Human, 2026-11-19): the focused page's navigations while its alert is
@@ -14408,6 +14486,7 @@ SCENARIOS = {
     "dialogs": scenario_dialogs,
     "dialog-reload": scenario_dialog_reload,
     "dialog-box": scenario_dialog_box,
+    "dialog-hidden-row": scenario_dialog_hidden_row,
     "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,

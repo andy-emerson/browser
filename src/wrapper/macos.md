@@ -103,7 +103,7 @@ On macOS wry's `set_bounds` places the view, so there is nothing more to
 do. The function exists so that `wrapper/mod.md` can call it on every platform.
 
 ```rust
-pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32) {}
+pub fn place(_view: &WebView, _x: i32, _y: i32, _width: i32, _height: i32, _seen: bool) {}
 ```
 
 ### The divider

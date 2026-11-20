@@ -151,11 +151,12 @@ function. Inside a `gtk::Fixed`, `set_bounds` only gives the view a
 temporary allocation, which GTK's next layout pass undoes, so here the
 view's position in the `Fixed` and its size request are set as well, and a
 new layout pass is queued. Positions may be negative: a hidden page's view
-is placed left of the window (`wrapper/mod.md`). A content view's dialog
-panel, if it has one, is placed with it (`follow`, under "Dialogs").
+is placed left of the window (`wrapper/mod.md`), and `seen` is false. A
+content view's dialog panel, if it has one, is placed with it, and can take
+the keyboard only while `seen` (`follow`, under "Dialogs").
 
 ```rust
-pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
+pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32, seen: bool) {
     let webview = view.webview();
     if let Some(fixed) = webview.parent().and_then(|p| p.downcast::<gtk::Fixed>().ok()) {
         fixed.move_(&webview, x, y);
@@ -163,7 +164,7 @@ pub fn place(view: &WebView, x: i32, y: i32, width: i32, height: i32) {
     webview.set_size_request(width, height);
     webview.queue_resize();
     if let Some(dialogs) = dialogs_of(&webview) {
-        dialogs.follow(x, y, width, height);
+        dialogs.follow(x, y, width, height, seen);
     }
 }
 ```
@@ -1827,7 +1828,8 @@ answered from what it kept.
 
 `Dialogs` is one content view's: the view (weakly: the view's own
 handlers hold the `Dialogs`), the container it is in, where it was last
-placed (`at`, the `Fixed`'s coordinates and the view's size), the dialogs
+placed (`at`, the `Fixed`'s coordinates and the view's size) and whether
+on the window (`seen`: its row is shown), the dialogs
 in the order they were asked, the panel while any is queued, the shown
 dialog's widgets, the view's click handler (`on_click`), which a press
 on the panel calls as a press on the page would, and whether `main.rs`
@@ -1843,6 +1845,7 @@ struct Dialogs {
     webview: glib::WeakRef<webkit2gtk::WebView>,
     fixed: gtk::Fixed,
     at: Cell<(i32, i32, i32, i32)>,
+    seen: Cell<bool>,
     queue: RefCell<std::collections::VecDeque<Asked>>,
     panel: RefCell<Option<gtk::Layout>>,
     shown: RefCell<Option<Shown>>,
@@ -1916,6 +1919,7 @@ fn watch_dialogs(view: &WebView, fixed: &gtk::Fixed, trusted: bool) {
         webview: webview.downgrade(),
         fixed: fixed.clone(),
         at: Cell::new((0, 0, width, height)),
+        seen: Cell::new(true),
         queue: RefCell::default(),
         panel: RefCell::new(None),
         shown: RefCell::new(None),
@@ -2048,6 +2052,7 @@ fn new_panel(me: &Rc<Dialogs>) -> gtk::Layout {
     panel.connect_button_release_event(|_, _| glib::Propagation::Stop);
     panel.connect_motion_notify_event(|_, _| glib::Propagation::Stop);
     panel.connect_scroll_event(|_, _| glib::Propagation::Stop);
+    log_focus(me, panel.upcast_ref());
     let keyed = Rc::downgrade(me);
     panel.connect_key_press_event(move |_, event| {
         use gdk::keys::constants as key;
@@ -2111,6 +2116,8 @@ keys under the box. GTK leaves the keyboard where it is when `can-focus`
 goes off, so a view that has it keeps it until the dialog takes it
 (`push`, `take_focus`). A panel made after
 the view is above it: GTK stacks a window made later over its siblings.
+A panel made while its view is off the window can't take input (`follow`
+says why).
 
 ```rust
 impl Dialogs {
@@ -2124,6 +2131,7 @@ impl Dialogs {
         }
         let (x, y, width, height) = self.at.get();
         panel.set_size_request(width, height);
+        panel.set_sensitive(self.seen.get());
         self.fixed.put(&panel, x, y);
         panel.show();
         *self.panel.borrow_mut() = Some(panel.clone());
@@ -2152,13 +2160,31 @@ impl Dialogs {
 `follow` is `place`'s: the view was put at `x`, `y`, at `width` by
 `height`, so its panel is too, and the box is put in the middle again.
 
+A panel whose view is off the window (`seen` false: its row isn't shown)
+takes no input, by GTK's own switch for that, sensitivity
+(`set_sensitive`): an insensitive widget and everything in it can't take
+the keyboard, by Tab (`gtk_widget_child_focus` passes it by) or by
+`grab_focus` (which does nothing), nor get the pointer's events. A
+panel moved off the window isn't unmapped, so without this Tab from the
+bar reached a hidden row's box and typed into it unseen (M5 Q20's review,
+round 3). Sensitivity is set on the panel alone and holds for the box,
+its fields and its buttons, whichever dialog is shown, where `can-focus`
+would have to be set on each field as it is made; and, unlike hiding the
+panel (`set_visible`), it leaves the panel and its box laid out as they
+are, as the view stays, running, off the window (D30). Shown again, the
+panel takes input again, and the keyboard goes into the box when its page
+is focused (`focus`), as before. `place` is the one way a view is shown or
+hidden, so no path misses it.
+
 ```rust
 impl Dialogs {
-    fn follow(&self, x: i32, y: i32, width: i32, height: i32) {
+    fn follow(&self, x: i32, y: i32, width: i32, height: i32, seen: bool) {
         self.at.set((x, y, width, height));
+        self.seen.set(seen);
         let Some(panel) = self.panel.borrow().clone() else { return };
         self.fixed.move_(&panel, x, y);
         panel.set_size_request(width, height);
+        panel.set_sensitive(seen);
         self.centre();
     }
 }
@@ -2657,6 +2683,7 @@ fn text_field(me: &Rc<Dialogs>, spec: &FieldSpec) -> gtk::Entry {
         field.set_visibility(false);
         field.set_input_purpose(gtk::InputPurpose::Password);
     }
+    log_focus(me, field.upcast_ref());
     let me = Rc::downgrade(me);
     field.connect_activate(move |_| {
         if let Some(me) = me.upgrade() {
@@ -2664,6 +2691,23 @@ fn text_field(me: &Rc<Dialogs>, spec: &FieldSpec) -> gtk::Entry {
         }
     });
     field
+}
+```
+
+`log_focus` tells the test log each time the keyboard goes into the
+panel or a field (`focus-in-event`), with the shown dialog's kind: the
+scenarios check where it went, whichever way it got there (a click, Tab,
+`take_focus`).
+
+```rust
+fn log_focus(me: &Rc<Dialogs>, widget: &gtk::Widget) {
+    let me = Rc::downgrade(me);
+    widget.connect_focus_in_event(move |_, _| {
+        if let Some(me) = me.upgrade() {
+            crate::testlog::event!("dialog-focused", { "kind": me.queue.borrow().front().map_or("", |a| a.kind) });
+        }
+        glib::Propagation::Proceed
+    });
 }
 ```
 
