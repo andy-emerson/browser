@@ -142,11 +142,20 @@ What we changed, and why:
   `$popup` filters in today's EasyList, 42 of them exceptions and 7
   `$document,popup`; none in EasyPrivacy); see `convert`, `for_page` and
   `resource_types`. A negated `$~popup` refuses the filter. A pop-up
-  filter's sites (`$popup,domain=`) are the opener's, so they are written
-  as conditions on the top page's host (`if-top-url`, `unless-top-url`),
-  not as `if-domain`, which WebKit reads from the whole of the top page's
-  address (56 such filters today, 54 of which convert); see
-  `opener_sites`.
+  filter's sites (`$popup,domain=`) are the opener's: the top page, as
+  every filter's sites are (below).
+- **A filter's sites are the top page's host** (Q46). Brave writes a
+  filter's sites (`$domain=`, `site##`) as `if-domain` and
+  `unless-domain`, which WebKit matches against a `scheme://name` written
+  anywhere in the top page's address, its query and fragment included, so
+  a page could claim another site's exceptions, and escape its `~`
+  blocks, by naming it in its own address. Here they are conditions on
+  the top page's host (`if-top-url`, `unless-top-url`), as Q6 first wrote
+  them for pop-ups; a hiding filter's site includes its subdomains, as the
+  list means it (Brave wrote the exact host); an entity or empty name,
+  which WebKit's reading matched nothing for, is dropped from the names as
+  written, and refuses a filter left with none, or with an entity among its
+  exceptions; see `top_sites`.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -1521,24 +1530,19 @@ pub enum CbResourceType {
 }
 ```
 
-The trigger: a regular expression for the URL, the sites a rule applies or
-doesn't apply on (lowercase ASCII or punycode; a `*` first means the site
-and its subdomains), the top pages a pop-up rule applies or doesn't apply
-on (expressions over the top page's address: `opener_sites`), its
-resource types (all when absent) and its load types (all when empty).
-WebKit's other fields (`url-filter-is-case-sensitive`,
-`top-url-filter-is-case-sensitive`, `if-frame-url`) aren't produced by any
-filter.
+The trigger: a regular expression for the URL, the top pages a rule
+applies or doesn't apply on (expressions over the top page's address that
+read only its host: `top_sites`), its resource types (all when absent) and
+its load types (all when empty). WebKit's other fields (`if-domain` and
+`unless-domain`, which read a site anywhere in the top page's address,
+Q46; `url-filter-is-case-sensitive`, `top-url-filter-is-case-sensitive`,
+`if-frame-url`) aren't produced by any filter.
 
 ```rust
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct CbTrigger {
     pub url_filter: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub if_domain: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unless_domain: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_top_url: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1557,8 +1561,6 @@ impl CbRule {
     fn is_ascii(&self) -> bool {
         self.action.selector.iter().all(|s| s.is_ascii())
             && self.trigger.url_filter.is_ascii()
-            && self.trigger.if_domain.iter().flatten().all(|d| d.is_ascii())
-            && self.trigger.unless_domain.iter().flatten().all(|d| d.is_ascii())
             && self.trigger.if_top_url.iter().flatten().all(|d| d.is_ascii())
             && self.trigger.unless_top_url.iter().flatten().all(|d| d.is_ascii())
     }
@@ -1595,7 +1597,8 @@ skips the filter.
 ```rust
 #[derive(Debug, PartialEq)]
 enum Unconvertible {
-    // WebKit's rules can't have if-domain and unless-domain together.
+    // Sites and exceptions together: WebKit's rules take one condition, and
+    // its expressions can't take a name away.
     UnlessAndIfDomainTogetherUnsupported,
     // Only content types WebKit has no name for (`$object`, `$other`,
     // `$ping`, `$websocket`).
@@ -1615,16 +1618,22 @@ enum Unconvertible {
     // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
     // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
-    // A pop-up filter's site that can't be written as an opener's host: an
-    // entity (`google.*`) or an empty name (Q6).
-    OpenerNotHost,
+    // Sites that can't be written as the top page's host: only entities
+    // (`google.*`) or empty names, or an entity among the exceptions (Q6,
+    // Q46).
+    SiteNotHost,
 }
 ```
 
 ### What WebKit can compile, and what can match
 
 WebKit compiles a rule set all or nothing: one rule it refuses, and it
-refuses them all, which would switch blocking off. WebKitGTK 2.52.6 turns
+refuses them all, which would switch blocking off. The check below was
+made for `if-domain` and `unless-domain`, which Brave writes and which
+WebKit reads as below. Ours writes a filter's names as top-page
+expressions now (Q46, `top_sites`), escaping them itself, but a name the
+check refuses still can't be a real host, so the check, and what D120 and
+D134 do with such a name, stay. WebKitGTK 2.52.6 turns
 each `if-domain` and `unless-domain` name into a regular expression
 (`ContentExtensionParser.cpp`, `getDomainList`): it refuses an empty name
 and one that isn't lowercase ASCII, drops a leading `*` (meaning
@@ -1830,15 +1839,17 @@ fn any_address(scheme: Scheme) -> &'static str {
 }
 ```
 
-A rule's sites, as `if-domain` and `unless-domain`, either or both absent (`from_options` gives them).
+A rule's sites, the names it applies on and those it doesn't, either or
+both absent (`from_options` gives them; `top_sites` writes them).
 
 ```rust
 type Domains = (Option<Vec<String>>, Option<Vec<String>>);
 ```
 
 The sites of `$domain=`, read again from the line, as Brave does: the
-first `domain=` after the first `$`, up to the next comma. Negated ones go
-to `unless-domain`, the others to `if-domain`, each lowercased, as
+first `domain=` after the first `$`, up to the next comma. Negated ones are
+the exceptions (`unless-top-url`), the others the names as written
+(`if-top-url`), each lowercased, as
 punycode, with `*` first for subdomains. Regular expressions are dropped,
 and a list of nothing but them refuses the filter. Both kinds together
 can't be a WebKit rule. An exception WebKit can't read as a site name is
@@ -1988,42 +1999,22 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
 
     let typ = if v.mask.contains(M::IS_EXCEPTION) { CbType::IgnorePreviousRules } else { CbType::Block };
     let action = CbAction { typ, selector: None };
-    let mut resource_type = resource_types(v)?;
-
-    let mut popup_rule = None;
-    let has_sites = if_domain.is_some() || unless_domain.is_some();
-    if let Some(types) = resource_type.as_mut().filter(|t| has_sites && t.contains(&CbResourceType::Popup)) {
-        types.remove(&CbResourceType::Popup);
-        let rule = CbRule {
-            action: action.clone(),
-            trigger: CbTrigger {
-                url_filter: url_filter.clone(),
-                if_top_url: opener_sites(&if_domain, true)?,
-                unless_top_url: opener_sites(&unless_domain, false)?,
-                resource_type: Some(BTreeSet::from([CbResourceType::Popup])),
-                load_type: load_type.clone(),
-                ..CbTrigger::default()
-            },
-        };
-        if !rule.is_ascii() {
-            return Err(Unconvertible::RuleContainsNonAscii);
-        }
-        if types.is_empty() {
-            return Ok(vec![rule]);
-        }
-        popup_rule = Some(rule);
-    }
+    let resource_type = resource_types(v)?;
 
     let single_rule = CbRule {
         action,
-        trigger: CbTrigger { url_filter, if_domain, unless_domain, resource_type, load_type, ..CbTrigger::default() },
+        trigger: CbTrigger {
+            url_filter,
+            if_top_url: top_sites(&if_domain, true)?,
+            unless_top_url: top_sites(&unless_domain, false)?,
+            resource_type,
+            load_type,
+        },
     };
     if !single_rule.is_ascii() {
         return Err(Unconvertible::RuleContainsNonAscii);
     }
-    let mut rules = frame_split(v, single_rule);
-    rules.extend(popup_rule);
-    Ok(rules)
+    Ok(frame_split(v, single_rule))
 }
 ```
 
@@ -2059,57 +2050,100 @@ fn frame_split(v: &NetworkFilter, single_rule: CbRule) -> Vec<CbRule> {
 }
 ```
 
-A pop-up rule's sites are the opener's: the page that opens the pop-up
-(Q6). WebKit's `if-domain` and `unless-domain` read a site from the whole
-of the top page's address: probed with WebKitGTK 2.52 (Q6's second
-round), a pop-up rule with `"if-domain":["*b.test"]` blocked a pop-up
-opened from a page on a.test whose own address had
-`?to=https://b.test:8769/…` in its query, and didn't once that was gone
-(with or without the first-party document exception). `if-top-url` and
-`unless-top-url` are expressions over the top page's address, so they are
-written here to read only its host: the scheme, then the name itself or
-a subdomain of it, then a port, path, query, fragment or
-the end. The same probe: `if-top-url` naming the opener blocked, and naming
-only the pop-up's site didn't; `unless-top-url` the reverse; an exception
-with `if-top-url` undid the block only for the opener; with
-`"load-type"` beside it, the party still applied. WebKit's expressions have
-no `|` (it refused `([:/?#]|$)`), so each name gives two expressions, one
-ending in a port, path, query or fragment and one at the end. The names
-are those `from_options` gives (lowercase, punycode for one that isn't
-ASCII, those WebKit can't read already dropped or refused), less the `*`
-it puts first. An IP address is a name like any other (`1.2.3.4` matches
-`x.1.2.3.4` too, which no address has). No list filter names a port; one
-that did (`domain=a.test:8080`) would match only that port's opener, as
-probed. A top address with a user part (`https://u@a.test/`) isn't
-matched, as with `if-domain`; one whose user part looks like a host
-(`http://x.a.test:pw@b.test/`) is matched as a.test, a false match the old
-`if-domain` made too (Q6's second review, probed). An
-entity (`google.*`, the site under any suffix) can't be written as a
-host, and an empty name (`$domain=`), which WebKit reads as nowhere, would
-be written as everywhere, so either refuses the filter (`OpenerNotHost`)
-among names as written; among negated ones the empty name is dropped, as
-WebKit's own reading drops it (it excepts nothing), and an entity still
-refuses it. A trigger can have only one of `if-domain`, `unless-domain`,
-`if-top-url` and `unless-top-url` (WebKit refused two: "A trigger cannot
-have more than one condition"), so a filter for pop-ups and other types
-with sites is two rules, the other types keeping their `if-domain`; names
-of both kinds were already refused (`network_rules`).
+A rule's sites, the top pages it applies on (`if-top-url`, for names as
+written) or doesn't (`unless-top-url`, for `~` names). WebKit's
+`if-domain` and `unless-domain` match a `scheme://name` written anywhere
+in the top page's address, its query and fragment included (WebKitGTK
+2.52.6's `getDomainList` writes `[a-z][a-z+.-]*:\/\/([^/]*\.)*name[:/]`, with
+no anchor), so a page whose own address named another site
+(`?to=http://b.test/`, `#http://b.test/`, or after `history.replaceState`)
+got that site's blocks and its exceptions, and escaped its `~` blocks (Q46,
+reproduced in Q6's reviews and in the `blocklists-sites` scenario).
+`if-top-url` and `unless-top-url` are expressions over the top page's
+address, so they are written here to read only its host: the scheme, then
+the name itself or a subdomain of it, then a port, path, query, fragment
+or the end. A site includes its subdomains, as the list means it, for
+hiding filters too (Brave wrote a hiding filter's names for the exact host
+only).
+
+Which page that is: WebKit's top page, for every type, as `if-domain` was
+(WebKitGTK 2.52.6 compiles `if-domain` as a top-page condition). The list
+means the page a request is made from, which for a frame's request is the
+frame's page, and a hiding filter applies in a frame whose own address it
+names. WebKit can't express that: probed with WebKitGTK 2.52.6 (M5),
+`if-frame-url` matched a request made from a frame of another site by that
+frame's address, but not one made from a frame the page writes itself
+(`about:blank`, where list engines judge by the page, and where ad code
+runs), nor a frame's own load (WebKit reads the frame's address before it
+loads), and on a page's or frame's load, which is where hiding rules
+apply, it read the address of the page before; macOS 13's WebKit has no
+`unless-frame-url`. So a frame's requests and hiding are judged by the top
+page.
+
+The pop-up rules (Q6) came first: a pop-up filter's sites are the opener's,
+which is the top page. Probed with WebKitGTK 2.52 (Q6's second round), a
+pop-up rule with `"if-domain":["*b.test"]` blocked a pop-up opened from a
+page on a.test whose own address had `?to=https://b.test:8769/…` in its
+query, and didn't once that was gone (with or without the first-party
+document exception). The same probe: `if-top-url` naming the opener
+blocked, and naming only the pop-up's site didn't; `unless-top-url` the
+reverse; an exception with `if-top-url` undid the block only for the
+opener; with `"load-type"` beside it, the party still applied. And here
+(M5, WebKitGTK 2.52.6): a script block with `if-domain` for a.test applied
+on b.test's page whose address had `?to=http://a.test/`, had
+`#http://a.test/`, or had `?v=http://a.test/` put in by
+`history.replaceState`, and `unless-domain` didn't on those pages; with
+`if-top-url` and `unless-top-url` each of those pages was b.test's, and
+a.test's own page a.test's.
+
+WebKit's expressions have no `|` (it refused `([:/?#]|$)`), so each name
+gives two expressions, one ending in a port, path, query or fragment and
+one at the end. The names are those `from_options` gives (lowercase,
+punycode for one that isn't ASCII, those WebKit can't read already dropped
+or refused), less the `*` it puts first, or those `cosmetic_rule` gives. An
+IP address is a name like any other (`1.2.3.4` matches `x.1.2.3.4` too,
+which no address has). No list filter names a port; one that did
+(`domain=a.test:8080`) would match only that port's page, as probed. A top
+address with a user part (`https://u@a.test/`) isn't matched, as with
+`if-domain`; one whose user part looks like a host
+(`http://x.a.test:pw@b.test/`) is matched as a.test, a false match
+`if-domain` made too (Q6's second review, probed).
+
+An entity (`google.*`, the site under any suffix) can't be written as a
+host, nor can the empty name (`$domain=`, `$domain=a.com|`). Among the
+names as written each is dropped, as WebKit's reading of it matched
+nothing (`*google.*` is a literal `*`; `*` alone, probed in M5's T2,
+applied nowhere), and a filter left with none is refused (`SiteNotHost`),
+since no condition would apply it everywhere. Among the `~` names the empty
+one is dropped, as WebKit's own reading excepted nothing for it, and an
+entity refuses the filter, since dropping it would apply the filter where
+the list excepts it. (One filter of today's EasyPrivacy has an entity, among
+twenty names as written: `||1.1.1.1/dns-query$xmlhttprequest,domain=...|wayfair.*`.)
+
+A trigger can have only one of `if-domain`, `unless-domain`, `if-top-url`
+and `unless-top-url` (WebKit refused two: "A trigger cannot have more than
+one condition"), so names of both kinds are refused (`network_rules`,
+`cosmetic_rule`): its expressions can't take a subdomain out of a site
+(`$domain=a.com|~b.a.com`). None of today's lists has such a filter.
 
 ```rust
-fn opener_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec<String>>, Unconvertible> {
+fn top_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec<String>>, Unconvertible> {
     let Some(names) = names else { return Ok(None) };
     let mut expressions = vec![];
     for name in names {
         let host = name.strip_prefix('*').unwrap_or(name);
-        if host.contains('*') || (host.is_empty() && as_written) {
-            return Err(Unconvertible::OpenerNotHost);
+        if host.contains('*') && !as_written {
+            return Err(Unconvertible::SiteNotHost);
         }
-        if host.is_empty() {
+        if host.is_empty() || host.contains('*') {
             continue;
         }
         let start = format!("^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{}", escape_special_chars(host));
         expressions.push(format!("{start}[:/?#]"));
         expressions.push(format!("{start}$"));
+    }
+    if expressions.is_empty() && as_written {
+        return Err(Unconvertible::SiteNotHost);
     }
     Ok(if expressions.is_empty() { None } else { Some(expressions) })
 }
@@ -2129,14 +2163,15 @@ exception or not, which leaves a rule that had only such sites applying
 everywhere.) It is dropped before
 the check for nothing usable, so a filter left with only entities is still
 refused. A `#@#` filter has no `~` names, since the parser refuses
-`~name#@#` as a double negation; its names become `unless-domain` only
+`~name#@#` as a double negation; its names become exceptions only
 because Brave writes "undo hiding here" as "hide everywhere except here",
 and dropping one would hide everywhere, so they refuse it. A
 selector WebKit can't parse
 needs no check here: WebKit skips that one rule and keeps the rest
 (`ContentExtensionParser.cpp`, `loadAction`). An exception
-(`#@#`) becomes the same hiding rule with its sites in `unless-domain`:
-hidden everywhere except there.
+(`#@#`) becomes the same hiding rule with its sites as exceptions
+(`unless-top-url`): hidden everywhere except there. The sites are written
+by `top_sites`, as a network filter's are (Q46).
 
 ```rust
 fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
@@ -2175,7 +2210,12 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
 
     let rule = CbRule {
         action: CbAction { typ: CbType::CssDisplayNone, selector: Some(v.selector.to_string()) },
-        trigger: CbTrigger { url_filter: ".*".to_string(), if_domain, unless_domain, ..Default::default() },
+        trigger: CbTrigger {
+            url_filter: ".*".to_string(),
+            if_top_url: top_sites(&if_domain, true)?,
+            unless_top_url: top_sites(&unless_domain, false)?,
+            ..Default::default()
+        },
     };
 
     if !rule.is_ascii() {

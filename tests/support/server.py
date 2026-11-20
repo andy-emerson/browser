@@ -1818,6 +1818,25 @@ def blocklist_page(tag):
             + "\n".join(js) + "</script>")
 
 
+# M5, Q46 (block lists' sites): a page that asks other.test for an image
+# each of the stand-in lists' site filters names (scenario
+# blocklists-sites), and one no filter names, each carrying the page's tag
+# (/site-page?tag=T), then reports /report/site-settled?tag=T once each has
+# loaded or failed. The page's own address may name another site in its
+# query or fragment; the images are asked for after the page has loaded.
+SITE_RESOURCES = ["ub-site-block", "ub-site-exc", "ub-site-notfrom", "ub-unlisted"]
+
+
+def site_page(tag):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    urls = [f"https://other.test:8443/sub/{n}.png{q}" for n in SITE_RESOURCES]
+    return ("<!doctype html><title>site page</title><body>site page<script>"
+            f"Promise.all({json.dumps(urls)}.map((u) => new Promise((done) => {{ const e = new Image(); "
+            "e.onload = e.onerror = done; e.src = u; document.body.appendChild(e); })))"
+            f".then(() => fetch({json.dumps('/report/site-settled' + q)}, {{ keepalive: true }}));</script>")
+
+
 # M5 (block lists' element hiding): a page with four elements that the
 # stand-in lists' hiding filters name (scenario blocklists-hiding): #ub-hide-g
 # (a generic filter), .ub-hide-s (a filter for one site), .ub-hide-n (a
@@ -2080,6 +2099,10 @@ def make_handler(port):
                 qs = parse_qs(urlsplit(self.path).query)
                 self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0],
                                                        int(qs.get("every", ["100"])[0])).encode())
+                return
+            if path == "/site-page":
+                from urllib.parse import parse_qs, urlsplit
+                self._send(200, "text/html", site_page(parse_qs(urlsplit(self.path).query).get("tag", [""])[0]).encode())
                 return
             if path in ("/hide-page", "/ub-hide-excepted"):
                 from urllib.parse import parse_qs, urlsplit

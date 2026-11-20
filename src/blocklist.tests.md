@@ -61,8 +61,64 @@ writes for them (`brave`, as JSON).
 
 ```rust
 fn same_as_brave(lists: &[&str], brave: &str) {
-    let brave = normalized(serde_json::from_str(brave).expect("the reference is JSON"));
+    let brave = expected(brave);
     assert_eq!(ours(lists), brave, "rules for {lists:?}");
+}
+```
+
+One difference from Brave's rules runs through them all, so it is made to
+the reference here rather than written out in each (Q46). Brave writes a
+rule's sites as `if-domain` and `unless-domain`, and WebKit reads those as
+a `scheme://name` anywhere in the top page's address, its query and
+fragment included; ours writes them as conditions on the top page's host
+(`if-top-url`, `unless-top-url`; see "A filter's sites are the top page's
+host", below). `as_top_sites` rewrites Brave's names so: for each name,
+less a leading `*`, the two expressions `top` writes; an "only on" name
+that can't be a host (an entity, `google.*`, or the empty name an empty
+`$domain=` gives) is dropped, and a rule left with none is dropped too, as
+ours refuses its filter; among the exceptions, an empty name is dropped and
+an entity drops the rule. It gives `None` for a rule it drops.
+`expected` reads rules written as Brave writes them (the reference, or a
+test's own) and rewrites their sites so.
+
+```rust
+fn top_expressions(name: &str) -> Vec<Value> {
+    let mut host = String::new();
+    for c in name.chars() {
+        if ".+?^${}()|[]\\".contains(c) {
+            host.push('\\');
+        }
+        host.push(c);
+    }
+    let start = format!("^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{host}");
+    vec![Value::String(format!("{start}[:/?#]")), Value::String(format!("{start}$"))]
+}
+
+fn as_top_sites(mut rule: Value) -> Option<Value> {
+    let trigger = rule["trigger"].as_object_mut()?;
+    for (key, top_key, as_written) in [("if-domain", "if-top-url", true), ("unless-domain", "unless-top-url", false)] {
+        let Some(Value::Array(names)) = trigger.remove(key) else { continue };
+        let names: Vec<&str> = names.iter().filter_map(Value::as_str).map(|n| n.strip_prefix('*').unwrap_or(n)).collect();
+        if !as_written && names.iter().any(|n| n.contains('*')) {
+            return None;
+        }
+        let hosts: Vec<&str> = names.into_iter().filter(|n| !n.is_empty() && !n.contains('*')).collect();
+        if hosts.is_empty() {
+            if as_written {
+                return None;
+            }
+            continue;
+        }
+        trigger.insert(top_key.to_string(), Value::Array(hosts.into_iter().flat_map(top_expressions).collect()));
+    }
+    Some(rule)
+}
+
+fn expected(rules: &str) -> Value {
+    match normalized(serde_json::from_str(rules).expect("expected rules are JSON")) {
+        Value::Array(a) => Value::Array(a.into_iter().filter_map(as_top_sites).collect()),
+        other => other,
+    }
 }
 ```
 
@@ -272,7 +328,7 @@ fn page_blocks_come_after_the_document_exception() {
     );
     assert_eq!(
         ours(&["||a.example^$document\n||b.example^\n##.ad\n@@||c.example^\n||d.example^$document"]),
-        normalized(serde_json::from_str(&rules).expect("JSON")),
+        expected(&rules),
     );
 }
 ```
@@ -327,7 +383,7 @@ fn a_popup_filter_blocks_the_popup() {
         ("||ads.example^$popup", block("")),
         ("||ads.example^$popup,third-party", block(r#","load-type":["third-party"]"#)),
     ] {
-        assert_eq!(ours(&[filter]), normalized(serde_json::from_str(&rules).expect("JSON")), "rules for {filter}");
+        assert_eq!(ours(&[filter]), expected(&rules), "rules for {filter}");
     }
 }
 ```
@@ -347,7 +403,7 @@ fn a_document_popup_filter_blocks_the_page_and_the_popup() {
     let rules = format!(
         r#"[{FP_DOCUMENTS},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document","popup"]}}}}]"#
     );
-    assert_eq!(ours(&["||ads.example^$document,popup"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    assert_eq!(ours(&["||ads.example^$document,popup"]), expected(&rules));
 }
 ```
 
@@ -376,7 +432,7 @@ fn a_popup_exception_comes_after_every_popup_block() {
     );
     assert_eq!(
         ours(&["@@||ads.example^$popup\n||ads.example^$popup\n||ads.example^$document,popup"]),
-        normalized(serde_json::from_str(&rules).expect("JSON")),
+        expected(&rules),
     );
 }
 ```
@@ -394,7 +450,7 @@ fn a_popup_filter_for_frames_splits_and_a_negated_popup_is_refused() {
     let rules = format!(
         r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"/earn\\.php\\?z=","resource-type":["popup"]}}}},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"/earn\\.php\\?z=","resource-type":["document"],"load-type":["third-party"]}}}},{FP_DOCUMENTS}]"#
     );
-    assert_eq!(ours(&["/earn.php?z=$popup,subdocument"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    assert_eq!(ours(&["/earn.php?z=$popup,subdocument"]), expected(&rules));
     assert_eq!(ours(&["||ads.example^$~popup"]), serde_json::json!([]));
 }
 ```
@@ -444,35 +500,35 @@ fn a_popup_filters_sites_are_the_openers() {
         ("||ads.example^$popup,domain=bücher.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{}"#, top("xn--bcher-kva.example"))))),
         ("@@||ads.example^$popup,domain=news.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("ignore-previous-rules", &format!(r#","if-top-url":{news}"#)))),
     ] {
-        assert_eq!(ours(&[filter]), normalized(serde_json::from_str(&rules).expect("JSON")), "rules for {filter}");
+        assert_eq!(ours(&[filter]), expected(&rules), "rules for {filter}");
     }
 }
 ```
 
-A filter for pop-ups and other types with sites is written as two rules:
-the other types keep `if-domain` (the page a request is made from, as for
-any filter), and the pop-up gets the top-page condition, since WebKit
-refuses a trigger with two conditions. So `$document,popup,domain=x`
-gives the page block with `if-domain` and a pop-up block with
-`if-top-url`, both after the first-party document exception. Names that
-can't be an opener's host are as for any filter (D120, D134): an "only on"
-name WebKit can't read refuses the filter, an exception name is dropped.
-An entity (`google.*`, any suffix) can't be written as a host, so it
-refuses a pop-up filter, either way (none of today's pop-up filters has
-one). Names of both kinds together refuse it, as for any filter: WebKit
-refuses `if-top-url` with `unless-top-url` too. This fails if any of these
-keeps `if-domain` on its pop-up rule or converts where it shouldn't.
+A filter for pop-ups and other types with sites is one rule: every rule's
+sites are the top page's now (Q46, "A filter's sites are the top page's
+host", below), so the pop-up's opener and the other types' page are the
+same condition, and `$document,popup,domain=x` is one page block for both
+types, after the first-party document exception. Names that can't be a
+host are as for any filter (D120, D134): an "only on" name WebKit can't
+read refuses the filter, an exception name is dropped. An entity
+(`google.*`, any suffix) can't be written as a host: alone it refuses the
+filter, and as an exception too (none of today's pop-up filters has one).
+Names of both kinds together refuse it, as for any filter: WebKit refuses
+`if-top-url` with `unless-top-url` too. This fails if any of these is
+split, keeps `if-domain`, or converts where it shouldn't.
 
 ```rust
 #[test]
-fn a_popup_filter_with_other_types_splits_its_sites() {
+fn a_popup_filter_with_other_types_is_one_rule() {
     let x = top("x.example");
-    let script = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*x.example"],"resource-type":["script"]}}"#;
-    let rules = format!(r#"[{script},{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
-    assert_eq!(ours(&["||ads.example^$popup,script,domain=x.example"]), normalized(serde_json::from_str(&rules).expect("JSON")));
-    let page = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*x.example"],"resource-type":["document"]}}"#;
-    let rules = format!(r#"[{FP_DOCUMENTS},{page},{}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
-    assert_eq!(ours(&["||ads.example^$document,popup,domain=x.example"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    let rule = |types: &str| {
+        format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-top-url":{x},"resource-type":[{types}]}}}}"#)
+    };
+    let rules = format!(r#"[{},{FP_DOCUMENTS}]"#, rule(r#""popup","script""#));
+    assert_eq!(ours(&["||ads.example^$popup,script,domain=x.example"]), expected(&rules));
+    let rules = format!(r#"[{FP_DOCUMENTS},{}]"#, rule(r#""document","popup""#));
+    assert_eq!(ours(&["||ads.example^$document,popup,domain=x.example"]), expected(&rules));
     for filter in [
         "||ads.example^$popup,domain=google.*",
         "||ads.example^$popup,domain=~google.*",
@@ -482,7 +538,96 @@ fn a_popup_filter_with_other_types_splits_its_sites() {
         assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
     }
     let rules = format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
-    assert_eq!(ours(&["||ads.example^$popup,domain=x.example|~a^b"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    assert_eq!(ours(&["||ads.example^$popup,domain=x.example|~a^b"]), expected(&rules));
+}
+```
+
+## A filter's sites are the top page's host
+
+A filter's sites (`$domain=news.example`, `news.example##.ad`, and their
+`~` exceptions) mean, in the list's syntax, the page the filter is on: a
+request is judged by the page it is made from, a hiding filter by the
+page it hides on, and a site includes its subdomains ("`example.com##.ad`
+already applies on `news.example.com`", Adblock Plus's guide). Brave
+writes them as `if-domain` and `unless-domain`, and WebKit reads those as
+expressions over the top page's address that match a `scheme://name`
+written anywhere in it, its query and fragment included (Q46; WebKitGTK
+2.52.6's `getDomainList` writes `[a-z][a-z+.-]*:\/\/([^/]*\.)*name[:/]`
+with no anchor). So a page whose own address named another site
+(`?to=http://b.test/`, `#http://b.test/`, or after `history.replaceState`)
+got that site's `$domain=` blocks and its exceptions, and escaped its `~`
+blocks (reproduced in Q6's reviews, and again here: the
+`blocklists-sites` scenario). Ours writes every rule's sites as the
+anchored condition the pop-up rules use (Q6 round 2): `if-top-url` for the
+names as written and `unless-top-url` for the `~` names, two expressions
+per name (`top`). A hiding filter's names are written for subdomains too,
+as the list means them (Brave wrote `if-domain` without the `*`, the exact
+host only). Which page that is, is WebKit's top page for every type, as
+`if-domain` was: for a request a frame makes, the list means the frame's
+page, and WebKit's frame condition (`if-frame-url`) would match it for a
+frame from another site, but not for a frame a page writes itself
+(`about:blank`, where list engines judge by the page; probed, WebKitGTK
+2.52.6), nor for a frame's own load or a hiding rule (it reads the frame's
+previous page there), and macOS 13's WebKit has no `unless-frame-url`. So
+a frame's request is judged by the top page, a known difference from the
+list WebKit can't avoid. An "only on" name that can't be a host (an
+entity, `google.*`; the empty name of `$domain=` or `$domain=a.com|`) is
+dropped, since WebKit's reading matched nothing for it; with none left the
+filter is refused (`SiteNotHost`). Among the exceptions an empty name is
+dropped (WebKit's reading excepted nothing for it), and an entity refuses
+the filter (dropping it would apply the filter there). This fails if any
+of these gives other rules than shown, or keeps `if-domain` or
+`unless-domain`.
+
+```rust
+#[test]
+fn a_filters_sites_are_the_top_pages_host() {
+    let block = |cond: &str| {
+        format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"{cond}}}}},{FP_DOCUMENTS}]"#)
+    };
+    let hide = |cond: &str| format!(r#"[{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"{cond}}}}}]"#);
+    let news = top("news.example");
+    let both = format!("{},{}", &news[..news.len() - 1], &top("blog.example")[1..]);
+    for (filter, rules) in [
+        ("||ads.example^$domain=news.example", block(&format!(r#","if-top-url":{news}"#))),
+        ("||ads.example^$domain=news.example|blog.example", block(&format!(r#","if-top-url":{both}"#))),
+        ("||ads.example^$domain=~news.example", block(&format!(r#","unless-top-url":{news}"#))),
+        ("||ads.example^$domain=news.example|google.*", block(&format!(r#","if-top-url":{news}"#))),
+        ("||ads.example^$domain=news.example|", block(&format!(r#","if-top-url":{news}"#))),
+        ("||ads.example^$domain=~news.example|~", block(&format!(r#","unless-top-url":{news}"#))),
+        ("news.example##.ad", hide(&format!(r#","if-top-url":{news}"#))),
+        ("news.example,blog.example##.ad", hide(&format!(r#","if-top-url":{both}"#))),
+        ("~news.example##.ad", hide(&format!(r#","unless-top-url":{news}"#))),
+        ("news.example#@#.ad", hide(&format!(r#","unless-top-url":{news}"#))),
+        ("||ads.example^$domain=", "[]".to_string()),
+        ("||ads.example^$domain=google.*", "[]".to_string()),
+        ("||ads.example^$domain=~google.*", "[]".to_string()),
+    ] {
+        let rules: Value = serde_json::from_str(&rules).expect("JSON");
+        assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
+    }
+}
+```
+
+An exception names its sites the same way, so it undoes a block only on
+the pages it names, wherever their address names another; and a filter's
+names of both kinds (`$domain=a.com|~b.a.com`: on a.com but not on its
+b subdomain) are still refused, as WebKit takes one condition per trigger
+and its expressions can't subtract a name (none of today's lists has
+one). This fails if the exception keeps `if-domain`, or if a filter with
+names of both kinds converts.
+
+```rust
+#[test]
+fn an_exceptions_sites_are_the_top_pages_host_and_both_kinds_are_refused() {
+    let news = top("news.example");
+    let rules = format!(
+        r#"[{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?cdn\\.example","if-top-url":{news},"resource-type":["script"]}}}},{FP_DOCUMENTS}]"#
+    );
+    assert_eq!(ours(&["@@||cdn.example^$script,domain=news.example"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    for filter in ["||ads.example^$domain=a.example|~b.a.example", "a.example,~b.a.example##.ad"] {
+        assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
+    }
 }
 ```
 
@@ -801,7 +946,7 @@ fn an_exception_name_webkit_cant_read_is_dropped() {
     ];
     let differ: Vec<&str> = cases
         .iter()
-        .filter(|(filter, rules)| ours(&[filter]) != normalized(serde_json::from_str(rules).expect("expected rules are JSON")))
+        .filter(|(filter, rules)| ours(&[filter]) != expected(rules))
         .map(|(filter, _)| *filter)
         .collect();
     assert!(differ.is_empty(), "these give other rules than shown: {differ:?}");
@@ -907,7 +1052,7 @@ fn an_exception_name_idna_refuses_is_dropped() {
         .iter()
         .map(|(filter, _)| (*filter, ours(&[filter])))
         .zip(cases.iter())
-        .filter(|((_, got), (_, rules))| *got != normalized(serde_json::from_str(rules).expect("expected rules are JSON")))
+        .filter(|((_, got), (_, rules))| *got != expected(rules))
         .map(|(got, _)| got)
         .collect();
     assert!(differ.is_empty(), "these give other rules than shown: {differ:?}");
@@ -1017,7 +1162,6 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"news.example##^script:has-text(ad)"#, r#"[]"#),
     (r#"||ads.example^$badfilter"#, r#"[]"#),
     (r#"||a.example^$domain=x.example,domain=y.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?a\\.example","if-domain":["*x.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"||a.example^$domain="#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?a\\.example","if-domain":["*"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=a..b"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*a..b"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"|ws://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"|http://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
@@ -1120,7 +1264,7 @@ fn exceptions_come_after_the_rules_they_undo() {
     );
     assert_eq!(
         ours(&["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"]),
-        normalized(serde_json::from_str(&rules).expect("JSON")),
+        expected(&rules),
     );
 }
 ```
@@ -1136,7 +1280,7 @@ fn a_page_exception_comes_after_element_hiding() {
     let rules = format!(
         r#"[{FP_DOCUMENTS},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example","resource-type":["document"]}}}}]"#
     );
-    assert_eq!(ours(&["@@||news.example^$document\n##.ad"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    assert_eq!(ours(&["@@||news.example^$document\n##.ad"]), expected(&rules));
 }
 ```
 
@@ -1229,10 +1373,13 @@ gives:
   with an entity among its sites (`google.*`), and one with sites of both
   kinds (`a.com|~b.a.com`);
   the rules they give, one each, and two for one with frames
-  (`subdocument`, `frame`) but no party, as a filter for frames is split,
-  or with sites and a type besides pop-ups and documents, whose other
-  types keep the page's sites; and those of their rules with the
-  opener's sites, one for each with `domain=` names;
+  (`subdocument`, `frame`) but no party, as a filter for frames is split;
+  and those of their rules with the opener's sites, those of each with
+  `domain=` names;
+- `sites_dropped`: the network filters but pop-ups (which Brave refuses)
+  whose "only on" names are all ones that can't be a host (an entity,
+  `name.*`, or empty) or with an entity among their `~` names, whose rules
+  ours refuses (Q46);
 - `unreadable_only_on`: the "only on" names that are unreadable: a
   network filter's `domain=` names without `~` and a hiding filter's sites
   without `~`, as Brave's rules write them in `if-domain` (`*` first for a
@@ -1254,6 +1401,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 struct FromText {
     documents: (usize, usize),
     popups: (usize, usize, usize),
+    sites_dropped: usize,
     unreadable_only_on: BTreeSet<String>,
     unreadable_exceptions: BTreeSet<String>,
 }
@@ -1310,6 +1458,14 @@ fn from_text(list: &str) -> FromText {
                         set.insert(format!("*{}", name.to_lowercase()));
                     }
                 }
+                let only_on: Vec<&str> = domains.iter().filter(|d| !d.starts_with(['~', '/'])).copied().collect();
+                let no_host = |d: &&str| d.is_empty() || d.contains('*');
+                if !options.contains(&"popup")
+                    && ((!only_on.is_empty() && only_on.iter().all(no_host))
+                        || domains.iter().any(|d| d.starts_with('~') && d.contains('*')))
+                {
+                    t.sites_dropped += 1;
+                }
                 if options.contains(&"document") || options.contains(&"doc") {
                     if types.iter().all(|&o| o == "document" || o == "doc") {
                         if exception {
@@ -1323,10 +1479,10 @@ fn from_text(list: &str) -> FromText {
                 let both = domains.iter().any(|d| d.starts_with('~')) && domains.iter().any(|d| !d.starts_with('~') && !d.starts_with('/'));
                 if options.contains(&"popup") && !entity && !both {
                     let split = (named("subdocument") || named("frame")) && !PARTY_OPTIONS.iter().any(|p| named(p));
-                    let other_types = types.iter().any(|&o| !matches!(o, "popup" | "document" | "doc"));
+                    let rules = 1 + usize::from(split);
                     t.popups.0 += 1;
-                    t.popups.1 += 1 + usize::from(split || (sites && other_types) || (sites && named("document")));
-                    t.popups.2 += usize::from(sites);
+                    t.popups.1 += rules;
+                    t.popups.2 += if sites { rules } else { 0 };
                 }
             }
         }
@@ -1523,6 +1679,10 @@ fn the_current_lists_convert_as_brave_does() {
             .collect();
         let trimmed_names: BTreeSet<String> = trimmed.iter().flat_map(|(_, n)| n.iter().cloned()).collect();
         assert_eq!(trimmed_names, text.unreadable_exceptions, "{name}: the names trimmed from Brave's rules as unreadable by WebKit (left) aren't the exception names the list's text has (right)");
+        let before = brave.len();
+        let sites = brave.iter().filter(|r| r["trigger"].get("if-domain").is_some() || r["trigger"].get("unless-domain").is_some()).count();
+        let mut brave: Vec<Value> = brave.into_iter().filter_map(as_top_sites).collect();
+        let sites_dropped = before - brave.len();
         let hiding = brave_hiding(&mut brave);
         let documents = brave_documents(&mut brave);
         assert_eq!(documents, text.documents, "{name}: Brave's rules for the page itself, (blocks, exceptions) (left), aren't the list's $document filters (right)");
@@ -1534,6 +1694,8 @@ fn the_current_lists_convert_as_brave_does() {
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
         assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
+        let our_sites = ours.iter().filter(|r| r["trigger"].get("if-top-url").is_some() || r["trigger"].get("unless-top-url").is_some()).count();
+        assert_eq!((sites - sites_dropped, sites_dropped), (our_sites, text.sites_dropped), "{name}: Brave's rules with sites rewritten as the top page's host, and those dropped (left), aren't as many as ours with sites and the list's filters whose sites can't be a host (right)");
         let our_hiding = ours.iter().filter(|r| r["action"]["type"] == "css-display-none").count();
         assert_eq!(hiding, our_hiding, "{name}: Brave's element hiding rules moved (left) aren't as many as ours (right)");
         let our_separators = ours.iter().filter(|r| r["trigger"]["url-filter"].as_str().is_some_and(|f| f.contains(SEPARATOR))).count();
@@ -1543,8 +1705,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups",
-                 ours.len(), dropped.len(), separators, trimmed.len(), documents, popups);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups);
     }
 }
 ```
