@@ -1837,6 +1837,22 @@ def site_page(tag):
             f".then(() => fetch({json.dumps('/report/site-settled' + q)}, {{ keepalive: true }}));</script>")
 
 
+# The converter-skips audit, part B (block lists' types): a page that sends
+# a beacon (navigator.sendBeacon, a POST) to an address a `$ping` filter
+# names and to one no filter names (scenario blocklists-types), each
+# carrying the page's tag (/types-page?tag=T), then reports
+# /report/types-sent?tag=T&lb=&ub= (what sendBeacon returned for each: false
+# if the browser refused to send it).
+def types_page(tag):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    return ("<!doctype html><title>types page</title><body>types page<script>"
+            f"const q = {json.dumps(q)};"
+            "const lb = navigator.sendBeacon('/sub/ub-beacon-listed.txt' + q, 'x');"
+            "const ub = navigator.sendBeacon('/sub/ub-beacon-unlisted.txt' + q, 'x');"
+            "fetch('/report/types-sent' + q + '&lb=' + lb + '&ub=' + ub, { keepalive: true });</script>")
+
+
 # M5 (block lists' element hiding): a page with elements that the stand-in
 # lists' hiding filters name (scenarios blocklists-hiding and the ones after
 # it): #ub-hide-g (a generic filter), .ub-hide-s (a filter for one site),
@@ -2105,6 +2121,10 @@ def make_handler(port):
                 qs = parse_qs(urlsplit(self.path).query)
                 self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0],
                                                        int(qs.get("every", ["100"])[0])).encode())
+                return
+            if path == "/types-page":
+                from urllib.parse import parse_qs, urlsplit
+                self._send(200, "text/html", types_page(parse_qs(urlsplit(self.path).query).get("tag", [""])[0]).encode())
                 return
             if path == "/site-page":
                 from urllib.parse import parse_qs, urlsplit

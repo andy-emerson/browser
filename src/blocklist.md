@@ -151,6 +151,10 @@ What we changed, and why:
   hides it on every other site where none does (the other 35). Here it has
   no rule: its sites are taken out of the hiding filters of its selector,
   in every list given; see `cosmetic_rule`.
+- **Types Brave writes no name for** (the converter-skips audit, part B).
+  Brave's converter drops `$ping` (`$beacon`) beside other types, and
+  refuses a filter with only it (EasyPrivacy has 56 such of 20 Nov 2026);
+  WebKit names it `other`; see `CbResourceType` and `resource_types`.
 - **A filter's sites are the top page's host** (Q46). Brave writes a
   filter's sites (`$domain=`, `site##`) as `if-domain` and
   `unless-domain`, which WebKit matches against a `scheme://name` written
@@ -1580,7 +1584,12 @@ them in, so every rule's `resource-type` array is sorted. `popup` is a
 window a page opens with `window.open`, checked before WebKit asks for
 the window (Q6). A link that opens a new window (`target=_blank`) isn't
 one: a `["popup"]` block doesn't stop it (reproduced in Q6's review).
-WebKit's `svg-document` isn't produced by any filter.
+`other` is WebKit's loads of no other type, pings and CSP reports
+(`readResourceType` in WebKitGTK 2.52.6 and Safari 16.0); a `sendBeacon`
+and an `<a ping>` are typed so in both (`toResourceType`: Beacon and Ping
+are Other), so `$ping` (`$beacon`) is `other`, as are favicons and
+manifests (the converter-skips audit, part B; Brave writes no type for
+it). WebKit's `svg-document` isn't produced by any filter.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -1590,6 +1599,7 @@ pub enum CbResourceType {
     Font,
     Image,
     Media,
+    Other,
     Popup,
     Raw,
     Script,
@@ -1668,7 +1678,7 @@ enum Unconvertible {
     // its expressions can't take a name away.
     UnlessAndIfDomainTogetherUnsupported,
     // Only content types WebKit has no name for (`$object`, `$other`,
-    // `$ping`, `$websocket`).
+    // `$websocket`).
     NoSupportedNetworkOptions,
     // Only AdGuard's regular expressions as sites (an entity, `google.*`,
     // is written as a site: see `top_sites`).
@@ -2015,7 +2025,7 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
-with only those is refused. A filter for the page itself is for documents
+with only those is refused. `$ping` is `other` (see `CbResourceType`). A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
 names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
@@ -2033,7 +2043,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
         (M::FROM_MEDIA, Some(CbResourceType::Media)),
         (M::FROM_OBJECT, None),
         (M::FROM_OTHER, None),
-        (M::FROM_PING, None),
+        (M::FROM_PING, Some(CbResourceType::Other)),
         (M::FROM_SCRIPT, Some(CbResourceType::Script)),
         (M::FROM_STYLESHEET, Some(CbResourceType::StyleSheet)),
         (M::FROM_SUBDOCUMENT, Some(CbResourceType::Document)),

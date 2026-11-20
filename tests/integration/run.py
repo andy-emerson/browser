@@ -15102,6 +15102,54 @@ def scenario_blocklists_generichide():
         no_real_requests(real, label)
 
 
+# The converter-skips audit, part B: types Brave writes no name for. The
+# stand-in EasyPrivacy adds a `$ping` filter (server.py's /types-page sends
+# a beacon to its address, and one to an address no filter names).
+TYPE_FILTERS = "/ub-beacon-listed.$ping\n"
+
+
+def scenario_blocklists_types():
+    """The converter-skips audit, part B: a `$ping` filter blocks a beacon
+    (WebKit's `other` type; Brave's converter refused a filter with only
+    `$ping`). The stand-in EasyPrivacy adds TYPE_FILTERS. Untrusted (the
+    switch at launch), once the lists are installed, a page on public.test
+    (server.py's /types-page) sends a beacon to the listed address and one
+    to an unlisted one, and reports what sendBeacon returned for each: the
+    listed one is refused (false) and never reaches the server; the
+    unlisted one is sent (true) and does (the control)."""
+    reset_server_log()
+    label = "blocklists-types"
+    name = f"blt-{time.time_ns()}"
+    write_lists(name, easyprivacy=EASYPRIVACY + TYPE_FILTERS)
+    data = WORK / f"blocklists-types-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    tag = f"t-{name}"
+    s = {}
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            msg = handled(st, "bar", {"type": "navigate", "input": f"{PUBLIC_ORIGIN}/types-page?tag={tag}"})
+            if not msg:
+                return
+            s["report"] = wait_server(lambda p: p.startswith(f"/report/types-sent?tag={tag}&"), "the types page to report",
+                                      after=msg["t"])
+            s["unlisted"] = wait_server(lambda p: p == f"/sub/ub-beacon-unlisted.txt?tag={tag}",
+                                        "the unlisted beacon to reach the server", after=msg["t"])
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        from urllib.parse import parse_qs, urlsplit
+        got = [e["path"] for e in server_log()]
+        report = next((parse_qs(urlsplit(p).query) for p in got if p.startswith(f"/report/types-sent?tag={tag}&")), {})
+        check(f"{label}: the rules converted from the lists, with a $ping filter, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        check(f"{label}: the beacon to the address the $ping filter names is refused and never reaches the server",
+              report.get("lb") == ["false"] and f"/sub/ub-beacon-listed.txt?tag={tag}" not in got, (report, got[-6:]))
+        check(f"{label}: control: the beacon to an unlisted address is sent and reaches the server",
+              report.get("ub") == ["true"] and bool(s.get("unlisted")), report)
+        no_real_requests(real, label)
+
+
 # The converter-skips audit, part B: an entity (`name.*`) is the site under
 # any suffix. The stand-in EasyList adds a hiding filter for other.*.
 ENTITY_FILTER = "other.*##.ub-hide-e\n"
@@ -17024,6 +17072,7 @@ SCENARIOS = {
     "blocklists-unhide": scenario_blocklists_unhide,
     "blocklists-generichide": scenario_blocklists_generichide,
     "blocklists-entity": scenario_blocklists_entity,
+    "blocklists-types": scenario_blocklists_types,
     "blocklists-sites": scenario_blocklists_sites,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,

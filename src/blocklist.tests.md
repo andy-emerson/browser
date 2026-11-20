@@ -257,6 +257,43 @@ fn a_filter_that_can_match_nothing_is_skipped() {
 A filter that names only the top-level document still matches something,
 so it isn't one of these: it converts, as the next section says.
 
+## Types Brave writes no name for
+
+Brave's converter writes no type for `$ping` (`$beacon`), `$other`,
+`$websocket` and `$object`: it drops them beside other types, and refuses a
+filter with only those. WebKit names all but `$object` (WebKitGTK 2.52.6
+and Safari 16.0's `readResourceType`): `$ping` is its `other` (Other, Ping
+and CSP reports; a `sendBeacon` is typed Other in both, the audit's L2).
+Ours writes those names, and so a negated type's "every other type"
+(`$~stylesheet`) includes them too. This fails if any of these gives other
+rules than shown.
+
+```rust
+fn typed(url: &str, types: &str) -> String {
+    format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{url}","resource-type":[{types}]}}}}"#)
+}
+
+fn frames_3p(url: &str) -> String {
+    format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{url}","resource-type":["document"],"load-type":["third-party"]}}}}"#)
+}
+
+#[test]
+fn types_brave_writes_no_name_for() {
+    let ads = r"^[^:]+:(//)?([^/]+\\.)?ads\\.example";
+    for (filter, rules) in [
+        ("||ads.example^$ping", vec![typed(ads, r#""other""#)]),
+        ("||ads.example^$beacon", vec![typed(ads, r#""other""#)]),
+        ("||ads.example^$ping,image", vec![typed(ads, r#""image","other""#)]),
+        ("-ad-manager/$~stylesheet", vec![typed("-ad-manager/", r#""font","image","media","other","raw","script""#), frames_3p("-ad-manager/")]),
+        ("-banner-$~script,~image", vec![typed("-banner-", r#""font","media","other","raw","style-sheet""#), frames_3p("-banner-")]),
+        ("||ads.example^$image,~script", vec![typed(ads, r#""font","image","media","other","raw","style-sheet""#), frames_3p(ads)]),
+    ] {
+        let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
+        assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
+    }
+}
+```
+
 ## A filter for the page itself
 
 `$document` means the page itself: `||host^$document` keeps the user off
@@ -1539,9 +1576,9 @@ EasyPrivacy, and the kinds the converter skips:
   negated types (which split into a rule for the other types and a
   third-party document rule), a type with a negated one (`$image,~script`:
   every type but the negated one, as a negated type alone gives, not just
-  the one named), `$subdocument` and `$frame`, `$all`, and the
-  types WebKit has no name for (`$websocket`, `$object`, `$ping`;
-  skipped). (`$document` is ours, not Brave's: see "A filter for the page
+  the one named, is ours now: see "Types Brave writes no name for"),
+  `$subdocument` and `$frame`, `$all`, and the types Brave has no name
+  for (`$websocket`, `$object`; skipped; `$ping` is ours, see the same). (`$document` is ours, not Brave's: see "A filter for the page
   itself"; so is `$popup`, which Brave refuses: see "A filter for
   pop-ups".)
 - **Regular-expression filters** (`/.../`), which are skipped, as Brave
@@ -1584,12 +1621,10 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"||bücher.example^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?xn--bcher-kva\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example/script.js$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/script\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example/pic$image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/pic","resource-type":["image"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"-ad-manager/$~stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"-ad-manager/","resource-type":["font","image","media","raw","script"]}},{"action":{"type":"block"},"trigger":{"url-filter":"-ad-manager/","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"&subaffid=%$subdocument,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"&subaffid=%","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$xmlhttprequest,font,media,stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["font","media","raw","style-sheet"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$websocket"#, r#"[]"#),
     (r#"||ads.example^$object"#, r#"[]"#),
-    (r#"||ads.example^$ping"#, r#"[]"#),
     (r#"||ads.example^$all"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$important"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$redirect=noopjs"#, r#"[]"#),
@@ -1630,12 +1665,10 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"@@||example.com^$elemhide"#, r#"[]"#),
     (r#"||example.com^$3p,image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com","resource-type":["image"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||Example.COM/Path^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com/path"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"-banner-$~script,~image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"-banner-","resource-type":["font","media","raw","style-sheet"]}},{"action":{"type":"block"},"trigger":{"url-filter":"-banner-","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example/$script,subdocument"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["script"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$frame,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$method=put"#, r#"[]"#),
     (r#"/ad#x$image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad#x","resource-type":["image"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"||ads.example^$image,~script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["raw","font","image","style-sheet","media"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"/re/,example.com##.ad"#, r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["example.com"]}}]"#),
 ];
 ```
@@ -1848,6 +1881,13 @@ gives:
   whose "only on" names are all ones that can't be a host (empty, or with a
   `*` that isn't an entity's `name.*`) or with such a `*` among their `~`
   names, whose rules ours refuses (Q46);
+- `new_types`: the network filters, but those both converters refuse
+  (pop-ups, `$~document`, `$generichide`, `$redirect` and the like), whose types, as
+  ours reads them (those named; every network type if one is negated or
+  none is a network type, less the negated ones), include one ours writes
+  and Brave doesn't (`NEW_TYPES`), (those with only such types and those
+  without, which Brave names; `$object`, which neither names, is left
+  out);
 - `entity_hides`: the hiding filters (not exceptions) with an entity among
   their sites, (those with nothing else, which Brave refuses, those with
   hosts too, whose entities Brave drops);
@@ -1872,10 +1912,15 @@ const TYPE_OPTIONS: &[&str] = &[
     "document", "doc",
 ];
 
+// The type options (canonical names) ours writes a WebKit type for and
+// Brave doesn't (see "Types Brave writes no name for").
+const NEW_TYPES: &[&str] = &["ping"];
+
 const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "strict3p", "strict1p"];
 
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
+    new_types: (usize, usize),
     generic_hides: usize,
     entity_hides: (usize, usize),
     unhides: Vec<(Vec<String>, String)>,
@@ -1991,6 +2036,41 @@ fn from_text(list: &str) -> FromText {
                     let frames = named("subdocument") || named("frame") || (negated && !named("subdocument") && !named("frame"));
                     let several = positive.iter().filter(|o| !unnamed(o)).count() > 1 || negated;
                     t.separators += 1 + usize::from(frames && several && !PARTY_OPTIONS.iter().any(|p| named(p)));
+                }
+                let ours_only = |o: &str| NEW_TYPES.contains(&o);
+                let named_by_brave = |o: &str| TYPE_OPTIONS.contains(&o) && !unnamed(o) && o != "all";
+                let refused_by_both = named("popup")
+                    || options.iter().any(|o| *o == "~document" || *o == "~doc")
+                    || named("generichide")
+                    || named("ghide")
+                    || options.iter().any(|o| refused.contains(&o.split('=').next().unwrap_or("").trim_start_matches('~')));
+                if !refused_by_both && (!positive.is_empty() || negated) && !named("all") {
+                    fn canonical(o: &str) -> &str {
+                        match o {
+                            "css" => "stylesheet",
+                            "xhr" => "xmlhttprequest",
+                            "frame" => "subdocument",
+                            "beacon" => "ping",
+                            "object-subrequest" => "object",
+                            "doc" => "document",
+                            other => other,
+                        }
+                    }
+                    let network = ["script", "image", "stylesheet", "object", "xmlhttprequest", "subdocument", "ping", "websocket", "font", "media", "other"];
+                    let mut set: BTreeSet<&str> = positive.iter().map(|o| canonical(o)).collect();
+                    if negated || !set.iter().any(|o| network.contains(o)) && !set.contains("popup") && !set.contains("document") {
+                        set.extend(network);
+                    }
+                    for o in options.iter().filter_map(|o| o.strip_prefix('~')).filter(|o| TYPE_OPTIONS.contains(o)) {
+                        set.remove(canonical(o));
+                    }
+                    if set.iter().any(|o| ours_only(o)) {
+                        if set.iter().any(|o| named_by_brave(o)) {
+                            t.new_types.1 += 1;
+                        } else {
+                            t.new_types.0 += 1;
+                        }
+                    }
                 }
                 let only_on: Vec<&str> = domains.iter().filter(|d| !d.starts_with(['~', '/'])).copied().collect();
                 let star = |d: &str| d.contains('*') && !(d.ends_with(".*") && d.len() > 2 && !d[..d.len() - 2].contains('*'));
@@ -2411,6 +2491,35 @@ fn our_entities(ours: &mut Vec<Value>) -> (usize, usize) {
 }
 ```
 
+`our_types` takes out of our network rules the types Brave's converter
+doesn't write ("Types Brave writes no name for": `other`), and the rules
+left with none, which Brave refuses. It gives how many it took out and
+how many it trimmed, which are checked against the text's (`new_types`).
+
+```rust
+fn our_types(ours: &mut Vec<Value>) -> (usize, usize) {
+    let (mut dropped, mut trimmed) = (0, 0);
+    ours.retain_mut(|r| {
+        if r["action"]["type"] == "css-display-none" {
+            return true;
+        }
+        let Some(Value::Array(types)) = r["trigger"].get_mut("resource-type") else { return true };
+        let before = types.len();
+        types.retain(|t| t != "other");
+        if types.len() == before {
+            return true;
+        }
+        if types.is_empty() {
+            dropped += 1;
+            return false;
+        }
+        trimmed += 1;
+        true
+    });
+    (dropped, trimmed)
+}
+```
+
 `trim_exceptions` drops the exception names WebKit can't read from a rule
 of Brave's, and the whole `unless-domain` if none is left. It gives the
 names it dropped.
@@ -2491,6 +2600,8 @@ fn the_current_lists_convert_as_brave_does() {
         assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
+        let types = our_types(&mut ours);
+        assert_eq!(types, text.new_types, "{name}: our rules with types Brave writes no name for, taken out (only those) and trimmed (beside others) (left), aren't the list's filters with such types (right)");
         assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
         let our_sites = ours.iter().filter(|r| r["trigger"].get("if-top-url").is_some() || r["trigger"].get("unless-top-url").is_some()).count();
         assert_eq!((sites - sites_dropped, sites_dropped), (our_sites, text.sites_dropped), "{name}: Brave's rules with sites rewritten as the top page's host, and those dropped (left), aren't as many as ours with sites and the list's filters whose sites can't be a host (right)");
@@ -2510,8 +2621,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed)",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed)",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types);
     }
 }
 ```
@@ -2671,7 +2782,7 @@ fn lost_parts(line: &str) -> Vec<&'static str> {
     for o in options.split(',') {
         let (name, value) = o.split_once('=').unwrap_or((o, ""));
         match name {
-            "object" | "object-subrequest" | "other" | "ping" | "beacon" | "websocket" => {
+            "object" | "object-subrequest" | "other" | "websocket" => {
                 lost.push("a type WebKit has no name for")
             }
             "important" => lost.push("$important (no priority in WebKit's rules)"),
