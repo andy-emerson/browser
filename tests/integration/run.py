@@ -11858,6 +11858,17 @@ def scenario_own_anchoring():
        calls, or plain markup: /anchor-reopen), the still click after a
        swap is stopped.
 
+    Review round 3 of T3:
+    16. everything inside a wrapper that clips but that the user can't
+       scroll (overflow: hidden; overflow-x: hidden, whose overflow-y is
+       then auto with nothing to scroll; overflow: clip), the page
+       scrolled: a block inserted at the top of the wrapper, above the
+       reading position, keeps the reading position; a link under the
+       pointer, a block inserted above it inside the wrapper, stays under
+       the pointer; and a real scrolling panel inside such a wrapper still
+       scrolls itself, not the page, for a change inside it, and is not
+       the page's reading anchor's either.
+
     The breakage each catches: ours holding plain text under the pointer
     (2's and 6's text runs, 8's plain kinds: M4's script does); ours doing
     nothing without something under the pointer (2's margin run and 3: M4's
@@ -11867,7 +11878,8 @@ def scenario_own_anchoring():
     run); a record that lets go when its element is removed, instead of
     re-finding from the point (4: the link moves 300 px down); the guard
     loosened by the re-finding (4's still clicks); the script made visible
-    to the page (7)."""
+    to the page (7); a box the user can't scroll taken for a scroller, so
+    that what is inside it is anchored to it and not held (16)."""
     # 1. Pointer anchoring.
     start = len(results)
     got = anchor_run("ask-insert", extra="&kind=link")
@@ -12042,6 +12054,31 @@ def scenario_own_anchoring():
               "reach none of the page's handlers (its first click report is the second click's, at the moved spot, "
               "counting one of each, no contextmenu)", moved and clicked.get("n") == "1" and clicked.get("downs") == "1"
               and clicked.get("pdowns") == "1" and clicked.get("ups") == "1" and clicked.get("ctx") == "0", clicked)
+
+    # 16. A box that clips but can't be scrolled by the user is no
+    # scroller for anchoring: what is inside it is held as if the box
+    # weren't there. Round 2 took any overflow but visible and clip
+    # (overflow-y hidden, or the auto that overflow-x: hidden makes) for a
+    # scrolling panel, and so held nothing inside such a wrapper.
+    for wrap, what in (("hidden", "overflow: hidden"), ("x-hidden", "overflow-x: hidden"),
+                       ("clip", "overflow: clip")):
+        reading_held(f"inside a wrapper with {what}, page scrolled, insert at the wrapper's top, above the view",
+                     anchor_run("ask-insert-top", pointer="bar", click=False, extra=f"&wrap={wrap}" + DOWN_Q),
+                     on_page=False)
+        anchored(f"a link under the pointer inside a wrapper with {what}, insert above it",
+                 anchor_run("ask-insert", extra=f"&kind=link&wrap={wrap}"))
+    # A real scrolling panel inside such a wrapper still is one.
+    anchored("in a panel inside a wrapper with overflow: hidden, insert inside the panel",
+             anchor_run("ask-insert-in", shape="panel", extra="&wrap=hidden"), scroller="pt")
+    got = anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False,
+                     extra="&wrap=x-hidden&down=1000&scroll=1250")
+    ready, settled = got.get("ready"), got.get("settled")
+    check("anchoring, a scrolling panel inside a wrapper with overflow-x: hidden at the top of the view, a block "
+          "inserted inside it: control: the page was scrolled to 1250, the panel at 0",
+          ready is not None and near(num(ready, "sy"), 1250) and near(num(ready, "pt"), 0), ready)
+    check("anchoring, a scrolling panel inside a wrapper with overflow-x: hidden at the top of the view, a block "
+          "inserted inside it: the page doesn't scroll", settled is not None and near(num(settled, "sy"), 1250),
+          (ready, settled))
 
 # ------------------------------------------- M4, T10: the block lists
 #

@@ -328,6 +328,17 @@
   // candidate inside a panel stands for the panel, which a change inside
   // it doesn't move.
   //
+  // A scroller, here and for the pointer's anchor (below), is the page,
+  // or an element the user can scroll up and down: its overflow-y auto,
+  // scroll or overlay, with more content than it shows on that axis. The
+  // spec's scroll container also takes in overflow hidden, and an
+  // overflow-y of auto with nothing to scroll; on real pages those are
+  // mostly wrappers that only clip (overflow: hidden, or overflow-x:
+  // hidden, which makes overflow-y auto), and taking them for panels
+  // anchored everything inside them to the wrapper, so nothing in them
+  // was held (review round 3 of M5 T3). What the user can't scroll, the
+  // page's scroll holds.
+  //
   // Simplified from the spec, each because nothing here needs more:
   //   - Only the page anchors what is read in it. A panel has no anchor of
   //     its own; something clickable in one still stays still by pointer
@@ -349,7 +360,8 @@
   //   - The page's scroll is taken on the block axis only (y).
   const excluded = (s) => s.display === 'none' || s.position === 'fixed' || s.position === 'sticky'
     || s.overflowAnchor === 'none';
-  const scrollBox = (s) => !['visible', 'clip'].includes(s.overflowX) || !['visible', 'clip'].includes(s.overflowY);
+  const scrollable = (el, s = getComputedStyle(el)) => ['auto', 'scroll', 'overlay'].includes(s.overflowY)
+    && el.scrollHeight > el.clientHeight;
   const isPage = (el) => el === document.body || el === document.documentElement;
   // What the element stands for as the page's anchor: [itself, or the
   // outermost scrolling element it is in, null]; or, if it is in
@@ -360,7 +372,7 @@
     for (let up = el; up && !isPage(up); up = up.parentElement) {
       const s = getComputedStyle(up);
       if (excluded(s)) out = up;
-      else if (up !== el && scrollBox(s)) c = up;
+      else if (up !== el && scrollable(up, s)) c = up;
     }
     return out ? [null, out] : [c, null];
   };
@@ -404,7 +416,7 @@
     let c = null;
     let i = 0;
     while (c === null && i < downs.length && downs[i] < window.innerHeight) c = probe(downs[i++], null, acrosses);
-    while (c !== null && c.firstElementChild && c.getBoundingClientRect().top < 0 && !scrollBox(getComputedStyle(c))
+    while (c !== null && c.firstElementChild && c.getBoundingClientRect().top < 0 && !scrollable(c)
       && i < downs.length && downs[i] < window.innerHeight) c = probe(downs[i++], c, [0.5]) || c;
     return c;
   };
@@ -413,18 +425,17 @@
   // the pointer's: one for each scrolling element around it, innermost
   // first, then one for the page, so that whichever changed, a panel or
   // the page above it, the thing stays still. For the one being read:
-  // the page's only. Each place is a scroller (an element, or null for
-  // the page), the child of it that holds the anchor (the anchor itself,
+  // the page's only. Each place is a scroller (above: an element, or null
+  // for the page), the child of it that holds the anchor (the anchor itself,
   // or the next scrolling element out), and where that child sits in the
   // scroller's content. A scroll of the scroller doesn't change that; a
   // change of layout inside it, above the child, does.
   let anchor = null;
-  const scrolls = (el) => ['auto', 'scroll', 'hidden', 'overlay'].includes(getComputedStyle(el).overflowY);
   const chain = (el) => {
     const out = [];
     let child = el;
     for (let up = el.parentElement; up && !isPage(up); up = up.parentElement) {
-      if (scrolls(up)) {
+      if (scrollable(up)) {
         out.push([up, child]);
         child = up;
       }

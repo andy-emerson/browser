@@ -744,6 +744,13 @@ else ask();
 #                 pointer's spot, from another place on the screen.
 # And more parameters of the query:
 #   scroll=<N>    at load the page scrolls to N instead of to down's N.
+#   wrap=<w>      (review round 3) before the page is built (after down=),
+#                 everything in the body goes into a wrapper (#wrap) that
+#                 clips but that the user can't scroll: hidden (overflow:
+#                 hidden), x-hidden (overflow-x: hidden; its overflow-y is
+#                 then auto, with nothing to scroll) or clip (overflow:
+#                 clip); ask-insert-top then puts its block at the top of
+#                 the wrapper, not of the body;
 #   down=<N>      a spacer N px tall (#down) goes in at the top of the body
 #                 before the page is built, and at load (before anc-ready)
 #                 the page scrolls itself to N: everything is where it is in
@@ -850,7 +857,7 @@ const q = new URLSearchParams(location.search);
 const again = window.ancAgain === true;
 const mode = again ? (q.get('then') || '') : (q.get('mode') || ''), run = q.get('run') || '';
 const sfx = again ? '2' : '';
-const down = Number(q.get('down') || 0), kind = q.get('kind') || '';
+const down = Number(q.get('down') || 0), kind = q.get('kind') || '', wrap = q.get('wrap') || '';
 const scrollAt = q.get('scroll') === null ? down : Number(q.get('scroll'));
 const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
   gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
@@ -917,6 +924,9 @@ const linkFrame = () => "<body style='margin: 0'><a href='/report/anc-nav?run=" 
   + "for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu', 'click']) "
   + "document.addEventListener(t, (e) => parent.ancFrame(e.type, e), true);"
   + "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);</scr" + "ipt></body>";
+// Where ask-insert-top puts its block: at the top of the wrapper with
+// wrap=, else of the body.
+const host = () => document.getElementById('wrap') || document.body;
 const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
 const change = () => {
   if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
@@ -972,7 +982,7 @@ const change = () => {
   } else if (mode === 'ask-pagescroll') {
     window.scrollBy({ top: 300, left: 0, behavior: 'instant' });
   } else if (mode === 'ask-insert-top') {
-    document.body.insertBefore(block(), document.body.firstChild);
+    host().insertBefore(block(), host().firstChild);
   } else if (mode === 'ask-insert-into-view') {
     document.body.insertBefore(block(), document.body.firstChild);
     btn().scrollIntoView({ block: 'start' });
@@ -1095,7 +1105,19 @@ on(document, 'DOMContentLoaded', () => {
     t.innerHTML = kinds[kind].replace('NAV', '/report/anc-nav?run=' + encodeURIComponent(run));
     btn().replaceWith(t.content);
   }
-  if (down || kinds[kind]) built = dom();
+  // wrap=<w>: everything in the body goes into a wrapper (#wrap) whose
+  // overflow clips but can't be scrolled by the user: hidden (overflow:
+  // hidden), x-hidden (overflow-x: hidden, which makes its overflow-y
+  // auto, with nothing to scroll), clip (overflow: clip).
+  const wraps = { hidden: 'overflow: hidden', 'x-hidden': 'overflow-x: hidden', clip: 'overflow: clip' };
+  if (wraps[wrap]) {
+    const w = document.createElement('div');
+    w.id = 'wrap';
+    w.style.cssText = wraps[wrap];
+    while (document.body.firstChild) w.appendChild(document.body.firstChild);
+    document.body.appendChild(w);
+  }
+  if (down || kinds[kind] || wraps[wrap]) built = dom();
   // kind=margin: the pointer's spot is on the body itself.
   if (kind === 'margin') on(document, 'mouseover', (e) => {
     if (e.target === document.body || e.target === document.documentElement) over(e.clientX, e.clientY);
