@@ -14883,6 +14883,169 @@ def scenario_blocklists_document():
         no_real_requests(real, label)
 
 
+# Q6: `$popup` filters block a pop-up to their address (WebKit's "popup"
+# type), and `$document,popup` filters the page too. The stand-in EasyList
+# adds one of each, and an exception for one address of the first; and,
+# for a pop-up filter's sites, which are the opener's (Q6 round 2), a
+# `$popup,domain=` filter, a `~domain` one, and a `$popup` block with an
+# exception for pop-ups opened from public.test.
+POPUP_FILTERS = (
+    "/ub-popup-only.$popup\n/ub-docpop.$document,popup\n@@/ub-popup-only.html?ok=$popup\n"
+    "/ub-popup-from.$popup,domain=public.test\n"
+    "/ub-popup-notfrom.$popup,domain=~other.test\n"
+    "/ub-popup-exc.$popup\n@@/ub-popup-exc.$popup,domain=public.test\n"
+)
+
+
+# An opener's origin with "#" and a query to add to its address, naming a
+# site's address there (see `cases` in scenario_blocklists_popups).
+VIA_PUBLIC = "#&via=https://public.test:8443/"
+VIA_OTHER = "#&via=https://other.test:8443/"
+
+
+def scenario_blocklists_popups():
+    """Q6: `$popup` and `$document,popup` filters convert as written, and a
+    pop-up filter's sites are the opener's. The stand-in EasyList adds
+    POPUP_FILTERS. Untrusted (the switch at launch), once the lists are
+    installed:
+
+    - typing https://public.test:8443/ub-popup-only.html, which only the
+      `$popup` filter matches, loads, and the server is asked for it: the
+      filter is for pop-ups, not pages.
+    - typing https://public.test:8443/ub-docpop.html, which the
+      `$document,popup` filter matches, opens WebKit's blocked page: the
+      load fails and the server is never asked for it (as D156 blocks a
+      `$document` page).
+    - a /pair-page opener that opens a pop-up on a click, for each case in
+      `cases` below: a blocked pop-up's click runs (the page reports what
+      window.open gave), the server is never asked for its address, and no
+      new row opens before the next case's click; an opened one's address
+      is asked for and it gets a row. Blocked: from public.test to the
+      `$popup` address and to the `$document,popup` address; from
+      public.test (the named opener) to other.test's /ub-popup-from.;
+      from public.test (not the excluded opener) to other.test's
+      /ub-popup-notfrom.; from other.test to public.test's /ub-popup-exc.
+      (the exception names public.test as the opener, not the target).
+      Opened: from public.test to the address the first exception names
+      (the control); from other.test to public.test's /ub-popup-from.
+      (the named site is the target, not the opener); from other.test (the
+      excluded opener) to public.test's /ub-popup-notfrom.; from
+      public.test to other.test's /ub-popup-exc. (excepted from there).
+      And /ub-popup-from., /ub-popup-notfrom. and /ub-popup-exc. again,
+      from an opener on the other site whose own address carries the named
+      site's address in its query (`&via=https://<site>:8443/`): opened,
+      blocked, blocked, as from any other opener.
+      The blocked pop-ups' addresses are checked once every case has run,
+      so one that loaded late would be seen."""
+    reset_server_log()
+    label = "blocklists-popups"
+    name = f"blp-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + POPUP_FILTERS)
+    data = WORK / f"blocklists-popups-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    pub, oth = PUBLIC_ORIGIN, "https://other.test:8443"
+    # (tag, the opener's origin, the pop-up's address, opens, what it shows)
+    cases = [
+        ("pqo1", pub, f"{pub}/ub-popup-only.html?tag=pq1-{name}", False, "a pop-up to the $popup address"),
+        ("pqo2", pub, f"{pub}/ub-docpop.html?tag=pq2-{name}", False, "a pop-up to the $document,popup address"),
+        ("pqo3", pub, f"{pub}/ub-popup-only.html?ok=1&tag=pq3-{name}", True,
+         "control: a pop-up to the address the exception (@@...$popup) names"),
+        ("pqo4", pub, f"{oth}/ub-popup-from.html?tag=pq4-{name}", False,
+         "a pop-up from the site a $popup,domain= filter names"),
+        ("pqo5", oth, f"{pub}/ub-popup-from.html?tag=pq5-{name}", True,
+         "a pop-up to the site a $popup,domain= filter names, opened from another site"),
+        ("pqo6", pub, f"{oth}/ub-popup-notfrom.html?tag=pq6-{name}", False,
+         "a pop-up to the site a $popup,domain=~ filter excludes, opened from another site"),
+        ("pqo7", oth, f"{pub}/ub-popup-notfrom.html?tag=pq7-{name}", True,
+         "a pop-up from the site a $popup,domain=~ filter excludes"),
+        ("pqo8", oth, f"{pub}/ub-popup-exc.html?tag=pq8-{name}", False,
+         "a pop-up to the site a $popup,domain= exception names, opened from another site"),
+        ("pqo9", pub, f"{oth}/ub-popup-exc.html?tag=pq9-{name}", True,
+         "a pop-up from the site a $popup,domain= exception names"),
+        # The same three from an opener whose own address carries the named
+        # site's address in its query: WebKit's if-domain matches that as
+        # the top page's site (Q6 round 2's probe), the top-page condition
+        # doesn't.
+        ("pqo5v", oth + VIA_PUBLIC, f"{pub}/ub-popup-from.html?tag=pq5v-{name}", True,
+         "a pop-up to the site a $popup,domain= filter names, opened from another site whose address names it"),
+        ("pqo6v", pub + VIA_OTHER, f"{oth}/ub-popup-notfrom.html?tag=pq6v-{name}", False,
+         "a pop-up to the site a $popup,domain=~ filter excludes, opened from another site whose address names it"),
+        ("pqo8v", oth + VIA_PUBLIC, f"{pub}/ub-popup-exc.html?tag=pq8v-{name}", False,
+         "a pop-up to the site a $popup,domain= exception names, opened from another site whose address names it"),
+    ]
+    s = {}
+
+    def asked(url):
+        path = url.split(":8443", 1)[1]
+        return [e for e in server_log() if e["path"] == path]
+
+    def open_from(st, tag, origin, url):
+        """Opens a /pair-page opener on `origin` tagged `tag` whose click
+        opens `url`, clicks it, and waits for the page to report what
+        window.open gave. Returns (the click's time, the report's handle),
+        or None."""
+        origin, via = (origin.split("#", 1) + [""])[:2]
+        opener = pair_page_url(origin, tag, url) + via
+        t = handled(st, "bar", {"type": "navigate", "input": opener})
+        if not (t and wait_server(lambda p: p.startswith(f"/sub/ub-unlisted.png?tag={tag}&"), f"the opener {tag} to run",
+                                  after=t["t"])):
+            return None
+        wid = window_id()
+        if not wid:
+            return None
+        tc = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        rep = wait_server(lambda p: p.startswith(f"/report/pair-opened?tag={tag}&"), f"the opener {tag} to report",
+                          after=tc)
+        if not rep:
+            return None
+        handle = next((e["path"].rsplit("handle=", 1)[1] for e in server_log()
+                       if e["path"].startswith(f"/report/pair-opened?tag={tag}&") and e["t"] >= tc), None)
+        return tc, handle
+
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            s["direct popup"] = page_load_outcome(st, f"{pub}/ub-popup-only.html?tag=pd1-{name}")
+            s["direct docpop"] = page_load_outcome(st, f"{pub}/ub-docpop.html?tag=pd2-{name}")
+            for tag, origin, url, opens, _ in cases:
+                s[tag] = open_from(st, tag, origin, url)
+                if not s[tag]:
+                    return
+                if opens:
+                    path = url.split(":8443", 1)[1]
+                    s[tag + " asked"] = wait_server(lambda p: p == path, f"the pop-up {tag}'s address to be asked for",
+                                                    after=s[tag][0])
+                    s[tag + " row"] = logged(lambda e: e["event"] == "entry-opened", f"the pop-up {tag}'s row",
+                                             after=s[tag][0])
+        log = steps_run(None, drive, data_dir=data, extra=hooks)
+        opened = [(e["t"], e["detail"]["entry"]) for e in events(log) if e["event"] == "entry-opened"]
+        check(f"{label}: the rules converted from the lists, with $popup and $document,popup filters, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        check(f"{label}: a typed address only the $popup filter matches loads, and the server is asked for it",
+              s.get("direct popup") == ("loaded", True), s.get("direct popup"))
+        check(f"{label}: a typed address the $document,popup filter matches is blocked: the load fails, and the "
+              "server is never asked for it", s.get("direct docpop") == ("failed", False), s.get("direct docpop"))
+        for i, (tag, origin, url, opens, what) in enumerate(cases):
+            got = s.get(tag)
+            if opens:
+                check(f"{label}: {what} opens: the server is asked for its address, and it gets a row",
+                      bool(got) and bool(s.get(tag + " asked")) and bool(s.get(tag + " row")),
+                      (got, s.get(tag + " asked"), s.get(tag + " row")))
+            else:
+                start = got and got[0]
+                nxt = s.get(cases[i + 1][0]) if i + 1 < len(cases) else None
+                end = nxt and nxt[0]
+                rows = [x for x in opened if start and x[0] >= start and (end is None or x[0] < end)]
+                check(f"{label}: {what} never opens: the click ran, the server is never asked for the address, and "
+                      "no row opens before the next case's click",
+                      bool(got) and bool(end or i + 1 == len(cases)) and asked(url) == [] and rows == [],
+                      (got, asked(url), rows))
+        no_real_requests(real, label)
+
+
 def blocklist_load_new(st, url, tag):
     """Loads `url` (a /blocklist-page) in a new view: the bar's New makes a
     launcher, and the address typed there replaces it with a web page in
@@ -16498,6 +16661,7 @@ SCENARIOS = {
     "new-on-bar": scenario_new_on_bar,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
+    "blocklists-popups": scenario_blocklists_popups,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,
     "blocklists-failures": scenario_blocklists_failures,

@@ -3537,7 +3537,8 @@ enum Outcome {
 ```
 
 WebKit's limit on the rules in one set (its `maxRuleCount`); today's
-lists give about 131,700.
+lists give 134,652 (EasyList 78,101, EasyPrivacy 56,551, with Q6's pop-up
+rules), 15,348 under it.
 
 ```rust
 const MAX_RULES: usize = 150_000;
