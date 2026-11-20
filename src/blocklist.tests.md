@@ -1131,73 +1131,172 @@ to Brave's rules, and `brave_separators` writes each literal caret in
 Brave's expressions as the separator class ours writes (D146).
 `brave_documents` moves each of Brave's rules for the page itself (an
 empty type list, `$document`) to the end, after the first-party document
-exception, written for documents, as ours writes it (D156): EasyList has
-565 such blocks and 1 such exception today, EasyPrivacy none
-(`DOCUMENTS`). Brave's engine refuses every `$popup` filter, and ours
-converts them (Q6), so `our_popups` takes the rules of those filters out
-of ours before the comparison: each such filter's rules, as it converts on
-its own, are taken out once each, wherever they are (`POPUPS`: how many
-filters, how many rules, and how many of those have the opener's sites,
-`if-top-url` or `unless-top-url`). Today 2,973 of EasyList's 2,977 `$popup`
-filters convert, to 2,974 rules (`/earn.php?z=$popup,subdocument` is
-split, as a filter for frames is), 54 of them with the opener's sites
-(`$popup,domain=`; two more such filters are regular expressions, which
-don't convert); EasyPrivacy has none. Where ours puts
-them is checked by the tests of "A filter for pop-ups", not here.
-Today nothing is dropped, 73 of EasyList's rules and 306 of EasyPrivacy's
-have a separator rewritten (`SEPARATORS`), and two rules are trimmed:
-EasyPrivacy's `||0.0.0.0^` and `||[::]^` filters (its lines 14192 and
-14193) lose `~[::1]` and `~[::]`, which WebKit reads as classes. The test
-asserts exactly which rules are dropped and which trimmed, of what
-(`DROPPED`, `TRIMMED`), so that a check doing too much, which would change
-the same rules on both sides and still compare equal, fails here, and so
-does a list that changes them. The other filters of the
-known differences (D117, D119, D125, D129) occur in neither list. The two lists and
-Brave's rules for them are about 17 MB, too big to commit, so this test is
-ignored by `cargo test` and run by `tests/blocklists.sh`, which puts the
-lists and Brave's rules in `tests/blocklists/` (git-ignored) and runs it.
-Each list is converted on its own, as the reference was.
+exception, written for documents, as ours writes it (D156): EasyList of 20
+Nov 2026 has 556 such blocks and 1 such exception, EasyPrivacy none.
+Brave's engine refuses every `$popup` filter, and ours converts them (Q6),
+so `our_popups` takes the rules of those filters out of ours before the
+comparison: each such filter's rules, as it converts on its own, are taken
+out once each, wherever they are. On 20 Nov 2026, 2,973 of EasyList's
+2,977 `$popup` filters convert, to 2,974 rules
+(`/earn.php?z=$popup,subdocument` is split, as a filter for frames is), 54
+of them with the opener's sites (`$popup,domain=`; two more such filters
+are regular expressions, which don't convert); EasyPrivacy has none. Where
+ours puts them is checked by the tests of "A filter for pop-ups", not here.
+Today nothing is dropped, and two rules are trimmed: EasyPrivacy's
+`||0.0.0.0^` and `||[::]^` filters lose `~[::1]` and `~[::]`, which
+WebKit reads as classes. The other filters of the known differences (D117,
+D119, D125, D129) occur in neither list. The two lists and Brave's rules
+for them are about 17 MB, too big to commit, so this test is ignored by
+`cargo test` and run by `tests/blocklists.sh`, which puts the lists and
+Brave's rules in `tests/blocklists/` (git-ignored) and runs it. Each list is
+converted on its own, as the reference was.
+
+Each change made to Brave's rules before the comparison is counted, and
+the count checked against what the list's own text says it should be
+(`from_text`, below), so that a check doing too much, which would change
+the same rules on both sides and still compare equal, fails here. The
+expectations are read from the lists the test is given, so the test
+follows the lists as they change, as the browser does: it is not pinned to
+one day's lists. The text is read by its own simple reader, not by the
+converter or by the checks it tests, so that the two can't be wrong
+together.
 
 This fails if the folder is missing (naming the script), if the number of
-rules with a separator in the middle isn't that in `SEPARATORS`, if the
-number of Brave's page blocks and page exceptions isn't that in
-`DOCUMENTS`, if the number of our pop-up filters converted, or of the rules
-taken out for them, isn't that in `POPUPS` (or one of those rules isn't in
-ours), if the
-rules dropped or trimmed from Brave's for either list aren't exactly those in
-`DROPPED` and `TRIMMED` (naming both sets), or if any rule of either list
-differs, naming the first one that does. It also fails if a
-list converts to few rules, so a fixture that isn't really a list can't
-pass.
+Brave's rules with a separator in the middle isn't the number of ours with
+the separator class, if the number of Brave's page blocks and page
+exceptions isn't the number of `$document` filters the text has, if the
+number of our pop-up filters converted, of the rules taken out for them
+and of those with the opener's sites isn't what the text's pop-up filters
+give (or one of those rules isn't in ours, or a pop-up rule is left), if
+the names on the rules dropped or trimmed from Brave's for either list
+aren't the unreadable names the text has (naming both sets), or if any
+rule of either list differs, naming the first one that does. It also fails
+if a list converts to few rules, so a fixture that isn't really a list
+can't pass.
 
-The URL filters of the rules dropped from Brave's for each list today, and
-of those trimmed, with the names trimmed from each.
+### What the text says
+
+`from_text` reads a list's lines as they are written. A network filter's
+line is split at its last `$` into its pattern and its options, and an
+exception's `@@` is taken off; a cosmetic filter's sites are what comes
+before its first `#`. It knows the names of the options for types, and
+of the options for party. A site name is unreadable to WebKit if,
+lowercased, it is empty or has a `^`, `|`, `(`, `)`, `+` or `[` in it, or
+anything but ASCII (written here again, apart from
+`webkit_reads_site_name`, so that a change to that one is caught). It
+gives:
+
+- `documents`: the `$document` filters (`$document` or `$doc` named, not
+  negated, and no other type named), blocks and exceptions;
+- `popups`: the pop-up filters (`popup` named) that convert, which is
+  every one but a full regular expression (`/.../`), a `$badfilter`, one
+  with an entity among its sites (`google.*`), and one with sites of both
+  kinds (`a.com|~b.a.com`);
+  the rules they give, one each, and two for one with frames
+  (`subdocument`, `frame`) but no party, as a filter for frames is split,
+  or with sites and a type besides pop-ups and documents, whose other
+  types keep the page's sites; and those of their rules with the
+  opener's sites, one for each with `domain=` names;
+- `unreadable_only_on`: the "only on" names that are unreadable: a
+  network filter's `domain=` names without `~` and a hiding filter's sites
+  without `~`, as Brave's rules write them in `if-domain` (`*` first for a
+  network filter's);
+- `unreadable_exceptions`: likewise the names Brave writes in
+  `unless-domain`: the `~` names, without the `~`, and an un-hide's
+  (`#@#`) sites.
 
 ```rust
-const DROPPED: &[(&str, &[&str])] = &[("easylist", &[]), ("easyprivacy", &[])];
-
-const SEPARATORS: &[(&str, usize)] = &[("easylist", 73), ("easyprivacy", 306)];
-
-// (blocks, exceptions) for the page itself.
-const DOCUMENTS: &[(&str, (usize, usize))] = &[("easylist", (565, 1)), ("easyprivacy", (0, 0))];
-
-// (filters, rules, rules with the opener's sites) of ours for pop-ups,
-// which Brave's engine refuses (Q6).
-const POPUPS: &[(&str, (usize, usize, usize))] = &[("easylist", (2973, 2974, 54)), ("easyprivacy", (0, 0, 0))];
-
-// A trimmed rule: its URL filter, and the names trimmed from it.
-type Trimmed = (&'static str, &'static [&'static str]);
-
-const TRIMMED: &[(&str, &[Trimmed])] = &[
-    ("easylist", &[]),
-    (
-        "easyprivacy",
-        &[
-            (r"^[^:]+:(//)?([^/]+\.)?0\.0\.0\.0", &["*[::1]", "*[::]"]),
-            (r"^[^:]+:(//)?([^/]+\.)?\[::\]", &["*[::1]", "*[::]"]),
-        ],
-    ),
+const TYPE_OPTIONS: &[&str] = &[
+    "script", "image", "stylesheet", "css", "object", "object-subrequest", "xmlhttprequest", "xhr",
+    "subdocument", "frame", "ping", "beacon", "websocket", "font", "media", "other", "popup", "all",
+    "document", "doc",
 ];
+
+const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "strict3p", "strict1p"];
+
+#[derive(Debug, Default, PartialEq)]
+struct FromText {
+    documents: (usize, usize),
+    popups: (usize, usize, usize),
+    unreadable_only_on: BTreeSet<String>,
+    unreadable_exceptions: BTreeSet<String>,
+}
+
+fn unreadable(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.is_empty() || !name.is_ascii() || name.contains(['^', '|', '(', ')', '+', '['])
+}
+
+fn from_text(list: &str) -> FromText {
+    let mut t = FromText::default();
+    for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.contains('\0')) {
+        match detect_filter_type(line) {
+            FilterType::NotSupported => (),
+            FilterType::Cosmetic => {
+                let sharp = line.find('#').unwrap_or(0);
+                let (sites, unhide) = (&line[..sharp], line[sharp..].starts_with("#@#"));
+                for site in sites.split(',').filter(|_| !sites.is_empty()) {
+                    let (set, name) = match site.strip_prefix('~') {
+                        Some(n) => (&mut t.unreadable_exceptions, n),
+                        None if unhide => (&mut t.unreadable_exceptions, site),
+                        None => (&mut t.unreadable_only_on, site),
+                    };
+                    if !name.starts_with('/') && !name.ends_with(".*") && unreadable(name) {
+                        set.insert(name.to_lowercase());
+                    }
+                }
+            }
+            FilterType::Network => {
+                let (exception, rest) = match line.strip_prefix("@@") {
+                    Some(r) => (true, r),
+                    None => (false, line),
+                };
+                let (pattern, options): (&str, Vec<&str>) = match rest.rfind('$') {
+                    Some(i) => (&rest[..i], rest[i + 1..].split(',').collect()),
+                    None => (rest, vec![]),
+                };
+                let named = |n: &str| options.iter().any(|o| o.trim_start_matches('~') == n);
+                let types: Vec<&str> =
+                    options.iter().map(|o| o.trim_start_matches('~')).filter(|o| TYPE_OPTIONS.contains(o)).collect();
+                let regex = pattern.len() > 1 && pattern.starts_with('/') && pattern.ends_with('/');
+                let domains: Vec<&str> =
+                    options.iter().filter_map(|o| o.strip_prefix("domain=")).flat_map(|d| d.split('|')).collect();
+                let sites = domains.iter().any(|d| !d.trim_start_matches('~').starts_with('/'));
+                if named("badfilter") || regex {
+                    continue;
+                }
+                for d in &domains {
+                    let (set, name) = match d.strip_prefix('~') {
+                        Some(n) => (&mut t.unreadable_exceptions, n),
+                        None => (&mut t.unreadable_only_on, *d),
+                    };
+                    if !name.starts_with('/') && unreadable(name) {
+                        set.insert(format!("*{}", name.to_lowercase()));
+                    }
+                }
+                if options.contains(&"document") || options.contains(&"doc") {
+                    if types.iter().all(|&o| o == "document" || o == "doc") {
+                        if exception {
+                            t.documents.1 += 1;
+                        } else {
+                            t.documents.0 += 1;
+                        }
+                    }
+                }
+                let entity = domains.iter().any(|d| d.ends_with(".*"));
+                let both = domains.iter().any(|d| d.starts_with('~')) && domains.iter().any(|d| !d.starts_with('~') && !d.starts_with('/'));
+                if options.contains(&"popup") && !entity && !both {
+                    let split = (named("subdocument") || named("frame")) && !PARTY_OPTIONS.iter().any(|p| named(p));
+                    let other_types = types.iter().any(|&o| !matches!(o, "popup" | "document" | "doc"));
+                    t.popups.0 += 1;
+                    t.popups.1 += 1 + usize::from(split || (sites && other_types) || (sites && named("document")));
+                    t.popups.2 += usize::from(sites);
+                }
+            }
+        }
+    }
+    t
+}
 ```
 
 A rule of Brave's is kept if every "only on" name is one WebKit reads.
@@ -1348,18 +1447,20 @@ fn the_current_lists_convert_as_brave_does() {
                 .unwrap_or_else(|e| panic!("{name}.{ext} in {}: {e}; run tests/blocklists.sh", dir.display()))
         };
         let list = read("txt");
+        let text = from_text(&list);
         let brave: Vec<Value> = match normalized(serde_json::from_str(&read("json")).expect("Brave's rules are JSON")) {
             Value::Array(a) => a,
             other => panic!("Brave's rules for {name} aren't a list: {other}"),
         };
         let (brave, dropped): (Vec<Value>, Vec<Value>) = brave.into_iter().partition(readable_by_webkit);
-        let dropped: Vec<&str> = dropped.iter().map(|r| r["trigger"]["url-filter"].as_str().unwrap_or("")).collect();
-        let expected = DROPPED.iter().find(|(n, _)| *n == name).map(|(_, d)| d.to_vec()).unwrap_or_default();
-        assert_eq!(dropped, expected, "{name}: the rules dropped from Brave's as unreadable by WebKit (left) aren't the expected ones (right)");
+        let dropped_names: BTreeSet<String> = dropped
+            .iter()
+            .flat_map(|r| r["trigger"]["if-domain"].as_array().into_iter().flatten())
+            .filter_map(|n| n.as_str().filter(|n| !webkit_reads_site_name(n)).map(String::from))
+            .collect();
+        assert_eq!(dropped_names, text.unreadable_only_on, "{name}: the unreadable names of the rules dropped from Brave's (left) aren't those the list's text has (right)");
         let mut brave = brave;
         let separators = brave.iter_mut().map(brave_separators).filter(|&changed| changed).count();
-        let expected = SEPARATORS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c).unwrap_or(0);
-        assert_eq!(separators, expected, "{name}: the rules with a separator in the middle (left) aren't the expected number (right)");
         let trimmed: Vec<(String, Vec<String>)> = brave
             .iter_mut()
             .filter_map(|r| {
@@ -1367,15 +1468,10 @@ fn the_current_lists_convert_as_brave_does() {
                 (!names.is_empty()).then(|| (r["trigger"]["url-filter"].as_str().unwrap_or("").to_string(), names))
             })
             .collect();
-        let expected: Vec<(String, Vec<String>)> = TRIMMED
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, t)| t.iter().map(|(u, ns)| (u.to_string(), ns.iter().map(|s| s.to_string()).collect())).collect())
-            .unwrap_or_default();
-        assert_eq!(trimmed, expected, "{name}: the rules trimmed of exception names WebKit can't read (left) aren't the expected ones (right)");
+        let trimmed_names: BTreeSet<String> = trimmed.iter().flat_map(|(_, n)| n.iter().cloned()).collect();
+        assert_eq!(trimmed_names, text.unreadable_exceptions, "{name}: the names trimmed from Brave's rules as unreadable by WebKit (left) aren't the exception names the list's text has (right)");
         let documents = brave_documents(&mut brave);
-        let expected = DOCUMENTS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c).unwrap_or((0, 0));
-        assert_eq!(documents, expected, "{name}: Brave's rules for the page itself, (blocks, exceptions) (left), aren't the expected number (right)");
+        assert_eq!(documents, text.documents, "{name}: Brave's rules for the page itself, (blocks, exceptions) (left), aren't the list's $document filters (right)");
         let mut ours = match ours(&[&list]) {
             Value::Array(a) => a,
             other => panic!("our rules for {name} aren't a list: {other}"),
@@ -1383,8 +1479,9 @@ fn the_current_lists_convert_as_brave_does() {
         let all_ours = ours.len();
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
-        let expected = POPUPS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c).unwrap_or((0, 0, 0));
-        assert_eq!(popups, expected, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't the expected number (right)");
+        assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
+        let our_separators = ours.iter().filter(|r| r["trigger"]["url-filter"].as_str().is_some_and(|f| f.contains(SEPARATOR))).count();
+        assert_eq!(separators, our_separators, "{name}: Brave's rules with a separator in the middle (left) aren't as many as ours with the separator class (right)");
         assert!(brave.len() > 10_000, "{name}: only {} rules in the reference", brave.len());
         if let Some(i) = (0..ours.len().max(brave.len())).find(|&i| ours.get(i) != brave.get(i)) {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
