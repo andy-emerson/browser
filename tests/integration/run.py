@@ -14798,6 +14798,12 @@ def scenario_blocklists():
 # stand-in EasyList matches the unlisted image's name, so the same filter
 # meets both a page's own image and a top-level page.
 DOCUMENT_FILTER = "/ub-unlisted.$document\n"
+# Q5: an exception that names documents with another type, or every type,
+# undoes a page block. Each address has a page block and such an exception.
+DOCUMENT_EXCEPTIONS = (
+    "/ub-docexc-frame.$document\n@@/ub-docexc-frame.$document,subdocument\n"
+    "/ub-docexc-all.$document\n@@/ub-docexc-all.$all\n"
+)
 
 
 def page_load_outcome(st, url):
@@ -14854,11 +14860,17 @@ def scenario_blocklists_document():
       never asked for it. (Brave's conversion, undone by the first-party
       document exception after it, lets the page load.)
     - control: typing https://public.test:8443/ub-other.html, which no
-      filter matches, loads, and the server is asked for it."""
+      filter matches, loads, and the server is asked for it.
+    - Q5: the stand-in EasyList adds DOCUMENT_EXCEPTIONS too: typing
+      https://public.test:8443/ub-docexc-frame.html, which a page block
+      and a `$document,subdocument` exception match, loads, and the server
+      is asked for it; so does ub-docexc-all.html, with a `$all` exception.
+      (Before Q5 those exceptions came before the page blocks, which they
+      then didn't undo.)"""
     reset_server_log()
     label = "blocklists-document"
     name = f"bld-{time.time_ns()}"
-    write_lists(name, easylist=EASYLIST + DOCUMENT_FILTER)
+    write_lists(name, easylist=EASYLIST + DOCUMENT_FILTER + DOCUMENT_EXCEPTIONS)
     data = WORK / f"blocklists-document-{time.time_ns()}"
     hooks = {"UB_TEST_LIST_BASE": list_base(name)}
     s = {}
@@ -14870,6 +14882,8 @@ def scenario_blocklists_document():
             _, s["d1"] = blocklist_load(st, blocklist_page("public.test", "d1"), "d1")
             s["listed"] = page_load_outcome(st, f"https://public.test:8443/ub-unlisted.html?tag=d2-{name}")
             s["other"] = page_load_outcome(st, f"https://public.test:8443/ub-other.html?tag=d3-{name}")
+            s["docexc frame"] = page_load_outcome(st, f"https://public.test:8443/ub-docexc-frame.html?tag=d4-{name}")
+            s["docexc all"] = page_load_outcome(st, f"https://public.test:8443/ub-docexc-all.html?tag=d5-{name}")
         steps_run(None, drive, data_dir=data, extra=hooks)
         check(f"{label}: the rules converted from the lists, with a $document filter, are installed",
               bool(s.get("installed")), s.get("installed"))
@@ -14880,6 +14894,11 @@ def scenario_blocklists_document():
               "server is never asked for it", s.get("listed") == ("failed", False), s.get("listed"))
         check(f"{label}: control: a typed address no filter matches loads, and the server is asked for it",
               s.get("other") == ("loaded", True), s.get("other"))
+        check(f"{label}: a typed address a page block and a $document,subdocument exception match loads, and the "
+              "server is asked for it (the exception undoes the page block)",
+              s.get("docexc frame") == ("loaded", True), s.get("docexc frame"))
+        check(f"{label}: a typed address a page block and a $all exception match loads, and the server is asked "
+              "for it", s.get("docexc all") == ("loaded", True), s.get("docexc all"))
         no_real_requests(real, label)
 
 

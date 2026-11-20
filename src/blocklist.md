@@ -240,8 +240,9 @@ order:
    (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
    comes after the exception above, which would otherwise undo it;
    `$document,popup` is one of them (Q6);
-6. the page exceptions (`@@...$document`), after the page blocks they
-   undo, and the pop-up exceptions (`@@...$popup`, any exception rule
+6. the exceptions that name documents (`@@...$document`,
+   `@@...$document,subdocument`, `@@...$all`: `undoes_pages`), after the
+   page blocks they undo (Q5, ruled 2026-11-19), and the pop-up exceptions (`@@...$popup`, any exception rule
    for pop-ups), after every pop-up block, the page blocks' among them
    (Q5: an exception goes after what it undoes). A pop-up block that isn't
    a page block (`$popup`) is among the blocking rules of 1: the
@@ -303,7 +304,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
             any_network_used = true;
             for cb_rule in rules {
                 let exception = cb_rule.action.typ == CbType::IgnorePreviousRules;
-                match (exception, for_page(filter) || (exception && for_popups(&cb_rule))) {
+                match (exception, for_page(filter) || (exception && (undoes_pages(filter) || for_popups(&cb_rule)))) {
                     (true, false) => ignore_previous_rules.push(cb_rule),
                     (false, false) => other_rules.push(cb_rule),
                     (false, true) => page_blocks.push(cb_rule),
@@ -839,8 +840,10 @@ fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterEr
 A parsed network filter: its mask, whether it is a `$badfilter`, the part
 of its pattern after any hostname (`filter`), the hostname of a `||`
 filter, written as punycode, the pages it applies or doesn't apply on
-(`$domain=`), whether it has `$to=` (which isn't converted), and the line
-it was parsed from, which the conversion reads again.
+(`$domain=`), whether it has `$to=` (which isn't converted), the line
+it was parsed from, which the conversion reads again, and whether its
+options name documents (`$document`, `$all`; ours, Q5: see
+`undoes_pages`).
 
 Brave keeps the domains as sorted hashes; here they are the domains
 themselves, sorted and without repeats, which compare the same way.
@@ -855,6 +858,7 @@ struct NetworkFilter<'a> {
     has_to_option: bool,
     hostname: Option<Cow<'a, str>>,
     raw_line: &'a str,
+    names_documents: bool,
 }
 ```
 
@@ -1241,6 +1245,7 @@ impl<'a> NetworkFilter<'a> {
             has_to_option,
             hostname,
             raw_line: line,
+            names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
         })
     }
 }
@@ -1709,6 +1714,28 @@ fn for_page(v: &NetworkFilter) -> bool {
 }
 ```
 
+An exception that names documents, alone or with other types
+(`@@...$document,subdocument`, `@@...$document,script`, `@@...$all`),
+undoes the page blocks of its pages (Q5, ruled 2026-11-19: every exception
+that names documents goes after the page blocks, so it undoes them). Brave
+writes the document half of `$document` with another type as nothing (it
+has no type for the page; `$document,subdocument` is written for frames,
+which in WebKit are documents too, and placed with the other exceptions,
+before the page blocks), so the exception undid no page block. Here it is
+written for documents too, from any party, and `convert` places it with
+the page exceptions. It is one whose options name documents as written
+(`names_documents`): a plain `@@||host^` is given every type by the parser,
+the page's among them (Brave's reading of uBlock Origin's `||host^`), but
+names none, and stays with the other exceptions. EasyList of 20 Nov 2026 has three such exceptions
+beside its one `$document` exception, all `$document,subdocument`. (A
+block for documents and another type is left as Brave writes it, D156.)
+
+```rust
+fn undoes_pages(v: &NetworkFilter) -> bool {
+    v.names_documents && v.mask.contains(NetworkFilterMask::IS_EXCEPTION)
+}
+```
+
 ### Network filters as rules
 
 A network filter's pattern becomes the URL's regular expression (Brave's
@@ -1920,7 +1947,8 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
 with only those is refused. A filter for the page itself is for documents
-(`for_page`, D156); Brave gives it an empty list. A `$popup` filter is for
+(`for_page`, D156); Brave gives it an empty list. So is an exception that
+names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
 
 ```rust
@@ -1957,7 +1985,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
     if any_unsupported && types.is_empty() {
         return Err(Unconvertible::NoSupportedNetworkOptions);
     }
-    if for_page(v) {
+    if for_page(v) || undoes_pages(v) {
         types.insert(CbResourceType::Document);
     }
     Ok(Some(types))
@@ -1971,7 +1999,8 @@ filter for frames among other types and no party is split in two, as Brave
 splits it: a rule for the other types, and one for frames from third
 parties only, so that a page's own frames aren't blocked. A filter for the
 page itself (`$document,popup`) isn't split: its document is the page,
-which is blocked from any party.
+which is blocked from any party; nor is an exception that names documents
+(Q5), which undoes a page block from any party.
 
 ```rust
 fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
@@ -2028,6 +2057,7 @@ fn frame_split(v: &NetworkFilter, single_rule: CbRule) -> Vec<CbRule> {
             && resource_types.contains(&CbResourceType::Document)
             && single_rule.trigger.load_type.is_empty()
             && !for_page(v)
+            && !undoes_pages(v)
         {
             let mut non_doc_types = resource_types.clone();
             non_doc_types.remove(&CbResourceType::Document);

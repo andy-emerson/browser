@@ -357,6 +357,41 @@ fn a_document_exception_undoes_a_page_block() {
 }
 ```
 
+Every exception that names documents goes there too, so that it undoes
+the page blocks before it (Q5, ruled 2026-11-19: an exception goes after
+what it undoes): one for documents and frames (`$document,subdocument`,
+three in today's EasyList), for documents and another type
+(`$document,script`), or for every type (`$all`). Each is written for
+documents too, from any party, as a page exception is: it isn't split as a
+filter for frames is, since its document is the page. (A block for
+documents and another type is left as Brave writes it, D156.) Placed so,
+each comes after element hiding too, which it undoes on its pages, as a
+page exception does. This fails if any of them comes before a page block,
+loses the document type or its other types, or is split.
+
+```rust
+#[test]
+fn every_exception_naming_documents_comes_after_the_page_blocks() {
+    let rule = |typ: &str, host: &str, types: &str| {
+        format!(r#"{{"action":{{"type":"{typ}"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?{host}\\.example"{types}}}}}"#)
+    };
+    let doc = r#","resource-type":["document"]"#;
+    let rules = format!(
+        r#"[{FP_DOCUMENTS},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{},{},{},{},{},{}]"#,
+        rule("block", "a", doc),
+        rule("block", "b", doc),
+        rule("block", "c", doc),
+        rule("ignore-previous-rules", "a", doc),
+        rule("ignore-previous-rules", "b", r#","resource-type":["document","script"]"#),
+        rule("ignore-previous-rules", "c", ""),
+    );
+    assert_eq!(
+        ours(&["@@||a.example^$document,subdocument\n@@||b.example^$document,script\n@@||c.example^$all\n||a.example^$document\n||b.example^$document\n||c.example^$document\n##.ad"]),
+        expected(&rules),
+    );
+}
+```
+
 ## A filter for pop-ups
 
 `$popup` means a pop-up: `||host^$popup` keeps a page from opening a
@@ -1309,10 +1344,12 @@ to Brave's rules, and `brave_separators` writes each literal caret in
 Brave's expressions as the separator class ours writes (D146).
 `brave_hiding` moves Brave's element hiding to after its first-party
 document exception, where ours is (M5: before it, the hiding did nothing
-on a page's own load). `brave_documents` moves each of Brave's rules for
-the page itself (an empty type list, `$document`) to the end, after the first-party document
-exception, written for documents, as ours writes it (D156): EasyList of 20
-Nov 2026 has 556 such blocks and 1 such exception, EasyPrivacy none.
+on a page's own load). `brave_documents` moves each of Brave's blocks for the page itself (an
+empty type list, `$document`) to the end, after the first-party document
+exception, written for documents, as ours writes it (D156), and
+`brave_page_exceptions` moves the exceptions naming documents after them
+(Q5): EasyList of 20 Nov 2026 has 556 such blocks and 4 such exceptions
+(one `$document`, three `$document,subdocument`), EasyPrivacy none.
 Brave's engine refuses every `$popup` filter, and ours converts them (Q6),
 so `our_popups` takes the rules of those filters out of ours before the
 comparison: each such filter's rules, as it converts on its own, are taken
@@ -1366,8 +1403,10 @@ anything but ASCII (written here again, apart from
 `webkit_reads_site_name`, so that a change to that one is caught). It
 gives:
 
-- `documents`: the `$document` filters (`$document` or `$doc` named, not
-  negated, and no other type named), blocks and exceptions;
+- `documents`: the `$document` blocks (`$document` or `$doc` named, not
+  negated, and no other type named), and the exceptions naming documents
+  (`$document`, `$doc` or `$all` named, not negated, with any other types
+  but pop-ups);
 - `popups`: the pop-up filters (`popup` named) that convert, which is
   every one but a full regular expression (`/.../`), a `$badfilter`, one
   with an entity among its sites (`google.*`), and one with sites of both
@@ -1466,14 +1505,12 @@ fn from_text(list: &str) -> FromText {
                 {
                     t.sites_dropped += 1;
                 }
-                if options.contains(&"document") || options.contains(&"doc") {
-                    if types.iter().all(|&o| o == "document" || o == "doc") {
-                        if exception {
-                            t.documents.1 += 1;
-                        } else {
-                            t.documents.0 += 1;
-                        }
-                    }
+                let document = options.contains(&"document") || options.contains(&"doc");
+                if document && !exception && types.iter().all(|&o| o == "document" || o == "doc") {
+                    t.documents.0 += 1;
+                }
+                if exception && (document || options.contains(&"all")) && !named("popup") {
+                    t.documents.1 += 1;
                 }
                 let entity = domains.iter().any(|d| d.ends_with(".*"));
                 let both = domains.iter().any(|d| d.starts_with('~')) && domains.iter().any(|d| !d.starts_with('~') && !d.starts_with('/'));
@@ -1536,25 +1573,93 @@ fn brave_separators(rule: &mut Value) -> bool {
 }
 ```
 
-`brave_documents` takes Brave's rules with an empty `resource-type` out of
-their places and puts them at the end, the blocks and then the exceptions,
-each in list order, with `resource-type` `["document"]`. It gives the
-number of blocks and of exceptions it moved.
+`brave_documents` takes Brave's blocks with an empty `resource-type` out
+of their places and puts them at the end, in list order, with
+`resource-type` `["document"]`. It gives the number it moved.
 
 ```rust
-fn brave_documents(rules: &mut Vec<Value>) -> (usize, usize) {
-    let is_page = |r: &Value| r["trigger"]["resource-type"].as_array().is_some_and(Vec::is_empty);
-    let (mut pages, rest): (Vec<Value>, Vec<Value>) = rules.drain(..).partition(is_page);
-    for r in &mut pages {
+fn brave_documents(rules: &mut Vec<Value>) -> usize {
+    let is_page = |r: &Value| {
+        r["trigger"]["resource-type"].as_array().is_some_and(Vec::is_empty) && r["action"]["type"] == "block"
+    };
+    let (mut blocks, rest): (Vec<Value>, Vec<Value>) = rules.drain(..).partition(is_page);
+    for r in &mut blocks {
         r["trigger"]["resource-type"] = serde_json::json!(["document"]);
     }
-    let (exceptions, blocks): (Vec<Value>, Vec<Value>) =
-        pages.into_iter().partition(|r| r["action"]["type"] == "ignore-previous-rules");
-    let counts = (blocks.len(), exceptions.len());
+    let moved = blocks.len();
     *rules = rest;
     rules.extend(blocks);
-    rules.extend(exceptions);
-    counts
+    moved
+}
+```
+
+`brave_page_exceptions` does the same for the exceptions that name
+documents (Q5), after the page blocks, in list order. Each is found in
+Brave's rules as Brave writes it: a page exception (`$document` alone)
+with an empty `resource-type`, and one naming documents with other types
+as the same filter without its `$document` (or `$all`), which is how
+Brave's conversion reads it (it has no type for the page). Our converter
+gives that rule (its rules for a filter with neither option are Brave's,
+which the rest of this test checks), and it is taken out of Brave's once.
+In its place at the end goes our rule for the filter as written; that our
+rule is the right one is checked by the unit tests above, so this checks
+where the rules go and that each was found. Pop-up exceptions are left to
+`our_popups`, as Brave refuses them. Which filters are these is
+`undoes_pages`'s, and their number is checked against the list's text
+(`from_text`). It gives the number of filters it moved, and those whose
+rule it couldn't find.
+
+```rust
+fn brave_page_exceptions(list: &str, rules: &mut Vec<Value>) -> (usize, Vec<String>) {
+    let filters: Vec<NetworkFilter> = list
+        .lines()
+        .filter_map(|line| match parse_filter(line) {
+            Some(ParsedLine::Network(f)) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
+    let to_json = |r: Vec<CbRule>| -> Vec<Value> {
+        r.into_iter().map(|r| normalized(serde_json::to_value(r).expect("a rule serializes"))).collect()
+    };
+    let (mut moved, mut missing, mut count) = (vec![], vec![], 0);
+    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
+        if !undoes_pages(f) || f.mask.contains(NetworkFilterMask::FROM_POPUP) {
+            continue;
+        }
+        let Ok(ours) = network_rules(f) else { continue };
+        let ours = to_json(ours);
+        let brave: Vec<Value> = if for_page(f) {
+            ours.iter()
+                .map(|r| {
+                    let mut r = r.clone();
+                    r["trigger"]["resource-type"] = serde_json::json!([]);
+                    r
+                })
+                .collect()
+        } else {
+            let i = f.raw_line.rfind('$').unwrap_or(f.raw_line.len());
+            let kept: Vec<&str> =
+                f.raw_line[i + 1..].split(',').filter(|o| !matches!(*o, "document" | "doc" | "all")).collect();
+            let line = if kept.is_empty() { f.raw_line[..i].to_string() } else { format!("{}${}", &f.raw_line[..i], kept.join(",")) };
+            match NetworkFilter::parse(&line).ok().and_then(|g| network_rules(&g).ok()) {
+                Some(r) => to_json(r),
+                None => vec![],
+            }
+        };
+        for b in &brave {
+            match rules.iter().position(|r| r == b) {
+                Some(at) => {
+                    rules.remove(at);
+                }
+                None => missing.push(f.raw_line.to_string()),
+            }
+        }
+        count += 1;
+        moved.extend(ours);
+    }
+    rules.extend(moved);
+    (count, missing)
 }
 ```
 
@@ -1684,8 +1789,11 @@ fn the_current_lists_convert_as_brave_does() {
         let mut brave: Vec<Value> = brave.into_iter().filter_map(as_top_sites).collect();
         let sites_dropped = before - brave.len();
         let hiding = brave_hiding(&mut brave);
-        let documents = brave_documents(&mut brave);
-        assert_eq!(documents, text.documents, "{name}: Brave's rules for the page itself, (blocks, exceptions) (left), aren't the list's $document filters (right)");
+        let page_blocks = brave_documents(&mut brave);
+        let (page_exceptions, not_found) = brave_page_exceptions(&list, &mut brave);
+        assert_eq!(not_found, Vec::<String>::new(), "{name}: exceptions naming documents whose rule isn't in Brave's");
+        let documents = (page_blocks, page_exceptions);
+        assert_eq!(documents, text.documents, "{name}: Brave's rules for the page itself and the exceptions naming documents, (blocks, exceptions) (left), aren't the list's (right)");
         let mut ours = match ours(&[&list]) {
             Value::Array(a) => a,
             other => panic!("our rules for {name} aren't a list: {other}"),
