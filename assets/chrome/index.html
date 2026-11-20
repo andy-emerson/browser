@@ -106,11 +106,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   <div class="field">
     <div id="display" role="button" tabindex="0" aria-label="Address"><span class="muted"></span><span class="domain"></span><span class="tail"></span></div>
     <input id="input" type="text" aria-label="Address" spellcheck="false" autocomplete="off" autocapitalize="off" hidden>
-    <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
-    </button>
     <button id="shield" type="button" aria-label="Blocking: click to trust the web" title="Blocking: click to trust the web" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path class="outline" d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/></svg>
+    </button>
+    <!-- Last in the field, after the address and the shield, as it is
+         seen at the field's right end: the keyboard reaches it last. -->
+    <button id="notice" type="button" aria-label="No notice" title="No notice" aria-expanded="false" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/></svg>
     </button>
   </div>
 </nav>
