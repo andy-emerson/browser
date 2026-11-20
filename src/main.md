@@ -221,6 +221,8 @@ once the loop has ended, when there is no one left to tell.
 - `ui`, what the UI holds (`ui::Ui`): the navigator's rows, the pane's
   state, the divider's split and what the bar was last sent;
 - `running`, the running view of each page that has one, by page id;
+- `refusals`, the error page shown in a page's place, by page id, or in
+  the empty view's, under the empty id (D141; "Refused addresses");
 - `full_screen`, the page that is full screen, if one is (D20), and
   `may_full_screen`, the one page that may go full screen now: the shown,
   focused page, kept by `arrange`. It is shared with each page's
@@ -250,6 +252,7 @@ struct Browser {
     divider: wrapper::Divider,
     ui: ui::Ui,
     running: HashMap<String, Running>,
+    refusals: HashMap<String, ErrorPage>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     maker: Maker,
@@ -517,6 +520,7 @@ impl Browser {
             divider,
             ui,
             running: HashMap::new(),
+            refusals: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             maker,
@@ -717,6 +721,8 @@ browser ends:
   of the divider to `drag_divider`, a download's event to the downloads
   list (`download_changed`), a new page's view built to `adopt`
   (under "New pages"), and the block lists' progress to `handle_lists`.
+- An event from an error page's view (D141) is handled for the place it
+  shows in, if that view is still the one shown there (`is_error_view`).
 - An event from a page's view or shell is handled for the page its key
   names, but only if the view that sent it is still that page's running
   view (`is_current`: the page has one, and it has the key's generation).
@@ -745,6 +751,9 @@ impl Browser {
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
             Event::UserEvent(AppEvent::Step(target, message)) => return run_live_step(self, &target, message),
+            Event::UserEvent(AppEvent::View { key, event }) if self.is_error_view(&key) => {
+                self.error_view_event(&key.page, event);
+            }
             Event::UserEvent(AppEvent::View { key, event }) if self.is_current(&key) => {
                 self.handle_view(&key.page, event);
             }
@@ -813,7 +822,9 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, and the downloads list's; in a test-hooks
+the same as the last one sent, and the downloads list's; a new bar page
+has its notice panel closed (`ui::Ui::forget_bar`), so the views are
+arranged again for the bar's own height; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
 (`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
@@ -827,7 +838,12 @@ way (`toggle_downloads`): it shows in the bar's view, which is taller while
 it is open (`ui::bar_height`). Cancelling, pausing or resuming a download
 names it by the number of the id the list gave it (the message holds the
 number `ui::parse` read), and the platform does it (`wrapper::Downloads`).
-The shield's toggle goes to `toggle_trust` (see "Trust").
+The shield's toggle goes to `toggle_trust` (see "Trust"). The notice
+icon's panel (D141) opens and closes the same way as the downloads list,
+in the bar's view, made taller for it (`notice_panel`): the browser holds
+whether it is open, and the bar's page shows what it is told. While the error page shows (D141), Back
+leaves it (`leave_refusal`), and Forward, Reload and Stop, greyed in the
+bar, change nothing: the page they would act on is hidden under it.
 
 ```rust
 impl Browser {
@@ -838,6 +854,7 @@ impl Browser {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
+                self.arrange();
                 self.push_bar("");
                 self.push_downloads();
             }
@@ -847,11 +864,17 @@ impl Browser {
                 self.apply();
             }
             ChromeMessage::ToggleDownloads {} => self.toggle_downloads(),
+            ChromeMessage::NoticePanel { open } => self.notice_panel(open),
             ChromeMessage::CancelDownload { id } => self.downloads.cancel(id),
             ChromeMessage::PauseDownload { id } => self.downloads.pause(id),
             ChromeMessage::ResumeDownload { id } => self.downloads.resume(id),
             ChromeMessage::Navigate { input } => self.navigate_typed(&input),
-            ChromeMessage::Back {} => self.user_load(WebView::go_back),
+            ChromeMessage::Back {} => {
+                if !self.leave_refusal() {
+                    self.user_load(WebView::go_back);
+                }
+            }
+            ChromeMessage::Forward {} | ChromeMessage::Reload {} | ChromeMessage::Stop {} if self.shows_refusal() => {}
             ChromeMessage::Forward {} => self.user_load(WebView::go_forward),
             ChromeMessage::Reload {} => self.user_load(WebView::reload),
             ChromeMessage::Stop {} => self.stop_load(),
@@ -867,9 +890,41 @@ impl Browser {
     }
 
     fn toggle_downloads(&mut self) {
-        self.ui.downloads.toggle();
+        let panel_closed = self.ui.downloads.toggle() && self.ui.set_notice_open(false);
         self.arrange();
         self.push_downloads();
+        if panel_closed {
+            self.push_notice_panel();
+        }
+    }
+}
+```
+
+The notice panel and the downloads list take the same room in the bar's
+view, so only one is open at a time: the panel opening closes the list,
+and the list opening closes the panel (above). The bar's page asks; only
+a change is acted on: the views are arranged, and the bar's page told
+whether to show the panel (`push_notice_panel`), so the panel is drawn
+only while the bar's view has room for it.
+
+```rust
+impl Browser {
+    fn notice_panel(&mut self, open: bool) {
+        if !self.ui.set_notice_open(open) {
+            return;
+        }
+        if open && self.ui.downloads.is_open() {
+            self.ui.downloads.toggle();
+            self.push_downloads();
+        }
+        self.arrange();
+        self.push_notice_panel();
+    }
+
+    fn push_notice_panel(&self) {
+        let open = self.ui.notice_open();
+        testlog::event!("notice-panel", { "open": open });
+        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.noticePanel({open});"));
     }
 }
 ```
@@ -890,7 +945,19 @@ impl Browser {
 ```
 
 An address typed in the bar is normalized (`ui::normalize_input`) and
-checked first: an address the policy refuses never reaches a page. The
+checked first: an address the policy refuses never reaches a page, and
+the error page shows in the focused page's place, or the empty view's,
+instead (`show_refusal`, under "Refused addresses"; D141). An address
+that is taken leaves any error page there (`clear_refusal`). Text that
+isn't an address gets the error page only when typed, the user's own text
+(`navigate_user`, with `typed`): dropped, from a page or from anywhere,
+it goes behind the bar's notice icon, which names none of it, and the
+field keeps the page's address: a page's text that isn't an address never
+reaches the field or our page (M5 T9 round 2, Q40's provisional default).
+A page's text that is an address does: a `javascript:`, `data:`,
+`file:` or `blob:` address (a link or text) dragged onto the bar, refused, is shown as the
+refused address, as the URL parser writes it (control and bidi
+characters escaped), the way the error page shows any refused address. The
 navigator then says which page it goes to (`ui::Navigator::typed`): the
 focused page, or with nothing selected a new page in a new row. A web page
 that has a view loads it there. Any other page is given a new view by
@@ -901,13 +968,23 @@ page typed replaces the launcher in its row (D118).
 ```rust
 impl Browser {
     fn navigate_typed(&mut self, input: &str) {
+        self.navigate_user(input, true);
+    }
+
+    fn navigate_user(&mut self, input: &str, typed: bool) {
+        let slot = self.focused().unwrap_or_default();
         let url = match self.user_address(input) {
             Ok(url) => url,
-            Err(notice) => {
-                self.push_bar(notice);
+            Err(ui::Refused::NotAnAddress) if !typed => {
+                self.push_bar(ui::Refused::NotAnAddress.reason());
+                return;
+            }
+            Err(why) => {
+                self.show_refusal(slot, ui::refusal(input, why));
                 return;
             }
         };
+        self.clear_refusal(&slot);
         let page = self.ui.rows.typed(&url);
         if matches!(self.running.get(&page), Some(Running::Page(_))) {
             self.load_user(&page, &url);
@@ -920,21 +997,26 @@ impl Browser {
 ```
 
 A link, or a URL as text, dropped on the bar (M5 T12) opens as that
-address typed would: it goes to `navigate_typed`, with the same checks
+address typed would: it goes to `navigate_user` (as dropped), with the same checks
 and the same place, the focused row. As other browsers do: a link dropped
 on Chrome's or Firefox's address bar opens in the current tab. The bar
 took only one item, and no file (`ui::bar_drop`). A `file:`, `data:` or
 `blob:` address dragged from one of our web pages is refused first, as
-on the launcher (`refused_from_page`, D147). It is the user acting, so
-the bar's old notice goes.
+on the launcher (`refused_from_page`, D147), and the error page shows
+where a typed address's would. Text that isn't an address goes behind the
+notice icon (`navigate_user`, as dropped). It is the user acting, so the bar's old
+notice goes.
 
 ```rust
 impl Browser {
     fn bar_dropped(&mut self, item: &str, from_view: bool) {
         let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         match self.refused_from_page(item, from_view) {
-            Some(notice) => self.push_bar(notice),
-            None => self.navigate_typed(item),
+            Some(why) => {
+                let slot = self.focused().unwrap_or_default();
+                self.show_refusal(slot, ui::refusal(item, why));
+            }
+            None => self.navigate_user(item, false),
         }
     }
 }
@@ -1014,7 +1096,10 @@ the page's running one. The larger cases have steps of their own, below. A
 change of address, history or loading updates the bar, and records the
 page's address. A title
 change is recorded the same way as an address. A refusal is shown in the
-bar only if the page it came from is focused. A change of full screen goes
+bar, behind its notice icon (D141), only if the page it came from is
+focused: the page went nowhere, so its address stays in the field, and
+the icon says why. An error page's message never comes from a page's own
+view (`error_view_event` takes those), so here it changes nothing. A change of full screen goes
 to `full_screen_changed`. A page that closed its window goes to
 `page_closed`.
 
@@ -1024,6 +1109,7 @@ impl Browser {
         match event {
             ViewEvent::Terminal(message) => self.handle_terminal(id, message),
             ViewEvent::Launcher(message) => self.handle_launcher(id, message),
+            ViewEvent::ErrorPage(_) => {}
             ViewEvent::Dropped { items, from_view } => self.dropped(id, &items, from_view),
             ViewEvent::PtyOutput(bytes) => self.handle_output(id, bytes),
             ViewEvent::PtyExited(how) => self.shell_ended(id, how),
@@ -1217,34 +1303,44 @@ puts the first address in the launcher's row and each other in a new row
 of its own after it (`ui::Navigator::dropped`); the launcher's view is
 dropped and `apply` builds the page's in its place, as for the Terminal
 button, and saves. The new rows' pages open when they are shown, as any
-row's do. If anything was left out, the bar says why, for the first one
-left out; if nothing is left, nothing else changes. It is the user acting,
-so the bar's old notice goes.
+row's do. If anything was left out, the first one left out says why
+(D141): when nothing was left, the error page shows in the launcher's
+place, for that item, as for an address typed there, and the launcher is
+under it, unless the item isn't an address at all, which goes behind the
+bar's notice icon, so that a page's text that isn't an address never
+reaches the field or our page (round 2; a page's link that is an address
+is shown as the refused address, as on the bar); when the others opened, the launcher is gone, and
+the bar's notice icon says why the one was left out. It is the user acting, so the
+bar's old notice goes.
 
 ```rust
 impl Browser {
     fn dropped(&mut self, id: &str, items: &[String], from_view: bool) {
         let _ = self.bar.evaluate_script("window.ub && window.ub.clearNotice();");
         let mut urls = Vec::new();
-        let mut notice = None;
+        let mut refused = None;
         for item in items {
             if let Some(why) = self.refused_from_page(item, from_view) {
-                notice.get_or_insert(why);
+                refused.get_or_insert((item, why));
                 continue;
             }
             match self.user_address(item) {
                 Ok(url) => urls.push(url),
                 Err(why) => {
-                    notice.get_or_insert(why);
+                    refused.get_or_insert((item, why));
                 }
             }
         }
         if self.ui.rows.dropped(id, &urls) {
             self.stop(id);
             self.apply();
-        }
-        if let Some(notice) = notice {
-            self.push_bar(notice);
+            if let Some((_, why)) = refused {
+                self.push_bar(why.reason());
+            }
+        } else if let Some((_, ui::Refused::NotAnAddress)) = refused {
+            self.push_bar(ui::Refused::NotAnAddress.reason());
+        } else if let Some((item, why)) = refused {
+            self.show_refusal(id.to_string(), ui::refusal(item, why));
         }
     }
 }
@@ -1253,14 +1349,14 @@ impl Browser {
 `refused_from_page` is D147's check, for a drop on the launcher or the
 bar: an item dragged from one of our web pages (`from_view`) that is a
 `file:`, `data:` or `blob:` address is refused, logged as the policy's
-refusals are, and the notice for it returned.
+refusals are, and why it was refused returned (`ui::Refused::FromPage`).
 
 ```rust
 impl Browser {
-    fn refused_from_page(&self, item: &str, from_view: bool) -> Option<&'static str> {
+    fn refused_from_page(&self, item: &str, from_view: bool) -> Option<ui::Refused> {
         let url = ui::normalize_input(item).filter(|u| from_view && !ui::page_may_hand(u))?;
         testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
-        Some("Refused: a page's link can't open a file, data or blob address here")
+        Some(ui::Refused::FromPage)
     }
 }
 ```
@@ -1316,7 +1412,9 @@ impl Browser {
 
 Every user action on the rows comes through `apply`, after the navigator
 has made the change. The views follow the rows: a page that is gone (closed,
-D41) has its view dropped (`stop`). A shown page without a view gets one
+D41) has its view dropped (`stop`), and its error page, if it showed one
+(D141, "Refused addresses"); the empty view's error page goes once a row
+is selected. A shown page without a view gets one
 now. If it couldn't be built the bar says so, and the next action that
 shows the page tries again.
 
@@ -1336,6 +1434,16 @@ impl Browser {
         let gone: Vec<String> = self.running.keys().filter(|id| self.ui.rows.page(id).is_none()).cloned().collect();
         for id in gone {
             self.stop(&id);
+        }
+        let selected = self.ui.rows.selected().is_some();
+        let stale: Vec<String> = self
+            .refusals
+            .keys()
+            .filter(|slot| if slot.is_empty() { selected } else { self.ui.rows.page(slot).is_none() })
+            .cloned()
+            .collect();
+        for slot in stale {
+            self.clear_refusal(&slot);
         }
         let mut failed = false;
         for id in self.ui.rows.shown() {
@@ -1405,8 +1513,8 @@ view is built here again: after a trust flip ends it (D154), after its
 view failed to build, or after a relaunch, since its row is saved when it
 is made. It is a web page still, never the launcher (UB-P1), and is given
 its empty address like any other. It loads its address at once, as an address
-the user asked for: selecting a saved page is the user asking for it. A typed address
-was checked before it got here (`navigate_typed`); a saved one isn't
+the user asked for: selecting a saved page is the user asking for it. A typed or dropped address
+was checked before it got here (`navigate_user`); a saved one isn't
 checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
@@ -1693,8 +1801,9 @@ impl Browser {
 `user_address` turns what the user typed, or dropped on the launcher or the
 bar, into
 the address to load (`ui::normalize_input`), and checks it against the
-request policy, as typed. It returns the address, or the notice the bar
-shows instead: that it isn't an address, or why the policy refuses it. It
+request policy, as typed. It returns the address, or why it was refused
+(`ui::Refused`), which the error page says: that it isn't an address, or
+why the policy refuses it. It
 is checked before loading, because some addresses (`javascript:`) never reach
 the engine's navigation check. That is the only check of its own a typed
 address gets; every navigation is also judged by the engine's hook
@@ -1706,13 +1815,12 @@ Blank text is not an address either (`ui::normalize_input`).
 
 ```rust
 impl Browser {
-    fn user_address(&self, input: &str) -> Result<String, &'static str> {
-        let not_one = "Not an address. Type a web address, such as example.com";
-        let url = ui::normalize_input(input).filter(|u| u.len() <= ui::MAX_URL).ok_or(not_one)?;
+    fn user_address(&self, input: &str) -> Result<String, ui::Refused> {
+        let url = ui::normalize_input(input).filter(|u| u.len() <= ui::MAX_URL).ok_or(ui::Refused::NotAnAddress)?;
         let decision = viewer::check(&url, true);
         let viewer::Decision::Refuse(reason) = decision else { return Ok(url) };
         testlog::event!("navigation", { "url": url, "user": true, "decision": format!("{decision:?}") });
-        Err(reason.notice())
+        Err(ui::Refused::Policy(reason))
     }
 }
 ```
@@ -1733,6 +1841,155 @@ impl Browser {
         let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
         page.nav.borrow_mut().user_started(Some(url));
         let _ = wrapper::load_url(&page.view, url);
+    }
+}
+```
+
+## Refused addresses
+
+An address the user asked for and the browser refused is shown as other
+browsers show one (D141): our own error page in the view, where the page
+asked for would have been, saying what was refused and why
+(`wrapper::build_error_page`, with `ui::Refusal`), while the address field
+keeps the address, as typed or dropped. The field never holds anything
+but an address. The refusals that do this are a typed address (or one
+dropped on the bar) that isn't an address or that the policy refuses,
+and one a page's link dropped on the bar or the launcher that D147
+refuses.
+
+The error page goes in front of the page it was asked for, the focused
+page (or the launcher it was dropped on), which is left as it was,
+running, under it; with nothing selected, it fills the empty view (D54),
+and no row is made. So the row shows the error page; Back leaves it
+(`leave_refusal`) and shows the page under it again, as it was, the way
+Back from an error page returns to the page before; and since the
+navigator never hears of it, the page's saved address is the one it had,
+and nothing of the refusal is ever saved. A terminal under it keeps its
+shell, and a launcher stays a launcher. While it shows, the bar shows the
+refused address (`push_bar`), Back possible, and nothing to go forward to,
+reload or stop (`shows_refusal`): its Forward and Reload are greyed, and
+their messages change nothing.
+
+It stays until the user leaves it: Back, an address typed (or dropped on
+the bar) that is taken, which goes to the page under it as any typed
+address does, or another refused one, whose page replaces it. A page that
+closes takes its error page with it, and so does the empty view when a
+row is selected (`apply`). An error page is per page, so selecting
+another row and coming back finds it still there, as a tab keeps its
+error page. A trust flip (D154) leaves it too, over the page loaded again
+under it.
+
+Each error page has its own view, with a generation of its own like any
+view's, and its key names the page it is shown for (the empty id for the
+empty view, which no page has: ids are `e` and a number). It is placed
+where its page would be (`place_refusals`), and its page's own view is
+moved off the window as a hidden page's is, still running (D30).
+
+```rust
+struct ErrorPage {
+    gen: u64,
+    view: WebView,
+    address: String,
+}
+```
+
+`show_refusal` shows `refusal`'s error page in `slot`'s place, replacing
+any there, logs it (`error-page`), and arranges the views and tells the
+bar. A view that couldn't be built is reported as any view is, and the
+reason then goes behind the bar's notice icon instead, so the user still
+learns why.
+
+```rust
+impl Browser {
+    fn show_refusal(&mut self, slot: String, refusal: ui::Refusal) {
+        let gen = self.maker.gen();
+        let to = wrapper::ViewSender::new(&slot, gen, self.proxy.clone());
+        testlog::event!(
+            "error-page",
+            { "entry": slot, "address": refusal.address, "heading": refusal.heading, "reason": refusal.reason },
+        );
+        match wrapper::build_error_page(&self.container, &to, &refusal) {
+            Ok(view) => {
+                self.refusals.insert(slot, ErrorPage { gen, view, address: refusal.address });
+                self.arrange();
+                self.push_bar("");
+            }
+            Err(e) => {
+                open_failed(&slot, "error page view failed", e);
+                self.push_bar(refusal.reason);
+            }
+        }
+    }
+}
+```
+
+`clear_refusal` drops `slot`'s error page, if it has one, and says
+whether it had (logged as `error-page-gone`); the caller arranges the views.
+`focused_slot` is the place the bar's buttons act on: the focused page,
+or with nothing selected the empty view. `shows_refusal` says whether
+that place shows an error page, and `leave_refusal` is Back from it: the
+page under it is shown again, as it was.
+
+```rust
+impl Browser {
+    fn clear_refusal(&mut self, slot: &str) -> bool {
+        let had = self.refusals.remove(slot).is_some();
+        if had {
+            testlog::event!("error-page-gone", { "entry": slot });
+        }
+        had
+    }
+
+    fn focused_slot(&self) -> String {
+        self.focused().unwrap_or_default()
+    }
+
+    fn shows_refusal(&self) -> bool {
+        self.refusals.contains_key(&self.focused_slot())
+    }
+
+    fn leave_refusal(&mut self) -> bool {
+        let left = self.clear_refusal(&self.focused_slot());
+        if left {
+            self.arrange();
+            self.push_bar("");
+        }
+        left
+    }
+}
+```
+
+An event from an error page's view is one of its own only while that view
+is still the one shown there (`is_error_view`): an error page replaced or
+left may still have events queued, and they are dropped, as a stale view's
+are. Its page saying it is ready is logged (`error-page-ready`), and in a
+test-hooks build the text it shows is read then, with a script of the
+browser's own, not the page's, and logged (`error-page-text`), so the tests
+see what the user reads. A click on it puts the focus on its side, as a
+click on the page under it would (D38).
+
+```rust
+impl Browser {
+    fn is_error_view(&self, key: &wrapper::ViewKey) -> bool {
+        self.refusals.get(&key.page).is_some_and(|e| e.gen == key.gen)
+    }
+
+    fn error_view_event(&mut self, slot: &str, event: ViewEvent) {
+        match event {
+            ViewEvent::ErrorPage(ui::ErrorPageMessage::Ready {}) => {
+                testlog::event!("error-page-ready", { "entry": slot });
+                #[cfg(feature = "test-hooks")]
+                if let Some(e) = self.refusals.get(slot) {
+                    let slot = slot.to_string();
+                    let _ = e.view.evaluate_script_with_callback("document.body.innerText", move |text| {
+                        let text: String = serde_json::from_str(&text).unwrap_or(text);
+                        testlog::event!("error-page-text", { "entry": slot, "text": text });
+                    });
+                }
+            }
+            ViewEvent::Clicked if !slot.is_empty() => self.clicked(slot),
+            _ => {}
+        }
     }
 }
 ```
@@ -1766,9 +2023,13 @@ pane is open, and the selected row: the layout first (`ui::Ui::layout`), then th
 bar and the pane, then every page's view. Then the focus (D38), which is
 always a page of the selected row, so shown (`ui::Navigator::focused_page`): the
 focused page is the only one that may go full screen (`may_full_screen`,
-D20); in a pair, the other page is dimmed (D56), and otherwise nothing is;
-and the focused page is given the keyboard (or, for the launcher, the bar:
-`Running::focus`).
+D20), unless it is under an error page (D141); in a pair, the other page is
+dimmed (D56), and otherwise nothing is; and the focused page is given the
+keyboard (or, for the launcher, the bar: `Running::focus`), or its error
+page is, when it shows one. The error pages are placed after the pages
+(`place_refusals`), and logged with the arrangement (`errors`: each one
+placed in the window, by the id of the page it is shown for, the empty id
+for the empty view's).
 
 While a page of the selected row is full screen in the main window (on
 Linux), the views are arranged for that instead (`arrange_full_screen`,
@@ -1792,7 +2053,8 @@ impl Browser {
         let places = [a.left, a.right];
         let focus = self.focused();
         self.place_pages(&shown, places, a.area, focus.as_ref());
-        self.allow_full_screen(focus.clone());
+        let errors = self.place_refusals(&shown, places, a.area, shown.is_empty().then_some(a.area));
+        self.allow_full_screen(focus.clone().filter(|f| !self.refusals.contains_key(f)));
         let dimmed = shown.iter().position(|s| shown.len() == 2 && Some(s) != focus.as_ref());
         self.container.dim(dimmed.and_then(|i| places[i]));
         let dimmed = dimmed.map(|i| shown[i].clone());
@@ -1802,8 +2064,14 @@ impl Browser {
                 "pane": self.ui.pane_open(), "selected": self.ui.rows.selected(), "shown": shown, "focus": focus,
                 "dimmed": dimmed, "running": self.running.keys().collect::<Vec<_>>(),
                 "area": rect_json(Some(a.area)), "left": rect_json(a.left), "right": rect_json(a.right),
+                "errors": errors,
             },
         );
+        if let Some(error) = focus.as_ref().and_then(|f| self.refusals.get(f)) {
+            wrapper::focus(&error.view);
+            testlog::event!("focus", { "page": focus, "dimmed": dimmed, "error": true });
+            return;
+        }
         let focused = focus.and_then(|f| self.running.get(&f).map(|r| (f, r)));
         if let Some((page, running)) = focused.filter(|(_, r)| !wrapper::in_own_full_screen_window(r.view())) {
             running.focus(&self.bar);
@@ -1824,7 +2092,14 @@ ask for a larger window. Every page's view but the focused one is made
 unable to take the keyboard (`Container::set_focusable`), so Tab can't move
 it to another page; the window's focus handler keeps it from moving to the
 bar or the pane (`wrapper/linux.md`, 'Keeping the focus'). On macOS neither
-is done (B31).
+is done (B31). A page under an error page (D141) is placed as a hidden
+page is, and can't take the keyboard.
+
+`place_refusals` then puts each error page where its page is, or for the
+empty view's, in the content area while nothing is shown (`empty`); an
+error page whose page isn't shown is moved off the window too. Only the
+focused page's error page may take the keyboard. It returns where each
+was placed, for the log.
 
 ```rust
 impl Browser {
@@ -1848,12 +2123,40 @@ impl Browser {
             if wrapper::in_own_full_screen_window(running.view()) {
                 continue;
             }
-            match shown.iter().position(|s| s == id).and_then(|i| places[i]) {
+            let covered = self.refusals.contains_key(id);
+            match shown.iter().position(|s| s == id).and_then(|i| places[i]).filter(|_| !covered) {
                 Some(r) => wrapper::set_bounds(running.view(), r),
                 None => wrapper::set_bounds_offscreen(running.view(), area),
             }
-            self.container.set_focusable(running.view(), Some(id) == focus);
+            self.container.set_focusable(running.view(), Some(id) == focus && !covered);
         }
+    }
+
+    fn place_refusals(
+        &self,
+        shown: &[String],
+        places: [Option<Rect>; 2],
+        area: Rect,
+        empty: Option<Rect>,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let focus = self.focused();
+        let mut placed = serde_json::Map::new();
+        for (slot, error) in &self.refusals {
+            let place = if slot.is_empty() {
+                empty
+            } else {
+                shown.iter().position(|s| s == slot).and_then(|i| places[i])
+            };
+            match place {
+                Some(r) => {
+                    wrapper::set_bounds(&error.view, r);
+                    placed.insert(slot.clone(), rect_json(Some(r)));
+                }
+                None => wrapper::set_bounds_offscreen(&error.view, area),
+            }
+            self.container.set_focusable(&error.view, focus.as_ref() == Some(slot));
+        }
+        placed
     }
 }
 ```
@@ -1902,7 +2205,8 @@ screen it has the whole window and nothing else of the browser's is on
 screen: the bar, the pane, the divider and the dimming are hidden, and
 every other view, the other page of a pair included, is moved off the
 window as hidden pages are (`place_pages`, with the page as the only one
-shown and the whole window as its place). The page keeps the keyboard and stays the one page that may be full screen.
+shown and the whole window as its place), and so is every error page
+(`place_refusals`, with none shown). The page keeps the keyboard and stays the one page that may be full screen.
 Leaving full screen arranges the views as before (`arrange`), since nothing
 about the layout was changed but where the views were put: the pane's
 state, the selected row and the split are as they were.
@@ -1926,6 +2230,7 @@ impl Browser {
         self.divider.place(None);
         self.container.dim(None);
         self.place_pages(std::slice::from_ref(&page), [Some(whole), None], whole, Some(&page));
+        self.place_refusals(&[], [None, None], whole, None);
         self.allow_full_screen(Some(page.clone()));
         testlog::event!("arrange-full-screen", { "page": page, "area": rect_json(Some(whole)) });
         if let Some(running) = self.running.get(&page) {
@@ -1980,23 +2285,32 @@ is loading, and whether back and forward are possible. Whether the bar
 shows the launcher's state is the navigator's, by the focused page's kind
 (`ui::Ui::bar`), not the view's: a page another page opened with an empty
 address (`window.open()`, `take_born`) is a web page, never the launcher.
-The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
+While the focused page, or the empty view, shows the error page (D141),
+the bar is given the refused address instead, with Back possible
+(`refused`; "Refused addresses"). The state can't fail to serialize: it is strings and flags. The shield shows the trust switch,
 whatever is focused (D154). The state reaches the bar's page as a script
 (`update_bar`, below), numbered for the tests (`bar_number`). The test
 log's `address` event gives the shield as `trust`: `"trusted"` or
-`"untrusted"`, and the launcher's state (`empty_page`) as `empty`.
+`"untrusted"`, the launcher's state (`empty_page`) as `empty`, and
+whether the field holds a refused address as `refused`.
 
 ```rust
 impl Browser {
     fn push_bar(&mut self, notice: &str) {
-        let page = self.focused_view().map(|p| {
-            let url = p.shown_url();
-            ui::BarPage {
-                url,
+        let refused = self.refusals.get(&self.focused_slot()).map(|e| ui::BarPage {
+            url: e.address.clone(),
+            can_go_back: true,
+            refused: true,
+            ..ui::BarPage::default()
+        });
+        let page = refused.or_else(|| {
+            self.focused_view().map(|p| ui::BarPage {
+                url: p.shown_url(),
                 loading: wrapper::is_loading(&p.view),
                 can_go_back: p.view.can_go_back().unwrap_or(false),
                 can_go_forward: p.view.can_go_forward().unwrap_or(false),
-            }
+                refused: false,
+            })
         });
         let Some(state) = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), notice) else { return };
         let seq = self.bar_number();
@@ -2005,7 +2319,7 @@ impl Browser {
             "address",
             {
                 "url": state.url, "domain": state.display.domain, "notice": notice, "terminal": state.terminal,
-                "loading": state.loading, "empty": state.empty_page, "seq": seq,
+                "loading": state.loading, "empty": state.empty_page, "refused": state.refused, "seq": seq,
                 "trust": if state.trusted { "trusted" } else { "untrusted" },
             },
         );
@@ -2217,9 +2531,9 @@ guard's rules, a filter of their own, are never touched. An empty set is
 never handed to WebKit. What the user sees is the test log's
 `blocklist-kept`, with the reason: so far nothing on screen. For a set
 that outgrows WebKit's limit, D145 asks for a notice that the lists
-couldn't be updated; notices are moving out of the address field (D141),
-so that notice comes with M5's, the D141 way, and isn't in the address
-field now.
+couldn't be updated. It isn't built: M5 moved only the notices there
+were out of the address field (D141, Q19's provisional default), and
+added none.
 
 `Lists` holds:
 
@@ -3587,7 +3901,10 @@ sits right of the address field (D131). For each it gives its name (the
 `data-ub`, or `<tag>#<id>`, as `button#shield`), its rectangle as
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its
-`aria-pressed` (the shield's state, D154), and its tag.
+`aria-pressed` (the shield's state, D154), its tag, whether it is a
+disabled control (`disabled`, the notice icon's state, D141), whether it
+has the page's keyboard focus (`focused`), and for an element the page
+marks `data-ub-text` (the notice panel's text, its live region) its text.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -3600,7 +3917,9 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
                 && el.checkVisibility({{ opacityProperty: true, visibilityProperty: true }}); \
             return {{ ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, \
                       rect: [r.x, r.y, r.width, r.height], visible: seen, \
-                      pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase() }}; }})"
+                      pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
+                      disabled: el.disabled === true, focused: el === document.activeElement, \
+                      text: el.hasAttribute('data-ub-text') ? el.textContent : null }}; }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {
         let items: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();

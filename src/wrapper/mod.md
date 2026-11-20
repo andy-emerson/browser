@@ -269,6 +269,7 @@ What a page's view or shell reports:
 
 - `Terminal`: a validated message from a terminal view's page.
 - `Launcher`: a validated message from a launcher view's page (D118).
+- `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
   D143), unchecked, and whether it came from one of our views (D147).
 - `Clicked`: the user pressed a mouse button on the view.
@@ -292,6 +293,7 @@ What a page's view or shell reports:
 pub enum ViewEvent {
     Terminal(TerminalMessage),
     Launcher(LauncherMessage),
+    ErrorPage(ErrorPageMessage),
     Dropped { items: Vec<String>, from_view: bool },
     Clicked,
     PageLoad { started: bool, user: bool, url: String },
@@ -311,7 +313,8 @@ Every web view in the window is built here, and this is where web content
 is kept apart from the browser's trusted code (D7). Views come in two kinds:
 
 - **Trusted views** are the browser's own: the navigation bar, the menu
-  pane, the launchers New opens (D118) and the terminals. They load only
+  pane, the launchers New opens (D118), the terminals and the error pages
+  (D141). They load only
   pages bundled into the browser, served from the browser's own `app`
   scheme with a strict Content-Security-Policy. Each gets a message bridge
   to Rust, and every message it sends is validated (by `ui.md` for the bar,
@@ -328,7 +331,8 @@ is kept apart from the browser's trusted code (D7). Views come in two kinds:
   a new page a page opens, which shares its opener's (D126).
 
 The bridge is made in one place only, `build_trusted_view`, and the bar,
-the pane, the launchers and the terminals are all built through it. `tests/no_bridge.rs`
+the pane, the launchers, the terminals and the error pages are all built
+through it. `tests/no_bridge.rs`
 holds this section to that: it fails if `build_content_view` ever gains a
 message handler or a custom scheme, or if a bridge is made anywhere else.
 So every setting a content view's builder is given stays in the body of
@@ -367,7 +371,7 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use untitled::ui::{ChromeMessage, DownloadEvent, LauncherMessage, PaneMessage, ViewNavigator};
+use untitled::ui::{ChromeMessage, DownloadEvent, ErrorPageMessage, LauncherMessage, PaneMessage, ViewNavigator};
 use untitled::viewer::{Ended, TerminalMessage};
 use untitled::{ui, viewer};
 ```
@@ -557,6 +561,30 @@ pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<Web
 }
 ```
 
+An error page (D141) shows that an address the user asked for was
+refused, in the place of the page it was asked for, or of the empty view.
+Like the launcher it is one of our own pages, and there can be several,
+one for each page showing one. What it says is given to its page by its
+setup script, as the terminal's limits are: `refusal`, the JSON of a
+`ui::Refusal`, made by serde, so it is data, which the page sets as text
+(`assets/error/error.html`). Its messages carry its key, through `to`,
+and become `ViewEvent::ErrorPage`; its parser is the UI's
+(`ui::parse_error_page`). Clicks on it are reported with the same key, so
+main can put the focus on its side (D38). It takes no drops.
+
+```rust
+pub fn build_error_page(container: &Container, to: &ViewSender, refusal: &ui::Refusal) -> wry::Result<WebView> {
+    let data = serde_json::to_string(refusal).expect("a refusal is strings");
+    let setup = format!("window.ubRefusal = Object.freeze({data});");
+    let me = to.clone();
+    let view = build_trusted_view(container, ERROR_PAGE, "error", to.proxy.clone(), Some(setup), None, move |raw| {
+        ui::parse_error_page(raw).map(|message| me.event(ViewEvent::ErrorPage(message)))
+    })?;
+    report_clicks(&view, to);
+    Ok(view)
+}
+```
+
 In a test-hooks build the setup script of each view that takes drops (the
 launcher and the bar) holds a drag listener, the tests' evidence that a
 drop on it never reaches its page: it sends `{"type":"test-saw-drag"}` on
@@ -647,6 +675,7 @@ const BAR_PAGE: &str = "/index.html";
 const PANE_PAGE: &str = "/pane.html";
 const LAUNCHER_PAGE: &str = "/launcher.html";
 const TERMINAL_PAGE: &str = "/terminal.html";
+const ERROR_PAGE: &str = "/error.html";
 ```
 
 `serve` answers every request on the `app` scheme. A request is served only
@@ -676,8 +705,9 @@ the browser with `include_bytes!`, so nothing is read from disk at run time.
 Each file comes with its content type and the Content-Security-Policy it is
 served with:
 
-- The bar, the pane and the launcher are single, self-contained pages
-  (the launcher's is `assets/launcher/launcher.html`). Their policy,
+- The bar, the pane, the launcher and the error page are single,
+  self-contained pages (the launcher's is `assets/launcher/launcher.html`,
+  the error page's `assets/error/error.html`). Their policy,
   `PAGE_CSP`, allows nothing to load (`default-src 'none'`) except the
   styles and scripts written inline in the page itself.
 - The terminal page loads the vendored xterm.js, its fit add-on and its
@@ -700,6 +730,7 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
         BAR_PAGE => (include_bytes!("../../assets/chrome/index.html"), HTML, PAGE_CSP),
         PANE_PAGE => (include_bytes!("../../assets/chrome/pane.html"), HTML, PAGE_CSP),
         LAUNCHER_PAGE => (include_bytes!("../../assets/launcher/launcher.html"), HTML, PAGE_CSP),
+        ERROR_PAGE => (include_bytes!("../../assets/error/error.html"), HTML, PAGE_CSP),
         TERMINAL_PAGE => (include_bytes!("../../assets/terminal/terminal.html"), HTML, TERMINAL_CSP),
         "/terminal/xterm.js" => (include_bytes!("../../assets/terminal/vendor/xterm.js"), "text/javascript", TERMINAL_CSP),
         "/terminal/addon-fit.js" => {
@@ -1252,7 +1283,7 @@ impl ViewSender {
 
 ### Clicks
 
-A click on a content view, a launcher or a terminal is reported by the platform
+A click on a content view, a launcher, a terminal or an error page is reported by the platform
 (`wrapper::on_click`) and sent to the event loop as `Clicked`, with the
 view's key, so `main.rs` can move the focus to it (D38).
 

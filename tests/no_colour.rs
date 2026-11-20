@@ -1,4 +1,4 @@
-//! No colour in the pane (VP-P2; the Human's standing rule "no colour", which
+//! No colour in the pane and the error page (VP-P2, D141; the Human's standing rule "no colour", which
 //! D130 states for the shield): every colour the pane's page names is a grey,
 //! its red, green and blue equal, in both colour schemes. Shape and greys
 //! carry what colour carried before: the selected row, the drop marker, the
@@ -31,8 +31,10 @@
 
 use std::path::Path;
 
-/// The pages checked. (The bar and the terminal page are other tasks'.)
-const PAGES: &[&str] = &["assets/chrome/pane.html"];
+/// The pages checked, each with the fewest colours its style sheet names
+/// (the control that it was read). The error page (D141, M5 T9) is greys
+/// only too. (The bar and the terminal page are other tasks'.)
+const PAGES: &[(&str, usize)] = &[("assets/chrome/pane.html", 20), ("assets/error/error.html", 8)];
 
 /// The CSS colour keywords that are greys.
 const GREY_KEYWORDS: &[&str] = &[
@@ -182,11 +184,11 @@ fn the_colour_search_finds_each_colourful_form_and_passes_greys() {
 
 #[test]
 fn the_pane_names_no_colour() {
-    for rel in PAGES {
+    for &(rel, fewest) in PAGES {
         let html = read(rel);
         let found = colours_of_page(&html);
         // Control: the style sheet was read, both schemes' backgrounds among it.
-        assert!(found.len() >= 20, "{rel}: only {} colours found: {found:?}", found.len());
+        assert!(found.len() >= fewest, "{rel}: only {} colours found: {found:?}", found.len());
         assert!(html.contains("prefers-color-scheme: dark"), "{rel}: no dark scheme to read");
         let colourful: Vec<&String> = found.iter().filter(|(_, grey)| !grey).map(|(c, _)| c).collect();
         assert!(colourful.is_empty(), "{rel} names colours that aren't greys: {colourful:?}");

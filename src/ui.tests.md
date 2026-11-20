@@ -3022,6 +3022,72 @@ fn each_reason_has_its_sentence() {
 }
 ```
 
+Each way an address the user asked for is refused has its heading and its
+sentence on the error page (D141); the sentences are the ones the bar's
+notice gave before. The address the page and the field keep is the URL
+the text normalized to, for a refused address or a page's link, and the
+text itself, trimmed, for text that isn't an address (an over-long URL
+included). Markup in it is kept as text, for the page to set as text. This
+fails if a heading or a sentence is lost or swapped, or the address isn't
+the one the user gave.
+
+```rust
+#[test]
+fn a_refusal_has_its_heading_address_and_reason() {
+    use crate::viewer::Reason;
+    let r = refusal("  hello  ", Refused::NotAnAddress);
+    assert_eq!(r, Refusal {
+        heading: "This isn't an address",
+        address: "hello".into(),
+        reason: "Not an address. Type a web address, such as example.com",
+    });
+    let long = format!("example.com/{}", "a".repeat(MAX_URL));
+    assert_eq!(refusal(&long, Refused::NotAnAddress).address, long, "an over-long URL: the text as given");
+    let r = refusal("http://example.com", Refused::Policy(Reason::PlainHttp));
+    assert_eq!(r, Refusal {
+        heading: "This address was refused",
+        address: "http://example.com/".into(),
+        reason: "Refused: plain HTTP is only allowed on your local network",
+    });
+    let r = refusal("javascript:alert('<b>')", Refused::Policy(Reason::Script));
+    assert_eq!((r.heading, r.reason), ("This address was refused", "Refused: a typed address can't run a script"));
+    assert_eq!(r.address, "javascript:alert('<b>')");
+    let r = refusal("file:///etc/passwd", Refused::FromPage);
+    assert_eq!(r, Refusal {
+        heading: "This link was refused",
+        address: "file:///etc/passwd".into(),
+        reason: "Refused: a page's link can't open a file, data or blob address here",
+    });
+    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp] {
+        assert_eq!(Refused::Policy(reason).reason(), reason.notice());
+    }
+}
+```
+
+Text from a refusal reaches the field and our error page with its control
+characters and bidi formatting characters escaped as a URL writes them
+(percent-encoded UTF-8, as the URL parser escapes them in a path), so
+nothing in it can reorder or hide what the field or the page shows: a
+right-to-left override (U+202E) can't make `moc.elgoog` read as
+`google.com`. Other text is kept as typed. Typed text that isn't an address
+is the user's own and stays in the field (M5 T9 round 2, Q40's provisional
+default). This fails if a control or bidi character is let through, or
+other text changed.
+
+```rust
+#[test]
+fn a_refusal_escapes_control_and_bidi_characters() {
+    let r = refusal("abc\u{202E}def", Refused::NotAnAddress);
+    assert_eq!(r.address, "abc%E2%80%AEdef");
+    let r = refusal("a\u{7}b\u{200F}c\u{2066}d\u{061C}e\u{85}f", Refused::NotAnAddress);
+    assert_eq!(r.address, "a%07b%E2%80%8Fc%E2%81%A6d%D8%9Ce%C2%85f");
+    let r = refusal("ex\u{e4}mple \u{1F600} (verified)", Refused::NotAnAddress);
+    assert_eq!(r.address, "ex\u{e4}mple \u{1F600} (verified)", "other text as typed");
+    let r = refusal("javascript:alert('\u{202E}')", Refused::Policy(crate::viewer::Reason::Script));
+    assert!(!r.address.contains('\u{202E}'), "{}", r.address);
+}
+```
+
 ## The UI's state
 
 These tests check `Ui`: the split the layout keeps and resets, the
@@ -3153,6 +3219,30 @@ fn the_empty_page_is_the_launcher() {
     assert!(!s.empty_page && s.terminal && !s.nothing_shown, "a terminal: {s:?}");
     let s = bar_of(None, BarPage::default());
     assert!(!s.empty_page && !s.terminal && s.nothing_shown, "nothing selected: {s:?}");
+}
+```
+
+While the error page shows (D141), the bar's state is the refused
+address and nothing of the page under it: not the launcher's, a
+terminal's or the empty view's, whatever is focused, and `refused` says
+so. This fails if the field asks for an address, shows the terminal's
+hint or the empty view's, while the error page shows.
+
+```rust
+#[test]
+fn the_error_page_state_holds_the_refused_address() {
+    let refused = || BarPage { url: "hello".into(), can_go_back: true, refused: true, ..BarPage::default() };
+    for selected in [Some("r1"), Some("r4"), None] {
+        let s = bar_of(selected, refused());
+        assert!(s.refused && s.url == "hello" && s.can_go_back && !s.can_go_forward && !s.loading, "{s:?}");
+        assert!(!s.empty_page && !s.terminal && !s.nothing_shown, "{selected:?}: {s:?}");
+        assert!(s.notice.is_empty(), "no notice in the field: {s:?}");
+    }
+    let mut ui = sample_ui();
+    ui.rows.new_launcher();
+    let s = ui.bar(refused(), false, "").expect("the first state is sent");
+    assert!(s.refused && !s.empty_page, "over the launcher: {s:?}");
+    assert!(!bar_of(Some("r4"), BarPage::default()).refused);
 }
 ```
 
@@ -4476,10 +4566,10 @@ pages to nothing in a short window.
 ```rust
 #[test]
 fn the_open_downloads_list_makes_the_bar_taller() {
-    assert_eq!(bar_height(800, false), BAR_HEIGHT);
-    assert_eq!(bar_height(800, true), BAR_HEIGHT + DOWNLOADS_HEIGHT);
-    assert_eq!(bar_height(MIN_HEIGHT, true), BAR_HEIGHT + (MIN_HEIGHT - BAR_HEIGHT) / 2);
-    assert_eq!(bar_height(0, true), bar_height(MIN_HEIGHT, true));
+    assert_eq!(bar_height(800, false, false), BAR_HEIGHT);
+    assert_eq!(bar_height(800, true, false), BAR_HEIGHT + DOWNLOADS_HEIGHT);
+    assert_eq!(bar_height(MIN_HEIGHT, true, false), BAR_HEIGHT + (MIN_HEIGHT - BAR_HEIGHT) / 2);
+    assert_eq!(bar_height(0, true, false), bar_height(MIN_HEIGHT, true, false));
     let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
     let closed = ui.layout(1200, 800);
     assert_eq!(closed, arrange(1200, 800, false, Content::None));
@@ -4488,6 +4578,68 @@ fn the_open_downloads_list_makes_the_bar_taller() {
     let bar = BAR_HEIGHT + DOWNLOADS_HEIGHT;
     assert_eq!(open.bar, Rect { x: 0, y: 0, width: 1200, height: bar });
     assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
+}
+```
+
+The open notice panel (D141) makes the bar's view taller the same way, by
+`NOTICE_HEIGHT`, at most half of what is below the bar; the downloads list
+wins when both are asked for; closed again, the layout is as before. This
+fails if the panel's height isn't given to the bar, or if `set_notice_open`
+misreports a change.
+
+```rust
+#[test]
+fn the_open_notice_panel_makes_the_bar_taller() {
+    assert_eq!(bar_height(800, false, true), BAR_HEIGHT + NOTICE_HEIGHT);
+    assert_eq!(bar_height(800, true, true), BAR_HEIGHT + DOWNLOADS_HEIGHT);
+    assert_eq!(bar_height(100, false, true), BAR_HEIGHT + NOTICE_HEIGHT.min((MIN_HEIGHT - BAR_HEIGHT) / 2));
+    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
+    let closed = ui.layout(1200, 800);
+    assert!(ui.set_notice_open(true), "opening is a change");
+    assert!(!ui.set_notice_open(true), "opening again is none");
+    let open = ui.layout(1200, 800);
+    let bar = BAR_HEIGHT + NOTICE_HEIGHT;
+    assert_eq!(open.bar, Rect { x: 0, y: 0, width: 1200, height: bar });
+    assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
+    assert!(ui.set_notice_open(false), "closing is a change");
+    assert_eq!(ui.layout(1200, 800), closed);
+}
+```
+
+A new bar page (its page loaded again, say after its web process ended)
+has its notice panel closed, so forgetting what the bar was sent forgets
+the panel too, and the bar's view is its own height again: the browser
+keeps the panel's state, and the bar's page only shows it. This fails if a
+reloaded bar keeps the panel's room, with nothing drawn in it.
+
+```rust
+#[test]
+fn a_new_bar_page_has_its_notice_panel_closed() {
+    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
+    ui.set_notice_open(true);
+    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT + NOTICE_HEIGHT);
+    ui.forget_bar();
+    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT);
+    assert!(ui.set_notice_open(true), "closed: opening it is a change");
+}
+```
+
+The notice icon's message says whether its panel is open, and nothing
+else; the error page may only say it is ready. This fails if either takes
+a field it shouldn't, or a value of the wrong type.
+
+```rust
+#[test]
+fn the_notice_panel_and_the_error_page_messages() {
+    assert_eq!(parse(r#"{"type":"notice-panel","open":true}"#), Some(ChromeMessage::NoticePanel { open: true }));
+    assert_eq!(parse(r#"{"type":"notice-panel","open":false}"#), Some(ChromeMessage::NoticePanel { open: false }));
+    assert_eq!(parse(r#"{"type":"notice-panel"}"#), None);
+    assert_eq!(parse(r#"{"type":"notice-panel","open":"yes"}"#), None);
+    assert_eq!(parse(r#"{"type":"notice-panel","open":true,"text":"x"}"#), None);
+    assert_eq!(parse_error_page(r#"{"type":"ready"}"#), Some(ErrorPageMessage::Ready {}));
+    assert_eq!(parse_error_page(r#"{"type":"ready","x":1}"#), None);
+    assert_eq!(parse_error_page(r#"{"type":"back"}"#), None);
+    assert_eq!(parse_error_page(r#"{"type":"navigate","input":"example.com"}"#), None);
 }
 ```
 
