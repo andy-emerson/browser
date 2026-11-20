@@ -14112,6 +14112,117 @@ def scenario_blocklists_document():
         no_real_requests(real, label)
 
 
+# Q6: `$popup` filters block a pop-up to their address (WebKit's "popup"
+# type), and `$document,popup` filters the page too. The stand-in EasyList
+# adds one of each, and an exception for one address of the first.
+POPUP_FILTERS = "/ub-popup-only.$popup\n/ub-docpop.$document,popup\n@@/ub-popup-only.html?ok=$popup\n"
+
+
+def scenario_blocklists_popups():
+    """Q6: `$popup` and `$document,popup` filters convert as written. The
+    stand-in EasyList adds POPUP_FILTERS. Untrusted (the switch at launch),
+    once the lists are installed:
+
+    - typing https://public.test:8443/ub-popup-only.html, which only the
+      `$popup` filter matches, loads, and the server is asked for it: the
+      filter is for pop-ups, not pages.
+    - typing https://public.test:8443/ub-docpop.html, which the
+      `$document,popup` filter matches, opens WebKit's blocked page: the
+      load fails and the server is never asked for it (as D156 blocks a
+      `$document` page).
+    - a page (a /pair-page opener, public.test) that opens a pop-up on a
+      click to the `$popup` address: the click runs (the page reports
+      what window.open gave), the server is never asked for the pop-up's
+      address, and no new row opens. The same for the `$document,popup`
+      address.
+    - control: the same opener, opening a pop-up to the `$popup` address
+      that the exception (`@@...$popup`) names, gets its pop-up: the server
+      is asked for it and a new row opens. It is the run's last step, and
+      the blocked pop-ups' addresses are checked once it has loaded, so a
+      blocked pop-up that loaded late would be seen."""
+    reset_server_log()
+    label = "blocklists-popups"
+    name = f"blp-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + POPUP_FILTERS)
+    data = WORK / f"blocklists-popups-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    pub = PUBLIC_ORIGIN
+    target = {
+        "popup": f"{pub}/ub-popup-only.html?tag=pq1-{name}",
+        "docpop": f"{pub}/ub-docpop.html?tag=pq2-{name}",
+        "excepted": f"{pub}/ub-popup-only.html?ok=1&tag=pq3-{name}",
+    }
+    s = {}
+
+    def asked(url):
+        path = url.split(":8443", 1)[1]
+        return [e for e in server_log() if e["path"] == path]
+
+    def open_from(st, tag, url):
+        """Opens a /pair-page opener tagged `tag` whose click opens `url`,
+        clicks it, and waits for the page to report what window.open gave.
+        Returns (the click's time, the report's handle), or None."""
+        t = handled(st, "bar", {"type": "navigate", "input": pair_page_url(pub, tag, url)})
+        if not (t and wait_server(lambda p: p.startswith(f"/sub/ub-unlisted.png?tag={tag}&"), f"the opener {tag} to run",
+                                  after=t["t"])):
+            return None
+        wid = window_id()
+        if not wid:
+            return None
+        tc = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        rep = wait_server(lambda p: p.startswith(f"/report/pair-opened?tag={tag}&"), f"the opener {tag} to report",
+                          after=tc)
+        if not rep:
+            return None
+        handle = next((e["path"].rsplit("handle=", 1)[1] for e in server_log()
+                       if e["path"].startswith(f"/report/pair-opened?tag={tag}&") and e["t"] >= tc), None)
+        return tc, handle
+
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            s["direct popup"] = page_load_outcome(st, target["popup"].replace("pq1-", "pd1-"))
+            s["direct docpop"] = page_load_outcome(st, target["docpop"].replace("pq2-", "pd2-"))
+            s["open popup"] = open_from(st, "pqo1", target["popup"])
+            s["open docpop"] = open_from(st, "pqo2", target["docpop"])
+            s["open excepted"] = open_from(st, "pqo3", target["excepted"])
+            if s["open excepted"]:
+                s["excepted asked"] = wait_server(lambda p: p == target["excepted"].split(":8443", 1)[1],
+                                                  "the excepted pop-up's address to be asked for",
+                                                  after=s["open excepted"][0])
+                s["excepted row"] = logged(lambda e: e["event"] == "entry-opened", "the excepted pop-up's row",
+                                           after=s["open excepted"][0])
+        log = steps_run(None, drive, data_dir=data, extra=hooks)
+        opened = [(e["t"], e["detail"]["entry"]) for e in events(log) if e["event"] == "entry-opened"]
+
+        def rows_between(a, b):
+            return [x for x in opened if a is not None and x[0] >= a and (b is None or x[0] < b)]
+        first = lambda k: s.get(k) and s[k][0]  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with $popup and $document,popup filters, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        check(f"{label}: a typed address only the $popup filter matches loads, and the server is asked for it",
+              s.get("direct popup") == ("loaded", True), s.get("direct popup"))
+        check(f"{label}: a typed address the $document,popup filter matches is blocked: the load fails, and the "
+              "server is never asked for it", s.get("direct docpop") == ("failed", False), s.get("direct docpop"))
+        check(f"{label}: control: the excepted pop-up (@@...$popup) opens: the server is asked for its address, and "
+              "it gets a row", bool(s.get("excepted asked")) and bool(s.get("excepted row")),
+              (s.get("open excepted"), s.get("excepted asked"), s.get("excepted row")))
+        check(f"{label}: a page's pop-up to the $popup address never opens: the click ran, the server is never "
+              "asked for the address, and no row opens before the next opener's click",
+              bool(s.get("open popup")) and asked(target["popup"]) == []
+              and rows_between(first("open popup"), first("open docpop")) == [],
+              (s.get("open popup"), asked(target["popup"]), rows_between(first("open popup"), first("open docpop"))))
+        check(f"{label}: a page's pop-up to the $document,popup address never opens either",
+              bool(s.get("open docpop")) and asked(target["docpop"]) == []
+              and rows_between(first("open docpop"), first("open excepted")) == [],
+              (s.get("open docpop"), asked(target["docpop"]),
+               rows_between(first("open docpop"), first("open excepted"))))
+        no_real_requests(real, label)
+
+
 def blocklist_load_new(st, url, tag):
     """Loads `url` (a /blocklist-page) in a new view: the bar's New makes a
     launcher, and the address typed there replaces it with a web page in
@@ -15726,6 +15837,7 @@ SCENARIOS = {
     "new-on-bar": scenario_new_on_bar,
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
+    "blocklists-popups": scenario_blocklists_popups,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,
     "blocklists-failures": scenario_blocklists_failures,

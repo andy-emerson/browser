@@ -125,6 +125,15 @@ What we changed, and why:
   means. Here it is written for documents and placed after that exception
   (565 blocks and 1 exception in today's EasyList); see `convert` and
   `for_page`.
+- **A filter for pop-ups blocks the pop-up** (Q6). Brave's engine refuses
+  `$popup` (an option its parser doesn't know), and with it
+  `$document,popup`. Here `$popup` is WebKit's own `popup` type, so
+  `||host^$popup` keeps a page from opening a window there and
+  `$document,popup` blocks the page both ways, as the list writes it. A
+  pop-up exception (`@@...$popup`) goes after every pop-up block (2,977
+  `$popup` filters in today's EasyList, 42 of them exceptions and 7
+  `$document,popup`; none in EasyPrivacy); see `convert`, `for_page` and
+  `resource_types`. A negated `$~popup` refuses the filter.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -199,16 +208,28 @@ order:
    `for_page`) is the one kind that does block the page the user goes to
    (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
    comes after the exception above, which would otherwise undo it;
+   `$document,popup` is one of them (Q6);
 6. the page exceptions (`@@...$document`), after the page blocks they
-   undo.
+   undo, and the pop-up exceptions (`@@...$popup`, any exception rule
+   for pop-ups), after every pop-up block, the page blocks' among them
+   (Q5: an exception goes after what it undoes). A pop-up block that isn't
+   a page block (`$popup`) is among the blocking rules of 1: the
+   first-party document exception is for documents, so it can't undo it.
 
 Probed with WebKitGTK 2.52.6 (M5's T2): a block for
 documents placed after the exception failed the page's load ("The URL was
 blocked by a content blocker") and sent no request; placed before it, it
 blocked nothing. D156 names only the blocks; the exceptions' place is this
-file's reading of the rule above.
+file's reading of the rule above, which Q5 rules. `for_popups` says whether
+a rule is for pop-ups. Q6's probe (WebKitGTK 2.52) showed a `["popup"]`
+block stopping a `window.open` pop-up to its address and leaving a direct
+visit alone; where a pop-up exception goes is not probed.
 
 ```rust
+fn for_popups(rule: &CbRule) -> bool {
+    rule.trigger.resource_type.as_ref().is_some_and(|types| types.contains(&CbResourceType::Popup))
+}
+
 pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     let mut network_filters = vec![];
     let mut cosmetic_filters = vec![];
@@ -238,7 +259,8 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         if let Ok(rules) = network_rules(filter) {
             any_network_used = true;
             for cb_rule in rules {
-                match (cb_rule.action.typ == CbType::IgnorePreviousRules, for_page(filter)) {
+                let exception = cb_rule.action.typ == CbType::IgnorePreviousRules;
+                match (exception, for_page(filter) || (exception && for_popups(&cb_rule))) {
                     (true, false) => ignore_previous_rules.push(cb_rule),
                     (false, false) => other_rules.push(cb_rule),
                     (false, true) => page_blocks.push(cb_rule),
@@ -356,8 +378,9 @@ is left of it is one `bool`.
 The mask holds the kinds of request a filter applies to (`FROM_*` types),
 its schemes, its party, its HTTP methods, and the kind of pattern it is.
 `FROM_NETWORK_TYPES` is every type a negated type implies; `FROM_ALL_TYPES`
-adds the top-level document, which only an explicit option, or a plain
-`||host^` filter, blocks. Brave's `IS_COMPLETE_REGEX` and `MATCH_CASE` are
+adds the top-level document and the pop-up (`FROM_POPUP`, ours: Brave has
+no such bit), which only an explicit option, or a plain `||host^` filter,
+blocks. Brave's `IS_COMPLETE_REGEX` and `MATCH_CASE` are
 left out: without full regular expressions neither survives parsing.
 
 ```rust
@@ -376,6 +399,7 @@ impl NetworkFilterMask {
     const FROM_WEBSOCKET: Self = Self(1 << 8);
     const FROM_XMLHTTPREQUEST: Self = Self(1 << 9);
     const FROM_FONT: Self = Self(1 << 10);
+    const FROM_POPUP: Self = Self(1 << 14);
     const FROM_HTTP: Self = Self(1 << 11);
     const FROM_HTTPS: Self = Self(1 << 12);
     const IS_IMPORTANT: Self = Self(1 << 13);
@@ -410,7 +434,7 @@ impl NetworkFilterMask {
             | Self::FROM_XMLHTTPREQUEST.0,
     );
 
-    const FROM_ALL_TYPES: Self = Self(Self::FROM_NETWORK_TYPES.0 | Self::FROM_DOCUMENT.0);
+    const FROM_ALL_TYPES: Self = Self(Self::FROM_NETWORK_TYPES.0 | Self::FROM_DOCUMENT.0 | Self::FROM_POPUP.0);
 
     const NONE: Self = Self(0);
 }
@@ -508,6 +532,7 @@ enum NetworkFilterError {
     NegatedOptionMatchCase,
     NegatedTag,
     NegatedDocument,
+    NegatedPopup,
     NegatedAll,
     // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`,
     // `$generichide`, `$ghide`: no WebKit rule can do what they do.
@@ -629,6 +654,7 @@ enum NetworkFilterOption<'a> {
     FirstParty(bool),
     Tag,
     Document,
+    Popup,
     Image(bool),
     Media(bool),
     Object(bool),
@@ -711,6 +737,8 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
             }
             ("document", true) | ("doc", true) => return Err(NetworkFilterError::NegatedDocument),
             ("document", false) | ("doc", false) => NetworkFilterOption::Document,
+            ("popup", true) => return Err(NetworkFilterError::NegatedPopup),
+            ("popup", false) => NetworkFilterOption::Popup,
             ("image", negated) => NetworkFilterOption::Image(!negated),
             ("media", negated) => NetworkFilterOption::Media(!negated),
             ("object", negated) | ("object-subrequest", negated) => NetworkFilterOption::Object(!negated),
@@ -959,6 +987,7 @@ impl<'a> ParsedOptions<'a> {
             O::ThirdParty(true) | O::FirstParty(false) => self.mask.set(M::FIRST_PARTY, false),
             O::Tag => (),
             O::Document => self.cpt_mask_positive.set(M::FROM_DOCUMENT, true),
+            O::Popup => self.cpt_mask_positive.set(M::FROM_POPUP, true),
             O::Image(enabled) => self.content_type(M::FROM_IMAGE, enabled),
             O::Media(enabled) => self.content_type(M::FROM_MEDIA, enabled),
             O::Object(enabled) => self.content_type(M::FROM_OBJECT, enabled),
@@ -1437,8 +1466,10 @@ The resource types a filter converts to (WebKit's `raw` is any untyped
 load, such as a fetch; a frame is a `document`, and so is the page
 itself). They are declared in
 alphabetical order of their names, which is the order a sorted set keeps
-them in, so every rule's `resource-type` array is sorted. WebKit's
-`svg-document` and `popup` aren't produced by any filter.
+them in, so every rule's `resource-type` array is sorted. `popup` is a
+window a page opens (`window.open`, a link to a new window), checked
+before WebKit asks for the window (Q6). WebKit's `svg-document` isn't
+produced by any filter.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -1448,6 +1479,7 @@ pub enum CbResourceType {
     Font,
     Image,
     Media,
+    Popup,
     Raw,
     Script,
     StyleSheet,
@@ -1609,13 +1641,15 @@ load its pattern matches but the page, which the first-party document
 exception undoes, the reverse of what the filter means. Probed with
 WebKitGTK 2.52.6 (M5's T2): an empty type list blocked an image as well as
 the page. Here it is written for documents, and `convert` places it after
-that exception. A `$document` filter with another type (`$document,script`)
-is left as Brave writes it, for the other type.
+that exception. `$document,popup` is one too (Q6): written for documents
+and pop-ups, both blocked as written. A `$document` filter with another
+type (`$document,script`) is left as Brave writes it, for the other type.
 
 ```rust
 fn for_page(v: &NetworkFilter) -> bool {
     use NetworkFilterMask as M;
-    v.mask & M::FROM_ALL_TYPES == M::FROM_DOCUMENT
+    let types = v.mask & M::FROM_ALL_TYPES;
+    types.contains(M::FROM_DOCUMENT) && (types & !(M::FROM_DOCUMENT | M::FROM_POPUP)).is_empty()
 }
 ```
 
@@ -1828,7 +1862,8 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
 with only those is refused. A filter for the page itself is for documents
-(`for_page`, D156); Brave gives it an empty list.
+(`for_page`, D156); Brave gives it an empty list. A `$popup` filter is for
+pop-ups (Q6), with any other types it names; Brave's engine refuses it.
 
 ```rust
 fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>, Unconvertible> {
@@ -1850,6 +1885,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
         (M::FROM_WEBSOCKET, None),
         (M::FROM_XMLHTTPREQUEST, Some(CbResourceType::Raw)),
         (M::FROM_FONT, Some(CbResourceType::Font)),
+        (M::FROM_POPUP, Some(CbResourceType::Popup)),
     ] {
         if v.mask.contains(flag) {
             match target {
@@ -1875,7 +1911,9 @@ and so does a filter that can match nothing.
 An exception undoes; anything else blocks. A
 filter for frames among other types and no party is split in two, as Brave
 splits it: a rule for the other types, and one for frames from third
-parties only, so that a page's own frames aren't blocked.
+parties only, so that a page's own frames aren't blocked. A filter for the
+page itself (`$document,popup`) isn't split: its document is the page,
+which is blocked from any party.
 
 ```rust
 fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
@@ -1915,6 +1953,7 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         if resource_types.len() > 1
             && resource_types.contains(&CbResourceType::Document)
             && single_rule.trigger.load_type.is_empty()
+            && !for_page(v)
         {
             let mut non_doc_types = resource_types.clone();
             non_doc_types.remove(&CbResourceType::Document);
