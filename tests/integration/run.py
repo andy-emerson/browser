@@ -12412,9 +12412,10 @@ def scenario_new_page():
 #
 # M5 T12: a link, or a URL as text, dropped on the address field opens in
 # the focused row as a typed address would, with the same checks (D20's
-# request policy, D147's refusals); a file dropped there does nothing. As
-# in other browsers: a link dropped on Chrome's or Firefox's address bar
-# opens in the current tab.
+# request policy, D147's refusals). M5 Q10 (the Human): a file dropped
+# there opens too, as its file: address typed would. As in other browsers:
+# a link or a file dropped on Chrome's or Firefox's address bar opens in
+# the current tab.
 # M5 T13: New sits on the bar, left of the address field (D131), opens the
 # launcher (D118) as the pane's New did, and is gone from the pane.
 #
