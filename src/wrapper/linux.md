@@ -360,9 +360,10 @@ world (`webkit_user_script_new_for_world`), which WebKit creates on first
 use and keeps apart from the page's own world. It is injected into every
 frame (the click guard runs in each; the script itself anchors only in the
 top-level frame), at the start of each document, with no allow or block
-list, so it runs in every page the view shows. No script message
-handler is registered, in that world or any other. A view whose user
-content manager can't be had is not used (wry's `InitScriptError`).
+list, so it runs in every page the view shows. Its one script message
+handler, the click guard's, is registered in that world only (below, "The
+guard at the widget"). A view whose user content manager can't be had is
+not used (wry's `InitScriptError`).
 
 ```rust
 fn add_anchoring(view: &WebView) -> wry::Result<()> {
@@ -393,6 +394,117 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
         on();
         glib::Propagation::Proceed
     });
+}
+```
+
+## The guard at the widget
+
+The click guard's presses held back before WebKit sees them
+(`wrapper/mod.md`, "The guard at the widget", Q37). The script's messages
+come through `untitledGuard`, a script message handler of the view's user
+content manager (wry gives each view its own) registered in the
+anchoring script's world only
+(`webkit_user_content_manager_register_script_message_handler_in_world`),
+so the page's own world has no `window.webkit` of ours. A message is
+`"<copy> 0"`, `"<copy> 1"`, or `"<copy> 1 <x> <y>"`; the copies whose last
+message was a 1 are kept, except a 1 for a place at least a pixel from
+where the pointer now is on the screen, which was sent before that copy
+saw the pointer move. Where the pointer is comes from the widget's own
+events: `motion-notify-event` and `enter-notify-event`, in root
+coordinates, as the script's `screenX` and `screenY` are.
+
+A press on the view's widget (`button-press-event`, which GTK emits to
+the handlers connected to it before WebKit's own, the class handler:
+spike T2), of any button, single, double or triple, is stopped while any
+copy is kept, and its button remembered so that its release is stopped
+too; WebKit then sees neither, so the page gets no pointer event, no
+click and no context menu from it. A move of the pointer to a new place
+(an event at the same place teaches nothing, as in the script), the
+pointer coming into the view, and the start of every load of the view
+(`load-changed`, started) forget every copy. Neither the motion nor the
+crossing is stopped, so the script learns from them as before. This is
+connected after every other press handler of the view
+(`wrapper/mod.md`), so a press held back still reaches those.
+
+```rust
+const GUARD_HANDLER: &str = "untitledGuard";
+
+pub fn guard_presses(view: &WebView) {
+    use javascriptcore::ValueExt;
+    use webkit2gtk::{LoadEvent, UserContentManagerExt};
+    let webview = view.webview();
+    let Some(manager) = webview.user_content_manager() else {
+        return;
+    };
+    let stopping: Rc<RefCell<HashSet<String>>> = Rc::default();
+    let held: Rc<Cell<u32>> = Rc::default();
+    manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
+    let place: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+    let (told, now) = (stopping.clone(), place.clone());
+    manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
+        let Some(text) = result.js_value().map(|value| value.to_str()) else {
+            return;
+        };
+        let words: Vec<&str> = text.split(' ').collect();
+        match words[..] {
+            [copy, "1", x, y] => {
+                let at = x.parse::<f64>().ok().zip(y.parse::<f64>().ok());
+                let left = matches!((at, now.get()), (Some((ax, ay)), Some((px, py))) if (ax - px).abs() >= 1.0 || (ay - py).abs() >= 1.0);
+                if at.is_some() && !left {
+                    told.borrow_mut().insert(copy.to_string());
+                }
+            }
+            [copy, "1"] => {
+                told.borrow_mut().insert(copy.to_string());
+            }
+            [copy, "0"] => {
+                told.borrow_mut().remove(copy);
+            }
+            _ => {}
+        }
+    });
+    let moved = stopping.clone();
+    let moves = place.clone();
+    webview.connect_motion_notify_event(move |_, event| {
+        let at = Some(event.root());
+        if moves.get() != at {
+            moves.set(at);
+            moved.borrow_mut().clear();
+        }
+        glib::Propagation::Proceed
+    });
+    let (entered, left) = (stopping.clone(), place.clone());
+    webview.connect_enter_notify_event(move |_, event| {
+        left.set(Some(event.root()));
+        entered.borrow_mut().clear();
+        glib::Propagation::Proceed
+    });
+    let loading = stopping.clone();
+    webview.connect_load_changed(move |_, event| {
+        if event == LoadEvent::Started {
+            loading.borrow_mut().clear();
+        }
+    });
+    let (pressing, released) = (held.clone(), held);
+    webview.connect_button_press_event(move |_, event| {
+        if stopping.borrow().is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        pressing.set(pressing.get() | button_bit(event.button()));
+        glib::Propagation::Stop
+    });
+    webview.connect_button_release_event(move |_, event| {
+        let bit = button_bit(event.button());
+        if released.get() & bit == 0 {
+            return glib::Propagation::Proceed;
+        }
+        released.set(released.get() & !bit);
+        glib::Propagation::Stop
+    });
+}
+
+fn button_bit(button: u32) -> u32 {
+    1u32.checked_shl(button).unwrap_or(0)
 }
 ```
 

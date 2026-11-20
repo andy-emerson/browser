@@ -715,8 +715,11 @@ and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, and ends the mark of the user's navigation
 in the navigator (`ui.md`). The platform also gives the view the anchoring
-script, in an isolated world (below). Last, clicks on the view are
-reported.
+script, in an isolated world (below). Then clicks on the view are
+reported, and last the platform holds back the presses the click guard
+stops (below, "The guard at the widget"): last, because a press it holds
+back goes to no handler connected after it, and the browser's own (the
+click's report, which moves the focus to the view) should still see it.
 
 ```rust
 pub fn build_content_view(
@@ -752,6 +755,7 @@ pub fn build_content_view(
         },
     )?;
     report_clicks(&view, to);
+    crate::wrapper::guard_presses(&view);
     Ok(view)
 }
 ```
@@ -1042,10 +1046,11 @@ WebKitGTK script world, on macOS a named `WKContentWorld`. The two worlds
 share the DOM, and nothing else: the page's scripts can't see the
 script's names, and anything the page puts on `window` or on the DOM's
 prototypes (its own wrappers of `getBoundingClientRect` or `scrollBy`, say)
-isn't what the script calls. The script has no message handler and sends
-nothing to the browser; it only reads the page's layout, scrolls it, and
-stops pointer events. This is the one exception to D7's "nothing of ours
-in a web page", and the reason it is narrow.
+isn't what the script calls. It reads the page's layout, scrolls it, and
+stops pointer events; its one message to the browser is the click guard's
+(below), through a handler that exists only in its own world. This is the
+one exception to D7's "nothing of ours in a web page", and the reason it
+is narrow.
 
 Every listener of the script's is in the capture phase, on the window
 (and one on the document), so it runs before any listener of the page's,
@@ -1066,6 +1071,59 @@ document was rewritten under the pointer, and the old copy, finding the
 mark no longer its own, does nothing more, so nothing is guarded or
 anchored twice (a copy that kept on beside the fresh one made two copies
 anchor, scrolling twice as far).
+
+### The guard at the widget
+
+The page can still see a press before the script's guard does (Q37; the
+Human, 2026-11-19: the guard may leave the one script). A target's
+listeners run in the order they were added, whatever world added them,
+so a page that calls `document.open()` (which takes the script's
+listeners away) and at once adds its own on the window has its own run
+first, before the script can put its back: the review of M5 T3 found that
+page's listener saw the still click. Nothing in the page can be first:
+the isolated world doesn't keep its listeners through `document.open()`,
+WebKitGTK runs no fresh copy of the script for a document built with DOM
+calls, and no synchronous event (no mutation event) reaches the script's
+world during `document.open()` (probed in WebKitGTK 2.4x). So the
+browser holds the press back before the engine sees it:
+
+- Each copy of the script (each document, in each frame) tells the
+  browser, through a script message handler registered in the script's
+  world only (`untitledGuard`), whether a press at the still pointer
+  would be stopped there now: the pointer is over that document, or in a
+  frame of it, and the element there (for a frame, the frame's element),
+  or the links and buttons around it, is not the one learned. A copy
+  that knows only the place (one the pointer has just come into) says
+  nothing. It says so each time that can have changed: after any change
+  to the document (once the anchoring has held what it holds), any
+  scroll, a transition's or an animation's end, a resource's load, and
+  any move. A copy whose document is rewritten says 1 for the rewrite if
+  the pointer was there, whether it goes on or the engine runs a fresh
+  copy for the new document. Each message is sent only when it differs from what the copy
+  said last, and again after every move.
+- A 1 carries the place on the screen where the copy last learned the
+  pointer, unless the pointer is in a frame (whose moves the copy
+  doesn't hear): the browser disregards a 1 for a place the pointer has
+  left, since it was sent before the copy saw the move.
+- The browser drops every press (and its release, and so the context
+  menu a right press opens) while any copy's last word is 1, and forgets
+  them all at every move of the pointer to a new place (D135: any
+  movement re-learns), when the pointer comes into the view, and at every
+  new page.
+- With the browser doing this, a document the pointer comes back to
+  learns what is under it from its first event, as a fresh page does:
+  that it may have been put under a still pointer is what the browser
+  holds presses back for, told by the document around it (a frame
+  replaced, or moved from under the pointer) or by the old copy (a
+  rewrite). Where the browser doesn't (no handler: macOS for now), such
+  a document still learns only the place from its first event, and the
+  script's own guard is all there is. The script's guard stays
+  everywhere, for what happens between a change and its message.
+
+A change and its message are one hop apart: the script sends it from the
+engine's callback for the change, before the engine draws the change;
+that the browser has it before the frame that shows the change is
+on screen is not checked.
 
 How the anchoring works, all of it on the engine's own callbacks, with no
 clock:

@@ -39,6 +39,10 @@ libc = "0.2"
 gtk = "0.18"
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
 webkit2gtk-sys = "=2.0.2"
+# The click guard's messages from the page's script are JavaScriptCore
+# values (src/wrapper/linux.md, "The guard at the widget"). Already in the
+# tree through webkit2gtk.
+javascriptcore-rs = "=1.1.2"
 # The block lists' downloads (src/wrapper/linux.md, "Downloading"). Already
 # in the tree through webkit2gtk.
 soup3 = "0.5"

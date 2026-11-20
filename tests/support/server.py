@@ -1393,7 +1393,11 @@ addEventListener('load', async () => {
 # two frames later. A press on the link is counted, and a click on it is
 # anc-click (n, downs, pdowns, ups, ctx, cx) and is not followed. All the
 # page's listeners are on the new elements, since the rewrite takes those
-# on the window and the document away.
+# on the window and the document away; with listen=1 (Q37), except the
+# page's own capture listeners on the window, added at once after
+# document.open(), before anything else can be: they count the presses,
+# releases, context menus and clicks the window sees (w*), and anc-click
+# also has those counts (wdowns, wpdowns, wups, wctx, wclicks).
 PAGES["/anchor-reopen"] = """<!doctype html><title>anchor reopen</title>
 <body style="margin: 0; height: 3000px"><button id="b" style="position: absolute; top: 260px; left: 800px; width: 200px;
   height: 100px; margin: 0">button</button><script>
@@ -1405,8 +1409,13 @@ const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchP
 const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
 const css = 'position: absolute; top: 260px; left: 800px; width: 200px; height: 100px; margin: 0; display: block';
 let downs = 0, pdowns = 0, ups = 0, ctx = 0, clicks = 0;
+const w = { wdowns: 0, wpdowns: 0, wups: 0, wctx: 0, wclicks: 0 };
 const build = () => {
   document.open();
+  if (q.get('listen')) {
+    for (const [t, k] of [['mousedown', 'wdowns'], ['pointerdown', 'wpdowns'], ['mouseup', 'wups'],
+      ['contextmenu', 'wctx'], ['click', 'wclicks']]) window.addEventListener(t, () => { w[k]++; }, true);
+  }
   if (how === 'dom') {
     const html = document.createElement('html');
     document.appendChild(html);
@@ -1434,7 +1443,7 @@ const build = () => {
     a.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX }));
     a.addEventListener('click', (e) => {
       e.preventDefault();
-      report('click', { n: ++clicks, downs, pdowns, ups, ctx, cx: e.clientX });
+      report('click', Object.assign({ n: ++clicks, downs, pdowns, ups, ctx, cx: e.clientX }, w));
     });
     b.replaceWith(a);
     F.raf(() => F.raf(() => report('settled')));

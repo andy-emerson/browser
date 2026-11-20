@@ -11798,7 +11798,7 @@ def long_run(n=LONG_PARAGRAPHS):
     return page_run("/anchor-long", f"&n={n}", drive, f"long-{n}")
 
 
-def reopen_guard_run(how):
+def reopen_guard_run(how, extra=""):
     """/anchor-reopen: the page rewrites itself with document.open(),
     building the new document with DOM calls (dom) or with markup that has
     no script (plain); the pointer moves off the page and back onto the
@@ -11825,7 +11825,7 @@ def reopen_guard_run(how):
         xdo("click", "1")
         out["click"] = anchor_report(run, "click")
         return out
-    return page_run("/anchor-reopen", f"&how={how}", drive, f"reopen-{how}")
+    return page_run("/anchor-reopen", f"&how={how}" + extra, drive, f"reopen-{how}")
 
 
 def scenario_own_anchoring():
@@ -11904,6 +11904,9 @@ def scenario_own_anchoring():
        it by its own scroll; in one that can't scroll to hold it (an empty
        overflow-y scroll, a ticker), nothing scrolls. Section 12, and 16's
        last run, are the engines' since round 4.
+    18. (review round 4, Q37) as 15, with the page's own capture
+       listeners on the window added at once after document.open(): the
+       still click and right click reach neither them nor the link.
 
     The breakage each catches: ours holding plain text under the pointer
     (2's and 6's text runs, 8's plain kinds: M4's script does); ours doing
@@ -12147,6 +12150,26 @@ def scenario_own_anchoring():
            "inserted above it inside the box", anchor_run("ask-insert-in", shape="panel", click=False,
                                                          extra="&box=hidden&ptop=200"),
            sy0=0, pt0=200, on_page=True, panel_by=ANCHOR_SHIFT)
+
+    # 18. (review round 4, Q37) The page's own listener on the window, added
+    # at once after document.open() and so before any the browser's script
+    # could put back: the still click and right click after a swap reach
+    # neither it nor the link; after a 1 px move a click reaches both.
+    for how, what in (("dom", "built with DOM calls"), ("plain", "written with no script")):
+        got = reopen_guard_run(how, "&listen=1")
+        clicked = got.get("click")
+        moved = clicked is not None and num(clicked, "cx") == got.get("mx")
+        label = f"click guard, the page rewritten with document.open() and {what}, its own window listeners added at once"
+        check(f"{label}: control: the pointer reached the new button, and the page swapped in the link",
+              got.get("over") is not None and got.get("settled") is not None,
+              (got.get("rebuilt"), got.get("over"), got.get("settled")))
+        check(f"{label}: the still click and right click reach none of the link's handlers (its first click report is "
+              "the moved click's, counting one of each, no contextmenu)", moved and clicked.get("n") == "1"
+              and clicked.get("downs") == "1" and clicked.get("pdowns") == "1" and clicked.get("ups") == "1"
+              and clicked.get("ctx") == "0", clicked)
+        check(f"{label}: nor the page's window listeners (at the moved click they had seen one press, one release, "
+              "one click, no contextmenu)", moved and clicked.get("wdowns") == "1" and clicked.get("wpdowns") == "1"
+              and clicked.get("wups") == "1" and clicked.get("wclicks") == "1" and clicked.get("wctx") == "0", clicked)
 
 # ------------------------------------------- M4, T10: the block lists
 #

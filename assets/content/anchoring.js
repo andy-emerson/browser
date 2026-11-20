@@ -4,8 +4,10 @@
 // the pointer still").
 // Run by the engine at the start of every document, in every frame, in an
 // isolated world of the browser's own: it shares the page's DOM but none of
-// its scripts' objects, and it has no channel to the browser. The click
-// guard runs in every frame; the anchoring only in the top-level page.
+// its scripts' objects. Its one channel to the browser is the click
+// guard's message, in that world only (below, "The guard at the widget").
+// The click guard runs in every frame; the anchoring only in the
+// top-level page.
 // Nothing here waits on a clock: it acts only in the engine's own callbacks
 // (events, MutationObservers and a ResizeObserver).
 (() => {
@@ -37,9 +39,11 @@
   // scrolled under a still pointer) teaches nothing.
   //
   // A document that hasn't had the pointer for a while (away) learns only
-  // the place from its next event, wherever it is: the pointer was in
-  // another document (it left this one, or went into a frame of it), and
-  // this one may have been moved or put under it since it stopped. A frame
+  // the place from its next event, wherever it is, unless the browser
+  // holds presses back itself (below, "The guard at the widget"): the
+  // pointer was in another document (it left this one, or went into a
+  // frame of it), and this one may have been moved or put under it since
+  // it stopped. A frame
   // starts away, since it can be put under a still pointer, and so does a
   // page the engine runs this script in again after document.open() (a
   // mark on this world's window, which the rewrite keeps, says so), and a
@@ -50,9 +54,21 @@
   // no longer the one running: its listeners and observers then do
   // nothing, so nothing is guarded or anchored twice.
   const me = {};
+  // Whether the browser holds presses back itself: its handler for this
+  // world is there from the view's start.
+  const atWidget = (() => {
+    try {
+      return Boolean(window.webkit.messageHandlers.untitledGuard);
+    } catch (e) {
+      return false;
+    }
+  })();
   const again = window.untitledAnchoring !== undefined;
   window.untitledAnchoring = me;
   let away = !topLevel || again;
+  // Whether the pointer is over this document itself (not off it, nor in
+  // a frame of it): what the guard at the widget is told about.
+  let here = false;
   let under = null;
   let links = [];
   let sx = null;
@@ -68,6 +84,51 @@
     for (let at = el && el.closest(actionable); at; at = at.parentElement && at.parentElement.closest(actionable)) out.push(at);
     return out;
   };
+  // The guard at the widget (Q37). The page can see a press before the
+  // guard below does: document.open() takes this script's listeners
+  // away, and a page that adds its own on the window at once, before
+  // this script can put them back (the engine gives no synchronous way:
+  // no mutation event reaches this world during document.open(), probed
+  // in WebKitGTK 2.4x), has them run first, since a target's listeners
+  // run in the order they were added, whatever world added them. So the
+  // browser itself holds the press back, before the engine sees it: this
+  // copy tells it, through a message handler that exists only in this
+  // world (window.webkit here is this world's, not the page's), whether a
+  // press at the still pointer would be stopped here, each time that can
+  // have changed; the browser drops every press while any copy says so,
+  // and forgets them all when the pointer moves (D135: any movement
+  // re-learns). The guard below stays: it is all there is where the
+  // browser has no such handler. A message is "<copy> 0", or
+  // "<copy> 1 <x> <y>" with the place on the screen where this copy last
+  // learned the pointer (the browser disregards a 1 for a place the
+  // pointer has since left: it was sent before this copy saw the move),
+  // or "<copy> 1" with no place when the pointer is in a frame of this
+  // document (whose moves this copy doesn't hear), sent only when it
+  // differs from the last one.
+  const copy = Math.random().toString(36).slice(2);
+  let sent = false;
+  function tell(blocked) {
+    if (blocked === sent) return;
+    sent = blocked;
+    try {
+      window.webkit.messageHandlers.untitledGuard.postMessage(copy + (!blocked ? ' 0' : here ? ` 1 ${sx} ${sy}` : ' 1'));
+    } catch (e) {
+      // No handler: the browser doesn't guard at the widget.
+    }
+  }
+  // Only a copy that knows what is under the pointer tells: one that
+  // knows only the place (a frame the pointer just came into) would say 1
+  // until its next event, and a press can come between. The pointer is
+  // over this document, or in a frame of it: then what it learned is the
+  // frame's element, and the frame replaced, or moved from under the
+  // pointer, is something else there too (the frame's own copy never
+  // sees that: the next copy under the pointer learns from the engine's
+  // event at the same place).
+  function check() {
+    if (window.untitledAnchoring === me && under !== null) {
+      tell((here || frameElement(under)) && !(document.elementFromPoint(cx, cy) === under && same()));
+    }
+  }
   // In the top-level page this one record is also where the pointer's
   // anchor comes from, so a new element under the pointer chooses the
   // anchor again (below).
@@ -76,6 +137,7 @@
     under = el;
     links = linksOf(el);
     if (topLevel && el !== was) remember();
+    check();
   };
   const frameElement = (el) => el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement
     || el instanceof HTMLObjectElement || el instanceof HTMLEmbedElement;
@@ -108,10 +170,16 @@
     cy = e.clientY;
     if (e.screenX === sx && e.screenY === sy && !away) return;
     settle();
-    const placeOnly = away;
+    const placeOnly = away && !atWidget;
     sx = e.screenX;
     sy = e.screenY;
     away = frameElement(e.target);
+    here = !away;
+    // The browser forgets what it was told at every move (below). Once
+    // this copy knows what is under the pointer it tells it again,
+    // whatever it told it last: a 1 sent before this copy saw the move may
+    // reach the browser after the move.
+    sent = placeOnly ? false : null;
     if (!placeOnly) take(e.target);
   };
   listen('mouseover', learn);
@@ -120,6 +188,7 @@
   listen('mouseout', (e) => {
     if (e.relatedTarget) return;
     away = true;
+    here = false;
     take(null);
   });
   // Whether a turn (dx, dy) can scroll anything: an element from `from`
@@ -184,13 +253,21 @@
       if (reached) scrolling = true;
       else turn = false;
     }
+    check();
   });
   listen('scrollend', () => {
-    if (!turn) return;
-    if (scrolling) retake();
-    turn = false;
-    scrolling = false;
+    if (turn) {
+      if (scrolling) retake();
+      turn = false;
+      scrolling = false;
+    }
+    check();
   });
+  // What moves without a change to the DOM or a scroll: a transition or
+  // an animation that ended, a resource that loaded (the document's load
+  // events, below in the top-level page; here for every frame).
+  for (const type of ['transitionend', 'animationend']) listen(type, check);
+  listen('load', check, document);
   // A stopped press still gives the page user activation, which the
   // engine grants before any listener runs. A detached input's
   // showPicker() spends it (it needs activation and uses it up) and shows
@@ -248,7 +325,11 @@
   // nothing under the pointer, no turn and no press.
   const rewrites = new MutationObserver((records) => {
     if (window.untitledAnchoring !== me) {
+      // Rewritten under the pointer, and run afresh: the fresh copy knows
+      // nothing of the pointer yet, so this one tells the browser.
+      if (here) tell(true);
       rewrites.disconnect();
+      shifted.disconnect();
       return;
     }
     if (!records.some((r) => r.removedNodes.length > 0)) return;
@@ -260,6 +341,7 @@
     keying = false;
     pressed = false;
     take(null);
+    if (here) tell(true);
   });
   rewrites.observe(document, { childList: true });
 
@@ -557,6 +639,12 @@
       changes.disconnect();
       return;
     }
+    // After the adjustment, so what the guard is told is what is under the
+    // pointer once the anchoring has held it.
+    adjust(records);
+    check();
+  }
+  function adjust(records) {
     if (anchor !== null && anchor.el.isConnected
       && !(anchor.reading && (!(window.scrollY > 0) || records.some(suppresses)))) {
       for (const [box, was, height] of anchor.places) {
@@ -601,4 +689,9 @@
     changes.observe(document, { childList: true, subtree: true, attributes: true, attributeOldValue: true,
       characterData: true });
   }
+  // Any change to the document, in every frame, may put something else
+  // under the pointer. Made last, so in the top-level page it is called
+  // after the anchoring's own observer has held what it holds.
+  const shifted = new MutationObserver(check);
+  shifted.observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
 })();
