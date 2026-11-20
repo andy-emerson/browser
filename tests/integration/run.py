@@ -2957,10 +2957,13 @@ FIELD_BORDER = (300, 6)  # a point on the address field's top border (window coo
 
 def field_focus_colour():
     """The colour the bar's stylesheet gives the address input's border
-    while it has the focus (`#input:focus`): the inactive field, shown as
-    text, has a grey border, focused or not."""
-    m = re.search(r"#input:focus\s*\{[^}]*border-color:\s*#([0-9a-fA-F]{6})",
-                  (ROOT / "assets" / "chrome" / "index.html").read_text())
+    while it has the focus (`#input:focus`, its `--focus` token; the first
+    value is the light theme's, which the test display uses): the inactive
+    field, shown as text, has a lighter grey border, focused or not."""
+    html = (ROOT / "assets" / "chrome" / "index.html").read_text()
+    if not re.search(r"#input:focus\s*\{[^}]*border-color:\s*var\(--focus\)", html):
+        return None
+    m = re.search(r"--focus:\s*#([0-9a-fA-F]{6})", html)
     return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
 
 
