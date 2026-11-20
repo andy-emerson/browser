@@ -1837,12 +1837,14 @@ def site_page(tag):
             f".then(() => fetch({json.dumps('/report/site-settled' + q)}, {{ keepalive: true }}));</script>")
 
 
-# M5 (block lists' element hiding): a page with four elements that the
-# stand-in lists' hiding filters name (scenario blocklists-hiding): #ub-hide-g
-# (a generic filter), .ub-hide-s (a filter for one site), .ub-hide-n (a
-# filter for every site but one) and .ub-hide-u (no filter: the control). On
-# its load event, before it asks for anything else, it reports what each
-# shows as /report/hide?tag=T&g=&s=&n=&u= (each element's computed display)
+# M5 (block lists' element hiding): a page with elements that the stand-in
+# lists' hiding filters name (scenarios blocklists-hiding and the ones after
+# it): #ub-hide-g (a generic filter), .ub-hide-s (a filter for one site),
+# .ub-hide-n (a filter for every site but one), .ub-hide-u (no filter: the
+# control), and .ub-hide-x and .ub-hide-y (filters with hiding exceptions,
+# blocklists-unhide). On its load event, before it asks for anything else,
+# it reports what each shows as /report/hide?tag=T&g=&s=&n=&u=&x=&y= (each
+# element's computed display)
 # with the page's own address (&at=). ?frame=<url> puts a frame of that
 # address in the page first. It loads nothing else: WebKit adds a list's
 # hiding to a page on each load the page makes, so a report after one would
@@ -1851,10 +1853,12 @@ def hide_page(tag, frame=""):
     framed = f"<iframe src={json.dumps(frame)}></iframe>" if frame else ""
     return ("<!doctype html><title>hide page</title><body>"
             '<div id="ub-hide-g">g</div><div class="ub-hide-s">s</div><div class="ub-hide-n">n</div>'
-            '<div class="ub-hide-u">u</div>' + framed + "<script>"
+            '<div class="ub-hide-u">u</div><div class="ub-hide-x">x</div><div class="ub-hide-y">y</div>'
+            + framed + "<script>"
             "addEventListener('load', () => { const d = (s) => getComputedStyle(document.querySelector(s)).display; "
             f"fetch('/report/hide?' + new URLSearchParams({{ tag: {json.dumps(tag)}, g: d('#ub-hide-g'), "
-            "s: d('.ub-hide-s'), n: d('.ub-hide-n'), u: d('.ub-hide-u'), at: location.href }), "
+            "s: d('.ub-hide-s'), n: d('.ub-hide-n'), u: d('.ub-hide-u'), x: d('.ub-hide-x'), "
+            "y: d('.ub-hide-y'), at: location.href }), "
             "{ keepalive: true }); });</script>")
 
 

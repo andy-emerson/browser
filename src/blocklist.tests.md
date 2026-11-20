@@ -637,7 +637,7 @@ fn a_filters_sites_are_the_top_pages_host() {
         ("news.example##.ad", hide(&format!(r#","if-top-url":{news}"#))),
         ("news.example,blog.example##.ad", hide(&format!(r#","if-top-url":{both}"#))),
         ("~news.example##.ad", hide(&format!(r#","unless-top-url":{news}"#))),
-        ("news.example#@#.ad", hide(&format!(r#","unless-top-url":{news}"#))),
+        ("news.example#@#.ad", "[]".to_string()),
         ("||ads.example^$domain=", "[]".to_string()),
         ("||ads.example^$domain=google.*", "[]".to_string()),
         ("||ads.example^$domain=~google.*", "[]".to_string()),
@@ -834,7 +834,7 @@ const TOP_PAGES: &[&str] = &[
 #[test]
 fn the_expressions_match_the_top_pages_site() {
     for name in ["a.test", "sub.a.test"] {
-        let Ok(Some(expressions)) = top_sites(&Some(vec![format!("*{name}")]), true) else {
+        let Ok(Some(expressions)) = top_sites(&Some(vec![format!("*{name}")]), true, &[]) else {
             panic!("{name} gives expressions");
         };
         let wrong: Vec<&str> = TOP_PAGES
@@ -857,6 +857,108 @@ fn the_matcher_reads_the_subset() {
     assert!(matches_top("^[^/:]*x", "abcx") && !matches_top("^[^/:]*x", "a/x"));
     assert!(matches_top("^a\\.b", "a.b/c") && !matches_top("^a\\.b", "axb"));
     assert!(matches_top("^[a-c]*$", "abc") && !matches_top("^[a-c]*$", "abd"));
+}
+```
+
+## A hiding exception undoes the hiding it names
+
+`sites#@#selector` means: on those sites (and their subdomains), don't
+hide what the hiding filters of that selector hide. Brave writes it as a
+hiding rule of its own, "hide everywhere but there", which does nothing
+where a generic filter of that selector already hides everywhere (305 of
+EasyList's 340 on 20 Nov 2026), and hides the selector on every other site
+where only some sites' filters hide it, or none (the other 35), hiding the
+list never asked for. Ours writes no rule for it, and takes its sites out
+of the hiding filters of the same selector, in any list given and in any
+order: a filter without names as written (generic, or only `~` names) gets
+them as exceptions (`unless-top-url`) beside its own; a filter's name as
+written that an exception covers (the name, or a subdomain of it) is
+dropped, and a filter left with none hides nowhere, so it has no rule. A
+selector is the same if it is written the same. This fails if any of these
+gives other rules than shown.
+
+```rust
+#[test]
+fn a_hiding_exception_folds_into_the_hiding_it_undoes() {
+    let hide = |sel: &str, cond: &str| {
+        format!(r#"{{"action":{{"type":"css-display-none","selector":"{sel}"}},"trigger":{{"url-filter":".*"{cond}}}}}"#)
+    };
+    let sites = |names: &[&str]| {
+        let all: Vec<String> = names.iter().map(|n| top(n)).map(|t| t[1..t.len() - 1].to_string()).collect();
+        format!("[{}]", all.join(","))
+    };
+    let unless = |names: &[&str]| format!(r#","unless-top-url":{}"#, sites(names));
+    let only = |names: &[&str]| format!(r#","if-top-url":{}"#, sites(names));
+    for (lists, rules) in [
+        (vec!["##.ad\nnews.example#@#.ad"], vec![hide(".ad", &unless(&["news.example"]))]),
+        (vec!["news.example#@#.ad\n##.ad"], vec![hide(".ad", &unless(&["news.example"]))]),
+        (vec!["##.ad", "news.example#@#.ad"], vec![hide(".ad", &unless(&["news.example"]))]),
+        (vec!["news.example#@#.ad"], vec![]),
+        (vec!["##.ad\nnews.example#@#.ads"], vec![hide(".ad", "")]),
+        (vec!["~blog.example##.ad\nnews.example#@#.ad"], vec![hide(".ad", &unless(&["blog.example", "news.example"]))]),
+        (
+            vec!["##.ad\na.example,b.example#@#.ad\nb.example#@#.ad\nc.example#@?#.ad"],
+            vec![hide(".ad", &unless(&["a.example", "b.example", "c.example"]))],
+        ),
+        (vec!["news.example,blog.example##.ad\nnews.example#@#.ad"], vec![hide(".ad", &only(&["blog.example"]))]),
+        (vec!["sub.news.example##.ad\nnews.example#@#.ad"], vec![]),
+        (
+            vec!["##.ad\nnews.example##.ad\nnews.example#@#.ad\n###top"],
+            vec![hide(".ad", &unless(&["news.example"])), hide("#top", "")],
+        ),
+    ] {
+        let rules: Value = serde_json::from_str(&format!("[{}]", rules.join(","))).expect("JSON");
+        assert_eq!(ours(&lists), normalized(rules), "rules for {lists:?}");
+    }
+}
+```
+
+An exception for a subdomain of a filter's name (`a.test##.ad` with
+`x.a.test#@#.ad`) means: hide on a.test and its subdomains, but not on
+x.a.test or its subdomains. A rule takes one condition, so the exception
+can't be a `unless-top-url` beside the filter's `if-top-url`; nor can the
+expressions say "not" (WebKit's subset has no lookahead). So the name is
+written as the hosts it still covers, each an expression: the name itself,
+and a subdomain whose label before the name is any but the excepted one
+(a shorter label, a longer one, or one that differs at a character), and
+so on down, label by label, for a deeper exception. (EasyList of 20 Nov
+2026 has one such pair: `yahoo.com##.ads` with `gemini.yahoo.com#@#.ads`.)
+The expressions are checked by what they match, with the matcher above.
+This fails if the rule hides on an excepted page, or doesn't on one of the
+filter's others.
+
+```rust
+const EXCEPT_PAGES: &[&str] = &[
+    "http://a.test/", "https://sub.a.test/x", "http://x.a.test/", "http://x.a.test.:81/", "http://w.x.a.test/",
+    "http://xx.a.test/", "http://x1.a.test/", "http://ax.a.test/", "http://y.a.test/", "http://y.x.a.test/",
+    "http://gemini.a.test/", "http://gemin.a.test/", "http://geminis.a.test/", "http://gemxni.a.test/",
+    "http://g.y.a.test/", "http://h.g.y.a.test/", "http://g.z.a.test/", "http://z.g.y.a.test/", "http://y.g.a.test/",
+    "http://a-b.a.test/", "http://a-.a.test/", "http://u@x.a.test/", "http://x.a.test@b.test/", "http://b.test/",
+    "http://xa.test/", "blob:http://x.a.test/1", "blob:http://y.a.test/1",
+];
+
+#[test]
+fn a_hiding_exception_under_a_filters_site_excepts_only_it() {
+    for excepted in [&["x.a.test"][..], &["x.a.test", "gemini.a.test", "g.y.a.test", "a-.a.test"][..]] {
+        let list = format!("a.test##.ad\n{}#@#.ad", excepted.join(","));
+        let rules = ours(&[&list]);
+        let expressions: Vec<&str> = rules[0]["trigger"]["if-top-url"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{list}: one hiding rule with if-top-url, got {rules}"))
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(rules.as_array().map(Vec::len), Some(1), "{list}: one rule");
+        let wrong: Vec<&str> = EXCEPT_PAGES
+            .iter()
+            .filter(|page| {
+                let hides = on_site(page, "a.test") && !excepted.iter().any(|e| on_site(page, e));
+                expressions.iter().any(|e| matches_top(e, page)) != hides
+            })
+            .copied()
+            .collect();
+        assert!(wrong.is_empty(), "{list}: these pages are hidden on and shouldn't be, or the reverse: {wrong:?}");
+    }
 }
 ```
 
@@ -1211,10 +1313,11 @@ fn an_exception_filter_with_a_negated_site_is_refused() {
 ```
 
 Only exceptions are forgiven. An unreadable name a filter applies only on
-still skips it (D120), and so does one in a `#@#` exception filter: its
-names are not `~` names, they become `unless-domain` only because Brave
-writes "undo hiding here" as "hide everywhere except here", and dropping one
-would hide everywhere. This fails if any of these converts.
+still skips it (D120). A `#@#` exception filter has no rule of its own
+(see "A hiding exception undoes the hiding it names"), and a name of its
+that WebKit can't read excepts nothing: it can't be a real host. This
+fails if any of these converts, or if the unreadable name of a `#@#`
+filter is written as an exception, or stops its other name being one.
 
 ```rust
 #[test]
@@ -1222,6 +1325,8 @@ fn an_unreadable_name_that_isnt_an_exception_still_skips() {
     let filters = ["a^b.com##.ad", "||x^$domain=a^b|c.com", "a[b.com#@#.ad", "a^b.com,x.com#@#.ad"];
     let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
     assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
+    let rules = format!(r#"[{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*","unless-top-url":{}}}}}]"#, top("x.com"));
+    assert_eq!(ours(&["##.ad\na^b.com,x.com#@#.ad"]), normalized(serde_json::from_str(&rules).expect("JSON")));
 }
 ```
 
@@ -1237,9 +1342,10 @@ cosmetic filter, which widens the filter (`xn--zz.example##.ad` hides
 panics on one in a network filter (the crash above). None of today's
 lists has such a name.
 
-An "only on" name IDNA refuses, or a name of a `#@#` filter, refuses the
-filter. This fails if any of these converts to any rule, the generic hide
-Brave writes included.
+An "only on" name IDNA refuses refuses the filter, and a `#@#` filter has
+no rule of its own (its name IDNA refuses excepts nothing). This fails if
+any of these converts to any rule, the generic hide Brave writes for the
+`#@#` filters included.
 
 ```rust
 #[test]
@@ -1322,11 +1428,13 @@ EasyPrivacy, and the kinds the converter skips:
   `$important` and `$method`, which convert as if absent, unless no method
   it names is one Brave knows (`$method=put`), which refuses the filter.
 - **Element hiding** (`##`): generic and per site, several sites, negated
-  sites, exceptions (`#@#`), a Unicode site, a site that is AdGuard's
+  sites, a Unicode site, a site that is AdGuard's
   regular expression beside a usable one (`/re/,example.com`: converted for
   the usable one), several selectors, a
   selector that isn't ASCII (skipped), and the extended `#?#` syntax. (A
-  site IDNA refuses is ours, not Brave's: see "Site names IDNA refuses".)
+  site IDNA refuses is ours, not Brave's: see "Site names IDNA refuses";
+  so is an exception, `#@#`: see "A hiding exception undoes the hiding it
+  names".)
 - **Cosmetic filters Brave doesn't convert:** entities (`google.*`),
   scriptlets (`+js`), actions (`:style`, `:remove()`), HTML filtering
   (`##^`).
@@ -1380,7 +1488,6 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"news.example##.sidebar-ad"#, r#"[{"action":{"type":"css-display-none","selector":".sidebar-ad"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
     (r#"news.example,blog.example##.promo"#, r#"[{"action":{"type":"css-display-none","selector":".promo"},"trigger":{"url-filter":".*","if-domain":["news.example","blog.example"]}}]"#),
     (r#"~news.example##.sponsored"#, r#"[{"action":{"type":"css-display-none","selector":".sponsored"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}}]"#),
-    (r#"news.example#@#.ad-banner"#, r#"[{"action":{"type":"css-display-none","selector":".ad-banner"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}}]"#),
     (r#"bücher.example##.ad"#, r#"[{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","if-domain":["xn--bcher-kva.example"]}}]"#),
     (r#"google.*##.ad"#, r#"[]"#),
     (r#"news.example##+js(set-constant, ads, false)"#, r#"[]"#),
@@ -1489,7 +1596,7 @@ that order.
 #[test]
 fn exceptions_come_after_the_rules_they_undo() {
     let rules = format!(
-        r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}}}},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?b\\.example","resource-type":["image"]}}}},{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/ok"}}}},{FP_DOCUMENTS},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*","unless-domain":["news.example"]}}}},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}}]"#
+        r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}}}},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?b\\.example","resource-type":["image"]}}}},{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/ok"}}}},{FP_DOCUMENTS},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*","unless-domain":["news.example"]}}}}]"#
     );
     assert_eq!(
         ours(&["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"]),
@@ -1536,8 +1643,9 @@ filters with an "only on" site name WebKit can't read, which ours skips
 `unless-domain` (D134). `readable_by_webkit` and `trim_exceptions` do that
 to Brave's rules, and `brave_separators` writes each literal caret in
 Brave's expressions as the separator class ours writes (D146).
-`brave_hiding` moves Brave's element hiding to after its first-party
-document exception, where ours is (M5: before it, the hiding did nothing
+`brave_unhide` folds Brave's rules for hiding exceptions (`#@#`) into the
+hiding they undo, as ours does. `brave_hiding` moves Brave's element
+hiding to after its first-party document exception, where ours is (M5: before it, the hiding did nothing
 on a page's own load). `brave_documents` moves each of Brave's blocks for the page itself (an
 empty type list, `$document`) to the end, after the first-party document
 exception, written for documents, as ours writes it (D156), and
@@ -1626,8 +1734,12 @@ gives:
   without `~`, as Brave's rules write them in `if-domain` (`*` first for a
   network filter's);
 - `unreadable_exceptions`: likewise the names Brave writes in
-  `unless-domain`: the `~` names, without the `~`, and an un-hide's
-  (`#@#`) sites.
+  `unless-domain`: the `~` names, without the `~`;
+- `unhides`: the hiding exceptions (`#@#`, `#@?#`) Brave writes a rule
+  for (a plain selector, ASCII, with a site that isn't an entity or
+  AdGuard's regular expression), each one's sites and selector; and
+  `under_a_site`: the hiding filters with a name as written that one of
+  their selector's exceptions is a subdomain of.
 
 ```rust
 const TYPE_OPTIONS: &[&str] = &[
@@ -1640,6 +1752,8 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
+    unhides: Vec<(Vec<String>, String)>,
+    under_a_site: usize,
     documents: (usize, usize),
     popups: (usize, usize, usize),
     separators: usize,
@@ -1655,16 +1769,36 @@ fn unreadable(name: &str) -> bool {
 
 fn from_text(list: &str) -> FromText {
     let mut t = FromText::default();
+    let mut hides: Vec<(Vec<String>, String)> = vec![];
     for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.contains('\0')) {
         match detect_filter_type(line) {
             FilterType::NotSupported => (),
             FilterType::Cosmetic => {
                 let sharp = line.find('#').unwrap_or(0);
-                let (sites, unhide) = (&line[..sharp], line[sharp..].starts_with("#@#"));
+                let sites = &line[..sharp];
+                let unhide = line[sharp..].starts_with("#@#") || line[sharp..].starts_with("#@?#");
+                if unhide {
+                    let after = &line[sharp..];
+                    let selector = after.strip_prefix("#@#").or(after.strip_prefix("#@?#")).unwrap_or(after).trim();
+                    let names: Vec<String> = sites
+                        .split(',')
+                        .filter(|n| !n.is_empty() && !n.starts_with('/') && !n.ends_with(".*"))
+                        .map(|n| idna::domain_to_ascii(&n.to_lowercase()).unwrap_or_default())
+                        .collect();
+                    let action = selector.ends_with('}')
+                        || selector.ends_with(":remove()")
+                        || [":style(", ":remove-attr(", ":remove-class("].iter().any(|a| selector.contains(a));
+                    if !names.is_empty() && selector.is_ascii() && !selector.starts_with(['^', '+']) && !action {
+                        t.unhides.push((names, selector.to_string()));
+                    }
+                    continue;
+                }
+                let after = &line[sharp..];
+                let selector = after.strip_prefix("##").or(after.strip_prefix("#?#")).unwrap_or(after).trim();
+                hides.push((sites.split(',').filter(|n| !n.is_empty()).map(str::to_lowercase).collect(), selector.to_string()));
                 for site in sites.split(',').filter(|_| !sites.is_empty()) {
                     let (set, name) = match site.strip_prefix('~') {
                         Some(n) => (&mut t.unreadable_exceptions, n),
-                        None if unhide => (&mut t.unreadable_exceptions, site),
                         None => (&mut t.unreadable_only_on, site),
                     };
                     if !name.starts_with('/') && !name.ends_with(".*") && unreadable(name) {
@@ -1740,6 +1874,16 @@ fn from_text(list: &str) -> FromText {
                     t.popups.2 += if sites { rules } else { 0 };
                 }
             }
+        }
+    }
+    for (sites, selector) in &hides {
+        let under = |name: &String| {
+            t.unhides.iter().any(|(names, s)| {
+                s == selector && names.iter().any(|e| e.len() > name.len() + 1 && e.ends_with(&format!(".{name}")))
+            })
+        };
+        if sites.iter().any(|n| !n.starts_with('~') && under(n)) {
+            t.under_a_site += 1;
         }
     }
     t
@@ -1952,6 +2096,94 @@ fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize, usize), Vec<
 }
 ```
 
+`brave_unhide` does to Brave's rules what ours does with a hiding
+exception (`#@#`, "A hiding exception undoes the hiding it names"), from
+the exceptions the list's text has (`from_text`'s `unhides`: each one's
+sites, lowercased and as punycode, entities and AdGuard's regular
+expressions left out, and its selector), written apart from the
+converter's. First it takes out the rule Brave writes for each (a hiding
+rule of its selector with its sites as `unless-domain`), once each. Then,
+for every hiding rule of a selector with exceptions, it takes the
+exceptions' names that WebKit can read out of the rule: added after the
+rule's own `unless-domain` names, if it has no `if-domain`; otherwise each
+`if-domain` name an exception covers (the name or a subdomain of it) is
+dropped, and a rule left with none is dropped. A rule left with a name
+that has an exception under it (`yahoo.com##.ads` with
+`gemini.yahoo.com#@#.ads`) is given ours's expressions for its names, by
+`top_sites` itself: ours against ours, for that rule's sites; what those
+expressions match is checked on addresses ("A hiding exception under a
+filter's site"). It gives how many of Brave's rules for exceptions it took
+out and how many rules had a name with an exception under it, each checked
+against the text's count.
+
+```rust
+fn brave_unhide(unhides: &[(Vec<String>, String)], rules: &mut Vec<Value>) -> (usize, usize) {
+    let hides = |r: &Value, selector: &str| r["action"]["type"] == "css-display-none" && r["action"]["selector"] == selector;
+    let mut removed = 0;
+    for (names, selector) in unhides {
+        let theirs = serde_json::json!(names);
+        let found = rules.iter().position(|r| {
+            hides(r, selector) && r["trigger"].get("if-domain").is_none() && r["trigger"]["unless-domain"] == theirs
+        });
+        if let Some(at) = found {
+            rules.remove(at);
+            removed += 1;
+        }
+    }
+    let mut excepted: std::collections::HashMap<&str, Vec<String>> = std::collections::HashMap::new();
+    for (names, selector) in unhides {
+        let list = excepted.entry(selector.as_str()).or_default();
+        for name in names.iter().filter(|n| webkit_reads_site_name(n)) {
+            if !list.contains(name) {
+                list.push(name.clone());
+            }
+        }
+    }
+    let covered = |e: &str, n: &str| n == e || n.ends_with(&format!(".{e}"));
+    let mut under = 0;
+    rules.retain_mut(|r| {
+        let Some(except) = r["action"]["selector"].as_str().and_then(|s| excepted.get(s)).filter(|_| r["action"]["type"] == "css-display-none")
+        else {
+            return true;
+        };
+        let except = except.clone();
+        let Some(trigger) = r["trigger"].as_object_mut() else { return true };
+        let names = |v: Option<&Value>| -> Option<Vec<String>> {
+            v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        };
+        match names(trigger.get("if-domain")) {
+            Some(only_on) => {
+                let kept: Vec<String> = only_on.into_iter().filter(|n| !except.iter().any(|e| covered(e, n))).collect();
+                if kept.is_empty() {
+                    return false;
+                }
+                if kept.iter().any(|n| except.iter().any(|e| e.len() > n.len() && covered(n, e))) {
+                    trigger.remove("if-domain");
+                    let ours = top_sites(&Some(kept), true, &except).expect("expressions for a host");
+                    trigger.insert("if-top-url".into(), serde_json::json!(ours));
+                    under += 1;
+                } else {
+                    trigger.insert("if-domain".into(), serde_json::json!(kept));
+                }
+            }
+            None => {
+                let mut not_on = names(trigger.get("unless-domain")).unwrap_or_default();
+                for e in &except {
+                    if !not_on.contains(e) {
+                        not_on.push(e.clone());
+                    }
+                }
+                if !not_on.is_empty() {
+                    trigger.insert("unless-domain".into(), serde_json::json!(not_on));
+                }
+            }
+        }
+        true
+    });
+    (removed, under)
+}
+```
+
 `trim_exceptions` drops the exception names WebKit can't read from a rule
 of Brave's, and the whole `unless-domain` if none is left. It gives the
 names it dropped.
@@ -1983,10 +2215,12 @@ fn the_current_lists_convert_as_brave_does() {
         };
         let list = read("txt");
         let text = from_text(&list);
-        let brave: Vec<Value> = match normalized(serde_json::from_str(&read("json")).expect("Brave's rules are JSON")) {
+        let mut brave: Vec<Value> = match normalized(serde_json::from_str(&read("json")).expect("Brave's rules are JSON")) {
             Value::Array(a) => a,
             other => panic!("Brave's rules for {name} aren't a list: {other}"),
         };
+        let unhides = brave_unhide(&text.unhides, &mut brave);
+        assert_eq!(unhides, (text.unhides.len(), text.under_a_site), "{name}: Brave's rules for hiding exceptions taken out, and its rules with a name that has an exception under it (left), aren't the list's hiding exceptions and such filters (right)");
         let (brave, dropped): (Vec<Value>, Vec<Value>) = brave.into_iter().partition(readable_by_webkit);
         let dropped_names: BTreeSet<String> = dropped
             .iter()
@@ -2006,7 +2240,10 @@ fn the_current_lists_convert_as_brave_does() {
         let trimmed_names: BTreeSet<String> = trimmed.iter().flat_map(|(_, n)| n.iter().cloned()).collect();
         assert_eq!(trimmed_names, text.unreadable_exceptions, "{name}: the names trimmed from Brave's rules as unreadable by WebKit (left) aren't the exception names the list's text has (right)");
         let before = brave.len();
-        let sites = brave.iter().filter(|r| r["trigger"].get("if-domain").is_some() || r["trigger"].get("unless-domain").is_some()).count();
+        let sites = brave
+            .iter()
+            .filter(|r| ["if-domain", "unless-domain", "if-top-url"].iter().any(|k| r["trigger"].get(k).is_some()))
+            .count();
         let mut brave: Vec<Value> = brave.into_iter().filter_map(as_top_sites).collect();
         let sites_dropped = before - brave.len();
         let hiding = brave_hiding(&mut brave);
@@ -2041,8 +2278,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it)",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides);
     }
 }
 ```
@@ -2079,7 +2316,9 @@ written here.
 
 `tally` is the measurement for one list, as counts by key. A line is
 empty, not a filter (a comment, a header, AdGuard's `$$`), skipped for a
-NUL (D129), or a network or cosmetic filter. A filter either doesn't parse
+NUL (D129), or a network or cosmetic filter. A hiding exception (`#@#`)
+is counted by whether any hiding filter of its selector is in the list:
+it has no rule of its own, and takes its sites out of those. A filter either doesn't parse
 (`parse`), is cancelled by a `$badfilter` or is one (`badfilter`), can't
 be a rule (`unconvertible`), or is converted. For an unrecognised option,
 the option's name is counted too, which is what the reason hides.
@@ -2100,6 +2339,7 @@ fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
     let mut counts = std::collections::BTreeMap::new();
     let mut add = |key: String| *counts.entry(key).or_insert(0) += 1;
     let mut network = vec![];
+    let mut cosmetic = vec![];
     for line in list.lines() {
         add("lines".into());
         let filter = line.trim();
@@ -2123,17 +2363,30 @@ fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
                 }
             },
             FilterType::Cosmetic => match CosmeticFilter::parse(filter) {
-                Ok(f) => match cosmetic_rule(&f) {
-                    Ok(_) => {
-                        add("cosmetic: converted".into());
-                        for lost in cosmetic_lost_parts(&f) {
-                            add(format!("cosmetic: converted, lost: {lost}"));
-                        }
-                    }
-                    Err(e) => add(format!("cosmetic: unconvertible: {e:?}")),
-                },
+                Ok(f) => cosmetic.push(f),
                 Err(e) => add(format!("cosmetic: parse: {e:?}")),
             },
+        }
+    }
+    let excepted = hiding_exceptions(&cosmetic);
+    let hidden: HashSet<&str> = cosmetic.iter().filter(|f| !f.unhide).map(|f| f.selector).collect();
+    for f in &cosmetic {
+        if f.unhide {
+            add(if hidden.contains(f.selector) {
+                "cosmetic: exception (#@#), taken out of its selector's hiding".into()
+            } else {
+                "cosmetic: exception (#@#), no hiding of its selector".into()
+            });
+            continue;
+        }
+        match cosmetic_rule(f, excepted.get(f.selector).map_or(&[][..], Vec::as_slice)) {
+            Ok(_) => {
+                add("cosmetic: converted".into());
+                for lost in cosmetic_lost_parts(f) {
+                    add(format!("cosmetic: converted, lost: {lost}"));
+                }
+            }
+            Err(e) => add(format!("cosmetic: unconvertible: {e:?}")),
         }
     }
     let bad: HashSet<FilterId> = network.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();

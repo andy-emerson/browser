@@ -14917,7 +14917,7 @@ def hide_report(st, url, tags):
     """Opens `url` (a /hide-page, or one with frames) in the focused page
     with the bar's navigate, as if typed, and waits for each page tagged in
     `tags` to report what its elements show. Returns {tag: {"g", "s", "n",
-    "u": the element's computed display}}, or None."""
+    "u", "x", "y": the element's computed display}}, or None."""
     msg = handled(st, "bar", {"type": "navigate", "input": url})
     if not msg:
         return None
@@ -14928,7 +14928,7 @@ def hide_report(st, url, tags):
             return None
         from urllib.parse import parse_qs, urlsplit
         path = next(e["path"] for e in server_log() if e["path"].startswith(f"/report/hide?tag={tag}&"))
-        got[tag] = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items() if k in "gsnu"}
+        got[tag] = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items() if k in "gsnuxy"}
     return got
 
 
@@ -14988,6 +14988,66 @@ def scenario_blocklists_hiding():
               "filter's is hidden", shown(long_, "n") and hidden(long_, "g") and shown(long_, "u"), long_)
         check(f"{label}: on the page a page exception (@@...$document) names, nothing is hidden",
               exc is not None and all(shown(exc, k) for k in "gsnu"), exc)
+        no_real_requests(real, label)
+
+
+# The converter-skips audit, part B: a hiding exception (#@#) undoes the
+# hiding of its selector on its sites. The stand-in EasyList adds a generic
+# filter with an exception for other.test, and a filter for public.test with
+# an exception for LONG_HOST, its subdomain.
+UNHIDE_FILTERS = (
+    "##.ub-hide-x\nother.test#@#.ub-hide-x\n"
+    f"public.test##.ub-hide-y\n{LONG_HOST}#@#.ub-hide-y\n"
+)
+
+
+def scenario_blocklists_unhide():
+    """The converter-skips audit, part B: a hiding exception (`#@#`) undoes
+    the hiding filters of its selector on its sites, and hides nothing of
+    its own. The stand-in EasyList adds UNHIDE_FILTERS. Untrusted (the
+    switch at launch), once the lists are installed, each /hide-page
+    reports what its elements show at its load event:
+
+    - on public.test: the generic filter's element (.ub-hide-x) and
+      public.test's (.ub-hide-y) are hidden;
+    - on other.test, the generic filter's exception: .ub-hide-x is shown,
+      and so is .ub-hide-y, which no filter for other.test names. (Before,
+      the exception was a rule of its own, hide everywhere but there: the
+      generic filter still hid .ub-hide-x on other.test, and the other
+      exception hid .ub-hide-y on every site but LONG_HOST.)
+    - on LONG_HOST, a subdomain of public.test that the second exception
+      names: .ub-hide-y is shown, .ub-hide-x hidden.
+    In each, the element no filter names is shown (the control)."""
+    reset_server_log()
+    label = "blocklists-unhide"
+    name = f"blu-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + UNHIDE_FILTERS)
+    data = WORK / f"blocklists-unhide-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    s = {}
+    pages = [("public", PUBLIC_ORIGIN), ("other", "https://other.test:8443"), ("long", f"https://{LONG_HOST}:8443")]
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            for key, origin in pages:
+                tag = f"u-{key}-{name}"
+                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}", [tag]) or {}).get(tag)
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
+        hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with hiding exceptions, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        top, other, long_ = s.get("public"), s.get("other"), s.get("long")
+        check(f"{label}: on public.test, the generic filter's and public.test's elements are hidden, and the "
+              "element no filter names is shown", hidden(top, "x") and hidden(top, "y") and shown(top, "u"), top)
+        check(f"{label}: on other.test, which the generic filter's exception names, its element is shown, and "
+              "so is the element only public.test's filter names (the other exception hides nothing)",
+              shown(other, "x") and shown(other, "y") and shown(other, "u"), other)
+        check(f"{label}: on a subdomain of public.test that an exception names, public.test's filter's element "
+              "is shown, and the generic filter's hidden", shown(long_, "y") and hidden(long_, "x") and shown(long_, "u"),
+              long_)
         no_real_requests(real, label)
 
 
@@ -16864,6 +16924,7 @@ SCENARIOS = {
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
     "blocklists-hiding": scenario_blocklists_hiding,
+    "blocklists-unhide": scenario_blocklists_unhide,
     "blocklists-sites": scenario_blocklists_sites,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,

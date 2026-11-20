@@ -108,15 +108,15 @@ What we changed, and why:
   matches.) So EasyPrivacy's `||0.0.0.0^` and `||[::]^` filters convert
   without `~[::1]` and `~[::]`. A filter left with nothing usable once they
   are dropped is still refused. A `#@#` filter has no `~` names (the parser
-  refuses `~name#@#` as a double negation); its own names still refuse
-  it.
+  refuses `~name#@#` as a double negation); a name of its own that WebKit
+  can't read excepts nothing (it can't be a real host).
 - **A site name IDNA refuses is one that can't be written** (CA-P3 of the
   M4 review, ruled B). It is treated as one WebKit can't read, above: an
-  "only on" name (or a `#@#` filter's) refuses the filter, an exception
-  name is dropped. Brave drops it from a cosmetic filter, which widens the
-  filter (`xn--zz.example##.ad` hides `.ad` on every site, and so does the
-  un-hide `xn--zz.example#@#.ad`), and panics on one in a network filter
-  (the crash above). None of today's lists has one.
+  "only on" name refuses the filter, an exception name is dropped, and a
+  `#@#` filter's excepts nothing. Brave drops it from a cosmetic filter,
+  which widens the filter (`xn--zz.example##.ad` hides `.ad` on every
+  site, and so does the un-hide `xn--zz.example#@#.ad`), and panics on one
+  in a network filter (the crash above). None of today's lists has one.
 - **A filter for the page itself blocks the page** (D156). `$document`
   means the page: `||host^$document` keeps the user off that site. Brave
   writes it with an empty type list, which WebKit reads as every type, and
@@ -144,6 +144,13 @@ What we changed, and why:
   `resource_types`. A negated `$~popup` refuses the filter. A pop-up
   filter's sites (`$popup,domain=`) are the opener's: the top page, as
   every filter's sites are (below).
+- **A hiding exception undoes the hiding it names** (the converter-skips
+  audit, part B). Brave writes `site#@#selector` as a hiding rule of its
+  own, "hide everywhere but on site", which does nothing where a generic
+  filter hides that selector (305 of EasyList's 340 on 20 Nov 2026) and
+  hides it on every other site where none does (the other 35). Here it has
+  no rule: its sites are taken out of the hiding filters of its selector,
+  in every list given; see `cosmetic_rule`.
 - **A filter's sites are the top page's host** (Q46). Brave writes a
   filter's sites (`$domain=`, `site##`) as `if-domain` and
   `unless-domain`, which WebKit matches against a `scheme://name` written
@@ -211,7 +218,7 @@ IDNA.
 // src/blocklist.md, "Where this comes from", says what and why.
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 ```
 
@@ -223,7 +230,10 @@ filter, or a filter WebKit's rules can't express, is skipped (Brave's
 `FilterSet::into_content_blocking`).
 
 A `$badfilter` filter cancels every filter that is the same apart from the
-`$badfilter`, and is never converted itself.
+`$badfilter`, and is never converted itself. A hiding exception (`#@#`) is
+never converted itself either: it takes its sites out of the hiding
+filters of its selector, in every list (`hiding_exceptions`,
+`cosmetic_rule`).
 
 WebKit applies the rules in order, and an `ignore-previous-rules` rule (an
 exception, `@@`) undoes only the rules before it. So each exception goes
@@ -331,8 +341,10 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         other_rules.push(ignore_previous_fp_documents());
     }
 
-    for filter in &cosmetic_filters {
-        if let Ok(cb_rule) = cosmetic_rule(filter) {
+    let excepted = hiding_exceptions(&cosmetic_filters);
+    for filter in cosmetic_filters.iter().filter(|f| !f.unhide) {
+        let names = excepted.get(filter.selector).map_or(&[][..], Vec::as_slice);
+        if let Ok(cb_rule) = cosmetic_rule(filter, names) {
             other_rules.push(cb_rule);
         }
     }
@@ -1638,6 +1650,9 @@ enum Unconvertible {
     // (`google.*`) or empty names, or an entity among the exceptions (Q6,
     // Q46).
     SiteNotHost,
+    // A hiding filter whose every site a hiding exception (`#@#`) of its
+    // selector covers: it hides nowhere.
+    ExceptedEverywhere,
 }
 ```
 
@@ -2045,8 +2060,8 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         action,
         trigger: CbTrigger {
             url_filter,
-            if_top_url: top_sites(&if_domain, true)?,
-            unless_top_url: top_sites(&unless_domain, false)?,
+            if_top_url: top_sites(&if_domain, true, &[])?,
+            unless_top_url: top_sites(&unless_domain, false, &[])?,
             resource_type,
             load_type,
         },
@@ -2177,8 +2192,25 @@ one condition"), so names of both kinds are refused (`network_rules`,
 `cosmetic_rule`): its expressions can't take a subdomain out of a site
 (`$domain=a.com|~b.a.com`). None of today's lists has such a filter.
 
+A name as written can have hosts under it excepted (`except`: the names
+of a hiding exception, `#@#`, of the filter's selector, that are
+subdomains of it; `cosmetic_rule` gives them, and drops a name an
+exception covers). The exception can't be an `unless-top-url` beside the
+`if-top-url`, and WebKit's expressions can't say "not" (no lookahead), so
+the name is written as the hosts it still covers (`host_parts`): the name
+itself, then any subdomain whose label before the name isn't one an
+exception starts with (`labels_but`), then, for each label that is one,
+the same again under it, unless that label is the whole exception (its
+host and subdomains are all excepted). Each is a host part of its own
+expression. EasyList of 20 Nov 2026 has one such pair, `yahoo.com##.ads`
+with `gemini.yahoo.com#@#.ads`: 13 host parts, 26 expressions.
+
 ```rust
-fn top_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec<String>>, Unconvertible> {
+fn top_sites(
+    names: &Option<Vec<String>>,
+    as_written: bool,
+    except: &[String],
+) -> Result<Option<Vec<String>>, Unconvertible> {
     let Some(names) = names else { return Ok(None) };
     let mut expressions = vec![];
     for name in names {
@@ -2189,17 +2221,79 @@ fn top_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec
         if host.is_empty() || host.contains('*') {
             continue;
         }
-        let start = format!(
-            "^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{}\\.?(:[0-9]*)?",
-            escape_special_chars(host)
-        );
-        expressions.push(format!("{start}[/?#]"));
-        expressions.push(format!("{start}$"));
+        let under: Vec<&str> = except
+            .iter()
+            .filter_map(|e| e.strip_suffix(host).and_then(|e| e.strip_suffix('.')).filter(|e| !e.is_empty()))
+            .collect();
+        for part in host_parts(host, &under) {
+            let start = format!("^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?{part}\\.?(:[0-9]*)?");
+            expressions.push(format!("{start}[/?#]"));
+            expressions.push(format!("{start}$"));
+        }
     }
     if expressions.is_empty() && as_written {
         return Err(Unconvertible::SiteNotHost);
     }
     Ok(if expressions.is_empty() { None } else { Some(expressions) })
+}
+```
+
+The host parts for a name with the hosts `under` it excepted, each given
+as its labels before the name (`x` for x.a.test under a.test). With none,
+the name and its subdomains, as one part.
+
+```rust
+fn host_parts(host: &str, under: &[&str]) -> Vec<String> {
+    let host = escape_special_chars(host);
+    if under.is_empty() {
+        return vec![format!("([^/:?#@]*\\.)?{host}")];
+    }
+    let tails: Vec<Vec<&str>> = under.iter().map(|u| u.rsplit('.').collect()).collect();
+    let mut parts = vec![];
+    hosts_left(&host, &tails, &mut parts);
+    parts
+}
+
+fn hosts_left(name: &str, tails: &[Vec<&str>], parts: &mut Vec<String>) {
+    parts.push(name.to_string());
+    let next: BTreeSet<&str> = tails.iter().filter_map(|t| t.first().copied()).collect();
+    for label in labels_but(&next) {
+        parts.push(format!("([^/:?#@]*\\.)?{label}\\.{name}"));
+    }
+    for label in next {
+        let deeper: Vec<Vec<&str>> = tails.iter().filter(|t| t.first() == Some(&label)).map(|t| t[1..].to_vec()).collect();
+        if deeper.iter().all(|t| !t.is_empty()) {
+            hosts_left(&format!("{}\\.{name}", escape_special_chars(label)), &deeper, parts);
+        }
+    }
+}
+```
+
+The labels that aren't any of `words`, as expressions without `|`: walking
+the words a character at a time, a label that stops where no word does, or
+goes on with a character no word has there (then anything), or follows a
+word's character and goes on the same way. A label is one or more
+characters, none of them a dot or what ends a host.
+
+```rust
+fn labels_but(words: &BTreeSet<&str>) -> Vec<String> {
+    let mut out = vec![];
+    labels_from(String::new(), &words.iter().copied().collect::<Vec<_>>(), &mut out);
+    out
+}
+
+fn labels_from(prefix: String, rests: &[&str], out: &mut Vec<String>) {
+    if !prefix.is_empty() && !rests.contains(&"") {
+        out.push(prefix.clone());
+    }
+    let next: BTreeSet<char> = rests.iter().filter_map(|w| w.chars().next()).collect();
+    let class: String =
+        next.iter().map(|&c| if "\\]^-[".contains(c) { format!("\\{c}") } else { c.to_string() }).collect();
+    out.push(format!("{prefix}[^{class}./:?#@][^./:?#@]*"));
+    for c in next {
+        let deeper: Vec<&str> = rests.iter().filter_map(|w| w.strip_prefix(c)).collect();
+        labels_from(format!("{prefix}{}", escape_special_chars(&c.to_string())), &deeper, out);
+    }
 }
 ```
 
@@ -2216,19 +2310,64 @@ engine would never match it either. (Brave drops a site IDNA refuses,
 exception or not, which leaves a rule that had only such sites applying
 everywhere.) It is dropped before
 the check for nothing usable, so a filter left with only entities is still
-refused. A `#@#` filter has no `~` names, since the parser refuses
-`~name#@#` as a double negation; its names become exceptions only
-because Brave writes "undo hiding here" as "hide everywhere except here",
-and dropping one would hide everywhere, so they refuse it. A
+refused. A
 selector WebKit can't parse
 needs no check here: WebKit skips that one rule and keeps the rest
-(`ContentExtensionParser.cpp`, `loadAction`). An exception
-(`#@#`) becomes the same hiding rule with its sites as exceptions
-(`unless-top-url`): hidden everywhere except there. The sites are written
+(`ContentExtensionParser.cpp`, `loadAction`). The sites are written
 by `top_sites`, as a network filter's are (Q46).
 
+A hiding exception (`sites#@#selector`) has no rule of its own (the
+converter-skips audit, part B). In the list's syntax it means "don't hide
+this selector on these sites": it undoes the hiding filters of the same
+selector there, in whichever list they are. Brave wrote it as a hiding rule
+of its own, hidden everywhere but there, which did nothing where a generic
+filter of that selector hides everywhere (305 of EasyList's 340 on 20 Nov
+2026: probed, WebKitGTK 2.52.6, the element stayed hidden on the excepted
+site) and hid the selector on every other site where none did (the other
+35: probed, hidden on a site no filter names). Here its sites are taken
+out of each hiding filter of its selector (`excepted`, from
+`hiding_exceptions`): a filter with no names as written (generic, or only
+`~` names) has them as exceptions too, after its own, in `unless-top-url`;
+a name as written that an exception covers (the name, or a subdomain of
+it) is dropped, and a filter left with none is refused
+(`ExceptedEverywhere`); an exception for a subdomain of a name as written
+is taken out of that name's expressions (`top_sites`). Probed with
+WebKitGTK 2.52.6 (the converter's own output for a list of such pairs,
+`…/scratchpad/lists-b/probe/`): each hid where the list hides and not
+where its exception is.
+
 ```rust
-fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
+fn hiding_exceptions<'a>(filters: &[CosmeticFilter<'a>]) -> HashMap<&'a str, Vec<String>> {
+    let mut excepted: HashMap<&'a str, Vec<String>> = HashMap::new();
+    for filter in filters.iter().filter(|f| f.unhide) {
+        let names = excepted.entry(filter.selector).or_default();
+        for (location_type, location) in locations_before_sharp(filter.raw_line, filter.sharp_index) {
+            if let CosmeticFilterLocationType::Hostname = location_type {
+                let name = idna::domain_to_ascii(location).ok().filter(|name| webkit_reads_site_name(name));
+                if let Some(name) = name.filter(|name| !names.contains(name)) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    excepted
+}
+```
+
+A hide's name is covered by an exception's if it is that name or a
+subdomain of it.
+
+```rust
+fn covers(exception: &str, name: &str) -> bool {
+    name == exception || name.strip_suffix(exception).is_some_and(|rest| rest.ends_with('.'))
+}
+```
+
+A hiding filter (not an exception) as a rule, less the sites its
+selector's exceptions take out (`excepted`).
+
+```rust
+fn cosmetic_rule(v: &CosmeticFilter, excepted: &[String]) -> Result<CbRule, Unconvertible> {
     use CosmeticFilterLocationType as LocationType;
 
     let mut hostnames_vec = vec![];
@@ -2259,15 +2398,31 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
         return Err(Unconvertible::UnlessAndIfDomainTogetherUnsupported);
     }
 
-    let (unless_domain, if_domain) =
-        if v.unhide { (hostnames_vec, not_hostnames_vec) } else { (not_hostnames_vec, hostnames_vec) };
+    let (if_domain, unless_domain) = match hostnames_vec {
+        Some(names) => {
+            let kept: Vec<String> = names.into_iter().filter(|n| !excepted.iter().any(|e| covers(e, n))).collect();
+            if kept.is_empty() {
+                return Err(Unconvertible::ExceptedEverywhere);
+            }
+            (Some(kept), None)
+        }
+        None => {
+            let mut unless = not_hostnames_vec.unwrap_or_default();
+            for name in excepted {
+                if !unless.contains(name) {
+                    unless.push(name.clone());
+                }
+            }
+            (None, non_empty(unless))
+        }
+    };
 
     let rule = CbRule {
         action: CbAction { typ: CbType::CssDisplayNone, selector: Some(v.selector.to_string()) },
         trigger: CbTrigger {
             url_filter: ".*".to_string(),
-            if_top_url: top_sites(&if_domain, true)?,
-            unless_top_url: top_sites(&unless_domain, false)?,
+            if_top_url: top_sites(&if_domain, true, excepted)?,
+            unless_top_url: top_sites(&unless_domain, false, &[])?,
             ..Default::default()
         },
     };
