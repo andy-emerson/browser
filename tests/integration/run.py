@@ -11646,14 +11646,14 @@ def view_control(label, got, sy0, on_page=True):
 BOX_DOWN_Q = f"&down={DOWN}&scroll={DOWN + 250}"
 
 
-def in_box(label, got, sy0=DOWN + 250, pt0=0, on_page=False, page_by=0, panel_by=0, b_by=0):
+def in_box(label, got, sy0=DOWN + 250, pt0=0, on_page=False, page_by=0, panel_by=0, b_by=0, top0=None):
     """A run on the panel page: before the change the page was scrolled to
     sy0 and the panel to pt0, #b where the page put it (with the pointer on
     the bar, at the view's top; on the page, at 250); after it the page
     scrolled by page_by, the panel by panel_by, and #b moved by b_by on
     screen (0: it stayed)."""
     b, settled = before_of(got), got.get("settled")
-    top0 = 250 if on_page else 0
+    top0 = (250 if on_page else 0) if top0 is None else top0
     check(f"anchoring, {label}: control: before the change the page was scrolled to {sy0}, the panel to {pt0}, "
           f"#b at {top0}" + (f", the pointer at clientY {ANCHOR_POINT[1] - 44}" if on_page else ", the pointer on the bar")
           + "; and the change settled",
@@ -11828,6 +11828,38 @@ def reopen_guard_run(how, extra=""):
     return page_run("/anchor-reopen", f"&how={how}" + extra, drive, f"reopen-{how}")
 
 
+def inframe_guard_run(path):
+    """/anchor-inframe(-nest) (round 5): the pointer comes from the bar into
+    the innermost frame at x 699 and moves in it to 700, 899 and 900, each
+    move seen by that frame (anc-fmove); then the document around it puts a
+    link over the pointer's spot; a real click and a real right click
+    there, a 1 px move and a click. Returns {ready, settled, click,
+    fclicks}."""
+    def moveto(run, wid, x):
+        seen = len(anchor_reports(run, "fmove"))
+        xdo("mousemove", "--window", wid, "--sync", str(x), str(ANCHOR_POINT[1]))
+        return wait_until(lambda: any(num(q, "fx") == x for q in anchor_reports(run, "fmove")[seen:]),
+                          f"the frame to see the pointer at {x}", alive=CURRENT.get("proc"))
+
+    def drive(run, wid):
+        out = {}
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        for x in (699, 700, 899, 900):
+            if not moveto(run, wid, x):
+                return out
+        if not release(run, "act"):
+            return out
+        out["settled"] = anchor_report(run, "settled")
+        xdo("click", "1")
+        xdo("click", "3")
+        xdo("mousemove", "--window", wid, "--sync", str(ANCHOR_POINT[0] + 1), str(ANCHOR_POINT[1]))
+        xdo("click", "1")
+        out["click"] = anchor_report(run, "click")
+        out["fclicks"] = anchor_reports(run, "fclick")
+        return out
+    return page_run(path, "", drive, "inframe" + path.replace("/", "-"))
+
+
 def scenario_own_anchoring():
     """M5 T3, the Human's ruling of 2026-11-19 (above). Each run is one page
     load with real X input, on server.py's /anchor page with its T3 modes
@@ -11907,6 +11939,13 @@ def scenario_own_anchoring():
     18. (review round 4, Q37) as 15, with the page's own capture
        listeners on the window added at once after document.open(): the
        still click and right click reach neither them nor the link.
+    19. (review round 5) the pointer resting in a frame (and in a frame in
+       a frame), the document around it puts a link over the pointer's
+       spot: the still click and right click reach neither; after a 1 px
+       move a click lands on the link.
+    20. (review round 5) the page at its top, a scrolled panel at the
+       top of the view: a block inserted inside it, above what is read,
+       scrolls the panel; the page doesn't move.
 
     The breakage each catches: ours holding plain text under the pointer
     (2's and 6's text runs, 8's plain kinds: M4's script does); ours doing
@@ -12170,6 +12209,31 @@ def scenario_own_anchoring():
         check(f"{label}: nor the page's window listeners (at the moved click they had seen one press, one release, "
               "one click, no contextmenu)", moved and clicked.get("wdowns") == "1" and clicked.get("wpdowns") == "1"
               and clicked.get("wups") == "1" and clicked.get("wclicks") == "1" and clicked.get("wctx") == "0", clicked)
+
+    # 19. (review round 5) The pointer resting inside a frame, the
+    # document around it puts a link over the pointer's spot, not over
+    # where the pointer came into the frame: the still click and right
+    # click reach neither the link nor the frame; after a 1 px move a click
+    # lands on the link. In a frame, and in a frame in a frame.
+    for path, what in (("/anchor-inframe", "a frame"), ("/anchor-inframe-nest", "a frame in a frame")):
+        got = inframe_guard_run(path)
+        clicked = got.get("click")
+        label = f"click guard, the pointer resting in {what}, a link put over it by the document around it"
+        check(f"{label}: control: the frame saw the pointer's moves and the link went in", got.get("settled") is not None,
+              got.get("settled"))
+        check(f"{label}: the still click and right click reach none of the link's handlers (its first click report is "
+              "the moved click's, counting one press and one release, no contextmenu)",
+              clicked is not None and num(clicked, "cx") == ANCHOR_POINT[0] + 1 and clicked.get("n") == "1"
+              and clicked.get("downs") == "1" and clicked.get("ups") == "1" and clicked.get("ctx") == "0", clicked)
+        check(f"{label}: nor the frame under the link", got.get("fclicks") == [], got.get("fclicks"))
+
+    # 20. (review round 5) With the page at its top, a scrolled panel at
+    # the top of the view still holds what is read in it: the spec's "no
+    # anchor at the top" is each scroller's own (Firefox's nested
+    # scroller keeps its anchor whatever the page's scroll).
+    in_box("read in a scrolled panel at the top of the view, the page at its top, a block inserted inside it",
+           anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False, extra="&pfirst=1&ptop=200"),
+           sy0=0, pt0=200, panel_by=ANCHOR_SHIFT, top0=50)
 
 # ------------------------------------------- M4, T10: the block lists
 #

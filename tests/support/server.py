@@ -750,7 +750,8 @@ else ask();
 #                 of the space below the button inside it (2000); ptop=<px>
 #                 a space that tall at its top, above #pslot, and at load
 #                 (before anc-ready) the panel scrolled down by as much, so
-#                 #b is where it is without it;
+#                 #b is where it is without it; pfirst=1 (round 5) the panel
+#                 moved to the top of the body, at 0..300 px;
 #   bh=<px>       the inserted block's height, instead of 300;
 #   ask-tick      (the panel page) the block goes into #pslot and the
 #                 panel's last child (the space below the button) is
@@ -1171,7 +1172,8 @@ on(document, 'DOMContentLoaded', () => {
   // panel scrolled down by as much, so #b is where it is without it.
   const boxes = { hidden: 'overflow: hidden', scroll: 'overflow-y: scroll' };
   const ptop = Number(q.get('ptop') || 0);
-  if (panel() && (boxes[q.get('box')] || q.get('fill') !== null || ptop)) {
+  if (panel() && (boxes[q.get('box')] || q.get('fill') !== null || ptop || q.get('pfirst'))) {
+    if (q.get('pfirst')) document.body.insertBefore(panel(), document.body.firstChild);
     if (boxes[q.get('box')]) panel().style.cssText = boxes[q.get('box')];
     if (q.get('fill') !== null) panel().lastElementChild.style.height = q.get('fill') + 'px';
     if (ptop) {
@@ -1452,6 +1454,64 @@ const build = () => {
 addEventListener('load', () => { report('ready'); hold('act').then(build); });
 })();
 </script>"""
+
+
+# /anchor-inframe?run=<run>&nest=0|1 (M5 T3 round 5, after the reviewer's
+# probe of Q37): the pointer rests inside a frame, and the document around
+# it puts a link over the pointer's spot (not over where the pointer came
+# into the frame). The top page is one frame (#f, 1200 x 600 at 0, 0);
+# with nest=1 that frame's document is itself one frame (#g, the same size
+# at 0, 0), so the pointer rests in a frame in a frame, and the link goes
+# into the middle document. The innermost document reports every
+# mousemove as anc-fmove (fx: clientX, which is the top page's too) and
+# every click on it as anc-fclick. On the release of /hold/<run>-act the
+# document around the innermost one adds the link (850..950 x 260..360,
+# above everything); anc-settled two frames later. A press on the link is
+# counted, its context menu cancelled, and a click on it is anc-click (n,
+# downs, ups, ctx, cx) and is not followed.
+INFRAME_LEAF = ("<body style='margin:0;height:600px;background:#eef'><script>"
+                "const run = new URLSearchParams(top.location.search).get('run');"
+                "const rep = (w, o) => fetch('/report/anc-' + w + '?' + new URLSearchParams(Object.assign({ run }, o || {})),"
+                " { keepalive: true });"
+                "let fclicks = 0;"
+                "addEventListener('mousemove', (e) => rep('fmove', { fx: e.clientX }));"
+                "addEventListener('click', (e) => rep('fclick', { n: ++fclicks, cx: e.clientX }));"
+                "</scr' + 'ipt></body>")
+INFRAME_AROUND = """<script>
+(() => {
+const run = new URLSearchParams(top.location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+let downs = 0, ups = 0, ctx = 0, clicks = 0;
+top.ancAct = () => {
+  const a = document.createElement('a');
+  a.href = '#'; a.textContent = 'ad';
+  a.style.cssText = 'position: absolute; top: 260px; left: 850px; width: 100px; height: 100px; z-index: 5; background: red; display: block';
+  a.addEventListener('mousedown', () => downs++);
+  a.addEventListener('mouseup', () => ups++);
+  a.addEventListener('contextmenu', (e) => { ctx++; e.preventDefault(); });
+  a.addEventListener('click', (e) => { e.preventDefault(); report('click', { n: ++clicks, downs, ups, ctx, cx: e.clientX }); });
+  document.body.appendChild(a);
+  requestAnimationFrame(() => requestAnimationFrame(() => report('settled')));
+};
+})();
+</script>"""
+def inframe_frame(doc, fid):
+    return (f'<iframe id="{fid}" style="position: absolute; top: 0; left: 0; width: 1200px; height: 600px; border: 0" '
+            'srcdoc="' + doc.replace('&', '&amp;').replace('"', '&quot;') + '"></iframe>')
+INFRAME_TOP = """<!doctype html><title>anchor inframe</title><body style="margin: 0; height: 3000px">FRAME<script>
+(() => {
+const run = new URLSearchParams(location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => fetch('/hold/' + run + '-' + name).then((r) => r.text());
+addEventListener('load', () => { report('ready'); hold('act').then(() => window.ancAct()); });
+})();
+</script>"""
+_leaf = INFRAME_LEAF.replace("</scr' + 'ipt>", "</script>")
+PAGES["/anchor-inframe"] = INFRAME_TOP.replace("FRAME", inframe_frame(_leaf, "f")) + INFRAME_AROUND
+PAGES["/anchor-inframe-nest"] = INFRAME_TOP.replace("FRAME", inframe_frame(
+    "<body style='margin:0;height:600px'>" + inframe_frame(_leaf, "g") + INFRAME_AROUND + "</body>", "f"))
 
 
 # The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The

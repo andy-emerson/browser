@@ -39,11 +39,11 @@
   // scrolled under a still pointer) teaches nothing.
   //
   // A document that hasn't had the pointer for a while (away) learns only
-  // the place from its next event, wherever it is, unless the browser
-  // holds presses back itself (below, "The guard at the widget"): the
-  // pointer was in another document (it left this one, or went into a
-  // frame of it), and this one may have been moved or put under it since
-  // it stopped. A frame
+  // the place from its next event, wherever it is: the pointer was in
+  // another document (it left this one, or went into a frame of it), and
+  // this one may have been moved or put under it since it stopped. (A
+  // document around a frame the pointer is in hears none of the moves in
+  // it, so it doesn't know where in the frame the pointer is.) A frame
   // starts away, since it can be put under a still pointer, and so does a
   // page the engine runs this script in again after document.open() (a
   // mark on this world's window, which the rewrite keeps, says so), and a
@@ -54,15 +54,6 @@
   // no longer the one running: its listeners and observers then do
   // nothing, so nothing is guarded or anchored twice.
   const me = {};
-  // Whether the browser holds presses back itself: its handler for this
-  // world is there from the view's start.
-  const atWidget = (() => {
-    try {
-      return Boolean(window.webkit.messageHandlers.untitledGuard);
-    } catch (e) {
-      return false;
-    }
-  })();
   const again = window.untitledAnchoring !== undefined;
   window.untitledAnchoring = me;
   let away = !topLevel || again;
@@ -97,8 +88,10 @@
   // press at the still pointer would be stopped here, each time that can
   // have changed; the browser drops every press while any copy says so,
   // and forgets them all when the pointer moves (D135: any movement
-  // re-learns). The guard below stays: it is all there is where the
-  // browser has no such handler. A message is "<copy> 0", or
+  // re-learns). The guard below stays, learning as it always has: it
+  // stops what no copy can tell (a link put over the pointer's spot in a
+  // frame's area, below), and it is all there is where the browser has no
+  // such handler. A message is "<copy> 0", or
   // "<copy> 1 <x> <y>" with the place on the screen where this copy last
   // learned the pointer (the browser disregards a 1 for a place the
   // pointer has since left: it was sent before this copy saw the move),
@@ -120,10 +113,10 @@
   // knows only the place (a frame the pointer just came into) would say 1
   // until its next event, and a press can come between. The pointer is
   // over this document, or in a frame of it: then what it learned is the
-  // frame's element, and the frame replaced, or moved from under the
-  // pointer, is something else there too (the frame's own copy never
-  // sees that: the next copy under the pointer learns from the engine's
-  // event at the same place).
+  // frame's element, at the place the pointer came into the frame (its
+  // moves in the frame aren't heard here), so the frame replaced, or moved
+  // from that place, is told; something put over the pointer's spot
+  // elsewhere in the frame's area isn't, and is the guard's below.
   function check() {
     if (window.untitledAnchoring === me && under !== null) {
       tell((here || frameElement(under)) && !(document.elementFromPoint(cx, cy) === under && same()));
@@ -170,7 +163,7 @@
     cy = e.clientY;
     if (e.screenX === sx && e.screenY === sy && !away) return;
     settle();
-    const placeOnly = away && !atWidget;
+    const placeOnly = away;
     sx = e.screenX;
     sy = e.screenY;
     away = frameElement(e.target);
@@ -375,10 +368,10 @@
     return el instanceof Element ? el.closest(clickable) : null;
   };
 
-  // Our own scroll anchoring chooses its anchor as the spec does, for the
-  // page's own scrolling only: no anchor while the page is at its top
-  // (scrolled zero on the block axis) or if the root opts out
-  // (overflow-anchor: none); else the field being typed in, if it is in
+  // Our own scroll anchoring chooses its anchor as the spec does: none if
+  // the root opts out (overflow-anchor: none), and the page holds none
+  // while it is at its top (scrolled zero on the block axis; a box
+  // scrolled in it still holds what is read in it, below); else the field being typed in, if it is in
   // the view; else the deepest element at the top of the view that isn't
   // excluded (display: none, which the hidden attribute gives; position
   // fixed or sticky; overflow-anchor: none; each with all it holds).
@@ -499,7 +492,7 @@
     return clipped(f.getBoundingClientRect()) ? null : candidate(f)[0];
   };
   const reading = () => {
-    if (!(window.scrollY > 0) || getComputedStyle(document.documentElement).overflowAnchor === 'none') return null;
+    if (getComputedStyle(document.documentElement).overflowAnchor === 'none') return null;
     const typed = typedIn();
     if (typed) return typed;
     let c = null;
@@ -542,7 +535,10 @@
       const s = getComputedStyle(up);
       if (read ? scrollContainer(s) && up.scrollTop !== 0 : clips(s)) out.push(up);
     }
-    out.push(null);
+    // The spec's "no anchor while scrolled zero" is each scroller's own:
+    // the page at its top holds nothing read, a box scrolled in it still
+    // does (as Firefox's nested scroller does).
+    if (!read || window.scrollY > 0) out.push(null);
     return out;
   };
   const offset = (scroller, child) => scroller
@@ -587,8 +583,9 @@
     const el = pointed();
     const read = el ? null : reading();
     const a = el || read;
-    anchor = a
-      ? { el: a, reading: !el, places: holders(a, !el).map((box) => [box, offset(box, a), box && box.getBoundingClientRect().height]) }
+    const places = a ? holders(a, !el) : [];
+    anchor = places.length > 0
+      ? { el: a, reading: !el, places: places.map((box) => [box, offset(box, a), box && box.getBoundingClientRect().height]) }
       : null;
     watch();
   }
@@ -627,9 +624,10 @@
   // test as redundant, doesn't hold. A real adjustment during a smooth
   // scroll still ends it, as a scroll of the page's own would.
   //
-  // The reading anchor's is also left out while the page is at its top
-  // (the spec's last suppression trigger) and where the spec suppresses
-  // it (above).
+  // The page's adjustment of the reading anchor is also left out while
+  // the page is at its top (the spec's last suppression trigger, each
+  // scroller's own), and the reading anchor's wherever the spec
+  // suppresses it (above).
   //
   // A copy whose document was rewritten, and run afresh by the engine,
   // stops for good.
@@ -646,9 +644,10 @@
   }
   function adjust(records) {
     if (anchor !== null && anchor.el.isConnected
-      && !(anchor.reading && (!(window.scrollY > 0) || records.some(suppresses)))) {
+      && !(anchor.reading && records.some(suppresses))) {
       for (const [box, was, height] of anchor.places) {
         if (box && !box.isConnected) break;
+        if (box === null && anchor.reading && !(window.scrollY > 0)) break;
         const moved = offset(box, anchor.el) - was;
         if (moved === 0 || (box && !anchor.reading && box.getBoundingClientRect().height !== height)) continue;
         (box || window).scrollBy({ top: moved, left: 0, behavior: 'instant' });

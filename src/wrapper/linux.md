@@ -410,21 +410,33 @@ so the page's own world has no `window.webkit` of ours. A message is
 message was a 1 are kept, except a 1 for a place at least a pixel from
 where the pointer now is on the screen, which was sent before that copy
 saw the pointer move. Where the pointer is comes from the widget's own
-events: `motion-notify-event` and `enter-notify-event`, in root
+events: `motion-notify-event`, `enter-notify-event` and `leave-notify-event`, in root
 coordinates, as the script's `screenX` and `screenY` are.
 
 A press on the view's widget (`button-press-event`, which GTK emits to
 the handlers connected to it before WebKit's own, the class handler:
-spike T2), of any button, single, double or triple, is stopped while any
-copy is kept, and its button remembered so that its release is stopped
-too; WebKit then sees neither, so the page gets no pointer event, no
-click and no context menu from it. A move of the pointer to a new place
-(an event at the same place teaches nothing, as in the script), the
-pointer coming into the view, and the start of every load of the view
-(`load-changed`, started) forget every copy. Neither the motion nor the
-crossing is stopped, so the script learns from them as before. This is
-connected after every other press handler of the view
-(`wrapper/mod.md`), so a press held back still reaches those.
+spike T2), of any button, is held back while any copy is kept; the extra
+press GTK adds for a double or triple click, and the release, follow
+that press's decision (`HeldPresses`), whatever the copies say by then,
+so WebKit gets a press and its release together or neither. WebKit then
+sees nothing of a press held back, so the page gets no pointer event, no
+click and no context menu from it.
+
+Every copy is forgotten when the pointer moves to a new place: a motion,
+or the pointer leaving or coming into the view (crossings made by a grab,
+such as a menu's, don't count), at another place than the last one seen.
+A crossing at the same place is the view moved or shown under a still
+pointer, and forgets nothing. Every copy is forgotten too at the start of
+each load and at its commit (`load-changed`, started and committed): a 1
+the old page sent as it went is forgotten with it, since the web process
+sends the commit after the old page's messages; a load that swaps the web
+process (another site, sometimes) has the old page's messages come on
+the old process's connection, which isn't ordered with the commit, and so
+one sent as the page went can still hold the new page's first still
+press back, until a move. Neither the motion nor the crossing is
+stopped, so the script learns from them as before. This is connected
+after every other press handler of the view (`wrapper/mod.md`), so a
+press held back still reaches those.
 
 ```rust
 const GUARD_HANDLER: &str = "untitledGuard";
@@ -437,9 +449,8 @@ pub fn guard_presses(view: &WebView) {
         return;
     };
     let stopping: Rc<RefCell<HashSet<String>>> = Rc::default();
-    let held: Rc<Cell<u32>> = Rc::default();
-    manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let place: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+    manager.register_script_message_handler_in_world(GUARD_HANDLER, super::ANCHORING_WORLD);
     let (told, now) = (stopping.clone(), place.clone());
     manager.connect_script_message_received(Some(GUARD_HANDLER), move |_, result| {
         let Some(text) = result.js_value().map(|value| value.to_str()) else {
@@ -463,48 +474,140 @@ pub fn guard_presses(view: &WebView) {
             _ => {}
         }
     });
-    let moved = stopping.clone();
-    let moves = place.clone();
+    let pointer_at = {
+        let (stopping, place) = (stopping.clone(), place.clone());
+        move |at: (f64, f64)| {
+            if place.get() != Some(at) {
+                place.set(Some(at));
+                stopping.borrow_mut().clear();
+            }
+        }
+    };
+    let moved = pointer_at.clone();
     webview.connect_motion_notify_event(move |_, event| {
-        let at = Some(event.root());
-        if moves.get() != at {
-            moves.set(at);
-            moved.borrow_mut().clear();
+        moved(event.root());
+        glib::Propagation::Proceed
+    });
+    let entered = pointer_at.clone();
+    webview.connect_enter_notify_event(move |_, event| {
+        if event.mode() == gdk::CrossingMode::Normal {
+            entered(event.root());
         }
         glib::Propagation::Proceed
     });
-    let (entered, left) = (stopping.clone(), place.clone());
-    webview.connect_enter_notify_event(move |_, event| {
-        left.set(Some(event.root()));
-        entered.borrow_mut().clear();
+    webview.connect_leave_notify_event(move |_, event| {
+        if event.mode() == gdk::CrossingMode::Normal {
+            pointer_at(event.root());
+        }
         glib::Propagation::Proceed
     });
     let loading = stopping.clone();
     webview.connect_load_changed(move |_, event| {
-        if event == LoadEvent::Started {
+        if matches!(event, LoadEvent::Started | LoadEvent::Committed) {
             loading.borrow_mut().clear();
         }
     });
-    let (pressing, released) = (held.clone(), held);
-    webview.connect_button_press_event(move |_, event| {
-        if stopping.borrow().is_empty() {
-            return glib::Propagation::Proceed;
+    let held: Rc<RefCell<HeldPresses>> = Rc::default();
+    let released = held.clone();
+    webview.connect_button_press_event(move |webview, event| {
+        let first = event.event_type() == gdk::EventType::ButtonPress;
+        if held.borrow_mut().press(event.button(), first, !stopping.borrow().is_empty()) {
+            if first {
+                move_to_press(webview, event);
+            }
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
         }
-        pressing.set(pressing.get() | button_bit(event.button()));
-        glib::Propagation::Stop
     });
     webview.connect_button_release_event(move |_, event| {
-        let bit = button_bit(event.button());
-        if released.get() & bit == 0 {
-            return glib::Propagation::Proceed;
+        if released.borrow_mut().release(event.button()) {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
         }
-        released.set(released.get() & !bit);
-        glib::Propagation::Stop
     });
 }
+```
 
-fn button_bit(button: u32) -> u32 {
-    1u32.checked_shl(button).unwrap_or(0)
+At a press WebKit first updates what is under the pointer, so the
+documents there get the engine's boundary events at the still pointer's
+place (a frame put under a still pointer learns its place from them, and
+the next move teaches it what is under it, as D135 has it). A press held
+back never reaches WebKit, so in its place WebKit gets a move to where the
+press was, a motion event at the press's place, time and modifiers from
+the same device: what is under the pointer is updated as at the press,
+and nothing is pressed. It passes the handler above, which finds the
+pointer where it was and forgets nothing. GTK 3 gives no setter for a
+motion event's fields, so they are written into the event GDK made, the
+one `unsafe` block: the window's reference is the event's own, released
+when the event is freed (as `gdk_event_free` does for every event).
+
+```rust
+fn move_to_press(webview: &webkit2gtk::WebView, press: &gdk::EventButton) {
+    use gtk::glib::translate::{ToGlibPtr, ToGlibPtrMut};
+    let Some(window) = press.window() else {
+        return;
+    };
+    let mut motion = gdk::Event::new(gdk::EventType::MotionNotify);
+    let (x, y) = press.position();
+    let (x_root, y_root) = press.root();
+    // SAFETY: `motion` is a GdkEvent of type GDK_MOTION_NOTIFY, so its
+    // `motion` member is the one in use; each field written is that
+    // member's own, with a value of its type; the window is given a
+    // reference of its own, which the event releases when freed.
+    unsafe {
+        let event: *mut gdk::ffi::GdkEvent = motion.to_glib_none_mut().0;
+        let raw = event as *mut gdk::ffi::GdkEventMotion;
+        (*raw).window = window.to_glib_full();
+        (*raw).send_event = 0;
+        (*raw).time = press.time();
+        (*raw).x = x;
+        (*raw).y = y;
+        (*raw).x_root = x_root;
+        (*raw).y_root = y_root;
+        (*raw).state = press.state().bits();
+        (*raw).is_hint = 0;
+        (*raw).axes = ptr::null_mut();
+    }
+    motion.set_device(press.device().as_ref());
+    webview.event(&motion);
+}
+```
+
+Which presses are held back, by button: a click's press decides, and
+the extra presses of a double or triple click and the release follow it
+(tested in `mod.tests.md`).
+
+```rust
+#[derive(Default)]
+pub struct HeldPresses {
+    held: u32,
+}
+
+impl HeldPresses {
+    // A press of `button`: `first` for a click's press, not for the extra
+    // press GTK adds after it for a double or triple click; `stopping`,
+    // what the click guard says now. Whether to hold it back.
+    pub fn press(&mut self, button: u32, first: bool, stopping: bool) -> bool {
+        let bit = 1u32.checked_shl(button).unwrap_or(0);
+        if first {
+            if stopping {
+                self.held |= bit;
+            } else {
+                self.held &= !bit;
+            }
+        }
+        self.held & bit != 0
+    }
+
+    // A release of `button`: whether to hold it back, as its press was.
+    pub fn release(&mut self, button: u32) -> bool {
+        let bit = 1u32.checked_shl(button).unwrap_or(0);
+        let was = self.held & bit != 0;
+        self.held &= !bit;
+        was
+    }
 }
 ```
 

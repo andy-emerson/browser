@@ -1091,34 +1091,48 @@ browser holds the press back before the engine sees it:
   browser, through a script message handler registered in the script's
   world only (`untitledGuard`), whether a press at the still pointer
   would be stopped there now: the pointer is over that document, or in a
-  frame of it, and the element there (for a frame, the frame's element),
-  or the links and buttons around it, is not the one learned. A copy
-  that knows only the place (one the pointer has just come into) says
-  nothing. It says so each time that can have changed: after any change
-  to the document (once the anchoring has held what it holds), any
-  scroll, a transition's or an animation's end, a resource's load, and
-  any move. A copy whose document is rewritten says 1 for the rewrite if
-  the pointer was there, whether it goes on or the engine runs a fresh
-  copy for the new document. Each message is sent only when it differs from what the copy
-  said last, and again after every move.
+  frame of it, and the element there, or the links and buttons around
+  it, is not the one learned. For a frame the element is the frame's,
+  and the place is where the pointer came into the frame, since the
+  document around a frame hears none of the moves in it: so it tells
+  only of a change at that place (the frame replaced, or moved from
+  there), not of one elsewhere in the frame's area (a link put over the
+  pointer's spot further in), which the frame's own copy can't see
+  either. A copy that knows only the place (one the pointer has just come
+  into) says nothing. It says so each time that can have changed: after
+  any change to the document (once the anchoring has held what it holds),
+  any scroll, a transition's or an animation's end, a resource's load,
+  and any move. A copy whose document is rewritten says 1 for the rewrite
+  if the pointer was there, whether it goes on or the engine runs a fresh
+  copy for the new document. Each message is sent only when it differs
+  from what the copy said last, and again after every move.
 - A 1 carries the place on the screen where the copy last learned the
   pointer, unless the pointer is in a frame (whose moves the copy
   doesn't hear): the browser disregards a 1 for a place the pointer has
   left, since it was sent before the copy saw the move.
-- The browser drops every press (and its release, and so the context
-  menu a right press opens) while any copy's last word is 1, and forgets
-  them all at every move of the pointer to a new place (D135: any
-  movement re-learns), when the pointer comes into the view, and at every
-  new page.
-- With the browser doing this, a document the pointer comes back to
-  learns what is under it from its first event, as a fresh page does:
-  that it may have been put under a still pointer is what the browser
-  holds presses back for, told by the document around it (a frame
-  replaced, or moved from under the pointer) or by the old copy (a
-  rewrite). Where the browser doesn't (no handler: macOS for now), such
-  a document still learns only the place from its first event, and the
-  script's own guard is all there is. The script's guard stays
-  everywhere, for what happens between a change and its message.
+- The browser holds back every press while any copy's last word is 1;
+  the extra presses of a double or triple click and the release follow
+  their click's press, so the engine gets a press and its release
+  together or neither. It forgets every copy's word at every move of the
+  pointer to a new place (D135: any movement re-learns; the pointer
+  leaving or coming into the view counts, at another place than the last
+  seen, but not the view moved or shown under a still pointer), and at
+  every new page (its start and its commit).
+- At a press the engine first updates what is under the pointer, and the
+  documents there get its boundary events at the still pointer's place;
+  a press held back never reaches it, so the browser gives the engine a
+  move to the press's place instead: what is under the pointer is
+  updated as at the press, and nothing is pressed.
+- The script's own guard is unchanged, and still learns only the place
+  from a document's first event after the pointer was away (below): it
+  is what stops a still click where no copy told the browser (the link
+  put over the pointer's spot in a frame's area, above; a frame moved
+  under the pointer while it rests in another frame; a whole view shown
+  under a still pointer), and what happens between a change and its
+  message. Only a page that also has its own listeners first
+  (`document.open()`, above) can see a still click on those paths.
+  Where the browser holds nothing back (no handler: macOS for now), the
+  script's guard is all there is.
 
 A change and its message are one hop apart: the script sends it from the
 engine's callback for the change, before the engine draws the change;
