@@ -3877,7 +3877,9 @@ def scenario_refusal_pages():
        address): the error page fills the content area; no row is made;
        Back leaves it, to the empty view.
     2. e2 selected, e1 showing /bright, then in turn: "hello", a typed
-       `javascript:` URL, and a public `http://` address. Each: the error
+       `javascript:` URL, a public `http://` address, and (round 2) text
+       holding a right-to-left override (U+202E), which the field and the
+       page show escaped (%E2%80%AE). Each: the error
        page in e1's place (its heading, the address and the reason, read
        from the page's text), e1's own view still running under it, the
        field holding the refused address with `refused` and no notice
@@ -3894,7 +3896,12 @@ def scenario_refusal_pages():
              ("a typed javascript: URL", "javascript:alert(1)", "javascript:alert(1)", "This address was refused",
               SCRIPT_REFUSED),
              ("a typed public http:// address", "http://public.test/", "http://public.test/",
-              "This address was refused", PLAIN_HTTP_REFUSED)]
+              "This address was refused", PLAIN_HTTP_REFUSED),
+             # Round 2 (Q40's provisional default (c)): a right-to-left
+             # override is shown escaped, as a URL writes it, in the field and
+             # on the page; the rest as typed.
+             ("typed text with a right-to-left override", "abc\u202edef.moc", "abc%E2%80%AEdef.moc",
+              "This isn't an address", NOT_AN_ADDRESS_SENTENCE)]
     seen = {"cases": {}}
 
     error_bg = css_colour("error/error.html", "--bg")
@@ -3933,7 +3940,8 @@ def scenario_refusal_pages():
             c["nav_during"] = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
             c["drawn"] = on_screen(lambda v: v == [error_bg], f"the error page drawn ({label})")
             screenshot("t9-error-" + {"a typed non-address": "non-address", "a typed javascript: URL": "javascript",
-                                      "a typed public http:// address": "public-http"}[label])
+                                      "a typed public http:// address": "public-http",
+                                      "typed text with a right-to-left override": "bidi"}[label])
             tb, gone = back_from_refusal(st, "e1", label)
             c.update(back=tb, gone=gone)
             c["after"] = gone and bar_shows(T9_PAGE, after=gone["t"])
@@ -4013,7 +4021,7 @@ def scenario_refusal_pages():
               bool(gone) and bool(c.get("after")) and loads == [], [(e["event"], e["detail"]) for e in loads])
     check(f"{label}: control: e1's view was built once, at its row's selection", len(first_open) == 1,
           [e["detail"] for e in first_open])
-    refused = [a for _, _, a, _, _ in cases] + ["hello"]
+    refused = [a for _, _, a, _, _ in cases] + ["hello", "\u202e"]
     nav = read_nav(data)
     check(f"{label}: the file holds e2 (e1, {T9_PAGE}) at the end, and no refused address ever",
           nav is not None and [(p.get("id"), p.get("url")) for p in nav_pages(nav)] == [("e1", T9_PAGE)]
@@ -4140,6 +4148,197 @@ def scenario_notice_icon():
             and e["t"] < seen.get("field", float("inf"))]
     check(f"{label}: the field holds no notice and no address throughout (the empty view's state)",
           bool(held) and all(d["url"] == "" and d.get("refused") is False for d in held), held)
+
+
+def bar_item(ev, label, ub):
+    """The item `ub` in the bar-rects answer `label` (the raw item: rect,
+    visible, disabled, focused, text), or {}."""
+    for e in ev:
+        if e["event"] == "bar-rects" and e["detail"]["label"] == label:
+            return next((i for i in e["detail"]["items"] if isinstance(i, dict) and i.get("ub") == ub), {})
+    return {}
+
+
+def scenario_notice_keyboard():
+    """M5 T9 round 2: the notice icon works from the keyboard, and its notice
+    is announced. The bar has the keyboard (a click on the field, then
+    Escape) before the notice comes (a terminal's shell ends with exit 3).
+    Then Tab, again until the icon has the focus (the bar's own reading of
+    document.activeElement, by bar-rects): moving the focus is no action,
+    so the notice stays and the icon stays enabled; Enter on the icon opens
+    its panel. The notice is in the bar's live region (div#notice-live,
+    role status) as soon as it comes, and the region is emptied when the
+    notice goes.
+
+    Fails on T9 round 1: the first Tab is a key, which took the notice away
+    and greyed the icon before it could be reached; and the notice wasn't
+    in any live region (the panel's, hidden, held it)."""
+    seen = {"tabs": 0}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        if not new_terminal(st):
+            return
+        click_field(wid)
+        xdo("key", "Escape")
+        t = st.send("type", "exit 3\r")
+        sent = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "the bar's notice", after=t)
+        if not (sent and bar_ran(sent)):
+            return
+        seen["notice"] = sent["detail"]["notice"]
+        bar_rects(st, "kb lit")
+        for n in range(12):
+            xdo("key", "Tab")
+            seen["tabs"] = n + 1
+            bar_rects(st, f"kb tab {n}")
+            if bar_item(events(CURRENT["log"]), f"kb tab {n}", "button#notice").get("focused"):
+                seen["at"] = f"kb tab {n}"
+                break
+        if "at" not in seen:
+            return
+        t = seen["enter"] = time.time()
+        xdo("key", "Return")
+        seen["opened"] = logged(is_event("chrome-message", message="NoticePanel { open: true }"),
+                                "Enter on the icon to open its panel", after=t)
+        bar_rects(st, "kb panel")
+        t = time.time()
+        click_field(wid)
+        logged(is_event("chrome-message", message="NoticePanel { open: false }"), "the field's click to close it", after=t)
+        bar_rects(st, "kb after")
+
+    log = steps_run(None, drive, extra={"UB_TEST_SHELL": BASH})
+    ev = events(log)
+    label = "T9 notice keyboard"
+    note = seen.get("notice")
+    check(f"{label}: control: the shell's error end gave the bar a notice", bool(note) and bool(ERROR_NOTICE.search(note)),
+          note)
+    live = bar_item(ev, "kb lit", "div#notice-live")
+    check(f"{label}: the notice is announced: the bar's live region (role status) holds it",
+          bool(note) and live.get("text") == note, live)
+    at = seen.get("at")
+    icon = bar_item(ev, at, "button#notice") if at else {}
+    check(f"{label}: Tab reaches the icon, which still has its notice (enabled) ({seen['tabs']} Tabs)",
+          bool(at) and icon.get("disabled") is False, (seen["tabs"], icon))
+    check(f"{label}: Enter on the icon opens its panel, which holds the notice",
+          bool(seen.get("opened")) and bar_item(ev, "kb panel", "section#notice-panel").get("visible") is True
+          and bar_item(ev, "kb panel", "p#notice-text").get("text") == note,
+          (bar_item(ev, "kb panel", "section#notice-panel"), bar_item(ev, "kb panel", "p#notice-text")))
+    after_live = bar_item(ev, "kb after", "div#notice-live")
+    check(f"{label}: the live region is emptied when the notice goes (the field's click)",
+          after_live.get("text") == "" and bar_item(ev, "kb after", "button#notice").get("disabled") is True,
+          (after_live, bar_item(ev, "kb after", "button#notice")))
+
+
+def deep_file():
+    """A page on disk at a path whose file: URL is over 8 KiB (ui::MAX_URL):
+    twelve folders of 120 "é" each (240 bytes each, within a name's 255),
+    each é written %C3%A9 in the URL, six bytes; the path itself is about
+    2.9 KiB, within the system's limit. Returns its path."""
+    d = WORK / "deep"
+    for _ in range(12):
+        d = d / ("é" * 120)
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / "deep.html"
+    f.write_text("<!doctype html><title>deep</title>")
+    return f
+
+
+def scenario_icon_notices():
+    """M5 T9 round 2: the notices that aren't error pages go behind the
+    notice icon, the field holding the page's own address, never what was
+    refused:
+
+    1. A page's own refused navigation (ViewEvent::Refused): /nav sends its
+       page to a public http:// address (D9). The bar's notice is the
+       plain-HTTP sentence; the field holds /nav's address; no error page.
+    2. A launcher drop where some items open and one is refused: two files
+       from outside at once, the first a plain page, the second at a path
+       whose URL is over 8 KiB (not an address). The first opens in the
+       launcher's row; the bar's notice says the other isn't an address; no
+       error page; the field never holds the refused URL.
+
+    Not covered: the error page's view failing to build (`show_refusal`'s
+    fallback to the icon): no test hook can make a trusted view fail to
+    build."""
+    from urllib.parse import quote
+    if not DRAG_SOURCE.exists():
+        check("icon notices: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
+        return
+    label = "T9 icon notices"
+    target = "http://public.test:8080/nav-target-http"
+    start = "https://public.test:8443/nav?to=" + quote(target, safe="")
+    seen = {}
+
+    def drive_nav(st):
+        if not (window_id() and bar_ready()):
+            return
+        seen["notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"],
+                                "the bar's notice for the page's refused navigation")
+    log = steps_run(start, drive_nav)
+    ev = events(log)
+    n = seen.get("notice")
+    refused = [e["detail"] for e in ev if e["event"] == "navigation" and e["detail"].get("url", "").startswith(target)]
+    check(f"{label}: control: the page's own navigation to {target} was refused (Refuse(PlainHttp))",
+          any(d.get("decision") == "Refuse(PlainHttp)" and not d.get("user") for d in refused), refused)
+    check(f"{label}: a page's own refused navigation goes behind the notice icon, the field holding the page's own "
+          "address", bool(n) and n["detail"]["notice"] == PLAIN_HTTP_REFUSED and n["detail"]["url"].startswith(
+              "https://public.test:8443/nav?") and n["detail"].get("refused") is False, n and n["detail"])
+    check(f"{label}: ... with no error page", not any(e["event"] == "error-page" for e in ev), [])
+
+    ok = WORK / "t9-ok.html"
+    ok.write_text("<!doctype html><title>t9 ok</title>")
+    deep = deep_file()
+    ok_url = "file://" + str(ok)
+    src_out = WORK / f"t9-source-{time.time_ns()}.log"
+
+    def source_says(what):
+        return [ln for ln in (src_out.read_text(errors="replace").splitlines() if src_out.exists() else [])
+                if ln.startswith("IPC source ") and f'"ev":"{what}"' in ln]
+
+    def drive_drop(st):
+        wid = window_id()
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILES": f"{ok}\n{deep}"})
+        src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
+                               stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            fid = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "spike-file-source").split(),
+                             "the drag source's file window", x=True, pids=[src.pid])
+            if not (wid and fid and bar_ready()):
+                return
+            bo, fo = window_origin(wid), window_origin(fid[0])
+            t = time.time()
+            if not (handled(st, "bar", {"type": "new"}) and logged(is_event("launcher-ready", entry="e1"),
+                                                                    "the launcher to be ready", after=t)):
+                return
+            n = len(source_says("source-dragend"))
+            t = seen["drop"] = time.time()
+            seen["dragged"] = drag_onto("launcher", fo[0] + 200, fo[1] + 60, bo[0] + 300, bo[1] + 600)
+            wait_until(lambda: len(source_says("source-dragend")) > n, "the source to end the drag")
+            seen["loaded"] = logged(lambda e: e["event"] == "page-load" and not e["detail"]["started"]
+                                    and e["detail"]["entry"] == "e1" and e["detail"]["url"] == ok_url,
+                                    "the first file to load in the launcher's row", after=t)
+            seen["drop_notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"],
+                                         "the bar's notice for the file left out", after=t)
+        finally:
+            if src.poll() is None:
+                os.killpg(src.pid, 15)
+                if wait_proc(src, "the drag source, after SIGTERM", 10) is None:
+                    os.killpg(src.pid, 9)
+                    wait_proc(src, "the drag source, after SIGKILL", 10)
+    log = steps_run(None, drive_drop)
+    ev = events(log)
+    check(f"{label}: control: the two files were dragged onto the launcher", seen.get("dragged") is True, seen)
+    check(f"{label}: control: the deep file's URL is over 8 KiB",
+          len(("file://" + quote(str(deep))).encode()) > 8 * 1024, len(quote(str(deep))))
+    check(f"{label}: of two files dropped on a launcher, the first opens in its row", bool(seen.get("loaded")), [])
+    dn = seen.get("drop_notice")
+    check(f"{label}: ... and the one left out goes behind the notice icon (not an address), with no error page",
+          bool(dn) and dn["detail"]["notice"] == NOT_AN_ADDRESS_SENTENCE and not any(e["event"] == "error-page" for e in ev),
+          dn and dn["detail"])
+    leaked = [e["detail"]["url"][:80] for e in ev if e["event"] == "address" and "%C3%A9%C3%A9" in e["detail"]["url"]]
+    check(f"{label}: ... and the field never holds the refused file's URL", leaked == [], leaked)
 
 
 def scenario_user_navigation_saves():
@@ -5655,17 +5854,24 @@ def scenario_outside_drops():
                 wait_for(before, lambda e: e["event"] == "navigation" and e["detail"].get("entry") == got[0]
                          and e["detail"]["url"].startswith(folder_url), "the dropped folder's navigation")
                 screenshot("drops-launcher-folder")
-            # 11. Drops the launcher refuses, each with its error page in the
-            # launcher's place, saying why (M5 T9, D141); the bar's Back
-            # leaves it, to the launcher, for the next drop.
+            # 11. Drops the launcher refuses, each saying why (M5 T9, D141):
+            # text that isn't an address (the text, and the over-long URL)
+            # behind the bar's notice icon, the launcher left as it was
+            # (round 2, Q40's provisional default (b): a page's text never
+            # reaches the field or our page); the javascript: link, an
+            # address the policy refuses, with its error page in the
+            # launcher's place, which the bar's Back leaves for the next drop.
             got = launcher("refused")
             if got:
                 for kind, notice in (("text", NOT_AN_ADDRESS), ("js", SCRIPT_REFUSED), ("long", NOT_AN_ADDRESS)):
                     t = time.time()
                     drags("launcher-refused", 300, 600, kinds=(kind,))
-                    if wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == got[0]
-                                and e["detail"]["reason"].startswith(notice),
-                                f"the error page for the refused {kind} drop", after=t):
+                    if kind != "js":
+                        wait_for(before, lambda e: e["event"] == "address" and e["detail"]["notice"] == notice,
+                                 f"the bar's notice icon for the refused {kind} drop", after=t)
+                    elif wait_for(before, lambda e: e["event"] == "error-page" and e["detail"]["entry"] == got[0]
+                                  and e["detail"]["reason"].startswith(notice),
+                                  f"the error page for the refused {kind} drop", after=t):
                         t = time.time()
                         handled(st, "bar", {"type": "back"})
                         wait_for(before, is_event("error-page-gone", entry=got[0]),
@@ -5822,6 +6028,12 @@ def scenario_outside_drops():
           and set(e1_bar) <= {("e1", link_out), ("e1", "file:///etc/hostname")},
           [(e["event"], e["detail"]) for e in ev if b0 is not None and b1 is not None and b0 <= e["t"] < b1
            and e["event"] in ("page-load", "navigation", "address", "chrome-message")])
+    text_in = [e["detail"] for e in ev if e["event"] in ("address", "error-page")
+               and "outside-text" in str(e["detail"].get("url", "")) + str(e["detail"].get("address", ""))]
+    check("M5 T9 round 2: text dropped on the address field that isn't an address never reaches the field or an "
+          "error page (it goes behind the notice icon)", b0 is not None and text_in == []
+          and any(e["event"] == "address" and e["detail"]["notice"] == NOT_AN_ADDRESS and b1 is not None and b0 <= e["t"] < b1 for e in ev),
+          text_in)
     nat_bar = [e["detail"] for e in ev if e["event"] in ("page-load", "navigation") and b0 is not None and b1 is not None
                and b0 <= e["t"] < b1 and e["detail"].get("url") == dropped_url]
     check("M5 T12: the native file dropped on the address field does nothing (no navigation or load of it)",
@@ -6021,18 +6233,20 @@ def scenario_outside_drops():
         entry, row, a = launchers["refused"]
         b = until("refused")
         pages = [e["detail"] for e in ev if e["event"] == "error-page" and e["t"] >= a and (b is None or e["t"] < b)]
-        check("T4, M5 T9: drops the launcher refuses each show the error page in the launcher's place, saying why, in "
-              "order: text that isn't an address, a javascript: link, an over-long URL",
-              [(p["entry"], p["reason"]) for p in pages]
-              == [(entry, NOT_AN_ADDRESS), (entry, SCRIPT_REFUSED), (entry, NOT_AN_ADDRESS)], pages)
+        notices = [e["detail"] for e in ev if e["event"] == "address" and e["t"] >= a
+                   and (b is None or e["t"] < b) and e["detail"]["notice"]]
+        check("T4, M5 T9 round 2: of the drops the launcher refuses, the text that isn't an address and the over-long "
+              "URL each go behind the bar's notice icon, in order, the field holding no dropped text (the launcher's "
+              "empty field)", [(d["notice"], d["url"]) for d in notices] == [(NOT_AN_ADDRESS, ""), (NOT_AN_ADDRESS, "")],
+              notices)
+        check("M5 T9: the javascript: link, which the policy refuses, shows the error page in the launcher's place, "
+              "saying why", [(p["entry"], p["reason"], p["address"].split(":")[0]) for p in pages]
+              == [(entry, SCRIPT_REFUSED, "javascript")], pages)
         held = [e["detail"] for e in ev if e["event"] == "address" and e["t"] >= a and (b is None or e["t"] < b)
                 and e["detail"].get("refused")]
-        check("M5 T9: while each shows, the field holds what was dropped, with no notice",
+        check("M5 T9: while it shows, the field holds the javascript: link's address, with no notice",
               bool(held) and {d["url"] for d in held} == {p["address"] for p in pages}
               and not any(d["notice"] for d in held), held)
-        notices = [e["detail"]["notice"] for e in ev if e["event"] == "address" and e["t"] >= a
-                   and (b is None or e["t"] < b) and e["detail"]["notice"]]
-        check("M5 T9: no notice is given for them", notices == [], notices)
         js = [e["detail"] for e in ev if e["event"] == "navigation" and e["t"] >= a and (b is None or e["t"] < b)
               and e["detail"].get("user") is True]
         check("T4: the javascript: link dropped on the launcher is refused by the policy as typed (Refuse(Script))",
@@ -14423,6 +14637,8 @@ SCENARIOS = {
     "notices": scenario_notices,
     "refusal-pages": scenario_refusal_pages,
     "notice-icon": scenario_notice_icon,
+    "notice-keyboard": scenario_notice_keyboard,
+    "icon-notices": scenario_icon_notices,
     "test-hooks": scenario_test_hooks,
     "user-navigation-saves": scenario_user_navigation_saves,
     "user-mark-superseded": scenario_user_mark_superseded,

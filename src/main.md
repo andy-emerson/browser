@@ -822,7 +822,9 @@ fn applied_bounds(window: &Window, view: &WebView) -> Option<serde_json::Value> 
 ## Messages from the bar
 
 When the bar's page says it is ready, it is sent its state, even if that is
-the same as the last one sent, and the downloads list's; in a test-hooks
+the same as the last one sent, and the downloads list's; a new bar page
+has its notice panel closed (`ui::Ui::forget_bar`), so the views are
+arranged again for the bar's own height; in a test-hooks
 build, the first time, it is also given the test hooks' navigation
 (`ready_once`, under "Our views' navigation"). An address typed in the bar goes to
 `navigate_typed`; back, forward, reload and stop act on the focused page.
@@ -838,8 +840,8 @@ names it by the number of the id the list gave it (the message holds the
 number `ui::parse` read), and the platform does it (`wrapper::Downloads`).
 The shield's toggle goes to `toggle_trust` (see "Trust"). The notice
 icon's panel (D141) opens and closes the same way as the downloads list,
-in the bar's view, made taller for it (`notice_panel`); the bar's page
-shows and hides the panel itself. While the error page shows (D141), Back
+in the bar's view, made taller for it (`notice_panel`): the browser holds
+whether it is open, and the bar's page shows what it is told. While the error page shows (D141), Back
 leaves it (`leave_refusal`), and Forward, Reload and Stop, greyed in the
 bar, change nothing: the page they would act on is hidden under it.
 
@@ -852,6 +854,7 @@ impl Browser {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.bar_ready, &self.bar);
                 self.ui.forget_bar();
+                self.arrange();
                 self.push_bar("");
                 self.push_downloads();
             }
@@ -887,20 +890,22 @@ impl Browser {
     }
 
     fn toggle_downloads(&mut self) {
-        if self.ui.downloads.toggle() {
-            self.ui.set_notice_open(false);
-        }
+        let panel_closed = self.ui.downloads.toggle() && self.ui.set_notice_open(false);
         self.arrange();
         self.push_downloads();
+        if panel_closed {
+            self.push_notice_panel();
+        }
     }
 }
 ```
 
 The notice panel and the downloads list take the same room in the bar's
-view, so only one is open at a time: the panel opening closes the list
-(and the list opening closes the panel, above; the bar's page has closed
-its panel already, since a press anywhere else in the bar hides the
-notice). The views are arranged only when the panel changed.
+view, so only one is open at a time: the panel opening closes the list,
+and the list opening closes the panel (above). The bar's page asks; only
+a change is acted on: the views are arranged, and the bar's page told
+whether to show the panel (`push_notice_panel`), so the panel is drawn
+only while the bar's view has room for it.
 
 ```rust
 impl Browser {
@@ -913,6 +918,13 @@ impl Browser {
             self.push_downloads();
         }
         self.arrange();
+        self.push_notice_panel();
+    }
+
+    fn push_notice_panel(&self) {
+        let open = self.ui.notice_open();
+        testlog::event!("notice-panel", { "open": open });
+        let _ = self.bar.evaluate_script(&format!("window.ub && window.ub.noticePanel({open});"));
     }
 }
 ```
@@ -936,7 +948,12 @@ An address typed in the bar is normalized (`ui::normalize_input`) and
 checked first: an address the policy refuses never reaches a page, and
 the error page shows in the focused page's place, or the empty view's,
 instead (`show_refusal`, under "Refused addresses"; D141). An address
-that is taken leaves any error page there (`clear_refusal`). The
+that is taken leaves any error page there (`clear_refusal`). Text that
+isn't an address gets the error page only when typed, the user's own text
+(`navigate_user`, with `typed`): dropped, from a page or from anywhere,
+it goes behind the bar's notice icon, which names none of it, and the
+field keeps the page's address, so text a page supplied never reaches the
+field or our page (M5 T9 round 2, Q40's provisional default). The
 navigator then says which page it goes to (`ui::Navigator::typed`): the
 focused page, or with nothing selected a new page in a new row. A web page
 that has a view loads it there. Any other page is given a new view by
@@ -947,9 +964,17 @@ page typed replaces the launcher in its row (D118).
 ```rust
 impl Browser {
     fn navigate_typed(&mut self, input: &str) {
+        self.navigate_user(input, true);
+    }
+
+    fn navigate_user(&mut self, input: &str, typed: bool) {
         let slot = self.focused().unwrap_or_default();
         let url = match self.user_address(input) {
             Ok(url) => url,
+            Err(ui::Refused::NotAnAddress) if !typed => {
+                self.push_bar(ui::Refused::NotAnAddress.reason());
+                return;
+            }
             Err(why) => {
                 self.show_refusal(slot, ui::refusal(input, why));
                 return;
@@ -974,7 +999,8 @@ on Chrome's or Firefox's address bar opens in the current tab. The bar
 took only one item, and no file (`ui::bar_drop`). A `file:`, `data:` or
 `blob:` address dragged from one of our web pages is refused first, as
 on the launcher (`refused_from_page`, D147), and the error page shows
-where a typed address's would. It is the user acting, so the bar's old
+where a typed address's would. Text that isn't an address goes behind the
+notice icon (`navigate_user`, as dropped). It is the user acting, so the bar's old
 notice goes.
 
 ```rust
@@ -986,7 +1012,7 @@ impl Browser {
                 let slot = self.focused().unwrap_or_default();
                 self.show_refusal(slot, ui::refusal(item, why));
             }
-            None => self.navigate_typed(item),
+            None => self.navigate_user(item, false),
         }
     }
 }
@@ -1276,8 +1302,10 @@ button, and saves. The new rows' pages open when they are shown, as any
 row's do. If anything was left out, the first one left out says why
 (D141): when nothing was left, the error page shows in the launcher's
 place, for that item, as for an address typed there, and the launcher is
-under it; when the others opened, the launcher is gone, and the bar's
-notice icon says why the one was left out. It is the user acting, so the
+under it, unless the item isn't an address at all, which goes behind the
+bar's notice icon, so that text a page supplied never reaches the field
+or our page (round 2); when the others opened, the launcher is gone, and
+the bar's notice icon says why the one was left out. It is the user acting, so the
 bar's old notice goes.
 
 ```rust
@@ -1304,6 +1332,8 @@ impl Browser {
             if let Some((_, why)) = refused {
                 self.push_bar(why.reason());
             }
+        } else if let Some((_, ui::Refused::NotAnAddress)) = refused {
+            self.push_bar(ui::Refused::NotAnAddress.reason());
         } else if let Some((item, why)) = refused {
             self.show_refusal(id.to_string(), ui::refusal(item, why));
         }
@@ -3867,8 +3897,9 @@ sits right of the address field (D131). For each it gives its name (the
 `[x, y, width, height]`, whether it can be seen (it has a size, and
 neither it nor what holds it is hidden or fully transparent), its
 `aria-pressed` (the shield's state, D154), its tag, whether it is a
-disabled control (`disabled`, the notice icon's state, D141), and for an
-element the page marks `data-ub-text` (the notice panel's text) its text.
+disabled control (`disabled`, the notice icon's state, D141), whether it
+has the page's keyboard focus (`focused`), and for an element the page
+marks `data-ub-text` (the notice panel's text, its live region) its text.
 
 ```rust
 #[cfg(feature = "test-hooks")]
@@ -3882,7 +3913,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String) {
             return {{ ub: el.dataset.ub || el.tagName.toLowerCase() + '#' + el.id, \
                       rect: [r.x, r.y, r.width, r.height], visible: seen, \
                       pressed: el.getAttribute('aria-pressed'), tag: el.tagName.toLowerCase(), \
-                      disabled: el.disabled === true, \
+                      disabled: el.disabled === true, focused: el === document.activeElement, \
                       text: el.hasAttribute('data-ub-text') ? el.textContent : null }}; }})"
     );
     let _ = view.evaluate_script_with_callback(&script, move |json| {

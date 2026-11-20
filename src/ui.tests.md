@@ -3063,6 +3063,30 @@ fn a_refusal_has_its_heading_address_and_reason() {
 }
 ```
 
+Text from a refusal reaches the field and our error page with its control
+characters and bidi formatting characters escaped as a URL writes them
+(percent-encoded UTF-8, as the URL parser escapes them in a path), so
+nothing in it can reorder or hide what the field or the page shows: a
+right-to-left override (U+202E) can't make `moc.elgoog` read as
+`google.com`. Other text is kept as typed. Typed text that isn't an address
+is the user's own and stays in the field (M5 T9 round 2, Q40's provisional
+default). This fails if a control or bidi character is let through, or
+other text changed.
+
+```rust
+#[test]
+fn a_refusal_escapes_control_and_bidi_characters() {
+    let r = refusal("abc\u{202E}def", Refused::NotAnAddress);
+    assert_eq!(r.address, "abc%E2%80%AEdef");
+    let r = refusal("a\u{7}b\u{200F}c\u{2066}d\u{061C}e\u{85}f", Refused::NotAnAddress);
+    assert_eq!(r.address, "a%07b%E2%80%8Fc%E2%81%A6d%D8%9Ce%C2%85f");
+    let r = refusal("ex\u{e4}mple \u{1F600} (verified)", Refused::NotAnAddress);
+    assert_eq!(r.address, "ex\u{e4}mple \u{1F600} (verified)", "other text as typed");
+    let r = refusal("javascript:alert('\u{202E}')", Refused::Policy(crate::viewer::Reason::Script));
+    assert!(!r.address.contains('\u{202E}'), "{}", r.address);
+}
+```
+
 ## The UI's state
 
 These tests check `Ui`: the split the layout keeps and resets, the
@@ -4577,6 +4601,24 @@ fn the_open_notice_panel_makes_the_bar_taller() {
     assert_eq!(open.area, Rect { x: 0, y: bar, width: 1200, height: 800 - bar });
     assert!(ui.set_notice_open(false), "closing is a change");
     assert_eq!(ui.layout(1200, 800), closed);
+}
+```
+
+A new bar page (its page loaded again, say after its web process ended)
+has its notice panel closed, so forgetting what the bar was sent forgets
+the panel too, and the bar's view is its own height again: the browser
+keeps the panel's state, and the bar's page only shows it. This fails if a
+reloaded bar keeps the panel's room, with nothing drawn in it.
+
+```rust
+#[test]
+fn a_new_bar_page_has_its_notice_panel_closed() {
+    let mut ui = Ui::new(Navigator::from_rows(Vec::new()), String::new());
+    ui.set_notice_open(true);
+    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT + NOTICE_HEIGHT);
+    ui.forget_bar();
+    assert_eq!(ui.layout(1200, 800).bar.height, BAR_HEIGHT);
+    assert!(ui.set_notice_open(true), "closed: opening it is a change");
 }
 ```
 

@@ -1273,9 +1273,10 @@ download by its id in the list (`cancel-download`, `pause-download`,
 `resume-download`, D101; pausing is macOS's). Such a message holds the
 id's number, read as it is parsed (`download_number`, below), so main
 gets only a number the list could have given.
-The notice icon at the field's right end (D141) says whether its panel,
-which shows the notice, is open (`notice-panel`, with `open`), so main
-makes the bar's view tall enough for it, as for the downloads list.
+The notice icon at the field's right end (D141) asks for its panel, which
+shows the notice, to open or close (`notice-panel`, with `open`); main
+decides, makes the bar's view tall enough for it, as for the downloads
+list, and tells the bar's page.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1613,9 +1614,14 @@ pub struct Refusal {
 policy refused, or a page's link, the address is the URL the text
 normalized to, so it reads as the browser would have loaded it (a refused
 `example.com` typed with `http://` reads `http://example.com/`). Text that
-isn't an address is kept as it was given, trimmed: even when it made a
-URL, that URL was too long to be one. The text reached the browser in a
-bar message or a drop, both bounded, so it needs no bound of its own here.
+isn't an address is kept as the user typed it, trimmed, as every browser
+keeps typed text in its field: even when it made a URL, that URL was too
+long to be one. (Only typed text gets here: text dropped that isn't an
+address goes behind the bar's notice icon instead, `main.md`, so a page's
+text never reaches the field or our page; M5 T9 round 2, Q40's
+provisional default.) Either way it is then made safe to show
+(`shown_safely`, below). The text reached the browser in a bar message or
+a drop, both bounded, so it needs no bound of its own here.
 
 ```rust
 pub fn refusal(input: &str, why: Refused) -> Refusal {
@@ -1624,7 +1630,39 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
         Refused::NotAnAddress => given(),
         Refused::Policy(_) | Refused::FromPage => normalize_input(input).unwrap_or_else(given),
     };
-    Refusal { heading: why.heading(), address, reason: why.reason() }
+    Refusal { heading: why.heading(), address: shown_safely(&address), reason: why.reason() }
+}
+```
+
+`shown_safely` escapes what could make the text show other than it reads:
+control characters (Unicode's `Cc`, C0 and C1) and the bidi formatting
+characters (the marks U+061C, U+200E and U+200F, the embeddings and
+overrides U+202A to U+202E, and the isolates U+2066 to U+2069), each as
+its UTF-8 bytes percent-encoded, as a URL writes them. That is the form
+the URL parser already gives them in a path, so an address the policy
+refused reads the same, and it is what Chrome's address bar does: it
+leaves such characters escaped rather than show them (its URL formatter's
+unescaping rules). A right-to-left override can then neither reorder the
+field nor our error page. Every other character, any script's letters
+included, is kept.
+
+```rust
+fn shown_safely(text: &str) -> String {
+    let unsafe_char = |c: char| {
+        c.is_control() || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if unsafe_char(c) {
+            let mut bytes = [0; 4];
+            for b in c.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 ```
 
@@ -1650,9 +1688,14 @@ if there is one, the pane opens so that the user sees it. Main changes the
 fields only through the methods below: `toggle_pane` opens or closes the
 pane and says whether it is now open; `set_pane_notice` sets the pane's
 notice, or drops it when given an empty one; `set_notice_open` sets
-whether the bar's notice panel is open and says whether that changed; and
-`forget_bar` forgets the last state sent, when the bar's page has just
-loaded and has to be sent its state whatever it is.
+whether the bar's notice panel is open and says whether that changed, and
+`notice_open` says whether it is; and `forget_bar` forgets the last state
+sent, when the bar's page has just loaded and has to be sent its state
+whatever it is. The panel's state is the browser's alone: the bar's page
+asks for it to open or close and shows what it is told. A new bar page
+(loaded again, say after its web process ended) starts with its panel
+closed, so `forget_bar` closes it too, and the bar's view is its own
+height again.
 
 ```rust
 pub struct Ui {
@@ -1698,8 +1741,13 @@ impl Ui {
         changed
     }
 
+    pub fn notice_open(&self) -> bool {
+        self.notice_open
+    }
+
     pub fn forget_bar(&mut self) {
         self.last_bar = None;
+        self.notice_open = false;
     }
 }
 ```
