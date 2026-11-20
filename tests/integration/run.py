@@ -11860,6 +11860,63 @@ def inframe_guard_run(path):
     return page_run(path, "", drive, "inframe" + path.replace("/", "-"))
 
 
+def grab_guard_run(grab):
+    """/anchor-grab (round 6): the pointer comes from the bar onto the
+    button (899, 900), then onto the select (200). With grab, a click
+    opens the select's popup (a grab), the pointer moves to 900 while the
+    popup is on screen, and Escape closes it; without, the pointer just
+    moves to 900. Either way the page then sees the pointer at 900 (the
+    control). The page swaps the button for a link under the still
+    pointer; a real click there, then a 1 px move and a click. Returns
+    {ready, at900, settled, w0 (the page's counts before the still click),
+    w (its reports after)}."""
+    y = ANCHOR_POINT[1]
+
+    def seen_at(run, x, since):
+        return wait_until(lambda: any(num(q, "px") == x for q in anchor_reports(run, "pmove")[since:]),
+                          f"the page to see the pointer at {x}", alive=CURRENT.get("proc"))
+
+    def moveto(run, wid, x):
+        since = len(anchor_reports(run, "pmove"))
+        xdo("mousemove", "--window", wid, "--sync", str(x), str(y))
+        return seen_at(run, x, since)
+
+    def drive(run, wid):
+        out = {}
+        xdo("mousemove", "--window", wid, "--sync", *map(str, ANCHOR_AWAY))
+        for x in (899, 900, 200):
+            if not moveto(run, wid, x):
+                return out
+        since = len(anchor_reports(run, "pmove"))
+        if grab:
+            before = visible_ids()
+            xdo("click", "1")
+            if not wait_until(lambda: visible_ids() - before, "the select's popup on screen", x=True):
+                return out
+            xdo("mousemove", "--sync", "900", str(y))
+            xdo("key", "Escape")
+            out["at900"] = seen_at(run, 900, since)
+        else:
+            xdo("mousemove", "--window", wid, "--sync", "900", str(y))
+            out["at900"] = seen_at(run, 900, since)
+        if not out["at900"] or not release(run, "act"):
+            return out
+        out["settled"] = anchor_report(run, "settled")
+        ws = anchor_reports(run, "w")
+        out["w0"] = ws[-1] if ws else {"d": "0", "u": "0", "c": "0", "x": "0"}
+        n = len(ws)
+        xdo("click", "1")
+        xdo("click", "3")
+        xdo("mousemove", "--window", wid, "--sync", str(ANCHOR_POINT[0] + 3), str(y))
+        xdo("click", "1")
+        want = num(out["w0"], "c") + 1
+        wait_until(lambda: any(num(q, "c") == want for q in anchor_reports(run, "w")[n:]),
+                   "the page's click report of the moved click", alive=CURRENT.get("proc"))
+        out["w"] = anchor_reports(run, "w")[n:]
+        return out
+    return page_run("/anchor-grab", "", drive, f"grab-{int(grab)}")
+
+
 def scenario_own_anchoring():
     """M5 T3, the Human's ruling of 2026-11-19 (above). Each run is one page
     load with real X input, on server.py's /anchor page with its T3 modes
@@ -11946,6 +12003,10 @@ def scenario_own_anchoring():
     20. (review round 5) the page at its top, a scrolled panel at the
        top of the view: a block inserted inside it, above what is read,
        scrolls the panel; the page doesn't move.
+    21. (review round 6) the page rewritten with its own listeners first;
+       the pointer moved while a select's popup (a grab) was open, then a
+       link swapped under it: the still click reaches none of them; and
+       the same after a plain move (the control).
 
     The breakage each catches: ours holding plain text under the pointer
     (2's and 6's text runs, 8's plain kinds: M4's script does); ours doing
@@ -12234,6 +12295,25 @@ def scenario_own_anchoring():
     in_box("read in a scrolled panel at the top of the view, the page at its top, a block inserted inside it",
            anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False, extra="&pfirst=1&ptop=200"),
            sy0=0, pt0=200, panel_by=ANCHOR_SHIFT, top0=50)
+
+    # 21. (review round 6) After a grab (a select's popup) the pointer
+    # moved while the popup was open and the page learned the new place
+    # when it closed; then the page swaps a link under the still pointer:
+    # the still click and right click reach none of the page's own
+    # listeners (in first, after document.open()); the moved click does.
+    # Without the grab, the same (the control).
+    for grab, what in ((False, "after a plain move"), (True, "after the pointer moved during a select's popup")):
+        got = grab_guard_run(grab)
+        w0, ws = got.get("w0"), got.get("w") or []
+        label = f"click guard, the page rewritten with its own listeners first, {what}, a link swapped under the still pointer"
+        check(f"{label}: control: the page saw the pointer at 900 and the link went in",
+              got.get("at900") is not None and got.get("settled") is not None, (got.get("at900"), got.get("settled")))
+        first = ws[0] if ws else None
+        check(f"{label}: the still click and right click reach none of the page's listeners (its first report after "
+              "them is the moved click's press: one press more, no release, click or context menu)",
+              w0 is not None and first is not None and num(first, "d") == num(w0, "d") + 1
+              and num(first, "u") == num(w0, "u") and num(first, "c") == num(w0, "c") and num(first, "x") == num(w0, "x"),
+              (w0, ws))
 
 # ------------------------------------------- M4, T10: the block lists
 #

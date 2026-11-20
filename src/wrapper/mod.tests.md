@@ -175,3 +175,22 @@ fn each_button_is_held_on_its_own() {
     assert!(!held.release(2));
 }
 ```
+
+GTK numbers buttons from 1 with no upper bound (a mouse with many
+buttons, or a tablet's), and each is held like any other: a press of
+button 40 while the guard says stop is held back, and so is its release,
+and a press of button 8 beside it is let through.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_button_of_any_number_is_held() {
+    let mut held = HeldPresses::default();
+    assert!(held.press(40, true, true));
+    assert!(!held.press(8, true, false));
+    assert!(held.press(40, false, false));
+    assert!(!held.release(8));
+    assert!(held.release(40));
+    assert!(!held.release(40));
+}
+```

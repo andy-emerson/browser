@@ -1514,6 +1514,49 @@ PAGES["/anchor-inframe-nest"] = INFRAME_TOP.replace("FRAME", inframe_frame(
     "<body style='margin:0;height:600px'>" + inframe_frame(_leaf, "g") + INFRAME_AROUND + "</body>", "f"))
 
 
+# /anchor-grab?run=<run> (M5 T3 round 6, after the reviewer's probe): once
+# loaded, the page rewrites itself with document.open() (built with DOM
+# calls, left open), adding its own capture listeners on the window
+# first: mousedown, mouseup, click and contextmenu each count into w (d,
+# u, c, x) and report anc-w with the counts (a context menu cancelled);
+# every mousemove is anc-pmove (px, py). It builds a select (#s, 100..300
+# x 260..360) and a button (#b, 800..1000 x 260..360); then anc-ready. On
+# the release of /hold/<run>-act the button is replaced by a link of the
+# same size (#swap, not followed), anc-settled two frames later.
+PAGES["/anchor-grab"] = """<!doctype html><title>anchor grab</title><body></body><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
+const w = { d: 0, u: 0, c: 0, x: 0 };
+const css = 'position: absolute; top: 260px; left: 800px; width: 200px; height: 100px; margin: 0; display: block';
+addEventListener('load', () => setTimeout(() => {
+  document.open();
+  for (const [t, k] of [['mousedown', 'd'], ['mouseup', 'u'], ['click', 'c'], ['contextmenu', 'x']]) {
+    window.addEventListener(t, (e) => { w[k]++; if (t === 'contextmenu') e.preventDefault(); report('w', w); }, true);
+  }
+  window.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+  const html = document.createElement('html'); document.appendChild(html);
+  const body = document.createElement('body'); body.style.cssText = 'margin: 0; height: 3000px'; html.appendChild(body);
+  const s = document.createElement('select'); s.id = 's';
+  s.style.cssText = 'position: absolute; top: 260px; left: 100px; width: 200px; height: 100px';
+  for (const t of ['one', 'two', 'three']) { const o = document.createElement('option'); o.textContent = t; s.appendChild(o); }
+  body.appendChild(s);
+  const b = document.createElement('button'); b.id = 'b'; b.textContent = 'button'; b.style.cssText = css; body.appendChild(b);
+  report('ready');
+  hold('act').then(() => {
+    const a = document.createElement('a'); a.id = 'swap'; a.href = '#'; a.textContent = 'ad'; a.style.cssText = css;
+    a.addEventListener('click', (e) => e.preventDefault());
+    b.replaceWith(a);
+    F.raf(() => F.raf(() => report('settled')));
+  });
+}, 0));
+})();
+</script>"""
+
+
 # The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The
 # page fetches the browser's own script (/anchor-src, served from
 # assets/content/anchoring.js) and runs it, in the page's world, against a

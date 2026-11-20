@@ -1116,13 +1116,18 @@ browser holds the press back before the engine sees it:
   together or neither. It forgets every copy's word at every move of the
   pointer to a new place (D135: any movement re-learns; the pointer
   leaving or coming into the view counts, at another place than the last
-  seen, but not the view moved or shown under a still pointer), and at
-  every new page (its start and its commit).
+  seen, whatever made the crossing, a grab's included; the view moved or
+  shown under a still pointer, at the same place, doesn't), and at every
+  new page (its start and its commit).
 - At a press the engine first updates what is under the pointer, and the
   documents there get its boundary events at the still pointer's place;
   a press held back never reaches it, so the browser gives the engine a
   move to the press's place instead: what is under the pointer is
-  updated as at the press, and nothing is pressed.
+  updated as at the press, and nothing is pressed. The page sees that
+  move: a `mousemove` at the press's place with `movementX` and
+  `movementY` 0, which a press that reached the engine wouldn't have
+  given it (as the engine's own after a scroll under a still pointer).
+  It never makes the browser forget what the copies said.
 - The script's own guard is unchanged, and still learns only the place
   from a document's first event after the pointer was away (below): it
   is what stops a still click where no copy told the browser (the link
