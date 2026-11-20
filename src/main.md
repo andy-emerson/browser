@@ -954,8 +954,8 @@ isn't an address gets the error page only when typed, the user's own text
 it goes behind the bar's notice icon, which names none of it, and the
 field keeps the page's address: a page's text that isn't an address never
 reaches the field or our page (M5 T9 round 2, Q40's provisional default).
-A page's link that is an address does: a `javascript:`, `data:`,
-`file:` or `blob:` link dragged onto the bar, refused, is shown as the
+A page's text that is an address does: a `javascript:`, `data:`,
+`file:` or `blob:` address (a link or text) dragged onto the bar, refused, is shown as the
 refused address, as the URL parser writes it (control and bidi
 characters escaped), the way the error page shows any refused address. The
 navigator then says which page it goes to (`ui::Navigator::typed`): the
@@ -1513,8 +1513,8 @@ view is built here again: after a trust flip ends it (D154), after its
 view failed to build, or after a relaunch, since its row is saved when it
 is made. It is a web page still, never the launcher (UB-P1), and is given
 its empty address like any other. It loads its address at once, as an address
-the user asked for: selecting a saved page is the user asking for it. A typed address
-was checked before it got here (`navigate_typed`); a saved one isn't
+the user asked for: selecting a saved page is the user asking for it. A typed or dropped address
+was checked before it got here (`navigate_user`); a saved one isn't
 checked again here, only by the engine's navigation hook, like any other
 navigation (see "Loading what the user asked for"). The content view is
 built by `wrapper::build_content_view`. Before it loads anything it is
