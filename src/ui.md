@@ -2678,11 +2678,9 @@ provisional default). The cap is meant to be applied where each platform
 takes the message from WebKit. macOS applies it now, on the `NSString`
 itself, counting UTF-16 units and cutting at a composed character sequence
 (`wrapper/macos.md`, `capped`), so it never converts the page's text to a
-Rust string; `dialog_text` is the rule for Linux. On Linux the browser shows WebKit's own box for now, and
-nothing calls `dialog_text`: our own Linux dialogs, on the branch
-`m5/m5-lxdialogs` (not merged), must call it at its merge, where they
-take the message (`script_asked`) and the realm (`sign_in_asked`). Until
-then the cap doesn't hold on Linux. `dialog_text` cuts at a character
+Rust string; `dialog_text` is the rule for Linux, where our own dialogs
+apply it as they take the message (`script_asked`) and the realm
+(`sign_in_asked`, both in `wrapper/linux.md`). `dialog_text` cuts at a character
 (a Unicode scalar value), never inside one. A combining mark can still be
 parted from the letter before it at the cut; at 10,000 characters that is
 harmless.
@@ -2693,10 +2691,9 @@ pub const DIALOG_TEXT_MAX: usize = 10_000;
 
 ```rust
 pub fn dialog_text(text: &str) -> String {
-    // Called by Linux's own dialogs once m5/m5-lxdialogs is merged:
-    // wrapper/linux.md's `script_asked` (the message, its line 1651 at
-    // e5d2671) and `sign_in_asked` (the realm, line 1678). Not called yet;
-    // macOS caps the NSString itself (wrapper/macos.md, `capped`).
+    // Linux's own dialogs: wrapper/linux.md's `script_asked` (the
+    // message) and `sign_in_asked` (the realm). macOS caps the NSString
+    // itself (wrapper/macos.md, `capped`).
     match text.char_indices().nth(DIALOG_TEXT_MAX) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_string(),

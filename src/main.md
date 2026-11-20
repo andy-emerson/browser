@@ -1022,12 +1022,12 @@ impl Browser {
 }
 ```
 
-Back, forward and reload are the user's own actions, so `user_load` marks
-each in the page's navigator before the view makes the call it is given,
-with no address, since the engine chooses it, and the commit saves the
-navigator like any other navigation the user started (D58). `stop_load`
-clears the user's marks and
-stops the load in the engine. The engine reports the page loading until
+Back, forward and reload are the user's own actions, so `user_load` goes
+through `user_navigates` (below), as an address typed does (`load_user`),
+with no address, since the engine chooses it.
+`stop_load` clears the user's marks and
+stops the load in the engine. Stop leaves the page's dialogs: the page
+stays, so its dialogs stay (D159). The engine reports the page loading until
 the stopped load has finished, as for any load: until then it may still
 give the stopped address as its URL, which `shown_url` would otherwise
 take for the page's own change (D8).
@@ -1036,8 +1036,7 @@ take for the page's own change (D8).
 impl Browser {
     fn user_load(&self, load: fn(&WebView) -> wry::Result<()>) {
         let Some(page) = self.focused_view() else { return };
-        page.nav.borrow_mut().user_started(None);
-        let _ = load(&page.view);
+        page.user_navigates(None, load);
     }
 
     fn stop_load(&self) {
@@ -1523,7 +1522,9 @@ local-network guard's, and, while the browser is untrusted, the block
 lists' in force (D154; "Block lists"), which only a newer set of lists
 replaces (`refresh_blocking`). The guard's go to the view's own rule store
 (`wrapper::rule_store`), as the lists' go to the store that governs it; a
-view with no rule store of its own is not used. `content_view` returns the
+view with no rule store of its own is not used. The view is told the
+switch as it is made, which it keeps for its life (its sign-in
+passwords are kept apart by it; `wrapper::build_content_view`). `content_view` returns the
 view with the rule store that governs it (`Maker::store_for`). Content views are built by
 `Maker` (above), a new page's too (`opener`, under "New pages"), and
 `maker.gen` hands out the generations.
@@ -1565,7 +1566,7 @@ impl Maker {
         opener: Option<(&str, &NewWindowFeatures)>,
     ) -> Option<(WebView, Rc<Store>)> {
         let features = opener.map(|(_, f)| f);
-        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, features, self.new_window(id)) {
+        let view = match wrapper::build_content_view(&self.container, to, nav.clone(), &self.downloads, features, self.new_window(id), self.trusted.get()) {
             Ok(v) => v,
             Err(e) => {
                 open_failed(id, "content view failed", e);
@@ -1832,15 +1833,40 @@ is not checked as typed: only the engine's hook judges it, so a
 `javascript:` address written into the file by hand would run in the new,
 empty page, which the hook never sees. The browser itself only ever saves
 addresses the engine committed or the user typed and the policy allowed.
-Loading marks the navigation as the user's in the page's navigator, so its
-commit saves the navigator (D58).
+It loads through `user_navigates`.
 
 ```rust
 impl Browser {
-    fn load_user(&mut self, id: &str, url: &str) {
-        let Some(Running::Page(page)) = self.running.get_mut(id) else { return };
-        page.nav.borrow_mut().user_started(Some(url));
-        let _ = wrapper::load_url(&page.view, url);
+    fn load_user(&self, id: &str, url: &str) {
+        let Some(Running::Page(page)) = self.running.get(id) else { return };
+        page.user_navigates(Some(url), |view| wrapper::load_url(view, url));
+    }
+}
+```
+
+`user_navigates` is the one place where a navigation the user starts in a
+web page's view begins: an address typed or dropped on the bar, a saved
+page opened, Back, Forward and Reload. It marks the navigation as the
+user's in the page's navigator, with its address when the user gave one, so its commit saves the navigator (D58).
+Then it ends the page's dialogs showing (`wrapper::end_page_dialogs`),
+answered as cancelled, and only then asks the engine to navigate. A
+page's dialog holds its web process, so a navigation asked for while one
+shows would wait behind it, and the browser look stuck; Safari and Chrome
+close a page's dialogs when you navigate away (D159). The dialogs are the
+browser's own on both systems (D152; on Linux, Q20), so ending them
+first lets the navigation go at once. A known limit on both: a page that asks
+again as soon as its dialog returns (`alert(1); alert(2)`) shows the next
+one before its process reaches the navigation, which then waits behind
+that one (M5 T17, to the Human). A new kind of user navigation goes
+through here too, so it can't miss them. A view just made has no dialogs, so for a
+saved page opened this ends nothing.
+
+```rust
+impl PageView {
+    fn user_navigates(&self, url: Option<&str>, go: impl FnOnce(&WebView) -> wry::Result<()>) {
+        self.nav.borrow_mut().user_started(url);
+        wrapper::end_page_dialogs(&self.view);
+        let _ = go(&self.view);
     }
 }
 ```
@@ -2817,11 +2843,11 @@ impl Maker {
 
 A rule store is what governs a web view's content rules: the store holds
 the lists' rules it was given (`lists`), none while the browser is
-trusted or before any lists are ready. On Linux a page opened from another
-page is governed by its root opener's store (`wrapper::OPENER_GOVERNS`;
-`wrapper/linux.md`), so it is given its opener's, and keeps hold of it for
-as long as it lives, after its opener has closed too; a page opened from
-that page gets the same. On macOS each view has a store of its own. A
+trusted or before any lists are ready. A page opened from another page
+is governed by its root opener's store (`wrapper::OPENER_GOVERNS`, true
+on both systems; `wrapper/linux.md`, `wrapper/macos.md`), so it is given
+its opener's, and keeps hold of it for as long as it lives, after its
+opener has closed too; a page opened from that page gets the same. A
 store is freed once no living view holds it: every page holds its own
 (`PageView::_store`, `Born::store`), and the browser holds the stores only
 weakly.

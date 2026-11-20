@@ -42,8 +42,10 @@ platform (D49). Each platform's document takes these in this order:
   list, and cancelling, pausing and resuming one where the engine can
   (D94, D101);
 - a page's **dialogs** (alert, confirm, prompt, the HTTP sign-in box),
-  where the engine leaves them to the app, drawn inside the page's view
-  (D152), and given the keyboard in the page's place (`focus`);
+  drawn by the browser inside the page's view, in place of the engine's
+  (D152; on Linux, Q20), given the keyboard in the page's place (`focus`), and ended,
+  answered as cancelled, when the user navigates the page
+  (`end_page_dialogs`, D159);
 - **downloading** a file with the system's own networking (the block
   lists, D103);
 - **stopping a load**, and, in a test-hooks build, waking the event loop at
@@ -77,7 +79,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
 `catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -748,7 +750,9 @@ fn bundled(path: &str) -> Option<(&'static [u8], &'static str, &'static str)> {
 its view key, and `nav` is the navigator it shares with `main.rs`. It must never get a message
 handler. `opener` is given for a new page a page opened (below): what the
 engine gave about its opener, which the new view is built on. `open` is
-what to do when this view's page opens a new page.
+what to do when this view's page opens a new page. `trusted` is the trust
+switch as the view is made (D154), which the view keeps for its life: a
+flip ends every web page.
 
 The view is built incognito, which gives it a site-data store of its own,
 in memory only (D46; spike T4); a view built on its opener shares the
@@ -771,7 +775,9 @@ then leaves the decision to WebKit's default, which allows it.
 Then the platform builds the view (`wrapper::build_content`), with the
 downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
-the page (below), how a download chosen from the link menu is judged,
+the page (below), the view's trust, for the sign-in passwords kept
+until quit, apart by trust (`macos.md`, "The sign-in box"; `linux.md`,
+"Dialogs"), how a download chosen from the link menu is judged,
 which only macOS needs: as a navigation is (`allowed`, below),
 and what to
 do when the main frame's load fails, where the platform reports that
@@ -789,6 +795,7 @@ pub fn build_content_view(
     downloads: &Downloads,
     opener: Option<&NewWindowFeatures>,
     open: NewWindow,
+    trusted: bool,
 ) -> wry::Result<WebView> {
     let judged = to.clone();
     let builder = WebViewBuilder::new()
@@ -808,6 +815,7 @@ pub fn build_content_view(
         downloads,
         opener,
         marks,
+        trusted,
         move |url| allowed(&menu, url),
         move |url: &str| {
             testlog::event!("main-load-failed", { "entry": failed.key.page, "url": url });
@@ -1308,30 +1316,31 @@ keeps running unseen (D30).
 
 ```rust
 pub fn set_bounds(view: &WebView, r: ui::Rect) {
-    place_at(view, r.x as i32, r.y as i32, r);
+    place_at(view, r.x as i32, r.y as i32, r, true);
 }
 ```
 
 ```rust
 pub fn set_bounds_offscreen(view: &WebView, r: ui::Rect) {
-    place_at(view, -(r.width as i32) - 100, r.y as i32, r);
+    place_at(view, -(r.width as i32) - 100, r.y as i32, r, false);
 }
 ```
 
 `place_at` gives a view the size of `r` at a position that may differ from
-`r`'s own. It sets the bounds through wry and then calls `wrapper::place`,
-which on Linux also moves the view in its GTK container, because wry's
-bounds alone don't stay put there (`wrapper/linux.md`); on macOS it does
-nothing. wry's `set_bounds` returns a result but never an error on either
+`r`'s own, on the window (`seen`) or off it. It sets the bounds through wry
+and then calls `wrapper::place`, which on Linux also moves the view in its
+GTK container, because wry's bounds alone don't stay put there, and lets a
+dialog over the view take the keyboard only while the view is on the window
+(`wrapper/linux.md`); on macOS it does nothing. wry's `set_bounds` returns a result but never an error on either
 platform (wry 0.57.1), so there is nothing to handle, and it is dropped.
 
 ```rust
-fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect) {
+fn place_at(view: &WebView, x: i32, y: i32, r: ui::Rect, seen: bool) {
     let rect = wry::Rect {
         position: wry::dpi::LogicalPosition::new(x, y).into(),
         size: wry::dpi::LogicalSize::new(r.width, r.height).into(),
     };
     let _ = view.set_bounds(rect);
-    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32);
+    crate::wrapper::place(view, x, y, r.width as i32, r.height as i32, seen);
 }
 ```

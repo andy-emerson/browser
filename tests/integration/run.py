@@ -734,8 +734,8 @@ def scenario_popups_and_fullscreen():
 # opener, sharing its store, and can post a result to it and close itself
 # (D113). The right-click menu is WebKit's own (D142): its "Open Link in
 # New Window" makes a new row, shown, as a page's new page does.
-# Dialogs show over the page that asked, never as a row (as WebKit shows
-# them, D114).
+# Dialogs show over the page that asked, never as a row, drawn by the
+# browser (D114, D152; on Linux, Q20).
 #
 # What the scenarios read from the test log (no hook of their own):
 #   pane          the rows, in order (a new row and where it sits; a row
@@ -1125,8 +1125,8 @@ def scenario_close_self():
 
 
 # Window coordinates, pane closed, 1200 wide, the bar 44 px high: the
-# middle of each half of a pair's content views (WebKitGTK draws a dialog
-# in the middle of the view that asked), and a point near the top of the
+# middle of each half of a pair's content views (the browser draws a dialog
+# in the middle of the view that asked, dimming the view; M5, Q20), and a point near the top of the
 # right half, outside any dialog.
 DIALOG_LEFT, DIALOG_RIGHT, DIALOG_RIGHT_EDGE = (300, 420), (900, 420), (700, 120)
 BLUE, GREEN = "rgb(0,0,255)", "rgb(0,204,0)"   # server.py's /blue and /dialogs
@@ -1211,8 +1211,8 @@ def scenario_dialogs():
     the page).
 
     Not run: a dialog asked for with no click (/dialogs?kind=alert&on=load).
-    D114 decided dialogs follow the engine, with or without a click, and
-    the browser adds nothing for them."""
+    D114 decided dialogs come as the engine asks them, with or without a
+    click; the browser draws each it is asked for, the same either way."""
     def click_right(wid):
         xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
 
@@ -1242,92 +1242,988 @@ def scenario_dialogs():
                lambda: (xdo("type", "ub-user"), xdo("key", "Tab"), xdo("type", "ub-pass"), xdo("key", "Return")),
                signed_in)
 
+    # Escape cancels (M5, Q20): a confirm answers false, a prompt null even
+    # with a text typed, and a sign-in box goes on without credentials, so
+    # the server's own 401 page loads.
+    dialog_run("confirm, Escape", "https://public.test:8443/dialogs?kind=confirm", click_right,
+               lambda: xdo("key", "Escape"), outcome("confirm", "false"))
+    dialog_run("prompt, Escape", "https://public.test:8443/dialogs?kind=prompt", click_right,
+               lambda: (xdo("type", "ub-answer"), xdo("key", "Escape")), outcome("prompt", "null"))
 
-DR_MID, DR_EDGE = (600, 420), (100, 120)  # a full-width page's middle (where the alert is drawn) and its corner
+    def not_signed_in(t):
+        # The 401 page loads, and no credentials were ever sent.
+        ok = finished("https://public.test:8443/auth", after=t)
+        sent = [x for x in server_log() if x["path"] == "/auth" and x["auth"] and x["t"] >= t]
+        return ok and not sent and "/auth loaded with no credentials"
+    dialog_run("sign-in box, Escape", "https://public.test:8443/link?to=/auth", click_right,
+               lambda: (xdo("type", "ub-user"), xdo("key", "Escape")), not_signed_in)
 
 
-def scenario_dialog_reload():
-    """M5 T7, for T17 (dialogs end when you navigate; D159's intent, the
-    Human, 2026-11-19): on Linux, Reload while the page's alert is showing.
-    WebKitGTK draws the alert itself, over the page, while the page's
-    script waits in `alert()`. On macOS the reload waited behind the alert
-    until it was answered. The claim checked here is the one T17 makes for
-    every system: the navigation never waits behind a dialog. Reload, sent
-    with the alert unanswered, commits and loads the page again, and the
-    alert is gone. If it fails because the reload doesn't come, the
-    scenario then answers the alert (Return) and reports whether the
-    reload came after that: the reload waited behind the alert, as on
-    macOS.
+def dialog_box_event(after, kind=None):
+    """The browser's own report that it drew a dialog's box (M5, Q20): its
+    kind, its heading, and where the box, the panel under it and the page's
+    view are, in window coordinates. None, with a failed check, if none
+    comes: then the box on screen isn't the browser's."""
+    return logged(lambda e: e["event"] == "dialog-box" and (kind is None or e["detail"]["kind"] == kind),
+                  f"the browser's own {kind or 'dialog'} box drawn", after=after)
 
-    One page row (e2: e1, /dialogs?kind=alert, one colour, which shows an
-    alert on a click). The alert is seen on the screen (the page's middle
-    unlike its corner) and the page's click reached the server first."""
+
+def scenario_dialog_box():
+    """M5, Q20 (the Human's provisional default, 2026-11-19): on Linux the
+    browser draws the page's dialogs itself, as on macOS (D152), not
+    WebKitGTK. Checked here: the box is the browser's (it reports drawing
+    it), headed by the page's host, in greys only, and stays inside its
+    page's view even when the view is narrower than the box; the bar and
+    the other rows go on working while a dialog shows, and a click on the
+    dialog moves the focus to its page; and a sign-in box ends when its
+    load fails (Stop), the box gone and nothing sent (D159). Return and
+    Escape are `dialogs`'s.
+
+    Round 2 of the review: the page under a box gets no key, even by Tab
+    from the bar; the heading is the committed page's host, not a
+    redirect's destination's; a tall message scrolls inside a box kept
+    inside the page, its heading and buttons in sight; a field, its focus
+    ring and the buttons are grey; the leave question (Escape stays, Return
+    leaves); a page's dialog ends with its process; a sign-in box that
+    WebKit no longer holds ends when the load fails (`Gone::Load`); and a
+    password lasts until quit, beyond its view, and is forgotten once
+    refused."""
+    dialog_box_inside_run()
+    dialog_box_usable_run()
+    dialog_box_sign_in_stop_run()
+    dialog_box_two_sign_ins_run()
+    dialog_box_keys_run()
+    dialog_box_redirect_run()
+    dialog_box_tall_run()
+    dialog_box_greys_run()
+    dialog_box_leave_run()
+    dialog_box_process_end_run()
+    dialog_box_kept_password_run()
+    dialog_box_wrong_password_run()
+
+
+def dialog_parts(after):
+    """The browser's report of where the shown box's fields and buttons
+    are, once laid out (window coordinates), or None."""
+    return logged(lambda e: e["event"] == "dialog-parts", "the box's parts laid out", after=after)
+
+
+def inside(rect, area):
+    x, y, w, h = rect
+    ax, ay, aw, ah = area
+    return ax <= x and ay <= y and x + w <= ax + aw and y + h <= ay + ah
+
+
+def dialog_box_inside_run():
+    """A pair, the dialogs page (an alert) left and /blue right. The divider
+    is dragged so the left page is MIN_PAGE_WIDTH wide, narrower than the
+    box; then a click on it asks. The box must be the browser's, and must
+    not be drawn outside the left page: the right page beside where the box
+    would spill shows the same with the dialog and
+    once it is answered (the focus stays on the left page throughout)."""
     reset_server_log()
-    data = WORK / f"dialog-reload-{time.time_ns()}"
-    url = "https://public.test:8443/dialogs?kind=alert"
-    write_rows(data, [("e2", ("e1", url, "page"), None)])
-    seen = {}
+    data = WORK / f"dialog-box-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", DIALOG_PAGE, "page"), ("e3", "https://public.test:8443/blue", "page"))])
+    seen = {"moves": []}
+    y = 400
 
     def drive(st):
         sel = handled(st, "pane", {"type": "select", "row": "e2"})
         wid = window_id()
-        if not sel or not wid or not logged(loaded("e1"), "the page to load", after=sel["t"]):
+        if not sel or not wid or not logged(loaded("e1"), "the dialogs page to load", after=sel["t"]) \
+                or not logged(loaded("e3"), "the blue page to load", after=sel["t"]):
             return
-        points = [DR_MID, DR_EDGE]
-        seen["before"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
-                               "the page drawn (one colour)")
+        arr = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
+                     and isinstance(e["detail"]["left"], list), "the pair shown")
+        seen["origin"] = window_origin(wid)
+        if not arr or not seen["origin"]:
+            return
+        left = arr["detail"]["left"]
+        x0 = left[0] + left[2] + DIVIDER_WIDTH // 2
         t = time.time()
-        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
-        xdo("mousemove", "--window", wid, *map(str, DR_EDGE))
+        pointer_drag([x0, x0 - 100, x0 - 200, x0 - 300, 50], y, seen)
+        narrow = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"]
+                        and isinstance(e["detail"]["left"], list) and e["detail"]["left"][2] == MIN_PAGE_WIDTH,
+                        "the left page at its narrowest", after=t)
+        if not narrow:
+            return
+        lx, ly, lw, lh = seen["view"] = narrow["detail"]["left"]
+        mid = ly + lh // 2
+        # Beside the left page, where a box wider than it would spill: the
+        # right page just past the divider, and further in. (Not the bar:
+        # its buttons change with the page's state, and the box, centred
+        # and short, is far from it.)
+        seen["outside"] = [(lx + lw + DIVIDER_WIDTH + 8, mid), (lx + lw + DIVIDER_WIDTH + 100, mid),
+                           (lx + lw + DIVIDER_WIDTH + 8, mid - 40)]
+        t = seen["t"] = time.time()
+        xdo("mousemove", "--window", wid, str(lx + lw // 2), str(y), "click", "1")
         if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=alert"), "the page's click", after=t):
             return
-        seen["during"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] != v[1],
-                               "the alert drawn over the page")
-        screenshot("dialog-reload-alert")
-        if not seen["during"] or seen["during"][0] == seen["during"][1]:
-            return
-        t = seen["t"] = time.time()
-        if not handled(st, "bar", {"type": "reload"}):
-            return
-        seen["reloaded"] = logged(loaded("e1"), "the page loaded again, the alert unanswered", after=t)
-        if seen["reloaded"]:
-            seen["after"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
-                                  "the alert gone, the page drawn again")
-            return
-        screenshot("dialog-reload-waiting")
-        seen["still"] = window_pixels(wid, points)
+        box = dialog_box_event(t, "alert")
+        seen["box"] = box and box["detail"]
+        parts = dialog_parts(t)
+        seen["parts"] = parts and parts["detail"]
+        seen["during"] = shows(lambda: window_pixels(wid, [(lx + lw // 2, mid)]), lambda v: v and v != [GREEN],
+                               "the alert drawn over the left page")
+        seen["outside_during"] = window_pixels(wid, seen["outside"])
+        if seen["box"]:
+            bx, by, bw, bh = seen["box"]["box"]
+            # The box's part inside the view, every 3 px.
+            x1, y1, x2, y2 = max(bx, lx), max(by, ly), min(bx + bw, lx + lw), min(by + bh, ly + lh)
+            seen["grid"] = rgb_at(wid, [(x, yy) for x in range(x1 + 1, x2 - 1, 3) for yy in range(y1 + 1, y2 - 1, 3)])
+        screenshot("dialog-box-narrow")
         seen["answered"] = time.time()
         xdo("key", "Return")
-        seen["late"] = logged(loaded("e1"), "the page loaded again, once the alert was answered",
-                              after=seen["answered"])
-    log = steps_run(None, drive, data_dir=data)
-    ev = events(log)
+        seen["report"] = wait_server(lambda p: p.startswith("/report/dialog?"), "the alert's answer",
+                                     after=seen["answered"])
+        seen["after"] = shows(lambda: window_pixels(wid, [(lx + lw // 2, mid)]), lambda v: v == [GREEN],
+                              "the alert gone")
+        seen["outside_after"] = window_pixels(wid, seen["outside"])
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: a page narrower than the box"
+    box = seen.get("box") or {}
+    view = seen.get("view")
+    check(f"{label}: control: the left page was made {MIN_PAGE_WIDTH} px wide, narrower than the box",
+          bool(view) and view[2] == MIN_PAGE_WIDTH, view)
+    check(f"{label}: the box is the browser's own (it reports drawing the alert's box)", bool(box), box)
+    check(f"{label}: ... headed by the page's host", box.get("heading") == "public.test", box.get("heading"))
+    check(f"{label}: ... over the page's view only (the panel under it is the view's rectangle)",
+          bool(view) and box.get("panel") == view, (box.get("panel"), view))
+    parts = seen.get("parts") or {}
+    check(f"{label}: ... made to fit the view: its width the view's, its buttons inside the view",
+          bool(view) and bool(box.get("box")) and box["box"][2] <= view[2] and len(parts.get("buttons") or []) == 1
+          and all(inside(b, view) for b in parts["buttons"]), (box.get("box"), parts, view))
+    outside = (seen.get("outside_during"), seen.get("outside_after"))
+    check(f"{label}: ... and nothing of it is drawn outside the view (beside it, on the right page, the same "
+          "with the dialog and without)", outside[0] is not None and outside[0] == outside[1],
+          outside)
+    grid = [p for p in seen.get("grid") or [] if p]
+    check(f"{label}: ... drawn in greys only (every {3}rd pixel of the box inside the view: red, green and blue equal)",
+          len(grid) > 100 and all(r == g == b for r, g, b in grid),
+          (len(grid), sorted({p for p in grid if not p[0] == p[1] == p[2]})[:8]))
+    check(f"{label}: the alert drawn, then answered by Return, once, and gone",
+          (seen.get("during") or [GREEN]) != [GREEN] and bool(seen.get("report"))
+          and seen["report"]["path"] == "/report/dialog?kind=alert&r=undefined" and seen.get("after") == [GREEN],
+          (seen.get("during"), seen.get("report"), seen.get("after")))
+
+
+def dialog_box_usable_run():
+    """A pair (e2: /blue | the dialogs page, an alert) and another row (e4:
+    /blue?n=4). With the alert showing on the right page: a click on the
+    left page moves the focus there, and the bar navigates it; the other
+    row is selected and shown, and e2 again, the alert still drawn and
+    still unanswered; then a click on the alert moves the focus to its page
+    (the panel under the box passes the page's click on), and Return
+    answers it, once."""
+    reset_server_log()
+    data = WORK / f"dialog-box-{time.time_ns()}"
+    other = "https://public.test:8443/blue?n=4"
+    to = "https://public.test:8443/blue?n=2"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/blue", "page"), ("e3", DIALOG_PAGE, "page")),
+                      ("e4", ("e5", other, "page"), None)])
+    seen = {}
+    points = [DIALOG_RIGHT, DIALOG_RIGHT_EDGE]
+
+    def drawn(v):
+        return v and v[0] != v[1]
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not sel or not wid or not logged(loaded("e1"), "the left page to load", after=sel["t"]) \
+                or not logged(loaded("e3"), "the dialogs page to load", after=sel["t"]):
+            return
+        t = seen["t"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, R_PAIR), "click", "1")
+        if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=alert"), "the page's click", after=t):
+            return
+        seen["shown"] = shows(lambda: window_pixels(wid, points), drawn, "the alert drawn over the right page")
+        if not drawn(seen["shown"]):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, L_PAIR), "click", "1")
+        seen["left_clicked"] = logged(is_event("view-clicked", page="e1"), "the click on the left page", after=t)
+        t = time.time()
+        if handled(st, "bar", {"type": "navigate", "input": to}):
+            seen["navigated"] = logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == to,
+                                       "the left page to load the address", after=t)
+        seen["after_bar"] = window_pixels(wid, points)
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e4"}):
+            seen["other_row"] = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e5"],
+                                       "the other row shown", after=t)
+            seen["other_px"] = shows(lambda: window_pixels(wid, [DR_MID, DR_EDGE]), lambda v: v == [BLUE, BLUE],
+                                     "the other row's page drawn, no box over it")
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}) and \
+                logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"], "e2 again", after=t):
+            seen["back"] = shows(lambda: window_pixels(wid, points), drawn, "the alert drawn again")
+        seen["unanswered"] = [e["path"] for e in server_log() if e["path"].startswith("/report/dialog?")]
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DIALOG_RIGHT), "click", "1")
+        seen["dialog_clicked"] = logged(is_event("view-clicked", page="e3"), "the click on the alert", after=t)
+        if seen["dialog_clicked"]:
+            logged(is_event("focus", page="e3"), "the focus on the right page", after=t)
+        t = seen["answered"] = time.time()
+        xdo("key", "Return")
+        seen["report"] = wait_server(lambda p: p.startswith("/report/dialog?"), "the alert's answer", after=t)
+        seen["gone"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1], "the alert gone")
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: the rest of the browser while a dialog shows"
+    check(f"{label}: control: the alert was drawn over the right page", drawn(seen.get("shown")), seen.get("shown"))
+    check(f"{label}: a click on the other page of the pair reaches it", bool(seen.get("left_clicked")))
+    check(f"{label}: ... and the bar navigates it", bool(seen.get("navigated")))
+    check(f"{label}: ... the alert still drawn", drawn(seen.get("after_bar")), seen.get("after_bar"))
+    check(f"{label}: another row is selected and shown", bool(seen.get("other_row")))
+    check(f"{label}: ... with no box over it (its page blue in the middle and the corner)",
+          seen.get("other_px") == [BLUE, BLUE], seen.get("other_px"))
+    check(f"{label}: ... and back on the row, the alert is still drawn, unanswered",
+          drawn(seen.get("back")) and seen.get("unanswered") == [], (seen.get("back"), seen.get("unanswered")))
+    check(f"{label}: a click on the alert moves the focus to its page (the page's click is reported)",
+          bool(seen.get("dialog_clicked")))
+    check(f"{label}: ... and Return answers it, once, and it goes",
+          bool(seen.get("report")) and seen["report"]["path"] == "/report/dialog?kind=alert&r=undefined"
+          and [e["path"] for e in server_log() if e["path"].startswith("/report/dialog?")] ==
+          ["/report/dialog?kind=alert&r=undefined"] and bool(seen.get("gone")) and seen["gone"][0] == seen["gone"][1],
+          (seen.get("report"), seen.get("gone")))
+
+
+def dialog_box_sign_in_stop_run():
+    """D159: a sign-in box ends with its load. One page row, a link to
+    /auth, which answers 401; its sign-in box shows; then Stop, which fails
+    the load: the box goes, and no credentials are sent (nothing was
+    typed, and nothing is answered as if it had been)."""
+    reset_server_log()
+    data = WORK / f"dialog-box-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/link?to=/auth", "page"), None)])
+    seen = {}
+    points = [DR_MID, DR_EDGE]
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not sel or not wid or not logged(loaded("e1"), "the link page to load", after=sel["t"]):
+            return
+        seen["before"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1], "the link page drawn")
+        t = seen["t"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p == "/auth", "the link followed to /auth", after=t):
+            return
+        seen["during"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] != v[1],
+                               "the sign-in box drawn")
+        if not seen["during"] or seen["during"][0] == seen["during"][1]:
+            return
+        t = seen["stopped"] = time.time()
+        if not handled(st, "bar", {"type": "stop"}):
+            return
+        seen["failed"] = logged(lambda e: e["event"] == "main-load-failed" and e["detail"]["entry"] == "e1",
+                                "the load to fail", after=t)
+        seen["after"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1], "the sign-in box gone")
+        # Nothing sent after Stop: watched 2 s, as dialog_stop_run (DIALOG_STOP_WATCH).
+        watch_on(t, DIALOG_STOP_WATCH)
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: a sign-in box when its load fails"
+    t = seen.get("t") or 0
+    check(f"{label}: control: the sign-in box was drawn over the page",
+          bool(seen.get("during")) and seen["during"][0] != seen["during"][1], seen.get("during"))
+    check(f"{label}: control: Stop failed the load", bool(seen.get("failed")))
+    check(f"{label}: the box goes with its load (the page's middle like its corner again)",
+          bool(seen.get("after")) and seen["after"][0] == seen["after"][1], (seen.get("during"), seen.get("after")))
+    sent = [x for x in server_log() if x["path"] == "/auth" and x["t"] >= t]
+    check(f"{label}: ... and nothing is sent for it (/auth asked for once, with no credentials)",
+          bool(t) and len(sent) == 1 and not sent[0]["auth"], sent)
+
+
+def one_page_row(url):
+    """A data folder with one row, e2, holding the page e1 at `url`."""
+    data = WORK / f"dialog-box-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", url, "page"), None)])
+    return data
+
+
+def select_e2(st, wait_load=True):
+    """Selects row e2 and, with `wait_load`, waits for e1 to load; returns the window's id or None."""
+    sel = handled(st, "pane", {"type": "select", "row": "e2"})
+    wid = window_id()
+    if not sel or not wid or (wait_load and not logged(loaded("e1"), "the page to load", after=sel["t"])):
+        return None
+    return wid
+
+
+def box_drawn(wid, what="the box drawn"):
+    return shows(lambda: window_pixels(wid, [DR_MID, DR_EDGE]), lambda v: v and v[0] != v[1], what)
+
+
+def box_gone(wid, what="the box gone"):
+    return shows(lambda: window_pixels(wid, [DR_MID, DR_EDGE]), lambda v: v and v[0] == v[1], what)
+
+
+def drawn(v):
+    return bool(v) and v[0] != v[1]
+
+
+def dialog_box_two_sign_ins_run():
+    """`Gone::Load`: a page whose load is held (an image waits on the
+    harness) asks two sign-in boxes, of two realms, for two images: the
+    first shows, the second waits behind it. WebKit holds only the newest
+    request, and cancels only that one when the load fails; the first,
+    shown, is ended by the browser (`end_dialogs(Gone::Load)`). Stop
+    fails the load: both go, and no credentials are sent."""
+    reset_server_log()
+    gate = f"two-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st, wait_load=False)
+        if not wid:
+            return
+        seen["asked"] = wait_until(lambda: len([e for e in events(CURRENT.get("log")) if e["event"] == "dialog-asked"
+                                                and e["detail"]["kind"] == "sign-in"]) >= 2,
+                                   "both sign-ins asked", alive=CURRENT.get("proc"))
+        seen["during"] = box_drawn(wid, "a sign-in box drawn")
+        if not drawn(seen["during"]):
+            return
+        ts = seen["stopped"] = time.time()
+        if not handled(st, "bar", {"type": "stop"}):
+            return
+        seen["failed"] = logged(lambda e: e["event"] == "main-load-failed" and e["detail"]["entry"] == "e1",
+                                "the load to fail", after=ts)
+        seen["after"] = box_gone(wid, "both boxes gone")
+        watch_on(ts, DIALOG_STOP_WATCH)
+        seen["still"] = window_pixels(wid, [DR_MID, DR_EDGE])
+        direct_get(f"http://127.0.0.1:8080/release/{gate}")
+    steps_run(None, drive, data_dir=one_page_row(f"https://public.test:8443/dialog-two-sign-ins?gate={gate}"))
+    label = "dialog box: two sign-in boxes when the load fails"
+    check(f"{label}: control: both were asked, and one drawn", bool(seen.get("asked")) and drawn(seen.get("during")),
+          seen.get("during"))
+    check(f"{label}: control: Stop failed the load", bool(seen.get("failed")))
+    check(f"{label}: both go with the load (the page's middle like its corner, {DIALOG_STOP_WATCH} s on)",
+          bool(seen.get("still")) and seen["still"][0] == seen["still"][1], (seen.get("after"), seen.get("still")))
+    sent = [x for x in server_log() if x["path"].startswith("/auth") and x["auth"]]
+    check(f"{label}: ... and no credentials are sent", not sent, sent)
+
+
+def dialog_box_keys_run():
+    """The page under a box gets no key. The page reports every keydown;
+    a click asks for /auth from script, whose sign-in box shows (the page
+    itself isn't held). Then the bar's address field is clicked, and Tab
+    and a digit are pressed, ten times: the keyboard goes round the bar
+    and the box, never into the page."""
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        # Control: with no box, a key typed reaches the page's listener.
+        seen["control_t"] = time.time()
+        xdo("key", "q")
+        seen["control"] = wait_server(lambda p: p.startswith("/key?name=dk") and p.endswith("k=q"),
+                                      "a key reaching the page with no box", after=seen["control_t"])
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_EDGE), "click", "1")
+        if not wait_server(lambda p: p == "/report/dk-clicked", "the page's click", after=t):
+            return
+        seen["box"] = dialog_box_event(t, "sign-in")
+        seen["during"] = box_drawn(wid, "the sign-in box drawn")
+        tk = seen["t"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "22", "click", "1")
+        for i in range(10):
+            xdo("key", "Tab")
+            xdo("type", str(i))
+        watch_on(tk, 2.0)
+        seen["still"] = window_pixels(wid, [DR_MID, DR_EDGE])
+        screenshot("dialog-box-keys")
+        t2 = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        xdo("key", "Escape")
+        seen["answered"] = wait_server(lambda p: p.startswith("/report/dk-auth"), "the sign-in answered", after=t2)
+        seen["end"] = time.time()
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialog-keys"))
+    label = "dialog box: keys while a box shows"
     t = seen.get("t")
+    check(f"{label}: control: the sign-in box was drawn, and still is after the keys",
+          bool(seen.get("box")) and drawn(seen.get("still")), seen.get("still"))
+    check(f"{label}: control: with no box, a key typed reaches the page's listener", bool(seen.get("control")))
+    keys = [e["path"] for e in server_log() if t and e["path"].startswith("/key?name=dk") and t <= e["t"]
+            < seen.get("end", 0)]
+    check(f"{label}: Tab from the bar and digits never reach the page under the box", bool(t) and keys == [], keys)
+
+
+def dialog_box_redirect_run():
+    """The heading names the committed page. A page on other.test goes,
+    through a redirect, to a page on public.test whose body is held, so
+    nothing commits; then the old page, still other.test's, asks a
+    prompt: its heading must be other.test, not the redirect's
+    destination. Escape answers it null."""
+    reset_server_log()
+    gate = f"dar-{time.time_ns()}"
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = seen["t"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["held"] = wait_server(lambda p: p.startswith("/held-page-answered?tag=dar"), "the held page answered",
+                                   after=t)
+        seen["asking"] = wait_server(lambda p: p == "/report/redirect-asking", "the old page asking", after=t)
+        box = dialog_box_event(t, "prompt")
+        seen["box"] = box and box["detail"]
+        screenshot("dialog-box-redirect")
+        ta = time.time()
+        xdo("key", "Escape")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/redirect-answered"), "the prompt answered",
+                                     after=ta)
+        direct_get(f"http://127.0.0.1:8080/release/{gate}")
+    steps_run(None, drive, data_dir=one_page_row(f"https://other.test:8443/dialog-after-redirect?gate={gate}"))
+    label = "dialog box: a page's prompt during its own navigation"
+    check(f"{label}: control: the redirect's destination was answered, held, before the page asked",
+          bool(seen.get("held")) and bool(seen.get("asking")) and seen["held"]["t"] <= seen["asking"]["t"],
+          (seen.get("held"), seen.get("asking")))
+    box = seen.get("box") or {}
+    check(f"{label}: the heading is the committed page's host (other.test), not the destination's",
+          box.get("heading") == "other.test", box.get("heading"))
+    check(f"{label}: ... and Escape answers it null", bool(seen.get("answer"))
+          and seen["answer"]["path"] == "/report/redirect-answered?r=null", seen.get("answer"))
+
+
+def dialog_box_tall_run():
+    """A prompt of 60 lines: the box stays inside the page's view, its
+    heading at the top and its buttons in sight; the message scrolls."""
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p == "/report/tall-asking", "the page asking", after=t):
+            return
+        box = dialog_box_event(t, "prompt")
+        seen["box"] = box and box["detail"]
+        parts = dialog_parts(t)
+        seen["parts"] = parts and parts["detail"]
+        screenshot("dialog-box-tall")
+        ta = time.time()
+        xdo("type", "tall")
+        xdo("key", "Return")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/tall-answered"), "the prompt answered", after=ta)
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialog-tall?n=60"))
+    label = "dialog box: a prompt of 60 lines"
+    box, parts = seen.get("box") or {}, seen.get("parts") or {}
+    view = box.get("view")
+    check(f"{label}: the box is inside the page's view", bool(view) and inside(box.get("box", [0, 0, 0, 0]), view),
+          (box.get("box"), view))
+    check(f"{label}: ... its heading, field and buttons inside it too",
+          bool(view) and bool(parts.get("heading")) and len(parts.get("fields") or []) == 1
+          and len(parts.get("buttons") or []) == 2
+          and all(inside(r, view) for r in [parts["heading"], *parts["fields"], *parts["buttons"]]), (parts, view))
+    check(f"{label}: ... and the field still takes the answer", bool(seen.get("answer"))
+          and seen["answer"]["path"] == "/report/tall-answered?r=tall", seen.get("answer"))
+
+
+def dialog_box_greys_run():
+    """A prompt over a full-width page, its field focused: every pixel of
+    the field's frame and focus ring (3 px around it), of each button, and
+    every 3rd of the rest of the box, has red, green and blue equal."""
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=prompt"), "the click", after=t):
+            return
+        box = dialog_box_event(t, "prompt")
+        parts = dialog_parts(t)
+        seen["drawn"] = box_drawn(wid)
+        if not box or not parts:
+            return
+        bx, by, bw, bh = box["detail"]["box"]
+        fx, fy, fw, fh = parts["detail"]["fields"][0]
+        ring = [(x, y) for x in range(fx - 3, fx + fw + 3) for y in (fy - 3, fy - 2, fy - 1, fy, fy + fh - 1, fy + fh,
+                                                                   fy + fh + 1, fy + fh + 2)]
+        ring += [(x, y) for y in range(fy - 3, fy + fh + 3) for x in (fx - 3, fx - 2, fx - 1, fx, fx + fw - 1, fx + fw,
+                                                                    fx + fw + 1, fx + fw + 2)]
+        field = [(x, y) for x in range(fx, fx + fw) for y in range(fy, fy + fh)]
+        buttons = [(x, y) for (ux, uy, uw, uh) in parts["detail"]["buttons"] for x in range(ux, ux + uw)
+                   for y in range(uy, uy + uh)]
+        rest = [(x, y) for x in range(bx + 1, bx + bw - 1, 3) for y in range(by + 1, by + bh - 1, 3)]
+        seen["px"] = {k: [p for p in rgb_at(wid, pts) if p] for k, pts in
+                      [("ring", ring), ("field", field), ("buttons", buttons), ("rest", rest)]}
+        screenshot("dialog-box-greys")
+        xdo("key", "Escape")
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialogs?kind=prompt"))
+    label = "dialog box: greys only"
+    px = seen.get("px") or {}
+    for part in ["ring", "field", "buttons", "rest"]:
+        got = px.get(part) or []
+        check(f"{label}: the {part} ({len(got)} pixels): red, green and blue equal",
+              len(got) > 50 and all(r == g == b for r, g, b in got),
+              sorted({p for p in got if not p[0] == p[1] == p[2]})[:8])
+
+
+def dialog_box_leave_run():
+    """The leave question (beforeunload): a click on the page navigates
+    it, and the page asks to stay. Escape stays: the box goes, and the
+    navigation doesn't happen (watched 2 s). A second click asks again,
+    and Return leaves: the next page loads."""
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        box = dialog_box_event(t, "leave")
+        seen["box"] = box and box["detail"]
+        seen["drawn"] = box_drawn(wid, "the leave question drawn")
+        ts = seen["stay"] = time.time()
+        xdo("key", "Escape")
+        seen["gone"] = box_gone(wid, "the leave question gone")
+        watch_on(ts, DIALOG_STOP_WATCH)
+        seen["stayed"] = [e["path"] for e in server_log() if e["path"].startswith("/blue?from=leave")]
+        t2 = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["again"] = dialog_box_event(t2, "leave")
+        tr = time.time()
+        xdo("key", "Return")
+        seen["left"] = logged(lambda e: loaded("e1")(e) and e["detail"]["url"].endswith("/blue?from=leave"),
+                              "the next page loaded", after=tr)
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialog-leave"))
+    label = "dialog box: the leave question"
+    check(f"{label}: it is the browser's, headed by the page's host",
+          (seen.get("box") or {}).get("heading") == "public.test" and drawn(seen.get("drawn")), seen.get("box"))
+    check(f"{label}: Escape stays on the page (the box gone, the next page never asked for)",
+          bool(seen.get("gone")) and seen["gone"][0] == seen["gone"][1] and seen.get("stayed") == [],
+          (seen.get("gone"), seen.get("stayed")))
+    check(f"{label}: asked again, Return leaves (the next page loads)",
+          bool(seen.get("again")) and bool(seen.get("left")))
+
+
+def web_processes(pid):
+    """The WebKitWebProcess processes under `pid`, by /proc."""
+    import os
+    kids = {}
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                ppid = int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            kids.setdefault(ppid, []).append(int(p))
+    out, todo = [], [pid]
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            todo.append(c)
+            try:
+                if "WebKitWebProcess" in open(f"/proc/{c}/cmdline").read():
+                    out.append(c)
+            except OSError:
+                pass
+    return set(out)
+
+
+def dialog_box_process_end_run():
+    """A page's dialog ends with its process (D159): an alert shows; the
+    page's web process (the one made for its view) is killed; the box
+    goes."""
+    import os
+    import signal
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        if not bar_ready():
+            return
+        before = web_processes(CURRENT["proc"].pid)
+        wid = select_e2(st)
+        if not wid:
+            return
+        seen["procs"] = web_processes(CURRENT["proc"].pid) - before
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["box"] = dialog_box_event(t, "alert")
+        seen["drawn"] = box_drawn(wid, "the alert drawn")
+        if not drawn(seen["drawn"]) or not seen["procs"]:
+            return
+        for p in seen["procs"]:
+            os.kill(p, signal.SIGKILL)
+        seen["gone"] = box_gone(wid, "the alert gone with its process")
+        screenshot("dialog-box-process-end")
+    steps_run(None, drive, data_dir=one_page_row(DIALOG_PAGE))
+    label = "dialog box: a page's alert when its process ends"
+    check(f"{label}: control: the alert drawn, and the view's own web process found",
+          bool(seen.get("box")) and drawn(seen.get("drawn")) and len(seen.get("procs") or ()) >= 1,
+          (seen.get("drawn"), seen.get("procs")))
+    check(f"{label}: the box goes", bool(seen.get("gone")) and seen["gone"][0] == seen["gone"][1], seen.get("gone"))
+
+
+def dialog_box_kept_password_run():
+    """M5 T18 on Linux: a password lasts until quit, beyond its view. Two
+    rows, each a link to /auth. In e2, the user signs in; e2's page is
+    closed (its view, and its site-data store, go); then e4's page, a new
+    view, follows its link: the server gets the password, and no box is
+    drawn."""
+    reset_server_log()
+    data = WORK / f"dialog-box-{time.time_ns()}"
+    link = "https://public.test:8443/link?to=/auth"
+    write_rows(data, [("e2", ("e1", link, "page"), None), ("e4", ("e3", link, "page"), None)])
+    seen = {}
+    want = "Basic dWItdXNlcjp1Yi1wYXNz"
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not dialog_box_event(t, "sign-in"):
+            return
+        xdo("type", "ub-user")
+        xdo("key", "Tab")
+        xdo("type", "ub-pass")
+        xdo("key", "Return")
+        seen["first"] = wait_server(lambda p: p == "/auth", "the first sign-in", after=t) and \
+            finished("https://public.test:8443/auth", after=t)
+        tc = time.time()
+        if not handled(st, "pane", {"type": "close", "page": "e1"}) or \
+                not logged(is_event("entry-stopped", entry="e1"), "e2's page closed, its view stopped", after=tc):
+            return
+        seen["closed"] = True
+        ts = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e4"}) or \
+                not logged(loaded("e3"), "e4's page loaded", after=ts):
+            return
+        t2 = seen["t2"] = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["second"] = wait_until(lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"]
+                                                  and x["t"] >= t2), None), "the second page's credentials",
+                                    alive=CURRENT.get("proc"))
+        seen["loaded"] = finished("https://public.test:8443/auth", after=t2)
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: a password kept until quit"
+    check(f"{label}: control: the user signed in in e2, and e2's page was closed",
+          bool(seen.get("first")) and bool(seen.get("closed")))
+    t2 = seen.get("t2")
+    boxes = [e for e in events(CURRENT.get("log")) if t2 and e["event"] == "dialog-box" and e["t"] >= t2]
+    check(f"{label}: another view's request for the same realm is answered with it: the server gets it, the page loads",
+          bool(seen.get("second")) and seen["second"]["auth"] == want and bool(seen.get("loaded")), seen.get("second"))
+    check(f"{label}: ... and no box is drawn for it", bool(t2) and boxes == [], boxes)
+
+
+def dialog_box_wrong_password_run():
+    """A refused password is forgotten, so a refusal can't loop: a wrong
+    password typed in the box is sent once, refused (401), and the box
+    shows again, the name filled in."""
+    reset_server_log()
+    seen = {}
+    wrong = "Basic dWItdXNlcjp3cm9uZw=="  # ub-user:wrong
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not dialog_box_event(t, "sign-in"):
+            return
+        xdo("type", "ub-user")
+        xdo("key", "Tab")
+        xdo("type", "wrong")
+        tw = seen["t"] = time.time()
+        xdo("key", "Return")
+        seen["sent"] = wait_until(lambda: next((x for x in server_log() if x["path"] == "/auth" and x["auth"] == wrong
+                                                and x["t"] >= tw), None), "the wrong password sent",
+                                  alive=CURRENT.get("proc"))
+        seen["again"] = dialog_box_event(tw, "sign-in")
+        watch_on(tw, DIALOG_STOP_WATCH)
+        seen["drawn"] = window_pixels(wid, [DR_MID, DR_EDGE])
+        xdo("key", "Escape")
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/link?to=/auth"))
+    label = "dialog box: a wrong password"
+    t = seen.get("t")
+    sent = [x["auth"] for x in server_log() if t and x["path"] == "/auth" and x["auth"] and x["t"] >= t]
+    check(f"{label}: it is sent once, and refused", sent == [wrong], sent)
+    check(f"{label}: ... and the box shows again", bool(seen.get("again")) and drawn(seen.get("drawn")),
+          seen.get("drawn"))
+
+
+DR_MID, DR_EDGE = (600, 420), (100, 120)  # a full-width page's middle (where the alert is drawn) and its corner
+
+
+DIALOG_PAGE = "https://public.test:8443/dialogs?kind=alert"
+
+
+def dialog_focused(a, b=None):
+    """The browser's reports that the keyboard went into a dialog (its
+    panel or a field), logged at or after `a` and before `b`."""
+    return ev_between("dialog-focused", a, b)
+
+
+def scenario_dialog_hidden_row():
+    """M5, Q20's review, round 3: a dialog in a row that isn't shown takes
+    no key. Rows: e2 (e1, the dialogs page, a prompt) and e4 (e3, /blue).
+    A click on e1 asks its prompt, which takes the keyboard. Then e4 is
+    selected, e2's view moved off the window with its box (D30), and the
+    bar's address field clicked, and Tab and a digit pressed ten times:
+    the keyboard must never go into e1's prompt, and the prompt stays
+    unanswered. Then e2 again, and a click on the box: the prompt takes the
+    keyboard again, and the text typed and Return answer it with that text alone
+    (no digit typed while it was hidden)."""
+    reset_server_log()
+    data = WORK / f"dialog-hidden-row-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "https://public.test:8443/dialogs?kind=prompt", "page"), None),
+                      ("e4", ("e3", "https://public.test:8443/blue?n=4", "page"), None)])
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p.startswith("/report/dialog-clicked?kind=prompt"), "the page's click", after=t):
+            return
+        seen["box"] = dialog_box_event(t, "prompt")
+        seen["focused_first"] = logged(lambda e: e["event"] == "dialog-focused", "the prompt taking the keyboard",
+                                       after=t)
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e4"}) or \
+                not logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e3"], "e4 shown", after=t):
+            return
+        seen["other"] = shows(lambda: window_pixels(wid, [DR_MID, DR_EDGE]), lambda v: v == [BLUE, BLUE],
+                              "e4's page drawn, no box over it")
+        tk = seen["t"] = time.time()
+        xdo("mousemove", "--window", wid, "600", "22", "click", "1")
+        for i in range(10):
+            xdo("key", "Tab")
+            xdo("type", str(i))
+        watch_on(tk, 2.0)
+        seen["end"] = time.time()
+        seen["hidden_reports"] = [e["path"] for e in server_log() if e["path"].startswith("/report/dialog?")]
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e2"}) or \
+                not logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1"], "e2 again", after=t):
+            return
+        seen["back"] = box_drawn(wid, "the prompt drawn again")
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        seen["focused_back"] = logged(lambda e: e["event"] == "dialog-focused", "the prompt taking the keyboard again",
+                                      after=t)
+        ta = time.time()
+        xdo("type", "back")
+        xdo("key", "Return")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/dialog?"), "the prompt answered", after=ta)
+    steps_run(None, drive, data_dir=data)
+    label = "dialog box: a prompt in a row that isn't shown"
+    check(f"{label}: control: the prompt was the browser's box, and took the keyboard",
+          bool(seen.get("box")) and bool(seen.get("focused_first")))
+    check(f"{label}: control: the other row was shown, with no box over it", seen.get("other") == [BLUE, BLUE],
+          seen.get("other"))
+    t, end = seen.get("t"), seen.get("end")
+    hidden = dialog_focused(t, end) if t else None
+    check(f"{label}: Tab from the bar and digits never put the keyboard in the hidden row's prompt",
+          bool(t) and hidden == [], hidden)
+    check(f"{label}: ... and the prompt is not answered while hidden", seen.get("hidden_reports") == [],
+          seen.get("hidden_reports"))
+    check(f"{label}: back on its row (and a click on the box), it takes the keyboard again",
+          drawn(seen.get("back")) and bool(seen.get("focused_back")), (seen.get("back"), seen.get("focused_back")))
+    check(f"{label}: ... and it takes keys: the text typed and Return answer it with that text alone",
+          bool(seen.get("answer")) and seen["answer"]["path"] == "/report/dialog?kind=prompt&r=back",
+          seen.get("answer"))
+
+
+def scenario_dialog_reload():
+    """M5 T7, for T17 (dialogs end when you navigate; D159's intent, the
+    Human, 2026-11-19): the focused page's navigations while its alert is
+    showing. The browser draws the alert, over the page (M5, Q20; before,
+    WebKitGTK drew it), while the page's script waits in `alert()`. Before T17 a reload waited behind the
+    alert until it was answered, on Linux and on macOS. The claim checked
+    here is the one T17 makes for every system: Reload, Back, Forward and
+    a typed address don't wait behind the dialog showing: each, sent with the alert
+    unanswered, commits and loads a page, and the alert is gone, answered
+    (the page reports `alert()` returned). Reload under a confirm and under
+    a prompt too: each is answered as cancelled (`false`, `null`), once. If one fails because the load
+    doesn't come, the scenario then answers the alert (Return) and reports
+    whether the load came after that: it waited behind the alert. And Stop
+    doesn't end the alert: the page stays, so its dialog stays.
+
+    Each is its own run, on one page row (e2: e1, /dialogs?kind=<the
+    dialog>, one colour, which shows that dialog on a click). Back's run
+    first goes from that page to /dialogs?kind=alert&n=2 (typed, no
+    dialog), so it has a page to go back to; Forward's then goes Back, so it
+    has one to go forward to. The dialog is seen on the screen (the page's
+    middle unlike its corner) and the page's click reached the server
+    first. A page that asks again as soon as its dialog returns is a known
+    limit (M5 T17, to the Human), not checked here."""
+    to = f"{DIALOG_PAGE}&n=2"
+    typed = ({"type": "navigate", "input": to}, to)
+    dialog_nav_run("reload", {"type": "reload"}, DIALOG_PAGE)
+    dialog_nav_run("back", {"type": "back"}, DIALOG_PAGE, setup=[typed])
+    dialog_nav_run("forward", {"type": "forward"}, to, setup=[typed, ({"type": "back"}, DIALOG_PAGE)])
+    dialog_nav_run("a typed address", {"type": "navigate", "input": to}, to)
+    for kind, answer in [("confirm", "false"), ("prompt", "null")]:
+        page = DIALOG_PAGE.replace("kind=alert", f"kind={kind}")
+        dialog_nav_run(f"reload under a {kind}", {"type": "reload"}, page, kind=kind, answer=answer)
+    dialog_stop_run()
+
+
+def dialog_alert_shown(st, seen, setup=(), kind="alert"):
+    """The common start of a dialog-reload run: the row selected, the page
+    loaded (and then each of `setup`'s (bar message, address) sent and that
+    address loaded), and the page's dialog `kind` drawn over it after a
+    click. Returns the window's id, or None if any step didn't happen (the
+    controls then fail)."""
+    sel = handled(st, "pane", {"type": "select", "row": "e2"})
+    wid = window_id()
+    if not sel or not wid or not logged(loaded("e1"), "the page to load", after=sel["t"]):
+        return None
+    for message, url in setup:
+        t = time.time()
+        if not handled(st, "bar", message) or not finished(url, after=t):
+            return None
+    points = [DR_MID, DR_EDGE]
+    seen["before"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
+                           "the page drawn (one colour)")
+    t = time.time()
+    xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+    xdo("mousemove", "--window", wid, *map(str, DR_EDGE))
+    if not wait_server(lambda p: p.startswith(f"/report/dialog-clicked?kind={kind}"), "the page's click", after=t):
+        return None
+    seen["during"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] != v[1],
+                           f"the {kind} drawn over the page")
+    if not seen["during"] or seen["during"][0] == seen["during"][1]:
+        return None
+    return wid
+
+
+def dialog_controls(label, seen):
     during = seen.get("during") or [None, None]
-    after = seen.get("after") or [None, None]
-    srv = server_log()
-    label = "dialog reload"
     check(f"{label}: control: the page was drawn, one colour", seen.get("before") == [GREEN, GREEN],
           seen.get("before"))
     check(f"{label}: control: the alert was drawn over the page (its middle unlike its corner)",
           during[0] is not None and during[0] != during[1], during)
-    check(f"{label}: control: Reload reached the browser with the alert showing", t is not None, seen)
+
+
+def dialog_nav_run(what, message, lands, setup=(), kind="alert", answer="undefined"):
+    """One run: the navigation `message` sent from the bar with the page's
+    dialog `kind` showing, which should load `lands` in the page at once,
+    the dialog answered `answer` (as the page reports it), once."""
+    reset_server_log()
+    data = WORK / f"dialog-reload-{time.time_ns()}"
+    start = DIALOG_PAGE.replace("kind=alert", f"kind={kind}")
+    write_rows(data, [("e2", ("e1", start, "page"), None)])
+    seen = {}
+    points = [DR_MID, DR_EDGE]
+
+    def drive(st):
+        wid = dialog_alert_shown(st, seen, setup, kind)
+        if not wid:
+            return
+        screenshot(f"dialog-reload-{what.split()[-1]}-dialog")
+        t = seen["t"] = time.time()
+        if not handled(st, "bar", message):
+            return
+        seen["landed"] = logged(lambda e: loaded("e1")(e) and e["detail"]["url"] == lands,
+                                f"{lands} loaded, the {kind} unanswered", after=t)
+        if seen["landed"]:
+            seen["after"] = shows(lambda: window_pixels(wid, points), lambda v: v and v[0] == v[1] == GREEN,
+                                  f"the {kind} gone, the page drawn again")
+            return
+        screenshot(f"dialog-reload-{what.split()[-1]}-waiting")
+        seen["still"] = window_pixels(wid, points)
+        seen["answered"] = time.time()
+        xdo("key", "Return")
+        seen["late"] = logged(loaded("e1"), f"the page loaded, once the {kind} was answered",
+                              after=seen["answered"])
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    t = seen.get("t")
+    after = seen.get("after") or [None, None]
+    srv = server_log()
+    label = f"dialog reload: {what}"
+    dialog_controls(label, seen)
+    check(f"{label}: control: it reached the browser with the {kind} showing", t is not None, seen)
     commits = [e["t"] for e in ev if t and e["event"] == "page-load" and e["detail"]["started"]
                and e["detail"]["entry"] == "e1" and e["t"] >= t]
     answered = seen.get("answered")
-    check(f"{label}: Reload under an alert doesn't wait behind it: the page commits again before the alert is "
-          "answered", bool(commits) and (answered is None or commits[0] < answered),
+    check(f"{label}{'' if kind != 'alert' else ' under an alert'} doesn't wait behind it: the page commits "
+          f"before the {kind} is answered by the user", bool(commits) and (answered is None or commits[0] < answered),
           (commits, answered))
-    check(f"{label}: ... and loads again, with the alert gone (the page one colour again)",
-          bool(seen.get("reloaded")) and after == [GREEN, GREEN], (seen.get("reloaded"), after))
-    asked = [e["t"] for e in srv if t and e["path"] == "/dialogs?kind=alert" and e["t"] >= t]
-    reports = [e["path"] for e in srv if t and e["path"].startswith("/report/dialog?") and e["t"] >= t]
-    print(f"     (reported, not checked) after Reload: the page asked for again at "
+    check(f"{label}: ... and loads {lands}, with the {kind} gone (the page one colour again)",
+          bool(seen.get("landed")) and after == [GREEN, GREEN], (seen.get("landed"), after))
+    reports = [e for e in srv if t and e["path"].startswith("/report/dialog?") and e["t"] >= t]
+    check(f"{label}: ... the {kind} answered as cancelled, once (the page reported {kind}() returned {answer})",
+          [e["path"] for e in reports] == [f"/report/dialog?kind={kind}&r={answer}"]
+          and (answered is None or reports[0]["t"] < answered), (reports, answered))
+    asked = [e["t"] for e in srv if t and e["path"].startswith(f"/dialogs?kind={kind}") and e["t"] >= t]
+    print(f"     (reported, not checked) after {what}: the page asked for at "
           f"{[round(a - t, 2) for a in asked] if t else None} s, the commits at "
-          f"{[round(c - t, 2) for c in commits] if t else None} s; the alert answered by the scenario at "
+          f"{[round(c - t, 2) for c in commits] if t else None} s; the {kind} answered by the scenario at "
           f"{round(answered - t, 2) if answered and t else None} s (None: not needed); the screen while waiting "
-          f"{seen.get('still')}; the reload after the answer {'came' if seen.get('late') else 'did not come'}"
-          f"{'' if answered else ' (not reached)'}; the alert's own report {reports}")
+          f"{seen.get('still')}; the load after the answer {'came' if seen.get('late') else 'did not come'}"
+          f"{'' if answered else ' (not reached)'}")
+
+
+DIALOG_STOP_WATCH = 2.0   # s: see dialog_stop_run
+
+
+def dialog_stop_run():
+    """Stop with the alert showing leaves the alert: the page stays, so its
+    dialog stays (D159). That nothing ends it is a check that something
+    never happens, so the run watches DIALOG_STOP_WATCH s after Stop is
+    handled (watch_on): once T17 ended dialogs, Reload, Back and a typed
+    address sent under the alert committed within 0.03 s of being sent
+    (this scenario's own report, M5 T17, Linux, two runs), so 2 s is over
+    sixty times that. Then
+    the scenario answers it (Return) and the page reports that it returned."""
+    reset_server_log()
+    data = WORK / f"dialog-reload-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", DIALOG_PAGE, "page"), None)])
+    seen = {}
+    points = [DR_MID, DR_EDGE]
+
+    def drive(st):
+        wid = dialog_alert_shown(st, seen)
+        if not wid:
+            return
+        t = seen["t"] = time.time()
+        stopped = handled(st, "bar", {"type": "stop"})
+        if not stopped:
+            return
+        watch_on(stopped["t"], DIALOG_STOP_WATCH)
+        seen["watched"] = time.time()
+        seen["still"] = window_pixels(wid, points)
+        screenshot("dialog-reload-stop")
+        seen["answered"] = time.time()
+        xdo("key", "Return")
+        seen["report"] = wait_server(lambda p: p.startswith("/report/dialog?"), "the alert's answer reported",
+                                     after=seen["answered"])
+    steps_run(None, drive, data_dir=data)
+    t = seen.get("t")
+    still = seen.get("still") or [None, None]
+    srv = server_log()
+    label = "dialog reload: stop"
+    dialog_controls(label, seen)
+    check(f"{label}: control: Stop reached the browser with the alert showing", seen.get("watched") is not None,
+          seen)
+    reports = [e for e in srv if t and e["path"].startswith("/report/dialog?") and e["t"] >= t]
+    answered = seen.get("answered")
+    check(f"{label}: Stop under an alert leaves it: still drawn {DIALOG_STOP_WATCH} s later",
+          still[0] is not None and still[0] != still[1], still)
+    check(f"{label}: ... and unanswered until the user answers it (then answered once)",
+          answered is not None and [e["path"] for e in reports] == ["/report/dialog?kind=alert&r=undefined"]
+          and reports[0]["t"] >= answered, (reports, answered))
 
 
 # ------------------------------------------- requests (D9, D20, D60; B11)
@@ -14745,6 +15641,8 @@ SCENARIOS = {
     "popup-menu": scenario_popup_menu,
     "dialogs": scenario_dialogs,
     "dialog-reload": scenario_dialog_reload,
+    "dialog-box": scenario_dialog_box,
+    "dialog-hidden-row": scenario_dialog_hidden_row,
     "close-self": scenario_close_self,
     "local-network": scenario_local_network_guard,
     "plain-http": scenario_plain_http,
