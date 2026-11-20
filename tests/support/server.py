@@ -744,6 +744,18 @@ else ask();
 #                 pointer's spot, from another place on the screen.
 # And more parameters of the query:
 #   scroll=<N>    at load the page scrolls to N instead of to down's N.
+#   box=, fill=, ptop= (review round 4, the panel page) the panel's
+#                 overflow: box=hidden (overflow: hidden) or box=scroll
+#                 (overflow-y: scroll) instead of auto; fill=<px> the height
+#                 of the space below the button inside it (2000); ptop=<px>
+#                 a space that tall at its top, above #pslot, and at load
+#                 (before anc-ready) the panel scrolled down by as much, so
+#                 #b is where it is without it;
+#   bh=<px>       the inserted block's height, instead of 300;
+#   ask-tick      (the panel page) the block goes into #pslot and the
+#                 panel's last child (the space below the button) is
+#                 removed, as a ticker adds an item at its top and drops
+#                 its last;
 #   wrap=<w>      (review round 3) before the page is built (after down=),
 #                 everything in the body goes into a wrapper (#wrap) that
 #                 clips but that the user can't scroll: hidden (overflow:
@@ -889,6 +901,7 @@ const ctor = (p) => {
   if (d && d.configurable) { Object.defineProperty(window, p, { ...d, value: W }); installed.push(p); }
 };
 const stGet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get;
+const stSet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').set;
 const syGet = accessor(window, 'scrollY', 'scrollY');
 const sy = () => syGet ? syGet.call(window) : document.documentElement.scrollTop;
 for (const p of ['scrollTo', 'scrollBy', 'scroll', 'requestAnimationFrame', 'getComputedStyle'])
@@ -927,12 +940,21 @@ const linkFrame = () => "<body style='margin: 0'><a href='/report/anc-nav?run=" 
 // Where ask-insert-top puts its block: at the top of the wrapper with
 // wrap=, else of the body.
 const host = () => document.getElementById('wrap') || document.body;
-const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
+const bh = q.get('bh');
+const block = () => {
+  const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad';
+  if (bh) d.style.height = bh + 'px';
+  return d;
+};
 const change = () => {
   if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
   else if (mode === 'ask-resize') document.getElementById('banner').style.height = '350px';
   else if (mode === 'ask-below') document.getElementById('after').appendChild(block());
   else if (mode === 'ask-insert-in') document.getElementById('pslot').appendChild(block());
+  else if (mode === 'ask-tick') {
+    document.getElementById('pslot').appendChild(block());
+    panel().lastElementChild.remove();
+  }
   else if (mode === 'ask-swap') {
     const a = document.createElement('a');
     a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
@@ -1142,6 +1164,24 @@ on(document, 'DOMContentLoaded', () => {
   // wide=1 (the panel page): the panel's content is 3000 px wide and its
   // overflow-x hidden, so a sideways wheel turn can't scroll it, though
   // its overflow-y is auto and it has room sideways.
+  // The panel page's box (review round 4): box=hidden (overflow: hidden)
+  // or scroll (overflow-y: scroll) instead of overflow auto; fill=<px>, the
+  // height of the space below the button, inside the panel (2000); ptop=<px>,
+  // a space that tall at the panel's top, above #pslot, and at load the
+  // panel scrolled down by as much, so #b is where it is without it.
+  const boxes = { hidden: 'overflow: hidden', scroll: 'overflow-y: scroll' };
+  const ptop = Number(q.get('ptop') || 0);
+  if (panel() && (boxes[q.get('box')] || q.get('fill') !== null || ptop)) {
+    if (boxes[q.get('box')]) panel().style.cssText = boxes[q.get('box')];
+    if (q.get('fill') !== null) panel().lastElementChild.style.height = q.get('fill') + 'px';
+    if (ptop) {
+      const d = document.createElement('div');
+      d.id = 'ptop';
+      d.style.height = ptop + 'px';
+      panel().insertBefore(d, panel().firstChild);
+    }
+    built = dom();
+  }
   if (q.get('wide') && panel()) {
     panel().style.overflowX = 'hidden';
     const w = document.createElement('div');
@@ -1211,6 +1251,7 @@ on(window, 'wheel', () => report('wheel'), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
   if (scrollAt) F.scrollTo({ top: scrollAt, left: 0, behavior: 'instant' });
+  if (panel() && q.get('ptop')) stSet.call(panel(), Number(q.get('ptop')));
   report('ready');
   if (mode.startsWith('ask-')) hold('act').then(change);
   if (mode === 'wheel' || mode === 'keys') hold('measure').then(() => frames(() => {

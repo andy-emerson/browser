@@ -322,27 +322,39 @@
   // the view (the point fell in a gap between its children, a margin,
   // say), points a little further down, in the middle only, find the
   // deepest one inside it, as the spec's examination would; an element
-  // wholly in the view is the spec's anchor itself. And the page
-  // anchors nothing inside a scrolling element (a panel): the spec gives
-  // each scroller its own anchor, and here only the page has one, so a
-  // candidate inside a panel stands for the panel, which a change inside
-  // it doesn't move.
+  // wholly in the view is the spec's anchor itself.
   //
-  // A scroller, here and for the pointer's anchor (below), is the page,
-  // or an element the user can scroll up and down: its overflow-y auto,
-  // scroll or overlay, with more content than it shows on that axis. The
-  // spec's scroll container also takes in overflow hidden, and an
-  // overflow-y of auto with nothing to scroll; on real pages those are
-  // mostly wrappers that only clip (overflow: hidden, or overflow-x:
-  // hidden, which makes overflow-y auto), and taking them for panels
-  // anchored everything inside them to the wrapper, so nothing in them
-  // was held (review round 3 of M5 T3). What the user can't scroll, the
-  // page's scroll holds.
+  // A box inside the page that clips (its overflow not visible) holds
+  // what is read in it as the engines' scroll anchoring does, followed
+  // here where they agree. Blink (Chrome) examines nested boxes like any
+  // other: its search doesn't stop at a scroll container, and measures
+  // through the box's scroll (scroll_anchor.cc, Examine and RelativeBounds,
+  // https://chromium.googlesource.com/chromium/src/third_party/+/main/blink/renderer/core/layout/scroll_anchor.cc);
+  // a scroll container scrolled zero on the block axis has no anchor of
+  // its own (NotifyBeforeLayout; the spec's step 2,
+  // https://drafts.csswg.org/css-scroll-anchoring/#anchor-node-selection).
+  // Gecko (Firefox) descends into a nested scroll container too, overflow
+  // hidden included, unless it has or can keep its own anchor (scrolled
+  // away from zero, overflow-anchor auto): then it is a leaf, the page's
+  // anchor is the box, and the box holds its content by its own scroll
+  // (ExamineAnchorCandidate and CanMaintainAnchor in
+  // https://searchfox.org/mozilla-central/source/layout/generic/ScrollAnchorContainer.cpp).
+  // Chrome then also scrolls the page by the same change, a double jump
+  // (measured in Chrome 153: a box scrolled 200 px, 100 px inserted at its
+  // top: the box and the page each scroll 100 px, and what was at the top
+  // of the view moves 100 px up); Firefox doesn't, and nor does this. So
+  // for the one being read: a scroll container (overflow neither visible
+  // nor clip on an axis) scrolled away from its top when the anchor is
+  // chosen holds it by its own scroll; any other box (at its top, or one
+  // that only clips) is passed through and the page holds it. Each
+  // engine decides this when the anchor is chosen (before the change is
+  // laid out); so does this, and the anchor is chosen again at every
+  // scroll, the box's own included.
   //
   // Simplified from the spec, each because nothing here needs more:
-  //   - Only the page anchors what is read in it. A panel has no anchor of
-  //     its own; something clickable in one still stays still by pointer
-  //     anchoring.
+  //   - A box holds what is read in it only if it is around the page's
+  //     anchor (at the top of the view); the spec gives every scrolled box
+  //     an anchor of its own, at the top of its own view.
   //   - The anchor is an element, never a text node, and its box is its
   //     border box (getBoundingClientRect), not its scrollable overflow.
   //   - The view is the window's inner size: scroll-padding doesn't narrow
@@ -360,21 +372,16 @@
   //   - The page's scroll is taken on the block axis only (y).
   const excluded = (s) => s.display === 'none' || s.position === 'fixed' || s.position === 'sticky'
     || s.overflowAnchor === 'none';
-  const scrollable = (el, s = getComputedStyle(el)) => ['auto', 'scroll', 'overlay'].includes(s.overflowY)
-    && el.scrollHeight > el.clientHeight;
+  const clips = (s) => s.overflowX !== 'visible' || s.overflowY !== 'visible';
+  const scrollContainer = (s) => !['visible', 'clip'].includes(s.overflowX) || !['visible', 'clip'].includes(s.overflowY);
   const isPage = (el) => el === document.body || el === document.documentElement;
-  // What the element stands for as the page's anchor: [itself, or the
-  // outermost scrolling element it is in, null]; or, if it is in
-  // something excluded, [null, the outermost excluded element].
+  // What the element stands for as the page's anchor: [itself, null];
+  // or, if it is in something excluded, [null, the outermost excluded
+  // element].
   const candidate = (el) => {
-    let c = el;
     let out = null;
-    for (let up = el; up && !isPage(up); up = up.parentElement) {
-      const s = getComputedStyle(up);
-      if (excluded(s)) out = up;
-      else if (up !== el && scrollable(up, s)) c = up;
-    }
-    return out ? [null, out] : [c, null];
+    for (let up = el; up && !isPage(up); up = up.parentElement) if (excluded(getComputedStyle(up))) out = up;
+    return out ? [null, out] : [el, null];
   };
   // px into the view, and fractions of its width.
   const downs = [1, 8, 32, 96, 256];
@@ -416,31 +423,44 @@
     let c = null;
     let i = 0;
     while (c === null && i < downs.length && downs[i] < window.innerHeight) c = probe(downs[i++], null, acrosses);
-    while (c !== null && c.firstElementChild && c.getBoundingClientRect().top < 0 && !scrollable(c)
+    while (c !== null && c.firstElementChild && c.getBoundingClientRect().top < 0
       && i < downs.length && downs[i] < window.innerHeight) c = probe(downs[i++], c, [0.5]) || c;
     return c;
   };
 
-  // The anchor, and the places that keep it where it is on screen. For
-  // the pointer's: one for each scrolling element around it, innermost
-  // first, then one for the page, so that whichever changed, a panel or
-  // the page above it, the thing stays still. For the one being read:
-  // the page's only. Each place is a scroller (above: an element, or null
-  // for the page), the child of it that holds the anchor (the anchor itself,
-  // or the next scrolling element out), and where that child sits in the
-  // scroller's content. A scroll of the scroller doesn't change that; a
-  // change of layout inside it, above the child, does.
+  // The anchor, and the places that keep it where it is on screen: one
+  // for each box around it that may hold it, innermost first, then one
+  // for the page. Each place is the box (null for the page), where the
+  // anchor sits in the box's content, and the box's height. A scroll of
+  // the box doesn't change where the anchor sits in it; a change of
+  // layout inside it, above the anchor, does. The box that holds a change
+  // is the innermost in which the anchor moved, unless that box is passed
+  // through; the boxes that may hold, and which are passed through:
+  //   - For the one being read, the engines' (above): each scroll
+  //     container around it scrolled away from its top when the anchor is
+  //     chosen; none is passed through.
+  //   - For the pointer's, D132 (the Human: content changing above the
+  //     thing inside a panel scrolls the panel), which no engine has: each
+  //     box whose overflow isn't visible, decided when the change lands.
+  //     A box whose height the change changed (its height follows its
+  //     content: a wrapper that only clips) is passed through, and what
+  //     is outside it holds the thing; any other holds it by its own
+  //     scroll (a panel; a box with overflow hidden, which a script can
+  //     scroll), or, if it can't scroll that far (a fixed-height card or
+  //     ticker with nothing to scroll), nothing holds it, and the click
+  //     guard stops a still click on what came under the pointer.
+  // Round 3 decided both by one rule, whether the user could scroll the
+  // box when the anchor was chosen; the review of round 3 found that it
+  // scrolled the page for a change inside a fixed-height box under the
+  // pointer, and for one in a panel that only then filled up.
   let anchor = null;
-  const chain = (el) => {
+  const holders = (el, read) => {
     const out = [];
-    let child = el;
     for (let up = el.parentElement; up && !isPage(up); up = up.parentElement) {
-      if (scrollable(up)) {
-        out.push([up, child]);
-        child = up;
-      }
+      const s = getComputedStyle(up);
+      if (read ? scrollContainer(s) && up.scrollTop !== 0 : clips(s)) out.push(up);
     }
-    out.push([null, child]);
+    out.push(null);
     return out;
   };
   const offset = (scroller, child) => scroller
@@ -484,8 +504,9 @@
   function remember() {
     const el = pointed();
     const read = el ? null : reading();
-    anchor = el || read
-      ? { el: el || read, reading: !el, places: (el ? chain(el) : [[null, read]]).map(([s, c]) => [s, c, offset(s, c)]) }
+    const a = el || read;
+    anchor = a
+      ? { el: a, reading: !el, places: holders(a, !el).map((box) => [box, offset(box, a), box && box.getBoundingClientRect().height]) }
       : null;
     watch();
   }
@@ -510,9 +531,10 @@
     before.style.cssText = r.oldValue || '';
     return triggers.some((p) => before.style.getPropertyValue(p) !== r.target.style.getPropertyValue(p));
   };
-  // After a change to the page: each scroller, innermost first, scrolls by
-  // exactly as much as the anchor's place in it moved, so the anchor is
-  // where it was on screen; then the anchor is chosen and measured again,
+  // After a change to the page: the box that holds the change (above)
+  // scrolls by exactly as much as the anchor's place in it moved, so the
+  // anchor is where it was on screen, or as near as the box can scroll;
+  // then the anchor is chosen and measured again,
   // so a second call for the same change (the ResizeObserver's after the
   // MutationObserver's, say) finds it moved by nothing: one change, one
   // scroll. An anchor no longer in the page moves nothing. Where nothing
@@ -537,10 +559,12 @@
     }
     if (anchor !== null && anchor.el.isConnected
       && !(anchor.reading && (!(window.scrollY > 0) || records.some(suppresses)))) {
-      for (const [scroller, child, was] of anchor.places) {
-        if (!child.isConnected || (scroller && !scroller.isConnected)) break;
-        const moved = offset(scroller, child) - was;
-        if (moved !== 0) (scroller || window).scrollBy({ top: moved, left: 0, behavior: 'instant' });
+      for (const [box, was, height] of anchor.places) {
+        if (box && !box.isConnected) break;
+        const moved = offset(box, anchor.el) - was;
+        if (moved === 0 || (box && !anchor.reading && box.getBoundingClientRect().height !== height)) continue;
+        (box || window).scrollBy({ top: moved, left: 0, behavior: 'instant' });
+        break;
       }
     }
     remember();

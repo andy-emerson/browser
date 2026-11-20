@@ -11641,6 +11641,31 @@ def view_control(label, got, sy0, on_page=True):
           and (not on_page or near(num(b, "cy"), ANCHOR_POINT[1] - 44)), (b, settled))
 
 
+# The panel page scrolled so that the panel (at 1200..1500 px with down=)
+# starts 50 px above the view's top, and #b, inside it, is at the top.
+BOX_DOWN_Q = f"&down={DOWN}&scroll={DOWN + 250}"
+
+
+def in_box(label, got, sy0=DOWN + 250, pt0=0, on_page=False, page_by=0, panel_by=0, b_by=0):
+    """A run on the panel page: before the change the page was scrolled to
+    sy0 and the panel to pt0, #b where the page put it (with the pointer on
+    the bar, at the view's top; on the page, at 250); after it the page
+    scrolled by page_by, the panel by panel_by, and #b moved by b_by on
+    screen (0: it stayed)."""
+    b, settled = before_of(got), got.get("settled")
+    top0 = 250 if on_page else 0
+    check(f"anchoring, {label}: control: before the change the page was scrolled to {sy0}, the panel to {pt0}, "
+          f"#b at {top0}" + (f", the pointer at clientY {ANCHOR_POINT[1] - 44}" if on_page else ", the pointer on the bar")
+          + "; and the change settled",
+          b is not None and settled is not None and near(num(b, "sy"), sy0) and near(num(b, "pt"), pt0)
+          and near(num(b, "top"), top0) and (not on_page or near(num(b, "cy"), ANCHOR_POINT[1] - 44)), (b, settled))
+    for field, by, what in (("sy", page_by, "the page"), ("pt", panel_by, "the panel")):
+        check(f"anchoring, {label}: {what} " + (f"scrolled by {by} px" if by else "didn't scroll"),
+              b is not None and settled is not None and near(num(settled, field), num(b, field) + by), (b, settled))
+    check(f"anchoring, {label}: #b " + (f"moved down by {b_by} px (not held)" if b_by else "stays where it was on screen"),
+          b is not None and settled is not None and near(num(settled, "top"), num(b, "top") + b_by), (b, settled))
+
+
 def reading_held(label, got, sy0=DOWN, on_page=True, shift=ANCHOR_SHIFT):
     """Our own scroll anchoring held the reading position: the element at
     the top of the view (#lead) is where it was, the page scrolled by
@@ -11848,8 +11873,9 @@ def scenario_own_anchoring():
        over one change stays under LONG_BOUND ms;
     11. at the page's top no anchor: a block inserted at the top and the
        button scrolled into view in one task leave the button at the top;
-    12. a scrolling panel at the top of the view: a block inserted inside
-       it doesn't scroll the page;
+    12. a scrolling panel at its top, at the top of the view: a block
+       inserted inside it scrolls the page, which holds what is read (as
+       Chrome and Firefox do; round 2 had the panel stand for it);
     13. a class put on the body with an insertion suppresses nothing; a
        change of the body's padding with it suppresses the adjustment;
     14. the page's own (untrusted) pointer events after a swap don't let
@@ -11866,8 +11892,18 @@ def scenario_own_anchoring():
        reading position, keeps the reading position; a link under the
        pointer, a block inserted above it inside the wrapper, stays under
        the pointer; and a real scrolling panel inside such a wrapper still
-       scrolls itself, not the page, for a change inside it, and is not
-       the page's reading anchor's either.
+       scrolls itself, not the page, for a change inside it, under the
+       pointer, and, scrolled, for what is read in it.
+    17. (review round 4, Q42) boxes that clip, of fixed height: read in
+       one at its top (overflow hidden, an empty overflow-y scroll, an
+       exactly full overflow auto, a ticker), the page holds what is read,
+       as Chrome and Firefox do; read in one scrolled away from its top
+       (overflow hidden scrolled by the page's script, overflow auto), the
+       box holds it and the page doesn't move; the pointer on the button
+       in one (exactly full auto, hidden, scrolled hidden), the box holds
+       it by its own scroll; in one that can't scroll to hold it (an empty
+       overflow-y scroll, a ticker), nothing scrolls. Section 12, and 16's
+       last run, are the engines' since round 4.
 
     The breakage each catches: ours holding plain text under the pointer
     (2's and 6's text runs, 8's plain kinds: M4's script does); ours doing
@@ -12009,16 +12045,13 @@ def scenario_own_anchoring():
           f"(the page scrolled to {ANCHOR_SHIFT + 250}, nothing more)",
           settled is not None and near(num(settled, "top"), 0) and near(num(settled, "sy"), ANCHOR_SHIFT + 250), settled)
 
-    # 12. The page's reading anchor is never inside a scrolling panel: the
-    # panel at the top of the view, a block inserted inside it, at its
-    # top, doesn't scroll the page.
-    got = anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False, extra="&down=1000&scroll=1250")
-    ready, settled = got.get("ready"), got.get("settled")
-    check("anchoring, a scrolling panel at the top of the view, a block inserted inside it: control: the page "
-          "was scrolled to 1250, the panel at 0", ready is not None and near(num(ready, "sy"), 1250)
-          and near(num(ready, "pt"), 0), ready)
-    check("anchoring, a scrolling panel at the top of the view, a block inserted inside it: the page doesn't scroll",
-          settled is not None and near(num(settled, "sy"), 1250), (ready, settled))
+    # 12. A panel at its top holds nothing of its own, as in Chrome and
+    # Firefox (round 4; round 2 had the opposite): the panel at the top of
+    # the view, unscrolled, a block inserted inside it above what is read:
+    # the page scrolls, and what is read stays.
+    in_box("a scrolling panel at its top, at the top of the view, a block inserted inside it",
+           anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False, extra=BOX_DOWN_Q),
+           page_by=ANCHOR_SHIFT)
 
     # 13. The spec's suppression, narrowed: a class put on the body with
     # the insertion moves nothing and suppresses nothing; a change of the
@@ -12070,15 +12103,50 @@ def scenario_own_anchoring():
     # A real scrolling panel inside such a wrapper still is one.
     anchored("in a panel inside a wrapper with overflow: hidden, insert inside the panel",
              anchor_run("ask-insert-in", shape="panel", extra="&wrap=hidden"), scroller="pt")
-    got = anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False,
-                     extra="&wrap=x-hidden&down=1000&scroll=1250")
-    ready, settled = got.get("ready"), got.get("settled")
-    check("anchoring, a scrolling panel inside a wrapper with overflow-x: hidden at the top of the view, a block "
-          "inserted inside it: control: the page was scrolled to 1250, the panel at 0",
-          ready is not None and near(num(ready, "sy"), 1250) and near(num(ready, "pt"), 0), ready)
-    check("anchoring, a scrolling panel inside a wrapper with overflow-x: hidden at the top of the view, a block "
-          "inserted inside it: the page doesn't scroll", settled is not None and near(num(settled, "sy"), 1250),
-          (ready, settled))
+    in_box("a scrolled panel inside a wrapper with overflow-x: hidden, at the top of the view, a block inserted "
+           "inside it", anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False,
+                                   extra="&wrap=x-hidden&ptop=200" + BOX_DOWN_Q), pt0=200, panel_by=ANCHOR_SHIFT)
+
+    # 17. Boxes that clip (review round 4, Q42). The one being read
+    # follows the engines (Chrome's and Firefox's scroll anchoring): a box
+    # scrolled away from its top holds its own content, by its own scroll;
+    # any other box, whatever its overflow, is passed through, and the
+    # page holds what is read inside it. (Chrome then also scrolls the
+    # page, a double jump; Firefox doesn't, and nor does this.) What is
+    # under the pointer follows D132: a box whose overflow isn't visible
+    # holds what is inside it by its own scroll, or nothing does if it
+    # can't scroll; unless the change made the box itself grow or shrink,
+    # when the page holds it. Every run on the panel page; the panel at
+    # 200..500 px with the button inside it at 250..370.
+    for extra, what, page_by in (
+            ("&box=hidden", "a 300 px box with overflow: hidden at its top", ANCHOR_SHIFT),
+            ("&box=scroll&fill=0&bh=60", "a 300 px box with overflow-y: scroll and nothing to scroll", 60),
+            ("&fill=130", "a 300 px box with overflow: auto, exactly full", ANCHOR_SHIFT)):
+        in_box(f"read in {what}, at the top of the view, a block inserted inside it",
+               anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False, extra=extra + BOX_DOWN_Q),
+               page_by=page_by)
+    in_box("read in a 300 px ticker with overflow: hidden, at the top of the view, an item added at its top and its "
+           "last dropped", anchor_run("ask-tick", shape="panel", pointer="bar", click=False,
+                                      extra="&box=hidden&bh=40&fill=40" + BOX_DOWN_Q), page_by=40)
+    for extra, what in (("&box=hidden&ptop=200", "overflow: hidden, scrolled by the page's script"),
+                        ("&ptop=200", "overflow: auto, scrolled")):
+        in_box(f"read in a 300 px box with {what}, at the top of the view, a block inserted inside it",
+               anchor_run("ask-insert-in", shape="panel", pointer="bar", click=False, extra=extra + BOX_DOWN_Q),
+               pt0=200, panel_by=ANCHOR_SHIFT)
+    for extra, what, panel_by, b_by in (
+            ("&fill=130", "a 300 px box with overflow: auto, exactly full", ANCHOR_SHIFT, 0),
+            ("&box=hidden", "a 300 px box with overflow: hidden", ANCHOR_SHIFT, 0),
+            ("&box=scroll&fill=0&bh=60", "a 300 px box with overflow-y: scroll and no room for the block", 0, 60)):
+        in_box(f"the pointer on the button in {what}, a block inserted above it inside the box",
+               anchor_run("ask-insert-in", shape="panel", click=False, extra=extra), sy0=0, on_page=True,
+               panel_by=panel_by, b_by=b_by)
+    in_box("the pointer on the button in a 300 px ticker with overflow: hidden, an item added at its top and its "
+           "last dropped", anchor_run("ask-tick", shape="panel", click=False, extra="&box=hidden&bh=40&fill=40"),
+           sy0=0, on_page=True, b_by=40)
+    in_box("the pointer on the button in a 300 px box with overflow: hidden scrolled by the page's script, a block "
+           "inserted above it inside the box", anchor_run("ask-insert-in", shape="panel", click=False,
+                                                         extra="&box=hidden&ptop=200"),
+           sy0=0, pt0=200, on_page=True, panel_by=ANCHOR_SHIFT)
 
 # ------------------------------------------- M4, T10: the block lists
 #

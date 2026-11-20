@@ -1013,8 +1013,8 @@ it only as an experimental feature, off by default; WKWebView doesn't).
   counts as it, since the element is found with `closest()`: a span in a
   link is the link. Inside a scrolling panel the thing stays still
   whichever changed: content changing above it inside the panel scrolls
-  the panel, and content changing above the panel scrolls the page. An
-  embedded frame is one thing on its page, so the frame stays still.
+  the panel, and content changing above the panel scrolls the page
+  (D132; which boxes count, below). An embedded frame is one thing on its page, so the frame stays still.
 - **Our own scroll anchoring.** Otherwise (the pointer on plain text, on
   the page's margin, or off the page), the element being read stays
   still, chosen as the CSS scroll-anchoring spec chooses its anchor node
@@ -1091,19 +1091,46 @@ clock:
   down find the deepest one inside it. The hit test's cost is the
   engine's, and in WebKitGTK it grows with the siblings it passes (about
   0.5 ms on a page of 10,000 paragraphs, 5 ms on 100,000), so the script
-  makes as few as it can. The page anchors nothing inside a scrolling
-  element: the spec gives each scroller its own anchor, and here only the
-  page has one, so a candidate inside a panel stands for the panel, which
-  a change inside the panel doesn't move.
-- The anchor's places are where it sits in each scroller's content: for
-  the pointer's anchor one for each scrolling element around it (an
-  element whose `overflow-y` is `auto`, `scroll`, `hidden` or `overlay`),
-  innermost first, and one for the page; for the one being read, the
-  page's only. A place is the anchor's top, or that of the next scrolling
-  element out that holds it, less the scroller's, plus the scroller's own
-  scroll (for the page, its top in the viewport plus the window's
-  scroll). A scroll doesn't change that; a change of layout above it,
-  inside that scroller, does.
+  makes as few as it can.
+- A box inside the page that clips (its `overflow` not `visible`) may
+  hold the anchor by its own scroll. The anchor's places are where it
+  sits in each such box's content (its top less the box's, plus the
+  box's scroll), innermost first, and in the page's (its top in the
+  viewport plus the window's scroll), with each box's height. A scroll
+  doesn't change a place; a change of layout above the anchor, inside
+  that box, does. The box that holds a change is the innermost in which
+  the anchor moved, unless that box is passed through:
+  - For the one being read, as the engines' scroll anchoring does where
+    Chrome and Firefox agree: a scroll container (`overflow` neither
+    `visible` nor `clip` on an axis) scrolled away from its top when the
+    anchor is chosen holds it; any other box, at its top or one that
+    only clips, is passed through, and the page holds what is read in
+    it. Blink examines nested boxes like any other and measures through
+    their scroll, and a scroll container at its top has no anchor
+    (`scroll_anchor.cc`, `Examine`, `RelativeBounds`,
+    `NotifyBeforeLayout`); Gecko descends into a nested scroll container,
+    `overflow: hidden` included, unless it can keep its own anchor
+    (scrolled away from zero), when the box is the page's anchor and
+    holds its content itself (`ScrollAnchorContainer.cpp`,
+    `ExamineAnchorCandidate`, `CanMaintainAnchor`). Chrome then also
+    scrolls the page by the same change, a double jump (measured in
+    Chrome 153: a box scrolled 200 px with 100 px inserted at its top,
+    box and page each scroll 100 px); Firefox doesn't, nor does this.
+    So a fixed-height ticker or card at its top, read at the top of the
+    view, scrolls the page when it changes inside, as in both engines.
+  - For the pointer's, D132, which no engine has: every box whose
+    `overflow` isn't `visible` (`clip` too), decided when the change
+    lands. A box whose height the change changed (its height follows
+    its content: a wrapper that only clips) is passed through, and what
+    is outside it holds the thing. Any other holds it by its own scroll:
+    a panel, or a box with `overflow: hidden`, which a script can scroll;
+    if it can't scroll that far (a fixed-height card or ticker with
+    nothing to scroll), nothing holds it and the page doesn't move, and
+    the click guard stops a still click on what came under the pointer.
+  Round 3 decided both by one rule (whether the user could scroll the
+  box when the anchor was chosen); its review found that rule scrolled
+  the page for a change inside a fixed-height box under the pointer, and
+  for one inside a panel that only then filled up.
 - After any change to the page (a `MutationObserver` on the whole
   document, called as soon as the script that made the change has
   finished, and so before the engine draws it), after a change of size of
@@ -1113,8 +1140,9 @@ clock:
   transition, a web font, an image or video taking its size, none of
   which changes the DOM), and after a resource of the page finishes
   loading (heard on the document: a resource's `load` never reaches the
-  window), each scroller, innermost first, is scrolled by as much as its
-  place moved, and the anchor is chosen and measured again. So one change
+  window), the box that holds the change (or the page) is scrolled by as
+  much as the anchor's place in it moved, and the anchor is chosen and
+  measured again. So one change
   scrolls once: a second call for it finds nothing moved. Where nothing
   moved nothing is scrolled, not even by zero: a scroll of zero ends a
   smooth scroll on its way, the page's own or the user's Page Down, which
@@ -1136,9 +1164,9 @@ clock:
 Simplified from the spec, each because nothing here needs more, and each
 said again where the script does it:
 
-- Only the page anchors what is read in it: a scrolling panel has no
-  anchor of its own (something clickable in one still stays still by
-  pointer anchoring).
+- A box holds what is read in it only when it is around the page's
+  anchor, at the top of the view; the spec gives every scrolled box an
+  anchor of its own, at the top of its own view.
 - The anchor is an element, never a text node, and its box is its border
   box, not its scrollable overflow. The view is the window's inner size:
   `scroll-padding` doesn't narrow it, and a scrollbar is counted in it.
