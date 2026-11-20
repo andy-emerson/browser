@@ -1839,10 +1839,13 @@ def site_page(tag):
 
 # The converter-skips audit, part B (block lists' types): a page that sends
 # a beacon (navigator.sendBeacon, a POST) to an address a `$ping` filter
-# names and to one no filter names (scenario blocklists-types), each
-# carrying the page's tag (/types-page?tag=T), then reports
-# /report/types-sent?tag=T&lb=&ub= (what sendBeacon returned for each: false
-# if the browser refused to send it).
+# names and to one no filter names (scenario blocklists-types), and opens a
+# WebSocket (wss://, to this server, which answers it as any request, so
+# the socket fails once the server has been asked) to an address a
+# `$websocket` filter names and to one no filter names, each carrying the
+# page's tag (/types-page?tag=T), then, once both sockets have closed or
+# failed, reports /report/types-sent?tag=T&lb=&ub= (what sendBeacon
+# returned for each: false if the browser refused to send it).
 def types_page(tag):
     from urllib.parse import quote
     q = "?tag=" + quote(tag, safe="")
@@ -1850,7 +1853,10 @@ def types_page(tag):
             f"const q = {json.dumps(q)};"
             "const lb = navigator.sendBeacon('/sub/ub-beacon-listed.txt' + q, 'x');"
             "const ub = navigator.sendBeacon('/sub/ub-beacon-unlisted.txt' + q, 'x');"
-            "fetch('/report/types-sent' + q + '&lb=' + lb + '&ub=' + ub, { keepalive: true });</script>")
+            "const ws = (n) => new Promise((done) => { try { const w = new WebSocket('wss://' + location.host + "
+            "'/sub/' + n + q); w.onerror = w.onclose = () => done(); } catch (e) { done(); } });"
+            "Promise.all([ws('ub-ws-listed.x'), ws('ub-ws-unlisted.x')]).then(() => "
+            "fetch('/report/types-sent' + q + '&lb=' + lb + '&ub=' + ub, { keepalive: true }));</script>")
 
 
 # M5 (block lists' element hiding): a page with elements that the stand-in

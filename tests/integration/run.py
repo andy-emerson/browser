@@ -15103,20 +15103,25 @@ def scenario_blocklists_generichide():
 
 
 # The converter-skips audit, part B: types Brave writes no name for. The
-# stand-in EasyPrivacy adds a `$ping` filter (server.py's /types-page sends
-# a beacon to its address, and one to an address no filter names).
-TYPE_FILTERS = "/ub-beacon-listed.$ping\n"
+# stand-in EasyPrivacy adds a `$ping` filter and a `$websocket` one
+# (server.py's /types-page sends a beacon and opens a WebSocket to each one's
+# address, and to an address no filter names).
+TYPE_FILTERS = "/ub-beacon-listed.$ping\n/ub-ws-listed.$websocket\n"
 
 
 def scenario_blocklists_types():
     """The converter-skips audit, part B: a `$ping` filter blocks a beacon
     (WebKit's `other` type; Brave's converter refused a filter with only
-    `$ping`). The stand-in EasyPrivacy adds TYPE_FILTERS. Untrusted (the
-    switch at launch), once the lists are installed, a page on public.test
-    (server.py's /types-page) sends a beacon to the listed address and one
-    to an unlisted one, and reports what sendBeacon returned for each: the
-    listed one is refused (false) and never reaches the server; the
-    unlisted one is sent (true) and does (the control)."""
+    `$ping`), and a `$websocket` filter blocks a WebSocket (WebKit's
+    `websocket` type; refused too). The stand-in EasyPrivacy adds
+    TYPE_FILTERS. Untrusted (the switch at launch), once the lists are
+    installed, a page on public.test (server.py's /types-page) sends a
+    beacon to the listed address and one to an unlisted one, and opens a
+    WebSocket to each of two such addresses, and reports what sendBeacon
+    returned for each: the listed beacon is refused (false) and never
+    reaches the server; the unlisted one is sent (true) and does (the
+    control); the listed socket's handshake never reaches the server, the
+    unlisted one's does (the control)."""
     reset_server_log()
     label = "blocklists-types"
     name = f"blt-{time.time_ns()}"
@@ -15137,6 +15142,8 @@ def scenario_blocklists_types():
                                       after=msg["t"])
             s["unlisted"] = wait_server(lambda p: p == f"/sub/ub-beacon-unlisted.txt?tag={tag}",
                                         "the unlisted beacon to reach the server", after=msg["t"])
+            s["ws unlisted"] = wait_server(lambda p: p == f"/sub/ub-ws-unlisted.x?tag={tag}",
+                                           "the unlisted WebSocket's handshake to reach the server", after=msg["t"])
         steps_run(None, drive, data_dir=data, extra=hooks)
         from urllib.parse import parse_qs, urlsplit
         got = [e["path"] for e in server_log()]
@@ -15147,6 +15154,9 @@ def scenario_blocklists_types():
               report.get("lb") == ["false"] and f"/sub/ub-beacon-listed.txt?tag={tag}" not in got, (report, got[-6:]))
         check(f"{label}: control: the beacon to an unlisted address is sent and reaches the server",
               report.get("ub") == ["true"] and bool(s.get("unlisted")), report)
+        check(f"{label}: the WebSocket to the address the $websocket filter names never reaches the server, and "
+              "the one to an unlisted address does (the control)",
+              bool(report) and f"/sub/ub-ws-listed.x?tag={tag}" not in got and bool(s.get("ws unlisted")), got[-6:])
         no_real_requests(real, label)
 
 
