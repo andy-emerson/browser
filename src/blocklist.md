@@ -128,12 +128,19 @@ What we changed, and why:
 - **A filter for pop-ups blocks the pop-up** (Q6). Brave's engine refuses
   `$popup` (an option its parser doesn't know), and with it
   `$document,popup`. Here `$popup` is WebKit's own `popup` type, so
-  `||host^$popup` keeps a page from opening a window there and
+  `||host^$popup` keeps a page from opening a window there with
+  `window.open` (a link that opens a new window, `target=_blank`, isn't
+  stopped: WebKit's type doesn't cover it, reproduced in Q6's review) and
   `$document,popup` blocks the page both ways, as the list writes it. A
   pop-up exception (`@@...$popup`) goes after every pop-up block (2,977
   `$popup` filters in today's EasyList, 42 of them exceptions and 7
   `$document,popup`; none in EasyPrivacy); see `convert`, `for_page` and
-  `resource_types`. A negated `$~popup` refuses the filter.
+  `resource_types`. A negated `$~popup` refuses the filter. A pop-up
+  filter's sites (`$popup,domain=`) are the opener's, so they are written
+  as conditions on the top page's host (`if-top-url`, `unless-top-url`),
+  not as `if-domain`, which WebKit reads from the whole of the top page's
+  address (56 such filters today, 54 of which convert); see
+  `opener_sites`.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -215,6 +222,10 @@ order:
    (Q5: an exception goes after what it undoes). A pop-up block that isn't
    a page block (`$popup`) is among the blocking rules of 1: the
    first-party document exception is for documents, so it can't undo it.
+   A pop-up exception after a `$document,popup` block undoes only its
+   pop-up half: the window opens, and its page is still blocked by the
+   document half, as the list says (the exception names pop-ups, not the
+   page).
 
 Probed with WebKitGTK 2.52.6 (M5's T2): a block for
 documents placed after the exception failed the page's load ("The URL was
@@ -1467,9 +1478,10 @@ load, such as a fetch; a frame is a `document`, and so is the page
 itself). They are declared in
 alphabetical order of their names, which is the order a sorted set keeps
 them in, so every rule's `resource-type` array is sorted. `popup` is a
-window a page opens (`window.open`, a link to a new window), checked
-before WebKit asks for the window (Q6). WebKit's `svg-document` isn't
-produced by any filter.
+window a page opens with `window.open`, checked before WebKit asks for
+the window (Q6). A link that opens a new window (`target=_blank`) isn't
+one: a `["popup"]` block doesn't stop it (reproduced in Q6's review).
+WebKit's `svg-document` isn't produced by any filter.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -1488,9 +1500,12 @@ pub enum CbResourceType {
 
 The trigger: a regular expression for the URL, the sites a rule applies or
 doesn't apply on (lowercase ASCII or punycode; a `*` first means the site
-and its subdomains), its resource types (all when absent) and its load
-types (all when empty). WebKit's other fields (`url-filter-is-case-sensitive`,
-`if-top-url`, `unless-top-url`) aren't produced by any filter.
+and its subdomains), the top pages a pop-up rule applies or doesn't apply
+on (expressions over the top page's address: `opener_sites`), its
+resource types (all when absent) and its load types (all when empty).
+WebKit's other fields (`url-filter-is-case-sensitive`,
+`top-url-filter-is-case-sensitive`, `if-frame-url`) aren't produced by any
+filter.
 
 ```rust
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1501,6 +1516,10 @@ pub struct CbTrigger {
     pub if_domain: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unless_domain: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_top_url: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unless_top_url: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_type: Option<BTreeSet<CbResourceType>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1517,6 +1536,8 @@ impl CbRule {
             && self.trigger.url_filter.is_ascii()
             && self.trigger.if_domain.iter().flatten().all(|d| d.is_ascii())
             && self.trigger.unless_domain.iter().flatten().all(|d| d.is_ascii())
+            && self.trigger.if_top_url.iter().flatten().all(|d| d.is_ascii())
+            && self.trigger.unless_top_url.iter().flatten().all(|d| d.is_ascii())
     }
 }
 ```
@@ -1571,6 +1592,9 @@ enum Unconvertible {
     // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
     // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
+    // A pop-up filter's site that can't be written as an opener's host: an
+    // entity (`google.*`) or an empty name (Q6).
+    OpenerNotHost,
 }
 ```
 
@@ -1940,15 +1964,51 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     }
 
     let typ = if v.mask.contains(M::IS_EXCEPTION) { CbType::IgnorePreviousRules } else { CbType::Block };
+    let action = CbAction { typ, selector: None };
+    let mut resource_type = resource_types(v)?;
+
+    let mut popup_rule = None;
+    let has_sites = if_domain.is_some() || unless_domain.is_some();
+    if let Some(types) = resource_type.as_mut().filter(|t| has_sites && t.contains(&CbResourceType::Popup)) {
+        types.remove(&CbResourceType::Popup);
+        let rule = CbRule {
+            action: action.clone(),
+            trigger: CbTrigger {
+                url_filter: url_filter.clone(),
+                if_top_url: opener_sites(&if_domain, true)?,
+                unless_top_url: opener_sites(&unless_domain, false)?,
+                resource_type: Some(BTreeSet::from([CbResourceType::Popup])),
+                load_type: load_type.clone(),
+                ..CbTrigger::default()
+            },
+        };
+        if !rule.is_ascii() {
+            return Err(Unconvertible::RuleContainsNonAscii);
+        }
+        if types.is_empty() {
+            return Ok(vec![rule]);
+        }
+        popup_rule = Some(rule);
+    }
 
     let single_rule = CbRule {
-        action: CbAction { typ, selector: None },
-        trigger: CbTrigger { url_filter, if_domain, unless_domain, resource_type: resource_types(v)?, load_type },
+        action,
+        trigger: CbTrigger { url_filter, if_domain, unless_domain, resource_type, load_type, ..CbTrigger::default() },
     };
     if !single_rule.is_ascii() {
         return Err(Unconvertible::RuleContainsNonAscii);
     }
+    let mut rules = frame_split(v, single_rule);
+    rules.extend(popup_rule);
+    Ok(rules)
+}
+```
 
+A rule for frames among other types and no party, split in two (see
+`network_rules`); any other rule, as it is.
+
+```rust
+fn frame_split(v: &NetworkFilter, single_rule: CbRule) -> Vec<CbRule> {
     if let Some(resource_types) = &single_rule.trigger.resource_type {
         if resource_types.len() > 1
             && resource_types.contains(&CbResourceType::Document)
@@ -1969,11 +2029,64 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
                 },
                 ..single_rule
             };
-            return Ok(vec![non_doc_rule, just_doc_rule]);
+            return vec![non_doc_rule, just_doc_rule];
         }
     }
+    vec![single_rule]
+}
+```
 
-    Ok(vec![single_rule])
+A pop-up rule's sites are the opener's: the page that opens the pop-up
+(Q6). WebKit's `if-domain` and `unless-domain` read a site from the whole
+of the top page's address: probed with WebKitGTK 2.52 (Q6's second
+round), a pop-up rule with `"if-domain":["*b.test"]` blocked a pop-up
+opened from a page on a.test whose own address had
+`?to=https://b.test:8769/…` in its query, and didn't once that was gone
+(with or without the first-party document exception). `if-top-url` and
+`unless-top-url` are expressions over the top page's address, so they are
+written here to read only its host: the scheme, then the name itself or
+a subdomain of it, then a port, path, query, fragment or
+the end. The same probe: `if-top-url` naming the opener blocked, and naming
+only the pop-up's site didn't; `unless-top-url` the reverse; an exception
+with `if-top-url` undid the block only for the opener; with
+`"load-type"` beside it, the party still applied. WebKit's expressions have
+no `|` (it refused `([:/?#]|$)`), so each name gives two expressions, one
+ending in a port, path, query or fragment and one at the end. The names
+are those `from_options` gives (lowercase, punycode for one that isn't
+ASCII, those WebKit can't read already dropped or refused), less the `*`
+it puts first. An IP address is a name like any other (`1.2.3.4` matches
+`x.1.2.3.4` too, which no address has). A port in a name isn't possible
+(`:` isn't part of a site name, and a name with one matches nothing). A
+top address with a user part (`https://u@a.test/`) isn't matched (not
+probed). An
+entity (`google.*`, the site under any suffix) can't be written as a
+host, and an empty name (`$domain=`), which WebKit reads as nowhere, would
+be written as everywhere, so either refuses the filter (`OpenerNotHost`)
+among names as written; among negated ones the empty name is dropped, as
+WebKit's own reading drops it (it excepts nothing), and an entity still
+refuses it. A trigger can have only one of `if-domain`, `unless-domain`,
+`if-top-url` and `unless-top-url` (WebKit refused two: "A trigger cannot
+have more than one condition"), so a filter for pop-ups and other types
+with sites is two rules, the other types keeping their `if-domain`; names
+of both kinds were already refused (`network_rules`).
+
+```rust
+fn opener_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec<String>>, Unconvertible> {
+    let Some(names) = names else { return Ok(None) };
+    let mut expressions = vec![];
+    for name in names {
+        let host = name.strip_prefix('*').unwrap_or(name);
+        if host.contains('*') || (host.is_empty() && as_written) {
+            return Err(Unconvertible::OpenerNotHost);
+        }
+        if host.is_empty() {
+            continue;
+        }
+        let start = format!("^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{}", escape_special_chars(host));
+        expressions.push(format!("{start}[:/?#]"));
+        expressions.push(format!("{start}$"));
+    }
+    Ok(if expressions.is_empty() { None } else { Some(expressions) })
 }
 ```
 

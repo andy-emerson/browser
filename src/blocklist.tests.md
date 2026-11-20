@@ -304,7 +304,9 @@ fn a_document_exception_undoes_a_page_block() {
 ## A filter for pop-ups
 
 `$popup` means a pop-up: `||host^$popup` keeps a page from opening a
-window at that address (EasyList has 2,977 such filters today). Brave's
+window at that address with `window.open` (EasyList has 2,977 such filters
+today; a link opening a new window, `target=_blank`, isn't one WebKit's
+type stops). Brave's
 engine refuses the option, and so did ours; WebKit has a type for it,
 `"popup"`, so ours now writes the filter as written, for pop-ups (Q6, a
 known difference from Brave). Probed with WebKitGTK 2.52 (Q6's probe): a
@@ -354,8 +356,9 @@ A `$popup` exception (`@@`; EasyList has 42 today, such as
 where it undoes every pop-up block: after the page blocks, since a
 `$document,popup` block is one of them (Q5: an exception goes after what
 it undoes). It is for pop-ups only, so it undoes nothing for any other
-load. Among other filters: the `$popup` block, the first-party document
-exception, the `$document,popup` page block, then the exception. This fails
+load: after a `$document,popup` block, the window opens and its page is
+still blocked by the document half, as the list says. Among other
+filters: the `$popup` block, the first-party document exception, the `$document,popup` page block, then the exception. This fails
 if the exception is refused, written for other types, or placed before
 either block.
 
@@ -393,6 +396,93 @@ fn a_popup_filter_for_frames_splits_and_a_negated_popup_is_refused() {
     );
     assert_eq!(ours(&["/earn.php?z=$popup,subdocument"]), normalized(serde_json::from_str(&rules).expect("JSON")));
     assert_eq!(ours(&["||ads.example^$~popup"]), serde_json::json!([]));
+}
+```
+
+### A pop-up filter's sites are the opener's
+
+`$popup,domain=news.example` means pop-ups opened from a page on
+news.example (or a subdomain). WebKit matches a pop-up rule's `if-domain`
+and `unless-domain` against the pop-up's own site as well as the
+opener's, once the list's first-party document exception is present (as it
+is in every converted list): written so, the filter would also block a
+pop-up to news.example opened from anywhere, an exception would undo too
+much, and a `~` name would narrow the block (found in Q6's review,
+reproduced). WebKit's top-page condition matches only the opener (Q6's
+second probe, WebKitGTK 2.52, with the exception present: `if-top-url`
+naming the opener blocked and naming only the target didn't;
+`unless-top-url` the reverse; an exception with `if-top-url` undid only
+for the opener). So ours writes a pop-up rule's sites as `if-top-url`
+(names as written) or `unless-top-url` (negated names): for each name two
+expressions over the top page's address, the host being the name or a
+subdomain, followed by a port, path, query or fragment, or by the end
+(WebKit's expressions have no `|`, and refused the one-expression form
+`([:/?#]|$)`). `top` writes them for a name. This fails if a pop-up rule
+keeps `if-domain` or `unless-domain`, if its names don't become these
+expressions, or if the filter's party is lost.
+
+```rust
+fn top(name: &str) -> String {
+    let host = name.replace('.', r"\\.");
+    format!(r#"["^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{host}[:/?#]","^[a-z][a-z0-9+.-]*://([^/:?#]*\\.)?{host}$"]"#)
+}
+
+fn popup_rule(typ: &str, extra: &str) -> String {
+    format!(r#"{{"action":{{"type":"{typ}"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["popup"]{extra}}}}}"#)
+}
+
+#[test]
+fn a_popup_filters_sites_are_the_openers() {
+    let news = top("news.example");
+    let blog = top("blog.example");
+    let both = format!("{},{}", &news[..news.len() - 1], &blog[1..]);
+    for (filter, rules) in [
+        ("||ads.example^$popup,domain=news.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{news}"#)))),
+        ("||ads.example^$popup,domain=News.Example|blog.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{both}"#)))),
+        ("||ads.example^$popup,domain=~news.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","unless-top-url":{news}"#)))),
+        ("||ads.example^$popup,third-party,domain=news.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{news},"load-type":["third-party"]"#)))),
+        ("||ads.example^$popup,domain=bücher.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{}"#, top("xn--bcher-kva.example"))))),
+        ("@@||ads.example^$popup,domain=news.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("ignore-previous-rules", &format!(r#","if-top-url":{news}"#)))),
+    ] {
+        assert_eq!(ours(&[filter]), normalized(serde_json::from_str(&rules).expect("JSON")), "rules for {filter}");
+    }
+}
+```
+
+A filter for pop-ups and other types with sites is written as two rules:
+the other types keep `if-domain` (the page a request is made from, as for
+any filter), and the pop-up gets the top-page condition, since WebKit
+refuses a trigger with two conditions. So `$document,popup,domain=x`
+gives the page block with `if-domain` and a pop-up block with
+`if-top-url`, both after the first-party document exception. Names that
+can't be an opener's host are as for any filter (D120, D134): an "only on"
+name WebKit can't read refuses the filter, an exception name is dropped.
+An entity (`google.*`, any suffix) can't be written as a host, so it
+refuses a pop-up filter, either way (none of today's pop-up filters has
+one). Names of both kinds together refuse it, as for any filter: WebKit
+refuses `if-top-url` with `unless-top-url` too. This fails if any of these
+keeps `if-domain` on its pop-up rule or converts where it shouldn't.
+
+```rust
+#[test]
+fn a_popup_filter_with_other_types_splits_its_sites() {
+    let x = top("x.example");
+    let script = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*x.example"],"resource-type":["script"]}}"#;
+    let rules = format!(r#"[{script},{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
+    assert_eq!(ours(&["||ads.example^$popup,script,domain=x.example"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    let page = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*x.example"],"resource-type":["document"]}}"#;
+    let rules = format!(r#"[{FP_DOCUMENTS},{page},{}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
+    assert_eq!(ours(&["||ads.example^$document,popup,domain=x.example"]), normalized(serde_json::from_str(&rules).expect("JSON")));
+    for filter in [
+        "||ads.example^$popup,domain=google.*",
+        "||ads.example^$popup,domain=~google.*",
+        "||ads.example^$popup,domain=a.example|~b.a.example",
+        "||ads.example^$popup,domain=a^b.example",
+    ] {
+        assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
+    }
+    let rules = format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
+    assert_eq!(ours(&["||ads.example^$popup,domain=x.example|~a^b"]), normalized(serde_json::from_str(&rules).expect("JSON")));
 }
 ```
 
@@ -1047,9 +1137,12 @@ exception, written for documents, as ours writes it (D156): EasyList has
 converts them (Q6), so `our_popups` takes the rules of those filters out
 of ours before the comparison: each such filter's rules, as it converts on
 its own, are taken out once each, wherever they are (`POPUPS`: how many
-filters, and how many rules). Today 2,973 of EasyList's 2,977 `$popup`
+filters, how many rules, and how many of those have the opener's sites,
+`if-top-url` or `unless-top-url`). Today 2,973 of EasyList's 2,977 `$popup`
 filters convert, to 2,974 rules (`/earn.php?z=$popup,subdocument` is
-split, as a filter for frames is); EasyPrivacy has none. Where ours puts
+split, as a filter for frames is), 54 of them with the opener's sites
+(`$popup,domain=`; two more such filters are regular expressions, which
+don't convert); EasyPrivacy has none. Where ours puts
 them is checked by the tests of "A filter for pop-ups", not here.
 Today nothing is dropped, 73 of EasyList's rules and 306 of EasyPrivacy's
 have a separator rewritten (`SEPARATORS`), and two rules are trimmed:
@@ -1088,8 +1181,9 @@ const SEPARATORS: &[(&str, usize)] = &[("easylist", 73), ("easyprivacy", 306)];
 // (blocks, exceptions) for the page itself.
 const DOCUMENTS: &[(&str, (usize, usize))] = &[("easylist", (565, 1)), ("easyprivacy", (0, 0))];
 
-// (filters, rules) of ours for pop-ups, which Brave's engine refuses (Q6).
-const POPUPS: &[(&str, (usize, usize))] = &[("easylist", (2973, 2974)), ("easyprivacy", (0, 0))];
+// (filters, rules, rules with the opener's sites) of ours for pop-ups,
+// which Brave's engine refuses (Q6).
+const POPUPS: &[(&str, (usize, usize, usize))] = &[("easylist", (2973, 2974, 54)), ("easyprivacy", (0, 0, 0))];
 
 // A trimmed rule: its URL filter, and the names trimmed from it.
 type Trimmed = (&'static str, &'static [&'static str]);
@@ -1181,7 +1275,7 @@ cancels, or that doesn't convert, has none. It gives how many filters
 converted and how many rules it took out, and the rules it couldn't find.
 
 ```rust
-fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
+fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize, usize), Vec<Value>) {
     let filters: Vec<NetworkFilter> = list
         .lines()
         .filter_map(|line| match parse_filter(line) {
@@ -1191,6 +1285,7 @@ fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>)
         .collect();
     let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
     let mut converted = 0;
+    let mut openers = 0;
     let mut wanted: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
         let options = f.raw_line.rfind('$').map_or("", |i| &f.raw_line[i + 1..]);
@@ -1200,6 +1295,7 @@ fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>)
         let Ok(rules) = network_rules(f) else { continue };
         converted += 1;
         for rule in rules {
+            openers += usize::from(rule.trigger.if_top_url.is_some() || rule.trigger.unless_top_url.is_some());
             let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
             *wanted.entry(rule.to_string()).or_insert(0) += 1;
         }
@@ -1218,7 +1314,7 @@ fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>)
         .map(|(r, _)| serde_json::from_str(&r).expect("a rule we wrote is JSON"))
         .collect();
     missing.sort_by_key(Value::to_string);
-    ((converted, before - ours.len()), missing)
+    ((converted, before - ours.len(), openers), missing)
 }
 ```
 
@@ -1287,14 +1383,14 @@ fn the_current_lists_convert_as_brave_does() {
         let all_ours = ours.len();
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
-        let expected = POPUPS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c).unwrap_or((0, 0));
-        assert_eq!(popups, expected, "{name}: our pop-up filters converted and their rules taken out, (filters, rules) (left), aren't the expected number (right)");
+        let expected = POPUPS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c).unwrap_or((0, 0, 0));
+        assert_eq!(popups, expected, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't the expected number (right)");
         assert!(brave.len() > 10_000, "{name}: only {} rules in the reference", brave.len());
         if let Some(i) = (0..ours.len().max(brave.len())).find(|&i| ours.get(i) != brave.get(i)) {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed and {:?} for the page itself expected; {:?} (filters, rules) for pop-ups",
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups",
                  ours.len(), dropped.len(), separators, trimmed.len(), documents, popups);
     }
 }
