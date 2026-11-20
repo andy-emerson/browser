@@ -169,3 +169,66 @@ fn the_bar_sends_the_first_item_of_any_drop_files_included() {
     }
 }
 ```
+
+## Which presses the guard at the widget holds back
+
+On Linux (`wrapper/linux.md`, "The guard at the widget"), each press of a
+click is held back or let through as the click guard says at that
+moment, and everything that belongs to it follows that one decision: the
+extra press GTK adds for a double or triple click, and the release. So
+WebKit always gets a press and its release together, or neither, even
+when the guard's word changes between them (the review of M5 T3, round
+4: an extra press judged on its own could take a release from a press
+WebKit had, leaving it dragging or selecting).
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_double_clicks_extra_press_and_its_release_follow_the_first_press() {
+    let mut held = HeldPresses::default();
+    // The second click of a double click let through; the guard then
+    // says stop before GTK's extra press and the release.
+    assert!(!held.press(1, true, false));
+    assert!(!held.press(1, false, true));
+    assert!(!held.release(1));
+    // Held back; the guard then says go: the extra press and the release
+    // are held back too.
+    assert!(held.press(1, true, true));
+    assert!(held.press(1, false, false));
+    assert!(held.press(1, false, false));
+    assert!(held.release(1));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn each_button_is_held_on_its_own() {
+    let mut held = HeldPresses::default();
+    assert!(held.press(3, true, true));
+    assert!(!held.press(1, true, false));
+    assert!(!held.release(1));
+    assert!(held.release(3));
+    // A release with no press held back goes through, and once released
+    // a button holds nothing.
+    assert!(!held.release(3));
+    assert!(!held.release(2));
+}
+```
+
+GTK numbers buttons from 1 with no upper bound (a mouse with many
+buttons, or a tablet's), and each is held like any other: a press of
+button 40 while the guard says stop is held back, and so is its release,
+and a press of button 8 beside it is let through.
+
+```rust
+#[cfg(target_os = "linux")]
+#[test]
+fn a_button_of_any_number_is_held() {
+    let mut held = HeldPresses::default();
+    assert!(held.press(40, true, true));
+    assert!(!held.press(8, true, false));
+    assert!(held.press(40, false, false));
+    assert!(!held.release(8));
+    assert!(held.release(40));
+    assert!(!held.release(40));
+}
+```

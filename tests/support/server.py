@@ -740,8 +740,80 @@ else ask();
 #                 anc-settled comes two frames after its transitionend;
 #   wheel         nothing changes; on the release of /hold/<run>-measure the
 #                 page reports its state (anc-measure).
+# M5 T3 (the Human, 2026-11-19: pointer anchoring over what is clickable,
+# our own scroll anchoring otherwise):
+#   ask-insert-top the 300 px block goes in at the very top of the body, on
+#                 the release: with down=<N> (below) the page is scrolled
+#                 past it, so the block comes in above the viewport, above
+#                 the element at the top of the view (#lead);
+#   ask-insert-twice the same insertion twice: on the release of act, then
+#                 (after its anc-settled, what=first) on the release of
+#                 act2, with anc-settled again (what=<mode>);
+#   ask-swap-insert on the release the button is replaced by a link of the
+#                 same size in the same place (#swap, to anc-nav, as
+#                 ask-swap); anc-settled (what=swap) two frames later; then
+#                 on the release of /hold/<run>-act2 the block goes into
+#                 #slot, above it, and anc-settled again (what=<mode>).
+# M5 T3, review round 2:
+#   ask-insert-into-view the block goes in at the very top of the body and,
+#                 in the same task, the page calls #b.scrollIntoView() (block
+#                 start): at the page's top the CSS spec selects no anchor,
+#                 so #b ends at the view's top;
+#   ask-insert-top-class as ask-insert-top, and in the same task a class
+#                 goes on the body (it moves nothing);
+#   ask-insert-top-style as ask-insert-top, and in the same task the body's
+#                 padding-top becomes 1 px (one of the spec's suppression
+#                 triggers, on an ancestor of the anchor);
+#   ask-swap-fake as ask-swap, and the page then dispatches its own
+#                 (untrusted) mouseover and mousemove on the link, at the
+#                 pointer's spot, from another place on the screen.
+# And more parameters of the query:
+#   scroll=<N>    at load the page scrolls to N instead of to down's N.
+#   box=, fill=, ptop= (review round 4, the panel page) the panel's
+#                 overflow: box=hidden (overflow: hidden) or box=scroll
+#                 (overflow-y: scroll) instead of auto; fill=<px> the height
+#                 of the space below the button inside it (2000); ptop=<px>
+#                 a space that tall at its top, above #pslot, and at load
+#                 (before anc-ready) the panel scrolled down by as much, so
+#                 #b is where it is without it; pfirst=1 (round 5) the panel
+#                 moved to the top of the body, at 0..300 px;
+#   bh=<px>       the inserted block's height, instead of 300;
+#   ask-tick      (the panel page) the block goes into #pslot and the
+#                 panel's last child (the space below the button) is
+#                 removed, as a ticker adds an item at its top and drops
+#                 its last;
+#   wrap=<w>      (review round 3) before the page is built (after down=),
+#                 everything in the body goes into a wrapper (#wrap) that
+#                 clips but that the user can't scroll: hidden (overflow:
+#                 hidden), x-hidden (overflow-x: hidden; its overflow-y is
+#                 then auto, with nothing to scroll) or clip (overflow:
+#                 clip); ask-insert-top then puts its block at the top of
+#                 the wrapper, not of the body;
+#   down=<N>      a spacer N px tall (#down) goes in at the top of the body
+#                 before the page is built, and at load (before anc-ready)
+#                 the page scrolls itself to N: everything is where it is in
+#                 the unscrolled page on screen (#lead at the view's top, #b
+#                 at 250..370 px in the viewport), with the page scrolled
+#                 away from its top;
+#   kind=<k>      #b is, instead of the button, built before the page is
+#                 (the Human's list of clickable things, 2026-11-19, and
+#                 some that aren't): link (an a href, to anc-nav), inlink
+#                 (a span#b inside an a href), input, select, textarea,
+#                 label, summary (in an open details), details (open, the
+#                 pointer on its content), img, video, audio (controls),
+#                 canvas, svg (empty), role (a div with role=button),
+#                 tabindex (a div with tabindex=0), onclick (a div with an
+#                 onclick attribute), editable (a div, contenteditable);
+#                 plain ones: p (a paragraph), aname (an a without href);
+#                 margin (#b is a 10 px wide div at the left, so the
+#                 pointer's spot, x 900, is on the page's body, nothing but
+#                 the page: its mouseover there is anc-over). With any kind
+#                 a click on a link isn't followed (the page cancels it), so
+#                 the probe can run after.
 # Its reports, each /report/anc-<what>?run=<run>&top=<the button's top in
-# the viewport, getBoundingClientRect>&sy=<scrollY>&...:
+# the viewport, getBoundingClientRect>&sy=<scrollY>&lt=<the top of #lead,
+# the 150 px space at the top of the page (with down=, the element at the
+# top of the view): what the reader sees first>&...:
 #   anc-ready     once loaded (after the load event);
 #   anc-over      the button's first mouseover, measured before the page
 #                 changes anything, with the pointer's cx, cy (clientX, Y);
@@ -823,10 +895,12 @@ const q = new URLSearchParams(location.search);
 const again = window.ancAgain === true;
 const mode = again ? (q.get('then') || '') : (q.get('mode') || ''), run = q.get('run') || '';
 const sfx = again ? '2' : '';
+const down = Number(q.get('down') || 0), kind = q.get('kind') || '', wrap = q.get('wrap') || '';
+const scrollAt = q.get('scroll') === null ? down : Number(q.get('scroll'));
 const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window),
   gbcr: Element.prototype.getBoundingClientRect, add: EventTarget.prototype.addEventListener,
   json: JSON.stringify, gopn: Object.getOwnPropertyNames, keysOf: Object.keys,
-  efp: Document.prototype.elementFromPoint };
+  efp: Document.prototype.elementFromPoint, scrollTo: window.scrollTo.bind(window) };
 const traps = {}, installed = [];
 const hit = (n) => { traps[n] = (traps[n] || 0) + 1; };
 const owner = (o, p) => { while (o && !Object.prototype.hasOwnProperty.call(o, p)) o = Object.getPrototypeOf(o); return o; };
@@ -853,6 +927,7 @@ const ctor = (p) => {
   if (d && d.configurable) { Object.defineProperty(window, p, { ...d, value: W }); installed.push(p); }
 };
 const stGet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').get;
+const stSet = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').set;
 const syGet = accessor(window, 'scrollY', 'scrollY');
 const sy = () => syGet ? syGet.call(window) : document.documentElement.scrollTop;
 for (const p of ['scrollTo', 'scrollBy', 'scroll', 'requestAnimationFrame', 'getComputedStyle'])
@@ -875,8 +950,10 @@ const shown = () => btn() || document.getElementById('swap');
 const top = () => shown() ? Math.round(F.gbcr.call(shown()).top * 100) / 100 : '';
 const panel = () => document.getElementById('panel');
 const pt = () => panel() ? { pt: stGet.call(panel()) } : {};
+const lead = () => document.getElementById('lead');
+const lt = () => lead() ? Math.round(F.gbcr.call(lead()).top * 100) / 100 : '';
 const report = (what, extra) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams({ run, top: top(), sy: sy(),
-  ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
+  lt: lt(), ...pt(), ...(extra || {}) }), { keepalive: true }).catch(() => {});
 const frames = (f) => F.raf(() => F.raf(f));
 const hold = (name) => F.fetch('/hold/' + run + '-' + name + sfx).then((r) => r.text());
 // A frame's document whose whole body is a link to anc-nav (target=_top),
@@ -886,12 +963,24 @@ const linkFrame = () => "<body style='margin: 0'><a href='/report/anc-nav?run=" 
   + "for (const t of ['mousedown', 'pointerdown', 'mouseup', 'contextmenu', 'click']) "
   + "document.addEventListener(t, (e) => parent.ancFrame(e.type, e), true);"
   + "document.addEventListener('mousemove', (e) => parent.ancFrame('move', e), true);</scr" + "ipt></body>";
-const block = () => { const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad'; return d; };
+// Where ask-insert-top puts its block: at the top of the wrapper with
+// wrap=, else of the body.
+const host = () => document.getElementById('wrap') || document.body;
+const bh = q.get('bh');
+const block = () => {
+  const d = document.createElement('div'); d.id = 'ad'; d.className = 'blk'; d.textContent = 'ad';
+  if (bh) d.style.height = bh + 'px';
+  return d;
+};
 const change = () => {
   if (mode === 'hover-insert' || mode === 'ask-insert') document.getElementById('slot').appendChild(block());
   else if (mode === 'ask-resize') document.getElementById('banner').style.height = '350px';
   else if (mode === 'ask-below') document.getElementById('after').appendChild(block());
   else if (mode === 'ask-insert-in') document.getElementById('pslot').appendChild(block());
+  else if (mode === 'ask-tick') {
+    document.getElementById('pslot').appendChild(block());
+    panel().lastElementChild.remove();
+  }
   else if (mode === 'ask-swap') {
     const a = document.createElement('a');
     a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
@@ -940,6 +1029,46 @@ const change = () => {
     a.appendChild(b);
   } else if (mode === 'ask-pagescroll') {
     window.scrollBy({ top: 300, left: 0, behavior: 'instant' });
+  } else if (mode === 'ask-insert-top') {
+    host().insertBefore(block(), host().firstChild);
+  } else if (mode === 'ask-insert-into-view') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    btn().scrollIntoView({ block: 'start' });
+  } else if (mode === 'ask-insert-top-class') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    document.body.classList.add('changed');
+  } else if (mode === 'ask-insert-top-style') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    document.body.style.paddingTop = '1px';
+  } else if (mode === 'ask-swap-fake') {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
+    btn().replaceWith(a);
+    for (const t of ['mouseover', 'mousemove']) {
+      a.dispatchEvent(new MouseEvent(t, { bubbles: true, screenX: 1, screenY: 1, clientX: 900, clientY: 310 }));
+    }
+  } else if (mode === 'ask-insert-twice') {
+    document.body.insertBefore(block(), document.body.firstChild);
+    frames(() => {
+      report('settled', { what: 'first' });
+      hold('act2').then(() => {
+        document.body.insertBefore(block(), document.body.firstChild);
+        frames(() => report('settled', { what: mode }));
+      });
+    });
+    return;
+  } else if (mode === 'ask-swap-insert') {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '/report/anc-nav?run=' + encodeURIComponent(run); a.textContent = 'ad';
+    btn().replaceWith(a);
+    frames(() => {
+      report('settled', { what: 'swap' });
+      hold('act2').then(() => {
+        document.getElementById('slot').appendChild(block());
+        frames(() => report('settled', { what: mode }));
+      });
+    });
+    return;
   } else if (mode === 'ask-grow') {
     const banner = document.getElementById('banner');
     banner.style.transition = 'height 0.3s linear';
@@ -969,7 +1098,8 @@ const probe = () => {
   const fw = F.gopn(f.contentWindow);
   f.remove();
   const d = dom();
-  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0 : 1;
+  const added = (mode === 'ask-resize' || mode === 'wheel' || mode === 'ask-none') ? 0
+    : mode === 'ask-insert-twice' ? 2 : 1;
   const want = { elements: built.elements + added, html: built.html, body: built.body,
     button: built.button, sheets: built.sheets, adopted: built.adopted };
   const seen = {
@@ -997,6 +1127,49 @@ if (location.pathname === '/anchor-frame') {
 }
 on(document, 'DOMContentLoaded', () => {
   built = dom();
+  // down=<N>: a spacer at the top; the page scrolls past it at load.
+  if (down) {
+    const d = document.createElement('div');
+    d.id = 'down';
+    d.style.height = down + 'px';
+    document.body.insertBefore(d, document.body.firstChild);
+  }
+  // kind=<k>: #b is something other than a button.
+  const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const kinds = { link: '<a id="b" href="NAV">link</a>',
+    inlink: '<a href="NAV" style="display: block"><span id="b">in a link</span></a>',
+    input: '<input id="b">', select: '<select id="b"><option>one</option></select>',
+    textarea: '<textarea id="b"></textarea>', label: '<label id="b">label</label>',
+    summary: '<details open><summary id="b">summary</summary></details>',
+    details: '<details id="b" open style="padding-top: 40px">details</details>',
+    img: '<img id="b" alt="" src="' + gif + '">', video: '<video id="b"></video>',
+    audio: '<audio id="b" controls></audio>', canvas: '<canvas id="b"></canvas>', svg: '<svg id="b"></svg>',
+    role: '<div id="b" role="button">role button</div>', tabindex: '<div id="b" tabindex="0">tabindex</div>',
+    onclick: '<div id="b" onclick="void 0">onclick</div>', editable: '<div id="b" contenteditable="true">editable</div>',
+    p: '<p id="b">a paragraph</p>', aname: '<a id="b">an a without href</a>',
+    margin: '<div id="b" style="width: 10px"></div>' };
+  if (kinds[kind]) {
+    const t = document.createElement('template');
+    t.innerHTML = kinds[kind].replace('NAV', '/report/anc-nav?run=' + encodeURIComponent(run));
+    btn().replaceWith(t.content);
+  }
+  // wrap=<w>: everything in the body goes into a wrapper (#wrap) whose
+  // overflow clips but can't be scrolled by the user: hidden (overflow:
+  // hidden), x-hidden (overflow-x: hidden, which makes its overflow-y
+  // auto, with nothing to scroll), clip (overflow: clip).
+  const wraps = { hidden: 'overflow: hidden', 'x-hidden': 'overflow-x: hidden', clip: 'overflow: clip' };
+  if (wraps[wrap]) {
+    const w = document.createElement('div');
+    w.id = 'wrap';
+    w.style.cssText = wraps[wrap];
+    while (document.body.firstChild) w.appendChild(document.body.firstChild);
+    document.body.appendChild(w);
+  }
+  if (down || kinds[kind] || wraps[wrap]) built = dom();
+  // kind=margin: the pointer's spot is on the body itself.
+  if (kind === 'margin') on(document, 'mouseover', (e) => {
+    if (e.target === document.body || e.target === document.documentElement) over(e.clientX, e.clientY);
+  });
   if (mode === 'type') {
     // A field in the button's place; the first letter typed into it shows
     // a suggestion (#sugg) over it, under the still pointer.
@@ -1017,6 +1190,25 @@ on(document, 'DOMContentLoaded', () => {
   // wide=1 (the panel page): the panel's content is 3000 px wide and its
   // overflow-x hidden, so a sideways wheel turn can't scroll it, though
   // its overflow-y is auto and it has room sideways.
+  // The panel page's box (review round 4): box=hidden (overflow: hidden)
+  // or scroll (overflow-y: scroll) instead of overflow auto; fill=<px>, the
+  // height of the space below the button, inside the panel (2000); ptop=<px>,
+  // a space that tall at the panel's top, above #pslot, and at load the
+  // panel scrolled down by as much, so #b is where it is without it.
+  const boxes = { hidden: 'overflow: hidden', scroll: 'overflow-y: scroll' };
+  const ptop = Number(q.get('ptop') || 0);
+  if (panel() && (boxes[q.get('box')] || q.get('fill') !== null || ptop || q.get('pfirst'))) {
+    if (q.get('pfirst')) document.body.insertBefore(panel(), document.body.firstChild);
+    if (boxes[q.get('box')]) panel().style.cssText = boxes[q.get('box')];
+    if (q.get('fill') !== null) panel().lastElementChild.style.height = q.get('fill') + 'px';
+    if (ptop) {
+      const d = document.createElement('div');
+      d.id = 'ptop';
+      d.style.height = ptop + 'px';
+      panel().insertBefore(d, panel().firstChild);
+    }
+    built = dom();
+  }
   if (q.get('wide') && panel()) {
     panel().style.overflowX = 'hidden';
     const w = document.createElement('div');
@@ -1066,6 +1258,7 @@ const follow = (e, sent) => {
   const a = e.target.closest && e.target.closest('a[href]');
   if (!a) return;
   e.preventDefault();
+  if (kind) return;
   sent.then(() => { window.top.location.href = a.href; });
 };
 // A form is submitted the same way: once the click's report is sent.
@@ -1084,6 +1277,8 @@ on(window, 'keyup', () => report('keyup'), true);
 on(window, 'wheel', () => report('wheel'), true);
 on(window, 'scrollend', () => report('scrollend', { n: scrolls }));
 on(window, 'load', () => {
+  if (scrollAt) F.scrollTo({ top: scrollAt, left: 0, behavior: 'instant' });
+  if (panel() && q.get('ptop')) stSet.call(panel(), Number(q.get('ptop')));
   report('ready');
   if (mode.startsWith('ask-')) hold('act').then(change);
   if (mode === 'wheel' || mode === 'keys') hold('measure').then(() => frames(() => {
@@ -1105,7 +1300,7 @@ body { height: 5000px; background: #fff; font: 16px sans-serif; }
 .stripe { height: 100px; }
 </style>
 """
-ANCHOR_TOP = """<body><div style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
+ANCHOR_TOP = """<body><div id="lead" style="height: 150px"></div><div id="banner">banner</div><div id="slot"></div>"""
 # The rest of the page: 40 stripes 100 px tall (#s0..#s39), so that a
 # scroll puts a different element under the pointer.
 ANCHOR_REST = ("""<div id="after"></div>
@@ -1121,6 +1316,270 @@ PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="p
                           '<button id="b">button</button><div style="height: 2000px"></div></div>' + ANCHOR_REST)
 PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
                           + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
+
+
+# M5 T3, review round 2: three more pages of the anchoring's.
+# /anchor-scroll?run=<run>&how=smooth|key&mut=0|1: 400 lines 50 px tall,
+# scrolled to 500 at load (anc-ready, with sy and the viewport's h). On
+# the release of /hold/<run>-act, with mut=1 the text of the first line
+# (above the view; its height doesn't change) changes at every frame;
+# with how=smooth the page then scrolls itself smoothly to 4000; with
+# how=key the harness presses Page Down. anc-go when it has started, and
+# anc-end, with sy, at the first scrollend after it.
+PAGES["/anchor-scroll"] = """<!doctype html><title>anchor scroll</title>
+<style>html, body { margin: 0; } body { font: 16px sans-serif; } p { margin: 0; height: 50px; }</style>
+<body><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '', how = q.get('how') || 'smooth';
+const mut = q.get('mut') === '1';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run, sy: scrollY }, o || {})),
+  { keepalive: true }).catch(() => {});
+for (let i = 0; i < 400; i++) { const p = document.createElement('p'); p.textContent = 'line ' + i; document.body.appendChild(p); }
+const tick = document.body.firstChild.firstChild;
+let going = false;
+const spin = () => { if (!going) return; tick.data = 'line 0 ' + performance.now(); F.raf(spin); };
+addEventListener('scrollend', () => { if (!going) return; going = false; report('end'); });
+addEventListener('load', () => {
+  scrollTo({ top: 500, left: 0, behavior: 'instant' });
+  F.raf(() => F.raf(() => {
+    report('ready', { h: innerHeight });
+    F.fetch('/hold/' + run + '-act').then(() => {
+      going = true;
+      if (mut) spin();
+      if (how === 'smooth') scrollTo({ top: 4000, left: 0, behavior: 'smooth' });
+      report('go');
+    });
+  }));
+});
+})();
+</script>"""
+
+# /anchor-long?run=<run>&n=<N>: N paragraphs 20 px tall, scrolled near
+# the bottom at load (anc-ready). On the release of /hold/<run>-act, five
+# times, a frame apart: a paragraph goes in at the very top of the body
+# (above the view), the page has the engine lay the page out at once
+# (offsetHeight), and the page's own MutationObserver, made after the
+# browser's script's (at the start of the document), and so called after
+# it, takes the time since that layout: what the browser's script spent
+# on the change (its adjustment, and choosing and measuring the anchor
+# again), with the layout, which any anchoring needs, timed apart.
+# anc-timed with max and mean of each (ms; the engine's clock has 1 ms
+# steps), and sy before and after.
+PAGES["/anchor-long"] = """<!doctype html><title>anchor long</title>
+<style>html, body { margin: 0; } body { font: 16px sans-serif; } p { margin: 0; height: 20px; }</style>
+<body><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '', n = Number(q.get('n') || 10000);
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run, sy: scrollY }, o || {})),
+  { keepalive: true }).catch(() => {});
+const f = document.createDocumentFragment();
+for (let i = 0; i < n; i++) { const p = document.createElement('p'); p.textContent = 'paragraph ' + i; f.appendChild(p); }
+document.body.appendChild(f);
+const frames = () => new Promise((r) => F.raf(() => F.raf(r)));
+const layouts = [];
+const once = () => new Promise((res) => {
+  let t1 = 0;
+  const mo = new MutationObserver(() => { mo.disconnect(); res(performance.now() - t1); });
+  mo.observe(document.body, { childList: true });
+  const p = document.createElement('p');
+  p.textContent = 'inserted';
+  const t0 = performance.now();
+  document.body.insertBefore(p, document.body.firstChild);
+  void document.body.offsetHeight;
+  t1 = performance.now();
+  layouts.push(t1 - t0);
+});
+addEventListener('load', async () => {
+  scrollTo({ top: document.documentElement.scrollHeight - innerHeight - 200, left: 0, behavior: 'instant' });
+  await frames();
+  report('ready');
+  await F.fetch('/hold/' + run + '-act');
+  const sy0 = scrollY, times = [];
+  for (let i = 0; i < 5; i++) { times.push(await once()); await frames(); }
+  const mean = (a) => (a.reduce((x, y) => x + y, 0) / a.length).toFixed(2);
+  report('timed', { max: Math.max(...times).toFixed(2), mean: mean(times), sy0, times: times.map((t) => t.toFixed(2)).join(','),
+    lmax: Math.max(...layouts).toFixed(2), lmean: mean(layouts) });
+});
+})();
+</script>"""
+
+# /anchor-reopen?run=<run>&how=dom|plain: a button at 800..1000 x
+# 260..360 (under the anchoring's spot, 900, 310). On the release of
+# /hold/<run>-act the page rewrites itself with document.open(), building
+# the new document either with DOM calls (dom) or with document.write()
+# of markup with no script in it (plain), and never calls
+# document.close(). (The review of M5 T3 found that WebKitGTK then runs
+# no fresh copy of the browser's script for the DOM-built document; with
+# document.close(), or with a script in the markup, it does.) Then
+# anc-rebuilt. The new
+# button's first mouseover is anc-over, each mousemove on it anc-pmove
+# (px). On the release of act2 the new button is replaced by a link of the
+# same size in the same place (#swap), under the still pointer, anc-settled
+# two frames later. A press on the link is counted, and a click on it is
+# anc-click (n, downs, pdowns, ups, ctx, cx) and is not followed. All the
+# page's listeners are on the new elements, since the rewrite takes those
+# on the window and the document away; with listen=1 (Q37), except the
+# page's own capture listeners on the window, added at once after
+# document.open(), before anything else can be: they count the presses,
+# releases, context menus and clicks the window sees (w*), and anc-click
+# also has those counts (wdowns, wpdowns, wups, wctx, wclicks).
+PAGES["/anchor-reopen"] = """<!doctype html><title>anchor reopen</title>
+<body style="margin: 0; height: 3000px"><button id="b" style="position: absolute; top: 260px; left: 800px; width: 200px;
+  height: 100px; margin: 0">button</button><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '', how = q.get('how') || 'dom';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
+const css = 'position: absolute; top: 260px; left: 800px; width: 200px; height: 100px; margin: 0; display: block';
+let downs = 0, pdowns = 0, ups = 0, ctx = 0, clicks = 0;
+const w = { wdowns: 0, wpdowns: 0, wups: 0, wctx: 0, wclicks: 0 };
+const build = () => {
+  document.open();
+  if (q.get('listen')) {
+    for (const [t, k] of [['mousedown', 'wdowns'], ['pointerdown', 'wpdowns'], ['mouseup', 'wups'],
+      ['contextmenu', 'wctx'], ['click', 'wclicks']]) window.addEventListener(t, () => { w[k]++; }, true);
+  }
+  if (how === 'dom') {
+    const html = document.createElement('html');
+    document.appendChild(html);
+    const body = document.createElement('body');
+    body.style.cssText = 'margin: 0; height: 3000px';
+    html.appendChild(body);
+    const b = document.createElement('button');
+    b.id = 'b'; b.textContent = 'button'; b.style.cssText = css;
+    body.appendChild(b);
+  } else {
+    document.write('<!doctype html><body style="margin: 0; height: 3000px"><button id="b" style="' + css + '">button</button></body>');
+  }
+  const b = document.getElementById('b');
+  let overs = 0;
+  b.addEventListener('mouseover', (e) => { if (!overs++) report('over', { cx: e.clientX, cy: e.clientY }); });
+  b.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX }));
+  report('rebuilt');
+  hold('act2').then(() => {
+    const a = document.createElement('a');
+    a.id = 'swap'; a.href = '#'; a.textContent = 'ad'; a.style.cssText = css;
+    a.addEventListener('mousedown', () => downs++);
+    a.addEventListener('pointerdown', () => pdowns++);
+    a.addEventListener('mouseup', () => ups++);
+    a.addEventListener('contextmenu', (e) => { ctx++; e.preventDefault(); });
+    a.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX }));
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      report('click', Object.assign({ n: ++clicks, downs, pdowns, ups, ctx, cx: e.clientX }, w));
+    });
+    b.replaceWith(a);
+    F.raf(() => F.raf(() => report('settled')));
+  });
+};
+addEventListener('load', () => { report('ready'); hold('act').then(build); });
+})();
+</script>"""
+
+
+# /anchor-inframe?run=<run>&nest=0|1 (M5 T3 round 5, after the reviewer's
+# probe of Q37): the pointer rests inside a frame, and the document around
+# it puts a link over the pointer's spot (not over where the pointer came
+# into the frame). The top page is one frame (#f, 1200 x 600 at 0, 0);
+# with nest=1 that frame's document is itself one frame (#g, the same size
+# at 0, 0), so the pointer rests in a frame in a frame, and the link goes
+# into the middle document. The innermost document reports every
+# mousemove as anc-fmove (fx: clientX, which is the top page's too) and
+# every click on it as anc-fclick. On the release of /hold/<run>-act the
+# document around the innermost one adds the link (850..950 x 260..360,
+# above everything); anc-settled two frames later. A press on the link is
+# counted, its context menu cancelled, and a click on it is anc-click (n,
+# downs, ups, ctx, cx) and is not followed.
+INFRAME_LEAF = ("<body style='margin:0;height:600px;background:#eef'><script>"
+                "const run = new URLSearchParams(top.location.search).get('run');"
+                "const rep = (w, o) => fetch('/report/anc-' + w + '?' + new URLSearchParams(Object.assign({ run }, o || {})),"
+                " { keepalive: true });"
+                "let fclicks = 0;"
+                "addEventListener('mousemove', (e) => rep('fmove', { fx: e.clientX }));"
+                "addEventListener('click', (e) => rep('fclick', { n: ++fclicks, cx: e.clientX }));"
+                "</scr' + 'ipt></body>")
+INFRAME_AROUND = """<script>
+(() => {
+const run = new URLSearchParams(top.location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+let downs = 0, ups = 0, ctx = 0, clicks = 0;
+top.ancAct = () => {
+  const a = document.createElement('a');
+  a.href = '#'; a.textContent = 'ad';
+  a.style.cssText = 'position: absolute; top: 260px; left: 850px; width: 100px; height: 100px; z-index: 5; background: red; display: block';
+  a.addEventListener('mousedown', () => downs++);
+  a.addEventListener('mouseup', () => ups++);
+  a.addEventListener('contextmenu', (e) => { ctx++; e.preventDefault(); });
+  a.addEventListener('click', (e) => { e.preventDefault(); report('click', { n: ++clicks, downs, ups, ctx, cx: e.clientX }); });
+  document.body.appendChild(a);
+  requestAnimationFrame(() => requestAnimationFrame(() => report('settled')));
+};
+})();
+</script>"""
+def inframe_frame(doc, fid):
+    return (f'<iframe id="{fid}" style="position: absolute; top: 0; left: 0; width: 1200px; height: 600px; border: 0" '
+            'srcdoc="' + doc.replace('&', '&amp;').replace('"', '&quot;') + '"></iframe>')
+INFRAME_TOP = """<!doctype html><title>anchor inframe</title><body style="margin: 0; height: 3000px">FRAME<script>
+(() => {
+const run = new URLSearchParams(location.search).get('run') || '';
+const report = (what, o) => fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => fetch('/hold/' + run + '-' + name).then((r) => r.text());
+addEventListener('load', () => { report('ready'); hold('act').then(() => window.ancAct()); });
+})();
+</script>"""
+_leaf = INFRAME_LEAF.replace("</scr' + 'ipt>", "</script>")
+PAGES["/anchor-inframe"] = INFRAME_TOP.replace("FRAME", inframe_frame(_leaf, "f")) + INFRAME_AROUND
+PAGES["/anchor-inframe-nest"] = INFRAME_TOP.replace("FRAME", inframe_frame(
+    "<body style='margin:0;height:600px'>" + inframe_frame(_leaf, "g") + INFRAME_AROUND + "</body>", "f"))
+
+
+# /anchor-grab?run=<run> (M5 T3 round 6, after the reviewer's probe): once
+# loaded, the page rewrites itself with document.open() (built with DOM
+# calls, left open), adding its own capture listeners on the window
+# first: mousedown, mouseup, click and contextmenu each count into w (d,
+# u, c, x) and report anc-w with the counts (a context menu cancelled);
+# every mousemove is anc-pmove (px, py). It builds a select (#s, 100..300
+# x 260..360) and a button (#b, 800..1000 x 260..360); then anc-ready. On
+# the release of /hold/<run>-act the button is replaced by a link of the
+# same size (#swap, not followed), anc-settled two frames later.
+PAGES["/anchor-grab"] = """<!doctype html><title>anchor grab</title><body></body><script>
+(() => {
+const q = new URLSearchParams(location.search), run = q.get('run') || '';
+const F = { fetch: window.fetch.bind(window), raf: window.requestAnimationFrame.bind(window) };
+const report = (what, o) => F.fetch('/report/anc-' + what + '?' + new URLSearchParams(Object.assign({ run }, o || {})),
+  { keepalive: true }).catch(() => {});
+const hold = (name) => F.fetch('/hold/' + run + '-' + name).then((r) => r.text());
+const w = { d: 0, u: 0, c: 0, x: 0 };
+const css = 'position: absolute; top: 260px; left: 800px; width: 200px; height: 100px; margin: 0; display: block';
+addEventListener('load', () => setTimeout(() => {
+  document.open();
+  for (const [t, k] of [['mousedown', 'd'], ['mouseup', 'u'], ['click', 'c'], ['contextmenu', 'x']]) {
+    window.addEventListener(t, (e) => { w[k]++; if (t === 'contextmenu') e.preventDefault(); report('w', w); }, true);
+  }
+  window.addEventListener('mousemove', (e) => report('pmove', { px: e.clientX, py: e.clientY }), true);
+  const html = document.createElement('html'); document.appendChild(html);
+  const body = document.createElement('body'); body.style.cssText = 'margin: 0; height: 3000px'; html.appendChild(body);
+  const s = document.createElement('select'); s.id = 's';
+  s.style.cssText = 'position: absolute; top: 260px; left: 100px; width: 200px; height: 100px';
+  for (const t of ['one', 'two', 'three']) { const o = document.createElement('option'); o.textContent = t; s.appendChild(o); }
+  body.appendChild(s);
+  const b = document.createElement('button'); b.id = 'b'; b.textContent = 'button'; b.style.cssText = css; body.appendChild(b);
+  report('ready');
+  hold('act').then(() => {
+    const a = document.createElement('a'); a.id = 'swap'; a.href = '#'; a.textContent = 'ad'; a.style.cssText = css;
+    a.addEventListener('click', (e) => e.preventDefault());
+    b.replaceWith(a);
+    F.raf(() => F.raf(() => report('settled')));
+  });
+}, 0));
+})();
+</script>"""
 
 
 # The anchoring simulation (M4 T15, round 4): /anchor-sim?run=<run>. The
@@ -1171,7 +1630,8 @@ const env = () => {
   win.top = win;
   let at = null;
   const doc = { documentElement: html, body, scrollingElement: { scrollHeight: 5000, scrollWidth: 1200 },
-    createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at };
+    createElement: () => ({ showPicker() { throw new Error('no activation'); } }), elementFromPoint: () => at,
+    elementsFromPoint: () => (at ? [at, body, html] : [body, html]), addEventListener() {} };
   const style = (el) => ({ overflowY: el.style.overflowY || 'visible', overflowX: el.style.overflowX || 'visible' });
   class Observer { observe() {} unobserve() {} }
   new Function('window', 'document', 'getComputedStyle', 'Element', 'HTMLIFrameElement', 'HTMLFrameElement',

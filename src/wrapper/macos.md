@@ -319,6 +319,17 @@ pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
 }
 ```
 
+## The guard at the widget
+
+Not built on macOS yet (`wrapper/mod.md`, "The guard at the widget",
+Q37): no handler is registered, so the script's messages go nowhere and
+only its own guard runs, as before. The design, and what to check on a
+Mac, are in the Mac list (M5, "T3 Q37").
+
+```rust
+pub fn guard_presses(_view: &WebView) {}
+```
+
 ## Keeping the focus
 
 Not done on macOS: `set_focusable` does nothing. Whether a `WKWebView` may

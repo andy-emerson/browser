@@ -2366,6 +2366,7 @@ dependencies = [
  "filedescriptor",
  "gtk",
  "idna",
+ "javascriptcore-rs",
  "libc",
  "memchr",
  "objc2",

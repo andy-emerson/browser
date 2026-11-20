@@ -773,8 +773,11 @@ do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, with the address that failed (so a test
 can tell which load it was, since WebKit's loads overlap), and ends the mark of the user's navigation
 that failed, by that address, in the navigator (`ViewNavigator::failed`, `ui.md`). The platform also gives the view the anchoring
-script, in an isolated world (below). Last, clicks on the view are
-reported.
+script, in an isolated world (below). Then clicks on the view are
+reported, and last the platform holds back the presses the click guard
+stops (below, "The guard at the widget"): last, because a press it holds
+back goes to no handler connected after it, and the browser's own (the
+click's report, which moves the focus to the view) should still see it.
 
 ```rust
 pub fn build_content_view(
@@ -812,6 +815,7 @@ pub fn build_content_view(
         },
     )?;
     report_clicks(&view, to);
+    crate::wrapper::guard_presses(&view);
     Ok(view)
 }
 ```
@@ -1055,23 +1059,43 @@ fn allowed(to: &ViewSender, url: String) -> bool {
 ### Keeping what's under the pointer still
 
 Pages that load in parts move what the user is about to click, sometimes
-on purpose, so that the click lands on an ad. WebKit's own scroll
-anchoring is experimental, private on macOS, and anchors to what WebKit
-picks rather than to the pointer, so the browser does it itself (D127,
-refined by D132: if the mouse isn't moving, neither is the thing it's on).
-While the pointer is over anything on a page, clickable or not, content
-added or resized above it scrolls the page by the same amount, and the
-thing stays where it was on screen. Inside a scrolling panel it stays
-still whichever changed: content changing above it inside the panel
-scrolls the panel, and content changing above the panel scrolls the page.
-An embedded frame is one thing on its page, so the frame stays still.
-Content below moves nothing, and the user's own scrolling is left alone.
-And a click lands only on what was under the pointer when it last moved
-(D135): if the page removed, replaced or wrapped that thing under a still
-pointer (a button swapped for an ad, with nothing moving), the click is
-ignored, and any movement of the pointer learns what is under it again,
-as does the user's own scrolling (D140). A legitimate change costs at most
-one more click.
+on purpose, so that the click lands on an ad, and move what the user is
+reading. The browser keeps both still itself, with one script of its own
+and two anchors (D127, D132, and the Human's ruling of 2026-11-19, which
+replaces D158's reliance on the engine's own scroll anchoring): the
+script doesn't ask whether the engine anchors on its own (WebKitGTK has
+it only as an experimental feature, off by default; WKWebView doesn't).
+
+- **Pointer anchoring.** While the pointer rests on something clickable,
+  the thing under it stays still: content added or resized above it
+  scrolls the page by the same amount. Clickable, as the Human ruled it
+  for now: interactive elements (`a[href]`, `button`, `input`, `select`,
+  `textarea`, `label`, `summary`, `details`); media and embedded content
+  (`img`, `video`, `audio`, `canvas`, `svg`, `iframe`, `object`, `embed`);
+  and elements made interactive (a `role`, a `tabindex`, an `onclick`
+  attribute, `contenteditable`). Something inside a clickable element
+  counts as it, since the element is found with `closest()`: a span in a
+  link is the link. Inside a scrolling panel the thing stays still
+  whichever changed: content changing above it inside the panel scrolls
+  the panel, and content changing above the panel scrolls the page
+  (D132; which boxes count, below). An embedded frame is one thing on its page, so the frame stays still.
+- **Our own scroll anchoring.** Otherwise (the pointer on plain text, on
+  the page's margin, or off the page), the element being read stays
+  still, chosen as the CSS scroll-anchoring spec chooses its anchor node
+  (https://drafts.csswg.org/css-scroll-anchoring/): none while the page
+  is at its top; else the field being typed in, if it is in view; else
+  the deepest element at the top of the view that isn't excluded
+  (`display: none`, which the `hidden` attribute gives; `position: fixed`
+  or `sticky`; `overflow-anchor: none`). When content above it changes
+  size, the page scrolls by exactly as far as it moved.
+
+Content below the anchor moves nothing, and the user's own scrolling is
+left alone. And a click lands only on what was under the pointer when it
+last moved (D135): if the page removed, replaced or wrapped that thing
+under a still pointer (a button swapped for an ad, with nothing moving),
+the click is ignored, and any movement of the pointer learns what is
+under it again, as does the user's own scrolling (D140). A legitimate
+change costs at most one more click.
 
 It is done by a small script of the browser's,
 `assets/content/anchoring.js`, which every content view runs in every
@@ -1082,51 +1106,227 @@ WebKitGTK script world, on macOS a named `WKContentWorld`. The two worlds
 share the DOM, and nothing else: the page's scripts can't see the
 script's names, and anything the page puts on `window` or on the DOM's
 prototypes (its own wrappers of `getBoundingClientRect` or `scrollBy`, say)
-isn't what the script calls. The script has no message handler and sends
-nothing to the browser; it only reads the page's layout, scrolls it, and
-stops pointer events. This is the one exception to D7's "nothing of ours
-in a web page", and the reason it is narrow.
+isn't what the script calls. It reads the page's layout, scrolls it, and
+stops pointer events; its one message to the browser is the click guard's
+(below), through a handler that exists only in its own world. This is the
+one exception to D7's "nothing of ours in a web page", and the reason it
+is narrow.
 
-Every listener of the script's is on the window, in the capture phase, so
-it runs before any listener of the page's. A page that rewrites itself
-with `document.open()` takes those listeners away, and WebKit then runs the
-script afresh for the rewritten document, so the script needs nothing of
-its own for it (the anchoring scenario's runs after `document.open()` show
-it; a copy that put its listeners back as well made two copies anchor,
-scrolling twice as far).
+Every listener of the script's is in the capture phase, on the window
+(and one on the document), so it runs before any listener of the page's,
+and each acts only on the engine's own events (`isTrusted`), never on one
+the page made with `dispatchEvent`: a page can't point the guard at an ad
+with a made-up `mousemove`. A page that rewrites itself with
+`document.open()` takes those listeners away. WebKitGTK then runs the
+script afresh for the rewritten document when markup is written into it
+or the document is closed, but not when the page builds it with DOM calls
+and leaves it open (the review of M5 T3 found the guard gone then; what
+WKWebView does is unchecked). So each copy also watches the
+document's own children (a `MutationObserver`): when the document is
+emptied, it puts its listeners back (adding one that is still there does
+nothing) and starts again as a fresh copy would, with nothing under the
+pointer. Each copy leaves its own mark on its world's window, which the
+rewrite keeps and the page can't see: a fresh copy finds it and knows the
+document was rewritten under the pointer, and the old copy, finding the
+mark no longer its own, does nothing more, so nothing is guarded or
+anchored twice (a copy that kept on beside the fresh one made two copies
+anchor, scrolling twice as far).
+
+### The guard at the widget
+
+The page can still see a press before the script's guard does (Q37; the
+Human, 2026-11-19: the guard may leave the one script). A target's
+listeners run in the order they were added, whatever world added them,
+so a page that calls `document.open()` (which takes the script's
+listeners away) and at once adds its own on the window has its own run
+first, before the script can put its back: the review of M5 T3 found that
+page's listener saw the still click. Nothing in the page can be first:
+the isolated world doesn't keep its listeners through `document.open()`,
+WebKitGTK runs no fresh copy of the script for a document built with DOM
+calls, and no synchronous event (no mutation event) reaches the script's
+world during `document.open()` (probed in WebKitGTK 2.4x). So the
+browser holds the press back before the engine sees it:
+
+- Each copy of the script (each document, in each frame) tells the
+  browser, through a script message handler registered in the script's
+  world only (`untitledGuard`), whether a press at the still pointer
+  would be stopped there now: the pointer is over that document, or in a
+  frame of it, and the element there, or the links and buttons around
+  it, is not the one learned. For a frame the element is the frame's,
+  and the place is where the pointer came into the frame, since the
+  document around a frame hears none of the moves in it: so it tells
+  only of a change at that place (the frame replaced, or moved from
+  there), not of one elsewhere in the frame's area (a link put over the
+  pointer's spot further in), which the frame's own copy can't see
+  either. A copy that knows only the place (one the pointer has just come
+  into) says nothing. It says so each time that can have changed: after
+  any change to the document (once the anchoring has held what it holds),
+  any scroll, a transition's or an animation's end, a resource's load,
+  and any move. A copy whose document is rewritten says 1 for the rewrite
+  if the pointer was there, whether it goes on or the engine runs a fresh
+  copy for the new document. Each message is sent only when it differs
+  from what the copy said last, and again after every move.
+- A 1 carries the place on the screen where the copy last learned the
+  pointer, unless the pointer is in a frame (whose moves the copy
+  doesn't hear): the browser disregards a 1 for a place the pointer has
+  left, since it was sent before the copy saw the move.
+- The browser holds back every press while any copy's last word is 1;
+  the extra presses of a double or triple click and the release follow
+  their click's press, so the engine gets a press and its release
+  together or neither. It forgets every copy's word at every move of the
+  pointer to a new place (D135: any movement re-learns; the pointer
+  leaving or coming into the view counts, at another place than the last
+  seen, whatever made the crossing, a grab's included; the view moved or
+  shown under a still pointer, at the same place, doesn't), and at every
+  new page (its start and its commit).
+- At a press the engine first updates what is under the pointer, and the
+  documents there get its boundary events at the still pointer's place;
+  a press held back never reaches it, so the browser gives the engine a
+  move to the press's place instead: what is under the pointer is
+  updated as at the press, and nothing is pressed. The page sees that
+  move: a `mousemove` at the press's place, which a press that reached
+  the engine wouldn't have given it; its movement is 0 unless the
+  engine's last motion was elsewhere (after a grab it carries the jump).
+  It never makes the browser forget what the copies said.
+- The script's own guard is unchanged, and still learns only the place
+  from a document's first event after the pointer was away (below): it
+  is what stops a still click where no copy told the browser (the link
+  put over the pointer's spot in a frame's area, above; a frame moved
+  under the pointer while it rests in another frame; a whole view shown
+  under a still pointer), and what happens between a change and its
+  message. Only a page that also has its own listeners first
+  (`document.open()`, above) can see a still click on those paths.
+  Where the browser holds nothing back (no handler: macOS for now), the
+  script's guard is all there is.
+
+A change and its message are one hop apart: the script sends it from the
+engine's callback for the change, before the engine draws the change;
+that the browser has it before the frame that shows the change is
+on screen is not checked.
 
 How the anchoring works, all of it on the engine's own callbacks, with no
 clock:
 
-- When the pointer reaches an element (`mouseover`), the script holds that
-  element, whatever it is (an `iframe` element included), and takes its
-  places: one for each scrolling element around it (an element whose
-  `overflow-y` lets it scroll: `auto`, `scroll`, `hidden` or `overlay`),
-  innermost first, and one for the page. Each place is where the element,
-  or the next scrolling element out that holds it, sits in that scroller's
-  content: its top less the scroller's, plus the scroller's own scroll
-  (for the page, its top in the viewport plus the window's scroll). A
-  scroll doesn't change that; a change of layout above it, inside that
-  scroller, does.
-- After any change to the page (a `MutationObserver` on the whole document,
-  called as soon as the script that made the change has finished, and so
-  before the engine draws the change), after any change of size of an
-  element before the held one (a `ResizeObserver` on every earlier sibling
-  of the element and of each of its ancestors, called after the engine
-  lays out and before it draws: a CSS transition or animation, a web font,
-  an image or video taking its size, none of which changes the DOM), and
-  after any resource of the page finishes loading, each scroller,
-  innermost first, is scrolled by as much as its place moved, and the
-  places are taken again. So a change inside a panel scrolls the panel,
-  and one above the panel scrolls the page. A change made in the page's
-  own `mouseover` of the element is caught the same way, since the places
-  were taken before the page's listener ran. The `ResizeObserver` watches
-  only what it hasn't yet, so its first call for each element, which it
-  always makes, comes once.
-- After any scroll, the page's or an element's, the places are taken
-  again, so no scroll is undone by the next change. When the pointer
-  leaves the page, or the held element is no longer in the page, nothing
-  is held.
+- One record, the click guard's: the point where the pointer stopped and
+  the element there (below). In the top-level page, each time it names a
+  new element, the anchor is chosen again. If the element is in
+  something clickable, that is the anchor (pointer anchoring); if the
+  page took the element out, the anchor is found again from the point,
+  whatever is there now, while the guard still holds to the element it
+  learned, so the next click is still stopped until the pointer moves.
+  Otherwise the anchor is the one being read.
+- The one being read is found from the place, not by the spec's walk of
+  the page in document order from its root, which costs as much as the
+  page is long at every scroll and every change (the first build did
+  that, and own-anchoring's long page bounds the cost). The engine's hit
+  test (`elementFromPoint`) just inside the top of the view, in the
+  middle first and further left and right only if nothing is found there,
+  gives the element hit, unless it is excluded or inside something
+  excluded (a fixed header over the view): then the point moves to just
+  below that and the test is made again. If the element holds others (the
+  point fell in a margin between its children), points a little further
+  down find the deepest one inside it. The hit test's cost is the
+  engine's, and in WebKitGTK it grows with the siblings it passes (about
+  0.5 ms on a page of 10,000 paragraphs, 5 ms on 100,000), so the script
+  makes as few as it can.
+- A box inside the page that clips (its `overflow` not `visible`) may
+  hold the anchor by its own scroll. The anchor's places are where it
+  sits in each such box's content (its top less the box's, plus the
+  box's scroll), innermost first, and in the page's (its top in the
+  viewport plus the window's scroll), with each box's height. A scroll
+  doesn't change a place; a change of layout above the anchor, inside
+  that box, does. The box that holds a change is the innermost in which
+  the anchor moved, unless that box is passed through:
+  - For the one being read, as the engines' scroll anchoring does where
+    Chrome and Firefox agree: a scroll container (`overflow` neither
+    `visible` nor `clip` on an axis) scrolled away from its top when the
+    anchor is chosen holds it; any other box, at its top or one that
+    only clips, is passed through, and the page holds what is read in
+    it. Blink examines nested boxes like any other and measures through
+    their scroll, and a scroll container at its top has no anchor
+    (`scroll_anchor.cc`, `Examine`, `RelativeBounds`,
+    `NotifyBeforeLayout`); Gecko descends into a nested scroll container,
+    `overflow: hidden` included, unless it can keep its own anchor
+    (scrolled away from zero), when the box is the page's anchor and
+    holds its content itself (`ScrollAnchorContainer.cpp`,
+    `ExamineAnchorCandidate`, `CanMaintainAnchor`). Chrome then also
+    scrolls the page by the same change, a double jump (measured in
+    Chrome 153: a box scrolled 200 px with 100 px inserted at its top,
+    box and page each scroll 100 px); Firefox doesn't, nor does this.
+    So a fixed-height ticker or card at its top, read at the top of the
+    view, scrolls the page when it changes inside, as in both engines.
+  - For the pointer's, D132, which no engine has: every box whose
+    `overflow` isn't `visible` (`clip` too), decided when the change
+    lands. A box whose height the change changed (its height follows
+    its content: a wrapper that only clips) is passed through, and what
+    is outside it holds the thing. Any other holds it by its own scroll:
+    a panel, or a box with `overflow: hidden`, which a script can scroll;
+    if it can't scroll that far (a fixed-height card or ticker with
+    nothing to scroll), nothing holds it and the page doesn't move, and
+    the click guard stops a still click on what came under the pointer.
+  Round 3 decided both by one rule (whether the user could scroll the
+  box when the anchor was chosen); its review found that rule scrolled
+  the page for a change inside a fixed-height box under the pointer, and
+  for one inside a panel that only then filled up.
+- After any change to the page (a `MutationObserver` on the whole
+  document, called as soon as the script that made the change has
+  finished, and so before the engine draws it), after a change of size of
+  something that can move the anchor (a `ResizeObserver` on the anchor's
+  ancestors and on the 16 siblings nearest before it and before each
+  ancestor, called after the engine lays out and before it draws: a CSS
+  transition, a web font, an image or video taking its size, none of
+  which changes the DOM), and after a resource of the page finishes
+  loading (heard on the document: a resource's `load` never reaches the
+  window), the box that holds the change (or the page) is scrolled by as
+  much as the anchor's place in it moved, and the anchor is chosen and
+  measured again. So one change
+  scrolls once: a second call for it finds nothing moved. Where nothing
+  moved nothing is scrolled, not even by zero: a scroll of zero ends a
+  smooth scroll on its way, the page's own or the user's Page Down, which
+  the review of M5 T3 measured (code review proposal A53, which dropped
+  the test as redundant, doesn't hold).
+- For the one being read, no adjustment while the page is at its top,
+  and none where the spec suppresses it, narrowed to what can be told
+  from a script's change: a change of the inline style of the anchor or
+  of anything around it, up to the page, that changes its position,
+  offsets, margins, padding, size or transform, told from the style's
+  value before the change.
+- After any scroll, the page's or an element's, the anchor is chosen and
+  measured again, so no scroll is undone by the next change; and so once
+  the page's own listeners of its load have run, since the engine sends
+  the event of a scroll only at its next frame, and a page that scrolls
+  itself as it loads may change before then. When the pointer leaves the
+  page, nothing is under it, and the anchor is the one being read.
+
+Simplified from the spec, each because nothing here needs more, and each
+said again where the script does it:
+
+- A box holds what is read in it only when it is around the page's
+  anchor, at the top of the view; the spec gives every scrolled box an
+  anchor of its own, at the top of its own view.
+- The anchor is an element, never a text node, and its box is its border
+  box, not its scrollable overflow. The view is the window's inner size:
+  `scroll-padding` doesn't narrow it, and a scrollbar is counted in it.
+  The page's scroll is taken on the block axis only.
+- The hit test passes by what has `visibility: hidden` or
+  `pointer-events: none`, so neither is ever the anchor. The first
+  candidate found is the one, where the spec would take the first in
+  document order (for points side by side in one column, the same
+  element).
+- Of the spec's priority candidates, only the focused field (the engine's
+  find-in-page match can't be seen from a script); scroll snapping is not
+  taken into account; an absolutely positioned element is never excluded
+  (for the page's own scrolling the spec's rule never applies).
+- Of the suppression triggers, a change made by a class or a style sheet
+  alone isn't seen, nor is an element becoming or ceasing to be
+  absolutely positioned.
+- The anchor is chosen at the last scroll, stop of the pointer or change,
+  not in the layout just before a change as the engine would: a page that
+  scrolls itself at another time than its load and changes before the
+  next frame is measured from the anchor chosen before its scroll (at its
+  top, none).
+- A real adjustment during a smooth scroll ends it, as a scroll of the
+  page's own would.
 
 How the click guard works, by D140's one rule: what the user does (moving
 the pointer, scrolling with the wheel, the trackpad or the keys) just
@@ -1146,19 +1346,18 @@ through.
   `mouseout` with no `relatedTarget`, which also forgets what it had) or
   goes into a frame of it, since it may be moved or put under the pointer
   after the pointer stopped (a frame moved over the thing by CSS, a frame
-  swapped in). A frame starts that way. So does a page the engine runs the
-  script in again after `document.open()`: the script leaves a mark on its
-  world's window, which the rewrite keeps and the page can't see, and
-  finding it means a restart, not a load (the anchoring scenario's run
-  under a never-moving pointer fails without it). A top-level page that
-  has just loaded can't know where the pointer stopped, so its first event
-  stands in for the stop and teaches what it reports.
+  swapped in). A frame starts that way. So does a document rewritten with
+  `document.open()`, whether a fresh copy of the script runs in it or the
+  old one goes on (the anchoring scenario's run under a never-moving
+  pointer fails without it). A top-level page that has just loaded can't
+  know where the pointer stopped, so its first event stands in for the
+  stop and teaches what it reports.
 - With the element the script keeps the links, buttons and forms it is
   in (`a`, `area`, `button`, `input`, `select`, `textarea`, `label`,
   `summary`, `form`, itself among them): a page that wraps it in a new
   link or form changes those.
 - The user's own action that moves things under a still pointer is a
-  scroll they start, a turn: a trusted `wheel` turn, or a scrolling key
+  scroll they start, a turn: a `wheel` turn, or a scrolling key
   (Page Up or Down, the arrows, Home, End, Space; not in a field, nor
   Space on a button), that something it is over can take in its
   direction (a scrolling element whose `overflow-x` or `overflow-y`, by
@@ -1203,19 +1402,17 @@ small move before a click; so does the click right after a quick series
 of wheel turns, since the engine can end one scroll of the series and go
 on with the next turn's after the `scrollend` that ended the user's. A
 turn the page hides from the window without cancelling it, which the
-engine still scrolls, also leaves the click after it waiting for a move. Between the user's turn and
-the first `scroll` after it, a scroll the page makes is taken as the
-user's; so is one the page makes during the user's scroll. And a change
-of an
-element's own link or handlers, with the element and its links, buttons
-and forms the same, still gets the click (the Human to rule).
+engine still scrolls, also leaves the click after it waiting for a move.
+Between the user's turn and the first `scroll` after it, a scroll the
+page makes is taken as the user's; so is one the page makes during the
+user's scroll. And a change of an element's own link or handlers, with
+the element and its links, buttons and forms the same, still gets the
+click (the Human to rule).
 
-What it doesn't do, each left open: an element held when it is removed or
-replaced is let go for anchoring, not followed to what replaced it (D132
-leaves it open; D135's guard covers the click); what moves inside an
-embedded frame's own page is not anchored (D132 leaves it for later); and
-after a scroll the script holds whatever the engine's own pointer events
-next report, nothing more.
+What it doesn't do, each left open: what moves inside an embedded
+frame's own page is not anchored (D132 leaves it for later); and after a
+scroll the script holds whatever the engine's own pointer events next
+report, nothing more.
 
 `tests/no_timers.rs` reads the script, since it is built in with
 `include_bytes!` from this file. The isolated world's name is the same on
