@@ -31,7 +31,10 @@
 //! items of 40px: below the file, `s-native-files` drags every file named by
 //! `SPIKE_FILES` (absolute paths, one per line) at once, in that order, and
 //! `s-native-folder` drags the folder `SPIKE_FOLDER` (default `/tmp`), each
-//! as the first does. The page has two more items under its link: text
+//! as the first does. A fourth, `s-native-file-text` (M5 Q10), drags the
+//! first file's `file://` URI as text only (`text/plain`), as an editor
+//! drags a selection, and prints its end the same way; the window is
+//! 400x160. The page has two more items under its link: text
 //! that is an address, `localhost:8080/red` (`s-address`), and a link to
 //! `http://localhost:8080/bright` (`s-served-link`); and two a page offers
 //! as links (`text/uri-list` and `text/plain`): a `javascript:` URL
@@ -138,7 +141,7 @@ fn native_file_source() -> gtk::Window {
     let win = gtk::Window::new(gtk::WindowType::Toplevel);
     win.set_title("spike-file-source");
     win.set_decorated(false);
-    win.set_default_size(400, 120);
+    win.set_default_size(400, 160);
     win.move_(500, 420);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let items = [
@@ -149,6 +152,7 @@ fn native_file_source() -> gtk::Window {
     for (id, label, uris) in items {
         column.pack_start(&native_item(id, label, uris), false, false, 0);
     }
+    column.pack_start(&native_text_item("s-native-file-text", "outside file uri as text", uri(&file)), false, false, 0);
     win.add(&column);
     win.show_all();
     win
@@ -167,9 +171,33 @@ fn native_item(id: &'static str, label: &str, uris: Vec<String>) -> gtk::EventBo
         let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
         data.set_uris(&uris);
     });
+    report_end(&item, id);
+    item
+}
+
+/// An item of the second window like `native_item`, dragging `text` as
+/// text only (`text/plain` and GTK's other text targets), copy only.
+#[cfg(target_os = "linux")]
+fn native_text_item(id: &'static str, label: &str, text: String) -> gtk::EventBox {
+    let item = gtk::EventBox::new();
+    item.set_size_request(400, 40);
+    item.add(&gtk::Label::new(Some(label)));
+    let targets = gtk::TargetList::new(&[]);
+    targets.add_text_targets(0);
+    item.drag_source_set(gtk::gdk::ModifierType::BUTTON1_MASK, &[], gtk::gdk::DragAction::COPY);
+    item.drag_source_set_target_list(Some(&targets));
+    item.connect_drag_data_get(move |_, _, data, _, _| {
+        data.set_text(&text);
+    });
+    report_end(&item, id);
+    item
+}
+
+/// Prints the end of a drag from `item` as the page does.
+#[cfg(target_os = "linux")]
+fn report_end(item: &gtk::EventBox, id: &'static str) {
     item.connect_drag_end(move |_, ctx| {
         let effect = if ctx.drag_drop_succeeded() && !ctx.selected_action().is_empty() { "copy" } else { "none" };
         println!(r#"IPC source {{"ev":"source-dragend","id":"{id}","dropEffect":"{effect}"}}"#);
     });
-    item
 }

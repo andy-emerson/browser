@@ -11,8 +11,7 @@ inside `wrapper`, so `super::*` is the wrapper, private items included.
 
 They were written for M4's mutation gaps (M5 T7): mutants of these three
 that no test noticed. Each test says which. One more tests what the bar
-does with a drop (`bar_drops`), which the integration suite no longer
-reaches for a file (below).
+does with a drop (`bar_drops`) without a window (below).
 
 ```rust
 use super::*;
@@ -136,43 +135,36 @@ fn the_third_of_the_same_name_is_numbered_2() {
 
 ## What the bar takes from a drop
 
-On Linux a file dragged over the bar is refused at motion (`takes`, M5's
-Q18), so GTK cancels the drag and the bar's `take` never sees it: the
-`bar-drops` scenario can't tell whether `take` would refuse a file. This
-does, with the events it would send collected. A file from outside is
-refused by both parts and sends nothing; a link from outside, a URL as
-text and a `file:` link from one of our pages (D147, refused later by
-main) are taken by both, and `take` sends exactly the first item, with
-where it came from. This fails if `take` takes a file or sends anything
-for it, takes or sends the wrong item, or if `takes` and `take` disagree.
+What the bar does with a drop (`bar_drops`), with the events it would
+send collected: it takes the first item of any drop that carries one, a
+file from outside included (M5 Q10, the Human), and sends exactly that
+item as `BarDropped`, with where it came from; a drop that carries nothing
+is not taken and sends nothing. A file from outside (before a link), links
+from outside, a URL as text and a `file:` link from one of our pages
+(D147, refused later by main) are each taken. This fails if the bar
+refuses a file, takes an empty drop or sends anything for it, or takes or
+sends the wrong item.
 
 ```rust
 #[test]
-fn the_bar_takes_no_file_and_sends_the_one_item_it_takes() {
+fn the_bar_sends_the_first_item_of_any_drop_files_included() {
     let sent: Rc<std::cell::RefCell<Vec<(String, bool)>>> = Rc::default();
     let log = sent.clone();
     let drops = bar_drops(move |event| match event {
         AppEvent::BarDropped { item, from_view } => log.borrow_mut().push((item, from_view)),
         other => panic!("not a bar drop: {other:?}"),
     });
-    let check = drops.takes.expect("the bar checks what a drag carries");
-    let carried = |items: &[&str], from_view, as_text| Carried {
-        items: items.iter().map(|i| i.to_string()).collect(),
-        from_view,
-        as_text,
-    };
-    let file = || carried(&["file:///home/u/a.html", "https://b.example/"], false, false);
-    assert!(!check(&file()), "takes refuses a file");
-    assert!(!(drops.take)(file()), "take refuses a file");
-    assert!(sent.borrow().is_empty(), "nothing is sent for a file");
+    let carried = |items: &[&str], from_view| Carried { items: items.iter().map(|i| i.to_string()).collect(), from_view };
+    assert!(!drops(carried(&[], false)), "take refuses an empty drop");
+    assert!(sent.borrow().is_empty(), "nothing is sent for an empty drop");
     for (c, item, from_view) in [
-        (carried(&["https://a.example/", "https://b.example/"], false, false), "https://a.example/", false),
-        (carried(&["file:///home/u/a.html"], false, true), "file:///home/u/a.html", false),
-        (carried(&["file:///etc/passwd"], true, false), "file:///etc/passwd", true),
+        (carried(&["file:///home/u/a.html", "https://b.example/"], false), "file:///home/u/a.html", false),
+        (carried(&["https://a.example/", "https://b.example/"], false), "https://a.example/", false),
+        (carried(&["localhost:8080/red"], false), "localhost:8080/red", false),
+        (carried(&["file:///etc/passwd"], true), "file:///etc/passwd", true),
     ] {
-        assert!(check(&c), "takes {item}");
         sent.borrow_mut().clear();
-        assert!((drops.take)(c), "take {item}");
+        assert!(drops(c), "take {item}");
         assert_eq!(*sent.borrow(), [(item.to_string(), from_view)]);
     }
 }

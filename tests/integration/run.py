@@ -5730,10 +5730,7 @@ def scenario_test_hooks():
 #   drag-over {view}  a view that takes drops from outside it ("bar",
 #            "launcher") was told of a drag's motion over it and said it
 #            may copy (Linux; M5 T19): the drag has reached that view, so a
-#            release now drops there. Logged at each such motion; on the
-#            bar, which reads the drag's data first (Q18), when that data
-#            comes and then at each later motion, and not while it is
-#            awaited. drag-refused is logged the same way there.
+#            release now drops there. Logged at each such motion.
 #
 # Step targets (UB_TEST_STEPS, as UB_TEST_SCRIPT's): "type", "paste" and "screen" act on the
 # focused page when it is a terminal, and do nothing otherwise.
@@ -6390,11 +6387,10 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
     return release_and_end(press_and_begin(x1, y1, path, start))
 
 
-def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told="drag-over"):
+def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
     """`drag`, onto a view that takes drops from outside it (`view`: "bar"
-    or "launcher"), released only once that view has answered the drag's
-    motion over it: drag-over, that it may copy, or with `told`
-    "drag-refused", that it refuses the drag (the bar, a file: Q18). GTK sends a view a drag's motions
+    or "launcher"), released only once that view has been told of the
+    drag's motion over it (drag-over). GTK sends a view a drag's motions
     late under load, from an idle and only once the last was answered
     (gtkdnd.c, gtk_drag_update_idle), and a release drops where the last
     motion sent was (gtk_drag_end): released too soon, the drop lands on
@@ -6417,7 +6413,7 @@ def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told="drag-over"):
         # reports (the drag's icon follows the pointer), until the usual
         # wait ends; a failed wait names how many moves were made.
         end, nudge, moves = time.monotonic() + WAIT, 0, 0
-        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event(told, view=view)(e)
+        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
                             and e["t"] >= t0), None)
         while time.monotonic() < end and not (over := hit()):
             nudge = 1 - nudge
@@ -6515,9 +6511,10 @@ def scenario_outside_drops():
     the source reports it ended, so a moved layout can't swap them.
     M5 T12: the address field now takes a link or text natively (still
     never its page): with e1 focused, the link opens in e1, the text (not
-    an address) and the native file open nothing, the file told so, and
-    the file URI, which reaches GTK as text, is a URL as text (bar-drops
-    has the rest).
+    an address) opens nothing, the file URI, which reaches GTK as text, is
+    a URL as text, and (M5 Q10, the Human) the native file opens in e1 as
+    its address typed would, the source told it was copied (bar-drops has
+    the rest).
 
     M4 T4 (D97, D118), on the same run:
     - a page that takes drops (/drop-target, e1: it calls preventDefault on
@@ -6951,16 +6948,15 @@ def scenario_outside_drops():
           not any(x in m for m in bar_msgs for x in ["outside-text", "/etc/hostname", str(dropped), "example.invalid"]),
           bar_msgs)
     # M5 T12: the bar takes a link or text dropped on the address field
-    # (bar-drops checks it), and a file dropped there does nothing: the
-    # source is told so, but the bar's guard doesn't refuse its motion
-    # (no drag-refused), since a drag's data is read only at the drop. The
-    # file URI (s-file) reaches GTK from the source's WebKit page as text
-    # only, so it is a URL as text, not a file (ui::bar_drop; M5's Q10).
+    # (bar-drops checks it), and (M5 Q10, the Human) a file dropped there
+    # too, which opens as its address typed would. The file URI (s-file)
+    # reaches GTK from the source's WebKit page as text only, so it is a
+    # URL as text.
     for view, kind, t0, t1 in seen["drags"]:
         if view == "bar":
             if kind == "native":
-                check("the source is told no drop of the native file happened on the bar, which takes no file "
-                      "(M5 T12; dropEffect none, B15)", effects.get(("bar", "native")) == "none", effects)
+                check("M5 Q10: the source is told the native file was copied on the bar, which takes a file",
+                      effects.get(("bar", "native")) == "copy", effects)
             continue
         if view not in ("terminal", "pane"):
             continue
@@ -6970,31 +6966,38 @@ def scenario_outside_drops():
         check(f"the source is told no drop of the {kind} happened on the {view} (dropEffect none, B15)",
               effects.get((view, {"native file": "native"}.get(kind, kind))) == "none", effects)
     window = {v + "/" + k: (t0, t1) for v, k, t0, t1 in seen["drags"]}
-    # M5 T12, in step 1: the link dropped on the address field opens in the
-    # focused row, e1; the text, which isn't an address, and the native
-    # file open nothing; the file URI, as text, may open as typed, but is
-    # cut short by the next drag. Whether the link's commit is marked the
-    # user's isn't checked here: the file URI's cut-short load, failing,
-    # clears the mark (ViewNavigator::cancel) on Linux. bar-drops checks
-    # it, with one drop at a time.
+    # M5 T12, in step 1: the link dropped on the address field goes to the
+    # focused row, e1; the text, which isn't an address, opens nothing; the
+    # file URI, as text, may open as typed, but is cut short by the next
+    # drag; and (M5 Q10) the native file, dropped last, opens in e1. Since
+    # the native file now opens, it can cut the link's load short too, so
+    # the link is checked here as asked for in e1 (its navigation allowed
+    # there), not as committed. Whether a commit is marked the user's isn't
+    # checked here either: the file URI's cut-short load, failing, clears
+    # the mark (ViewNavigator::cancel) on Linux. bar-drops checks both,
+    # with one drop at a time.
     b0, b1 = window.get("bar/text", (None,))[0], seen.get("bar_back")
-    e1_bar = [(e["detail"].get("entry"), e["detail"].get("url")) for e in ev if b0 is not None and b1 is not None
-              and b0 <= e["t"] < b1 and e["event"] == "page-load" and e["detail"]["started"]]
-    check("M5 T12: of the four dropped on the address field, the link opens, in the focused row (e1); nothing else "
-          "commits but the file URI dropped as text", ("e1", link_out) in e1_bar
-          and set(e1_bar) <= {("e1", link_out), ("e1", "file:///etc/hostname")},
-          [(e["event"], e["detail"]) for e in ev if b0 is not None and b1 is not None and b0 <= e["t"] < b1
-           and e["event"] in ("page-load", "navigation", "address", "chrome-message")])
+    in_bar = [e for e in ev if b0 is not None and b1 is not None and b0 <= e["t"] < b1]
+    e1_bar = [(e["detail"].get("entry"), e["detail"].get("url")) for e in in_bar
+              if e["event"] == "page-load" and e["detail"]["started"]]
+    e1_asked = [(e["detail"].get("entry"), e["detail"].get("url")) for e in in_bar
+                if e["event"] == "navigation" and e["detail"].get("decision") == "Allow"]
+    check("M5 T12: of the four dropped on the address field, the link goes to the focused row (e1, its navigation "
+          "allowed there) and the native file opens there (committed); nothing else commits but the file URI "
+          "dropped as text and the link", ("e1", link_out) in e1_asked and ("e1", dropped_url) in e1_bar
+          and set(e1_bar) <= {("e1", link_out), ("e1", "file:///etc/hostname"), ("e1", dropped_url)},
+          [(e["event"], e["detail"]) for e in in_bar if e["event"] in ("page-load", "navigation", "address", "chrome-message")])
     text_in = [e["detail"] for e in ev if e["event"] in ("address", "error-page")
                and "outside-text" in str(e["detail"].get("url", "")) + str(e["detail"].get("address", ""))]
     check("M5 T9 round 2: text dropped on the address field that isn't an address never reaches the field or an "
           "error page (it goes behind the notice icon)", b0 is not None and text_in == []
           and any(e["event"] == "address" and e["detail"]["notice"] == NOT_AN_ADDRESS and b1 is not None and b0 <= e["t"] < b1 for e in ev),
           text_in)
-    nat_bar = [e["detail"] for e in ev if e["event"] in ("page-load", "navigation") and b0 is not None and b1 is not None
-               and b0 <= e["t"] < b1 and e["detail"].get("url") == dropped_url]
-    check("M5 T12: the native file dropped on the address field does nothing (no navigation or load of it)",
-          b0 is not None and nat_bar == [], nat_bar)
+    nat_bar = [e["detail"] for e in ev if e["event"] == "page-load" and e["detail"]["started"] and b0 is not None
+               and b1 is not None and b0 <= e["t"] < b1 and e["detail"].get("url") == dropped_url]
+    check("M5 Q10: the native file dropped on the address field opens in the focused row (e1) as its address typed "
+          "would (user)", len(nat_bar) == 1 and nat_bar[0].get("entry") == "e1" and nat_bar[0].get("user") is True,
+          nat_bar)
 
     # T4 (D97): a page with a drop zone gets the file as a file, and stays.
     # macOS only (D143): WebKitGTK gives no page a dropped file (see the
@@ -12459,13 +12462,20 @@ def scenario_bar_drops():
        shows the error page in e3's place, the field holding the link's
        address (M5 T9, D141), and the bar's Back leaves it, to e3, for the
        next drag.
-    2. A native file from outside (the drag source's file window, as a
-       file manager drags one) does nothing: no navigation of it, no load
-       in e3, its page never runs, no new row, and the source is told no
-       drop happened (dropEffect none, B15). While it is over the field
-       the bar refuses it (drag-refused, never drag-over), so the cursor
-       shows no drop (Q18); the drags of 3, 4 and 5 are told they may copy
-       (drag-over, never drag-refused).
+    2. (M5 Q10, the Human) a native file from outside (the drag source's
+       file window, as a file manager drags one) opens in the focused row,
+       e3, as its file: address typed would: committed with user true, its
+       page runs, no new row, and the source is told it was copied. While
+       it is over the field the bar tells it it may copy (drag-over, never
+       drag-refused), as it does the drags of 2b to 5.
+    2b. The same file: address dragged from outside as text only opens
+       in e3 the same way (committed again, user true; source told copy).
+    2c. Two files dragged at once, the first a real file whose file: URL
+       is over 8 KiB (deep_file), so its address is refused as a typed one
+       is (not an address): the bar takes only the first, which, dropped,
+       goes behind the notice icon as any dropped text that isn't an
+       address does (M5 T9, Q40): no error page, no load in e3, and the
+       second file is never opened.
     3. (D20) a javascript: URL from outside, as text and a URI list, is
        refused as a typed one is, and nothing of it commits.
     4. A URL as text from outside (localhost:8080/red) opens in the
@@ -12479,10 +12489,10 @@ def scenario_bar_drops():
 
     What fails on the code before T12: the bar refuses every drag from
     outside it (drag-refused), so 1 logs no Refuse(FromPage), and 3, 4 and
-    5 never load. 2 is the same before and after (it guards the change).
-    What fails on the code before Q18: the bar tells the native file's drag
-    it may copy (drag-over, no drag-refused), so the drag waits for a
-    refusal that never comes."""
+    5 never load. What fails on the code before Q10: the bar refuses the
+    native file and the two files while they are dragged over it (M5's
+    Q18: drag-refused, never drag-over), and takes no file, so nothing of
+    2 or 2c opens; the file's address as text (2b) opens as before."""
     if not DRAG_SOURCE.exists():
         check("bar drops: control: the drag source (examples/spike_pane_drag) was built", False, DRAG_SOURCE)
         return
@@ -12494,6 +12504,10 @@ def scenario_bar_drops():
     dropped.write_text("""<!doctype html><title>T12 dropped file</title>
 <script>new Image().src = 'https://other.test:8443/report/t12-file-loaded';</script>""")
     dropped_url = "file://" + str(dropped)
+    second = WORK / "t12-second.html"
+    second.write_text("<!doctype html><title>T12 second file</title>")
+    second_url = "file://" + str(second)
+    deep = deep_file()
     src_out = WORK / f"t12-source-{time.time_ns()}.log"
     seen = {"outside": [], "from_page": []}
 
@@ -12507,7 +12521,7 @@ def scenario_bar_drops():
 
     def drive(st):
         wid = window_id()
-        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(dropped)})
+        env = clean_env({"SPIKE_SECONDS": "300", "SPIKE_FILE": str(dropped), "SPIKE_FILES": f"{deep}\n{second}"})
         src = subprocess.Popen(["dbus-run-session", "--", str(DRAG_SOURCE)], env=env, cwd=str(WORK),
                                stdout=open(src_out, "w"), stderr=subprocess.DEVNULL, start_new_session=True)
         try:
@@ -12532,7 +12546,8 @@ def scenario_bar_drops():
             fx, fy = bo[0] + at[0], bo[1] + at[1]
             # The source page's items (40 px each) and the file window's.
             items = {"js": (so[0] + 100, so[1] + 220), "address": (so[0] + 100, so[1] + 140),
-                     "native": (fo[0] + 200, fo[1] + 20)}
+                     "native": (fo[0] + 200, fo[1] + 20), "natives": (fo[0] + 200, fo[1] + 60),
+                     "native_text": (fo[0] + 200, fo[1] + 140)}
 
             def outside(kind):
                 # A click on the source's empty part first clears any
@@ -12540,7 +12555,7 @@ def scenario_bar_drops():
                 xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
                 n = len(source_says("source-dragend"))
                 t0 = time.time()
-                ok = drag_onto("bar", *items[kind], fx, fy, told="drag-refused" if kind == "native" else "drag-over")
+                ok = drag_onto("bar", *items[kind], fx, fy)
                 ended = wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
                 seen["outside"].append((kind, ok and bool(ended), t0))
                 return t0
@@ -12560,8 +12575,17 @@ def scenario_bar_drops():
                 seen.setdefault("pages", []).append((scheme, page and page["detail"], held and held["detail"]))
                 if held and bar_ran(held):
                     back_from_refusal(st, "e3", f"the {scheme} link")
-            # 2. A native file from outside.
-            seen["native"] = outside("native")
+            # 2. A native file from outside; 2b, its address as text; 2c,
+            # two files, the first's address refused.
+            t0 = seen["native"] = outside("native")
+            if not e3_loaded(dropped_url, "the dropped file to load in e3", t0):
+                return
+            t0 = seen["native_text"] = outside("native_text")
+            if not e3_loaded(dropped_url, "the dropped file's address as text to load in e3", t0):
+                return
+            t0 = seen["natives"] = outside("natives")
+            seen["natives_notice"] = logged(lambda e: e["event"] == "address" and e["detail"]["notice"],
+                                            "the bar's notice for the refused file", after=t0)
             # 3. A javascript: URL from outside: its error page shows in e3's
             # place (M5 T9), and the next drop, an address, replaces it.
             t0 = seen["js"] = outside("js")
@@ -12606,11 +12630,15 @@ def scenario_bar_drops():
     check(f"{label}: control: the field's place was read from the bar (bar-rects)", seen.get("field") is not None, seen)
     check(f"{label}: control: the three links were dragged from the page (file:, data:, blob:)",
           [(s, ok) for s, ok, _, _ in seen["from_page"]] == [(s, True) for s in PAGE_LINK_SCHEMES], seen["from_page"])
-    check(f"{label}: control: the three drags from outside were made and ended (native file, javascript:, address)",
-          [(k, ok) for k, ok, _ in seen["outside"]] == [("native", True), ("js", True), ("address", True)],
+    check(f"{label}: control: the five drags from outside were made and ended (native file, its address as text, "
+          "two files, javascript:, address)",
+          [(k, ok) for k, ok, _ in seen["outside"]]
+          == [("native", True), ("native_text", True), ("natives", True), ("js", True), ("address", True)],
           seen["outside"])
     check(f"{label}: control: the source saw each drag end, of the item meant",
-          [i for i, _ in ends] == ["s-native-file", "s-js", "s-address"], ends)
+          [i for i, _ in ends] == ["s-native-file", "s-native-file-text", "s-native-files", "s-js", "s-address"], ends)
+    check(f"{label}: control: the deep file's URL is over 8 KiB",
+          len(("file://" + urllib.parse.quote(str(deep))).encode()) > 8 * 1024, len(urllib.parse.quote(str(deep))))
     check(f"{label}: control: the page's own link was dragged", seen.get("link_ok") is True, seen)
 
     def e3_events(a, b, names=("page-load", "navigation")):
@@ -12636,33 +12664,54 @@ def scenario_bar_drops():
           [(s, (p or {}).get("heading"), (p or {}).get("reason"), str((p or {}).get("address", "")).startswith(s),
             (h or {}).get("url") == (p or {}).get("address")) for s, p, h in pages]
           == [(s, "This link was refused", FROM_PAGE_REFUSED, True, True) for s in PAGE_LINK_SCHEMES], pages)
-    # 2. A native file: nothing.
-    nat = seen.get("native")
-    nat_ev = [(e["event"], e["detail"]) for e in ev if nat is not None and e["t"] >= nat
-              and e["event"] in ("navigation", "page-load") and e["detail"].get("url") == dropped_url]
-    check(f"{label}: a file dropped on the address field does nothing: no navigation or load of it, ever",
-          nat is not None and nat_ev == [], nat_ev)
-    check(f"{label}: ... e3 is left as it is (no load in e3 until the next drag)",
-          nat is not None and seen.get("js") is not None and e3_events(nat, seen["js"], ("page-load",)) == [],
-          e3_events(nat, seen.get("js"), ("page-load",)))
-    check(f"{label}: ... its page never runs (it never reported itself)", "/report/t12-file-loaded" not in paths(),
+    # 2. A native file opens as typed (M5 Q10, the Human).
+    nat, txt, two, js0 = seen.get("native"), seen.get("native_text"), seen.get("natives"), seen.get("js")
+
+    def file_commits(a, b):
+        return [d for _, d in e3_events(a, b, ("page-load",)) if d.get("started") and d.get("url") == dropped_url]
+
+    fc = file_commits(nat, txt)
+    check(f"{label}: M5 Q10: a file from outside dropped on the address field opens in the focused row (committed "
+          "in e3), as its address typed would (user)", len(fc) == 1 and fc[0].get("user") is True, e3_events(nat, txt))
+    check(f"{label}: ... its page runs (it reported itself)", "/report/t12-file-loaded" in paths(),
           [p for p in paths() if "t12" in p])
-    check(f"{label}: ... the source is told no drop happened (dropEffect none, B15)",
-          dict(ends).get("s-native-file") == "none", ends)
+    check(f"{label}: ... the source is told it was copied (dropEffect copy)",
+          dict(ends).get("s-native-file") == "copy", ends)
+    fc = file_commits(txt, two)
+    check(f"{label}: M5 Q10: the same file: address dropped from outside as text opens in e3 the same way "
+          "(committed, user)", len(fc) == 1 and fc[0].get("user") is True, e3_events(txt, two))
+    check(f"{label}: ... the source is told it was copied (dropEffect copy)",
+          dict(ends).get("s-native-file-text") == "copy", ends)
+    # 2c. Two files, the first's address refused.
+    dn = seen.get("natives_notice")
+    check(f"{label}: M5 Q10: of two files dropped on the address field the bar takes the first, whose address "
+          "(over 8 KiB) is refused as a typed one is (not an address), and, dropped, goes behind the notice icon "
+          "(M5 T9, Q40)", bool(dn) and dn["detail"]["notice"] == NOT_AN_ADDRESS_SENTENCE
+          and dn["detail"].get("url") == dropped_url, dn and dn["detail"])
+    errs = [e["detail"] for e in ev if two is not None and js0 is not None and two <= e["t"] < js0
+            and e["event"] == "error-page"]
+    check(f"{label}: ... with no error page", two is not None and js0 is not None and errs == [], errs)
+    check(f"{label}: ... e3 is left as it is (no load in e3 until the next drag)",
+          two is not None and js0 is not None and e3_events(two, js0, ("page-load",)) == [],
+          e3_events(two, js0, ("page-load",)))
+    second_ev = [(e["event"], e["detail"]) for e in ev if e["event"] in ("navigation", "page-load")
+                 and e["detail"].get("url") == second_url]
+    check(f"{label}: ... and the second file is never opened (the bar takes only a drop's first item)",
+          second_ev == [], second_ev)
+    leaked = [e["detail"]["url"][:80] for e in ev if e["event"] == "address" and "%C3%A9%C3%A9" in e["detail"]["url"]]
+    check(f"{label}: ... and the field never holds the refused file's URL", leaked == [], leaked)
 
     def bar_told(a, b):
         return [e["event"] for e in ev if a is not None and b is not None and a <= e["t"] < b
                 and e["event"] in ("drag-over", "drag-refused") and e["detail"].get("view") == "bar"]
 
-    told = bar_told(nat, seen.get("js"))
-    check(f"{label}: ... while it is dragged over the field, the bar refuses it (drag-refused, never drag-over: "
-          "the cursor shows no drop, Q18)", "drag-refused" in told and "drag-over" not in told, told)
-    for what, a, b in (("the javascript: URL", seen.get("js"), seen.get("address")),
+    for what, a, b in (("the file", nat, txt), ("the file's address as text", txt, two), ("the two files", two, js0),
+                       ("the javascript: URL", js0, seen.get("address")),
                        ("the URL as text", seen.get("address"), seen.get("back")),
                        ("the page's link", seen.get("link"), seen.get("end"))):
         told = bar_told(a, b)
-        check(f"{label}: {what}, dragged over the field, is told it may copy (drag-over, never drag-refused)",
-              "drag-over" in told and "drag-refused" not in told, told)
+        check(f"{label}: {what}, dragged over the field, is told it may copy (drag-over, never drag-refused: the "
+              "cursor shows a drop)", "drag-over" in told and "drag-refused" not in told, told)
     check(f"{label}: the URL as text's source is told it was copied (dropEffect copy)",
           dict(ends).get("s-address") == "copy", ends)
     # 3. D20: a javascript: URL.

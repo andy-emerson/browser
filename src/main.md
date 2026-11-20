@@ -996,11 +996,14 @@ impl Browser {
 }
 ```
 
-A link, or a URL as text, dropped on the bar (M5 T12) opens as that
-address typed would: it goes to `navigate_user` (as dropped), with the same checks
-and the same place, the focused row. As other browsers do: a link dropped
-on Chrome's or Firefox's address bar opens in the current tab. The bar
-took only one item, and no file (`ui::bar_drop`). A `file:`, `data:` or
+Anything with an address dropped on the bar opens as that address typed
+would (M5 T12): a link, a URL as text, or a file, its `file:` address
+(M5 Q10, the Human, replacing T12's "files dropped there do nothing"). It
+goes to `navigate_user` (as dropped), with the same checks and the same
+place, the focused row. As other browsers do: a link dropped on Chrome's
+or Firefox's address bar opens in the current tab, and Chrome opens a
+dropped local file. The bar took only one item, a drop's first
+(`ui::bar_drop`). A `file:`, `data:` or
 `blob:` address dragged from one of our web pages is refused first, as
 on the launcher (`refused_from_page`, D147), and the error page shows
 where a typed address's would. Text that isn't an address goes behind the

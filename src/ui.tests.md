@@ -457,36 +457,29 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
 }
 ```
 
-A drop on the address field takes its first item, unless that arrived as a
-file: a `file:` address in a list of addresses from outside the browser,
-in any case of the scheme (M5 T12; M5's Q10). The same `file:` address
-dropped as text, or dragged from one of our pages (which main refuses,
-D147), is taken; a web address is taken as text or in a list; an empty
-drop gives nothing; only the first item counts, so a file first gives
-nothing even with a link after it. This fails if a file is taken, if a
-`file:` address as text or from a page is left out, if the scheme's case
-matters, if a web address is left out, or if an item other than the first
-is taken.
+A drop on the address field takes its first item, whatever it is (M5 Q10,
+the Human): a `file:` address (a file from a file manager, in any case of
+the scheme) is taken as a link or a URL as text is; an empty drop gives
+nothing; only the first item counts, so a file first gives the file, not
+the link after it, and a link first gives the link. Where the item came
+from and whether it came as text are not `bar_drop`'s to ask: main checks
+the item it gives as typed (D20), after D147's refusals for a page's
+links. This fails if a file, or anything else, is left out, or if an item
+other than the first is taken.
 
 ```rust
 #[test]
-fn the_bar_takes_the_first_item_unless_it_is_a_file() {
-    let take = |items: &[&str], from_view: bool, as_text: bool| {
-        bar_drop(items.iter().map(|i| i.to_string()).collect(), from_view, as_text)
-    };
-    assert_eq!(take(&[], false, false), None);
-    assert_eq!(take(&[], false, true), None);
+fn the_bar_takes_the_first_item_of_a_drop_files_included() {
+    let take = |items: &[&str]| bar_drop(items.iter().map(|i| i.to_string()).collect());
+    assert_eq!(take(&[]), None);
     for file in ["file:///home/u/a.html", "FILE:///home/u/a.html", "File:///home/u/a.html"] {
-        assert_eq!(take(&[file], false, false), None, "a file from outside: {file}");
-        assert_eq!(take(&[file], false, true).as_deref(), Some(file), "as text: {file}");
-        assert_eq!(take(&[file], true, false).as_deref(), Some(file), "from one of our pages: {file}");
-        assert_eq!(take(&[file, "https://a.example/"], false, false), None, "a file first: {file}");
+        assert_eq!(take(&[file]).as_deref(), Some(file), "a file: {file}");
+        assert_eq!(take(&[file, "https://a.example/"]).as_deref(), Some(file), "a file first: {file}");
     }
     for web in ["https://a.example/", "http://localhost:8080/red", "localhost:8080/red", "file", "fil"] {
-        assert_eq!(take(&[web], false, false).as_deref(), Some(web), "in a list: {web}");
-        assert_eq!(take(&[web], false, true).as_deref(), Some(web), "as text: {web}");
+        assert_eq!(take(&[web]).as_deref(), Some(web), "{web}");
     }
-    assert_eq!(take(&["https://a.example/1", "file:///x"], false, false).as_deref(), Some("https://a.example/1"));
+    assert_eq!(take(&["https://a.example/1", "file:///x"]).as_deref(), Some("https://a.example/1"));
 }
 ```
 

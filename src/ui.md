@@ -765,23 +765,19 @@ pub fn page_may_hand(url: &str) -> bool {
 
 A drop on the address field opens one address in the focused row, as
 typed (M5 T12): `bar_drop` says which item of a drop the bar takes, the
-first, or none. A file dropped there does nothing, so an item that arrived
-as a file is not taken, and the drag's source is told nothing was dropped.
-What arrived as a file is a `file:` address from outside the browser in a
-list of addresses: on Linux a file from a file manager and a `file:`
-address dragged as a URI from another app arrive in that same form, so
-both count as files for now. A `file:` address dropped as text (`as_text`,
-a selection dragged from an editor) is not a file: it is a URL as text,
-and opens as typed. Whether a `file:` URI from another app should open
-too is the Human's to rule (M5's Q10), and this is the one place the rule
-lives. A `file:` link dragged from one of our web pages is not a file
-here either: it is taken, and refused as D147 says, by main.
+first, or none if it carried nothing. Anything with an address opens as
+if typed, files included (M5 Q10, the Human, replacing T12's "files
+dropped there do nothing"), as Chrome opens a dropped local file: a file
+from a file manager is its `file:` address, and is taken like a link or a
+URL as text, so it no longer matters whether a `file:` address arrives as
+a list of addresses or as text. Of several items dropped at once only the
+first is taken, as for links. Main then checks the item as a typed address
+(D20, `viewer::check`), and refuses a `file:`, `data:` or `blob:` link
+dragged from one of our web pages first (D147).
 
 ```rust
-pub fn bar_drop(items: Vec<String>, from_view: bool, as_text: bool) -> Option<String> {
-    let item = items.into_iter().next()?;
-    let file = item.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
-    (!file || from_view || as_text).then_some(item)
+pub fn bar_drop(items: Vec<String>) -> Option<String> {
+    items.into_iter().next()
 }
 ```
 

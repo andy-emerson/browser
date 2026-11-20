@@ -492,46 +492,30 @@ time the pointer moves over the view, and for a refused drop; `on_over`
 for every motion a view given `takes` is told it may copy, so the tests
 can tell a drag has reached the view before they release it (GTK sends a
 view a drag's motions late under load, and a release drops where the last
-one sent was: B45, T19). On a view that checks what a drag carries (the
-bar, below) each is also called when the data its motion asked for comes
-and is answered, and neither is called for a motion answered nothing
-while that request is outstanding.
+one sent was: B45, T19).
 
 A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
 drop from outside itself, here, natively, and still never shows it to its page: a drag
-offering addresses (`text/uri-list`: files, folders and links) or text
-may be dropped, and its drop asks the source for its data here, as
-addresses if it offers them and otherwise as text. A view that takes
-anything offered so (the launcher) tells every motion of such a drag it
-may copy. A view that takes only some of it (the bar, which takes no file,
-`ui::bar_drop`; `Drops::takes`) can't tell from the offer: a list of
-addresses can hold links as well as files, and which it holds is in its
-data. So, as `drag-motion`'s documentation says a handler may (and WebKit
-does), its first motion asks the source for the data and answers nothing
-yet; when the data comes, `takes` says whether the view would take it,
-and the motion is told it may copy or that nothing would be dropped, and
-so is every later motion of the same drag, from that answer (M5's Q18).
-So a file dragged over the bar shows that it can't be dropped, and the
-source is asked for its data once for each drag over it. GTK delivers
-the data in `drag-data-received`, which this handler takes only for the
-request it made and then ends, so WebKit's own handler, which would pass
+offering addresses (`text/uri-list`: files, folders and links) or text is
+told at every motion that it may copy, so the cursor shows the drop would
+be taken, and its drop asks the source for its data here, as addresses if
+it offers them and otherwise as text. Both views take a file as anything
+else with an address (on the bar M5 Q10, the Human, which ended Q18's
+refusal of a file at motion), so nothing in the data changes the answer,
+and the motion never asks for it. GTK delivers the data in
+`drag-data-received`, which this handler takes only for the drop it asked
+for, by its drag, and then ends, so WebKit's own handler, which would pass
 the data to the page, never runs; nothing else of WebKit's asks for data
-from outside, since its motion handler never runs. One request is
-outstanding at a time: a drop while the motion's request is still
-outstanding is served by its answer, so each answer is either the
-motion's or the drop's, never both. A request replaced by one for a newer
-drag (the older drag's data never came) is answered by nobody: its data,
-if it comes, is left to WebKit's handler, and the older drag is told
-nothing more. GTK can deliver the data inside the
+from outside, since its motion handler never runs. Data that comes for any
+other drag (a drop whose data never came, replaced by a newer drop's
+request) is left to WebKit's handler. GTK can deliver the data inside the
 request itself (a drag from one of our own views, in this process), so no
-borrow of this state is held across a request. `take` is given the addresses, in
-the source's order, or the text as one item, saying which, and whether
+borrow of this state is held across a request. `takes` is given the
+addresses, in the source's order, or the text as one item, and whether
 the drag started in one of the browser's own views (GTK names its source
-widget only then; D147). The drop rule is `take`'s alone: the source is
-told the drop succeeded if it carried anything and `take` took it (the
-bar takes no file). A drag the bar refused at motion is never dropped
-there: GTK ends it as cancelled when the user lets go. Checking the rest
-is main's. A drag offering neither is refused as on any trusted view.
+widget only then; D147). The source is told the drop succeeded if it
+carried anything and `takes` took it. Checking the rest is main's. A drag
+offering neither is refused as on any trusted view.
 
 ```rust
 pub fn guard_drags(
@@ -553,62 +537,31 @@ pub fn guard_drags(
             if takes { w.drag_dest_find_target(ctx, Some(&wanted)) } else { None }
         })
     };
-    let checks = takes.as_ref().and_then(|t| t.takes);
-    let on_over = Rc::new(on_over);
-    let answer = {
-        let (refused, over) = (on_refused.clone(), on_over.clone());
-        Rc::new(move |ctx: &gdk::DragContext, copy: bool, time: u32| {
-            if copy {
-                over();
-                ctx.drag_status(gdk::DragAction::COPY, time);
-            } else {
-                refused();
-                ctx.drag_status(gdk::DragAction::empty(), time);
-            }
-        })
-    };
-    // The drag a request for data is outstanding for, at most one; the
-    // drag whose drop is waiting on data; and the answer `checks` gave a drag.
+    // The drag whose drop asked for data, at most one.
     let asked: Rc<RefCell<Option<gdk::DragContext>>> = Rc::default();
-    let dropping: Rc<RefCell<Option<gdk::DragContext>>> = Rc::default();
-    let verdict: Rc<RefCell<Option<(gdk::DragContext, bool)>>> = Rc::default();
-    let from_view = Rc::new(Cell::new(false));
-    let (is_foreign, takes_target, asking, judged, answering) =
-        (foreign.clone(), target.clone(), asked.clone(), verdict.clone(), answer.clone());
+    let (is_foreign, refused, takes_target) = (foreign.clone(), on_refused.clone(), target.clone());
     webview.connect_drag_motion(move |w, ctx, _, _, time| {
         if !is_foreign(ctx) {
             return false;
         }
-        let Some(t) = takes_target(w, ctx) else {
-            answering(ctx, false, time);
-            return true;
-        };
-        let known = judged.borrow().as_ref().filter(|(c, _)| c == ctx).map(|&(_, copy)| copy);
-        let pending = asking.borrow().as_ref() == Some(ctx);
-        if checks.is_none() {
-            answering(ctx, true, time);
-        } else if let Some(copy) = known {
-            answering(ctx, copy, time);
-        } else if !pending {
-            asking.replace(Some(ctx.clone()));
-            w.drag_get_data(ctx, &t, time);
+        if takes_target(w, ctx).is_some() {
+            on_over();
+            ctx.drag_status(gdk::DragAction::COPY, time);
+        } else {
+            refused();
+            ctx.drag_status(gdk::DragAction::empty(), time);
         }
         true
     });
-    let (asking, waiting, from_ours) = (asked.clone(), dropping.clone(), from_view.clone());
+    let asking = asked.clone();
     webview.connect_drag_drop(move |w, ctx, _, _, time| {
         if !foreign(ctx) {
             return false;
         }
         match target(w, ctx) {
             Some(t) => {
-                waiting.replace(Some(ctx.clone()));
-                from_ours.set(ctx.drag_get_source_widget().is_some());
-                let pending = asking.borrow().as_ref() == Some(ctx);
-                if !pending {
-                    asking.replace(Some(ctx.clone()));
-                    w.drag_get_data(ctx, &t, time);
-                }
+                asking.replace(Some(ctx.clone()));
+                w.drag_get_data(ctx, &t, time);
             }
             None => {
                 on_refused();
@@ -626,20 +579,10 @@ pub fn guard_drags(
         asked.replace(None);
         w.stop_signal_emission_by_name("drag-data-received");
         let uris: Vec<String> = data.uris().iter().map(|u| u.to_string()).collect();
-        let as_text = uris.is_empty();
-        let items = if as_text { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
-        let dropped = dropping.borrow().as_ref() == Some(ctx);
-        if dropped {
-            dropping.replace(None);
-            let taken = !items.is_empty() && (takes.take)(super::Carried { items, from_view: from_view.get(), as_text });
-            ctx.drag_finish(taken, false, time);
-        } else {
-            let from_view = ctx.drag_get_source_widget().is_some();
-            let carried = super::Carried { items, from_view, as_text };
-            let copy = !carried.items.is_empty() && takes.takes.is_none_or(|check| check(&carried));
-            verdict.replace(Some((ctx.clone(), copy)));
-            answer(ctx, copy, time);
-        }
+        let items = if uris.is_empty() { data.text().map(|t| vec![t.to_string()]).unwrap_or_default() } else { uris };
+        let from_view = ctx.drag_get_source_widget().is_some();
+        let taken = !items.is_empty() && takes(super::Carried { items, from_view });
+        ctx.drag_finish(taken, false, time);
     });
 }
 ```
