@@ -234,7 +234,9 @@ blocked nothing. D156 names only the blocks; the exceptions' place is this
 file's reading of the rule above, which Q5 rules. `for_popups` says whether
 a rule is for pop-ups. Q6's probe (WebKitGTK 2.52) showed a `["popup"]`
 block stopping a `window.open` pop-up to its address and leaving a direct
-visit alone; where a pop-up exception goes is not probed.
+visit alone. Where a pop-up exception goes was probed in Q6's reviews
+(below: after the page blocks, it opens the window, and a `$document`
+half still blocks its page).
 
 ```rust
 fn for_popups(rule: &CbRule) -> bool {
@@ -2055,10 +2057,12 @@ ending in a port, path, query or fragment and one at the end. The names
 are those `from_options` gives (lowercase, punycode for one that isn't
 ASCII, those WebKit can't read already dropped or refused), less the `*`
 it puts first. An IP address is a name like any other (`1.2.3.4` matches
-`x.1.2.3.4` too, which no address has). A port in a name isn't possible
-(`:` isn't part of a site name, and a name with one matches nothing). A
-top address with a user part (`https://u@a.test/`) isn't matched (not
-probed). An
+`x.1.2.3.4` too, which no address has). No list filter names a port; one
+that did (`domain=a.test:8080`) would match only that port's opener, as
+probed. A top address with a user part (`https://u@a.test/`) isn't
+matched, as with `if-domain`; one whose user part looks like a host
+(`http://x.a.test:pw@b.test/`) is matched as a.test, a false match the old
+`if-domain` made too (Q6's second review, probed). An
 entity (`google.*`, the site under any suffix) can't be written as a
 host, and an empty name (`$domain=`), which WebKit reads as nowhere, would
 be written as everywhere, so either refuses the filter (`OpenerNotHost`)

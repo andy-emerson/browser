@@ -402,13 +402,13 @@ fn a_popup_filter_for_frames_splits_and_a_negated_popup_is_refused() {
 ### A pop-up filter's sites are the opener's
 
 `$popup,domain=news.example` means pop-ups opened from a page on
-news.example (or a subdomain). WebKit matches a pop-up rule's `if-domain`
-and `unless-domain` against the pop-up's own site as well as the
-opener's, once the list's first-party document exception is present (as it
-is in every converted list): written so, the filter would also block a
-pop-up to news.example opened from anywhere, an exception would undo too
-much, and a `~` name would narrow the block (found in Q6's review,
-reproduced). WebKit's top-page condition matches only the opener (Q6's
+news.example (or a subdomain). WebKit's `if-domain` and `unless-domain`
+match a `scheme://name` written anywhere in the top page's address, its
+query and fragment included, not only its host: written so, the filter
+would also block a pop-up from any page whose address names news.example
+(say, `?to=http://news.example/`), an exception would undo too much, and a
+`~` name would narrow the block (Q6's reviews, reproduced; the first-party
+document exception makes no difference). WebKit's top-page condition matches only the opener (Q6's
 second probe, WebKitGTK 2.52, with the exception present: `if-top-url`
 naming the opener blocked and naming only the target didn't;
 `unless-top-url` the reverse; an exception with `if-top-url` undid only
