@@ -14883,6 +14883,95 @@ def scenario_blocklists_document():
         no_real_requests(real, label)
 
 
+# M5: element hiding. The stand-in EasyList adds a generic hiding filter, one
+# for public.test, one for every site but LONG_HOST, and a page exception
+# (@@...$document) for one address; server.py's /hide-page has an element
+# each names, and one none does.
+HIDING_FILTERS = (
+    "###ub-hide-g\npublic.test##.ub-hide-s\n"
+    f"~{LONG_HOST}##.ub-hide-n\n"
+    "@@||public.test^*/ub-hide-excepted$document\n"
+)
+
+
+def hide_report(st, url, tags):
+    """Opens `url` (a /hide-page, or one with frames) in the focused page
+    with the bar's navigate, as if typed, and waits for each page tagged in
+    `tags` to report what its elements show. Returns {tag: {"g", "s", "n",
+    "u": the element's computed display}}, or None."""
+    msg = handled(st, "bar", {"type": "navigate", "input": url})
+    if not msg:
+        return None
+    got = {}
+    for tag in tags:
+        if not wait_server(lambda p: p.startswith(f"/report/hide?tag={tag}&"), f"the page tagged {tag} to report",
+                           after=msg["t"]):
+            return None
+        from urllib.parse import parse_qs, urlsplit
+        path = next(e["path"] for e in server_log() if e["path"].startswith(f"/report/hide?tag={tag}&"))
+        got[tag] = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items() if k in "gsnu"}
+    return got
+
+
+def scenario_blocklists_hiding():
+    """M5: a list's element hiding applies on the page the user goes to, as
+    in its frames, and its exceptions still undo it. The stand-in EasyList
+    adds HIDING_FILTERS. Untrusted (the switch at launch), once the lists
+    are installed, each page reports, at its load event, what its four
+    elements show (server.py's /hide-page):
+
+    - a page on public.test, with a frame from other.test: on the page, the
+      generic filter's, public.test's and the every-site-but-LONG_HOST
+      filter's elements are hidden (display none); in the frame, the
+      generic filter's is hidden; in both, the element no filter names is
+      shown (the control). (Before M5 the page itself hid nothing: every
+      hiding rule came before the first-party document exception, which
+      undoes the rules before it on the page's own load.)
+    - a page on LONG_HOST, the site the third filter excepts: the generic
+      filter's element is hidden, the third filter's is shown.
+    - the page the exception (@@...$document) names, on public.test:
+      nothing is hidden. (Checked at its load event, before it loads
+      anything else: WebKit adds the hiding again on each later load the
+      page makes, which the exception, for documents, doesn't undo.)"""
+    reset_server_log()
+    label = "blocklists-hiding"
+    name = f"blh-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + HIDING_FILTERS)
+    data = WORK / f"blocklists-hiding-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    from urllib.parse import quote
+    s = {}
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            frame = f"https://other.test:8443/hide-page?tag=h1f-{name}"
+            s["top"] = hide_report(st, f"{PUBLIC_ORIGIN}/hide-page?tag=h1-{name}&frame={quote(frame, safe='')}",
+                                   [f"h1-{name}", f"h1f-{name}"])
+            s["long"] = hide_report(st, f"https://{LONG_HOST}:8443/hide-page?tag=h2-{name}", [f"h2-{name}"])
+            s["excepted"] = hide_report(st, f"{PUBLIC_ORIGIN}/ub-hide-excepted?tag=h3-{name}", [f"h3-{name}"])
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        top = (s.get("top") or {}).get(f"h1-{name}")
+        frame = (s.get("top") or {}).get(f"h1f-{name}")
+        long_ = (s.get("long") or {}).get(f"h2-{name}")
+        exc = (s.get("excepted") or {}).get(f"h3-{name}")
+        shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
+        hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with hiding filters, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        check(f"{label}: on a page the user goes to, the generic, the site's and the every-site-but-one hiding "
+              "filters' elements are hidden, and the element no filter names is shown",
+              hidden(top, "g") and hidden(top, "s") and hidden(top, "n") and shown(top, "u"), top)
+        check(f"{label}: in a frame from another site, the generic filter's element is hidden, and the element no "
+              "filter names is shown", hidden(frame, "g") and shown(frame, "u"), frame)
+        check(f"{label}: on the site a hiding filter excepts (~site##), its element is shown, and the generic "
+              "filter's is hidden", shown(long_, "n") and hidden(long_, "g") and shown(long_, "u"), long_)
+        check(f"{label}: on the page a page exception (@@...$document) names, nothing is hidden",
+              exc is not None and all(shown(exc, k) for k in "gsnu"), exc)
+        no_real_requests(real, label)
+
+
 # Q6: `$popup` filters block a pop-up to their address (WebKit's "popup"
 # type), and `$document,popup` filters the page too. The stand-in EasyList
 # adds one of each, and an exception for one address of the first; and,
@@ -16662,6 +16751,7 @@ SCENARIOS = {
     "blocklists": scenario_blocklists,
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
+    "blocklists-hiding": scenario_blocklists_hiding,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,
     "blocklists-failures": scenario_blocklists_failures,

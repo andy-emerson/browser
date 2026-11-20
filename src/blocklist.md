@@ -125,6 +125,12 @@ What we changed, and why:
   means. Here it is written for documents and placed after that exception
   (565 blocks and 1 exception in today's EasyList); see `convert` and
   `for_page`.
+- **Element hiding hides on the page itself** (M5). Brave puts every
+  hiding rule before the first-party document exception, which matches the
+  page's own load, so on it WebKit dropped them all, and hid nothing on the
+  page the user goes to until the page loaded something else. Here hiding
+  comes after that exception (and the other exceptions), and before the page
+  exceptions, which still undo it on their pages; see `convert`.
 - **A filter for pop-ups blocks the pop-up** (Q6). Brave's engine refuses
   `$popup` (an option its parser doesn't know), and with it
   `$document,popup`. Here `$popup` is WebKit's own `popup` type, so
@@ -205,12 +211,21 @@ after what it undoes. The rules come in this order, each group in list
 order:
 
 1. the blocking network rules;
-2. element hiding;
-3. the exceptions;
-4. the first-party document exception, when any network filter converts
+2. the exceptions;
+3. the first-party document exception, when any network filter converts
    (`ignore_previous_fp_documents`): by default a list's filters don't
    block the page the user goes to, only what it loads, and WebKit's rules
    have no other way to say that;
+4. element hiding, after that exception, which would otherwise undo it on
+   the page the user goes to: the exception matches every page's own
+   load, and on a load an `ignore-previous-rules` rule matches, WebKit
+   drops every earlier action, hiding among them, and leaves out the
+   list's sheet of generic hiding (`ContentExtensionsBackend.cpp` adds it
+   only if no such rule matched). Brave puts hiding before the exceptions,
+   so a page hid nothing on its own load, only once it loaded something
+   else (M5, probed below). After the exceptions of 2 too, so that a
+   network exception matching the page's own load (`@@||site^$subdocument`)
+   doesn't undo it: in the list's syntax only a page exception does;
 5. the page blocks: a filter for the page itself (`$document`,
    `for_page`) is the one kind that does block the page the user goes to
    (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
@@ -227,7 +242,13 @@ order:
    document half, as the list says (the exception names pop-ups, not the
    page).
 
-Probed with WebKitGTK 2.52.6 (M5's T2): a block for
+Probed with WebKitGTK 2.52.6 (M5), with a page that loads nothing, and
+again after it loads an image: hiding before the first-party document
+exception hid nothing on the page until the image loaded (each load a page
+makes adds the hiding its rules give); after it, a generic hide and a
+site's hid at once, on the page and in a frame from another site, and a
+page exception after them still undid them on its page's load. Probed with
+WebKitGTK 2.52.6 (M5's T2): a block for
 documents placed after the exception failed the page's load ("The URL was
 blocked by a content blocker") and sent no request; placed before it, it
 blocked nothing. D156 names only the blocks; the exceptions' place is this
@@ -283,16 +304,16 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         }
     }
 
-    for filter in &cosmetic_filters {
-        if let Ok(cb_rule) = cosmetic_rule(filter) {
-            other_rules.push(cb_rule);
-        }
-    }
-
     other_rules.extend(ignore_previous_rules);
 
     if any_network_used {
         other_rules.push(ignore_previous_fp_documents());
+    }
+
+    for filter in &cosmetic_filters {
+        if let Ok(cb_rule) = cosmetic_rule(filter) {
+            other_rules.push(cb_rule);
+        }
     }
 
     other_rules.extend(page_blocks);
@@ -1544,9 +1565,9 @@ impl CbRule {
 }
 ```
 
-The rule after every other when any network filter converts, but for the
-page blocks and their exceptions (see `convert`): an exception for every
-first-party document.
+The rule after every other network rule when any network filter
+converts, but for the page blocks and their exceptions, and before element
+hiding (see `convert`): an exception for every first-party document.
 
 ```rust
 fn ignore_previous_fp_documents() -> CbRule {

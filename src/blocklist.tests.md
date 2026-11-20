@@ -252,11 +252,10 @@ fn a_narrowed_document_filter_still_blocks_the_page() {
 }
 ```
 
-Among other filters it still comes after the exception, which comes after
-every other rule: blocking network rules, element hiding, the exceptions,
-the first-party document exception, then the page blocks, in list order.
-This fails if a page block is written in list order among the other
-blocks, or if the other rules move.
+Among other filters it still comes after the exception: blocking network
+rules, the exceptions, the first-party document exception, element hiding,
+then the page blocks, in list order. This fails if a page block is written
+in list order among the other blocks, or if the other rules move.
 
 ```rust
 #[test]
@@ -265,14 +264,15 @@ fn page_blocks_come_after_the_document_exception() {
         format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?{host}\\.example"{types}}}}}"#)
     };
     let doc = r#","resource-type":["document"]"#;
-    same_as_brave(
-        &["||a.example^$document\n||b.example^\n##.ad\n@@||c.example^\n||d.example^$document"],
-        &format!(
-            r#"[{},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?c\\.example"}}}},{FP_DOCUMENTS},{},{}]"#,
-            block("b", ""),
-            block("a", doc),
-            block("d", doc),
-        ),
+    let rules = format!(
+        r#"[{},{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?c\\.example"}}}},{FP_DOCUMENTS},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{},{}]"#,
+        block("b", ""),
+        block("a", doc),
+        block("d", doc),
+    );
+    assert_eq!(
+        ours(&["||a.example^$document\n||b.example^\n##.ad\n@@||c.example^\n||d.example^$document"]),
+        normalized(serde_json::from_str(&rules).expect("JSON")),
     );
 }
 ```
@@ -1091,18 +1091,52 @@ fn a_badfilter_for_negated_sites_doesnt_cancel_allowed_ones() {
 }
 ```
 
-The order: blocking network rules first, in list order, then element
-hiding, then every `ignore-previous-rules` rule, so that an exception undoes
-the blocks before it, then the first-party document exception. This fails
-if any rule is out of that order.
+The order: blocking network rules first, in list order, then every
+`ignore-previous-rules` rule, so that an exception undoes the blocks
+before it, then the first-party document exception, then element hiding.
+Brave puts element hiding before the exceptions, and so before the
+first-party document exception, which matches every page's own load: on
+it, WebKit drops every earlier action, hiding among them, and leaves out
+the list's sheet of generic hiding (`ContentExtensionsBackend.cpp`, which
+adds that sheet only if no `ignore-previous-rules` rule matched). So a
+page hid nothing on its own load; only a later load the page made (an
+image, a script) added the hiding. Probed with WebKitGTK 2.52.6 (M5, a
+page that loads nothing, and the same page after it loads an image):
+with Brave's order, neither the generic hide nor a site's hid anything on
+the page until the image loaded; with hiding after the exception, both
+hid at once, on the page and in a frame from another site, and a page
+exception (`@@...$document`) after them still undid them on its page, on
+its load. (Placed after the exceptions, the hiding isn't undone by a
+network exception that matches the page's own load, such as
+`@@||site^$subdocument`: in the list's syntax only a page exception undoes
+hiding.) A known difference from Brave. This fails if any rule is out of
+that order.
 
 ```rust
 #[test]
 fn exceptions_come_after_the_rules_they_undo() {
-    same_as_brave(
-        &["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"],
-        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?b\\.example","resource-type":["image"]}},{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*","unless-domain":["news.example"]}},{"action":{"type":"css-display-none","selector":".ad"},"trigger":{"url-filter":".*"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/ok"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#,
+    let rules = format!(
+        r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}}}},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?b\\.example","resource-type":["image"]}}}},{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/ok"}}}},{FP_DOCUMENTS},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*","unless-domain":["news.example"]}}}},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}}]"#
     );
+    assert_eq!(
+        ours(&["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"]),
+        normalized(serde_json::from_str(&rules).expect("JSON")),
+    );
+}
+```
+
+A page exception comes after element hiding, so that it undoes the
+hiding on its page as it undoes a page block (in the list's syntax,
+`@@||site^$document` turns off every filter on that site's pages,
+hiding among them). This fails if the hiding comes after it.
+
+```rust
+#[test]
+fn a_page_exception_comes_after_element_hiding() {
+    let rules = format!(
+        r#"[{FP_DOCUMENTS},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example","resource-type":["document"]}}}}]"#
+    );
+    assert_eq!(ours(&["@@||news.example^$document\n##.ad"]), normalized(serde_json::from_str(&rules).expect("JSON")));
 }
 ```
 
@@ -1129,8 +1163,10 @@ filters with an "only on" site name WebKit can't read, which ours skips
 `unless-domain` (D134). `readable_by_webkit` and `trim_exceptions` do that
 to Brave's rules, and `brave_separators` writes each literal caret in
 Brave's expressions as the separator class ours writes (D146).
-`brave_documents` moves each of Brave's rules for the page itself (an
-empty type list, `$document`) to the end, after the first-party document
+`brave_hiding` moves Brave's element hiding to after its first-party
+document exception, where ours is (M5: before it, the hiding did nothing
+on a page's own load). `brave_documents` moves each of Brave's rules for
+the page itself (an empty type list, `$document`) to the end, after the first-party document
 exception, written for documents, as ours writes it (D156): EasyList of 20
 Nov 2026 has 556 such blocks and 1 such exception, EasyPrivacy none.
 Brave's engine refuses every `$popup` filter, and ours converts them (Q6),
@@ -1366,6 +1402,23 @@ fn brave_documents(rules: &mut Vec<Value>) -> (usize, usize) {
 }
 ```
 
+`brave_hiding` takes Brave's element hiding rules (`css-display-none`)
+out of their places and puts them at the end, in list order, after
+Brave's first-party document exception, where ours puts them. It gives
+the number it moved. It is called before `brave_documents`, which then
+puts the page blocks and exceptions after them, as ours are.
+
+```rust
+fn brave_hiding(rules: &mut Vec<Value>) -> usize {
+    let (hiding, rest): (Vec<Value>, Vec<Value>) =
+        rules.drain(..).partition(|r| r["action"]["type"] == "css-display-none");
+    let moved = hiding.len();
+    *rules = rest;
+    rules.extend(hiding);
+    moved
+}
+```
+
 `our_popups` takes out of our rules those of the list's `$popup` filters
 (any whose options, as written, name `popup`: `$document,popup` among
 them, and the exceptions), each filter's rules as `network_rules` writes it alone, each
@@ -1470,6 +1523,7 @@ fn the_current_lists_convert_as_brave_does() {
             .collect();
         let trimmed_names: BTreeSet<String> = trimmed.iter().flat_map(|(_, n)| n.iter().cloned()).collect();
         assert_eq!(trimmed_names, text.unreadable_exceptions, "{name}: the names trimmed from Brave's rules as unreadable by WebKit (left) aren't the exception names the list's text has (right)");
+        let hiding = brave_hiding(&mut brave);
         let documents = brave_documents(&mut brave);
         assert_eq!(documents, text.documents, "{name}: Brave's rules for the page itself, (blocks, exceptions) (left), aren't the list's $document filters (right)");
         let mut ours = match ours(&[&list]) {
@@ -1480,6 +1534,8 @@ fn the_current_lists_convert_as_brave_does() {
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
         assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
+        let our_hiding = ours.iter().filter(|r| r["action"]["type"] == "css-display-none").count();
+        assert_eq!(hiding, our_hiding, "{name}: Brave's element hiding rules moved (left) aren't as many as ours (right)");
         let our_separators = ours.iter().filter(|r| r["trigger"]["url-filter"].as_str().is_some_and(|f| f.contains(SEPARATOR))).count();
         assert_eq!(separators, our_separators, "{name}: Brave's rules with a separator in the middle (left) aren't as many as ours with the separator class (right)");
         assert!(brave.len() > 10_000, "{name}: only {} rules in the reference", brave.len());
