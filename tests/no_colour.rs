@@ -1,11 +1,13 @@
-//! No colour in the pane and the error page (VP-P2, D141; the Human's standing rule "no colour", which
-//! D130 states for the shield): every colour the pane's page names is a grey,
-//! its red, green and blue equal, in both colour schemes. Shape and greys
+//! No colour in our interface (VP-P2, D141; the Human's standing rule "no colour", which
+//! D130 states for the shield): every colour our own pages name (the pane,
+//! the bar, the launcher, the terminal page, the error page) is a grey, its
+//! red, green and blue equal, in both colour schemes, and so is every colour
+//! our native code names (`src/wrapper/*.md`). Shape and greys
 //! carry what colour carried before: the selected row, the drop marker, the
 //! running dot and the notice.
 //!
 //! This can't be seen from outside without reading pixels, so it is checked
-//! in the source, `assets/chrome/pane.html`: the declarations of its style
+//! in the source, each page under `assets/` (`PAGES`): the declarations of its style
 //! sheet (comments left out), the values of its elements' colour attributes
 //! (`fill`, `stroke`, `color`, `bgcolor`, `style`), and the string literals
 //! of its script (which could set a style). A colour is a hex colour, a
@@ -19,22 +21,55 @@
 //! `Highlight`). `currentColor`, `transparent` and `inherit` name no colour
 //! of their own.
 //!
-//! The buttons' keyboard focus ring is the page's own (`button:focus-visible`,
-//! drawn in a grey token), so it is checked with the rest. Not covered: the
-//! engine's own colours that the page doesn't name (a scroll bar, a focus
-//! ring on an element the page gives none). They are WebKit's.
+//! The pane's buttons' keyboard focus ring (`button:focus-visible`) and the
+//! bar's address field's (`#input:focus`) are the pages' own, drawn in grey
+//! tokens, so they are checked with the rest. Not covered, since we don't
+//! remove the colour things come with: the engine's own colours that a page
+//! doesn't name (a scroll bar, a focus ring on an element the page gives
+//! none), the vendored xterm.js and its style sheet
+//! (`assets/terminal/vendor`, not read), with its ANSI palette, which the
+//! terminal page doesn't set, so programs' output keeps its colours, and
+//! the system's own drawing (GTK's theme, macOS's menus).
+//!
+//! The native code's colours are read from the Rust blocks of
+//! `src/wrapper/*.md`: the CSS strings it loads into GTK (a string literal
+//! holding a declaration, `{ name: value;`, read as CSS is above), cairo's
+//! `set_source_rgb(a)` and gdk's `RGBA::new` (a grey when the first three
+//! arguments are the same), and AppKit's `NSColor`: `colorWithWhite` is a
+//! grey, a colour made from components or a hue is refused, and of its
+//! named colours only the system's greys in `NS_GREYS` pass (an accent or
+//! a system hue is refused).
 //!
 //! Controls: each colourful form is found in a sample, each grey form is
-//! passed, a colour in a comment is left out, and the pane's own style
-//! sheet is read (its background token is found), so reading too little
-//! can't make the test pass.
+//! passed, a colour in a comment is left out, and each page's style sheet
+//! and each native file's colours are read (at least as many as it names
+//! now), so reading too little can't make the test pass.
 
 use std::path::Path;
 
 /// The pages checked, each with the fewest colours its style sheet names
-/// (the control that it was read). The error page (D141, M5 T9) is greys
-/// only too. (The bar and the terminal page are other tasks'.)
-const PAGES: &[(&str, usize)] = &[("assets/chrome/pane.html", 20), ("assets/error/error.html", 8)];
+/// (the control that it was read) and whether it has a dark scheme to read
+/// (the terminal page is dark in both).
+const PAGES: &[(&str, usize, bool)] = &[
+    ("assets/chrome/pane.html", 20, true),
+    ("assets/error/error.html", 8, true),
+    ("assets/chrome/index.html", 22, true),
+    ("assets/launcher/launcher.html", 10, true),
+    ("assets/terminal/terminal.html", 4, false),
+];
+
+/// The native files with the fewest colours each names (the control that
+/// it was read); the other files of `src/wrapper` name none now, and are
+/// read too.
+const NATIVE: &[(&str, usize)] = &[("linux.md", 26), ("macos.md", 6)];
+
+/// AppKit's named colours that are the system's greys (their hue is none in
+/// either appearance): the ones the native code draws with.
+const NS_GREYS: &[&str] = &[
+    "windowBackgroundColor", "separatorColor", "labelColor", "secondaryLabelColor", "tertiaryLabelColor",
+    "textColor", "textBackgroundColor", "unemphasizedSelectedTextBackgroundColor", "blackColor", "whiteColor",
+    "grayColor", "clearColor",
+];
 
 /// The CSS colour keywords that are greys.
 const GREY_KEYWORDS: &[&str] = &[
@@ -144,6 +179,33 @@ fn colours_of_page(html: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// Every colour the Rust blocks of a literate file name, each with whether
+/// it is a grey (see the head of this file).
+fn colours_of_native(md: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for block in re(r"(?s)```rust\n(.*?)```").captures_iter(md) {
+        let code = &block[1];
+        for lit in re(r#"(?s)"((?:[^"\\]|\\.)*)""#).captures_iter(code) {
+            let css = re(r"(?s)/\*.*?\*/").replace_all(&lit[1], "");
+            if re(r"\{\s*[a-z-]+\s*:[^;{}]*;").is_match(&css) {
+                for decl in re(r"\{([^{}]*)\}").captures_iter(&css) {
+                    out.extend(colours_in(&decl[1], true));
+                }
+            }
+        }
+        for m in re(r"(?:set_source_rgba?|RGBA::new)\s*\(([^)]*)\)").captures_iter(code) {
+            let args: Vec<&str> = m[1].split(',').map(str::trim).collect();
+            out.push((m[0].to_string(), args.len() >= 3 && args[0] == args[1] && args[1] == args[2]));
+        }
+        for m in re(r"NSColor::([A-Za-z_]+)").captures_iter(code) {
+            let name = &m[1];
+            let grey = name.starts_with("colorWithWhite") || NS_GREYS.contains(&name);
+            out.push((m[0].to_string(), grey));
+        }
+    }
+    out
+}
+
 fn read(rel: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap()
 }
@@ -180,17 +242,61 @@ fn the_colour_search_finds_each_colourful_form_and_passes_greys() {
     assert!(colours_of_page("<style>#add, .red { color: #222; }</style>").iter().all(|(_, g)| *g));
     // A message type in a script that happens to be a colour's name is a word.
     assert!(colours_of_page("<script>send({ type: \"red\" });</script>").is_empty());
+
+    // Native code: each colourful form is found, each grey one passed, and
+    // a string that isn't CSS (a message, a format) is left alone.
+    let native = |code: &str| colours_of_native(&format!("```rust\n{code}\n```\n"));
+    let colourful = |code: &str| native(code).iter().any(|(_, g)| !g);
+    for code in [
+        r#"css.load_from_data(b"* { background-color: #3584e4; }");"#,
+        "const CSS: &str = \"\n#d entry:focus { border-color: #2457c5; }\n\";",
+        "cr.set_source_rgba(0.2, 0.5, 0.9, 0.5);", "cr.set_source_rgb(1.0, 0.0, 0.0);",
+        "gdk::RGBA::new(0.1, 0.1, 0.2, 1.0)", "NSColor::controlAccentColor()", "NSColor::systemBlueColor()",
+        "NSColor::colorWithSRGBRed_green_blue_alpha(0.1, 0.2, 0.3, 1.0)", "NSColor::keyboardFocusIndicatorColor()",
+    ] {
+        assert!(colourful(code), "{code} is a colour");
+    }
+    for code in [
+        r#"css.load_from_data(b"* { background-color: #c8c8c8; }");"#, "cr.set_source_rgba(0.0, 0.0, 0.0, DIMMING);",
+        "NSColor::colorWithWhite_alpha(0.0, DIMMING)", "NSColor::separatorColor()",
+    ] {
+        assert!(!native(code).is_empty() && !colourful(code), "{code} is a grey");
+    }
+    assert!(native(r#"eprintln!("red {x:?}: {}", "blue"); let s = "{ a: b }";"#).is_empty());
+    // Outside a Rust block, it isn't code.
+    assert!(colours_of_native("`NSColor::systemBlueColor()` in prose\n").is_empty());
 }
 
 #[test]
-fn the_pane_names_no_colour() {
-    for &(rel, fewest) in PAGES {
+fn our_pages_name_no_colour() {
+    for &(rel, fewest, dark) in PAGES {
         let html = read(rel);
         let found = colours_of_page(&html);
         // Control: the style sheet was read, both schemes' backgrounds among it.
         assert!(found.len() >= fewest, "{rel}: only {} colours found: {found:?}", found.len());
-        assert!(html.contains("prefers-color-scheme: dark"), "{rel}: no dark scheme to read");
+        assert!(!dark || html.contains("prefers-color-scheme: dark"), "{rel}: no dark scheme to read");
         let colourful: Vec<&String> = found.iter().filter(|(_, grey)| !grey).map(|(c, _)| c).collect();
         assert!(colourful.is_empty(), "{rel} names colours that aren't greys: {colourful:?}");
+    }
+}
+
+#[test]
+fn our_native_code_names_no_colour() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wrapper");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".md"))
+        .collect();
+    files.sort();
+    for &(name, _) in NATIVE {
+        assert!(files.iter().any(|f| f == name), "src/wrapper/{name} is missing");
+    }
+    for name in &files {
+        let found = colours_of_native(&read(&format!("src/wrapper/{name}")));
+        let fewest = NATIVE.iter().find(|(n, _)| n == name).map_or(0, |&(_, k)| k);
+        assert!(found.len() >= fewest, "src/wrapper/{name}: only {} colours found: {found:?}", found.len());
+        let colourful: Vec<&String> = found.iter().filter(|(_, grey)| !grey).map(|(c, _)| c).collect();
+        assert!(colourful.is_empty(), "src/wrapper/{name} names colours that aren't greys: {colourful:?}");
     }
 }

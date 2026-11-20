@@ -5,15 +5,15 @@
 <title>Navigation bar</title>
 <style>
 :root {
-  --bg: #f4f4f6; --line: #dcdde1; --field: #ffffff; --field-line: #d3d5da;
-  --text: #1d1e22; --muted: #5d6068; --button: #3b3e45; --hover: #e4e5ea;
-  --notice-bg: #e2e2e2; --notice-text: #1e1e1e;
+  --bg: #f4f4f4; --line: #dcdcdc; --field: #ffffff; --field-line: #d5d5d5;
+  --text: #1e1e1e; --muted: #5f5f5f; --button: #3e3e3e; --hover: #e6e6e6;
+  --notice-bg: #e2e2e2; --notice-text: #1e1e1e; --focus: #5e5e5e; --focus-ring: rgba(94, 94, 94, 0.35);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #23242a; --line: #34363d; --field: #1a1b20; --field-line: #3a3c44;
-    --text: #ececf0; --muted: #a2a5ae; --button: #d4d6dc; --hover: #33353d;
-    --notice-bg: #3a3a3a; --notice-text: #ededed;
+    --bg: #242424; --line: #363636; --field: #1b1b1b; --field-line: #3c3c3c;
+    --text: #ededed; --muted: #a4a4a4; --button: #d6d6d6; --hover: #333333;
+    --notice-bg: #3a3a3a; --notice-text: #ededed; --focus: #a4a4a4; --focus-ring: rgba(164, 164, 164, 0.35);
   }
 }
 * { box-sizing: border-box; }
@@ -64,7 +64,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #display .domain { color: var(--text); font-weight: 600; }
 #display .tail { color: var(--muted); }
 #input { outline: none; user-select: text; }
-#input:focus { border-color: #2457c5; box-shadow: 0 0 0 2px rgba(36, 87, 197, 0.25); }
+/* The focused field's ring is a grey of the page's own in each scheme,
+   not the engine's accent (no colour). */
+#input:focus { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus-ring); }
 #downloads[aria-expanded="true"] { background: var(--hover); }
 /* The downloads list fills the bar's view below its buttons: the view is
    taller while the list is open (ui.md, bar_height). */
