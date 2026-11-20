@@ -952,8 +952,12 @@ that is taken leaves any error page there (`clear_refusal`). Text that
 isn't an address gets the error page only when typed, the user's own text
 (`navigate_user`, with `typed`): dropped, from a page or from anywhere,
 it goes behind the bar's notice icon, which names none of it, and the
-field keeps the page's address, so text a page supplied never reaches the
-field or our page (M5 T9 round 2, Q40's provisional default). The
+field keeps the page's address: a page's text that isn't an address never
+reaches the field or our page (M5 T9 round 2, Q40's provisional default).
+A page's link that is an address does: a `javascript:`, `data:`,
+`file:` or `blob:` link dragged onto the bar, refused, is shown as the
+refused address, as the URL parser writes it (control and bidi
+characters escaped), the way the error page shows any refused address. The
 navigator then says which page it goes to (`ui::Navigator::typed`): the
 focused page, or with nothing selected a new page in a new row. A web page
 that has a view loads it there. Any other page is given a new view by
@@ -993,7 +997,7 @@ impl Browser {
 ```
 
 A link, or a URL as text, dropped on the bar (M5 T12) opens as that
-address typed would: it goes to `navigate_typed`, with the same checks
+address typed would: it goes to `navigate_user` (as dropped), with the same checks
 and the same place, the focused row. As other browsers do: a link dropped
 on Chrome's or Firefox's address bar opens in the current tab. The bar
 took only one item, and no file (`ui::bar_drop`). A `file:`, `data:` or
@@ -1303,8 +1307,9 @@ row's do. If anything was left out, the first one left out says why
 (D141): when nothing was left, the error page shows in the launcher's
 place, for that item, as for an address typed there, and the launcher is
 under it, unless the item isn't an address at all, which goes behind the
-bar's notice icon, so that text a page supplied never reaches the field
-or our page (round 2); when the others opened, the launcher is gone, and
+bar's notice icon, so that a page's text that isn't an address never
+reaches the field or our page (round 2; a page's link that is an address
+is shown as the refused address, as on the bar); when the others opened, the launcher is gone, and
 the bar's notice icon says why the one was left out. It is the user acting, so the
 bar's old notice goes.
 

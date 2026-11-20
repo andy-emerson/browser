@@ -1618,8 +1618,9 @@ isn't an address is kept as the user typed it, trimmed, as every browser
 keeps typed text in its field: even when it made a URL, that URL was too
 long to be one. (Only typed text gets here: text dropped that isn't an
 address goes behind the bar's notice icon instead, `main.md`, so a page's
-text never reaches the field or our page; M5 T9 round 2, Q40's
-provisional default.) Either way it is then made safe to show
+text that isn't an address never reaches the field or our page; M5 T9
+round 2, Q40's provisional default. A page's link that is an address,
+refused, is shown as the refused address, as the URL parser wrote it.) Either way it is then made safe to show
 (`shown_safely`, below). The text reached the browser in a bar message or
 a drop, both bounded, so it needs no bound of its own here.
 

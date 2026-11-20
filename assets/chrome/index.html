@@ -282,6 +282,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     clearNotice() { setNotice(""); },
     // Whether the notice panel is open, as Rust holds it (D141).
     noticePanel(open) {
+      asked = open;
       panel.hidden = !open;
       notice.setAttribute("aria-expanded", String(open));
     },
@@ -306,8 +307,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // ui.md bar_height): the icon asks (`askPanel`), and the panel is shown
   // as Rust says (`window.ub.noticePanel`). The notice comes from Rust and
   // is only ever set as text.
+  // What the icon last asked for, not what is shown: Rust's answer to an
+  // ask may still be on its way when the notice goes, and the close must
+  // follow the open then, or the open would leave an empty panel.
+  let asked = false;
   function askPanel(open) {
-    if (panel.hidden === !open) return;
+    if (asked === open) return;
+    asked = open;
     send({ type: "notice-panel", open });
   }
   function setNotice(text) {
@@ -319,7 +325,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     notice.title = label;
     if (!text) askPanel(false);
   }
-  notice.addEventListener("click", () => { if (!notice.disabled) askPanel(panel.hidden); });
+  notice.addEventListener("click", () => { if (!notice.disabled) askPanel(!asked); });
   notice.addEventListener("keydown", (e) => { if (e.key === "Escape") askPanel(false); });
 
   // A notice stays until the user's next action in this view: a click or a
@@ -328,12 +334,19 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // for in the capture phase, before the action itself runs, so a notice the
   // action brings back shows afresh. The icon and its panel are where the
   // notice is read, so acting on them keeps it; and moving the keyboard's
-  // focus (Tab, Shift+Tab, a modifier pressed alone) is no action, so a
-  // keyboard user can reach the icon with the notice still there.
-  const FOCUS_KEYS = new Set(["Tab", "Shift", "Control", "Alt", "Meta"]);
+  // focus (Tab, Shift+Tab) or pressing a modifier alone is no action, so a
+  // keyboard user can reach the icon with the notice still there. They are
+  // told by the physical key (`code`) as well as by `key`: on X11 Shift+Tab
+  // is ISO_Left_Tab, whose `key` WebKitGTK doesn't give as "Tab", and the
+  // Super key's `key` differs by platform ("Meta", "OS", "Super").
+  const LONE_KEYS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "OS", "Super", "Hyper",
+    "CapsLock", "NumLock", "ScrollLock", "Fn", "FnLock"]);
+  const LONE_CODES = /^((Shift|Control|Alt|Meta|OS)(Left|Right)|CapsLock|NumLock|ScrollLock|Fn|FnLock)$/;
+  const noAction = (e) => e.code === "Tab" || e.keyCode === 9 || e.key === "Tab"
+    || LONE_KEYS.has(e.key) || LONE_CODES.test(e.code);
   const hideNotice = (e) => {
     if (notice.contains(e.target) || panel.contains(e.target)) return;
-    if (e.type === "keydown" && FOCUS_KEYS.has(e.key)) return;
+    if (e.type === "keydown" && noAction(e)) return;
     setNotice("");
   };
   document.addEventListener("pointerdown", hideNotice, true);

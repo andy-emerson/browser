@@ -4114,6 +4114,20 @@ def scenario_notice_icon():
         seen["closed"] = msg and area_top(msg["t"], 44, "the content area to start at 44 again")
         xdo("key", "Escape")
         bar_rects(st, "t9 icon after")
+        # Round 3: a click on the icon and, at once, one on the field: the
+        # field's (an action) takes the notice away, whichever of Rust's
+        # answer to the icon and the field's click comes first; the panel
+        # must end closed, with the bar its own height. A new notice is
+        # made first (a second terminal's exit 3).
+        if new_terminal(st, "e3"):
+            t = st.send("type", "exit 3\r")
+            again = logged(lambda e: e["event"] == "address" and e["detail"]["notice"], "a second notice", after=t)
+            if again and bar_ran(again):
+                t = seen["race"] = time.time()
+                fx, fy = map(str, FIELD_CLICK)
+                xdo("mousemove", "--window", wid, x, y, "click", "1", "mousemove", "--window", wid, fx, fy, "click", "1")
+                watch_on(t, 2.0)
+                seen["race_end"] = time.time()
 
     log = steps_run(None, drive, extra={"UB_TEST_SHELL": BASH})
     ev = events(log)
@@ -4144,6 +4158,12 @@ def scenario_notice_icon():
           [p.get("section#notice-panel") for p in panels])
     check(f"{label}: the user's next action (a click on the field) takes the notice away and closes the panel",
           bool(seen.get("closed")), seen.get("closed") and seen["closed"]["detail"])
+    r0, r1 = seen.get("race"), seen.get("race_end")
+    panel = [e["detail"]["open"] for e in ev if e["event"] == "notice-panel" and r0 and e["t"] >= r0]
+    tops = [(e["detail"]["area"] or [0, 0])[1] for e in ev if e["event"] == "arrange" and r0 and r1 and r0 <= e["t"] < r1]
+    check(f"{label}: round 3: a click on the icon then at once on the field leaves the panel closed and the bar its "
+          "own height (no empty panel)", bool(r0) and (not panel or panel[-1] is False) and (not tops or tops[-1] == 44),
+          (panel, tops))
     held = [e["detail"] for e in ev if e["event"] == "address" and note and e["t"] >= note["t"]
             and e["t"] < seen.get("field", float("inf"))]
     check(f"{label}: the field holds no notice and no address throughout (the empty view's state)",
@@ -4172,7 +4192,15 @@ def scenario_notice_keyboard():
 
     Fails on T9 round 1: the first Tab is a key, which took the notice away
     and greyed the icon before it could be reached; and the notice wasn't
-    in any live region (the panel's, hidden, held it)."""
+    in any live region (the panel's, hidden, held it).
+
+    Round 3: from the icon, Shift+Tab twice (shield, then the field), Tab
+    twice (shield, icon) and Super alone, each keeping the notice: the
+    order field, shield, icon both ways. Enter opens the panel; Shift+Tab
+    to the shield keeps it; Right there, an action, takes the notice away
+    and closes the panel. Fails on round 2: X11 sends Shift+Tab as
+    ISO_Left_Tab, whose key WebKitGTK doesn't give as "Tab", and Super's
+    key isn't "Meta", so both took the notice away."""
     seen = {"tabs": 0}
 
     def drive(st):
@@ -4198,14 +4226,25 @@ def scenario_notice_keyboard():
                 break
         if "at" not in seen:
             return
+        # Round 3: the keys that move the focus, both ways, and a lone
+        # modifier keep the notice; each is read after it (bar-rects).
+        for key in ["shift+Tab", "shift+Tab", "Tab", "Tab", "super"]:
+            xdo("key", key)
+            k = len(seen.setdefault("moves", []))
+            bar_rects(st, f"kb move {k}")
+            seen["moves"].append(key)
         t = seen["enter"] = time.time()
         xdo("key", "Return")
         seen["opened"] = logged(is_event("chrome-message", message="NoticePanel { open: true }"),
                                 "Enter on the icon to open its panel", after=t)
         bar_rects(st, "kb panel")
+        # Back to the shield (the notice kept), then Right there, a key that
+        # is an action: the notice goes, and the panel closes.
+        xdo("key", "shift+Tab")
+        bar_rects(st, "kb shield again")
         t = time.time()
-        click_field(wid)
-        logged(is_event("chrome-message", message="NoticePanel { open: false }"), "the field's click to close it", after=t)
+        xdo("key", "Right")
+        logged(is_event("chrome-message", message="NoticePanel { open: false }"), "Right to close the panel", after=t)
         bar_rects(st, "kb after")
 
     log = steps_run(None, drive, extra={"UB_TEST_SHELL": BASH})
@@ -4225,8 +4264,26 @@ def scenario_notice_keyboard():
           bool(seen.get("opened")) and bar_item(ev, "kb panel", "section#notice-panel").get("visible") is True
           and bar_item(ev, "kb panel", "p#notice-text").get("text") == note,
           (bar_item(ev, "kb panel", "section#notice-panel"), bar_item(ev, "kb panel", "p#notice-text")))
+    want = [("shift+Tab", "button#shield"), ("shift+Tab", "div#display"), ("Tab", "button#shield"),
+            ("Tab", "button#notice"), ("super", "button#notice")]
+    got = []
+    for k, (key, _) in enumerate(want):
+        items = [e for e in ev if e["event"] == "bar-rects" and e["detail"]["label"] == f"kb move {k}"]
+        its = items[0]["detail"]["items"] if items else []
+        focused = next((i.get("ub") for i in its if i.get("focused") and i.get("ub") in
+                        ("div#display", "button#shield", "button#notice")), None)
+        got.append((key, focused, bar_item(ev, f"kb move {k}", "button#notice").get("disabled")))
+    check(f"{label}: round 3: the focus moves field, shield, icon (Shift+Tab back from the icon to the shield and the "
+          "field, Tab forward again), and Super alone keeps it on the icon",
+          [(k, f) for k, f, _ in got] == want, got)
+    check(f"{label}: round 3: Shift+Tab, Tab and Super alone each keep the notice (the icon stays enabled)",
+          len(got) == 5 and all(d is False for _, _, d in got), got)
+    check(f"{label}: round 3: Shift+Tab from the open panel's icon keeps the notice too",
+          bar_item(ev, "kb shield again", "button#notice").get("disabled") is False
+          and bar_item(ev, "kb shield again", "button#shield").get("focused") is True,
+          (bar_item(ev, "kb shield again", "button#notice"), bar_item(ev, "kb shield again", "button#shield")))
     after_live = bar_item(ev, "kb after", "div#notice-live")
-    check(f"{label}: the live region is emptied when the notice goes (the field's click)",
+    check(f"{label}: Right (an action) takes the notice away: the live region is emptied, the icon greyed",
           after_live.get("text") == "" and bar_item(ev, "kb after", "button#notice").get("disabled") is True,
           (after_live, bar_item(ev, "kb after", "button#notice")))
 
