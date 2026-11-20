@@ -68,8 +68,8 @@ What we changed, and why:
   arguments (a scriptlet is never converted), and no rule fields or types
   that no filter converts to. Where Brave parsed something only for the
   conversion to refuse it (an action, a scriptlet, and the network options
-  `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`,
-  `$generichide` and `$ghide`), the parser refuses it instead. Where Brave
+  `$redirect`, `$rewrite`, `$redirect-rule`, `$csp` and `$removeparam`),
+  the parser refuses it instead. Where Brave
   unwrapped a search that can't fail, the code returns an error instead.
 - **A second crash** (Brave's `url_filter`, its `unreachable!("Invalid
   scheme information")`), found in review. Parsing can leave a filter with
@@ -181,6 +181,11 @@ What we changed, and why:
 - **A filter with a NUL is skipped** (D129). WebKit cuts a pattern off at
   a NUL (U+0000) and refuses the whole rule set; Brave writes the NUL into
   the rule. Here a line with a NUL anywhere is skipped; see `parse_filter`.
+- **A page's generic hiding can be switched off** (the converter-skips
+  audit, part B). Brave refuses `@@||site^$generichide` (and `$ghide`),
+  167 filters of EasyList on 20 Nov 2026. Here it is an exception for the
+  site's own page loads, after the generic hiding and before the site's
+  own; see `convert` and `network_rules`, and the limit below.
 - **Limits, stated** (M5's review, left for the Human to rule):
   - a page exception (`@@||site^$document`) undoes the rules on its
     page's own load only. WebKit adds a list's hiding again on each later
@@ -189,9 +194,11 @@ What we changed, and why:
     doesn't undo the blocks of the page's own requests, which in the
     list's syntax it does (probed, WebKitGTK 2.52.6: hiding back after the
     page's first image; a listed script on the excepted page blocked);
-  - `$generichide` (and `$ghide`) exceptions are refused, as Brave refuses
-    them, though WebKit could express them by order (the converter-skips
-    audit, part B).
+  - a `$generichide` exception has the same limit, for the same reason:
+    the generic hiding is off on its page's own load, and comes back with
+    the page's first other load (probed, WebKitGTK 2.52.6). Rules that
+    matched every load of the page would undo the blocks too, as long as
+    the hiding and the blocks are one rule set.
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -255,7 +262,11 @@ order:
    so a page hid nothing on its own load, only once it loaded something
    else (M5, probed below). After the exceptions of 2 too, so that a
    network exception matching the page's own load (`@@||site^$subdocument`)
-   doesn't undo it: in the list's syntax only a page exception does;
+   doesn't undo it: in the list's syntax only a page exception does. The
+   generic hiding (no names as written) comes first, then the `$generichide`
+   exceptions, which undo it on their pages' loads, then the hiding for
+   named sites, which they leave (the converter-skips audit, part B; see
+   `network_rules`);
 5. the page blocks: a filter for the page itself (`$document`,
    `for_page`) is the one kind that does block the page the user goes to
    (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
@@ -315,6 +326,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     let mut other_rules = vec![];
     let mut page_blocks = vec![];
     let mut page_exceptions = vec![];
+    let mut generic_hide_exceptions = vec![];
     let mut any_network_used = false;
 
     for filter in &network_filters {
@@ -323,6 +335,10 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         }
         if let Ok(rules) = network_rules(filter) {
             any_network_used = true;
+            if filter.mask.contains(NetworkFilterMask::GENERIC_HIDE) {
+                generic_hide_exceptions.extend(rules);
+                continue;
+            }
             for cb_rule in rules {
                 let exception = cb_rule.action.typ == CbType::IgnorePreviousRules;
                 match (exception, for_page(filter) || (exception && (undoes_pages(filter) || for_popups(&cb_rule)))) {
@@ -342,12 +358,19 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     }
 
     let excepted = hiding_exceptions(&cosmetic_filters);
+    let mut site_hiding = vec![];
     for filter in cosmetic_filters.iter().filter(|f| !f.unhide) {
         let names = excepted.get(filter.selector).map_or(&[][..], Vec::as_slice);
         if let Ok(cb_rule) = cosmetic_rule(filter, names) {
-            other_rules.push(cb_rule);
+            if cb_rule.trigger.if_top_url.is_some() {
+                site_hiding.push(cb_rule);
+            } else {
+                other_rules.push(cb_rule);
+            }
         }
     }
+    other_rules.extend(generic_hide_exceptions);
+    other_rules.extend(site_hiding);
 
     other_rules.extend(page_blocks);
     other_rules.extend(page_exceptions);
@@ -447,7 +470,8 @@ its schemes, its party, its HTTP methods, and the kind of pattern it is.
 `FROM_NETWORK_TYPES` is every type a negated type implies; `FROM_ALL_TYPES`
 adds the top-level document and the pop-up (`FROM_POPUP`, ours: Brave has
 no such bit), which only an explicit option, or a plain `||host^` filter,
-blocks. Brave's `IS_COMPLETE_REGEX` and `MATCH_CASE` are
+blocks. `GENERIC_HIDE` (ours) marks a `$generichide` exception, so that a
+`$badfilter` of one cancels only it. Brave's `IS_COMPLETE_REGEX` and `MATCH_CASE` are
 left out: without full regular expressions neither survives parsing.
 
 ```rust
@@ -467,6 +491,7 @@ impl NetworkFilterMask {
     const FROM_XMLHTTPREQUEST: Self = Self(1 << 9);
     const FROM_FONT: Self = Self(1 << 10);
     const FROM_POPUP: Self = Self(1 << 14);
+    const GENERIC_HIDE: Self = Self(1 << 15);
     const FROM_HTTP: Self = Self(1 << 11);
     const FROM_HTTPS: Self = Self(1 << 12);
     const IS_IMPORTANT: Self = Self(1 << 13);
@@ -601,9 +626,12 @@ enum NetworkFilterError {
     NegatedDocument,
     NegatedPopup,
     NegatedAll,
-    // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`,
-    // `$generichide`, `$ghide`: no WebKit rule can do what they do.
+    // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`:
+    // no WebKit rule can do what they do; and a negated `$generichide`.
     NeverConverted,
+    // `$generichide` (`$ghide`) that isn't an exception, or names a type:
+    // it means nothing.
+    GenericHideMisused,
     UnrecognisedOption,
     FullRegexUnsupported,
     PunycodeError,
@@ -720,6 +748,7 @@ enum NetworkFilterOption<'a> {
     ThirdParty(bool),
     FirstParty(bool),
     Tag,
+    GenericHide,
     Document,
     Popup,
     Image(bool),
@@ -766,12 +795,13 @@ negated with `~` (Brave's `parse_filter_options`). Several names are
 aliases, as in uBlock Origin. An option that is unknown, or negated where
 negation means nothing, refuses the whole filter. So does an option that
 changes a response rather than blocks it (`$redirect`, `$rewrite`,
-`$redirect-rule`, `$csp`, `$removeparam`) or that undoes element hiding
-on a page (`$generichide`, `$ghide`): WebKit's rules can't do either, and
-Brave parsed them only for its conversion to refuse them. Their
-`$badfilter` forms are refused with them, which changes nothing: Brave's
-identity for each carried a bit no convertible filter has, so it never
-cancelled one that converts.
+`$redirect-rule`, `$csp`, `$removeparam`): WebKit's rules can't apply
+them (see `NeverConverted`), and Brave parsed them only for its
+conversion to refuse them. Their `$badfilter` forms are refused with
+them, which changes nothing: Brave's identity for each carried a bit no
+convertible filter has, so it never cancelled one that converts.
+`$generichide` (`$ghide`), which Brave refused too, is ours (the
+converter-skips audit, part B): see `network_rules`.
 
 ```rust
 fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>>, NetworkFilterError> {
@@ -799,9 +829,11 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
             ("first-party", negated) | ("1p", negated) => NetworkFilterOption::FirstParty(!negated),
             ("tag", true) => return Err(NetworkFilterError::NegatedTag),
             ("tag", false) => NetworkFilterOption::Tag,
-            ("redirect" | "rewrite" | "redirect-rule" | "csp" | "removeparam" | "generichide" | "ghide", _) => {
+            ("redirect" | "rewrite" | "redirect-rule" | "csp" | "removeparam", _)
+            | ("generichide" | "ghide", true) => {
                 return Err(NetworkFilterError::NeverConverted);
             }
+            ("generichide" | "ghide", false) => NetworkFilterOption::GenericHide,
             ("document", true) | ("doc", true) => return Err(NetworkFilterError::NegatedDocument),
             ("document", false) | ("doc", false) => NetworkFilterOption::Document,
             ("popup", true) => return Err(NetworkFilterError::NegatedPopup),
@@ -1056,6 +1088,7 @@ impl<'a> ParsedOptions<'a> {
             O::ThirdParty(false) | O::FirstParty(true) => self.mask.set(M::THIRD_PARTY, false),
             O::ThirdParty(true) | O::FirstParty(false) => self.mask.set(M::FIRST_PARTY, false),
             O::Tag => (),
+            O::GenericHide => self.mask.set(M::GENERIC_HIDE, true),
             O::Document => self.cpt_mask_positive.set(M::FROM_DOCUMENT, true),
             O::Popup => self.cpt_mask_positive.set(M::FROM_POPUP, true),
             O::Image(enabled) => self.content_type(M::FROM_IMAGE, enabled),
@@ -1154,6 +1187,12 @@ impl<'a> NetworkFilter<'a> {
 
         let is_regex = check_is_regex(pattern);
         mask.set(M::IS_REGEX, is_regex);
+
+        if mask.contains(M::GENERIC_HIDE)
+            && (!mask.contains(M::IS_EXCEPTION) || !cpt_mask_positive.is_empty() || !cpt_mask_negative.is_empty())
+        {
+            return Err(NetworkFilterError::GenericHideMisused);
+        }
 
         if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 1 {
             return Err(NetworkFilterError::FullRegexUnsupported);
@@ -1653,6 +1692,9 @@ enum Unconvertible {
     // A hiding filter whose every site a hiding exception (`#@#`) of its
     // selector covers: it hides nowhere.
     ExceptedEverywhere,
+    // A `$generichide` exception for third parties only: the page it is
+    // for is the first party's.
+    GenericHideThirdParty,
 }
 ```
 
@@ -2028,6 +2070,30 @@ page itself (`$document,popup`) isn't split: its document is the page,
 which is blocked from any party; nor is an exception that names documents
 (Q5), which undoes a page block from any party.
 
+A `$generichide` exception (`@@||site^$generichide`, the converter-skips
+audit, part B) means: on the site's pages, no generic hiding (filters
+without names as written), and the site's own still applies. Brave
+refuses it. Here it is an exception for the documents of its pattern
+(and its sites) from the first party, one rule, which `convert` places
+after the generic hiding and before the rest: on the page's load it
+undoes the rules before it, so the generic hiding, and WebKit leaves out
+the list's sheet of generic hiding too, while the site's own hiding, after
+it, stays (probed with WebKitGTK 2.52.6: the audit's H4, and
+`…/scratchpad/lists-b/probe/` G1 and G2). It also undoes the network
+blocks before it on that load, as the first-party document exception before
+it already does, so it adds nothing there; the page blocks come after it.
+It is for first-party documents only so that a frame from another site,
+which the list's syntax would judge by its own address, isn't freed of the
+blocks of frames (its load would otherwise be undone too). A limit, the
+one the page exceptions have (above): WebKit adds a list's hiding again on
+each later load the page makes, which this exception, for documents,
+doesn't match, so the generic hiding comes back once the page loads
+anything (probed, the same G1: generic elements shown at the load event,
+hidden again once the page had loaded an image, from its own site or
+another). An exception that matched every load of the page would undo
+every block before it on them too, so it can't be written in one rule set
+with the blocks.
+
 ```rust
 fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     use NetworkFilterMask as M;
@@ -2054,6 +2120,23 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
 
     let typ = if v.mask.contains(M::IS_EXCEPTION) { CbType::IgnorePreviousRules } else { CbType::Block };
     let action = CbAction { typ, selector: None };
+
+    if v.mask.contains(M::GENERIC_HIDE) {
+        if !v.mask.contains(M::FIRST_PARTY) {
+            return Err(Unconvertible::GenericHideThirdParty);
+        }
+        return Ok(vec![CbRule {
+            action,
+            trigger: CbTrigger {
+                url_filter,
+                if_top_url: top_sites(&if_domain, true, &[])?,
+                unless_top_url: top_sites(&unless_domain, false, &[])?,
+                resource_type: Some(BTreeSet::from([CbResourceType::Document])),
+                load_type: vec![CbLoadType::FirstParty],
+            },
+        }]);
+    }
+
     let resource_type = resource_types(v)?;
 
     let single_rule = CbRule {

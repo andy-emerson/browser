@@ -860,6 +860,62 @@ fn the_matcher_reads_the_subset() {
 }
 ```
 
+## A page's generic hiding switched off
+
+`@@||site^$generichide` (or `$ghide`) means: on that site's pages, the
+generic hiding filters (no names as written: `##sel`, `~x##sel`) don't
+apply, and the site's own ones still do (Adblock Plus's and uBlock Origin's
+meaning; AdGuard's names the generic ones so). Brave refuses it. Ours
+writes it as an exception for the site's page loads (`ignore-previous-rules`
+for documents from the first party, with the filter's pattern), placed
+after the generic hiding rules and before the others: on the page's load it
+undoes every rule before it, the generic hiding among them, and the site's
+own hiding, after it, stays. The network blocks before it are already
+undone on that load by the first-party document exception, and the page
+blocks come after it. A non-exception `$generichide` means nothing and is
+refused, as is one with a type. A `$badfilter` of it cancels it, not the
+plain exception. This fails if any of these gives other rules than shown,
+or out of that order.
+
+```rust
+#[test]
+fn a_generichide_exception_undoes_the_generic_hiding_of_its_pages() {
+    let gh = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example","resource-type":["document"],"load-type":["first-party"]}}"#;
+    let hide = |sel: &str, cond: &str| {
+        format!(r#"{{"action":{{"type":"css-display-none","selector":"{sel}"}},"trigger":{{"url-filter":".*"{cond}}}}}"#)
+    };
+    let block = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}}"#;
+    let news = format!(r#","if-top-url":{}"#, top("news.example"));
+    let blog = format!(r#","unless-top-url":{}"#, top("blog.example"));
+    let plain = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example"}}"#;
+    for (list, rules) in [
+        ("@@||news.example^$generichide".to_string(), vec![FP_DOCUMENTS.to_string(), gh.to_string()]),
+        ("@@||news.example^$ghide".to_string(), vec![FP_DOCUMENTS.to_string(), gh.to_string()]),
+        (
+            "news.example##.s\n##.g\n@@||news.example^$generichide\n~blog.example##.c\n||ads.example^".to_string(),
+            vec![block.to_string(), FP_DOCUMENTS.to_string(), hide(".g", ""), hide(".c", &blog), gh.to_string(), hide(".s", &news)],
+        ),
+        (
+            "@@$generichide,domain=news.example".to_string(),
+            vec![
+                FP_DOCUMENTS.to_string(),
+                format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^https?://"{news},"resource-type":["document"],"load-type":["first-party"]}}}}"#),
+            ],
+        ),
+        ("||news.example^$generichide".to_string(), vec![]),
+        ("@@||news.example^$generichide,script".to_string(), vec![]),
+        ("@@||news.example^$generichide\n@@||news.example^$generichide,badfilter".to_string(), vec![]),
+        (
+            "@@||news.example^\n@@||news.example^$generichide,badfilter".to_string(),
+            vec![plain.to_string(), FP_DOCUMENTS.to_string()],
+        ),
+    ] {
+        let rules: Value = serde_json::from_str(&format!("[{}]", rules.join(","))).expect("JSON");
+        assert_eq!(ours(&[&list]), normalized(rules), "rules for {list}");
+    }
+}
+```
+
 ## A hiding exception undoes the hiding it names
 
 `sites#@#selector` means: on those sites (and their subdomains), don't
@@ -1474,7 +1530,6 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"||ads.example^$csp=script-src 'none'"#, r#"[]"#),
     (r#"||ads.example^$removeparam=utm_source"#, r#"[]"#),
     (r#"||ads.example^$generichide"#, r#"[]"#),
-    (r#"@@||news.example^$generichide"#, r#"[]"#),
     (r#"||ads.example^$to=cdn.example"#, r#"[]"#),
     (r#"||ads.example^$method=post"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"/^https?:\/\/[a-z]+\.example\/ad/"#, r#"[]"#),
@@ -1735,6 +1790,8 @@ gives:
   network filter's);
 - `unreadable_exceptions`: likewise the names Brave writes in
   `unless-domain`: the `~` names, without the `~`;
+- `generic_hides`: the `$generichide` (`$ghide`) exceptions, but a
+  `$badfilter` and a full regular expression; each gives one rule;
 - `unhides`: the hiding exceptions (`#@#`, `#@?#`) Brave writes a rule
   for (a plain selector, ASCII, with a site that isn't an entity or
   AdGuard's regular expression), each one's sites and selector; and
@@ -1752,6 +1809,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
+    generic_hides: usize,
     unhides: Vec<(Vec<String>, String)>,
     under_a_site: usize,
     documents: (usize, usize),
@@ -1823,6 +1881,10 @@ fn from_text(list: &str) -> FromText {
                     options.iter().filter_map(|o| o.strip_prefix("domain=")).flat_map(|d| d.split('|')).collect();
                 let sites = domains.iter().any(|d| !d.trim_start_matches('~').starts_with('/'));
                 if named("badfilter") || regex {
+                    continue;
+                }
+                if exception && (named("generichide") || named("ghide")) {
+                    t.generic_hides += 1;
                     continue;
                 }
                 for d in &domains {
@@ -2029,19 +2091,65 @@ fn brave_page_exceptions(list: &str, rules: &mut Vec<Value>) -> (usize, Vec<Stri
 ```
 
 `brave_hiding` takes Brave's element hiding rules (`css-display-none`)
-out of their places and puts them at the end, in list order, after
-Brave's first-party document exception, where ours puts them. It gives
-the number it moved. It is called before `brave_documents`, which then
-puts the page blocks and exceptions after them, as ours are.
+out of their places and puts them at the end, after Brave's first-party
+document exception, where ours puts them: first the generic ones (no
+`if-top-url` once their sites are rewritten), then those for named sites,
+each in list order, as ours are around the `$generichide` exceptions
+(which `our_generic_hides` takes out of ours). It gives the number it
+moved. It is called before `brave_documents`, which then puts the page
+blocks and exceptions after them, as ours are.
 
 ```rust
 fn brave_hiding(rules: &mut Vec<Value>) -> usize {
     let (hiding, rest): (Vec<Value>, Vec<Value>) =
         rules.drain(..).partition(|r| r["action"]["type"] == "css-display-none");
-    let moved = hiding.len();
+    let (generic, sites): (Vec<Value>, Vec<Value>) =
+        hiding.into_iter().partition(|r| r["trigger"].get("if-top-url").is_none());
+    let moved = generic.len() + sites.len();
     *rules = rest;
-    rules.extend(hiding);
+    rules.extend(generic);
+    rules.extend(sites);
     moved
+}
+```
+
+`our_generic_hides` takes out of our rules those of the list's
+`$generichide` exceptions, which Brave refuses (each filter's rules as
+`network_rules` writes it alone, each rule once): ours against ours for
+what the rules are, which "A page's generic hiding switched off" checks;
+what this checks is that each is there, and how many there are, against
+the list's text (`generic_hides`). It gives the filters and rules it took
+out, and the rules it couldn't find.
+
+```rust
+fn our_generic_hides(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
+    let filters: Vec<NetworkFilter> = list
+        .lines()
+        .filter_map(|line| match parse_filter(line) {
+            Some(ParsedLine::Network(f)) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
+    let (mut converted, mut taken, mut missing) = (0, 0, vec![]);
+    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
+        if !f.mask.contains(NetworkFilterMask::GENERIC_HIDE) {
+            continue;
+        }
+        let Ok(rules) = network_rules(f) else { continue };
+        converted += 1;
+        for rule in rules {
+            let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
+            match ours.iter().position(|r| *r == rule) {
+                Some(at) => {
+                    ours.remove(at);
+                    taken += 1;
+                }
+                None => missing.push(rule),
+            }
+        }
+    }
+    ((converted, taken), missing)
 }
 ```
 
@@ -2257,6 +2365,9 @@ fn the_current_lists_convert_as_brave_does() {
             other => panic!("our rules for {name} aren't a list: {other}"),
         };
         let all_ours = ours.len();
+        let (generic_hides, missing) = our_generic_hides(&list, &mut ours);
+        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $generichide exceptions that aren't in our rules");
+        assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
         assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
@@ -2278,8 +2389,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it)",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules)",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides);
     }
 }
 ```

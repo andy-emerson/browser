@@ -15051,6 +15051,57 @@ def scenario_blocklists_unhide():
         no_real_requests(real, label)
 
 
+# The converter-skips audit, part B: `$generichide` switches a site's generic
+# hiding off. The stand-in EasyList adds one for public.test, beside
+# HIDING_FILTERS.
+GENERICHIDE_FILTER = "@@||public.test^$generichide\n"
+
+
+def scenario_blocklists_generichide():
+    """The converter-skips audit, part B: `@@||public.test^$generichide`
+    switches off the generic hiding filters on public.test's pages (and its
+    subdomains'), and leaves the site's own. The stand-in EasyList adds
+    HIDING_FILTERS and GENERICHIDE_FILTER. Untrusted (the switch at launch),
+    once the lists are installed, each /hide-page reports what its elements
+    show at its load event, before it loads anything else (a limit, stated
+    in blocklist.md: WebKit adds the generic hiding again with the page's
+    next load, which the exception, for the page's own load, doesn't
+    match):
+
+    - on public.test: the generic filter's element (#ub-hide-g) and the
+      every-site-but-LONG_HOST one's (.ub-hide-n) are shown, public.test's
+      own (.ub-hide-s) is hidden. (Before, Brave's converter refused the
+      filter, and both generic elements were hidden.)
+    - on other.test (control): the generic filter's element is hidden."""
+    reset_server_log()
+    label = "blocklists-generichide"
+    name = f"blg-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + HIDING_FILTERS + GENERICHIDE_FILTER)
+    data = WORK / f"blocklists-generichide-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    s = {}
+    pages = [("public", PUBLIC_ORIGIN), ("other", "https://other.test:8443")]
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            for key, origin in pages:
+                tag = f"g-{key}-{name}"
+                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}", [tag]) or {}).get(tag)
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
+        hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with a $generichide exception, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        top, other = s.get("public"), s.get("other")
+        check(f"{label}: on public.test, at its load, the generic filters' elements are shown and the site's own "
+              "filter's is hidden", shown(top, "g") and shown(top, "n") and hidden(top, "s") and shown(top, "u"), top)
+        check(f"{label}: control: on other.test the generic filter's element is hidden",
+              hidden(other, "g") and shown(other, "u"), other)
+        no_real_requests(real, label)
+
+
 # Q46: a filter's sites are the top page's host. The stand-in EasyList adds
 # a block for pages on other.test, a block with an exception for pages on
 # other.test, and a block for pages anywhere but other.test (server.py's
@@ -16925,6 +16976,7 @@ SCENARIOS = {
     "blocklists-popups": scenario_blocklists_popups,
     "blocklists-hiding": scenario_blocklists_hiding,
     "blocklists-unhide": scenario_blocklists_unhide,
+    "blocklists-generichide": scenario_blocklists_generichide,
     "blocklists-sites": scenario_blocklists_sites,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,
