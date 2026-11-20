@@ -152,11 +152,12 @@ What we changed, and why:
   no rule: its sites are taken out of the hiding filters of its selector,
   in every list given; see `cosmetic_rule`.
 - **Types Brave writes no name for** (the converter-skips audit, part B).
-  Brave's converter drops `$ping` (`$beacon`) and `$websocket` beside
-  other types, and refuses a filter with only those (of 20 Nov 2026,
-  EasyList has one of each, EasyPrivacy 56 with only `$ping` and 4 with
-  only `$websocket`); WebKit names them
-  `other` and `websocket`; see `CbResourceType` and `resource_types`.
+  Brave's converter drops `$ping` (`$beacon`), `$other` and `$websocket`
+  beside other types, and refuses a filter with only those (of 20 Nov
+  2026, EasyList has one with only `$ping` and one with only `$websocket`,
+  EasyPrivacy 56 and 4, and `$other` is beside other types in 2 and 3);
+  WebKit names them `other`, `other` and `websocket`; see `CbResourceType`
+  and `resource_types`.
 - **A filter's sites are the top page's host** (Q46). Brave writes a
   filter's sites (`$domain=`, `site##`) as `if-domain` and
   `unless-domain`, which WebKit matches against a `scheme://name` written
@@ -1591,7 +1592,7 @@ one: a `["popup"]` block doesn't stop it (reproduced in Q6's review).
 and an `<a ping>` are typed so in both (`toResourceType`: Beacon and Ping
 are Other), so `$ping` (`$beacon`) is `other`, as are favicons and
 manifests (the converter-skips audit, part B; Brave writes no type for
-it). `websocket` is a WebSocket's handshake, `$websocket` (in both
+it), and `$other` is `other` too. `websocket` is a WebSocket's handshake, `$websocket` (in both
 versions; Brave writes no type for it either). WebKit's `svg-document`
 isn't produced by any filter.
 
@@ -1682,7 +1683,7 @@ enum Unconvertible {
     // Sites and exceptions together: WebKit's rules take one condition, and
     // its expressions can't take a name away.
     UnlessAndIfDomainTogetherUnsupported,
-    // Only content types WebKit has no name for (`$object`, `$other`).
+    // Only content types WebKit has no name for (`$object`).
     NoSupportedNetworkOptions,
     // Only AdGuard's regular expressions as sites (an entity, `google.*`,
     // is written as a site: see `top_sites`).
@@ -2029,8 +2030,9 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
-with only those is refused. `$ping` is `other` and `$websocket` is
-`websocket` (see `CbResourceType`). A filter for the page itself is for documents
+with only those is refused (`$object`, which WebKit has no type for).
+`$ping` and `$other` are `other` and `$websocket` is `websocket` (see
+`CbResourceType`). A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
 names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
@@ -2047,7 +2049,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
         (M::FROM_IMAGE, Some(CbResourceType::Image)),
         (M::FROM_MEDIA, Some(CbResourceType::Media)),
         (M::FROM_OBJECT, None),
-        (M::FROM_OTHER, None),
+        (M::FROM_OTHER, Some(CbResourceType::Other)),
         (M::FROM_PING, Some(CbResourceType::Other)),
         (M::FROM_SCRIPT, Some(CbResourceType::Script)),
         (M::FROM_STYLESHEET, Some(CbResourceType::StyleSheet)),

@@ -264,7 +264,7 @@ Brave's converter writes no type for `$ping` (`$beacon`), `$other`,
 filter with only those. WebKit names all but `$object` (WebKitGTK 2.52.6
 and Safari 16.0's `readResourceType`): `$ping` is its `other` (Other, Ping
 and CSP reports; a `sendBeacon` is typed Other in both, the audit's L2),
-and `$websocket` its `websocket`.
+and so is `$other`, and `$websocket` is its `websocket`.
 Ours writes those names, and so a negated type's "every other type"
 (`$~stylesheet`) includes them too. This fails if any of these gives other
 rules than shown.
@@ -291,6 +291,10 @@ fn types_brave_writes_no_name_for() {
         ("-banner-$~script,~image", vec![typed("-banner-", r#""font","media","other","raw","style-sheet","websocket""#), frames_3p("-banner-")]),
         ("||ads.example^$image,~script", vec![typed(ads, r#""font","image","media","other","raw","style-sheet","websocket""#), frames_3p(ads)]),
         ("||ads.example^$~websocket", vec![typed(ads, r#""font","image","media","other","raw","script","style-sheet""#), frames_3p(ads)]),
+        ("||ads.example^$other", vec![typed(ads, r#""other""#)]),
+        ("||ads.example^$other,image", vec![typed(ads, r#""image","other""#)]),
+        ("||ads.example^$~ping", vec![typed(ads, r#""font","image","media","other","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~ping,~other", vec![typed(ads, r#""font","image","media","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
     ] {
         let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
         assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
@@ -1582,8 +1586,8 @@ EasyPrivacy, and the kinds the converter skips:
   every type but the negated one, as a negated type alone gives, not just
   the one named, is ours now: see "Types Brave writes no name for"),
   `$subdocument` and `$frame`, `$all`, and the types Brave has no name
-  for (`$object`; skipped; `$ping` and `$websocket` are ours, see the
-  same). (`$document` is ours, not Brave's: see "A filter for the page
+  for (`$object`; skipped; `$ping`, `$other` and `$websocket` are ours,
+  see the same). (`$document` is ours, not Brave's: see "A filter for the page
   itself"; so is `$popup`, which Brave refuses: see "A filter for
   pop-ups".)
 - **Regular-expression filters** (`/.../`), which are skipped, as Brave
@@ -1918,7 +1922,7 @@ const TYPE_OPTIONS: &[&str] = &[
 
 // The type options (canonical names) ours writes a WebKit type for and
 // Brave doesn't (see "Types Brave writes no name for").
-const NEW_TYPES: &[&str] = &["ping", "websocket"];
+const NEW_TYPES: &[&str] = &["ping", "websocket", "other"];
 
 const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "strict3p", "strict1p"];
 
@@ -2787,7 +2791,7 @@ fn lost_parts(line: &str) -> Vec<&'static str> {
     for o in options.split(',') {
         let (name, value) = o.split_once('=').unwrap_or((o, ""));
         match name {
-            "object" | "object-subrequest" | "other" => {
+            "object" | "object-subrequest" => {
                 lost.push("a type WebKit has no name for")
             }
             "important" => lost.push("$important (no priority in WebKit's rules)"),
