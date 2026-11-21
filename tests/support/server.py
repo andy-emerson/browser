@@ -804,6 +804,11 @@ else ask();
 #                 canvas, svg (empty), role (a div with role=button),
 #                 tabindex (a div with tabindex=0), onclick (a div with an
 #                 onclick attribute), editable (a div, contenteditable);
+#                 Q30's: area (an img#b with a usemap whose one area href
+#                 covers it; its mouseover is the area's), shadow (a plain
+#                 div#b holding, in an open shadow root, a button that
+#                 fills it), role-<r> (a div with role=<r>), main (a main
+#                 with role=main), tabneg (a div with tabindex=-1);
 #                 plain ones: p (a paragraph), aname (an a without href);
 #                 margin (#b is a 10 px wide div at the left, so the
 #                 pointer's spot, x 900, is on the page's body, nothing but
@@ -1147,11 +1152,21 @@ on(document, 'DOMContentLoaded', () => {
     role: '<div id="b" role="button">role button</div>', tabindex: '<div id="b" tabindex="0">tabindex</div>',
     onclick: '<div id="b" onclick="void 0">onclick</div>', editable: '<div id="b" contenteditable="true">editable</div>',
     p: '<p id="b">a paragraph</p>', aname: '<a id="b">an a without href</a>',
-    margin: '<div id="b" style="width: 10px"></div>' };
+    margin: '<div id="b" style="width: 10px"></div>',
+    area: '<img id="b" alt="" usemap="#ubmap" src="' + gif + '"><map name="ubmap">'
+      + '<area href="NAV" shape="rect" coords="0,0,4000,120" alt="area"></map>',
+    shadow: '<div id="b"></div>', main: '<main id="b" role="main">main text</main>',
+    tabneg: '<div id="b" tabindex="-1">tabindex -1</div>' };
+  if (kind.startsWith('role-')) kinds[kind] = '<div id="b" role="' + kind.slice(5) + '">' + kind + '</div>';
   if (kinds[kind]) {
     const t = document.createElement('template');
     t.innerHTML = kinds[kind].replace('NAV', '/report/anc-nav?run=' + encodeURIComponent(run));
     btn().replaceWith(t.content);
+    if (kind === 'shadow') {
+      btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
+    }
+    if (kind === 'area') on(document.querySelector('area'), 'mouseover', (e) => over(e.clientX, e.clientY));
   }
   // wrap=<w>: everything in the body goes into a wrapper (#wrap) whose
   // overflow clips but can't be scrolled by the user: hidden (overflow:
@@ -1610,6 +1625,8 @@ class El {
     for (let e = this; e; e = e.parentElement) if (tags.includes(e.localName)) return e;
     return null;
   }
+  matches(sel) { return sel.split(',').map((t) => t.trim()).includes(this.localName); }
+  hasAttribute() { return false; }
   contains(o) { for (let e = o; e; e = e.parentElement) if (e === this) return true; return false; }
   getBoundingClientRect() { return { top: this.top, left: 0 }; }
   get previousElementSibling() {

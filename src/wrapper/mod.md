@@ -1068,17 +1068,27 @@ it only as an experimental feature, off by default; WKWebView doesn't).
 
 - **Pointer anchoring.** While the pointer rests on something clickable,
   the thing under it stays still: content added or resized above it
-  scrolls the page by the same amount. Clickable, as the Human ruled it
-  for now: interactive elements (`a[href]`, `button`, `input`, `select`,
-  `textarea`, `label`, `summary`, `details`); media and embedded content
-  (`img`, `video`, `audio`, `canvas`, `svg`, `iframe`, `object`, `embed`);
-  and elements made interactive (a `role`, a `tabindex`, an `onclick`
-  attribute, `contenteditable`). Something inside a clickable element
-  counts as it, since the element is found with `closest()`: a span in a
-  link is the link. Inside a scrolling panel the thing stays still
-  whichever changed: content changing above it inside the panel scrolls
-  the panel, and content changing above the panel scrolls the page
-  (D132; which boxes count, below). An embedded frame is one thing on its page, so the frame stays still.
+  scrolls the page by the same amount. Clickable is D158's list, as the
+  Human narrowed it (M5's Q30): links (`a[href]`, `area[href]`); buttons
+  and fields (`button`, `input`, `select`, `textarea`, and an editable
+  region, `contenteditable`); an element with an interactive ARIA role
+  (button, link, checkbox, radio, menuitem and its checkbox and radio
+  variants, tab, option, switch, slider, spinbutton, combobox, textbox,
+  searchbox); one with a `tabindex` of 0 or more; and one with a click
+  handler the script can see, an `onclick` attribute. A container with
+  a landmark role (`<main role="main">`) or `tabindex="-1"` isn't, nor
+  are labels, `summary` and `details`, media and embedded content
+  (images, video, frames). Something inside a clickable element counts
+  as it, since the element is found from the pointer's out: a span in a
+  link is the link, and an image map's area is held by its image (an
+  area has no box of its own). A web component's own buttons count too: the script
+  looks into open shadow roots, from the pointer's place, for what is
+  under it inside the component (a closed one can't be looked into, and
+  a change inside a shadow root isn't heard, only changes around the
+  component). Inside a scrolling panel the thing stays still whichever
+  changed: content changing above it inside the panel scrolls the
+  panel, and content changing above the panel scrolls the page (D132;
+  which boxes count, below).
 - **Our own scroll anchoring.** Otherwise (the pointer on plain text, on
   the page's margin, or off the page), the element being read stays
   still, chosen as the CSS scroll-anchoring spec chooses its anchor node
