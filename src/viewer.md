@@ -605,9 +605,14 @@ pub fn prepare_paste(text: &str, bracketed: bool) -> String {
 }
 ```
 
-`is_hidden` lists the other characters that are invisible or change how
-the text around them displays. It is a hand-kept list of code points and
-ranges, each labelled with what it is. It covers:
+`is_hidden` says whether a character is one of the others that are
+invisible or change how the text around them displays. `HIDDEN` is a
+hand-kept table of them, each entry a range from its first code point to
+its last (one code point is a range of one), labelled with what it is.
+The tests name both ends of every range in lists of their own, by kind,
+check that each is removed, and check that the table has no range whose
+ends they don't name: so a range dropped or narrowed fails them, and so
+does one added without a test. It covers:
 
 - zero-width characters and joiners;
 - the bidirectional controls (embeddings, overrides, isolates, and the
@@ -626,36 +631,41 @@ zero-width joiners (a family, say) arrive as the separate emoji, because
 the joiner is invisible and a shell command has no need for one.
 
 ```rust
+const HIDDEN: [(char, char); 30] = [
+    ('\u{00AD}', '\u{00AD}'),       // soft hyphen
+    ('\u{034F}', '\u{034F}'),       // combining grapheme joiner
+    ('\u{0600}', '\u{0605}'),       // Arabic number signs (format characters)
+    ('\u{061C}', '\u{061C}'),       // Arabic letter mark
+    ('\u{06DD}', '\u{06DD}'),       // Arabic end of ayah
+    ('\u{070F}', '\u{070F}'),       // Syriac abbreviation mark
+    ('\u{0890}', '\u{0891}'),       // Arabic pound and piastre marks above
+    ('\u{08E2}', '\u{08E2}'),       // Arabic disputed end of ayah
+    ('\u{115F}', '\u{1160}'),       // Hangul choseong and jungseong fillers
+    ('\u{17B4}', '\u{17B5}'),       // Khmer inherent vowels
+    ('\u{180B}', '\u{180F}'),       // Mongolian variation selectors and vowel separator
+    ('\u{200B}', '\u{200F}'),       // zero-width space, joiners, LRM, RLM
+    ('\u{202A}', '\u{202E}'),       // bidirectional embeddings and overrides
+    ('\u{2060}', '\u{206F}'),       // word joiner, invisible operators, bidi isolates, deprecated format characters
+    ('\u{2800}', '\u{2800}'),       // braille blank
+    ('\u{3164}', '\u{3164}'),       // Hangul filler
+    ('\u{E000}', '\u{F8FF}'),       // private use
+    ('\u{FE00}', '\u{FE0F}'),       // variation selectors
+    ('\u{FEFF}', '\u{FEFF}'),       // zero-width no-break space
+    ('\u{FFA0}', '\u{FFA0}'),       // halfwidth Hangul filler
+    ('\u{FFF9}', '\u{FFFC}'),       // interlinear annotation, object replacement
+    ('\u{FFFE}', '\u{FFFF}'),       // noncharacters
+    ('\u{110BD}', '\u{110BD}'),     // Kaithi number sign
+    ('\u{110CD}', '\u{110CD}'),     // Kaithi number sign above
+    ('\u{13430}', '\u{1345F}'),     // Egyptian hieroglyph format controls
+    ('\u{1BCA0}', '\u{1BCA3}'),     // shorthand format controls
+    ('\u{1D173}', '\u{1D17A}'),     // musical symbol format controls
+    ('\u{E0000}', '\u{E007F}'),     // tags
+    ('\u{E0100}', '\u{E01EF}'),     // variation selectors supplement
+    ('\u{F0000}', '\u{10FFFF}'),    // private use planes
+];
+
 fn is_hidden(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}'                      // soft hyphen
-        | '\u{034F}'                    // combining grapheme joiner
-        | '\u{0600}'..='\u{0605}'       // Arabic number signs (format characters)
-        | '\u{061C}'                    // Arabic letter mark
-        | '\u{06DD}' | '\u{070F}'       // end of ayah, Syriac abbreviation mark
-        | '\u{0890}' | '\u{0891}' | '\u{08E2}' // Arabic format characters
-        | '\u{115F}' | '\u{1160}'       // Hangul fillers
-        | '\u{17B4}' | '\u{17B5}'       // Khmer inherent vowels
-        | '\u{180B}'..='\u{180F}'       // Mongolian variation selectors and vowel separator
-        | '\u{200B}'..='\u{200F}'       // zero-width space, joiners, LRM, RLM
-        | '\u{202A}'..='\u{202E}'       // bidirectional embeddings and overrides
-        | '\u{2060}'..='\u{206F}'       // word joiner, invisible operators, bidi isolates
-        | '\u{2800}'                    // braille blank
-        | '\u{3164}'                    // Hangul filler
-        | '\u{E000}'..='\u{F8FF}'       // private use
-        | '\u{FE00}'..='\u{FE0F}'       // variation selectors
-        | '\u{FEFF}'                    // zero-width no-break space
-        | '\u{FFA0}'                    // halfwidth Hangul filler
-        | '\u{FFF9}'..='\u{FFFC}'       // interlinear annotation, object replacement
-        | '\u{FFFE}' | '\u{FFFF}'       // noncharacters
-        | '\u{110BD}' | '\u{110CD}'     // Kaithi number signs
-        | '\u{13430}'..='\u{1345F}'     // Egyptian hieroglyph format controls
-        | '\u{1BCA0}'..='\u{1BCA3}'     // shorthand format controls
-        | '\u{1D173}'..='\u{1D17A}'     // musical symbol format controls
-        | '\u{E0000}'..='\u{E007F}'     // tags
-        | '\u{E0100}'..='\u{E01EF}'     // variation selectors supplement
-        | '\u{F0000}'..='\u{10FFFF}'    // private use planes
-    )
+    HIDDEN.iter().any(|&(first, last)| first <= c && c <= last)
 }
 ```
 

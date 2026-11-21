@@ -653,13 +653,16 @@ fn ordinary_text_is_unchanged() {
 }
 ```
 
-Zero-width characters, the soft hyphen among them, are removed, and the
-text around them is kept. This fails if any of them leaves `is_hidden`.
+Zero-width characters and joiners, the soft hyphen and the combining
+grapheme joiner among them, are removed, and the text around them is kept.
+This fails if any of them leaves `is_hidden`.
 
 ```rust
+const ZERO_WIDTH: [char; 9] = ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{00AD}', '\u{034F}', '\u{2061}', '\u{2064}'];
+
 #[test]
 fn zero_width_characters_are_removed() {
-    for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{00AD}'] {
+    for c in ZERO_WIDTH {
         assert_eq!(plain(&format!("rm{c} -rf")), "rm -rf", "U+{:04X}", c as u32);
     }
 }
@@ -676,14 +679,18 @@ fn emoji_lose_their_joiners() {
 }
 ```
 
-Every bidirectional control (embeddings, overrides, isolates and marks) is
-removed. This fails if any of them leaves `is_hidden`, which would let text
-display in a different order from the one the shell reads.
+Every bidirectional control (embeddings, overrides, isolates and marks),
+and the deprecated format characters that once switched shaping and digit
+shapes (U+206A to U+206F), are removed. This fails if any of them leaves
+`is_hidden`, which would let text display in a different order from the
+one the shell reads.
 
 ```rust
+const DIRECTION: [char; 14] = ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}', '\u{206A}', '\u{206F}'];
+
 #[test]
 fn text_direction_controls_are_removed() {
-    for c in ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}'] {
+    for c in DIRECTION {
         assert_eq!(plain(&format!("echo {c}x")), "echo x", "U+{:04X}", c as u32);
     }
 }
@@ -702,13 +709,19 @@ fn control_characters_other_than_tab_are_removed() {
 }
 ```
 
-Tag characters, outside the Basic Multilingual Plane, are removed. This
-fails if the tags range leaves `is_hidden`.
+Variation selectors (the Mongolian ones, the basic set and the supplement)
+and tag characters are removed. This fails if any of those ranges leaves
+`is_hidden`.
 
 ```rust
+const SELECTORS_AND_TAGS: [char; 8] = ['\u{180B}', '\u{180F}', '\u{FE00}', '\u{FE0F}', '\u{E0100}', '\u{E01EF}', '\u{E0000}', '\u{E007F}'];
+
 #[test]
-fn tag_characters_are_removed() {
+fn variation_selectors_and_tag_characters_are_removed() {
     assert_eq!(plain("ok\u{E0041}"), "ok");
+    for c in SELECTORS_AND_TAGS {
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
+    }
 }
 ```
 
@@ -724,16 +737,41 @@ fn look_alike_spaces_become_plain_spaces() {
 }
 ```
 
-Blanks that aren't spaces (the braille blank, the Hangul fillers), format
-characters and private-use characters, from across the list and in every
-plane it covers, are removed. This fails if one of those ranges leaves
-`is_hidden`.
+Blanks that aren't spaces (the braille blank, the Hangul fillers, the
+Khmer inherent vowels), format characters from various scripts and
+private-use characters, in every plane the list covers, are removed. This
+fails if one of those ranges leaves `is_hidden`.
+
+```rust
+const BLANK_FORMAT_PRIVATE: [char; 30] = [
+    '\u{2800}', '\u{3164}', '\u{FFA0}', '\u{115F}', '\u{1160}', '\u{17B4}', '\u{17B5}',
+    '\u{0600}', '\u{0605}', '\u{06DD}', '\u{070F}', '\u{0890}', '\u{0891}', '\u{08E2}',
+    '\u{110BD}', '\u{110CD}', '\u{13430}', '\u{1345F}', '\u{1BCA0}', '\u{1BCA3}', '\u{1D173}', '\u{1D17A}',
+    '\u{FFF9}', '\u{FFFC}', '\u{FFFE}', '\u{FFFF}',
+    '\u{E000}', '\u{F8FF}', '\u{F0000}', '\u{10FFFF}',
+];
+
+#[test]
+fn blanks_format_and_private_use_characters_are_removed() {
+    for c in BLANK_FORMAT_PRIVATE {
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
+    }
+}
+```
+
+The lists above name both ends of every range in `HIDDEN`, and those are
+checked to be removed. This fails if a range is added to the table, or
+widened, without its ends in a list here, so every range has a test that
+fails when it is dropped or narrowed.
 
 ```rust
 #[test]
-fn blanks_format_and_private_use_characters_are_removed() {
-    for c in ['\u{2800}', '\u{3164}', '\u{0600}', '\u{13430}', '\u{1BCA0}', '\u{1D173}', '\u{E000}', '\u{F0000}', '\u{FFFC}', '\u{FE0F}'] {
-        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
+fn the_tests_name_both_ends_of_every_hidden_range() {
+    let named: Vec<char> = [&ZERO_WIDTH[..], &DIRECTION[..], &SELECTORS_AND_TAGS[..], &BLANK_FORMAT_PRIVATE[..]].concat();
+    for (first, last) in HIDDEN {
+        for c in [first, last] {
+            assert!(named.contains(&c), "U+{:04X} (of U+{:04X}..U+{:04X}) is in none of the tests' lists", c as u32, first as u32, last as u32);
+        }
     }
 }
 ```
