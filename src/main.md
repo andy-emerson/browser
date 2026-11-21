@@ -1343,7 +1343,11 @@ D147), checked before the policy so that is the reason given: a page
 mustn't steer the user into opening their own files, or content it made,
 with a typed address's standing; it is logged as the policy's refusals
 are. A file or folder from outside comes as its `file:` URL,
-which opens as WebKit shows it. The navigator
+which opens as WebKit shows it, except a folder where the engine shows
+none (macOS: `wrapper::LOADS_FOLDERS`, `ui::refuses_folder`; M5 Q26, the
+Agent's default, provisional), which is left out too, logged as a
+refusal, and said behind the bar's notice icon like text that isn't an
+address, since there is no page to put in the launcher's place. The navigator
 puts the first address in the launcher's row and each other in a new row
 of its own after it (`ui::Navigator::dropped`); the launcher's view is
 dropped and `apply` builds the page's in its place, as for the Terminal
@@ -1370,6 +1374,10 @@ impl Browser {
                 continue;
             }
             match self.user_address(item) {
+                Ok(url) if ui::refuses_folder(&url, wrapper::LOADS_FOLDERS) => {
+                    testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(Folder)" });
+                    refused.get_or_insert((item, ui::Refused::Folder));
+                }
                 Ok(url) => urls.push(url),
                 Err(why) => {
                     refused.get_or_insert((item, why));
@@ -1382,8 +1390,8 @@ impl Browser {
             if let Some((_, why)) = refused {
                 self.push_bar(why.reason());
             }
-        } else if let Some((_, ui::Refused::NotAnAddress)) = refused {
-            self.push_bar(ui::Refused::NotAnAddress.reason());
+        } else if let Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) = refused {
+            self.push_bar(why.reason());
         } else if let Some((item, why)) = refused {
             self.show_refusal(id.to_string(), ui::refusal(item, why));
         }

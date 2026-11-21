@@ -73,7 +73,7 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
+(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
 `ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `harden_content_view`,

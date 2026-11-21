@@ -1559,7 +1559,10 @@ this way, each with its own heading (`Refused`):
 - `Policy`: an address the request policy refuses as typed (D20), with
   the policy's reason;
 - `FromPage`: a `file:`, `data:` or `blob:` link dragged from one of our
-  web pages onto the launcher or the bar (D147).
+  web pages onto the launcher or the bar (D147);
+- `Folder`: a folder dropped on the launcher where the engine shows no
+  folder (macOS; `refuses_folder`, below; M5 Q26, the Agent's default,
+  provisional).
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is
@@ -1571,6 +1574,7 @@ pub enum Refused {
     NotAnAddress,
     Policy(crate::viewer::Reason),
     FromPage,
+    Folder,
 }
 
 impl Refused {
@@ -1579,6 +1583,7 @@ impl Refused {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
             Refused::FromPage => "This link was refused",
+            Refused::Folder => "This folder can't be opened",
         }
     }
 
@@ -1587,6 +1592,7 @@ impl Refused {
             Refused::NotAnAddress => "Not an address. Type a web address, such as example.com",
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
+            Refused::Folder => "Refused: a folder can't be opened here. Drop a file or a link instead",
         }
     }
 }
@@ -1625,9 +1631,31 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
     let given = || input.trim().to_string();
     let address = match why {
         Refused::NotAnAddress => given(),
-        Refused::Policy(_) | Refused::FromPage => normalize_input(input).unwrap_or_else(given),
+        Refused::Policy(_) | Refused::FromPage | Refused::Folder => normalize_input(input).unwrap_or_else(given),
     };
     Refusal { heading: why.heading(), address: shown_safely(&address), reason: why.reason() }
+}
+```
+
+`refuses_folder` says whether an address dropped on the launcher is a
+folder the engine would show nothing for: a `file:` URL naming a folder
+on disk, where the platform's engine loads no folder (`loads_folders`
+false: WKWebView on macOS, whose load of a folder fails before it
+commits, so the row would hold nothing; M5 T20's B53). WebKitGTK shows a
+folder's listing, so on Linux nothing is refused. Such a drop is refused
+with the bar's notice, as text that isn't an address is (`main.md`, "What
+is dropped on the launcher"; M5 Q26, the Agent's default, provisional).
+An address that names no folder, or one that isn't there, is left to the
+engine.
+
+```rust
+pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
+    !loads_folders
+        && Url::parse(url)
+            .ok()
+            .filter(|u| u.scheme() == "file")
+            .and_then(|u| u.to_file_path().ok())
+            .is_some_and(|p| p.is_dir())
 }
 ```
 

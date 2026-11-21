@@ -3057,6 +3057,40 @@ fn a_refusal_has_its_heading_address_and_reason() {
 }
 ```
 
+A folder dropped on the launcher is refused only where the engine shows
+no folder (M5 Q26): a `file:` URL of a folder on disk, with
+`loads_folders` false. A file, a folder that isn't there, a web address,
+and any folder where the engine shows folders, are not. Its refusal has
+its own heading and sentence. This fails if the platform's answer is
+ignored, a file is taken for a folder, or a web address is looked up on
+disk.
+
+```rust
+#[test]
+fn a_folder_is_refused_only_where_the_engine_shows_none() {
+    let dir = folder("q26");
+    let file = dir.join("a file.txt");
+    std::fs::write(&file, "x").unwrap();
+    let dir_url = url::Url::from_directory_path(&dir).unwrap().to_string();
+    let bare_dir_url = url::Url::from_file_path(&dir).unwrap().to_string();
+    let file_url = url::Url::from_file_path(&file).unwrap().to_string();
+    let gone_url = url::Url::from_file_path(dir.join("gone")).unwrap().to_string();
+    assert!(refuses_folder(&dir_url, false), "{dir_url}");
+    assert!(refuses_folder(&bare_dir_url, false), "{bare_dir_url}");
+    assert!(!refuses_folder(&dir_url, true), "a folder where the engine shows folders");
+    assert!(!refuses_folder(&file_url, false), "a file");
+    assert!(!refuses_folder(&gone_url, false), "a folder that isn't there");
+    assert!(!refuses_folder("https://example.com/", false), "a web address");
+    assert!(!refuses_folder("not a url", false));
+    let r = refusal(&dir_url, Refused::Folder);
+    assert_eq!((r.heading, r.reason), (
+        "This folder can't be opened",
+        "Refused: a folder can't be opened here. Drop a file or a link instead",
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
 Text from a refusal reaches the field and our error page with its control
 characters and bidi formatting characters escaped as a URL writes them
 (percent-encoded UTF-8, as the URL parser escapes them in a path), so

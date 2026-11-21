@@ -633,6 +633,17 @@ pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> Web
 }
 ```
 
+`LOADS_FOLDERS` says whether the engine shows a folder's `file:` address.
+WKWebView loads none: in M5's Mac run a folder dropped on the launcher
+loaded nothing and the row held no address (T20's B53, its probe still to
+confirm the error, `NSURLErrorDomain` with a directory code). So a folder
+dropped on the launcher is refused with the bar's notice instead
+(`ui::refuses_folder`; M5 Q26, the Agent's default, provisional).
+
+```rust
+pub const LOADS_FOLDERS: bool = false;
+```
+
 ## Content rules
 
 As on Linux, the local-network guard's content-blocking rules (D20, D60,
