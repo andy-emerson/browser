@@ -250,7 +250,8 @@ _EVENTS = {}  # log path -> (its stat when read, its events)
 
 def events(log):
     """The events in `log`, a file the browser may still be writing. A last
-    line without its newline is one being written, and is left out: a wait
+    line without its newline is one being written, and is left out, read
+    as bytes, so a line cut inside a character is left out too: a wait
     for an event is woken again when the browser finishes writing it, and a
     read after the browser has ended sees the file whole. Every complete
     line must be JSON: a bad one still raises. The parse is kept while the
@@ -264,11 +265,12 @@ def events(log):
     kept = _EVENTS.get(str(log))
     if kept and kept[0] == key:
         return list(kept[1])
-    text = Path(log).read_text()
-    lines = text.split("\n")
-    if not text.endswith("\n"):
-        lines = lines[:-1]  # the unfinished last line
-    ev = [json.loads(l) for l in lines if l.strip()]
+    # Only the complete lines are decoded: a read can end anywhere in a
+    # line the browser is still writing, inside a character of more than
+    # one byte too (B51), and only the unfinished line can hold that.
+    data = Path(log).read_bytes()
+    complete = data[:data.rfind(b"\n") + 1]
+    ev = [json.loads(l) for l in complete.decode().split("\n") if l.strip()]
     for e in ev:
         if isinstance(e.get("detail"), dict):
             e["detail"] = Fields(e["detail"])
@@ -10155,6 +10157,19 @@ def scenario_harness_events():
         raised = True
     check("harness: control: only the unfinished last line is forgiven, once finished it is read",
           not raised and (f.write_text(good + "\n" + '{"event": "b", "t": 2}\n') or len(events(f)) == 2))
+    # B51: a read can end inside a character of more than one byte, in the
+    # line still being written. The complete lines before it are read; the
+    # cut one is left out like any unfinished line.
+    cut = (good + "\n").encode() + '{"event": "é'.encode()[:-1]
+    f.write_bytes(cut)
+    try:
+        got = len(events(f))
+    except UnicodeDecodeError as e:
+        got = e
+    check("harness: a last line cut inside a character is left out, the lines before it read", got == 1, got)
+    f.write_bytes((good + "\n" + json.dumps({"event": "é", "t": 2, "detail": {}}, ensure_ascii=False) + "\n").encode())
+    check("harness: control: once finished, the line with that character is read",
+          [e["event"] for e in events(f)] == ["a", "é"], events(f))
 
 
 # ------------------------------------------- M5: app essentials (WebKit's own)
