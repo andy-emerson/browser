@@ -9201,7 +9201,14 @@ def divider_repair():
         if not regroup("right", ["e1", "e3"]):
             return
         d = divider_x(before)
-        if d:
+        # The pair on screen before the press (B45): the arrange is logged
+        # as the views are moved, but GTK places the divider's window at its
+        # next layout, so a press made at once landed on the page under it
+        # and the drag moved nothing (the split followed none of the moves,
+        # seen 1 in 4 runs, two at once). The right page drawn at its place,
+        # in the same layout as the divider, is the event.
+        if d and shows(lambda: rgb_at(wid, [(d + 100, y)]), lambda v: [hue(c) for c in v] == ["blue"],
+                       "the pair drawn again, the right page at its place"):
             seen["drags"].append(pointer_drag(list(range(d, 901, 40)) + [900], y, seen))
         regroup("left", ["e3", "e1"])
 
