@@ -678,7 +678,12 @@ enum NetworkFilterError {
     NegatedPopup,
     NegatedAll,
     // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`:
-    // no WebKit rule can do what they do; and a negated `$generichide`.
+    // WebKit's `redirect` and `modify-headers` actions parse, but run only
+    // for a rule list granted active actions
+    // (`activeContentRuleListActionPatterns`, which only Safari's
+    // web-extension SPI sets; WebKitGTK has no API for it: probed, a
+    // redirect and a response CSP had no effect). And a negated
+    // `$generichide`, which means nothing.
     NeverConverted,
     // `$generichide` (`$ghide`) that isn't an exception, or names a type:
     // it means nothing.
@@ -846,9 +851,11 @@ negated with `~` (Brave's `parse_filter_options`). Several names are
 aliases, as in uBlock Origin. An option that is unknown, or negated where
 negation means nothing, refuses the whole filter. So does an option that
 changes a response rather than blocks it (`$redirect`, `$rewrite`,
-`$redirect-rule`, `$csp`, `$removeparam`): WebKit's rules can't apply
-them (see `NeverConverted`), and Brave parsed them only for its
-conversion to refuse them. Their `$badfilter` forms are refused with
+`$redirect-rule`, `$csp`, `$removeparam`): WebKitGTK can't apply them
+(see `NeverConverted`: the actions parse and match, and WebKit declines to
+run them for a list the embedder hasn't granted active actions, which
+WebKitGTK can't grant; the converter-skips audit's L1 and C1 probes), and
+Brave parsed them only for its conversion to refuse them. Their `$badfilter` forms are refused with
 them, which changes nothing: Brave's identity for each carried a bit no
 convertible filter has, so it never cancelled one that converts.
 `$generichide` (`$ghide`), which Brave refused too, is ours (the
@@ -910,6 +917,12 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
 
 `$method=` takes `|`-separated HTTP methods, each possibly negated. Methods
 other than GET, HEAD and POST are ignored, and none left refuses the filter.
+The method itself isn't written into the rule, so the filter applies to
+every method: WebKitGTK 2.52's `request-method` matches the method of the
+page's own navigation, not the request's (the audit's L3: `"get"` blocked
+a POST `fetch()`), and Safari 16.0 has none. Whether to keep it so, or skip
+such a filter, is the Human's to rule (one filter in EasyPrivacy of 20 Nov
+2026).
 
 ```rust
 fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterError> {
@@ -1731,9 +1744,15 @@ A cosmetic filter hides page elements: `sites##selector` hides what the CSS
 selector matches on those sites (on every site if none are named), and
 `sites#@#selector` undoes that. Other cosmetic syntaxes (AdGuard's `#%#` and
 `#$#`, scriptlets `##+js(...)`, actions such as `:style(...)` and
-`:remove()`, HTML filtering `##^`) can't be WebKit rules, so they are
-refused here; Brave refuses most of them in its conversion instead, with the
-same result.
+`:remove()`, HTML filtering `##^`) can't be WebKit rules (`css-display-none`
+is WebKit's only page action, in WebKitGTK 2.52.6 and Safari 16.0, and its
+rules don't see a page's HTML), and they aren't needed either: D102 takes
+what the engine does and rejected blocking of our own (scripts), which they
+would need. So they are refused here; Brave refuses most of them in its
+conversion instead, with the same result. Procedural selectors written
+`#?#` (`:has-text()`, `:-abp-properties()`, `:xpath()`) are passed to
+WebKit as selectors, and WebKit skips those its CSS can't parse, one rule
+at a time (a plain `:has()` it reads).
 
 A parsed cosmetic filter: whether it is an exception, the line it was
 parsed from and where its first `#` is, from which the conversion reads its
@@ -2447,7 +2466,10 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
-with only those is refused (`$object`, which WebKit has no type for). A
+with only those is refused (`$object`: WebKitGTK 2.52.6 and Safari 16.0
+have no object or plugin type in `readResourceType`, and the audit's K
+probe saw `"object"` refused; today two `@@...$object,domain=` exceptions
+of EasyList). A
 filter that negates documents (`$~document`: every type but the page
 itself; Brave refuses it, the converter-skips audit, part B) has its
 types written out, frames among them, since no `resource-type` would be
