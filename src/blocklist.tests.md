@@ -1061,8 +1061,11 @@ from, on addresses, by the matcher of "What the expressions match"
 (extended here with `.`, `+` and a search anywhere in the address, as
 WebKit's are read when not anchored), for EasyList's expressions of 20 Nov
 2026 with branches, counted repeats and a `$` in a group. The answer for
-each address is written by hand from the original. This fails if a rule
-matches an address its filter doesn't, or misses one it does.
+each address is written by hand from the original. Every converted one
+of the lists given is checked too, on addresses sampled from it and from
+its expressions, by `tests/blocklists.sh` (`tests/blocklists_regexes.py`,
+with the rules the full-list test writes: "The current lists"). This fails
+if a rule matches an address its filter doesn't, or misses one it does.
 
 ```rust
 fn matches_url(expression: &str, address: &str) -> bool {
@@ -2192,7 +2195,14 @@ D119, D125, D129) occur in neither list. The two lists and Brave's rules
 for them are about 17 MB, too big to commit, so this test is ignored by
 `cargo test` and run by `tests/blocklists.sh`, which puts the lists and
 Brave's rules in `tests/blocklists/` (git-ignored) and runs it. Each list is
-converted on its own, as the reference was.
+converted on its own, as the reference was, and then both together, as the
+browser converts them (`convert` of the two), against Brave's rules for
+the two as one list (`combined`, the lists one after the other), so that
+what one list's filters do to the other's is compared too: a hiding
+exception (`#@#`) of one list takes its sites out of the other's hiding
+of its selector (none does on 20 Nov 2026: no selector of EasyList's 340
+exceptions is hidden by EasyPrivacy, which has none of its own). The
+counts from the text are then the two lists' text read as one.
 
 Each change made to Brave's rules before the comparison is counted, and
 the count checked against what the list's own text says it should be
@@ -2751,7 +2761,9 @@ is there, and how many filters convert and how many are refused, against
 the list's text (`regexes`). It gives those two counts, the rules taken
 out, the rules it couldn't find, and each converted filter with its
 expressions (`{"line", "exprs", "match_case"}`), which the test writes out
-for `tests/blocklists.sh` to compile with WebKit
+for `tests/blocklists.sh` to check against the originals on sampled
+addresses (`tests/blocklists_regexes.py`, which "Full regular expressions"
+does by hand for four filters) and to compile with WebKit
 (`tests/blocklists_webkit.py`): WebKit refuses a whole rule set over one
 expression outside its subset.
 
@@ -3098,12 +3110,15 @@ fn trim_exceptions(rule: &mut Value) -> Vec<String> {
 #[ignore = "needs the lists and Brave's rules in tests/blocklists/: run tests/blocklists.sh"]
 fn the_current_lists_convert_as_brave_does() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/blocklists");
-    for name in ["easylist", "easyprivacy"] {
-        let read = |ext: &str| {
-            std::fs::read_to_string(dir.join(format!("{name}.{ext}")))
-                .unwrap_or_else(|e| panic!("{name}.{ext} in {}: {e}; run tests/blocklists.sh", dir.display()))
-        };
-        let list = read("txt");
+    let read = |file: &str| {
+        std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file} in {}: {e}; run tests/blocklists.sh", dir.display()))
+    };
+    let lists = [read("easylist.txt"), read("easyprivacy.txt")];
+    for (name, given) in [("easylist", &lists[..1]), ("easyprivacy", &lists[1..]), ("combined", &lists[..])] {
+        let read = |ext: &str| read(&format!("{name}.{ext}"));
+        // The text the counts are read from: the lists given, one after the
+        // other, as Brave's reference for them was converted.
+        let list = given.join("\n");
         let text = from_text(&list);
         let mut brave: Vec<Value> = match normalized(serde_json::from_str(&read("json")).expect("Brave's rules are JSON")) {
             Value::Array(a) => a,
@@ -3154,7 +3169,7 @@ fn the_current_lists_convert_as_brave_does() {
         assert_eq!(not_found, Vec::<String>::new(), "{name}: exceptions naming documents whose rule isn't in Brave's");
         let documents = (page_blocks, page_exceptions);
         assert_eq!(documents, text.documents, "{name}: Brave's rules for the page itself and the exceptions naming documents, (blocks, exceptions) (left), aren't the list's (right)");
-        let mut ours = match ours(&[&list]) {
+        let mut ours = match ours(&given.iter().map(String::as_str).collect::<Vec<_>>()) {
             Value::Array(a) => a,
             other => panic!("our rules for {name} aren't a list: {other}"),
         };

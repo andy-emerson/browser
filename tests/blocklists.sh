@@ -4,12 +4,15 @@
 #   tests/blocklists.sh EASYLIST.txt EASYPRIVACY.txt
 # Copies the two lists into tests/blocklists/ (git-ignored), converts each
 # with Brave's adblock 0.13.5, the crate the converter was taken from, to
-# write the reference rules beside them, then runs the ignored test that
-# converts each list with ours and compares the rules. That test writes
+# write the reference rules beside them, and both as one, then runs the
+# ignored test that converts each list, and both together, with ours and
+# compares the rules. That test writes
 # each list's converted full regular expressions beside them
-# (NAME.regexes.jsonl), and tests/blocklists_webkit.py then compiles each
-# expression with WebKitGTK, failing on any it refuses. Needs python3-gi
-# with WebKitGTK 4.1's bindings (gir1.2-webkit2-4.1); no display.
+# (NAME.regexes.jsonl): tests/blocklists_regexes.py then checks that each
+# filter's expressions match what the filter does, on sampled addresses,
+# and tests/blocklists_webkit.py compiles each expression with WebKitGTK,
+# failing on any it refuses. Needs python3-gi with WebKitGTK 4.1's
+# bindings (gir1.2-webkit2-4.1); no display.
 #
 # Brave's crate is built in a scratch folder, deleted on exit; it is never
 # part of the browser or its build. It is built as the converter's earlier
@@ -60,6 +63,11 @@ export CARGO_TARGET_DIR="$work/target" CARGO_INCREMENTAL=0
 for name in easylist easyprivacy; do
   "$work/target/release/brave-reference" < "$dir/$name.txt" > "$dir/$name.json"
 done
+# Both lists as one, one after the other with a line break between, as the
+# test joins them, so that what one list's filters do to the other's
+# (a hiding exception, #@#, of one for the other's hiding) is compared too.
+{ cat "$dir/easylist.txt"; printf '\n'; cat "$dir/easyprivacy.txt"; } \
+  | "$work/target/release/brave-reference" > "$dir/combined.json"
 unset CARGO_TARGET_DIR
 # By its exact name, and only if exactly that one test ran and passed: a
 # renamed test would otherwise run nothing and pass. (sh has no pipefail,
@@ -68,6 +76,8 @@ cd "$repo"
 cargo test --lib viewer::blocklist::tests::the_current_lists_convert_as_brave_does -- --ignored --exact --nocapture \
   | tee "$work/test.log"
 grep -q '^test result: ok\. 1 passed; 0 failed' "$work/test.log" || { echo "the full-list test didn't run exactly once" >&2; exit 1; }
+python3 -I "$repo/tests/blocklists_regexes.py" "$dir/easylist.regexes.jsonl" "$dir/easyprivacy.regexes.jsonl" \
+  || { echo "an expression of the converted full regular expressions doesn't match what its filter does" >&2; exit 1; }
 # The first Python that can load WebKitGTK's bindings ($PYTHON first, if
 # set), as tests/measure/blocklist-losses.sh finds it.
 py=
