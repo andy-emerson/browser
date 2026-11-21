@@ -810,24 +810,45 @@ else ask();
 #                 clips but that the user can't scroll: hidden (overflow:
 #                 hidden), x-hidden (overflow-x: hidden; its overflow-y is
 #                 then auto, with nothing to scroll) or clip (overflow:
-#                 clip); ask-insert-top then puts its block at the top of
-#                 the wrapper, not of the body;
+#                 clip); or, the Human's ruling of 2026-11-21, cursor (a
+#                 page-wide wrapper whose own cursor is pointer, which
+#                 doesn't clip); ask-insert-top then puts its block at the
+#                 top of the wrapper, not of the body;
+#   cursor=body   (the ruling of 2026-11-21) a style sheet gives the body
+#                 cursor: pointer, before the page is built;
 #   down=<N>      a spacer N px tall (#down) goes in at the top of the body
 #                 before the page is built, and at load (before anc-ready)
 #                 the page scrolls itself to N: everything is where it is in
 #                 the unscrolled page on screen (#lead at the view's top, #b
 #                 at 250..370 px in the viewport), with the page scrolled
 #                 away from its top;
-#   kind=<k>      #b is, instead of the button, built before the page is
-#                 (the Human's list of clickable things, 2026-11-19, and
-#                 some that aren't): link (an a href, to anc-nav), inlink
-#                 (a span#b inside an a href), input, select, textarea,
-#                 label, summary (in an open details), details (open, the
-#                 pointer on its content), img, video, audio (controls),
-#                 canvas, svg (empty), role (a div with role=button),
-#                 tabindex (a div with tabindex=0), onclick (a div with an
-#                 onclick attribute), editable (a div, contenteditable);
-#                 plain ones: p (a paragraph), aname (an a without href);
+#   kind=<k>      #b is, instead of the button, built before the page is.
+#                 Clickable (D158's list, as M5's Q30 and its review set
+#                 it, and the Human's ruling of 2026-11-21 narrowed it
+#                 again): link (an a href, to anc-nav), inlink (a
+#                 span#b inside an a href), area (an img#b with a usemap
+#                 whose one area href covers it; its mouseover is the
+#                 area's), input, select, textarea, editable (a div,
+#                 contenteditable), label, summary (in an open details),
+#                 vcontrols (a video with controls), audio (controls), role
+#                 (a div with role=button), role-<r> (a div with role=<r>),
+#                 rowfocus (a div with role=row and tabindex=-1), tabindex
+#                 (a div with tabindex=0), onclick (a div with an onclick
+#                 attribute), shadow (a plain div#b holding, in an open shadow root, a
+#                 button that fills it), slot (a plain div#b whose open
+#                 shadow root holds a button with a <slot> in it, and whose
+#                 light-DOM child, span#bt, 120 px tall, is slotted there:
+#                 the pointer is on the span), in-<k> (kind <k> inside a
+#                 div, #pp, with role=button; with into=1 the slot the
+#                 insertion goes into is moved to #pp's top, above #b);
+#                 not clickable: p (a paragraph), aname (an a without
+#                 href), main (a main with role=main), role-region and
+#                 role-row (role-<r> without a tabindex), tabneg (a div
+#                 with tabindex=-1), details (open, the pointer on its
+#                 content), img, video (no controls), canvas, svg (empty),
+#                 cursor (a div whose own cursor is pointer); embedded
+#                 frames are the /anchor-frame and /anchor-xframe shapes,
+#                 below;
 #                 margin (#b is a 10 px wide div at the left, so the
 #                 pointer's spot, x 900, is on the page's body, nothing but
 #                 the page: its mouseover there is anc-over). With any kind
@@ -905,7 +926,11 @@ else ask();
 #                  anc-fmove with fx=<clientX in the top page's viewport>,
 #                  through the page's
 #                  window.ancFrame (a name the probe would see, so the frame
-#                  shape isn't for the probe).
+#                  shape isn't for the probe);
+#   /anchor-xframe the same, the frame's page from another origin
+#                  (https://other.test:8443/anchor-xframe-doc), which tells
+#                  the page of its mouseover and mousemoves by postMessage,
+#                  and of no click.
 ANCHOR_HEAD = """<!doctype html><title>anchor</title>
 <script>
 (() => {
@@ -1140,13 +1165,20 @@ const over = (cx, cy) => {
   report('over', { cx, cy });
   if (mode === 'hover-insert') change();
 };
-if (location.pathname === '/anchor-frame') {
+if (location.pathname === '/anchor-frame' || location.pathname === '/anchor-xframe') {
   window.ancFrame = (what, e) => {
     const r = F.gbcr.call(btn());
     if (what === 'over') over(e.clientX + r.left, e.clientY + r.top);
     else if (what === 'move') report('fmove', { fx: e.clientX + r.left });
     else report('click', { on: 'inframe', cx: e.clientX + r.left, cy: e.clientY + r.top });
   };
+}
+if (location.pathname === '/anchor-xframe') {
+  on(window, 'message', (m) => {
+    if (m.origin === 'https://other.test:8443' && Array.isArray(m.data)) {
+      window.ancFrame(m.data[0], { clientX: m.data[1], clientY: m.data[2] });
+    }
+  });
 }
 on(document, 'DOMContentLoaded', () => {
   built = dom();
@@ -1170,17 +1202,44 @@ on(document, 'DOMContentLoaded', () => {
     role: '<div id="b" role="button">role button</div>', tabindex: '<div id="b" tabindex="0">tabindex</div>',
     onclick: '<div id="b" onclick="void 0">onclick</div>', editable: '<div id="b" contenteditable="true">editable</div>',
     p: '<p id="b">a paragraph</p>', aname: '<a id="b">an a without href</a>',
-    margin: '<div id="b" style="width: 10px"></div>' };
+    margin: '<div id="b" style="width: 10px"></div>',
+    area: '<img id="b" alt="" usemap="#ubmap" src="' + gif + '"><map name="ubmap">'
+      + '<area href="NAV" shape="rect" coords="0,0,4000,120" alt="area"></map>',
+    shadow: '<div id="b"></div>',
+    slot: '<div id="b"><span id="bt" style="display: block; width: 100%; height: 120px">slotted text</span></div>',
+    main: '<main id="b" role="main">main text</main>',
+    tabneg: '<div id="b" tabindex="-1">tabindex -1</div>',
+    vcontrols: '<video id="b" controls></video>', cursor: '<div id="b" style="cursor: pointer">cursor pointer</div>',
+    rowfocus: '<div id="b" role="row" tabindex="-1">a focusable row</div>' };
+  const role = (k) => k.startsWith('role-') ? '<div id="b" role="' + k.slice(5) + '">' + k + '</div>' : kinds[k];
+  if (kind.startsWith('role-')) kinds[kind] = role(kind);
+  // in-<k>: kind <k> inside a div (#pp) with role=button; with into=1 the
+  // slot the insertion goes into is moved into #pp, above #b.
+  if (kind.startsWith('in-') && role(kind.slice(3))) {
+    kinds[kind] = '<div id="pp" role="button">' + role(kind.slice(3)) + '</div>';
+  }
   if (kinds[kind]) {
     const t = document.createElement('template');
     t.innerHTML = kinds[kind].replace('NAV', '/report/anc-nav?run=' + encodeURIComponent(run));
     btn().replaceWith(t.content);
+    if (kind === 'shadow') {
+      btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
+    }
+    if (kind === 'slot') {
+      btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button><slot></slot></button>';
+    }
+    if (kind === 'area') on(document.querySelector('area'), 'mouseover', (e) => over(e.clientX, e.clientY));
+    if (q.get('into')) document.getElementById('pp').prepend(document.getElementById('slot'));
   }
   // wrap=<w>: everything in the body goes into a wrapper (#wrap) whose
   // overflow clips but can't be scrolled by the user: hidden (overflow:
   // hidden), x-hidden (overflow-x: hidden, which makes its overflow-y
-  // auto, with nothing to scroll), clip (overflow: clip).
-  const wraps = { hidden: 'overflow: hidden', 'x-hidden': 'overflow-x: hidden', clip: 'overflow: clip' };
+  // auto, with nothing to scroll), clip (overflow: clip); or one whose
+  // own cursor is pointer, which doesn't clip (cursor).
+  const wraps = { hidden: 'overflow: hidden', 'x-hidden': 'overflow-x: hidden', clip: 'overflow: clip',
+    cursor: 'cursor: pointer' };
   if (wraps[wrap]) {
     const w = document.createElement('div');
     w.id = 'wrap';
@@ -1188,7 +1247,14 @@ on(document, 'DOMContentLoaded', () => {
     while (document.body.firstChild) w.appendChild(document.body.firstChild);
     document.body.appendChild(w);
   }
-  if (down || kinds[kind] || wraps[wrap]) built = dom();
+  // cursor=body: the body's cursor is pointer, by a style sheet.
+  const bodyCursor = q.get('cursor') === 'body';
+  if (bodyCursor) {
+    const st = document.createElement('style');
+    st.textContent = 'body { cursor: pointer; }';
+    document.head.appendChild(st);
+  }
+  if (down || kinds[kind] || wraps[wrap] || bodyCursor) built = dom();
   // kind=margin: the pointer's spot is on the body itself.
   if (kind === 'margin') on(document, 'mouseover', (e) => {
     if (e.target === document.body || e.target === document.documentElement) over(e.clientX, e.clientY);
@@ -1339,6 +1405,15 @@ PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="p
                           '<button id="b">button</button><div style="height: 2000px"></div></div>' + ANCHOR_REST)
 PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
                           + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
+# Q30's review: the same, the frame's page from another origin, which
+# tells the page of the pointer's moves in it by postMessage (no run
+# clicks in it).
+PAGES["/anchor-xframe-doc"] = ANCHOR_FRAME_DOC.replace(
+    "parent.ancFrame('over', e)", "parent.postMessage(['over', e.clientX, e.clientY], '*')").replace(
+    "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);", "").replace(
+    "parent.ancFrame('move', e)", "parent.postMessage(['move', e.clientX, e.clientY], '*')")
+PAGES["/anchor-xframe"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div>'
+                           '<iframe id="b" src="https://other.test:8443/anchor-xframe-doc"></iframe>' + ANCHOR_REST)
 
 
 # M5 T3, review round 2: three more pages of the anchoring's.
@@ -1633,6 +1708,8 @@ class El {
     for (let e = this; e; e = e.parentElement) if (tags.includes(e.localName)) return e;
     return null;
   }
+  matches(sel) { return sel.split(',').map((t) => t.trim()).includes(this.localName); }
+  hasAttribute() { return false; }
   contains(o) { for (let e = o; e; e = e.parentElement) if (e === this) return true; return false; }
   getBoundingClientRect() { return { top: this.top, left: 0 }; }
   get previousElementSibling() {
@@ -1935,8 +2012,10 @@ def hide_page(tag, frame="", loads=""):
 # still runs, and whether a request that reached the server late was asked
 # for before or after a given moment (T19: a keepalive request asked for
 # just before a page's view is dropped is still in flight then, and reaches
-# the server after). It reports
-# /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has an
+# the server after). Each load of the page names itself with a random
+# &load=, on its requests and its report (Q23: so a late request is known
+# to be the old page's or the page's loaded again). It reports
+# /report/pair-ready?tag=T&opener=0|1&load=L as it loads (whether it has an
 # opener). With `open`, a click anywhere (a button filling the window)
 # opens `open` with window.open, keeping the link (no noopener), and
 # reports /report/pair-opened?tag=T&handle=0|1. The interval belongs to the
@@ -1948,11 +2027,12 @@ def pair_page(tag, open_url, every=100):
               '<button id="b">open</button>') if open_url else ""
     return ("<!doctype html><title>pair page</title><body>" + button + "<script>"
             f"const open = {json.dumps(open_url)};"
-            f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0), {{ keepalive: true }});"
+            "const load = Math.random().toString(36).slice(2, 10);"
+            f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0) + '&load=' + load, {{ keepalive: true }});"
             "let n = 0;"
             "setInterval(() => { n++;"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n + '&at=' + Date.now(), {{ keepalive: true }}).catch(() => {{}});"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n + '&at=' + Date.now(), {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n + '&at=' + Date.now() + '&load=' + load, {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n + '&at=' + Date.now() + '&load=' + load, {{ keepalive: true }}).catch(() => {{}});"
             f" }}, {int(every)});"
             "if (open) document.getElementById('b').addEventListener('click', () => {"
             " const w = window.open(open);"
@@ -2025,8 +2105,9 @@ document.getElementById('b').addEventListener('click', () => {
 });
 </script>"""
 # A click asks a prompt whose message is ?n= lines ("line 0" ...), or, with
-# &words=1, n words "x" on one line; it reports /report/tall-asking first
-# and /report/tall-answered?r=<answer> once answered.
+# &words=1, n words "x" on one line; with &def=<m>, its default text is m
+# letters "y" (Q38); it reports /report/tall-asking first and
+# /report/tall-answered?r=<answer> once answered.
 PAGES["/dialog-tall"] = """<!doctype html><title>dialog tall</title><style>""" + DIALOG_GREEN + """</style>
 <button id="b"></button><script>
 const q = new URLSearchParams(location.search);
@@ -2034,7 +2115,7 @@ document.getElementById('b').addEventListener('click', () => {
   const n = +q.get('n');
   const msg = q.get('words') ? 'x '.repeat(n) : Array.from({length: n}, (_, i) => 'line ' + i).join('\\n');
   fetch('/report/tall-asking', { keepalive: true });
-  const r = prompt(msg);
+  const r = q.get('def') ? prompt(msg, 'y'.repeat(+q.get('def'))) : prompt(msg);
   fetch('/report/tall-answered?r=' + r, { keepalive: true });
 });
 </script>"""

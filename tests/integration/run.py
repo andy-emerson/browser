@@ -895,6 +895,12 @@ def scenario_popup_signin():
           [e["detail"] for e in ev if e["event"] == "entry-stopped"])
     check("signin: D113: ... and the opener goes on running",
           bool(arranges(ev)) and "e1" in arranges(ev)[-1]["running"], arranges(ev)[-1:])
+    # Q27: a pop-up that closes itself gives the selection back to its
+    # opener's row (e2), not to the next row (e4), which the neighbour
+    # rule alone would pick.
+    last = arranges([e for e in ev if e["t"] >= t])[-1:] or [{}]
+    check("signin: Q27: ... and its opener's row (e2) is selected again, the opener e1 shown (not the next row, e4)",
+          last[0].get("selected") == "e2" and last[0].get("shown") == ["e1"], last)
 
 
 def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no_opener=True):
@@ -1351,12 +1357,15 @@ def scenario_launcher_pair():
                   r.get("colours"))
 
 
-def close_self_run(label, rows, want_rows, closer, other):
+def close_self_run(label, rows, want_rows, closer, other, neighbour=None):
     """D113: a page that closes itself (/close-self, window.close() once it
     has reported) goes with its window, as if the user had closed it. The
     run selects e2 from the saved `rows`; `closer` is the closing page's
     id, `other` the id of a page that must go on running, or None; once the
-    page has closed itself, the pane must list `want_rows`."""
+    page has closed itself, the pane must list `want_rows`. With no
+    `other`, its row goes, and `neighbour`, a (row, page) pair, is the row
+    that must then be selected, its page shown and running (Q27: the next
+    row, as tabs do)."""
     reset_server_log()
     data = WORK / f"close-self-{time.time_ns()}"
     write_rows(data, rows)
@@ -1392,9 +1401,11 @@ def close_self_run(label, rows, want_rows, closer, other):
         check(f"close-self {label}: D113: ... and the other page stays, running, its row selected and unpaired",
               other in last[0].get("running", []) and last[0].get("selected") == "e2", last)
     else:
-        check(f"close-self {label}: D113: ... and, its row gone, nothing is selected (as a user's close of the "
-              "selected row leaves it)", last[0].get("selected") is None and closer not in last[0].get("running", []),
-              last)
+        row, page = neighbour
+        check(f"close-self {label}: Q27: ... and, its row gone, the next row ({row}) is selected, its page {page} "
+              "shown and running (a page with no opener goes to its neighbour, as a user's close does)",
+              last[0].get("selected") == row and last[0].get("shown") == [page]
+              and page in last[0].get("running", []) and closer not in last[0].get("running", []), last)
 
 
 def scenario_close_self():
@@ -1404,7 +1415,7 @@ def scenario_close_self():
     `popup-signin` is checked the same way."""
     close_self_run("alone", [("e2", ("e1", "https://public.test:8443/close-self", "page"), None),
                              ("e4", ("e3", POPUP_OTHER, "page"), None)],
-                   [("e4", "e3", None)], "e1", None)
+                   [("e4", "e3", None)], "e1", None, neighbour=("e4", "e3"))
     close_self_run("in a pair", [("e2", ("e1", "https://public.test:8443/blue", "page"),
                                   ("e3", "https://public.test:8443/close-self", "page"))],
                    [("e2", "e1", None)], "e3", "e1")
@@ -1573,7 +1584,10 @@ def scenario_dialog_box():
     leaves); a page's dialog ends with its process; a sign-in box that
     WebKit no longer holds ends when the load fails (`Gone::Load`); and a
     password lasts until quit, beyond its view, and is forgotten once
-    refused."""
+    refused.
+
+    Q34/Q38: a prompt's message and its default text, and a sign-in's
+    realm, are each cut to 2,000 characters, then "…"."""
     dialog_box_inside_run()
     dialog_box_usable_run()
     dialog_box_sign_in_stop_run()
@@ -1581,6 +1595,7 @@ def scenario_dialog_box():
     dialog_box_keys_run()
     dialog_box_redirect_run()
     dialog_box_tall_run()
+    dialog_box_long_run()
     dialog_box_greys_run()
     dialog_box_leave_run()
     dialog_box_process_end_run()
@@ -2011,6 +2026,61 @@ def dialog_box_tall_run():
           and all(inside(r, view) for r in [parts["heading"], *parts["fields"], *parts["buttons"]]), (parts, view))
     check(f"{label}: ... and the field still takes the answer", bool(seen.get("answer"))
           and seen["answer"]["path"] == "/report/tall-answered?r=tall", seen.get("answer"))
+
+
+DIALOG_CAP = 2000
+
+
+def dialog_box_long_run():
+    """Q34/Q38: a prompt whose message is 10,000 characters and whose
+    default text is 5,000 shows 2,000 of each, then "…" (the browser's
+    dialog-asked event counts the characters it holds); Return answers
+    with the field as shown, so the page gets the cut default text. A
+    sign-in box for a realm of 5,000 characters shows 2,000 of it, then
+    "…". This fails if any of the three is uncut, cut elsewhere, or
+    without its "…"."""
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p == "/report/tall-asking", "the page asking", after=t):
+            return
+        seen["asked"] = logged(lambda e: e["event"] == "dialog-asked" and e["detail"]["kind"] == "prompt",
+                               "the prompt asked", after=t)
+        dialog_box_event(t, "prompt")
+        ta = time.time()
+        xdo("key", "Return")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/tall-answered"), "the prompt answered", after=ta)
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialog-tall?n=5000&words=1&def=5000"))
+    label = "dialog box: a prompt of 10,000 characters with a default text of 5,000"
+    asked = (seen.get("asked") or {}).get("detail") or {}
+    check(f"{label}: its message is cut to {DIALOG_CAP} characters, then \u2026",
+          asked.get("chars") == DIALOG_CAP + 1 and asked.get("ends") == "\u2026", asked)
+    check(f"{label}: ... and its default text too", asked.get("field") == DIALOG_CAP + 1, asked)
+    answer = urllib.parse.unquote((seen.get("answer") or {}).get("path", ""))
+    check(f"{label}: Return answers with the field as shown: {DIALOG_CAP} letters, then \u2026",
+          answer == "/report/tall-answered?r=" + "y" * DIALOG_CAP + "\u2026", answer[:40] + "..." + answer[-10:])
+
+    reset_server_log()
+    seen.clear()
+
+    def sign_in(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
+            return
+        seen["asked"] = logged(lambda e: e["event"] == "dialog-asked" and e["detail"]["kind"] == "sign-in",
+                               "the sign-in box asked", after=sel["t"])
+        if dialog_box_event(sel["t"], "sign-in"):
+            xdo("key", "Escape")
+    steps_run(None, sign_in, data_dir=one_page_row("https://public.test:8443/auth?realm=" + "z" * 5000))
+    asked = (seen.get("asked") or {}).get("detail") or {}
+    check(f"dialog box: a sign-in box for a realm of 5,000 characters shows {DIALOG_CAP} of it, then \u2026",
+          asked.get("chars") == DIALOG_CAP + 1 and asked.get("ends") == "\u2026", asked)
 
 
 def dialog_box_greys_run():
@@ -3845,8 +3915,8 @@ def scenario_terminal():
           "after-42" in sc[-1] and took is not None and took <= FLOOD_STOP, (took, sc[-1][-300:]))
 
     # Closing a terminal ends its shell (D53): the page is removed, and its
-    # row with it (D41), and as it was the selected row, nothing is selected
-    # afterwards (D54). The shell's PID, printed by the shell itself, is
+    # row with it (D41), and as it was the selected row, the row after it,
+    # e3's (e4), is selected (Q27). The shell's PID, printed by the shell itself, is
     # watched from outside the browser while it still runs. (That typing
     # exit does the same is shell-end's.)
     r = close_terminal_run()
@@ -3858,8 +3928,8 @@ def scenario_terminal():
           [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
     check("a shell ending by itself (e5) leaves the other terminals (e1, e3) running, e1's shell alive",
           r["running_after_e5"] == [["e1", "e3"]] and r["alive_before"], (r["running_after_e5"], r["proc"]))
-    check("closing e1 stops it and shows the empty view, leaving the other terminal e3 running (D41, D54)",
-          r["stopped"] == ["e5", "e1"] and r["final"] == (None, [], ["e3"]), (r["stopped"], r["final"]))
+    check("closing e1 stops it and selects the next row, e3's (e4), leaving the other terminal e3 running (D41, Q27)",
+          r["stopped"] == ["e5", "e1"] and r["final"] == ("e4", ["e3"], ["e3"]), (r["stopped"], r["final"]))
     check("closing the terminal ends its shell", r["gone_after"], r["proc"])
     check("closing removes the page and its row from the file, and only those",
           nav_shape(parse_nav(r["nav"])) == [("e4", ["e3"])], r["nav"])
@@ -3920,7 +3990,8 @@ def close_terminal_run():
         seen["browser_running"] = log is not None and not any(e["event"] == "exit" for e in events(log))
         # What the close did to the views, before the exit.
         wait_for(before, is_event("entry-stopped", entry="e1"), "e1 to stop", after=t)
-        wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] is None, "the empty view", after=t)
+        wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4", "the next row (e4) selected",
+                 after=t)
         # Nothing else is stopped, and e3 keeps running: watched 3.4 s from
         # the close (54ff932: close at 4.6 s, exit at 8 s).
         watch_on(t, 3.4)
@@ -11506,24 +11577,32 @@ def pair_page_url(origin, tag, open_url="", every=None):
             + (f"&every={every}" if every else ""))
 
 
-def pair_requests(kind, tag, after=0.0, before=None, asked_after=None, asked_before=None):
+def pair_requests(kind, tag, after=0.0, before=None, asked_after=None, asked_before=None, loads=False):
     """The server's log entries (time, n) of a pair page's `kind` ("listed",
     the tracker, or "unlisted") requests for the page tagged `tag`, between
     `after` and `before`; with `asked_after` (and `asked_before`), only those
     the page asked for at or after that time (and before that one), by its
     own clock (&at=, ms). A request without a readable stamp is kept: when
-    it was asked for is unknown, so it is never excused."""
+    it was asked for is unknown, so it is never excused. With `loads`, each
+    entry is (time, n, load): the load of the page that asked (&load=, a
+    name each load of the page picks; Q23's probe)."""
     path = {"listed": "/sub/ub-listed-tracker.json", "unlisted": "/sub/ub-unlisted.png"}[kind] + f"?tag={tag}&n="
     out = []
     for e in server_log():
         if not (e["path"].startswith(path) and e["t"] >= after and (before is None or e["t"] < before)):
             continue
         n, _, rest = e["path"][len(path):].partition("&at=")
+        rest, _, load = rest.partition("&load=")
         asked = int(rest) / 1000 if rest.isdigit() else None
         if asked is None or ((asked_after is None or asked >= asked_after)
                              and (asked_before is None or asked < asked_before)):
-            out.append((e["t"], int(n) if n.isdigit() else 0))
+            out.append((e["t"], int(n) if n.isdigit() else 0) + ((load,) if loads else ()))
     return out
+
+
+def pair_ready_load(entry):
+    """The load named in a pair page's /report/pair-ready entry, or None."""
+    return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(entry["path"]).query)).get("load") if entry else None
 
 
 def held_page_url(origin, tag, gate):
@@ -11681,11 +11760,13 @@ def scenario_trust_switch_loads():
                     return
                 s.setdefault("stopped", stopped["t"])
                 s.setdefault("again", again["t"])
+                s.setdefault("new loads", []).append(pair_ready_load(again))
                 watch_on(again["t"], 0.5)  # a hundred of the new page's rounds, and the old one's had it gone on
                 s["windows"].append((stopped["t"], time.time()))
             s["flip 1"] = True
             s["m1 listed after"] = [r for a, b in s["windows"]
-                                    for r in pair_requests("listed", "m1", after=a, asked_after=a, asked_before=b)]
+                                    for r in pair_requests("listed", "m1", after=a, asked_after=a, asked_before=b,
+                                                           loads=True)]
             s["m1 listed in flight"] = [r for a, _ in s["windows"][:1] for r in pair_requests("listed", "m1", after=a)]
             s["m1 unlisted after"] = pair_requests("unlisted", "m1", after=s["again"])
             # Part 2.
@@ -11730,7 +11811,10 @@ def scenario_trust_switch_loads():
     check(f"{label}: flipped to untrusted, the running page's view is dropped (entry-stopped)", bool(st_t), sorted(s))
     check(f"{label}: ... from then on, none of its listed requests reaches the server (it asks for nothing more "
           "under the old setting; the page loaded again is blocked)", bool(st_t) and late == [],
-          ((late or [])[:5], len(s.get("m1 listed in flight") or []), "reached after the drop in all"))
+          ((late or [])[:5], len(s.get("m1 listed in flight") or []), "reached after the drop in all",
+           # Q23's probe: whose they are, the old page's or the page loaded again (its load in pair-ready).
+           {"old page's": len([r for r in late or [] if r[2] not in (s.get("new loads") or [])]),
+            "new page's": len([r for r in late or [] if r[2] in (s.get("new loads") or [])])}))
     check(f"{label}: ... and the page, loaded again, runs (its unlisted requests reach the server)",
           bool(s.get("m1 unlisted after")), len(s.get("m1 unlisted after") or []))
     check(f"{label}: control: the held page was answered and not committed when the switch flipped",
@@ -13520,7 +13604,7 @@ def arrive(wid, shape="", run=None):
     spot before anything else happens (WebKit merges motions that come
     faster than the page takes them, so the second is made only once the
     page has had the first). Returns whether both came."""
-    what, field = ("fmove", "fx") if shape == "frame" else ("pmove", "px")
+    what, field = ("fmove", "fx") if shape in ("frame", "xframe") else ("pmove", "px")
     for x in (ANCHOR_POINT[0] - 1, ANCHOR_POINT[0]):
         seen = len(anchor_reports(run, what))
         xdo("mousemove", "--window", wid, "--sync", str(x), str(ANCHOR_POINT[1]))
@@ -13892,8 +13976,9 @@ def scenario_anchoring():
       the page doesn't scroll, and the still click is stopped); a button
       in a scrolling panel stays put, the
       panel scrolling for an insertion inside it above the button and the
-      page for one above the panel; an embedded frame stays put, and the
-      click lands in it.
+      page for one above the panel; an embedded frame, of the same
+      origin or another, isn't clickable (the Human, 2026-11-21) and
+      moves down with the insertion, the page not scrolling.
     - click guard (D135): the page swaps the hovered button for a link
       under a still pointer: a real click there reaches none of the page's
       handlers and follows no link; after a 1 px move a click lands on the
@@ -13943,10 +14028,8 @@ def scenario_anchoring():
     left_alone("plain text, insert on ask", anchor_swap_run("ask-insert", shape="text", nav=False))
 
     # D132: a scrolling panel scrolls for a change inside it, the page for
-    # a change above it; an embedded frame is one thing on its page (and,
-    # by the ruling of 2026-11-19, a clickable one). The frame shape isn't
-    # probed: its frame is a name on window (window[0]) and its hooks are
-    # the page's.
+    # a change above it. The frame shapes aren't probed: its frame is a
+    # name on window (window[0]) and its hooks are the page's.
 
     start = len(results)
     got = anchor_run("ask-insert-in", shape="panel")
@@ -13958,8 +14041,21 @@ def scenario_anchoring():
     anchored("in a panel, insert above the panel", got)
     unseen("in a panel, insert above the panel", got, anchor_passed(start))
 
-    got = anchor_run("ask-insert", shape="frame")
-    anchored("an embedded frame, insert above it", got, on="inframe")
+    # The Human's ruling of 2026-11-21: an embedded frame isn't clickable
+    # (Q30's review had made it so), since a frame that fills its page
+    # would switch anchoring off everywhere on it. So it moves down with
+    # the insertion like anything else under the pointer that isn't
+    # clickable, whether its page is of the same origin or another.
+    not_held("an embedded frame (not clickable, the ruling of 2026-11-21), insert above it",
+             anchor_run("ask-insert", shape="frame", click=False))
+    not_held("an embedded frame of another origin (not clickable, the ruling of 2026-11-21), insert above it",
+             anchor_run("ask-insert", shape="xframe", click=False))
+
+    # Q30's review: a button in an open shadow root whose text is the
+    # page's own, slotted into it: the pointer on that text holds the
+    # button (found out through the text's slot, assignedSlot).
+    anchored("a button in an open shadow root, the pointer on its slotted text, insert above it",
+             anchor_run("ask-insert", extra="&kind=slot"), on="bt")
 
     swap_checks("swap under a still pointer", anchor_swap_run())
     swap_checks("an embedded frame swapped in under a still pointer", anchor_swap_run("ask-swap-frame"), on="inframe")
@@ -14163,10 +14259,14 @@ def scenario_anchoring():
 #   - No third-party code, and no check of whether the engine anchors on
 #     its own (WKWebView on macOS 26 doesn't; WebKitGTK has it only as an
 #     experimental feature, off by default).
-#   - "Clickable", for now: a[href], button, input, select, textarea,
-#     label, summary, details; img, video, audio, canvas, svg, iframe,
-#     object, embed; and anything with role, tabindex, an onclick
-#     attribute, or contenteditable. Plain structure and text don't count.
+#   - "Clickable" (Q30, its review, and the Human's ruling of
+#     2026-11-21; src/wrapper/mod.md, "Keeping what's under the pointer
+#     still"): a[href], area[href]; buttons and fields, contenteditable
+#     included; label and summary; video and audio with controls; the
+#     interactive ARIA roles, and a row with a tabindex; tabindex 0 or
+#     more; an onclick attribute; and anything inside one of these. Not
+#     an embedded frame, nor an element by its pointer cursor; containers,
+#     plain structure and text don't count.
 #   - The click guard (D135, D140) is unchanged: one record, the point and
 #     its element, set when the pointer stops, and re-found from the point
 #     if the element goes; a click after the thing under a still pointer
@@ -14514,10 +14614,21 @@ def scenario_own_anchoring():
     7. the page can't see the script (unseen) in a pointer-anchoring run,
        a scroll-anchoring run with the pointer on the page and one with it
        on the bar.
-    8. each kind on the clickable list (all three groups: interactive,
-       media and embedded, made interactive) is held under the pointer;
-       a p and an a without href (plain) aren't, nor is a div (scenario
-       anchoring's flipped run).
+    8. each kind on the clickable list (Q30, D158's, widened by its
+       review and narrowed again by the Human's ruling of 2026-11-21:
+       links, a[href] and area[href]; buttons and fields; labels and
+       summary; each interactive ARIA role, and a row with a tabindex;
+       tabindex 0 or more; an onclick attribute; video and audio with
+       controls), and a button inside an open shadow root, is held under
+       the pointer; a p, an a without href, a main with role=main, a div
+       with role=region or tabindex=-1, a row without a tabindex, the
+       content of a details, media without controls, and a div whose own
+       cursor is pointer aren't, nor is a div (scenario anchoring's
+       flipped run) or an embedded frame (scenario anchoring's); a
+       container inside a clickable element resolves to that element (an
+       insertion inside it moves the container); and a page-wide div
+       whose own cursor is pointer, or the body's cursor pointer, holds
+       nothing: what is read is held instead.
 
     Review round 2 of T3:
     9. a smooth scroll the page makes and a real Page Down run to their
@@ -14649,21 +14760,68 @@ def scenario_own_anchoring():
               and near(num(settled, "lt"), num(b, "lt")) and near(num(settled, "top"), num(b, "top"))
               and all(near(num(q, "sy"), DOWN) for q in got.get("scrolls") or []), (b, settled, got.get("scrolls")))
 
-    # 8. Each kind of clickable is held; plain ones aren't. (button and
-    # iframe: scenario anchoring's runs.) A select would open its menu at a
-    # click, and audio's controls would play: no click on those.
+    # 8. Each kind of clickable is held; plain ones aren't. (A button,
+    # embedded frames of the same origin and another, and a button with
+    # slotted text: scenario anchoring's runs.) A select would open its
+    # menu at a click, and audio's controls would play: no click on those.
+    # Q30: the list narrowed to D158's. An area's click would follow its
+    # link (the page follows only an a's): no click on it either.
+    # The review of Q30 widened the list by D158's reason (resting on a
+    # control suggests a click): labels, summary, video and audio with
+    # controls, and the roles treeitem, gridcell, row (when focusable),
+    # scrollbar and columnheader. A video's controls would play too: no
+    # click on it. (It also added frames and an element whose own cursor
+    # is pointer, which the Human's ruling of 2026-11-21 took out again.)
+    roles = ["link", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "switch",
+             "slider", "spinbutton", "combobox", "textbox", "searchbox", "treeitem", "gridcell", "scrollbar",
+             "columnheader"]
     for kind, what, click in [
-            ("inlink", "a span inside a link", True), ("input", "an input", True), ("select", "a select", False),
-            ("textarea", "a textarea", True), ("label", "a label", True), ("summary", "a summary", True),
-            ("details", "the content of a details", True),
-            ("img", "an img", True), ("video", "a video", True), ("audio", "an audio with controls", False),
-            ("canvas", "a canvas", True), ("svg", "an svg", True),
-            ("role", "a div with role=button", True), ("tabindex", "a div with tabindex", True),
-            ("onclick", "a div with an onclick attribute", True), ("editable", "a contenteditable div", True)]:
+            ("inlink", "a span inside a link", True), ("area", "an area href of an image map", False),
+            ("input", "an input", True), ("select", "a select", False), ("textarea", "a textarea", True),
+            ("role", "a div with role=button", True), *[(f"role-{r}", f"a div with role={r}", True) for r in roles],
+            ("rowfocus", "a div with role=row and tabindex=-1 (a focusable row)", True),
+            ("tabindex", "a div with tabindex=0", True),
+            ("onclick", "a div with an onclick attribute", True), ("editable", "a contenteditable div", True),
+            ("shadow", "a button inside an open shadow root", True),
+            ("label", "a label", True), ("summary", "a summary", True),
+            ("vcontrols", "a video with controls", False), ("audio", "an audio with controls", False),
+            ("in-main", "a main with role=main inside a div with role=button (the div is held)", True),
+            ("in-role-region", "a div with role=region inside a div with role=button (the div is held)", True),
+            ("in-tabneg", "a div with tabindex=-1 inside a div with role=button (the div is held)", True)]:
         anchored(f"clickable: {what}, insert above it", anchor_run("ask-insert", click=click, extra=f"&kind={kind}"),
                  click=click)
-    for kind, what in (("p", "a paragraph"), ("aname", "an a without href")):
-        not_held(f"not clickable: {what}, insert above it", anchor_run("ask-insert", click=False, extra=f"&kind={kind}"))
+    for kind, what in (("p", "a paragraph"), ("aname", "an a without href"), ("main", "a main with role=main"),
+                       ("role-region", "a div with role=region"), ("tabneg", "a div with tabindex=-1"),
+                       ("role-row", "a div with role=row and no tabindex"),
+                       ("details", "the content of a details"),
+                       ("img", "an img"), ("video", "a video without controls"),
+                       ("canvas", "a canvas"), ("svg", "an svg"),
+                       ("cursor", "a div whose own cursor is pointer (the ruling of 2026-11-21)")):
+        not_held(f"not clickable (Q30): {what}, insert above it",
+                 anchor_run("ask-insert", click=False, extra=f"&kind={kind}"))
+    # A container isn't clickable itself, even inside something that is:
+    # what is held is the clickable element around it. So an insertion
+    # inside that element, above the container, moves the container down
+    # with it, and the page doesn't scroll (were the container held, the
+    # page would scroll by the insertion).
+    for kind, what in (("in-main", "a main with role=main"), ("in-role-region", "a div with role=region"),
+                       ("in-tabneg", "a div with tabindex=-1")):
+        not_held(f"not clickable (Q30): {what} inside a div with role=button, insert inside the div above it",
+                 anchor_run("ask-insert", click=False, extra=f"&kind={kind}&into=1"))
+    # The Human's ruling of 2026-11-21: no element counts by its cursor,
+    # since a page that gives the pointer cursor to a wrapper around all
+    # of it, or to its body, would otherwise switch anchoring off
+    # everywhere on it. With plain text under the pointer, the page
+    # scrolled, and a block inserted above the view, what is read is held
+    # (were the wrapper held, nothing would scroll: the block goes in at
+    # the wrapper's top, which doesn't move). Neither the page's root nor
+    # its body counts.
+    reading_held("a page-wide div whose own cursor is pointer holds nothing: plain text under the pointer in it, "
+                 "page scrolled, insert above the view",
+                 anchor_run("ask-insert-top", shape="text", click=False, extra="&wrap=cursor" + DOWN_Q))
+    reading_held("the body's cursor pointer (body {cursor: pointer}) holds nothing: plain text under the pointer, "
+                 "page scrolled, insert above the view",
+                 anchor_run("ask-insert-top", shape="text", click=False, extra="&cursor=body" + DOWN_Q))
 
     # 9. The user's own scrolls, and the page's, run to their end while
     # the page changes: no adjustment of nothing interrupts them.

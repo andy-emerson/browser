@@ -1086,17 +1086,47 @@ it only as an experimental feature, off by default; WKWebView doesn't).
 
 - **Pointer anchoring.** While the pointer rests on something clickable,
   the thing under it stays still: content added or resized above it
-  scrolls the page by the same amount. Clickable, as the Human ruled it
-  for now: interactive elements (`a[href]`, `button`, `input`, `select`,
-  `textarea`, `label`, `summary`, `details`); media and embedded content
-  (`img`, `video`, `audio`, `canvas`, `svg`, `iframe`, `object`, `embed`);
-  and elements made interactive (a `role`, a `tabindex`, an `onclick`
-  attribute, `contenteditable`). Something inside a clickable element
-  counts as it, since the element is found with `closest()`: a span in a
-  link is the link. Inside a scrolling panel the thing stays still
-  whichever changed: content changing above it inside the panel scrolls
-  the panel, and content changing above the panel scrolls the page
-  (D132; which boxes count, below). An embedded frame is one thing on its page, so the frame stays still.
+  scrolls the page by the same amount. Clickable is D158's list, as the
+  Human narrowed it (M5's Q30) and its review widened it by D158's own
+  reason (resting on a control suggests a click), less two of the
+  review's rules that the Human took out again (2026-11-21): links
+  (`a[href]`, `area[href]`); buttons and fields (`button`, `input`,
+  `select`, `textarea`, and an editable region, `contenteditable`);
+  `label` and `summary`; `video` and `audio` with `controls`; an element
+  with an interactive ARIA role (button, link, checkbox, radio, menuitem
+  and its checkbox and radio variants, tab, option, switch, slider,
+  spinbutton, combobox, textbox, searchbox, treeitem, gridcell,
+  scrollbar, columnheader, and row when it has a `tabindex`, so it can
+  take the focus); one with a `tabindex` of 0 or more; and one with an
+  `onclick` attribute. Containers aren't clickable: a container with a
+  landmark role (`<main role="main">`, `role="region"`) or
+  `tabindex="-1"`, `details`' content, media without controls, and
+  embedded content (images, `object`, `embed`, and embedded frames,
+  `iframe` and `frame`).
+  Two rules are left out on purpose. An element doesn't count by its
+  computed `cursor` of `pointer`, and an embedded frame doesn't count at
+  all. A page can give the pointer cursor to a wrapper around all of
+  it, and a frame can fill its page; counted, either would be what is
+  held wherever the pointer rests, which holds nothing inside it still
+  and leaves our own scroll anchoring (below) nothing to do: anchoring
+  would be off everywhere on that page. The cost: a button made by
+  script (a plain element with a listener the script can't see) and a
+  control inside a frame aren't held still. That costs comfort only,
+  since the click guard (D135, D140, below) still stops a click on
+  whatever came under the still pointer.
+  Something inside a clickable element counts as it, since the element
+  is found from the pointer's out: a span in a link is the link, and an
+  image map's area is held by its image (an area has no box of its own).
+  A web component's own buttons count too: the script looks into open
+  shadow roots, from the pointer's place, for what is under it inside
+  the component, and walks out through the slot the page's own content
+  is shown in, so the page's text slotted into a component's button is
+  the button (a closed one can't be looked into, and a change inside a
+  shadow root isn't heard, only changes around the component). Inside a
+  scrolling panel the thing stays still whichever changed: content
+  changing above it inside the panel scrolls the panel, and content
+  changing above the panel scrolls the page (D132; which boxes count,
+  below).
 - **Our own scroll anchoring.** Otherwise (the pointer on plain text, on
   the page's margin, or off the page), the element being read stays
   still, chosen as the CSS scroll-anchoring spec chooses its anchor node

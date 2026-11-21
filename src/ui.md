@@ -75,8 +75,12 @@ The rules it implements:
   can be paired into a single-page row on either side, leaving its old row;
   a pair can be unpaired into two rows, left first (D40). Pairing works only
   within a folder until folders are managed (G15).
-- **Closing.** Closing removes a page. A row left empty disappears, and if it
-  was the selected row nothing is selected afterwards (D41, D54).
+- **Closing.** Closing removes a page. A row left empty disappears (D41).
+  If it was the selected row, a neighbouring row is selected, as tabs do:
+  the next row, or the previous if it was the last; the empty view shows
+  only when no rows are left (D54). A new page from a page that closes
+  itself selects its opener's row instead, if the opener is still there
+  (M5's Q27, as the Human ruled it).
 - **Ids.** Every page and every row has an id unique among the current rows.
   A new id never repeats one already present.
 - **Titles and URLs** come from web pages, so they are bounded before they
@@ -208,14 +212,19 @@ another (opened by a page, dropped on the launcher, unpaired) is in that
 row's folder. A move keeps it when its place is among its own folder's
 rows, which is the only place the pane offers (`target`, in `pane.html`);
 `move_row` itself doesn't check. The selection and the focus are one
-`Option`, so with nothing selected there is no focus to go stale. The fields are private, so every change goes
-through the operations below and their rules.
+`Option`, so with nothing selected there is no focus to go stale.
+`openers` names, for each new page from a page (`open_after`), the page
+that opened it, so that its row can be selected when it closes itself
+(`close_itself`); like the focus, it is runtime state only, never saved.
+The fields are private, so every change goes through the operations below
+and their rules.
 
 ```rust
 #[derive(Debug)]
 pub struct Navigator {
     rows: Vec<Row>,
     selected: Option<(String, Side)>,
+    openers: std::collections::HashMap<String, String>,
     next: Ids,
 }
 ```
@@ -264,7 +273,12 @@ impl Navigator {
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
-        Navigator { rows: grouped(rows), selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
+        Navigator {
+            rows: grouped(rows),
+            selected: None,
+            openers: std::collections::HashMap::new(),
+            next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))),
+        }
     }
 }
 ```
@@ -414,8 +428,9 @@ A new page a page opens (D126) goes in a new single row right after the
 row of the page that opened it, its opener, in the same folder, and is
 shown at once: selected and focused. A new page gets its view before main
 knows where it goes, so its id is taken first, from `ids`, and given to
-`open_after` later; the row's id is taken then. `open_after` returns
-false, changing nothing, if the opener is gone.
+`open_after` later; the row's id is taken then. The opener is kept in
+`openers`, for `close_itself`. `open_after` returns false, changing
+nothing, if the opener is gone.
 
 ```rust
 impl Navigator {
@@ -426,6 +441,7 @@ impl Navigator {
     pub fn open_after(&mut self, opener: &str, page: String, url: &str) -> bool {
         let Some(i) = self.row_of(opener) else { return false };
         let id = self.new_id();
+        self.openers.insert(page.clone(), opener.to_string());
         let left = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page };
         let folder = self.rows[i].folder.clone();
         self.rows.insert(i + 1, Row { id: id.clone(), folder, left, right: None });
@@ -526,17 +542,50 @@ impl Navigator {
 }
 ```
 
-Closing removes a page, and with it a row left empty; `refocus` then
-leaves nothing selected if that row was the selected one. `take` takes a
-page out of row `i`, for pairing and closing: from a pair, the page left
-behind ends up on the left; from a single-page row, the row goes. It
-returns the page and whether the row went; nothing else works that out.
+Closing removes a page, and with it a row left empty. If that row was
+the selected one, `close` selects its neighbour (Q27): the row that took
+its place, the next, or, if it was the last, the one before it; with no
+rows left, nothing. `close_itself` is a page closing itself
+(`window.close()`, main's `page_closed`): the same, except that a new
+page from a page selects its opener's row, on the opener's half, if the
+opener is still in the rows. A user's close (`close`) and a shell's end
+go to the neighbour: what the user closed isn't where they came from. A
+close of a row that wasn't selected leaves the selection alone, so a
+pop-up closing itself in the background takes nothing from the row the
+user is on; and a pop-up paired into another row that closes itself
+leaves the selection on that row, on the page left in it, since the row
+doesn't go. However a page closes, its entry in `openers` goes with it,
+so the map holds only pages still in the rows. `refocus` then puts a single row's focus on Left. `take`
+takes a page out of row `i`, for pairing and closing: from a pair, the
+page left behind ends up on the left; from a single-page row, the row
+goes. It returns the page and whether the row went; nothing else works
+that out.
 
 ```rust
 impl Navigator {
     pub fn close(&mut self, page: &str) -> bool {
+        self.closed(page, None)
+    }
+
+    pub fn close_itself(&mut self, page: &str) -> bool {
+        let opener = self.openers.get(page).cloned();
+        self.closed(page, opener.as_deref())
+    }
+
+    fn closed(&mut self, page: &str, opener: Option<&str>) -> bool {
         let Some(i) = self.row_of(page) else { return false };
-        self.take(i, page);
+        let was_selected = self.is_selected(&self.rows[i].id);
+        let (_, gone) = self.take(i, page);
+        self.openers.remove(page);
+        if was_selected && gone {
+            let to_opener = opener.and_then(|o| {
+                let r = &self.rows[self.row_of(o)?];
+                let side = if r.right.as_ref().is_some_and(|p| p.id == o) { Side::Right } else { Side::Left };
+                Some((r.id.clone(), side))
+            });
+            let neighbour = self.rows.get(i).or(self.rows.last()).map(|r| (r.id.clone(), Side::Left));
+            self.selected = to_opener.or(neighbour);
+        }
         self.refocus();
         true
     }
@@ -555,7 +604,8 @@ impl Navigator {
 ### The focus rule
 
 After any change to the rows or the focus, `refocus` applies the focus rule
-in one place: a selected row that has gone leaves nothing selected, and a
+in one place: a selected row that has gone leaves nothing selected (the
+operations that remove a row choose another first, as `close` does), and a
 selected single row is focused on Left. So the selected row always exists,
 which `focus_at` relies on, and Right is focused only in a pair.
 `focus_at` gives the selected row's place in the list and the focused
@@ -1904,9 +1954,10 @@ its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
 has a running view, which only main knows (`running`). A launcher is
 titled "New", the name of the button that opened it and of its page, and
-its detail says what kind of thing it is, "Launcher", as "Terminal" and
-"Local file" do (D90; M5's Q17, the Human's provisional default). Both
-follow its kind, not its page's title.
+its detail, the second line, where a web page shows its host, says what
+kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
+M5's Q17, as the Human ruled it). Both follow its kind, not its page's
+title.
 
 ```rust
 impl Ui {
@@ -2731,33 +2782,31 @@ impl Clock {
 ## A dialog's text
 
 A page's dialog (an alert, a confirm, a prompt, and the realm of an HTTP
-sign-in box) shows the page's words, and a page chooses how many. A
-prompt's default text, in its field, is not capped here; whether to cap it
-is the Human's to rule. Laying
-out a huge one freezes the whole browser while it lasts: a 1 MB alert took
-about 2 minutes in our own box on Linux, and about 4 in WebKit's (M5's
-Q20). So a dialog shows at most `DIALOG_TEXT_MAX` characters of them,
-then "…", as browsers bound their dialogs (M5's Q34, the Human's
-provisional default). The cap is meant to be applied where each platform
-takes the message from WebKit. macOS applies it now, on the `NSString`
-itself, counting UTF-16 units and cutting at a composed character sequence
-(`wrapper/macos.md`, `capped`), so it never converts the page's text to a
-Rust string; `dialog_text` is the rule for Linux, where our own dialogs
-apply it as they take the message (`script_asked`) and the realm
-(`sign_in_asked`, both in `wrapper/linux.md`). `dialog_text` cuts at a character
-(a Unicode scalar value), never inside one. A combining mark can still be
-parted from the letter before it at the cut; at 10,000 characters that is
-harmless.
+sign-in box) shows the page's words, and a page chooses how many, and a
+prompt's field starts with the page's default text. Laying out a huge
+one freezes the whole browser while it lasts: a 1 MB alert took about 2
+minutes in our own box on Linux, and about 4 in WebKit's (M5's Q20). So
+a dialog's message, a sign-in's realm and a prompt's default text each
+show at most `DIALOG_TEXT_MAX` characters, 2,000, then "…" (M5's Q34
+and Q38, as the Human ruled them). Chromium uses 2,000 too, except on
+Linux and the other POSIX systems that aren't Apple's, where it shows at
+most 32 rows of 132 columns; we use Chromium's 2,000 on every system, as
+one rule. A prompt answered OK gives the page its field as shown, so a
+default text left as it was comes back cut. `dialog_text` is the one rule, on both systems,
+applied where each takes the page's words from WebKit: on Linux the
+message and the default text (`script_asked`) and the realm
+(`sign_in_asked`, both in `wrapper/linux.md`); on macOS the same three,
+through `capped` (`wrapper/macos.md`), which hands it the start of the
+`NSString`. `dialog_text` cuts at a character (a Unicode scalar value),
+never inside one. A combining mark can still be parted from the letter
+before it at the cut; at 2,000 characters that is harmless.
 
 ```rust
-pub const DIALOG_TEXT_MAX: usize = 10_000;
+pub const DIALOG_TEXT_MAX: usize = 2_000;
 ```
 
 ```rust
 pub fn dialog_text(text: &str) -> String {
-    // Linux's own dialogs: wrapper/linux.md's `script_asked` (the
-    // message) and `sign_in_asked` (the realm). macOS caps the NSString
-    // itself (wrapper/macos.md, `capped`).
     match text.char_indices().nth(DIALOG_TEXT_MAX) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_string(),

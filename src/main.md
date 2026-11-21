@@ -1194,9 +1194,12 @@ changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
 an error, the bar says so. A web page that closes its window goes the same
 way (D113): alone in its row it takes the row with it, and from a pair it
-leaves the other page in the row, unpaired (`ui::Navigator::close`).
-Both close the page as the pane's close button does: the navigator's
-`close`, then `apply` (`close_page`).
+leaves the other page in the row, unpaired. Both close the page as the
+pane's close button does, and then `apply`: a shell's end with the
+navigator's `close` (`close_page`), and a page closing its window with
+`close_itself`, which, if its row was the selected one, selects its
+opener's row rather than the neighbour when the page was opened by
+another still open (Q27, `ui::Navigator::close_itself`).
 
 ```rust
 impl Browser {
@@ -1222,7 +1225,9 @@ impl Browser {
 
     fn page_closed(&mut self, id: &str) {
         testlog::event!("page-closed", { "entry": id });
-        self.close_page(id);
+        if self.ui.rows.close_itself(id) {
+            self.apply();
+        }
     }
 
     fn close_page(&mut self, id: &str) {
@@ -2533,9 +2538,12 @@ each web page is ended in the engine at once (`wrapper::end_page`; on
 Linux its web process is ended, since a dropped view's page runs on until
 its process handles the close; on macOS WebKit has no public call for it,
 see `macos.md`), its view is dropped (`stop`), and from then on the page
-asks for nothing (the `trust-switch-loads` scenario: no listed request a
-running page asks for after its view is dropped reaches the server, and a page
-mid-load at the flip sends none), and the event loop's `apply` gives each page on screen a new
+asks for nothing. That holds on Linux (the `trust-switch-loads` scenario:
+no listed request a running page asks for after its view is dropped
+reaches the server, and a page mid-load at the flip sends none); on macOS
+it is open, since `end_page` does nothing there, so a page may still ask
+for requests for a moment after the flip (Q33, measured at the Mac
+session). Then the event loop's `apply` gives each page on screen a new
 view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
