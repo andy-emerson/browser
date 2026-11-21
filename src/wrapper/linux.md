@@ -310,7 +310,7 @@ applies the opener's rules to a page it opened, which shares its web
 process (`blocklists-popups` at the M4 merge, 9417d2b); with one trust
 switch (D154) every view made under the same setting has the same rules,
 so nothing is added here: the lists' rules go to the opener's manager,
-which governs the new page (`OPENER_GOVERNS`, under "Content rules").
+which governs the new page (under "Content rules").
 
 A new page's view shares its opener's WebKit context too: WebKitGTK gives
 a related view the related view's context, and wry 0.57.1 then sets no
@@ -329,6 +329,9 @@ ends (`ui.md`). WebKitGTK's `load-failed` signal reports
 it, for the main frame only, so there is no frame load to filter out. The
 handler returns `false`, which leaves the failure to WebKit's own handling
 (its error page) as before.
+
+The boundary's one function takes all eight things a platform needs to
+build the view.
 
 ```rust
 #[allow(clippy::too_many_arguments)]
@@ -896,6 +899,14 @@ pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> Web
 }
 ```
 
+`LOADS_FOLDERS` says whether the engine shows a folder's `file:` address:
+WebKitGTK shows its listing, so a folder dropped on the launcher or the
+bar, or typed as a `file:` address, opens (`ui::refuses_folder`; M5 Q26).
+
+```rust
+pub const LOADS_FOLDERS: bool = true;
+```
+
 ## Content rules
 
 The local-network guard (D20, D60) is enforced by WebKit itself: what a
@@ -948,9 +959,9 @@ The lists' rules go to the rule store that governs a view.
 A page opened from another is governed by its opener's manager, not by
 its own (above, "Building a content view"): the `blocklists-popups`
 scenario at the M4 merge, 9417d2b, and at a301a19 a pop-up whose opener
-had closed followed the closed opener's last rules. So `OPENER_GOVERNS`
-tells `main.rs` to give such a page its opener's store, and keep it while
-the page lives; a filter added to a closed opener's manager reaches the
+had closed followed the closed opener's last rules. So `main.rs` gives
+such a page its opener's store, and keeps it while the page lives, on
+both systems (WR-P2); a filter added to a closed opener's manager reaches the
 pages it governs (the `blocklists-orphan-popups` scenario). `rule_store`
 is a view's own manager, as a store. `add_to` and `remove_from` add a
 filter to a store and take it off: `main.rs` takes an older set of the
@@ -968,10 +979,6 @@ impl ContentRules {
         unsafe { webkit2gtk_sys::webkit_user_content_manager_remove_filter(manager_ptr(&store.0), self.filter) };
     }
 }
-```
-
-```rust
-pub const OPENER_GOVERNS: bool = true;
 ```
 
 ```rust
@@ -3442,5 +3449,23 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
         );
         std::mem::forget(bus);
     });
+}
+```
+
+## The menu bar
+
+Linux has no menu bar yet (M5 adds only macOS's; a way into settings
+comes with the settings themselves). The keyboard's copy, paste and
+select-all don't need one here: WebKitGTK takes Ctrl+C, Ctrl+V and the
+rest itself. So `menu_bar` makes nothing, and
+`muda` is not in the Linux build (`Cargo.toml` names it for macOS only).
+It exists so that `main.rs` makes the same call on every platform
+(`macos.md`, "The menu bar").
+
+```rust
+pub struct MenuBar;
+
+pub fn menu_bar(_name: &str) -> MenuBar {
+    MenuBar
 }
 ```

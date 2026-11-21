@@ -3057,6 +3057,82 @@ fn a_refusal_has_its_heading_address_and_reason() {
 }
 ```
 
+A folder dropped on the launcher is refused only where the engine shows
+no folder (M5 Q26): a `file:` URL of a folder on disk, with
+`loads_folders` false. A file, a folder that isn't there, a web address,
+and any folder where the engine shows folders, are not. Its refusal has
+its own heading and sentence. This fails if the platform's answer is
+ignored, a file is taken for a folder, or a web address is looked up on
+disk.
+
+```rust
+#[test]
+fn a_folder_is_refused_only_where_the_engine_shows_none() {
+    let dir = folder("q26");
+    let file = dir.join("a file.txt");
+    std::fs::write(&file, "x").unwrap();
+    let dir_url = url::Url::from_directory_path(&dir).unwrap().to_string();
+    let bare_dir_url = url::Url::from_file_path(&dir).unwrap().to_string();
+    let file_url = url::Url::from_file_path(&file).unwrap().to_string();
+    let gone_url = url::Url::from_file_path(dir.join("gone")).unwrap().to_string();
+    assert!(refuses_folder(&dir_url, false), "{dir_url}");
+    assert!(refuses_folder(&bare_dir_url, false), "{bare_dir_url}");
+    assert!(!refuses_folder(&dir_url, true), "a folder where the engine shows folders");
+    assert!(!refuses_folder(&file_url, false), "a file");
+    assert!(!refuses_folder(&gone_url, false), "a folder that isn't there");
+    assert!(!refuses_folder("https://example.com/", false), "a web address");
+    assert!(!refuses_folder("not a url", false));
+    let r = refusal(&dir_url, Refused::Folder);
+    assert_eq!((r.heading, r.reason), ("This can't be opened", "This can't be opened here"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
+The one decision for every way an address comes from the user (M5 Q26):
+`user_address` is what the launcher's drop, the bar's drop and an
+address typed all go through (`main.md`). Where the engine shows no
+folder, a folder is refused as one, whether it comes as a folder's
+`file:` URL with or without its closing slash, typed by hand with
+`file://`, or as a package (a folder named like `Some.app`, which Finder
+shows as one file); a file beside it, a web address and a `file:`
+address that isn't there go through, as the same URL a typed address
+would make. Where the engine shows folders, the folder goes through too.
+Text that isn't an address and an address the policy refuses keep their
+own reasons. This fails if one form of a folder's address is judged
+differently from another, if the platform's answer is ignored, or if
+`user_address` drops the address or policy checks.
+
+```rust
+#[test]
+fn every_way_in_takes_one_folder_decision() {
+    let dir = folder("q26-routes");
+    let package = dir.join("Some.app");
+    std::fs::create_dir_all(package.join("Contents")).unwrap();
+    let file = dir.join("a file.txt");
+    std::fs::write(&file, "x").unwrap();
+    let dir_url = url::Url::from_directory_path(&dir).unwrap().to_string();
+    let bare_dir_url = url::Url::from_file_path(&dir).unwrap().to_string();
+    let typed_dir = format!("file://{}", dir.display());
+    let package_url = url::Url::from_directory_path(&package).unwrap().to_string();
+    let file_url = url::Url::from_file_path(&file).unwrap().to_string();
+    let gone_url = url::Url::from_file_path(dir.join("gone")).unwrap().to_string();
+    for folder in [&dir_url, &bare_dir_url, &typed_dir, &package_url] {
+        assert_eq!(user_address(folder, false), Err(Refused::Folder), "{folder}");
+        assert_eq!(user_address(folder, true), Ok(normalize_input(folder).unwrap()), "{folder}, shown where folders are");
+        assert_eq!(user_address(&format!("  {folder}  "), false), Err(Refused::Folder), "{folder}, typed with spaces");
+    }
+    for taken in [&file_url, &gone_url, "https://example.com/", "example.com"] {
+        assert_eq!(user_address(taken, false), Ok(normalize_input(taken).unwrap()), "{taken}");
+    }
+    assert_eq!(user_address("not an address at all", false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("", false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address(&format!("{dir_url}{}", "a".repeat(MAX_URL)), false), Err(Refused::NotAnAddress));
+    assert_eq!(user_address("javascript:alert(1)", false), Err(Refused::Policy(crate::viewer::Reason::Script)));
+    assert_eq!(user_address("http://example.com/", false), Err(Refused::Policy(crate::viewer::Reason::PlainHttp)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+```
+
 Text from a refusal reaches the field and our error page with its control
 characters and bidi formatting characters escaped as a URL writes them
 (percent-encoded UTF-8, as the URL parser escapes them in a path), so

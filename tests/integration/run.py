@@ -2957,14 +2957,20 @@ FIELD_BORDER = (300, 6)  # a point on the address field's top border (window coo
 
 def field_focus_colour():
     """The colour the bar's stylesheet gives the address input's border
-    while it has the focus (`#input:focus`, its `--focus` token; the first
-    value is the light theme's, which the test display uses): the inactive
-    field, shown as text, has a lighter grey border, focused or not."""
-    html = (ROOT / "assets" / "chrome" / "index.html").read_text()
-    if not re.search(r"#input:focus\s*\{[^}]*border-color:\s*var\(--focus\)", html):
+    while it has the focus (`#input:focus`): the inactive field, shown as
+    text, has a grey border, focused or not. The rule names the colour
+    directly (`#rrggbb`) or by a custom property (`var(--name)`), whose
+    value is then read from its first definition, the light scheme's
+    (`:root`, before the dark scheme's media rule), which is the scheme
+    the suite runs in."""
+    css = (ROOT / "assets" / "chrome" / "index.html").read_text()
+    m = re.search(r"#input:focus\s*\{[^}]*border-color:\s*(#[0-9a-fA-F]{6}|var\(\s*(--[\w-]+)\s*\))", css)
+    if m and m.group(2):
+        m = re.search(re.escape(m.group(2)) + r"\s*:\s*(#[0-9a-fA-F]{6})", css)
+    if not m:
         return None
-    m = re.search(r"--focus:\s*#([0-9a-fA-F]{6})", html)
-    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
+    hexa = m.group(1).lstrip("#")
+    return tuple(int(hexa[i:i + 2], 16) for i in (0, 2, 4))
 
 
 # Where the address field is clicked (window coordinates): well to the right
@@ -6500,10 +6506,12 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
     return release_and_end(press_and_begin(x1, y1, path, start))
 
 
-def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
+def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told=None):
     """`drag`, onto a view that takes drops from outside it (`view`: "bar"
     or "launcher"), released only once that view has been told of the
-    drag's motion over it (drag-over). GTK sends a view a drag's motions
+    drag's motion over it (drag-over), or, given `told` (a function of the
+    drag's start time returning what shows it, such as a page's report of
+    the drag over it), once that shows it. GTK sends a view a drag's motions
     late under load, from an idle and only once the last was answered
     (gtkdnd.c, gtk_drag_update_idle), and a release drops where the last
     motion sent was (gtk_drag_end): released too soon, the drop lands on
@@ -6526,8 +6534,9 @@ def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
         # reports (the drag's icon follows the pointer), until the usual
         # wait ends; a failed wait names how many moves were made.
         end, nudge, moves = time.monotonic() + WAIT, 0, 0
-        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
-                            and e["t"] >= t0), None)
+        hit = (lambda: told(t0)) if told else (
+            lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
+                          and e["t"] >= t0), None))
         while time.monotonic() < end and not (over := hit()):
             nudge = 1 - nudge
             XCONN.drain()
@@ -6736,7 +6745,27 @@ def scenario_outside_drops():
                     xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
                     t0 = time.time()
                     n = len(source_says("source-dragend"))
-                    drag(*at, *to(x, y))
+                    # Onto the bar or a launcher, released only once the
+                    # view has the drag's motion (drag_onto, B45): under
+                    # load GTK sends motions late, and a release too soon
+                    # drops on what the path crossed before, such as the
+                    # page under the bar, so a drop missed its view. (Under
+                    # load, before these waits, the bar's and the page's
+                    # drops missed their views in runs of 0ae37b5 too.)
+                    if view == "bar" or view.startswith("launcher"):
+                        drag_onto("launcher" if view.startswith("launcher") else "bar", *at, *to(x, y))
+                    elif view.startswith("page"):
+                        # Onto e1's /drop-target, released only once the
+                        # page reports the drag over it, for the same
+                        # reason. (Not /drop-none: after the file URI's
+                        # drop there, whose navigation is refused, WebKitGTK
+                        # gave the page no dragenter for the next drags in
+                        # two runs, so a wait on one would never end.)
+                        drag_onto(view, *at, *to(x, y), told=lambda t0: next(
+                            (e for e in server_log() if e["path"].startswith("/report/drop-target-drag?")
+                             and e["t"] >= t0), None))
+                    else:
+                        drag(*at, *to(x, y))
                     # The source reports the drag's end with its drop effect.
                     wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
                     if then:
@@ -6752,6 +6781,16 @@ def scenario_outside_drops():
                 return
             drags("bar", 300, 22, lambda: (xdo("key", "Return"), seen.update(returned=time.time())))
             screenshot("drops-bar")
+            # The step's window (bar_back) ends only once the native file,
+            # dropped last, has committed in e1 (D91: on its event, not a
+            # time): its check below reads that commit from the window, and
+            # the typing back below would otherwise cut its load short.
+            # Neither wait ends the run: a miss is a failed check here, and
+            # the checks below then say what the window held.
+            native_t0 = next((t0 for v, k, t0, _ in seen["drags"] if v == "bar" and k == "native"), None)
+            wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                     and e["detail"]["entry"] == "e1" and e["detail"]["url"] == dropped_url,
+                     "the native file dropped on the address field to commit in e1", after=native_t0)
             t = seen["bar_back"] = time.time()
             st.send("bar", {"type": "navigate", "input": "localhost:8080/drop-target"})
             if not wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]

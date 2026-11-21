@@ -54,6 +54,9 @@ platform (D49). Each platform's document takes these in this order:
   event loop hears about, so the browser can save and exit cleanly;
 - **waking from sleep**, the system's word for it turned into a call the
   event loop hears about, for the lifecycle triggers (D108).
+- the **menu bar**: on macOS an app menu (About, Quit) and an Edit menu,
+  AppKit's own items, so the standard ⌘ keys work in every view (B40); on
+  Linux none yet.
 
 On Linux (`linux.md`) the engine is WebKitGTK; on macOS (`macos.md`) it is
 WKWebView. Windows is designed for but not built (D49): a Windows module
@@ -70,8 +73,8 @@ can't depend on the binary, and so its tests run as unit tests.
 Both modules offer the same items, in the order above: `Container` (with
 its `build`, `dim`, `add_divider`, `set_focusable` and
 `watch_full_screen`), `place`, `Divider`
-(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
-`ContentRules` (with its `add_to` and `remove_from`), `OPENER_GOVERNS`, `RuleStore`, `rule_store`, `compile_content_rules`,
+(with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`, `LOADS_FOLDERS`,
+`ContentRules` (with its `add_to` and `remove_from`), `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
 `harden_content_view`,
@@ -82,7 +85,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
 `cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
 `mock_capture`, and
-`catch_termination` (with its `Termination`), and `watch_wake`. Where a platform can't do
+`catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
+(with its `MenuBar`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
 platforms report back of full screen, `FullScreen`, is the same on both,
 so it is defined once, below, and so are `Drops` and `Carried`, what a
@@ -384,7 +388,8 @@ the trusted view's contract (D7):
 
 - **Data.** The view is incognito: it keeps no cookies, storage or cache on
   disk, and shares nothing with the websites' store (D28). Its developer
-  tools are off.
+  tools are off (wry's default turns them on in a debug build;
+  `tests/no_devtools.rs`).
 - **The page.** It registers the `app` scheme, served by `serve` (below),
   and loads `page` from it. `setup`, if given, is a script run before the
   page's own; terminals use it to pass the paste limit.
@@ -401,7 +406,8 @@ the trusted view's contract (D7):
   page (D45; spike T1). A view given `takes` (the launcher and the bar)
   has no such handler on Linux, and on macOS has wry's handler, which
   returns `true` (`wrapper::take_drops`); it
-  takes a drop from outside natively instead, still out of its page's sight, and hands
+  takes a drop from outside natively instead (on macOS a drop target of
+  ours over the view), still out of its page's sight, and hands
   what it carried to `takes` (`wrapper::guard_drags` and
   `wrapper::take_drops`, which set up wry's handler for it by platform;
   D118, D143).
@@ -490,7 +496,7 @@ from outside (M5 T12): anything with an address dropped on it, a link, a
 URL as text or a file (M5 Q10, the Human), opens in the focused row as
 that address typed would. It takes the first item of a drop
 (`ui::bar_drop`), and its source is told the drop was taken (on macOS
-wry's handler answers that it took every drop); the item it took becomes
+by the drop target of ours over its view); the item it took becomes
 `AppEvent::BarDropped`, and is checked in `main.rs`. The bar is nearly
 all address field, and a drop anywhere on its view is taken as one on
 the field. In a test-hooks build its setup script is the drag listener
@@ -750,7 +756,12 @@ flip ends every web page.
 
 The view is built incognito, which gives it a site-data store of its own,
 in memory only (D46; spike T4); a view built on its opener shares the
-opener's instead (`build_content`). It is built with no URL: nothing loads
+opener's instead (`build_content`). Its developer tools are off, as a
+trusted view's are: wry turns them on in every debug build (wry 0.57.1's
+default under `debug_assertions`), which `cargo build` is, and the page's
+right-click menu then showed WebKit's Inspect Element (B52, on a Mac;
+WebKitGTK's the same). `tests/no_devtools.rs` holds every view's builder
+to it. It is built with no URL: nothing loads
 until `main.rs` navigates it, after it has hardened the view and attached
 the content rules, and after the hooks below are in place. A view built on
 its opener is the exception: the engine loads the new page in it once the
@@ -797,6 +808,7 @@ pub fn build_content_view(
     let judged = to.clone();
     let builder = WebViewBuilder::new()
         .with_incognito(true)
+        .with_devtools(false)
         .with_new_window_req_handler(open_new_window(to, open))
         .with_document_title_changed_handler(pass_title(to))
         .with_on_page_load_handler(record_page_load(to, &nav))

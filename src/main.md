@@ -79,8 +79,8 @@ use wrapper::{AppEvent, ListsEvent, ViewEvent};
 
 ## The program
 
-`main` catches termination signals, builds the event loop, opens the
-window, launches the browser in it, announces launch to the checks
+`main` catches termination signals, builds the event loop, gives the
+application its menu bar, opens the window, launches the browser in it, announces launch to the checks
 registered with the lifecycle triggers, starts the test hooks, and then
 runs the loop until the browser ends.
 
@@ -123,11 +123,28 @@ Otherwise a wake from sleep is announced to the registered checks (see
 (`Browser::handle_event`), and the loop ends if the event ended the
 browser.
 
-`main` keeps its own handles to the window and the proxy, and gives the
-browser clones. The loop never returns, so these handles are never dropped:
-when the loop ends, tao drops the closure, and the `Browser` in it, before
-the process exits, and the window still lives until the process exits,
-after the views and shells have gone.
+The browser ends in one way, whatever ended it: the loop's closure holds
+it as an `Option`, and drops it (`take`) in the pass that ends the loop.
+Dropping it is its teardown: its views and shells go, and its `Lists`
+end a compile helper still running and delete the downloaded lists (see
+"Block lists"). It can't be left to the closure's own drop, since a Mac
+app's Quit (`terminate:`, the menu bar's ⌘Q) ends the process with C's
+`exit` straight after tao's last event, and tao never drops the closure
+then. A pass after the browser has ended (tao's `LoopDestroyed`, after
+the loop has ended any other way) finds nothing to run: the hooks
+aren't run again, so a test run's end is saved and logged once.
+
+The menu bar (`wrapper::menu_bar`) is made once the event loop is, since
+on macOS the loop sets up the application whose menu bar it is; on Linux
+there is none yet, and the call makes nothing. Its items are AppKit's
+own, so they need nothing from the browser, and nothing it does reaches
+the loop except Quit, which ends it (see "The event loop").
+
+`main` keeps its own handles to the window, the menu bar and the proxy,
+and gives the browser clones of the window and the proxy. The loop never
+returns, so these handles are never dropped: the browser is dropped when
+the loop ends, and the window and the menu bar still live until the
+process exits, after the views and shells have gone.
 
 ```rust
 fn main() {
@@ -137,28 +154,43 @@ fn main() {
     let termination = wrapper::catch_termination();
     testlog::event!("termination-caught", {});
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
+    let _menu_bar = wrapper::menu_bar(NAME);
     let proxy = event_loop.create_proxy();
     let quit = proxy.clone();
     termination.on(move || {
         let _ = quit.send_event(AppEvent::Quit);
     });
     let window = open_window(&event_loop);
-    let mut browser = Browser::launch(window.clone(), proxy.clone());
+    let mut launched = Browser::launch(window.clone(), proxy.clone());
     let mut lifecycle = start_lifecycle(&proxy);
-    lifecycle.announce(&mut browser, Trigger::Launch);
-    let mut hooks = Hooks::start(&mut browser);
+    lifecycle.announce(&mut launched, Trigger::Launch);
+    let mut hooks = Hooks::start(&mut launched);
+    let mut browser = Some(launched);
     event_loop.run(move |event, _target, control_flow| {
-        *control_flow = hooks.pass(&mut browser);
-        if *control_flow == ControlFlow::Exit {
-            return;
-        }
-        if let Event::UserEvent(AppEvent::Wake) = event {
-            lifecycle.announce(&mut browser, Trigger::Wake);
-        } else if browser.handle_event(event) {
+        let Some(running) = browser.as_mut() else {
             *control_flow = ControlFlow::Exit;
+            return;
+        };
+        *control_flow = hooks.pass(running);
+        if *control_flow != ControlFlow::Exit {
+            if let Event::UserEvent(AppEvent::Wake) = event {
+                lifecycle.announce(running, Trigger::Wake);
+            } else if running.handle_event(event) {
+                *control_flow = ControlFlow::Exit;
+            }
+        }
+        if *control_flow == ControlFlow::Exit {
+            browser.take();
         }
     });
 }
+```
+
+The browser's name, as the window's title and in the menu bar's About and
+Quit.
+
+```rust
+const NAME: &str = "Untitled Browser";
 ```
 
 The window opens at 1200 by 800, and can't be made smaller than the
@@ -168,7 +200,7 @@ layout's minimum.
 fn open_window(event_loop: &EventLoop<AppEvent>) -> Rc<Window> {
     Rc::new(
         WindowBuilder::new()
-            .with_title("Untitled Browser")
+            .with_title(NAME)
             .with_inner_size(LogicalSize::new(1200.0, 800.0))
             .with_min_inner_size(LogicalSize::new(ui::MIN_WIDTH as f64, ui::MIN_HEIGHT as f64))
             .build(event_loop)
@@ -715,6 +747,13 @@ browser ends:
   that no save has written yet, and ends the browser.
 - `Quit` does the same: so a termination signal saves the navigator and
   ends the browser with status 0, as closing the window does.
+- The loop's end (tao's `LoopDestroyed`), reaching a browser that is
+  still running, does the same. That is the Mac's Quit (⌘Q, AppKit's own
+  item in the menu bar): it ends the application through tao's
+  application delegate, which the browser hears only as the loop's end,
+  just before the process exits. Every other way out has ended the
+  browser before then (see "The program"), so the event never reaches
+  it.
 - A resize rearranges the views (`resized`).
 - Messages from the bar and the pane go to their handlers, what was
   dropped on the bar to `bar_dropped` (under "Messages from the bar"), a motion
@@ -740,6 +779,10 @@ impl Browser {
             Event::UserEvent(AppEvent::Quit) => {
                 self.save();
                 testlog::event!("quit", {});
+                return true;
+            }
+            Event::LoopDestroyed => {
+                self.save();
                 return true;
             }
             Event::UserEvent(AppEvent::Chrome(message)) => self.handle_chrome(message),
@@ -954,6 +997,9 @@ isn't an address gets the error page only when typed, the user's own text
 it goes behind the bar's notice icon, which names none of it, and the
 field keeps the page's address: a page's text that isn't an address never
 reaches the field or our page (M5 T9 round 2, Q40's provisional default).
+A folder the engine shows nothing for (macOS, `user_address`; M5 Q26),
+typed or dropped, goes behind the notice icon too, as on the launcher:
+there is no page to show in the row's place.
 A page's text that is an address does: a `javascript:`, `data:`,
 `file:` or `blob:` address (a link or text) dragged onto the bar, refused, is shown as the
 refused address, as the URL parser writes it (control and bidi
@@ -977,6 +1023,10 @@ impl Browser {
             Ok(url) => url,
             Err(ui::Refused::NotAnAddress) if !typed => {
                 self.push_bar(ui::Refused::NotAnAddress.reason());
+                return;
+            }
+            Err(ui::Refused::Folder) => {
+                self.push_bar(ui::Refused::Folder.reason());
                 return;
             }
             Err(why) => {
@@ -1300,7 +1350,10 @@ D147), checked before the policy so that is the reason given: a page
 mustn't steer the user into opening their own files, or content it made,
 with a typed address's standing; it is logged as the policy's refusals
 are. A file or folder from outside comes as its `file:` URL,
-which opens as WebKit shows it. The navigator
+which opens as WebKit shows it, except a folder where the engine shows
+none (macOS; `user_address`, M5 Q26), which is left out too, and said
+behind the bar's notice icon like text that isn't an address, since
+there is no page to put in the launcher's place. The navigator
 puts the first address in the launcher's row and each other in a new row
 of its own after it (`ui::Navigator::dropped`); the launcher's view is
 dropped and `apply` builds the page's in its place, as for the Terminal
@@ -1339,8 +1392,8 @@ impl Browser {
             if let Some((_, why)) = refused {
                 self.push_bar(why.reason());
             }
-        } else if let Some((_, ui::Refused::NotAnAddress)) = refused {
-            self.push_bar(ui::Refused::NotAnAddress.reason());
+        } else if let Some((_, why @ (ui::Refused::NotAnAddress | ui::Refused::Folder))) = refused {
+            self.push_bar(why.reason());
         } else if let Some((item, why)) = refused {
             self.show_refusal(id.to_string(), ui::refusal(item, why));
         }
@@ -1804,27 +1857,32 @@ impl Browser {
 
 `user_address` turns what the user typed, or dropped on the launcher or the
 bar, into
-the address to load (`ui::normalize_input`), and checks it against the
-request policy, as typed. It returns the address, or why it was refused
-(`ui::Refused`), which the error page says: that it isn't an address, or
-why the policy refuses it. It
+the address to load, and checks it as typed (`ui::user_address`): it
+returns the address, or why it was refused (`ui::Refused`): that it isn't
+an address (blank, or a URL longer than a URL may be, `ui::MAX_URL`), why
+the request policy refuses it, or that it is a folder the engine shows
+nothing for (`ui::refuses_folder` with `wrapper::LOADS_FOLDERS`: on macOS;
+M5 Q26, the Agent's default, provisional). So the three ways an address
+comes from the user, the launcher's drop, the bar's and an address typed,
+take one decision. It
 is checked before loading, because some addresses (`javascript:`) never reach
 the engine's navigation check. That is the only check of its own a typed
 address gets; every navigation is also judged by the engine's hook
-(`wrapper/mod.md`). A URL longer than a URL may be (`ui::MAX_URL`) is not
-an address, however short the text it came from: the bound is on the URL
-made, since normalizing can lengthen the text (non-ASCII in a path is
-percent-encoded), and it is the one bound for typed and dropped text alike.
-Blank text is not an address either (`ui::normalize_input`).
+(`wrapper/mod.md`). A refusal by the policy, or of a folder, is logged as
+the engine's hook logs its refusals.
 
 ```rust
 impl Browser {
     fn user_address(&self, input: &str) -> Result<String, ui::Refused> {
-        let url = ui::normalize_input(input).filter(|u| u.len() <= ui::MAX_URL).ok_or(ui::Refused::NotAnAddress)?;
-        let decision = viewer::check(&url, true);
-        let viewer::Decision::Refuse(reason) = decision else { return Ok(url) };
-        testlog::event!("navigation", { "url": url, "user": true, "decision": format!("{decision:?}") });
-        Err(ui::Refused::Policy(reason))
+        let checked = ui::user_address(input, wrapper::LOADS_FOLDERS);
+        let decision = match checked {
+            Err(ui::Refused::Policy(reason)) => format!("{:?}", viewer::Decision::Refuse(reason)),
+            Err(ui::Refused::Folder) => "Refuse(Folder)".to_string(),
+            _ => return checked,
+        };
+        let url = ui::normalize_input(input).unwrap_or_default();
+        testlog::event!("navigation", { "url": url, "user": true, "decision": decision });
+        checked
     }
 }
 ```
@@ -2928,8 +2986,8 @@ impl Maker {
 A rule store is what governs a web view's content rules: the store holds
 the lists' rules it was given (`lists`), none while the browser is
 trusted or before any lists are ready. A page opened from another page
-is governed by its root opener's store (`wrapper::OPENER_GOVERNS`, true
-on both systems; `wrapper/linux.md`, `wrapper/macos.md`), so it is given
+is governed by its root opener's store, on both systems (WR-P2, as
+ruled; `wrapper/linux.md`, `wrapper/macos.md`), so it is given
 its opener's, and keeps hold of it for as long as it lives, after its
 opener has closed too; a page opened from that page gets the same. A
 store is freed once no living view holds it: every page holds its own
@@ -2944,16 +3002,14 @@ struct Store {
 ```
 
 `store_for` is the store that governs a view just made, given the view's
-own rule store, `own`: its opener's, by the opener's page id, where the
-opener governs; otherwise a new one, the view's own, given the lists'
+own rule store, `own`: its opener's, by the opener's page id, while the
+opener's store lives; otherwise a new one, the view's own, given the lists'
 rules a view made now takes (`blocking`), and kept, weakly, in `stores`.
 
 ```rust
 impl Maker {
     fn store_for(&self, own: wrapper::RuleStore, opener: Option<&str>) -> Rc<Store> {
-        let governed = opener
-            .filter(|_| wrapper::OPENER_GOVERNS)
-            .and_then(|o| self.governing.borrow().get(o).and_then(std::rc::Weak::upgrade));
+        let governed = opener.and_then(|o| self.governing.borrow().get(o).and_then(std::rc::Weak::upgrade));
         if let Some(store) = governed {
             return store;
         }

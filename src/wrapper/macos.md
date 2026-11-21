@@ -18,7 +18,9 @@ Mac say so.
 
 The browser needs macOS 13 (Ventura) or later (D155): this file uses
 what macOS 13 has without asking whether it is there (the full-screen
-state, under "Full screen"), and nothing older.
+state, under "Full screen"), and nothing older. The build declares it
+(`MACOSX_DEPLOYMENT_TARGET`, in `.cargo/config.toml`), which the binary
+records, so an older macOS refuses to start it.
 
 Nothing reports a content view's failed main-frame load here: WKWebView's
 navigation delegate belongs to wry, which reports only commits and finished
@@ -46,12 +48,12 @@ use objc2_foundation::{
 };
 use objc2_foundation::{
     NSSize, NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
-    NSURLCredential, NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition,
+    NSURLAuthenticationMethodNTLM, NSURLCredential, NSURLCredentialPersistence, NSURLProtectionSpace, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSButton, NSColor, NSCompositingOperation, NSDragOperation, NSEvent, NSFocusRingType, NSFont,
-    NSFrameRect, NSFrameRectWithWidth, NSGestureRecognizer, NSRectFill, NSRectFillUsingOperation, NSResponder,
-    NSSecureTextField, NSTextField, NSView,
+    NSFrameRect, NSFrameRectWithWidth, NSGestureRecognizer, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString,
+    NSPasteboardTypeURL, NSRectFill, NSRectFillUsingOperation, NSResponder, NSSecureTextField, NSTextField, NSView,
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
@@ -143,9 +145,12 @@ window is heard (`on_close`), a new page's view as well. The first view
 built also hooks the link menu of wry's view class, once for all views
 (`hook_link_menu`, under "Downloading from the link menu"). The front
 piece is made with `judge`, how a download chosen from that menu is
-judged (there). The builder is given wry's
+judged (there), and with the view's trust, which keeps the sign-in
+passwords it uses apart by trust ("The sign-in box"). The builder is given wry's
 drag-and-drop handler, which marks an address dropped on the page in the
-view's navigator, `nav` (`watch_drop`, under "Watching drops on a page").
+view's navigator, `nav`, and keeps every drag from a page under a dialog
+(`watch_drop`, under "Watching drops on a page"), told the view once it
+is built (`built`, held weakly).
 Then the anchoring script is added (below), to every view but a new page's,
 which shares its opener's user content controller, and so its script.
 Nothing reports the main frame's failed load, so `on_failed` is never
@@ -167,8 +172,8 @@ a copy of its preferences of its own before the view is built.
 
 The configuration's user content controller, which holds the scripts and
 the content rules, is the opener's, and is kept, as on Linux, where a new
-page follows its opener's rules (`OPENER_GOVERNS`, under "Content
-rules"). wry 0.57.1 allows for this: it counts the views of each
+page follows its opener's rules (under "Content rules"; WR-P2, as
+ruled: one way on both systems). wry 0.57.1 allows for this: it counts the views of each
 controller, and for one already in use adds none of its own scripts and
 no IPC handler, and takes its handler off only with the controller's last
 view (`CONTROLLER_REF_COUNT` in its `wkwebview/mod.rs`); a content view
@@ -179,21 +184,17 @@ would run twice in every page of both views. The block lists' rules are
 the opener's too: `main.rs` gives a page opened from another its opener's
 store (D154), and adds no rules of its own to it.
 
-`OPENER_GOVERNS` is this file's one switch between that and a controller
-of the new page's own: false, the configuration is given a new, empty
-controller, which carries the same scripts and rules as any view's (wry
-adds its own to a controller no other view of its uses; `main.rs` adds
-the block lists' rules to the view's own store, and the anchoring script
-is added to it here). Unchecked on a Mac, as is all of this: that the
+Unchecked on a Mac, as is all of this (the manual check's pop-up
+steps, which check WR-P2): that the
 preferences are shared without the copy; that WebKit takes a new page's
 view built on a configuration with other preferences, keeping the page's
 link to its opener; that the opener's anchoring script reaches the new
 page; and that adding the local-network guard's rules to the shared
 controller once more, as `main.rs` does for every view, is harmless.
 
-The view's trust (`_trusted`) is for the sign-in passwords kept until
-quit, apart by trust; Linux keeps them (`linux.md`, "Dialogs"), and macOS's
-keeping is M5 T18's.
+The view's trust (`trusted`) is for the sign-in passwords kept until
+quit, apart by trust ("The sign-in box", M5 T18), as Linux keeps them
+(`linux.md`, "Dialogs").
 
 ```rust
 #[allow(clippy::too_many_arguments)]
@@ -203,11 +204,12 @@ pub fn build_content(
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
-    _trusted: bool,
+    trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
     _on_failed: impl Fn(&str) + 'static,
 ) -> wry::Result<WebView> {
-    let builder = builder.with_drag_drop_handler(watch_drop(nav));
+    let built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>> = Rc::default();
+    let builder = builder.with_drag_drop_handler(watch_drop(nav, built.clone()));
     let builder = match opener {
         None => builder,
         Some(o) => {
@@ -216,18 +218,15 @@ pub fn build_content(
                 let shared: Retained<AnyObject> = msg_send![&*configuration, preferences];
                 let own: Retained<AnyObject> = msg_send![&*shared, copy];
                 let _: () = msg_send![&*configuration, setPreferences: &*own];
-                if !OPENER_GOVERNS {
-                    let controller: Retained<AnyObject> = msg_send![objc2::class!(WKUserContentController), new];
-                    let _: () = msg_send![&*configuration, setUserContentController: &*controller];
-                }
             }
             builder.with_webview_configuration(configuration)
         }
     };
     let view = container.build(builder)?;
+    let _ = built.set(objc2::rc::Weak::from_retained(&Retained::into_super(view.webview())));
     hook_link_menu(&view);
-    front_delegates(&view, downloads, judge);
-    if opener.is_none() || !OPENER_GOVERNS {
+    front_delegates(&view, downloads, trusted, judge);
+    if opener.is_none() {
         add_anchoring(&view)?;
     }
     Ok(view)
@@ -345,19 +344,25 @@ impl Container {
 
 ## Refusing drags from outside
 
-Not done on macOS: `guard_drags` does nothing. Refusing a drag by where it
-started needs the view's own dragging methods, which wry's view class
-decides. wry's drag handler (`wrapper/mod.md`) is expected to block dropped files
-on the bar and the terminals, but not text, and not on the pane; that is
-unchecked on a Mac.
+Refusing a drag by where it started needs the view's own dragging
+methods, which wry's view class decides, so on a view that takes no drop
+`guard_drags` does nothing on macOS: wry's drag handler (`wrapper/mod.md`)
+is expected to block dropped files on the terminals, but not text, and
+not on the pane; that is unchecked on a Mac. A view given `takes` (the
+launcher and the bar) is given a drop target of its own over it, which
+takes what is dropped natively (`take_natively`, under "Taking drops on
+the launcher and the bar").
 
 ```rust
 pub fn guard_drags(
-    _view: &WebView,
+    view: &WebView,
     _on_refused: impl Fn() + 'static,
     _on_over: impl Fn() + 'static,
-    _takes: Option<super::Drops>,
+    takes: Option<super::Drops>,
 ) {
+    if let Some(takes) = takes {
+        take_natively(view, takes);
+    }
 }
 ```
 
@@ -373,11 +378,43 @@ navigator, and returns `false`, so the drop goes on to WebKit and the page
 as before. So on macOS a dropped link isn't marked, and no press or key
 ends a mark (the user's own navigation still does). Unchecked on a Mac.
 
+A page under a dialog takes no drop: the drag shield over the page
+refuses every drag the page could take ("Dialogs", "The panel"), with no
+"+" on the cursor. In M5's Mac run a file dropped on the dimmed area
+around an alert was held, and opened in the page once the alert was
+answered: the drag reached the page's view, past the panel, then a
+subview of the page's view (likely because WKWebView finds a drag's
+destination itself). So, should a drag still reach the page's view while
+it has a dialog (`panel_of`), its own drag handler keeps it from WebKit
+and the page: a drag entering, moving or dropped is answered `true`. That
+is not a refusal on screen: wry 0.57.1 (`drag_drop.rs`) answers `true`
+with "copy" as a drag enters and moves and with a drop taken, and
+`false` with whatever WebKit answers, except that as a drag moves it
+turns WebKit's "none" into "copy"; no answer of the handler's makes wry
+say "none" while the drag moves. So the cursor may show "+" there, but
+the page gets nothing. The drag's leaving is always passed on, so WebKit
+never keeps a drag it saw enter (one that entered before the dialog
+came). Each is logged (`drop-under-dialog`) for the Mac run, and so is
+the address marked for a drop (`page-drop-marked`), for the other open
+question there: a file dropped on a loaded page opened it (D97 says it
+shouldn't), which means WebKit's load of it wasn't refused, or wasn't to
+the address marked (the `navigation` events say which).
+
 ```rust
-fn watch_drop(nav: Rc<RefCell<untitled::ui::ViewNavigator>>) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
+fn watch_drop(
+    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>>,
+) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
     move |event| {
+        let leaving = matches!(event, wry::DragDropEvent::Leave);
+        let under_dialog = built.get().and_then(|w| w.load()).is_some_and(|w| panel_of(&w).is_some());
+        if under_dialog && !leaving {
+            crate::testlog::event!("drop-under-dialog", { "drop": matches!(event, wry::DragDropEvent::Drop { .. }) });
+            return true;
+        }
         if let wry::DragDropEvent::Drop { paths, .. } = event {
             if let Some(url) = paths.first().and_then(|p| url::Url::from_file_path(p).ok()) {
+                crate::testlog::event!("page-drop-marked", { "url": url.as_str() });
                 nav.borrow_mut().dropped(url.as_str());
             }
         }
@@ -388,34 +425,226 @@ fn watch_drop(nav: Rc<RefCell<untitled::ui::ViewNavigator>>) -> impl Fn(wry::Dra
 
 ## Taking drops on the launcher and the bar
 
-A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes
-drops through wry's drag-and-drop handler, which on macOS sits in the view's own dragging
-methods and returns `true` to keep the drag from WebKit and the page.
-At the drop it is given the paths of the files and folders dropped, in
-the pasteboard's order, which go to `takes` as `file:` URLs. So, unlike on
-Linux, a link or text dropped on the launcher is not taken: wry gives no
-more than file paths, and nothing of where the drag started, so a drag
-from one of our web pages is taken as one from outside (D147 isn't kept
-here yet). On the bar, which takes a file as Linux's does (M5 Q10, the
-Human), a file dropped on the address field opens as its address typed
-would, but a link or a URL dropped there is not opened on macOS yet (M5
-T12). wry's handler decides what the cursor shows during the drag. All of
-this is unchecked on a Mac.
+A view given `takes` (the launcher, D118, D143; the bar, M5 T12) takes a
+drop from outside itself natively, never showing it to its page, as on
+Linux. wry's drag-and-drop handler gives no more than the paths of the
+files dropped, and nothing of where the drag started, so a link or text
+dropped there was never taken, and a link dropped on the address field
+did nothing (M5 Q14). So the view gets a drop target of its own
+(`DropTarget`), an AppKit view laid over the whole web view as its
+sibling (`Over`, under "Dialogs": a subview of the web view isn't asked
+for drags, as the dialog panel showed in M5's Mac run), following its
+frame, registered for the pasteboard's URL, file URL and plain-text
+types, which reads the drag's pasteboard itself (`take_natively`, below).
+A drop on it hands `takes` what it carried, as Linux's does: the
+addresses (URLs, a file's or folder's as its `file:` URL), in the
+pasteboard's order, or if there are none, the text as one item; and
+whether the drag came from one of the browser's own views (`from_view`).
+AppKit tells that by the drag's source (`draggingSource`), which it gives
+only for a drag that started in this application, and is then the view
+it started in (a web page's `WKWebView`, for a link dragged from a page).
+So a drag with a source came from one of our views, as on Linux, where
+GTK names a source widget only for a drag of this process; and a drag
+with none came from another app (Finder, TextEdit, another browser). This
+is what keeps D147 on macOS: a page's `file:`, `data:` or `blob:` link
+dragged onto the bar or the launcher is refused by `refused_from_page`,
+since it comes with `from_view` true; a file from Finder comes with it
+false, and opens (M5 Q10). A drag that started in the target's own
+view (text dragged within the address field) is refused, as wry's handler
+refused it before. What `takes` says it took is the drop's answer: the
+bar takes a file as anything else with an address (`ui::bar_drop`; M5
+Q10, the Human), so a file dropped there opens as typed.
+As a drag enters and moves, the target answers "copy" for a drag that
+carries anything it reads, and "none" otherwise.
+
+The target lets every press, the wheel, a right-click and the pointer
+through to the page (`hitTest:` answers none, and AppKit then asks the
+views below it, the web view among them), so it changes nothing but
+drops. AppKit finds a drag's destination by the views' frames and
+registered types, not by `hitTest:` (unchecked on a Mac). Were it not to
+find the target, the drag would go to the web view, where wry's handler
+(`take_drops`, below) takes nothing: wry gives it the files' paths and
+nothing of where the drag started, so it can't tell a page's `file:`
+link from a file from Finder, and taking it as from outside would open a
+page's link, past D147 (M5 Q10's risk). So a drop there does nothing,
+which is safe and seen: a drag that reaches the target is logged
+(`drag-on-drop-target`) and one that reaches wry's handler
+(`drop-via-wry`), so the Mac run sees which path a drop took.
+
+All of this is unchecked on a Mac. For the launcher this goes beyond
+Q14, which named the bar: the target is given to every view with
+`takes`, so on macOS a link or text dropped on the launcher now opens
+there too, as D143 says and Linux does (to the Human, M5 T20).
+
+wry's handler, still given to the view as it is built, returns `true` to
+keep any drag the target doesn't take from WebKit and the page.
+
+`take_natively` lays the target over the view (`Over`), with the
+dragged types registered. The target holds `takes` and the view, weakly,
+to know a drag of the view's own. The `Over` is kept by the web view
+itself, as an associated object (`OverHeld`), so it goes, the target
+taken out of the window, when the web view goes (a launcher replaced by
+what the user chose): a target left behind would take drops meant for
+whatever is put in its place. Until the web view is freed, which WebKit
+may put off a little after wry takes it out of the window, the target
+takes nothing once its web view is out of the window (`carried`).
 
 ```rust
-pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebViewBuilder<'a> {
-    let take = takes.clone();
+fn take_natively(view: &WebView, takes: super::Drops) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let ivars = DropTargetIvars { takes, view: objc2::rc::Weak::from_retained(&webview) };
+    let target = webview.mtm().alloc::<DropTarget>().set_ivars(ivars);
+    let target: Retained<DropTarget> = unsafe { msg_send![super(target), initWithFrame: webview.frame()] };
+    let types = unsafe { [NSPasteboardTypeURL, NSPasteboardTypeFileURL, NSPasteboardTypeString] };
+    target.registerForDraggedTypes(&objc2_foundation::NSArray::from_slice(&types));
+    let Some(over) = Over::lay(&webview, Retained::into_super(target)) else { return };
+    let held = OverHeld::alloc().set_ivars(over);
+    let held: Retained<OverHeld> = unsafe { msg_send![super(held), init] };
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&webview) as *mut AnyObject,
+            OVER_KEY.as_ptr().cast(),
+            Retained::as_ptr(&held) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+}
+```
+
+`OverHeld` holds an `Over` for the object it is associated with, and
+drops it, so the sibling goes, when that object is freed. Its key is the
+address of `OVER_KEY`, which nothing else uses.
+
+```rust
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledOverHeld"]
+    #[ivars = Over]
+    struct OverHeld;
+);
+
+static OVER_KEY: [u8; 1] = [0];
+```
+
+`DropTarget` is that view. As a drag enters and moves it says "copy" if
+it would hand `takes` anything (`carried`), and at the drop it hands it
+over and answers whether `takes` took it.
+
+```rust
+struct DropTargetIvars {
+    takes: super::Drops,
+    view: objc2::rc::Weak<WKWebView>,
+}
+```
+
+```rust
+define_class!(
+    #[unsafe(super(NSView))]
+    #[name = "UntitledDropTarget"]
+    #[ivars = DropTargetIvars]
+    struct DropTarget;
+
+    impl DropTarget {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, drag: &AnyObject) -> NSDragOperation {
+            crate::testlog::event!("drag-on-drop-target", {});
+            self.operation(drag)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, drag: &AnyObject) -> NSDragOperation {
+            self.operation(drag)
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, drag: &AnyObject) -> bool {
+            match self.carried(drag) {
+                Some(carried) => (self.ivars().takes)(carried),
+                None => false,
+            }
+        }
+    }
+);
+```
+
+```rust
+impl DropTarget {
+    fn operation(&self, drag: &AnyObject) -> NSDragOperation {
+        if self.carried(drag).is_some() { NSDragOperation::Copy } else { NSDragOperation::None }
+    }
+}
+```
+
+`carried` is what a drag carries, as `takes` is given it, or none for a
+drag of the view's own, one that carries nothing it reads, or any once
+the web view is gone or out of the window: the
+addresses first (`readObjectsForClasses:` with `NSURL`, which reads the
+file URLs of Finder's drags and the links of a page's), a file reference
+URL (`file:///.file/id=…`) read as the file's path, as wry reads them;
+then, with no address, the plain text, unless it is empty.
+
+```rust
+impl DropTarget {
+    fn carried(&self, drag: &AnyObject) -> Option<super::Carried> {
+        let source: *mut AnyObject = unsafe { msg_send![drag, draggingSource] };
+        let own = self.ivars().view.load().filter(|v| unsafe { v.superview() }.is_some())?;
+        if std::ptr::eq(Retained::as_ptr(&own).cast::<AnyObject>(), source) {
+            return None;
+        }
+        let pasteboard: Retained<NSPasteboard> = unsafe { msg_send![drag, draggingPasteboard] };
+        let classes = objc2_foundation::NSArray::from_slice(&[<NSURL as objc2::ClassType>::class()]);
+        let read = unsafe { pasteboard.readObjectsForClasses_options(&classes, None) };
+        let urls: Vec<String> = read
+            .iter()
+            .flat_map(|all| all.iter())
+            .filter_map(|o| o.downcast::<NSURL>().ok())
+            .filter_map(|u| if u.isFileURL() { u.filePathURL() } else { Some(u) })
+            .filter_map(|u| u.absoluteString().map(|a| a.to_string()))
+            .collect();
+        let from_view = !source.is_null();
+        if !urls.is_empty() {
+            return Some(super::Carried { items: urls, from_view });
+        }
+        let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString }).map(|t| t.to_string());
+        let text = text.filter(|t| !t.is_empty())?;
+        Some(super::Carried { items: vec![text], from_view })
+    }
+}
+```
+
+`take_drops` is wry's handler for such a view, given as it is built: it
+keeps every drag from WebKit and the page, and hands nothing to `takes`
+(above: it can't tell where a drag started). A drop that reaches it is
+only logged.
+
+```rust
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> WebViewBuilder<'a> {
     builder.with_drag_drop_handler(move |event| {
         if let wry::DragDropEvent::Drop { paths, .. } = event {
-            let urls: Vec<String> =
-                paths.iter().filter_map(|p| url::Url::from_file_path(p).ok()).map(String::from).collect();
-            if !urls.is_empty() {
-                take(super::Carried { items: urls, from_view: false });
-            }
+            crate::testlog::event!("drop-via-wry", { "paths": paths.len() });
         }
         true
     })
 }
+```
+
+`LOADS_FOLDERS` says whether the engine shows a folder's `file:` address.
+WKWebView loads none: in M5's Mac run a folder dropped on the launcher
+loaded nothing and the row held no address (T20's B53, its probe still to
+confirm the error, `NSURLErrorDomain` with a directory code), and a
+package (an app, an `.rtfd`), a folder on disk, loads nothing either. So
+a folder or a package dropped on the launcher or the bar, or typed as a
+`file:` address, is refused with the bar's notice instead
+(`ui::refuses_folder`, `ui::user_address`; M5 Q26, the Agent's default,
+provisional).
+
+```rust
+pub const LOADS_FOLDERS: bool = false;
 ```
 
 ## Content rules
@@ -448,11 +677,9 @@ controller: `main.rs` adds the guard's to every content view's own
 (`rule_store`, `view.manager()`, wry's handle on the view's live
 controller). The lists' rules go to the rule store that governs a view: a
 page opened from another shares its opener's controller (`build_content`),
-which so governs it, and `OPENER_GOVERNS` is true, as on Linux. A pop-up
-whose opener has closed keeps that controller, which its view holds, and
-so the opener's rules. Unchecked on a Mac (the manual check's pop-up
-steps); were it to fail there, `OPENER_GOVERNS` false gives each new page
-a controller of its own again, and its own store (`build_content`).
+which so governs it, as on Linux. A pop-up whose opener has closed keeps
+that controller, which its view holds, and so the opener's rules.
+Unchecked on a Mac (the manual check's pop-up steps, WR-P2).
 `add_to` and `remove_from` add a list to a store and take it off:
 `main.rs` takes an older set of the lists off once the newer one is added
 (D154).
@@ -467,10 +694,6 @@ impl ContentRules {
         unsafe { store.0.removeContentRuleList(&self.list) };
     }
 }
-```
-
-```rust
-pub const OPENER_GOVERNS: bool = true;
 ```
 
 ```rust
@@ -989,9 +1212,10 @@ request's address, unwrapping the original request, its URL and its
 string (`download.rs`), which a resumed download hasn't got (T13: a
 resumed download's end, passed on to wry's download delegate, aborted
 the browser in wry's `download_did_finish`, twice). So the front piece
-passes on to wry only the end of a download wry can name (`wry_name`,
-wry's own precondition), and hears the end of any other, a resumed one,
-finished or failed, and reports it itself (`resumed_ended`).
+routes a download's end by its phase: the end of a resumed one, and of
+any wry can't name (`wry_name`, wry's own precondition), finished or
+failed, is heard and reported by the front piece itself (`ends_here`,
+`resumed_ended`), and only the rest is passed on to wry.
 
 Risks to check on the Mac, none verified:
 
@@ -1035,10 +1259,12 @@ fn wry_name(download: &WKDownload) -> Option<String> {
 ```
 
 A followed download: its number, its address (wry's hooks name a download
-only by that), whether wry has said where it is saved, whether its
+only by that), where wry has said it is saved (`saved`, none until then),
+whether its
 response's length is known to be the file's (`plain`: an HTTP response
 whose encoding is plain, `plain_encoding` in `wrapper/mod.md`, as on
-Linux; D128), WebKit's object for it
+Linux; D128), the length the site promised for the whole file
+(`promised`, kept when it is first paused or cut off, below), WebKit's object for it
 (the latest, once resumed), its delegate, and its phase (`Phase`).
 
 The delegate is the front piece of the view that started the download
@@ -1058,8 +1284,9 @@ still in use.
 struct Running {
     id: u64,
     url: String,
-    saving: bool,
+    saved: Option<PathBuf>,
     plain: bool,
+    promised: Option<u64>,
     download: Retained<WKDownload>,
     delegate: Retained<NSObject>,
     phase: Phase,
@@ -1105,7 +1332,8 @@ impl Downloads {
         let url = wry_name(download).unwrap_or_default();
         let phase = Phase::Running(self.watch_progress(id, download, plain));
         let download = download.retain();
-        self.running.borrow_mut().push(Running { id, url, saving: false, plain, download, delegate, phase });
+        let entry = Running { id, url, saved: None, plain, promised: None, download, delegate, phase };
+        self.running.borrow_mut().push(entry);
         (self.report)(id, DownloadEvent::Started);
     }
 }
@@ -1135,8 +1363,8 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
             if !super::in_downloads_folder(path) {
                 return false;
             }
-            let placed = start.running.borrow_mut().iter_mut().find(|r| r.url == url && !r.saving).map(|r| {
-                r.saving = true;
+            let placed = start.running.borrow_mut().iter_mut().find(|r| r.url == url && r.saved.is_none()).map(|r| {
+                r.saved = Some(path.clone());
                 r.id
             });
             if let Some(id) = placed {
@@ -1157,10 +1385,22 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
 
 `end_state` is how a download that has ended is shown: finished if the
 engine says it finished and, for a plain response, it has every byte the
-site promised; otherwise failed (D128). A resumed download's progress
-counts the bytes from before the pause too, as T13 saw it go on from
-where it paused (inferred from the shown sizes; WebKit doesn't say).
-`is_running` says whether the download is running, of either kind.
+site promised; otherwise failed (D128). The bytes it has are the saved
+file's length on disk, where wry has said where it is saved, and
+otherwise WebKit's count (its `NSProgress`); the bytes promised are the
+whole file's, as the first download's progress gave them, kept when it
+was first paused or cut off (`promised`), and otherwise its progress's
+total. A resumed download is a new `WKDownload` whose progress WebKit
+may count from the resume (B64: T13 saw it go on from where it paused,
+inferred from the shown sizes; WebKit doesn't say), and its total may be
+the rest of the file, or the whole: either way it would be judged by
+the wrong numbers, short and so failed when it had every byte, or
+whole when the rest was cut short. The file and the first promise don't
+depend on how WebKit counts. `is_running` says whether the download is
+running, of either kind. `keep_promise` keeps the promise, once, as the
+download stops running (`pause`, `interrupted`).
+Unchecked on a Mac: that WebKit has written the whole file to the saved
+path when it says it finished (were it elsewhere, the count is used).
 
 ```rust
 impl Running {
@@ -1170,10 +1410,17 @@ impl Running {
 
     fn end_state(&self, ok: bool) -> DownloadState {
         let progress = self.download.progress();
-        let short = self.plain
-            && progress.totalUnitCount() > 0
-            && progress.completedUnitCount() < progress.totalUnitCount();
+        let total = self.promised.or_else(|| u64::try_from(progress.totalUnitCount()).ok()).filter(|t| *t > 0);
+        let on_disk = self.saved.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let received = on_disk.unwrap_or_else(|| u64::try_from(progress.completedUnitCount()).unwrap_or(0));
+        let short = self.plain && total.is_some_and(|t| received < t);
         if ok && !short { DownloadState::Finished } else { DownloadState::Failed }
+    }
+
+    fn keep_promise(&mut self) {
+        if self.promised.is_none() {
+            self.promised = u64::try_from(self.download.progress().totalUnitCount()).ok().filter(|t| *t > 0);
+        }
     }
 }
 ```
@@ -1185,11 +1432,12 @@ gives none, the download is reported paused, and stays so (resuming
 needs the data). `resume` asks the view that started the download to go
 on from the data, and the new `WKDownload` takes the old one's place,
 with the same delegate (the front piece the entry holds), its progress
-followed, running as resumed; wry can't name it, so its end is the front
-piece's alone (`resumed_ended`). That a resumed download has no name for
-wry is T13's finding, not documented: in a test-hooks build with a test
-log the block logs `download-resumed` with the name `wry_name` finds
-(`null` as expected), so the Mac run sees it. A download whose view has
+followed, running as resumed, so its end is the front piece's alone
+(`ends_here`, `resumed_ended`), whether wry could name it or not. That a
+resumed download has no name for wry is T13's finding, not documented:
+in a test-hooks build with a test log the block logs `download-resumed`
+with the name `wry_name` finds (`null` as expected), so the Mac run sees
+it; were it named, its end would still not go to wry. A download whose view has
 gone since it paused can't be resumed: WebKit resumes a download through
 a view, and the old download's view is then none, so Resume does nothing
 (unchecked on a Mac). A number not
@@ -1229,6 +1477,7 @@ impl Downloads {
         let download = {
             let mut running = self.running.borrow_mut();
             let Some(r) = running.iter_mut().find(|r| r.id == id && r.is_running()) else { return };
+            r.keep_promise();
             r.phase = Phase::Paused(None);
             r.download.clone()
         };
@@ -1273,6 +1522,7 @@ impl Downloads {
                 Phase::Paused(None) => None,
                 Phase::Paused(Some(_)) | Phase::Resuming => return,
             };
+            r.keep_promise();
             r.phase = Phase::Paused(Some(data.retain()));
             cut
         };
@@ -1317,8 +1567,33 @@ impl Downloads {
 pub const CAN_PAUSE: bool = true;
 ```
 
-`resumed_ended` takes the end of a download wry can't name, a resumed
-one, which the front piece never passes on to wry: if it is still
+`ends_here` says whether a download's end is the front piece's alone, and
+so never passed on to wry: it is, when the entry found by pointer is
+running as resumed, or when wry can't name the download (`wry_name`, wry's
+precondition). Its phase is what routes it, not wry's name alone: a
+resumed download is never wry's, nameable or not (DX-P1's premise, that
+no resumed `WKDownload` is nameable, is T13's finding, not documented),
+so its row can't be left Running by wry's end hook passing it over. And
+a download wry can't name never reaches wry, whatever its phase, since
+wry 0.57.1 unwraps that name. Anything else, the original download
+running as WebKit started it among them, and one no longer followed that
+wry can name, goes to wry as before.
+
+```rust
+impl Downloads {
+    fn ends_here(&self, download: &WKDownload) -> bool {
+        let resumed = self
+            .running
+            .borrow()
+            .iter()
+            .any(|r| std::ptr::eq(&*r.download, download) && matches!(r.phase, Phase::Resumed(_)));
+        resumed || wry_name(download).is_none()
+    }
+}
+```
+
+`resumed_ended` takes the end of a download whose end is the front
+piece's (`ends_here`), which the front piece never passes on to wry: if it is still
 followed and running (not just made paused by `interrupted`, its
 connection cut, with resume data), it is reported finished or failed
 (`end_state`) and no longer followed. One the user cancelled has already
@@ -1454,7 +1729,7 @@ started is still followed: that download's entry keeps it too
 (`Downloads::follow`).
 
 ```rust
-fn front_delegates(view: &WebView, downloads: &Downloads, judge: impl Fn(String) -> bool + 'static) {
+fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: impl Fn(String) -> bool + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
@@ -1466,6 +1741,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads, judge: impl Fn(String)
         on_close: RefCell::new(None),
         download_next: Cell::new(false),
         judge: Box::new(judge),
+        trusted,
     };
     let front = FrontDelegate::alloc().set_ivars(ivars);
     let front: Retained<FrontDelegate> = unsafe { msg_send![super(front), init] };
@@ -1507,7 +1783,8 @@ the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
 (`download_next`), and how such a download is judged (`judge`, given
 when the front piece is made; both under "Downloading from the link
-menu").
+menu"), and the view's trust, which never changes in a living view
+(D154), for the sign-in passwords ("The sign-in box").
 
 ```rust
 struct FrontDelegateIvars {
@@ -1518,6 +1795,7 @@ struct FrontDelegateIvars {
     on_close: RefCell<Option<Box<dyn Fn()>>>,
     download_next: Cell<bool>,
     judge: Box<dyn Fn(String) -> bool>,
+    trusted: bool,
 }
 ```
 
@@ -1598,14 +1876,20 @@ wry's first, which gives the download wry's download delegate, and then
 the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
-passes it over. A download's end, finished or failed, is passed on to
-wry's download delegate only for a download wry can name (`wry_name`): a
-resumed one, which wry never saw and whose end wry 0.57.1 can't take (it
-unwraps the original request's address, which a resumed download hasn't
-got, and aborted the browser in T13), is ended here alone
-(`Downloads::resumed_ended`). Each of the two keeps the front piece
+passes it over. A download's end, finished or failed, is routed by its
+phase (`Downloads::ends_here`): a resumed one, which wry never saw, and
+any whose end wry 0.57.1 can't take (it unwraps the original request's
+address, which a resumed download hasn't got, and aborted the browser in
+T13), is ended here alone (`Downloads::resumed_ended`); every other is
+passed on to wry's download delegate. For a failure the route is read
+before `interrupted` runs, since that may change the phase: a resumed
+download cut off is made paused there, and its end is still not wry's. Each of the two keeps the front piece
 alive until the call is over (an autoreleased reference), since ending a
-download can drop the last other reference to it. A page closing its window
+download can drop the last other reference to it. wry's download
+delegate declares the failure's resume data as never nil (its method takes
+`&NSData`, wry 0.57.1), where WebKit passes nil when it has none, which
+would make a null reference in wry's code (B66; wry never reads it): it
+is given an empty `NSData` instead. A page closing its window
 runs the callback `on_close` gave, if it has given one; wry's UI delegate
 doesn't answer that call, so it isn't passed on. The page's three dialogs
 and the navigation's sign-in challenge are answered here alone ("Dialogs",
@@ -1659,7 +1943,7 @@ define_class!(
         #[unsafe(method(downloadDidFinish:))]
         fn download_finished(&self, download: &WKDownload) {
             let _kept = Retained::autorelease_ptr(self.retain());
-            if wry_name(download).is_none() {
+            if self.ivars().downloads.ends_here(download) {
                 return self.ivars().downloads.resumed_ended(download, true);
             }
             let wry = self.ivars().download.borrow().clone();
@@ -1672,12 +1956,15 @@ define_class!(
         fn download_failed(&self, download: &WKDownload, error: &NSError, data: Option<&NSData>) {
             let _kept = Retained::autorelease_ptr(self.retain());
             let downloads = &self.ivars().downloads;
+            let ours = downloads.ends_here(download);
             downloads.interrupted(download, data);
-            if wry_name(download).is_none() {
+            if ours {
                 return downloads.resumed_ended(download, false);
             }
             let wry = self.ivars().download.borrow().clone();
             if let Some(wry) = wry {
+                let none = NSData::new();
+                let data: &NSData = data.unwrap_or(&*none);
                 let _: () = unsafe { msg_send![&*wry, download: download, didFailWithError: error, resumeData: data] };
             }
         }
@@ -1729,14 +2016,18 @@ define_class!(
             if !is_sign_in(challenge) {
                 return done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
             }
-            let space = challenge.protectionSpace();
-            let realm = space.realm().unwrap_or_else(NSString::new);
+            let key = SignInKey { trusted: self.ivars().trusted, space: challenge.protectionSpace() };
+            if let Some(kept) = key.answer_from_kept(challenge) {
+                return done.call((NSURLSessionAuthChallengeDisposition::UseCredential, Retained::as_ptr(&kept) as *mut NSURLCredential));
+            }
+            let realm = key.space.realm().unwrap_or_else(NSString::new);
             let name = challenge.proposedCredential().and_then(|c| c.user()).unwrap_or_else(NSString::new);
             let fields = vec![
                 FieldSpec { secure: false, text: name, placeholder: Some(ns_string!("Name")) },
                 FieldSpec { secure: true, text: NSString::new(), placeholder: Some(ns_string!("Password")) },
             ];
-            ask(webview, Asked::new(Some(space.host()), &realm, fields, Reply::SignIn(done.copy())));
+            let host = Some(key.space.host());
+            ask(webview, Asked::new(host, &realm, fields, Reply::SignIn(done.copy(), key)));
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
@@ -2112,7 +2403,7 @@ impl FrontDelegate {
 ## Dialogs
 
 D152: on macOS WebKit leaves a page's `alert`, `confirm` and `prompt`, and
-the HTTP sign-in box (a Basic or Digest challenge), to the app, and wry
+the HTTP sign-in box (a Basic, Digest or NTLM challenge), to the app, and wry
 draws none of them (B49). So the front piece (under "In front of wry's
 delegates") has them drawn inside the page's own view, as the browser
 draws them on Linux too (`linux.md`, "Dialogs"; Q20): a panel of our
@@ -2160,7 +2451,7 @@ enum Reply {
     Alert(RcBlock<dyn Fn()>),
     Confirm(RcBlock<dyn Fn(objc2::runtime::Bool)>),
     Prompt(RcBlock<dyn Fn(*mut NSString)>),
-    SignIn(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>),
+    SignIn(RcBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>, SignInKey),
 }
 ```
 
@@ -2169,12 +2460,17 @@ enum Reply {
 whether OK was pressed; a prompt answers its field, or `null` if
 cancelled; a sign-in answers a credential made from its two fields.
 
-A sign-in's credential has persistence ForSession: WebKit keeps it in
-memory, for that server and realm, in the view's site-data store, so the
-page's own requests (its images, a reload) don't each ask again (G28).
-Each view's store lives only in memory and goes with its view (a page
-opened by another shares its opener's, D126), so the password lasts until
-its view goes; the browser itself keeps nothing.
+A sign-in's name and password are kept until the browser quits, in its
+memory only, never on disk (M5 T18, the Human's ruling; G28: "kept in
+memory only until quit in both modes for now"; saving them is M6), as
+Safari keeps one entered without "Remember": the browser keeps the
+credential for its protection space, and answers that space's next
+challenge from it, in any view, before a box is shown (`SignInKey`,
+under "The sign-in box"). The credential also has persistence
+ForSession, so WebKit keeps a copy in the view's own site-data store, in
+memory, and the page's own requests (its images, a reload) don't each
+ask: WebKit's copy goes with the view (a trust flip, D154, or a row
+reloaded), the browser's stays.
 
 A cancelled sign-in is answered `RejectProtectionSpace`, so that the load
 goes on without a credential and the server's own 401 page shows, as on
@@ -2199,13 +2495,14 @@ impl Reply {
                 let text = typed.as_ref().and_then(|t| t.first());
                 done.call((text.map_or(std::ptr::null_mut(), |t| Retained::as_ptr(t) as *mut NSString),));
             }
-            Reply::SignIn(done) => match typed.as_deref() {
+            Reply::SignIn(done, key) => match typed.as_deref() {
                 Some([name, password]) => {
                     let credential = NSURLCredential::credentialWithUser_password_persistence(
                         name,
                         password,
                         NSURLCredentialPersistence::ForSession,
                     );
+                    key.keep(&credential);
                     done.call((
                         NSURLSessionAuthChallengeDisposition::UseCredential,
                         Retained::as_ptr(&credential) as *mut NSURLCredential,
@@ -2330,7 +2627,8 @@ The panel holds its view's dialogs in the order they were asked; the
 first is shown, and the rest wait behind it (a page that asks again
 before it is answered, or a sign-in box while a prompt shows), and the
 page view's gesture recognizers it has turned off for as long as it is
-over the page (`held`, below). `Shown` is the shown dialog's controls:
+over the page (`held`, below), and the page view's pointer tracking it
+has taken off (`tracking`, below). `Shown` is the shown dialog's controls:
 the box that holds them, and its fields, read when it is answered.
 
 ```rust
@@ -2345,6 +2643,8 @@ struct PanelIvars {
     queue: RefCell<std::collections::VecDeque<Asked>>,
     shown: RefCell<Option<Shown>>,
     held: RefCell<Vec<Retained<NSGestureRecognizer>>>,
+    tracking: RefCell<Vec<Retained<AnyObject>>>,
+    shield: RefCell<Option<Over>>,
 }
 ```
 
@@ -2388,17 +2688,34 @@ the box, take the keys and swallow every other event:
   those it turned off are turned back on when the panel goes
   (`release_gestures`). With no dialog, nothing changes.
 - A drag ends wherever AppKit finds the frontmost view under the pointer
-  that is registered for one of the drag's types, so a panel registered
-  for none would pass a file dropped on it to the page's view, which may
-  open it there (D97). The panel registers for every type the page's view
-  is registered for, so every drag the page could take stops at the
-  panel, and refuses it: no operation as it enters and moves, and no drop
-  (`prepareForDragOperation:`). The registration goes with the panel.
-- What the panel can't swallow: WebKit follows the pointer over the page
-  with a tracking area of its own, whose events AppKit sends straight to
-  the page's view, not through the views over it, so the page may still
-  see the pointer move (`mousemove`) and change the cursor while a dialog
-  shows. Unchecked on a Mac; the manual check notes it.
+  that is registered for one of the drag's types. The panel, a subview of
+  the page's view, was registered for the page's types, and in M5's Mac
+  run a file dropped on it still reached the page, and opened there once
+  the dialog was answered (D97 says it shouldn't): WKWebView finds the
+  drag's destination itself (its `_hitTest:dragTypes:`, WebKit's source),
+  so a view inside it isn't asked (likely; unchecked). So the drags are
+  refused by a view of ours beside the page's view, laid over it in its
+  superview (`DragShield`, `Over`, below), for as long as the panel is
+  over the page: registered for every type the page's view is, it
+  answers no operation as a drag enters and moves (the cursor shows no
+  "+"), and no drop (`prepareForDragOperation:`). It lets presses, the
+  wheel and the pointer through (`hitTest:` answers none), so they reach
+  the panel as before. A drag that entered the page before the dialog
+  came is then over the shield, and AppKit tells the page's view it has
+  left (`draggingExited:`, which wry's handler passes on to WebKit,
+  `watch_drop`), so WebKit isn't left in a drag (unchecked on a Mac). A
+  drag entering the shield is logged (`drag-on-dialog-shield`), so the Mac
+  run sees which path a drop took; the page's own drag handler keeps
+  one that reaches the page's view all the same (`watch_drop`).
+- WebKit follows the pointer over the page with a tracking area of its
+  own (an `NSTrackingArea` on the page's view), whose events AppKit sends
+  straight to the area's owner, not through the views over it, so the
+  page saw the pointer move (`mousemove`) and changed the cursor while a
+  dialog showed (B58; T13: mousemove went from 4 to 6 under a box). So
+  while the panel is over its page, the page view's tracking areas that
+  follow the pointer are taken off it (`hold_tracking`, with the
+  gestures), and those it took off are put back when the panel goes
+  (`release_tracking`).
 - OK and Cancel are buttons whose target is the panel.
 
 The field that has the keyboard changes with a press (`hitTest:` is
@@ -2442,6 +2759,7 @@ define_class!(
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
             self.hold_gestures();
+            self.hold_tracking();
             self.setNeedsDisplay(true);
             unsafe { msg_send![super(self), hitTest: point] }
         }
@@ -2548,20 +2866,6 @@ define_class!(
         #[unsafe(method(quickLookWithEvent:))]
         fn quick_look(&self, _event: &NSEvent) {}
 
-        #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, _drag: &AnyObject) -> NSDragOperation {
-            NSDragOperation::None
-        }
-
-        #[unsafe(method(draggingUpdated:))]
-        fn dragging_updated(&self, _drag: &AnyObject) -> NSDragOperation {
-            NSDragOperation::None
-        }
-
-        #[unsafe(method(prepareForDragOperation:))]
-        fn prepare_for_drag(&self, _drag: &AnyObject) -> bool {
-            false
-        }
     }
 );
 ```
@@ -2585,20 +2889,135 @@ const FOCUS_OUTSET: f64 = 3.0;
 ```
 
 A new panel covers its view and follows its size (`autoresizingMask`),
-takes the drags the view would take (to refuse them), and holds the
-view's gestures.
+holds the view's gestures and pointer tracking, and has the drag shield
+laid over the view (`DragShield`, below), which it keeps until it goes.
 
 ```rust
 impl DialogPanel {
     fn new(mtm: MainThreadMarker, webview: &NSView) -> Retained<DialogPanel> {
-        let ivars = PanelIvars { queue: RefCell::default(), shown: RefCell::new(None), held: RefCell::default() };
+        let ivars = PanelIvars {
+            queue: RefCell::default(),
+            shown: RefCell::new(None),
+            held: RefCell::default(),
+            tracking: RefCell::default(),
+            shield: RefCell::new(None),
+        };
         let panel = mtm.alloc::<DialogPanel>().set_ivars(ivars);
         let panel: Retained<DialogPanel> = unsafe { msg_send![super(panel), initWithFrame: webview.bounds()] };
         panel.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-        panel.registerForDraggedTypes(&webview.registeredDraggedTypes());
         webview.addSubview(&panel);
         panel.hold_gestures();
+        panel.hold_tracking();
+        *panel.ivars().shield.borrow_mut() = DragShield::over(mtm, webview);
         panel
+    }
+}
+```
+
+`DragShield` refuses every drag over the page while the panel is over it
+(above, "The panel"): no operation as a drag enters and moves, so the
+cursor shows none, and no drop. It takes no press, wheel or pointer
+event (`hitTest:` answers none, so AppKit goes on to the views below it,
+the page's view and the panel in it). `over` makes one, registered for
+the page view's own dragged types, and lays it over the page (`Over`).
+
+```rust
+define_class!(
+    #[unsafe(super(NSView))]
+    #[name = "UntitledDragShield"]
+    struct DragShield;
+
+    impl DragShield {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _drag: &AnyObject) -> NSDragOperation {
+            crate::testlog::event!("drag-on-dialog-shield", {});
+            NSDragOperation::None
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, _drag: &AnyObject) -> NSDragOperation {
+            NSDragOperation::None
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_for_drag(&self, _drag: &AnyObject) -> bool {
+            false
+        }
+    }
+);
+```
+
+```rust
+impl DragShield {
+    fn over(mtm: MainThreadMarker, webview: &NSView) -> Option<Over> {
+        let shield = mtm.alloc::<DragShield>().set_ivars(());
+        let shield: Retained<DragShield> = unsafe { msg_send![super(shield), initWithFrame: webview.frame()] };
+        shield.registerForDraggedTypes(&webview.registeredDraggedTypes());
+        Over::lay(webview, Retained::into_super(shield))
+    }
+}
+```
+
+`Over` is a view of ours laid over a web view as its sibling: in the web
+view's superview, just above it, with the web view's frame, which it
+follows. A subview of the web view wouldn't be asked for drags
+(WKWebView finds a drag's destination itself), and the web view's own
+dragging methods are wry's. wry places each view by setting its frame
+(`set_bounds`, D30's moving a hidden row off the window among them), and
+AppKit posts `NSViewFrameDidChangeNotification` for each change
+(`postsFrameChangedNotifications`, on), so an observer sets the sibling's
+frame from the web view's each time; it holds both views weakly. A web
+view not yet in a superview gets none (`None`). Dropping the `Over` takes
+the observer off and the view out of the superview. Unchecked on a Mac:
+that a later view added to the window (a new row's) above the sibling
+never covers the web view it is over (views don't overlap here, D30), and
+that AppKit's drag lookup takes a view with no `hitTest:` (it goes by the
+views' frames and registered types, `-[NSView _hitTest:dragTypes:]`,
+not by `hitTest:`).
+
+```rust
+struct Over {
+    view: Retained<NSView>,
+    observer: Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Over {
+    fn lay(webview: &NSView, view: Retained<NSView>) -> Option<Over> {
+        let parent = unsafe { webview.superview() }?;
+        view.setFrame(webview.frame());
+        parent.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Above, Some(webview));
+        webview.setPostsFrameChangedNotifications(true);
+        let follower = objc2::rc::Weak::from_retained(&view);
+        let followed = objc2::rc::Weak::from_retained(&webview.retain());
+        let block = RcBlock::new(move |_: NonNull<objc2_foundation::NSNotification>| {
+            if let (Some(v), Some(w)) = (follower.load(), followed.load()) {
+                v.setFrame(w.frame());
+            }
+        });
+        let object: &AnyObject = webview;
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        let observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                Some(object),
+                None,
+                &block,
+            )
+        };
+        Some(Over { view, observer })
+    }
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        let _: () = unsafe { msg_send![&*center, removeObserver: &*self.observer] };
+        self.view.removeFromSuperview();
     }
 }
 ```
@@ -2681,7 +3100,6 @@ impl DialogPanel {
         if in_box {
             return;
         }
-        grey_selection(&window);
         let field = self.ivars().shown.borrow().as_ref().and_then(|s| s.fields.first().cloned());
         let _ = match &field {
             Some(field) => {
@@ -2698,22 +3116,28 @@ impl DialogPanel {
 }
 ```
 
-The field being typed into is edited by the window's field editor, one
-text view the window shares among all its text fields; in this window
-the only text fields are the dialogs' (the bar and the pane are web
-pages). Its selected text is drawn on the system's accent colour and its
-caret in it, which D152's dialogs don't take: `grey_selection` gives the
-selection the system's grey for selected text in a window that isn't
-key (`unemphasizedSelectedTextBackgroundColor`) and the caret the text's
-own colour. A field's focus ring, the accent colour too, is turned off
+The field being typed into is edited by a field editor, a text view that
+AppKit puts inside the field while it has the keyboard: the window's
+shared one for a plain field, and a secure one of AppKit's own for the
+password field. Its selected text is drawn on the system's accent colour
+and its caret in it, which D152's dialogs don't take (B56). So each of a
+dialog's fields is one of ours (`DialogField`, `DialogSecureField`,
+below), which, each time it takes the keyboard (by a click, a Tab, or
+`take_focus`), greys the editor it is then being edited by
+(`grey_editor`): the selection in the system's grey for selected text in
+a window that isn't key (`unemphasizedSelectedTextBackgroundColor`) and
+the caret in the text's own colour. It is done after AppKit has set the
+editor up for the field (inside `becomeFirstResponder`, `selectText:`),
+so whatever AppKit sets there for the field is greyed after it, and the
+password field's own editor too, which the window's shared one never
+reached. A field's focus ring, the accent colour too, is turned off
 (`text_field`), and the panel draws a grey frame instead (`drawRect:`).
-Unchecked on a Mac: that AppKit doesn't set these back when the field
-editor moves to another field.
+Unchecked on a Mac: that the editor is the field's `currentEditor` once
+`becomeFirstResponder` has returned.
 
 ```rust
-fn grey_selection(window: &objc2_app_kit::NSWindow) {
-    let editor: Option<Retained<AnyObject>> =
-        unsafe { msg_send![window, fieldEditor: true, forObject: std::ptr::null::<AnyObject>()] };
+fn grey_editor(field: &NSTextField) {
+    let editor: Option<Retained<AnyObject>> = unsafe { msg_send![field, currentEditor] };
     let Some(editor) = editor else { return };
     let grey = NSColor::unemphasizedSelectedTextBackgroundColor();
     let grey: &AnyObject = &grey;
@@ -2726,6 +3150,48 @@ fn grey_selection(window: &objc2_app_kit::NSWindow) {
 }
 ```
 
+`DialogField` and `DialogSecureField` are AppKit's text field and secure
+text field, which grey their editor whenever they take the keyboard. They
+hold nothing of their own.
+
+```rust
+define_class!(
+    #[unsafe(super(NSTextField))]
+    #[name = "UntitledDialogField"]
+    struct DialogField;
+
+    impl DialogField {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if became {
+                grey_editor(self);
+            }
+            became
+        }
+    }
+);
+```
+
+```rust
+define_class!(
+    #[unsafe(super(NSSecureTextField))]
+    #[name = "UntitledDialogSecureField"]
+    struct DialogSecureField;
+
+    impl DialogSecureField {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if became {
+                grey_editor(self);
+            }
+            became
+        }
+    }
+);
+```
+
 `answer` answers the shown dialog, OK or Cancel: it reads the fields,
 takes the box down and the dialog out of the queue, and settles the
 panel, which shows the next, or, with none left, takes the panel off its
@@ -2735,6 +3201,13 @@ the page, or to the next dialog. Only then is the reply given, as
 hears of the answer, and nothing is borrowed while it does. A dialog
 WebKit or the page asks in reply is queued on the panel as it now is, or
 gets a new one (`ask`).
+
+A dialog answered by a key (Return, Enter, Esc, or Space on a button)
+is answered as the key goes down, as AppKit's own dialogs are, and so
+its release came after the box had gone, to whatever had the keyboard
+then, the page (B57: the page saw Esc's `keyup`). The key's press was the
+dialog's, so its release is too: `hold_key_up` keeps it from everyone
+(below).
 
 This runs inside a call to the panel itself, or to one of its fields (a
 button's action, a field's command), which AppKit goes on with after it
@@ -2746,6 +3219,7 @@ event, rather than being freed under it.
 impl DialogPanel {
     fn answer(&self, ok: bool) {
         let _ = Retained::autorelease_ptr(self.retain());
+        hold_key_up();
         let focused = holds_focus(self);
         let Some(shown) = self.ivars().shown.borrow_mut().take() else { return };
         let typed: Option<Vec<Retained<NSString>>> = ok.then(|| shown.fields.iter().map(|f| f.stringValue()).collect());
@@ -2760,8 +3234,50 @@ impl DialogPanel {
 }
 ```
 
-`close` takes the panel off its view, with the page's gestures given back
-(`release_gestures`), and gives the keyboard back to the page if the
+`hold_key_up` looks at the event AppKit is handling (the application's
+`currentEvent`): if it is a key going down, a local event monitor (as in
+"Which view was clicked") swallows that key's next release, and its
+repeats while it is held, and is then removed. If a press of the same key
+comes first, not a repeat (its release went to another app, say), the
+monitor is removed and that press goes on as usual. An answer by the
+pointer (OK, Cancel) has no key to hold. A monitor sees the events of
+every window of the browser, before AppKit sends them on; a key that is
+never pressed again leaves it waiting, at one check per key event.
+Unchecked on a Mac: that the field's command and the panel's `keyDown:`
+are called with the key-down as the current event.
+
+```rust
+fn hold_key_up() {
+    let app: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSApplication), sharedApplication] };
+    let event: Option<Retained<NSEvent>> = unsafe { msg_send![&*app, currentEvent] };
+    let Some(key) = event.filter(|e| e.r#type() == objc2_app_kit::NSEventType::KeyDown).map(|e| e.keyCode()) else {
+        return;
+    };
+    let monitor: Rc<Cell<*mut AnyObject>> = Rc::new(Cell::new(std::ptr::null_mut()));
+    let mine = monitor.clone();
+    let block = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
+        let e: &NSEvent = unsafe { event.cast::<NSEvent>().as_ref() };
+        if e.keyCode() != key {
+            return event.as_ptr();
+        }
+        let down = e.r#type() == objc2_app_kit::NSEventType::KeyDown;
+        if down && e.isARepeat() {
+            return std::ptr::null_mut();
+        }
+        let m = mine.replace(std::ptr::null_mut());
+        if !m.is_null() {
+            let _: () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: m] };
+        }
+        if down { event.as_ptr() } else { std::ptr::null_mut() }
+    });
+    let keys: u64 = (1 << 10) | (1 << 11);
+    monitor.set(unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: keys, handler: &*block] });
+}
+```
+
+`close` takes the panel off its view, with the page's gestures and pointer
+tracking given back (`release_gestures`, `release_tracking`) and its drag
+shield taken away, and gives the keyboard back to the page if the
 panel had it (`focused`, read before anything was taken down). A panel
 already off its view is left as it is: a check at run time that it has
 a `superview`, though `settle` is only asked of a panel on its view.
@@ -2772,6 +3288,8 @@ impl DialogPanel {
         let Some(page) = (unsafe { self.superview() }) else { return };
         let window = self.window();
         self.release_gestures(&page);
+        self.release_tracking(&page);
+        self.ivars().shield.take();
         self.removeFromSuperview();
         if let (true, Some(window)) = (focused, window) {
             let to: &NSResponder = &page;
@@ -2818,6 +3336,57 @@ impl DialogPanel {
 }
 ```
 
+`hold_tracking` takes off the page's view each of its tracking areas
+that follows the pointer (one whose options hold mouse moves, entering
+and leaving, or cursor updates: `NSTrackingMouseMoved`,
+`NSTrackingMouseEnteredAndExited`, `NSTrackingCursorUpdate`), and keeps
+it in `tracking`. It is asked when the panel is made and at each press,
+as `hold_gestures` is, so an area WebKit puts back meanwhile is taken
+off again. `release_tracking` puts back each area it took off, unless
+the view has a tracking area with the same owner by then (WebKit made a
+new one in its place, which is left as it is, so the page isn't followed
+twice). The areas are AppKit's objects, read and changed through
+NSView's public `trackingAreas`, `removeTrackingArea:` and
+`addTrackingArea:`. Unchecked on a Mac: that WebKit's tracking is all in
+areas of the page's own view (WebKit's source shows one, owned by an
+object of its own that hands the events to the page); that taking it off
+and putting it back leaves WebKit following the pointer as before; and
+that the cursor over the panel is then AppKit's arrow.
+
+```rust
+const TRACKS_POINTER: usize = 0x01 | 0x02 | 0x04;
+
+impl DialogPanel {
+    fn hold_tracking(&self) {
+        let Some(page) = (unsafe { self.superview() }) else { return };
+        let areas: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![&*page, trackingAreas] };
+        let follow: Vec<Retained<AnyObject>> = areas
+            .iter()
+            .filter(|a| {
+                let options: usize = unsafe { msg_send![&**a, options] };
+                options & TRACKS_POINTER != 0
+            })
+            .collect();
+        let mut tracking = self.ivars().tracking.borrow_mut();
+        for area in follow {
+            let _: () = unsafe { msg_send![&*page, removeTrackingArea: &*area] };
+            tracking.push(area);
+        }
+    }
+
+    fn release_tracking(&self, page: &NSView) {
+        let owner = |a: &AnyObject| -> *const AnyObject { unsafe { msg_send![a, owner] } };
+        for area in self.ivars().tracking.take() {
+            let areas: Retained<objc2_foundation::NSArray<AnyObject>> = unsafe { msg_send![page, trackingAreas] };
+            let replaced = areas.iter().any(|a| owner(&*a) == owner(&*area));
+            if !replaced {
+                let _: () = unsafe { msg_send![page, addTrackingArea: &*area] };
+            }
+        }
+    }
+}
+```
+
 A dialog ends with what it belongs to. A page's dialog (alert, confirm,
 prompt) belongs to its page, and ends when the page is left or goes: at
 the start of a main-frame navigation in its view (the user pressed
@@ -2857,7 +3426,7 @@ enum Gone {
 ```rust
 impl Asked {
     fn is_sign_in(&self) -> bool {
-        matches!(self.reply, Some(Reply::SignIn(_)))
+        matches!(self.reply, Some(Reply::SignIn(..)))
     }
 
     fn ends_with(&self, gone: Gone) -> bool {
@@ -2995,7 +3564,12 @@ bottom right OK, with Cancel to its left. The heading, the words and the
 fields are one list of rows, each of known height, placed from the top
 by one loop, `GAP` apart, with `PADDING` around them and above the
 buttons. None of the buttons is the default button (drawn in the accent
-colour): Return is read by the panel itself.
+colour): Return is read by the panel itself. The buttons are AppKit's own
+push buttons as they come, with no colour set on them: the no-colour rule
+is that the browser adds no colour, and what it uses keeps its own (the
+Human, M5). So a button AppKit draws in the accent colour while pressed
+(from macOS 11 on, B56, "probably", unchecked) is left so;
+`tests/no_colour.rs` checks only the colours we name.
 
 ```rust
 const BOX_WIDTH: f64 = 360.0;
@@ -3060,7 +3634,8 @@ fn put(dialog: &NSView, control: &NSView, x: f64, y: f64, width: f64, height: f6
 }
 ```
 
-`text_field` makes one of a dialog's fields, holding its first text, with
+`text_field` makes one of a dialog's fields, one of ours that greys its
+editor (above), holding its first text, with
 no focus ring (in the accent colour; the panel draws a grey frame), and
 with the panel as its delegate, which reads its Return and Esc. A field holds
 its delegate weakly; the panel outlives its fields.
@@ -3068,10 +3643,14 @@ its delegate weakly; the panel outlives its fields.
 ```rust
 fn text_field(mtm: MainThreadMarker, panel: &DialogPanel, spec: &FieldSpec) -> Retained<NSTextField> {
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(BOX_WIDTH, FIELD_HEIGHT));
-    let field = if spec.secure {
-        Retained::into_super(NSSecureTextField::initWithFrame(mtm.alloc(), frame))
+    let field: Retained<NSTextField> = if spec.secure {
+        let secure = mtm.alloc::<DialogSecureField>().set_ivars(());
+        let secure: Retained<DialogSecureField> = unsafe { msg_send![super(secure), initWithFrame: frame] };
+        Retained::into_super(Retained::into_super(secure))
     } else {
-        NSTextField::initWithFrame(mtm.alloc(), frame)
+        let plain = mtm.alloc::<DialogField>().set_ivars(());
+        let plain: Retained<DialogField> = unsafe { msg_send![super(plain), initWithFrame: frame] };
+        Retained::into_super(plain)
     };
     field.setStringValue(&spec.text);
     field.setPlaceholderString(spec.placeholder);
@@ -3084,11 +3663,21 @@ fn text_field(mtm: MainThreadMarker, panel: &DialogPanel, spec: &FieldSpec) -> R
 ### The sign-in box
 
 The sign-in box is drawn only for the challenges a person answers with a
-name and password: HTTP Basic and Digest. Every other challenge, the
-server's certificate (server trust) and a client certificate among them,
+name and password: HTTP Basic and Digest, and NTLM (B60), for which
+Foundation takes a name and password as for the others (a credential made
+with `credentialWithUser:password:persistence:`; Apple's documentation of
+`NSURLAuthenticationMethodNTLM`). WebKitGTK shows its box for NTLM too
+(libsoup asks its app for a name and password). Negotiate (Kerberos) gets
+no box, on either system: it is the system's own sign-in, from the
+tickets the user already holds, which Foundation's default handling uses
+(as libsoup does with GSSAPI on Linux); a server that offers NTLM or
+Basic beside it, as most do, asks for that next, which gets the box.
+Every other challenge, the server's certificate (server trust) and a
+client certificate among them, and Negotiate,
 is answered `PerformDefaultHandling`, which is what WebKit does by itself
 when its delegate doesn't answer challenges at all, so those are handled
-exactly as without the front. A sign-in box says the server's realm (its
+exactly as without the front. Unchecked on a Mac: an NTLM server's box
+and sign-in, and Negotiate with and without a ticket. A sign-in box says the server's realm (its
 own name for what is behind the box), under the heading. A name WebKit
 proposes (from an earlier try) is filled in. A wrong password is answered
 by the server with another challenge, which WebKit brings here again.
@@ -3096,10 +3685,120 @@ by the server with another challenge, which WebKit brings here again.
 ```rust
 fn is_sign_in(challenge: &NSURLAuthenticationChallenge) -> bool {
     let method = challenge.protectionSpace().authenticationMethod();
-    let methods = unsafe { [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest] };
+    let methods =
+        unsafe { [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM] };
     methods.iter().any(|m| method.isEqualToString(m))
 }
 ```
+
+**Kept until quit** (M5 T18). A name and password entered in a sign-in
+box are used again for the same protection space until the browser
+quits, as Safari does with one entered without "Remember", and are
+never written anywhere. A protection space is Foundation's own name for
+what a credential is for: the server's protocol, host and port, its
+realm, the sign-in method, and whether it is a proxy
+(`NSURLProtectionSpace`, compared with its own `isEqual:`). `SignInKey`
+is a challenge's space, with the trust of the view that was asked
+(`FrontDelegate`'s `trusted`, which never changes in a living view,
+D154). A trusted view's sign-ins and an untrusted view's are kept apart:
+trust decides what a page may keep (G28; M6 will save a trusted mode's
+passwords and not an untrusted one's), no decision says that a password
+entered in one mode is used in the other, and apart is the narrower
+choice (to the Human, M5 T18). So a page that signed in, its view ended
+by a flip of the switch, asks once more in the other mode, and not again
+in either until quit.
+
+`KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
+since every challenge and every answer comes on the main thread, and
+nothing else ever reads it. It is never saved, and goes with the process.
+
+```rust
+struct SignInKey {
+    trusted: bool,
+    space: Retained<NSURLProtectionSpace>,
+}
+
+struct KeptSignIn {
+    trusted: bool,
+    space: Retained<NSURLProtectionSpace>,
+    credential: Retained<NSURLCredential>,
+}
+
+thread_local! {
+    static KEPT_SIGN_INS: RefCell<Vec<KeptSignIn>> = const { RefCell::new(Vec::new()) };
+}
+```
+
+`keep` keeps a credential the user gave in a box for its key, in place
+of any kept before; `kept` finds it; `forget` drops it.
+
+```rust
+impl SignInKey {
+    fn is(&self, kept: &KeptSignIn) -> bool {
+        let space: &AnyObject = &self.space;
+        kept.trusted == self.trusted && kept.space.isEqual(Some(space))
+    }
+
+    fn keep(&self, credential: &NSURLCredential) {
+        KEPT_SIGN_INS.with_borrow_mut(|all| {
+            all.retain(|k| !self.is(k));
+            all.push(KeptSignIn { trusted: self.trusted, space: self.space.clone(), credential: credential.retain() });
+        });
+    }
+
+    fn kept(&self) -> Option<Retained<NSURLCredential>> {
+        KEPT_SIGN_INS.with_borrow(|all| all.iter().find(|k| self.is(k)).map(|k| k.credential.clone()))
+    }
+
+    fn forget(&self) {
+        KEPT_SIGN_INS.with_borrow_mut(|all| all.retain(|k| !self.is(k)));
+    }
+}
+```
+
+`answer_from_kept` is the credential a challenge is answered with, with
+no box, if one is kept for its key. A challenge that comes after the
+kept credential failed (the server refused it: the password was changed,
+or the name has no access) is not answered from it: WebKit counts the
+failures (`previousFailureCount`) and proposes the credential that
+failed. Then the kept one is forgotten and the box is shown, the name
+filled in. A failure that proposes no credential at all is taken the
+same way, since which credential failed can't be told: so a refusal can
+never be answered from the kept one twice in a row, and never loops. A
+failure that proposes another credential (one WebKit held for the view
+from before) is answered with the kept one, once: if that fails too, the
+next challenge proposes it, and the box comes. A password typed in a box
+is kept as it is given, before the server has answered, so a wrong one
+is kept, refused, forgotten, and the box shows again.
+
+```rust
+impl SignInKey {
+    fn answer_from_kept(&self, challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLCredential>> {
+        let kept = self.kept()?;
+        let failed = challenge.previousFailureCount() > 0
+            && challenge.proposedCredential().is_none_or(|p| same_credential(&p, &kept));
+        if failed {
+            self.forget();
+            return None;
+        }
+        Some(kept)
+    }
+}
+
+fn same_credential(a: &NSURLCredential, b: &NSURLCredential) -> bool {
+    let same = |x: Option<Retained<NSString>>, y: Option<Retained<NSString>>| match (x, y) {
+        (Some(x), Some(y)) => x.isEqualToString(&y),
+        (None, None) => true,
+        _ => false,
+    };
+    same(a.user(), b.user()) && same(a.password(), b.password())
+}
+```
+
+A known limit: two challenges for the same space that come before the
+first is answered (two protected images at once) show two boxes, one
+after the other; a third that comes after the first box's OK is
+answered from what it kept.
 
 ## Downloading
 
@@ -3477,5 +4176,114 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
     };
     std::mem::forget(observer);
     listening("nsworkspace", true);
+}
+```
+
+## The menu bar
+
+A Mac app's keyboard commands are its menus' key equivalents. AppKit
+offers a key pressed with ⌘ to the window's views first
+(`performKeyEquivalent:`), and only if none takes it, to the main menu,
+whose matching item sends its action down the responder chain, to
+whichever view has the keyboard. Every view here is built as a child of
+the window (`build_as_child`), and wry's web view then refuses every key
+equivalent (its `performKeyEquivalent:` answers NO for a child view, a
+workaround of wry's for menu shortcuts), so the window hands each ⌘ key
+to the main menu. With no main menu, ⌘C, ⌘V and ⌘Q did nothing (B40).
+A side effect of wry's: a ⌘ key that a menu item takes never reaches the
+page as a key press; one no item takes goes on to the view as a normal
+key press.
+
+So the browser has the smallest menu bar a Mac app has, made with `muda`,
+Tauri's menu crate (trusted after M5's T10 review): an app
+menu, About and Quit, and an Edit menu, Undo, Redo, Cut, Copy, Paste and
+Select All. Every item is one of muda's predefined items, which are
+AppKit's own: each sends AppKit's standard action (`undo:`, `redo:`,
+`cut:`, `copy:`, `paste:`, `selectAll:`) with no target, so it goes to
+the first responder, under the standard keys (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V,
+⌘A). The first responder is the view the browser gave the keyboard to
+(`focus`): a page's WKWebView, the bar's (the address field) or the
+terminal's, or a dialog's text field, and each does what the action asks
+the way it does in any Mac app; WebKit turns `copy:` and `paste:` into
+the page's own `copy` and `paste` events, so the terminal's paste still
+goes through its check (D11, D36). The items are always enabled: muda
+turns AppKit's automatic enabling off (`setAutoenablesItems(false)`), so
+nothing is ever greyed. An item with nothing to act on (Copy with
+nothing selected, say) does nothing, and AppKit beeps where no view in
+the chain takes the action.
+Nothing here handles an action
+itself, so no menu event ever reaches the browser, and nothing listens
+for one.
+
+Quit sends `terminate:` to the application (⌘Q). AppKit then asks tao's
+application delegate, which ends tao's loop: the browser hears that as
+the loop's end, and saves there (`main.md`, "The event loop"). About
+opens AppKit's standard About panel (`orderFrontStandardAboutPanelWithOptions:`)
+with the browser's name and the version Cargo gives the package. The
+items are titled with the name ("About Untitled Browser", "Quit Untitled
+Browser"), since muda would otherwise take the running program's name,
+which for a binary outside an app bundle is its file's name. The app
+menu's own title is never shown: macOS puts the application's name there.
+
+Settings… (and the Home address it would hold) are left out until where
+settings are stored is decided.
+
+`muda` is in `Cargo.toml` for macOS only, with none of its features: its
+one default feature is its GTK backend, for Linux, and its AppKit backend
+is always on, on macOS. Linux has no menu bar yet (`linux.md`).
+
+`menu_bar` is called once, from `main` on the main thread, after the
+event loop is made (so tao has set up the application), and before it
+runs. The menu bar lasts as long as the `MenuBar` it returns: muda takes
+the menu off the application when its last handle goes, and About's
+panel reads the item's details through a weak reference. `main` keeps it
+until the process ends. A failure to build the menus is the browser
+failing to start, as for the window: muda fails only on a key it can't
+parse, and these items' keys are its own.
+
+Unchecked on a Mac, since this file isn't built here: that it compiles
+against muda 0.21.2 (the `PredefinedMenuItem` constructors, `Submenu::with_items`,
+`AboutMetadataBuilder`, `Menu::init_for_nsapp`, read in its source); that
+each key works in a page, the address field and the terminal; and that
+⌘Q saves and quits (`m5/mac-list.md`, "T10").
+
+```rust
+pub struct MenuBar {
+    _menu: muda::Menu,
+}
+
+pub fn menu_bar(name: &str) -> MenuBar {
+    use muda::{AboutMetadataBuilder, Menu, PredefinedMenuItem, Submenu};
+    let about = AboutMetadataBuilder::new()
+        .name(Some(name))
+        .version(Some(env!("CARGO_PKG_VERSION")))
+        .build();
+    let app = Submenu::with_items(
+        name,
+        true,
+        &[
+            &PredefinedMenuItem::about(Some(&format!("About {name}")), Some(about)),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::quit(Some(&format!("Quit {name}"))),
+        ],
+    )
+    .expect("app menu");
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ],
+    )
+    .expect("Edit menu");
+    let menu = Menu::with_items(&[&app, &edit]).expect("menu bar");
+    menu.init_for_nsapp();
+    MenuBar { _menu: menu }
 }
 ```
