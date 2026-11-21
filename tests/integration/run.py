@@ -17005,11 +17005,20 @@ def scenario_list_updates_removal():
     page, so no new view) loads the page again: the dropped entry reaches
     the server, and the rest is still blocked. Fails if the old set is
     left on a living view beside the new one (remove_from doing nothing:
-    "second" still blocked)."""
+    "second" still blocked).
+
+    T21 part C review, item 2: the stand-in lists have a hiding filter, so
+    each set is two lists, and the update changes it (".ub-hide-x" before,
+    ".ub-hide-y" after). The same view reports its hiding (server.py's
+    /hide-page) before and after the swap: before, x hidden and y shown;
+    after, y hidden and x shown. Fails if only the first list of the new
+    set is swapped into a living view (no hiding after the swap: y shown),
+    or if the old set's hiding list is left on it (x still hidden)."""
     reset_server_log()
     label = "list updates removal"
     name = f"lr-{time.time_ns()}"
-    write_lists(name, easylist=EASYLIST + SECOND_FILTER)
+    first = EASYLIST + SECOND_FILTER + "##.ub-hide-x\n"
+    write_lists(name, easylist=first)
     public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
     r = {}
     with RealListHosts() as real:
@@ -17018,15 +17027,21 @@ def scenario_list_updates_removal():
             if not (r["installed"] and bar_ready()):
                 return
             _, r["p1"] = blocklist_load(st, public("p1"), "p1")
+            r["h1"] = (hide_report(st, f"{PUBLIC_ORIGIN}/hide-page?tag=rh1-{name}", [f"rh1-{name}"]) or {}).get(
+                f"rh1-{name}")
             r["rows1"] = shown_rows()
-            write_lists(name)
+            write_lists(name, easylist=EASYLIST + "##.ub-hide-y\n")
             t = st.send("blocklists-fetch")
             r["outcome"] = list_outcome(t, "the changed lists' round to end")
             if not (r["outcome"] and r["outcome"]["event"] == "blocklist-installed"):
                 return
             _, r["p2"] = blocklist_load(st, public("p2"), "p2")
+            r["h2"] = (hide_report(st, f"{PUBLIC_ORIGIN}/hide-page?tag=rh2-{name}", [f"rh2-{name}"]) or {}).get(
+                f"rh2-{name}")
             r["rows2"] = shown_rows()
         steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        hidden = lambda h, k: bool(h) and h.get(k) == "none"  # noqa: E731
+        shown = lambda h, k: bool(h) and h.get(k) not in (None, "none")  # noqa: E731
         check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
         check(f"{label}: control: the first set blocks the entry the update drops (and the rest)",
               blocked_ok(r.get("p1"), blocked=LISTED | {"second"}), r.get("p1"))
@@ -17037,6 +17052,11 @@ def scenario_list_updates_removal():
         check(f"{label}: in the view that lived through the swap, the entry the update dropped is no longer "
               "blocked, and the rest still is (the old set was taken off it)",
               blocked_ok(r.get("p2"), allowed=("unlisted", "excepted", "second")), r.get("p2"))
+        check(f"{label}: control: before the update, the first set's hiding filter hides its element, and the "
+              "update's element is shown", hidden(r.get("h1"), "x") and shown(r.get("h1"), "y"), r.get("h1"))
+        check(f"{label}: in the view that lived through the swap, the update's hiding filter hides its element, and "
+              "the first set's element is shown again (the new set's hiding list was added, the old one's taken off)",
+              hidden(r.get("h2"), "y") and shown(r.get("h2"), "x"), r.get("h2"))
         no_real_requests(real, label)
 
 
