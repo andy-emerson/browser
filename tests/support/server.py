@@ -795,29 +795,32 @@ else ask();
 #                 the unscrolled page on screen (#lead at the view's top, #b
 #                 at 250..370 px in the viewport), with the page scrolled
 #                 away from its top;
-#   kind=<k>      #b is, instead of the button, built before the page is
-#                 (the Human's list of clickable things, 2026-11-19, and
-#                 some that aren't): link (an a href, to anc-nav), inlink
-#                 (a span#b inside an a href), input, select, textarea,
-#                 label, summary (in an open details), details (open, the
-#                 pointer on its content), img, video, audio (controls),
-#                 canvas, svg (empty), role (a div with role=button),
-#                 tabindex (a div with tabindex=0), onclick (a div with an
-#                 onclick attribute), editable (a div, contenteditable);
-#                 Q30's: area (an img#b with a usemap whose one area href
-#                 covers it; its mouseover is the area's), shadow (a plain
-#                 div#b holding, in an open shadow root, a button that
-#                 fills it), role-<r> (a div with role=<r>), main (a main
-#                 with role=main), tabneg (a div with tabindex=-1);
-#                 Q30's review: slot (a plain div#b whose open shadow root
-#                 holds a button with a <slot> in it, and whose light-DOM
-#                 child, span#bt, 120 px tall, is slotted there: the pointer
-#                 is on the span), vcontrols (a video with controls), cursor
-#                 (a div whose own cursor is pointer), rowfocus (a div with
-#                 role=row and tabindex=-1), in-<k> (kind <k> inside a div,
-#                 #pp, whose own cursor is pointer; with into=1 the slot the
-#                 insertion goes into is moved to #pp's top, above #b);
-#                 plain ones: p (a paragraph), aname (an a without href);
+#   kind=<k>      #b is, instead of the button, built before the page is.
+#                 Clickable (D158's list, as M5's Q30 and its review set
+#                 it; frames are the /anchor-frame and /anchor-xframe
+#                 shapes, below): link (an a href, to anc-nav), inlink (a
+#                 span#b inside an a href), area (an img#b with a usemap
+#                 whose one area href covers it; its mouseover is the
+#                 area's), input, select, textarea, editable (a div,
+#                 contenteditable), label, summary (in an open details),
+#                 vcontrols (a video with controls), audio (controls), role
+#                 (a div with role=button), role-<r> (a div with role=<r>),
+#                 rowfocus (a div with role=row and tabindex=-1), tabindex
+#                 (a div with tabindex=0), onclick (a div with an onclick
+#                 attribute), cursor (a div whose own cursor is pointer),
+#                 shadow (a plain div#b holding, in an open shadow root, a
+#                 button that fills it), slot (a plain div#b whose open
+#                 shadow root holds a button with a <slot> in it, and whose
+#                 light-DOM child, span#bt, 120 px tall, is slotted there:
+#                 the pointer is on the span), in-<k> (kind <k> inside a
+#                 div, #pp, whose own cursor is pointer; with into=1 the
+#                 slot the insertion goes into is moved to #pp's top, above
+#                 #b);
+#                 not clickable: p (a paragraph), aname (an a without
+#                 href), main (a main with role=main), role-region and
+#                 role-row (role-<r> without a tabindex), tabneg (a div
+#                 with tabindex=-1), details (open, the pointer on its
+#                 content), img, video (no controls), canvas, svg (empty);
 #                 margin (#b is a 10 px wide div at the left, so the
 #                 pointer's spot, x 900, is on the page's body, nothing but
 #                 the page: its mouseover there is anc-over). With any kind

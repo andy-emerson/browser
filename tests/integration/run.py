@@ -14249,17 +14249,17 @@ def scenario_own_anchoring():
               and near(num(settled, "lt"), num(b, "lt")) and near(num(settled, "top"), num(b, "top"))
               and all(near(num(q, "sy"), DOWN) for q in got.get("scrolls") or []), (b, settled, got.get("scrolls")))
 
-    # 8. Each kind of clickable is held; plain ones aren't. (button and
-    # iframe: scenario anchoring's runs.) A select would open its menu at a
-    # click, and audio's controls would play: no click on those.
+    # 8. Each kind of clickable is held; plain ones aren't. (A button,
+    # embedded frames of the same origin and another, and a button with
+    # slotted text: scenario anchoring's runs.) A select would open its
+    # menu at a click, and audio's controls would play: no click on those.
     # Q30: the list narrowed to D158's. An area's click would follow its
     # link (the page follows only an a's): no click on it either.
     # The review of Q30 widened the list by D158's reason (resting on a
-    # control suggests a click): labels, summary, frames (scenario
-    # anchoring's runs), video and audio with controls, an element whose
-    # own cursor is pointer, and the roles treeitem, gridcell, row (when
-    # focusable), scrollbar and columnheader. A video's controls would
-    # play too: no click on it.
+    # control suggests a click): labels, summary, frames, video and audio
+    # with controls, an element whose own cursor is pointer, and the roles
+    # treeitem, gridcell, row (when focusable), scrollbar and
+    # columnheader. A video's controls would play too: no click on it.
     roles = ["link", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "switch",
              "slider", "spinbutton", "combobox", "textbox", "searchbox", "treeitem", "gridcell", "scrollbar",
              "columnheader"]
