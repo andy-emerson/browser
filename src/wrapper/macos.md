@@ -3530,16 +3530,12 @@ bottom right OK, with Cancel to its left. The heading, the words and the
 fields are one list of rows, each of known height, placed from the top
 by one loop, `GAP` apart, with `PADDING` around them and above the
 buttons. None of the buttons is the default button (drawn in the accent
-colour): Return is read by the panel itself. A push button pressed is
-drawn in the accent colour too, from macOS 11 on (B56, "probably",
-unchecked), unless it is given a bezel colour of its own: each is given
-the system's grey behind text (`textBackgroundColor`, white in the light
-scheme and a near-black grey in the dark), so pressed it is a darker
-grey (`grey_button`). It is one of the system's greys the colour check
-passes (`tests/no_colour.rs`, `NS_GREYS`); a control's face colour
-(`controlColor`), the nearer match, is not among them, so the no-colour
-rule's list decides, not the look. Unchecked on a Mac: how a push button
-with that bezel colour looks, unpressed and pressed, in both schemes.
+colour): Return is read by the panel itself. The buttons are AppKit's own
+push buttons as they come, with no colour set on them: the no-colour rule
+is that the browser adds no colour, and what it uses keeps its own (the
+Human, M5). So a button AppKit draws in the accent colour while pressed
+(from macOS 11 on, B56, "probably", unchecked) is left so;
+`tests/no_colour.rs` checks only the colours we name.
 
 ```rust
 const BOX_WIDTH: f64 = 360.0;
@@ -3564,10 +3560,6 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
     let cancel = asked.cancellable().then(|| unsafe {
         NSButton::buttonWithTitle_target_action(ns_string!("Cancel"), Some(target), Some(sel!(answerCancel:)), mtm)
     });
-    grey_button(&ok);
-    if let Some(cancel) = &cancel {
-        grey_button(cancel);
-    }
 
     let mut rows: Vec<(&NSView, f64)> = vec![(&heading, heading.fittingSize().height)];
     rows.extend(words.iter().map(|w| -> (&NSView, f64) { (w, w.fittingSize().height) }));
@@ -3596,15 +3588,6 @@ fn lay_out(mtm: MainThreadMarker, panel: &DialogPanel, asked: &Asked) -> Shown {
         unsafe { field.setNextKeyView(Some(next)) };
     }
     Shown { dialog, fields }
-}
-```
-
-`grey_button` gives a button the grey bezel (above), so that it is never
-drawn in the accent colour, pressed or not.
-
-```rust
-fn grey_button(button: &NSButton) {
-    button.setBezelColor(Some(&NSColor::textBackgroundColor()));
 }
 ```
 
