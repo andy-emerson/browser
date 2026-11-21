@@ -552,27 +552,37 @@ page reads the mode from the output it has written into its screen, so
 output still on its way, such as a prompt that turns the mode on again,
 isn't counted yet.
 
-`prepare_paste` looks at each character in turn. The order of the arms
-matters:
+`prepare_paste` works in two stages, so that what it removes can't change
+how the line breaks around it are read.
 
-1. Tab is kept before anything else, since it is a control character.
-2. Line breaks are taken next, so they are kept rather than removed as
-   control characters. A carriage return followed by a newline is dropped,
-   and the newline then gives the one carriage return. The line breaks are
-   newline, carriage return, the Unicode line and paragraph separators
-   (U+2028, U+2029), next line (U+0085), vertical tab (U+000B) and form
-   feed (U+000C). Several of these are also control characters; the two
-   separators are not, which is why they are listed here by name.
-3. Any other control character (C0, delete, and C1) is removed. This is
-   what removes escape sequences' power, since they begin with the escape
-   character (U+001B), or with U+009B in its one-character form; the rest
-   of a sequence is ordinary text, and stays as the user sees it.
-4. A space other than the plain space (no-break, en, em, thin, ideographic
+First, every character to be removed is taken out (`is_removed`): any
+control character (C0, delete, and C1) other than tab and the line breaks,
+and the hidden characters (`is_hidden`). Removing control characters is
+what removes escape sequences' power, since they begin with the escape
+character (U+001B), or with U+009B in its one-character form; the rest of
+a sequence is ordinary text, and stays as the user sees it.
+
+Then each character left is looked at in turn, with what follows it:
+
+1. Line breaks become carriage returns. A carriage return followed by a
+   newline is dropped, and the newline then gives the one carriage return.
+   Since removed characters are already gone, a carriage return and a
+   newline with only removed characters between them (an escape
+   character, a zero-width space) are one line break too, as the user sees
+   them, not two. The line breaks are newline, carriage return, the
+   Unicode line and paragraph separators (U+2028, U+2029), next line
+   (U+0085), vertical tab (U+000B) and form feed (U+000C)
+   (`is_line_break`). Several of these are also control characters, which
+   is why the first stage keeps them; the two separators are not, which
+   is why they are listed by name.
+2. Tab is kept, as it is: it is White_Space, so it is taken before the
+   spaces.
+3. A space other than the plain space (no-break, en, em, thin, ideographic
    and the rest) becomes a plain space: it would make an argument look
    like two when it is one, or the reverse. These are Unicode's
    White_Space characters (`char::is_whitespace`) that the arms above
    haven't taken, so the set is Unicode's, not a list kept here.
-5. Hidden characters (`is_hidden`) are removed last.
+4. Anything else is sent as it is.
 
 The markers are added only around the cleaned text, so nothing in the
 paste can come before the start marker or after the end marker.
@@ -586,15 +596,13 @@ pub fn prepare_paste(text: &str, bracketed: bool) -> String {
     if bracketed {
         sent.push_str(PASTE_START);
     }
-    let mut chars = text.chars().peekable();
+    let mut chars = text.chars().filter(|&c| !is_removed(c)).peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\t' => sent.push('\t'),
             '\r' if chars.peek() == Some(&'\n') => {}
-            '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' | '\u{0B}' | '\u{0C}' => sent.push('\r'),
-            c if c.is_control() => {}
+            c if is_line_break(c) => sent.push('\r'),
+            '\t' => sent.push('\t'),
             c if c.is_whitespace() => sent.push(' '),
-            c if is_hidden(c) => {}
             c => sent.push(c),
         }
     }
@@ -602,6 +610,14 @@ pub fn prepare_paste(text: &str, bracketed: bool) -> String {
         sent.push_str(PASTE_END);
     }
     sent
+}
+
+fn is_removed(c: char) -> bool {
+    c != '\t' && !is_line_break(c) && (c.is_control() || is_hidden(c))
+}
+
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' | '\u{0B}' | '\u{0C}')
 }
 ```
 

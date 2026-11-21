@@ -805,7 +805,10 @@ for Enter, wherever it sits in the paste. A carriage return and newline
 together are one line break, and a lone newline or carriage return is one
 too, as xterm.js has it (it turns `\r?\n` into `\r`). The other line breaks
 (the line and paragraph separators, next line, vertical tab and form feed)
-become one carriage return each. This fails if a line break is removed as
+become one carriage return each. A character the guard removes, a control
+or hidden one, between a carriage return and a newline leaves them one
+line break, as the user sees it; a look-alike space between them is kept,
+as a space, and so they are two. This fails if a line break is removed as
 a control character, sent as a newline, or doubled.
 
 ```rust
@@ -819,6 +822,10 @@ fn line_breaks_are_sent_as_carriage_returns() {
         ("a\n\nb", "a\r\rb"),
         ("a\r\n\r\nb", "a\r\rb"),
         ("a\n\rb", "a\r\rb"),
+        ("a\r\u{1B}\nb", "a\rb"),
+        ("a\r\u{200B}\nb", "a\rb"),
+        ("a\r\u{1B}\u{FEFF}\u{7}\n", "a\r"),
+        ("a\r\u{00A0}\nb", "a\r \rb"),
         ("a\u{2028}b", "a\rb"),
         ("a\u{2029}b", "a\rb"),
         ("a\u{85}b", "a\rb"),
