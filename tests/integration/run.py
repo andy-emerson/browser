@@ -1133,6 +1133,68 @@ def scenario_link_menu_download():
           [d["decision"] for d in refused] == ["Refuse(PlainHttp)"], refused)
 
 
+def scenario_save_failed():
+    """B25 (main's handling of a failed save, main.md "Saving the
+    navigator"): a save that fails is logged (navigator-save-failed) and,
+    the first time in the run, shown as the pane's notice, which the pane's
+    page then shows; a second failure doesn't set it again; the change is
+    kept in memory and written by the next save that can write. The write
+    is made to fail from outside: navigator.toml is replaced by a folder
+    (holding a file), so renaming the new file over it fails, whoever runs
+    the browser (root ignores permissions). Each action is a pane or bar
+    step, each a user action that saves (D58)."""
+    reset_server_log()
+    data = WORK / f"save-failed-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=S", "page"), None)])
+    f = data / "navigator.toml"
+    seen = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        f.unlink()
+        f.mkdir()
+        (f / "in-the-way").write_text("x")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "toggle-pane"}) and handled(st, "bar", {"type": "new"})):
+            return
+        seen["fail1"] = logged(is_event("navigator-save-failed"), "the first save to fail", after=t)
+        seen["pane1"] = logged(lambda e: e["event"] == "pane" and "couldn't be saved" in (e["detail"]["notice"] or ""),
+                               "the pane to be sent the notice", after=t)
+        seen["shown"] = pane_items([logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "notice",
+                                           "the pane's elements", after=st.send("pane-rects", "notice"))], "notice")
+        t = seen["t2"] = time.time()
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        seen["fail2"] = logged(is_event("navigator-save-failed"), "the second save to fail", after=t)
+        (f / "in-the-way").unlink()
+        f.rmdir()
+        t = seen["t3"] = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e2"}):
+            seen["saved"] = logged(is_event("navigator-saved"), "the next save to write", after=t)
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    fails = [e for e in ev if e["event"] == "navigator-save-failed"]
+    notices = [e["detail"]["notice"] for e in ev if e["event"] == "pane"]
+    label = "failed save"
+    check(f"{label}: control: the save after the first action failed, and the error is logged",
+          bool(seen.get("fail1")) and bool(seen["fail1"]["detail"]["error"]), fails[:1])
+    check(f"{label}: the first failure is sent to the pane as its notice, naming the navigator",
+          bool(seen.get("pane1")) and seen["pane1"]["detail"]["notice"].startswith("The navigator couldn't be saved ("),
+          notices[-3:])
+    shown = (seen.get("shown") or {}).get("div#notice")
+    check(f"{label}: ... and the pane's page shows it", bool(shown) and shown[1] is True, seen.get("shown"))
+    t2 = seen.get("t2")
+    later = [n for e in ev if e["event"] == "pane" and t2 and e["t"] >= t2 for n in [e["detail"]["notice"]]]
+    check(f"{label}: control: a second save failed too", bool(seen.get("fail2")), fails)
+    first = seen["pane1"]["detail"]["notice"] if seen.get("pane1") else None
+    check(f"{label}: the second failure sets no new notice (the pane is sent only the first one)",
+          bool(seen.get("fail2")) and first is not None and all(n in ("", first) for n in later), later)
+    nav = read_nav(data)
+    check(f"{label}: the next save that can write writes every change kept in memory (both new launchers' rows)",
+          bool(seen.get("saved")) and nav is not None and len(nav_shape(nav) or []) == 3, nav_shape(nav))
+
+
 def close_self_run(label, rows, want_rows, closer, other):
     """D113: a page that closes itself (/close-self, window.close() once it
     has reported) goes with its window, as if the user had closed it. The
@@ -16870,6 +16932,7 @@ SCENARIOS = {
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,
+    "save-failed": scenario_save_failed,
     "link-menu-download": scenario_link_menu_download,
     "harness-events": scenario_harness_events,
     "fullscreen-focus": scenario_fullscreen_focus,
