@@ -1140,6 +1140,36 @@ fn a_page_closing_itself_selects_its_openers_row() {
 }
 ```
 
+A page closing, however it closes, is forgotten as a new page from a page:
+`openers` holds only pages still in the rows, so it doesn't grow with
+every pop-up a session opens and closes. A pop-up paired into another row
+that closes itself leaves the selection on that row, on what is left of it,
+since the row doesn't go. This fails if a close leaves the page's entry
+in `openers` (by the user's close, a close of itself, or from a pair), or
+if a pop-up paired away, closing itself, moves the selection to its
+opener's row.
+
+```rust
+#[test]
+fn a_closed_page_is_forgotten_as_an_opened_one() {
+    let mut n = sample();
+    let mut opened = |opener: &str| {
+        let id = n.ids().take();
+        assert!(n.open_after(opener, id.clone(), ""));
+        id
+    };
+    let (a, b, c) = (opened("p2"), opened("e2"), opened("e2"));
+    assert_eq!(n.openers.len(), 3);
+    assert!(n.close(&a));
+    assert!(n.close_itself(&b));
+    assert!(n.select("r3"));
+    assert!(n.pair(&c, "r3", Side::Right));
+    assert!(n.close_itself(&c));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r3"), Some("e3")), "paired away: the row it was in");
+    assert!(n.openers.is_empty(), "closed pages still in openers: {:?}", n.openers);
+}
+```
+
 ### Ids
 
 Every page id is unique among the pages, every row id among the rows, and a

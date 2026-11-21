@@ -552,7 +552,10 @@ opener is still in the rows. A user's close (`close`) and a shell's end
 go to the neighbour: what the user closed isn't where they came from. A
 close of a row that wasn't selected leaves the selection alone, so a
 pop-up closing itself in the background takes nothing from the row the
-user is on. `refocus` then puts a single row's focus on Left. `take`
+user is on; and a pop-up paired into another row that closes itself
+leaves the selection on that row, on the page left in it, since the row
+doesn't go. However a page closes, its entry in `openers` goes with it,
+so the map holds only pages still in the rows. `refocus` then puts a single row's focus on Left. `take`
 takes a page out of row `i`, for pairing and closing: from a pair, the
 page left behind ends up on the left; from a single-page row, the row
 goes. It returns the page and whether the row went; nothing else works
