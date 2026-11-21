@@ -3264,9 +3264,11 @@ the option's name is counted too, which is what the reason hides.
 Among the converted network filters, the parts the rules lose without
 skipping the filter are counted from the line as written (`converted,
 lost`): a type WebKit has no name for alongside ones it has (it is
-dropped); `$important` and `$method`, which have no WebKit rule and are
-ignored (an exception then undoes an important filter, and the filter
-applies to every method); a regular expression among the `$domain=` names
+dropped); `$important`, which has no WebKit rule (WebKit's rules have no
+priority; the conversion places its blocks after the exceptions instead,
+"An important filter isn't undone by an exception", which this count
+doesn't tell apart); `$method`, which has no WebKit rule and is ignored
+(the filter applies to every method); a regular expression among the `$domain=` names
 (dropped); and an exception name WebKit can't read (dropped, D134). Among the converted cosmetic
 filters, the same is counted for their sites: an exception name IDNA
 refuses (dropped, CA-P3; an "only on" one refuses the filter), AdGuard's

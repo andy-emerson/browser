@@ -956,7 +956,8 @@ fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterEr
 A parsed network filter: its mask, whether it is a `$badfilter`, the part
 of its pattern after any hostname (`filter`), the hostname of a `||`
 filter, written as punycode, the pages it applies or doesn't apply on
-(`$domain=`), whether it has `$to=` (which isn't converted), the line
+(`$domain=`), the sites of its `$to=` (the request's host: see
+`to_filters`), the line
 it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
 `undoes_pages`), whether they negate documents (`$~document`, ours: see
@@ -1102,9 +1103,9 @@ impl<'a> NetworkFilter<'a> {
 
 What the options say, gathered: the mask so far and whether it is a
 `$badfilter`, the content types and methods named positively and
-negatively, which are applied once all are read, the domains, and whether
-`$match-case` was given, which without full regular expressions refuses
-the filter.
+negatively, which are applied once all are read, the domains, the
+`$to=` names, and whether `$match-case` was given (the pattern then keeps
+its case, below).
 
 ```rust
 struct ParsedOptions<'a> {
@@ -1218,7 +1219,9 @@ is the end of the hostname. Leading and trailing wildcards are dropped, and
 a pattern that is only a scheme becomes the scheme's bits. A full regular
 expression is rewritten into WebKit's subset (`regex_expressions`), or
 refused if it can't be; Brave without its full-regex feature refuses them
-all. `$match-case` is refused.
+all. `$match-case` keeps the pattern's case (a hostname is still
+lowercased) and marks the filter `MATCH_CASE`, for a full regular
+expression too.
 
 ```rust
 impl<'a> NetworkFilter<'a> {
@@ -3019,16 +3022,17 @@ fn labels_from(prefix: String, rests: &[&str], out: &mut Vec<String>) {
 
 A cosmetic filter becomes a `css-display-none` rule for its selector, on
 any URL (Brave's `TryFrom<CosmeticFilter> for CbRule`). Its sites are read
-again from the line and written as punycode. Entities and AdGuard's
-regular expressions can't be WebKit sites, so a filter with only those is
+again from the line and written as punycode. An entity (`google.*`) is
+written as its name under any suffix (`top_sites`). AdGuard's regular
+expressions can't be WebKit sites, so a filter with only those is
 refused, and so is a filter with a site name that can't be written, one
 IDNA refuses or WebKit can't read (D120), except that such an exception
 (`~name`) is dropped instead (D134): it can't be a real host, so Brave's
 engine would never match it either. (Brave drops a site IDNA refuses,
 exception or not, which leaves a rule that had only such sites applying
 everywhere.) It is dropped before
-the check for nothing usable, so a filter left with only entities is still
-refused. A
+the check for nothing usable, so a filter left with only AdGuard's regular
+expressions is still refused. A
 selector WebKit can't parse
 needs no check here: WebKit skips that one rule and keeps the rest
 (`ContentExtensionParser.cpp`, `loadAction`). The sites are written
