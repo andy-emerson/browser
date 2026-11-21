@@ -592,7 +592,7 @@ A `$popup` filter for frames too (EasyList's `/earn.php?z=$popup,subdocument`)
 is split as any filter for frames among other types is: a rule for the
 pop-up, from any party, and one for frames from third parties only. A
 negated `$~popup` means nothing (a pop-up is never one of the types a
-negated type implies) and refuses the filter, as `$~document` does. This
+negated type implies) and refuses the filter. This
 fails if the frame rule loses its party, or if `$~popup` converts.
 
 ```rust
@@ -1777,7 +1777,8 @@ fn site_names_webkit_reads_as_written_still_convert() {
 
 ## Exception names WebKit can't read
 
-In a filter's exceptions (`~name`, which become `unless-domain`), a name
+In a filter's exceptions (`~name`, which Brave writes in `unless-domain`
+and ours in `unless-top-url`), a name
 WebKit can't read is dropped and the filter kept (D134). Such a name can't
 be a real host name, so Brave's own engine would never match it to a page
 either: dropping it gives what Brave's engine does, without making WebKit

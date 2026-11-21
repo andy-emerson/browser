@@ -99,9 +99,9 @@ What we changed, and why:
   and one such
   line makes WebKit refuse the whole set, switching blocking off. Here that
   filter is unconvertible (`SiteNameWebKitCantRead`), except for an
-  exception name (`~name`, which becomes `unless-domain`): that name is
-  dropped and the filter kept (D134), with no `unless-domain` if none is
-  left. Such a name can't be a real host name, so Brave's own engine would
+  exception name (`~name`, which Brave writes in `unless-domain`, ours in
+  `unless-top-url`): that name is dropped and the filter kept (D134), with
+  no exceptions if none is left. Such a name can't be a real host name, so Brave's own engine would
   never match it to a page either: dropping it gives what Brave's engine
   does. (WebKit itself reads some such names as patterns that do match
   real hosts, `*a(b)c.com` matching `abc.com`; `[` names it never
@@ -200,10 +200,14 @@ What we changed, and why:
   blocks, by naming it in its own address. Here they are conditions on
   the top page's host (`if-top-url`, `unless-top-url`), as Q6 first wrote
   them for pop-ups; a hiding filter's site includes its subdomains, as the
-  list means it (Brave wrote the exact host); an entity or empty name,
-  which WebKit's reading matched nothing for, is dropped from the names as
-  written, and refuses a filter left with none, or with an entity among its
-  exceptions; see `top_sites`.
+  list means it (Brave wrote the exact host). An entity (`google.*`), which
+  Brave drops or refuses in a hiding filter and writes as a name WebKit
+  matches nothing for in a network filter, is written as its name
+  followed by at least one more label, among either kind of name.
+  A name that can't be a host (the empty name, or one with a `*` that isn't
+  an entity's) is dropped from the names as written, and refuses a filter
+  left with none; among the exceptions the empty name is dropped and one
+  with such a `*` refuses the filter; see `top_sites`.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -2069,7 +2073,8 @@ filter blocked the pattern's WebSockets, beacons and pings too (the
 converter-skips audit, part B; its L1 probe: `fetch` blocked a `fetch()`
 and an XHR). `svg-document` is an SVG file loaded as a resource (as by
 `<use href>`), which no option of the list's syntax names: only a filter
-that negates documents (`$~document`, every type but the page) is for it.
+that negates documents and names no type (`$~document`, every type but
+the page) is for it.
 WebKit's `raw` isn't produced by any filter.
 
 ```rust
@@ -2185,9 +2190,9 @@ enum Unconvertible {
     // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
     // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
-    // Sites that can't be written as the top page's host: only empty
-    // names, or among the exceptions a name with a `*` that isn't an
-    // entity (Q6, Q46).
+    // Sites that can't be written as the top page's host: only names that
+    // can't be hosts (empty, or with a `*` that isn't an entity's), or
+    // among the exceptions a name with such a `*` (Q6, Q46).
     SiteNotHost,
     // A hiding filter whose every site a hiding exception (`#@#`) of its
     // selector covers: it hides nowhere.
