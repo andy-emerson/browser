@@ -1067,6 +1067,72 @@ def scenario_popup_menu():
                     ask=lambda st: open_link_in_new_window(st, url), no_opener=False)
 
 
+def link_menu_download_run(case, target):
+    """B61, D20: WebKit's own Download Linked File, from the right-click
+    menu over a link to `target` (D142: the menu is WebKit's). The menu's
+    third item over a link, after Open Link and Open Link in New Window, is
+    chosen from the keyboard (Down three times, Return). Returns
+    {menu: the right-click's time, or None; ev: the run's events}."""
+    reset_server_log()
+    home, folder = downloads_home()
+    data = popup_rows_data("https://public.test:8443/link?to=" + urllib.parse.quote(target, safe=""))
+    seen = {"folder": folder}
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not sel or not wid or not logged(loaded("e1"), "the link's page to load", after=sel["t"]):
+            return
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the right-click menu's window on screen", x=True,
+                          alive=CURRENT.get("proc")):
+            return
+        seen["menu"] = t
+        for k in ("Down", "Down", "Down", "Return"):
+            xdo("key", k)
+        if case == "allowed":
+            dl_latest(lambda i: i.get("state") == "finished", "the menu's download finished in the list", after=t)
+        else:
+            # Nothing may be asked of the refused address, which no event
+            # can show never will: watched 4 s from the menu (the allowed
+            # run's download is asked for and finished well within that).
+            watch_on(t, 4.0)
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    seen["ev"] = events(log)
+    return seen
+
+
+def scenario_link_menu_download():
+    """B61 (D20, as D160 does on macOS): WebKit's own Download Linked File
+    is judged by the request policy like a clicked link. A link to a public
+    site over plain HTTP (refused by D9) is not fetched from the menu
+    either, and the refusal is the policy's (a navigation event, refused
+    for plain HTTP). Control: the same menu item over a link the policy
+    allows (HTTPS) downloads it, finished in the list, so the keys reach
+    the item and the item downloads."""
+    name_ok, name_no = "b61-allowed.txt", "b61-refused.txt"
+    ok_url = dl_url("file", name_ok, size=64)
+    no_url = ok_url.replace("https://public.test:8443/", "http://public.test:8080/").replace(name_ok, name_no)
+    r = link_menu_download_run("allowed", ok_url)
+    asked = [x["path"] for x in server_log() if x["path"].startswith("/dl/file")]
+    check("link menu download: control: the right-click menu opened over the link", r.get("menu") is not None)
+    check("link menu download: control: Download Linked File over an allowed link downloads it (asked for, "
+          "finished in the list)", any(name_ok in x for x in asked) and (r["folder"] / name_ok).exists(),
+          (asked, sorted(p.name for p in r["folder"].iterdir())))
+    r = link_menu_download_run("refused", no_url)
+    asked = [x["path"] for x in server_log() if x["path"].startswith("/dl/file")]
+    check("link menu download: control: the right-click menu opened over the plain-HTTP link", r.get("menu") is not None)
+    check("link menu download: Download Linked File over a link the policy refuses (plain HTTP to a public "
+          "site) asks nothing of it", r.get("menu") is not None and not any(name_no in x for x in asked)
+          and not any(p.name.startswith("b61") for p in r["folder"].iterdir()),
+          (asked, sorted(p.name for p in r["folder"].iterdir())))
+    refused = [e["detail"] for e in r["ev"] if e["event"] == "navigation" and e["detail"]["url"] == no_url]
+    check("link menu download: ... the request policy refused it, for plain HTTP",
+          [d["decision"] for d in refused] == ["Refuse(PlainHttp)"], refused)
+
+
 def close_self_run(label, rows, want_rows, closer, other):
     """D113: a page that closes itself (/close-self, window.close() once it
     has reported) goes with its window, as if the user had closed it. The
@@ -16804,6 +16870,7 @@ SCENARIOS = {
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,
+    "link-menu-download": scenario_link_menu_download,
     "harness-events": scenario_harness_events,
     "fullscreen-focus": scenario_fullscreen_focus,
     "fullscreen-restore": scenario_fullscreen_restore,

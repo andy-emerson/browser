@@ -766,8 +766,9 @@ downloads to follow it for, `opener` for a new page a page opened (D126,
 below), the navigator, in which the platform marks an address dropped on
 the page (below), the view's trust, for the sign-in passwords kept
 until quit, apart by trust (`macos.md`, "The sign-in box"; `linux.md`,
-"Dialogs"), how a download chosen from the link menu is judged,
-which only macOS needs: as a navigation is (`allowed`, below),
+"Dialogs"), how a download chosen from the link menu is judged
+(on Linux WebKit starts it without asking the navigation hook, B61; on
+macOS WebKit's own item does nothing, D160): as a navigation is (`allowed`, below),
 and what to
 do when the main frame's load fails, where the platform reports that
 (Linux): the failure is logged, with the address that failed (so a test
