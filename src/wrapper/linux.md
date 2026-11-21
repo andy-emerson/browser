@@ -899,8 +899,8 @@ pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> Web
 ```
 
 `LOADS_FOLDERS` says whether the engine shows a folder's `file:` address:
-WebKitGTK shows its listing, so a folder dropped on the launcher opens
-(`ui::refuses_folder`; M5 Q26).
+WebKitGTK shows its listing, so a folder dropped on the launcher or the
+bar, or typed as a `file:` address, opens (`ui::refuses_folder`; M5 Q26).
 
 ```rust
 pub const LOADS_FOLDERS: bool = true;

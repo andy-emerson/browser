@@ -642,7 +642,7 @@ pub const MAX_TITLE_CHARS: usize = 200;
 ```
 
 A URL is kept to 8 KiB, counted in bytes. The same number bounds the URL
-a typed or dropped address makes, once normalized (main's `user_address`).
+a typed or dropped address makes, once normalized (`user_address`, below).
 
 ```rust
 pub const MAX_URL: usize = 8 * 1024;
@@ -1363,7 +1363,7 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 Each view has its own parser, which reads the message with `parse_within`
 and then adds the checks its fields need. The bar's fields each have one
 check, so its parser adds none: a `navigate`'s input is an address or not
-by main's `user_address` alone, which bounds the URL it makes (`MAX_URL`)
+by `user_address` (below, called by main's) alone, which bounds the URL it makes (`MAX_URL`)
 and answers blank or oversized text with its notice; a download's id is
 read as its number while the message is parsed (`download_number`), so a
 message naming a download was refused by `parse_within` unless its id has
@@ -1551,7 +1551,7 @@ impl crate::viewer::Reason {
 An address the user asked for and the browser refused (D141) is shown the
 way other browsers show one: our own error page in the view, in the page's
 place, while the address field keeps the address (`main.md`, "Refused
-addresses"). Nothing on it comes from a page. Three things are refused
+addresses"). Nothing on it comes from a page. Four things are refused
 this way, each with its own heading (`Refused`):
 
 - `NotAnAddress`: typed or dropped text that isn't an address (blank, not
@@ -1560,9 +1560,10 @@ this way, each with its own heading (`Refused`):
   the policy's reason;
 - `FromPage`: a `file:`, `data:` or `blob:` link dragged from one of our
   web pages onto the launcher or the bar (D147);
-- `Folder`: a folder dropped on the launcher where the engine shows no
-  folder (macOS; `refuses_folder`, below; M5 Q26, the Agent's default,
-  provisional).
+- `Folder`: a folder (or a macOS package, an app or a bundle, which is
+  a folder on disk) dropped on the launcher or the bar, or typed as a
+  `file:` address, where the engine shows no folder (macOS;
+  `refuses_folder`, below; M5 Q26, the Agent's default, provisional).
 
 The sentences are the ones the bar's notice gave before (`Reason::notice`
 for the policy's), so what the user reads is unchanged; the heading is
@@ -1583,7 +1584,7 @@ impl Refused {
             Refused::NotAnAddress => "This isn't an address",
             Refused::Policy(_) => "This address was refused",
             Refused::FromPage => "This link was refused",
-            Refused::Folder => "This folder can't be opened",
+            Refused::Folder => "This can't be opened",
         }
     }
 
@@ -1592,7 +1593,7 @@ impl Refused {
             Refused::NotAnAddress => "Not an address. Type a web address, such as example.com",
             Refused::Policy(reason) => reason.notice(),
             Refused::FromPage => "Refused: a page's link can't open a file, data or blob address here",
-            Refused::Folder => "Refused: a folder can't be opened here. Drop a file or a link instead",
+            Refused::Folder => "This can't be opened here",
         }
     }
 }
@@ -1637,16 +1638,24 @@ pub fn refusal(input: &str, why: Refused) -> Refusal {
 }
 ```
 
-`refuses_folder` says whether an address dropped on the launcher is a
+`refuses_folder` says whether an address the user asked for is a
 folder the engine would show nothing for: a `file:` URL naming a folder
 on disk, where the platform's engine loads no folder (`loads_folders`
 false: WKWebView on macOS, whose load of a folder fails before it
-commits, so the row would hold nothing; M5 T20's B53). WebKitGTK shows a
-folder's listing, so on Linux nothing is refused. Such a drop is refused
-with the bar's notice, as text that isn't an address is (`main.md`, "What
-is dropped on the launcher"; M5 Q26, the Agent's default, provisional).
-An address that names no folder, or one that isn't there, is left to the
-engine.
+commits, so the row would hold nothing; M5 T20's B53). A macOS package
+(an app, an `.rtfd` document, a bundle) is a folder on disk, which Finder
+shows as one file; WKWebView loads nothing for it either, so it is
+refused too, and the notice says "This can't be opened here", naming
+neither. WebKitGTK shows a folder's listing, so on Linux nothing is
+refused. An address that names no folder, or one that isn't there, is
+left to the engine.
+
+It is one decision for every way an address comes from the user, the
+launcher's drop, the bar's and an address typed (M5 Q26), made in
+`user_address`, below, which all three go through (`main.md`, "Loading
+what the user asked for"); the refusal goes behind the bar's notice icon,
+as dropped text that isn't an address does, since there is no page to
+show in the row's place.
 
 ```rust
 pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
@@ -1656,6 +1665,29 @@ pub fn refuses_folder(url: &str, loads_folders: bool) -> bool {
             .filter(|u| u.scheme() == "file")
             .and_then(|u| u.to_file_path().ok())
             .is_some_and(|p| p.is_dir())
+}
+```
+
+`user_address` turns what the user typed, or dropped on the launcher or
+the bar, into the address to load, or says why it is refused: text that
+isn't an address (`normalize_input`, or a URL longer than `MAX_URL`), an
+address the request policy refuses as typed (`viewer::check`, D20), or a
+folder the engine shows nothing for (`refuses_folder`, with the
+platform's `loads_folders`). The policy is asked first, so an address
+it refuses says the policy's reason. The bound is on the URL made, since normalizing
+can lengthen the text (non-ASCII in a path is percent-encoded), and it is
+the one bound for typed and dropped text alike.
+
+```rust
+pub fn user_address(input: &str, loads_folders: bool) -> Result<String, Refused> {
+    let url = normalize_input(input).filter(|u| u.len() <= MAX_URL).ok_or(Refused::NotAnAddress)?;
+    if let crate::viewer::Decision::Refuse(reason) = crate::viewer::check(&url, true) {
+        return Err(Refused::Policy(reason));
+    }
+    if refuses_folder(&url, loads_folders) {
+        return Err(Refused::Folder);
+    }
+    Ok(url)
 }
 ```
 

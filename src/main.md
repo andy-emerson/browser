@@ -997,6 +997,9 @@ isn't an address gets the error page only when typed, the user's own text
 it goes behind the bar's notice icon, which names none of it, and the
 field keeps the page's address: a page's text that isn't an address never
 reaches the field or our page (M5 T9 round 2, Q40's provisional default).
+A folder the engine shows nothing for (macOS, `user_address`; M5 Q26),
+typed or dropped, goes behind the notice icon too, as on the launcher:
+there is no page to show in the row's place.
 A page's text that is an address does: a `javascript:`, `data:`,
 `file:` or `blob:` address (a link or text) dragged onto the bar, refused, is shown as the
 refused address, as the URL parser writes it (control and bidi
@@ -1020,6 +1023,10 @@ impl Browser {
             Ok(url) => url,
             Err(ui::Refused::NotAnAddress) if !typed => {
                 self.push_bar(ui::Refused::NotAnAddress.reason());
+                return;
+            }
+            Err(ui::Refused::Folder) => {
+                self.push_bar(ui::Refused::Folder.reason());
                 return;
             }
             Err(why) => {
@@ -1344,10 +1351,9 @@ mustn't steer the user into opening their own files, or content it made,
 with a typed address's standing; it is logged as the policy's refusals
 are. A file or folder from outside comes as its `file:` URL,
 which opens as WebKit shows it, except a folder where the engine shows
-none (macOS: `wrapper::LOADS_FOLDERS`, `ui::refuses_folder`; M5 Q26, the
-Agent's default, provisional), which is left out too, logged as a
-refusal, and said behind the bar's notice icon like text that isn't an
-address, since there is no page to put in the launcher's place. The navigator
+none (macOS; `user_address`, M5 Q26), which is left out too, and said
+behind the bar's notice icon like text that isn't an address, since
+there is no page to put in the launcher's place. The navigator
 puts the first address in the launcher's row and each other in a new row
 of its own after it (`ui::Navigator::dropped`); the launcher's view is
 dropped and `apply` builds the page's in its place, as for the Terminal
@@ -1374,10 +1380,6 @@ impl Browser {
                 continue;
             }
             match self.user_address(item) {
-                Ok(url) if ui::refuses_folder(&url, wrapper::LOADS_FOLDERS) => {
-                    testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(Folder)" });
-                    refused.get_or_insert((item, ui::Refused::Folder));
-                }
                 Ok(url) => urls.push(url),
                 Err(why) => {
                     refused.get_or_insert((item, why));
@@ -1855,27 +1857,32 @@ impl Browser {
 
 `user_address` turns what the user typed, or dropped on the launcher or the
 bar, into
-the address to load (`ui::normalize_input`), and checks it against the
-request policy, as typed. It returns the address, or why it was refused
-(`ui::Refused`), which the error page says: that it isn't an address, or
-why the policy refuses it. It
+the address to load, and checks it as typed (`ui::user_address`): it
+returns the address, or why it was refused (`ui::Refused`): that it isn't
+an address (blank, or a URL longer than a URL may be, `ui::MAX_URL`), why
+the request policy refuses it, or that it is a folder the engine shows
+nothing for (`ui::refuses_folder` with `wrapper::LOADS_FOLDERS`: on macOS;
+M5 Q26, the Agent's default, provisional). So the three ways an address
+comes from the user, the launcher's drop, the bar's and an address typed,
+take one decision. It
 is checked before loading, because some addresses (`javascript:`) never reach
 the engine's navigation check. That is the only check of its own a typed
 address gets; every navigation is also judged by the engine's hook
-(`wrapper/mod.md`). A URL longer than a URL may be (`ui::MAX_URL`) is not
-an address, however short the text it came from: the bound is on the URL
-made, since normalizing can lengthen the text (non-ASCII in a path is
-percent-encoded), and it is the one bound for typed and dropped text alike.
-Blank text is not an address either (`ui::normalize_input`).
+(`wrapper/mod.md`). A refusal by the policy, or of a folder, is logged as
+the engine's hook logs its refusals.
 
 ```rust
 impl Browser {
     fn user_address(&self, input: &str) -> Result<String, ui::Refused> {
-        let url = ui::normalize_input(input).filter(|u| u.len() <= ui::MAX_URL).ok_or(ui::Refused::NotAnAddress)?;
-        let decision = viewer::check(&url, true);
-        let viewer::Decision::Refuse(reason) = decision else { return Ok(url) };
-        testlog::event!("navigation", { "url": url, "user": true, "decision": format!("{decision:?}") });
-        Err(ui::Refused::Policy(reason))
+        let checked = ui::user_address(input, wrapper::LOADS_FOLDERS);
+        let decision = match checked {
+            Err(ui::Refused::Policy(reason)) => format!("{:?}", viewer::Decision::Refuse(reason)),
+            Err(ui::Refused::Folder) => "Refuse(Folder)".to_string(),
+            _ => return checked,
+        };
+        let url = ui::normalize_input(input).unwrap_or_default();
+        testlog::event!("navigation", { "url": url, "user": true, "decision": decision });
+        checked
     }
 }
 ```
