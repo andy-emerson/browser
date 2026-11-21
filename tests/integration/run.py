@@ -2957,14 +2957,20 @@ FIELD_BORDER = (300, 6)  # a point on the address field's top border (window coo
 
 def field_focus_colour():
     """The colour the bar's stylesheet gives the address input's border
-    while it has the focus (`#input:focus`, its `--focus` token; the first
-    value is the light theme's, which the test display uses): the inactive
-    field, shown as text, has a lighter grey border, focused or not."""
-    html = (ROOT / "assets" / "chrome" / "index.html").read_text()
-    if not re.search(r"#input:focus\s*\{[^}]*border-color:\s*var\(--focus\)", html):
+    while it has the focus (`#input:focus`): the inactive field, shown as
+    text, has a grey border, focused or not. The rule names the colour
+    directly (`#rrggbb`) or by a custom property (`var(--name)`), whose
+    value is then read from its first definition, the light scheme's
+    (`:root`, before the dark scheme's media rule), which is the scheme
+    the suite runs in."""
+    css = (ROOT / "assets" / "chrome" / "index.html").read_text()
+    m = re.search(r"#input:focus\s*\{[^}]*border-color:\s*(#[0-9a-fA-F]{6}|var\(\s*(--[\w-]+)\s*\))", css)
+    if m and m.group(2):
+        m = re.search(re.escape(m.group(2)) + r"\s*:\s*(#[0-9a-fA-F]{6})", css)
+    if not m:
         return None
-    m = re.search(r"--focus:\s*#([0-9a-fA-F]{6})", html)
-    return tuple(int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if m else None
+    hexa = m.group(1).lstrip("#")
+    return tuple(int(hexa[i:i + 2], 16) for i in (0, 2, 4))
 
 
 # Where the address field is clicked (window coordinates): well to the right

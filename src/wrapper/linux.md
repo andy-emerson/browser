@@ -329,6 +329,9 @@ it, for the main frame only, so there is no frame load to filter out. The
 handler returns `false`, which leaves the failure to WebKit's own handling
 (its error page) as before.
 
+The boundary's one function takes all eight things a platform needs to
+build the view.
+
 ```rust
 #[allow(clippy::too_many_arguments)]
 pub fn build_content(
@@ -3389,5 +3392,23 @@ pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'sta
         );
         std::mem::forget(bus);
     });
+}
+```
+
+## The menu bar
+
+Linux has no menu bar yet (M5 adds only macOS's; a way into settings
+comes with the settings themselves). The keyboard's copy, paste and
+select-all don't need one here: WebKitGTK takes Ctrl+C, Ctrl+V and the
+rest itself. So `menu_bar` makes nothing, and
+`muda` is not in the Linux build (`Cargo.toml` names it for macOS only).
+It exists so that `main.rs` makes the same call on every platform
+(`macos.md`, "The menu bar").
+
+```rust
+pub struct MenuBar;
+
+pub fn menu_bar(_name: &str) -> MenuBar {
+    MenuBar
 }
 ```

@@ -24,6 +24,10 @@ button { width: 34px; height: 34px; display: flex; align-items: center; justify-
   border: 0; border-radius: 8px; background: transparent; color: var(--button); cursor: pointer; padding: 0; }
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: 0.35; cursor: default; }
+/* The keyboard's focus rings are greys of our own, never the engine's,
+   which is drawn in the system's accent colour (blue on a Mac; B56):
+   no colour in our interface. */
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 #menu[aria-expanded="true"] { background: var(--hover); }
 /* The shield (D130, D131, D154), at the left end of the address field: the
    trust switch, filled while blocking is on (untrusted, the default), empty
