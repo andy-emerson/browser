@@ -439,12 +439,17 @@ types, which reads the drag's pasteboard itself (`take_natively`, below).
 A drop on it hands `takes` what it carried, as Linux's does: the
 addresses (URLs, a file's or folder's as its `file:` URL), in the
 pasteboard's order, or if there are none, the text as one item; and
-whether the drag came from one of the browser's own views. AppKit tells that only roughly: a drag's source (`draggingSource`)
-is given only for a drag that started in this application, and is then
-the view it started in (a web page's view, for a link dragged from a
-page), so a drag with a source came from one of our views (D147:
-`refused_from_page` refuses a `file:`, `data:` or `blob:` one), and a
-drag with none from another app. A drag that started in the target's own
+whether the drag came from one of the browser's own views (`from_view`).
+AppKit tells that by the drag's source (`draggingSource`), which it gives
+only for a drag that started in this application, and is then the view
+it started in (a web page's `WKWebView`, for a link dragged from a page).
+So a drag with a source came from one of our views, as on Linux, where
+GTK names a source widget only for a drag of this process; and a drag
+with none came from another app (Finder, TextEdit, another browser). This
+is what keeps D147 on macOS: a page's `file:`, `data:` or `blob:` link
+dragged onto the bar or the launcher is refused by `refused_from_page`,
+since it comes with `from_view` true; a file from Finder comes with it
+false, and opens (M5 Q10). A drag that started in the target's own
 view (text dragged within the address field) is refused, as wry's handler
 refused it before. What `takes` says it took is the drop's answer: the
 bar takes a file as anything else with an address (`ui::bar_drop`; M5
@@ -458,10 +463,13 @@ views below it, the web view among them), so it changes nothing but
 drops. AppKit finds a drag's destination by the views' frames and
 registered types, not by `hitTest:` (unchecked on a Mac). Were it not to
 find the target, the drag would go to the web view, where wry's handler
-takes the files as before (`take_drops`, below), so nothing is lost. A
-drag that reaches the target is logged (`drag-on-drop-target`) and one
-that reaches wry's handler too (`drop-via-wry`), so the Mac run sees
-which path a drop took.
+(`take_drops`, below) takes nothing: wry gives it the files' paths and
+nothing of where the drag started, so it can't tell a page's `file:`
+link from a file from Finder, and taking it as from outside would open a
+page's link, past D147 (M5 Q10's risk). So a drop there does nothing,
+which is safe and seen: a drag that reaches the target is logged
+(`drag-on-drop-target`) and one that reaches wry's handler
+(`drop-via-wry`), so the Mac run sees which path a drop took.
 
 All of this is unchecked on a Mac. For the launcher this goes beyond
 Q14, which named the bar: the target is given to every view with
@@ -609,21 +617,16 @@ impl DropTarget {
 }
 ```
 
-`take_drops` is wry's handler for such a view, given as it is built: a
-drop that reaches the web view past the target is handed over as its
-files' `file:` URLs, and every drag is kept from WebKit and the page.
+`take_drops` is wry's handler for such a view, given as it is built: it
+keeps every drag from WebKit and the page, and hands nothing to `takes`
+(above: it can't tell where a drag started). A drop that reaches it is
+only logged.
 
 ```rust
-pub fn take_drops<'a>(builder: WebViewBuilder<'a>, takes: &super::Drops) -> WebViewBuilder<'a> {
-    let take = takes.clone();
+pub fn take_drops<'a>(builder: WebViewBuilder<'a>, _takes: &super::Drops) -> WebViewBuilder<'a> {
     builder.with_drag_drop_handler(move |event| {
         if let wry::DragDropEvent::Drop { paths, .. } = event {
-            crate::testlog::event!("drop-via-wry", {});
-            let urls: Vec<String> =
-                paths.iter().filter_map(|p| url::Url::from_file_path(p).ok()).map(String::from).collect();
-            if !urls.is_empty() {
-                take(super::Carried { items: urls, from_view: false });
-            }
+            crate::testlog::event!("drop-via-wry", { "paths": paths.len() });
         }
         true
     })
