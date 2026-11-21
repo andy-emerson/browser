@@ -1400,18 +1400,20 @@ The rule for a page's loads names its pages as the filter's pattern does
 read against the top page's address; `||host^` is the host as the top
 page's host (so `host.evil.example` isn't on it), and so is
 `@@$document,domain=` with no pattern. A pattern with sites, a `$to=` or
-a `$match-case` can't be one condition on the top page, and gives none.
-This fails if any of these gives another condition, or one where none can
-be written.
+a `$match-case` can't be one condition on the top page, and gives none,
+with that reason (`OwnLoad`); so does `@@||^$document`, whose empty host
+names no site, for which the rule can't be written. This fails if any of
+these gives another condition, or one where none can be written, or the
+wrong reason.
 
 ```rust
 #[test]
 fn a_page_exception_names_its_pages_as_its_pattern_does() {
     let pages = |filter: &str| {
         let f = NetworkFilter::parse(filter).expect("parses");
-        on_its_pages(&f).expect("converts").map(|r| serde_json::to_value(r).expect("serializes"))
+        on_its_pages(&f).map(|r| serde_json::to_value(r).expect("serializes"))
     };
-    let rule = |cond: String| Some(normalized(serde_json::from_str(&format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*"{cond}}}}}"#)).expect("JSON")));
+    let rule = |cond: String| Ok(normalized(serde_json::from_str(&format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*"{cond}}}}}"#)).expect("JSON")));
     assert_eq!(pages("@@||news.example^$document"), rule(format!(r#","if-top-url":{}"#, top("news.example"))));
     assert_eq!(
         pages("@@||news.example/a/*$document"),
@@ -1423,9 +1425,39 @@ fn a_page_exception_names_its_pages_as_its_pattern_does() {
     );
     assert_eq!(pages("@@$document,domain=news.example"), rule(format!(r#","if-top-url":{}"#, top("news.example"))));
     assert_eq!(pages("@@$document,domain=~news.example"), rule(format!(r#","unless-top-url":{}"#, top("news.example"))));
-    assert_eq!(pages("@@||news.example^$document,domain=a.example"), None);
-    assert_eq!(pages("@@||news.example^$document,match-case"), None);
-    assert_eq!(pages("@@/ads/*$document,to=cdn.example"), None);
+    assert_eq!(pages("@@||news.example^$document,domain=a.example"), Err(OwnLoad::SitesAndPattern));
+    assert_eq!(pages("@@||news.example^$document,match-case"), Err(OwnLoad::ToOrCase));
+    assert_eq!(pages("@@/ads/*$document,to=cdn.example"), Err(OwnLoad::ToOrCase));
+    assert_eq!(pages("@@||^$document"), Err(OwnLoad::Unwritable(Unconvertible::SiteNotHost)));
+}
+```
+
+An exception naming documents whose rule for its pages' loads can't be
+written, for any of `OwnLoad`'s reasons, keeps its rules for its page's
+own load, as before the split, and isn't refused: they are in the
+blocking list, and no rule for every load (`.*` for any type; the rule
+that spares the page the user goes to is for documents) is written. This
+fails if such a filter is refused (its own-load rules missing), or if a
+rule for every load is written for it.
+
+```rust
+#[test]
+fn a_page_exception_whose_pages_cant_be_named_keeps_its_own_load_rules() {
+    for filter in ["@@||news.example^$document,domain=a.example", "@@||news.example^$document,match-case", "@@||^$document"] {
+        let f = NetworkFilter::parse(filter).expect("parses");
+        let own = network_rules(&f).expect("its own load's rules convert");
+        let lists = convert(&[filter]);
+        let json = |r: &CbRule| serde_json::to_value(r).expect("serializes");
+        let blocking: Vec<Value> = lists.blocking.iter().map(json).collect();
+        assert!(own.iter().all(|r| blocking.contains(&json(r))), "the blocking list for {filter} lacks its own load's rules {own:?}: {blocking:?}");
+        let every_load: Vec<&CbRule> = lists
+            .blocking
+            .iter()
+            .chain(&lists.hiding)
+            .filter(|r| r.trigger.url_filter == ".*" && r.trigger.resource_type.is_none())
+            .collect();
+        assert!(every_load.is_empty(), "a rule for every load of {filter}'s pages: {every_load:?}");
+    }
 }
 ```
 
@@ -2468,6 +2500,11 @@ gives:
   `unless-domain`: the `~` names, without the `~`;
 - `generic_hides`: the `$generichide` (`$ghide`) exceptions, but a
   `$badfilter` and a full regular expression; each gives one rule;
+- `own_loads`: of the exceptions naming documents (as `documents`
+  counts them), those whose pages can't be one condition, which keep
+  their rules for their page's own load only (`OwnLoad`): (those with
+  `$to=` or `$match-case`, those with sites and a pattern, those whose
+  pattern is `||^`, a host that names no site);
 - `unhides`: the hiding exceptions (`#@#`, `#@?#`) Brave writes a rule
   for (a plain selector, ASCII, with a site that isn't an entity or
   AdGuard's regular expression), each one's sites and selector; and
@@ -2500,6 +2537,7 @@ struct FromText {
     unhides: Vec<(Vec<String>, String)>,
     under_a_site: usize,
     documents: (usize, usize),
+    own_loads: (usize, usize, usize),
     popups: (usize, usize, usize),
     separators: usize,
     sites_dropped: usize,
@@ -2703,6 +2741,13 @@ fn from_text(list: &str) -> FromText {
                 }
                 if exception && (document || options.contains(&"all")) && !named("popup") {
                     t.documents.1 += 1;
+                    if options.iter().any(|o| o.starts_with("to=")) || options.contains(&"match-case") {
+                        t.own_loads.0 += 1;
+                    } else if sites && !matches!(pattern, "" | "*") {
+                        t.own_loads.1 += 1;
+                    } else if pattern == "||^" {
+                        t.own_loads.2 += 1;
+                    }
                 }
                 let both = domains.iter().any(|d| d.starts_with('~')) && domains.iter().any(|d| !d.starts_with('~') && !d.starts_with('/'));
                 if options.contains(&"popup") && !both {
@@ -3041,7 +3086,7 @@ fn our_pages(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) 
     for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id()) && undoes_pages(f)) {
         let Ok(rules) = network_rules(f) else { continue };
         converted += 1;
-        let pages = on_its_pages(f).ok().flatten().map(to_json);
+        let pages = on_its_pages(f).ok().map(to_json);
         if let Some(pages) = &pages {
             take(ours, pages.clone(), true);
         }
@@ -3053,6 +3098,41 @@ fn our_pages(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) 
         }
     }
     ((converted, taken), missing)
+}
+```
+
+`our_own_loads` gives, of the same exceptions, how many fall back to their
+rules for their page's own load (`on_its_pages`'s `OwnLoad`), by reason,
+in `own_loads`' order, and the lines of those it couldn't write a rule
+for, which the full-list check prints if they aren't as many as the
+list's text gives.
+
+```rust
+fn our_own_loads(list: &str) -> ((usize, usize, usize), Vec<String>) {
+    let lines: Vec<(&str, NetworkFilter)> = list
+        .lines()
+        .filter_map(|line| match parse_filter(line) {
+            Some(ParsedLine::Network(f)) => Some((line, f)),
+            _ => None,
+        })
+        .collect();
+    let bad: HashSet<FilterId> = lines.iter().filter(|(_, f)| f.badfilter).map(|(_, f)| f.get_id()).collect();
+    let (mut counts, mut unwritable) = ((0, 0, 0), vec![]);
+    for (line, f) in lines.iter().filter(|(_, f)| !f.badfilter && !bad.contains(&f.get_id()) && undoes_pages(f)) {
+        if network_rules(f).is_err() {
+            continue;
+        }
+        match on_its_pages(f) {
+            Ok(_) => (),
+            Err(OwnLoad::ToOrCase) => counts.0 += 1,
+            Err(OwnLoad::SitesAndPattern) => counts.1 += 1,
+            Err(OwnLoad::Unwritable(e)) => {
+                counts.2 += 1;
+                unwritable.push(format!("{line} ({e:?})"));
+            }
+        }
+    }
+    (counts, unwritable)
 }
 ```
 
@@ -3431,6 +3511,8 @@ fn the_current_lists_convert_as_brave_does() {
         let (pages, missing) = our_pages(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our exceptions naming documents, for their pages' loads and in the hiding list, that aren't in our rules");
         assert_eq!(pages.0, text.documents.1, "{name}: our exceptions naming documents with rules for their pages' loads and in the hiding list (left) aren't the list's (right)");
+        let (own_loads, unwritable) = our_own_loads(&list);
+        assert_eq!(own_loads, text.own_loads, "{name}: our exceptions naming documents kept to their page's own load, ($to= or $match-case, sites and a pattern, a rule that can't be written: {unwritable:?}) (left), aren't the list's (right)");
         let entities = our_entities(&mut ours);
         assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
         let (regexes, regex_rules, missing, written) = our_regexes(&list, &mut ours);
@@ -3480,8 +3562,8 @@ fn the_current_lists_convert_as_brave_does() {
         let split = convert(&given.iter().map(String::as_str).collect::<Vec<_>>());
         let (in_blocking, in_hiding) = (split.blocking.len(), split.hiding.len());
         assert_eq!(in_blocking + in_hiding, all_ours, "{name}: the two lists' rules aren't all our rules");
-        println!("{name}: {all_ours} rules ({in_blocking} in the blocking list, {} under WebKit's 150,000; {in_hiding} in the hiding list, {} under it), {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules); {} of Brave's raw renamed fetch; {:?} (our exceptions naming documents, their rules for their pages and in the hiding list); {:?} (our $redirect= blocks, their rules), {} $important ones refused",
-                 150_000 - in_blocking as i64, 150_000 - in_hiding as i64, ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents, renamed, pages, redirects, text.redirects.1);
+        println!("{name}: {all_ours} rules ({in_blocking} in the blocking list, {} under WebKit's 150,000; {in_hiding} in the hiding list, {} under it), {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules); {} of Brave's raw renamed fetch; {:?} (our exceptions naming documents, their rules for their pages and in the hiding list); {:?} (of those, kept to their page's own load: $to= or $match-case, sites and a pattern, unwritable); {:?} (our $redirect= blocks, their rules), {} $important ones refused",
+                 150_000 - in_blocking as i64, 150_000 - in_hiding as i64, ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents, renamed, pages, own_loads, redirects, text.redirects.1);
     }
 }
 ```

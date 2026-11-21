@@ -268,9 +268,10 @@ What we changed, and why:
     page is excepted on the frame's own load only, as before (WebKit's
     `if-frame-url` isn't on macOS 13);
   - an exception whose pattern and sites can't be one condition on the top
-    page (a pattern with `$domain=`, `$to=` or `$match-case`) keeps its
-    rule for the page's own load only, with this limit; none in today's
-    lists.
+    page (a pattern with `$domain=`, `$to=` or `$match-case`), or whose
+    rule for every load can't be written (`@@||^$document`), keeps its
+    rule for the page's own load only, with this limit (`OwnLoad`); none
+    in today's lists, which `tests/blocklists.sh` counts.
 - **A redirect filter is its plain block** (T21 part C, option C, the
   Human, 2026-11-20). `$redirect=name` blocks a request and serves a
   stand-in resource in its place; WebKitGTK can't serve one (see
@@ -470,9 +471,21 @@ pub fn convert(lists: &[&str]) -> RuleLists {
             any_network_used = true;
             if undoes_pages(filter) {
                 hiding_page_exceptions.extend(rules.iter().cloned());
-                if let Ok(Some(rule)) = on_its_pages(filter) {
-                    ignore_previous_rules.push(rule.clone());
-                    hiding_page_exceptions.push(rule);
+                match on_its_pages(filter) {
+                    Ok(rule) => {
+                        ignore_previous_rules.push(rule.clone());
+                        hiding_page_exceptions.push(rule);
+                    }
+                    // Its pages can't be one condition on the top page: the
+                    // exception keeps its rules for its page's own load, as
+                    // before the split (blocklist.md's limits; none today).
+                    Err(OwnLoad::ToOrCase | OwnLoad::SitesAndPattern) => (),
+                    // Its own load's rules converted and its pages' rule
+                    // can't be written (`||^`: no site): kept as above rather
+                    // than refused, since refused it would undo nothing at
+                    // all. tests/blocklists.sh counts them against the list's
+                    // text (none today).
+                    Err(OwnLoad::Unwritable(_)) => (),
                 }
             }
             for cb_rule in rules {
@@ -2439,41 +2452,65 @@ names (T21 part C). Its top pages are:
 - for no pattern (`@@$generichide,domain=a.com`), the filter's sites,
   or with none, its schemes' every address.
 
-A pattern with sites can't be one condition (WebKit takes one of
-`if-top-url` and `unless-top-url`, and a rule's `url-filter` is the load's
-own address), nor can `$to=` (the request's host) or `$match-case` (the
-top page's address is read without case); for those it gives `None`, and
-the filter keeps only its rule for the page's own load. None of today's
-lists has one. Placed in a list with blocks, such a rule would undo them
-on every load of the page too; that is what a page exception means, and
-the reason `$generichide`'s goes in the hiding list only (`convert`).
+When there is no such rule, `on_its_pages` says why (`OwnLoad`), and the
+filter keeps only its rules for the page's own load, as before the split
+(`convert`, and for `$generichide`, `network_rules`):
+
+- `ToOrCase`: `$to=` (the request's host) or `$match-case` (the top
+  page's address is read without case) can't be a condition on the top
+  page;
+- `SitesAndPattern`: a pattern with sites can't be one condition (WebKit
+  takes one of `if-top-url` and `unless-top-url`, and a rule's
+  `url-filter` is the load's own address);
+- `Unwritable`: the rule can't be written, with the reason
+  (`Unconvertible`), for a filter whose own load's rules can: `@@||^$document`,
+  whose host is empty and names no site, is the one form found. A page
+  exception like that is kept to its page's own load rather than refused,
+  since refused it would undo nothing at all; a `$generichide` one is
+  refused (`network_rules`), as it was.
+
+None of today's lists has one of any kind: the full-list check
+(`tests/blocklists.sh`) counts each against the list's text. Placed in a
+list with blocks, a rule for every load would undo them on every load of
+the page too; that is what a page exception means, and the reason
+`$generichide`'s goes in the hiding list only (`convert`).
 
 ```rust
-fn on_its_pages(v: &NetworkFilter) -> Result<Option<CbRule>, Unconvertible> {
+#[derive(Debug, PartialEq)]
+enum OwnLoad {
+    ToOrCase,
+    SitesAndPattern,
+    Unwritable(Unconvertible),
+}
+```
+
+```rust
+fn on_its_pages(v: &NetworkFilter) -> Result<CbRule, OwnLoad> {
     use NetworkFilterMask as M;
     if v.opt_to.is_some() || v.mask.contains(M::MATCH_CASE) {
-        return Ok(None);
+        return Err(OwnLoad::ToOrCase);
     }
-    let (if_domain, unless_domain) = from_options(v)?;
+    let (if_domain, unless_domain) = from_options(v).map_err(OwnLoad::Unwritable)?;
     let sites = if_domain.is_some() || unless_domain.is_some();
     let any_page = v.regex.is_none() && v.filter.is_none() && v.hostname.is_none();
+    let top = |names: &Option<Vec<String>>, as_written| top_sites(names, as_written, &[]).map_err(OwnLoad::Unwritable);
     let (if_top_url, unless_top_url) = match (&v.regex, &v.filter, &v.hostname) {
-        _ if any_page && sites => (top_sites(&if_domain, true, &[])?, top_sites(&unless_domain, false, &[])?),
-        _ if sites => return Ok(None),
+        _ if any_page && sites => (top(&if_domain, true)?, top(&unless_domain, false)?),
+        _ if sites => return Err(OwnLoad::SitesAndPattern),
         (None, None, Some(host)) if v.mask.contains(M::IS_RIGHT_ANCHOR) && !v.mask.contains(M::IS_HOSTNAME_REGEX) => {
-            (top_sites(&Some(vec![host.to_string()]), true, &[])?, None)
+            (top(&Some(vec![host.to_string()]), true)?, None)
         }
         (Some(expressions), _, _) => (Some(expressions.clone()), None),
-        _ => (Some(vec![url_filter(v)?]), None),
+        _ => (Some(vec![url_filter(v).map_err(OwnLoad::Unwritable)?]), None),
     };
     let rule = CbRule {
         action: CbAction { typ: CbType::IgnorePreviousRules, selector: None },
         trigger: CbTrigger { url_filter: ".*".to_string(), if_top_url, unless_top_url, ..CbTrigger::default() },
     };
     if !rule.is_ascii() {
-        return Err(Unconvertible::RuleContainsNonAscii);
+        return Err(OwnLoad::Unwritable(Unconvertible::RuleContainsNonAscii));
     }
-    Ok(Some(rule))
+    Ok(rule)
 }
 ```
 
@@ -2828,8 +2865,10 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         if !v.mask.contains(M::FIRST_PARTY) {
             return Err(Unconvertible::GenericHideThirdParty);
         }
-        if let Some(rule) = on_its_pages(v)? {
-            return Ok(vec![rule]);
+        match on_its_pages(v) {
+            Ok(rule) => return Ok(vec![rule]),
+            Err(OwnLoad::Unwritable(e)) => return Err(e),
+            Err(OwnLoad::ToOrCase | OwnLoad::SitesAndPattern) => (),
         }
         let rule = |url_filter| CbRule {
             action: action.clone(),
