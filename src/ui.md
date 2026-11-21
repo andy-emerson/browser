@@ -1836,9 +1836,10 @@ its host, so that it doesn't read as a page with nothing loaded (D90);
 "Empty" for any other page with no host; or "Terminal") and whether it
 has a running view, which only main knows (`running`). A launcher is
 titled "New", the name of the button that opened it and of its page, and
-its detail says what kind of thing it is, "Launcher", as "Terminal" and
-"Local file" do (D90; M5's Q17, the Human's provisional default). Both
-follow its kind, not its page's title.
+its detail, the second line, where a web page shows its host, says what
+kind of thing it is, "Launcher", as "Terminal" and "Local file" do (D90;
+M5's Q17, as the Human ruled it). Both follow its kind, not its page's
+title.
 
 ```rust
 impl Ui {
