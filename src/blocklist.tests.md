@@ -84,7 +84,11 @@ These copies of the expressions' shape (`top_expressions`, and `top`
 below) say only what ours writes; whether that shape matches the right
 pages is tested apart, on addresses, by "What the expressions match".
 `expected` reads rules written as Brave writes them (the reference, or a
-test's own) and rewrites their sites so.
+test's own) and rewrites their sites so. A second difference runs through
+them all too: Brave writes `$xmlhttprequest` as WebKit's `raw` (fetches,
+WebSockets, beacons and pings together), and ours as `fetch` (see "Types
+Brave writes no name for"); `brave_fetch` renames each `raw`, and gives
+how many it renamed.
 
 ```rust
 fn top_expressions(name: &str) -> Vec<Value> {
@@ -128,10 +132,25 @@ fn as_top_sites(mut rule: Value) -> Option<Value> {
 }
 
 fn expected(rules: &str) -> Value {
-    match normalized(serde_json::from_str(rules).expect("expected rules are JSON")) {
+    let mut v: Value = serde_json::from_str(rules).expect("expected rules are JSON");
+    brave_fetch(&mut v);
+    match normalized(v) {
         Value::Array(a) => Value::Array(a.into_iter().filter_map(as_top_sites).collect()),
         other => other,
     }
+}
+
+fn brave_fetch(rules: &mut Value) -> usize {
+    let mut renamed = 0;
+    for rule in rules.as_array_mut().into_iter().flatten() {
+        if let Some(Value::Array(types)) = rule["trigger"].get_mut("resource-type") {
+            for t in types.iter_mut().filter(|t| *t == "raw") {
+                *t = Value::String("fetch".into());
+                renamed += 1;
+            }
+        }
+    }
+    renamed
 }
 ```
 
@@ -264,7 +283,11 @@ Brave's converter writes no type for `$ping` (`$beacon`), `$other`,
 filter with only those. WebKit names all but `$object` (WebKitGTK 2.52.6
 and Safari 16.0's `readResourceType`): `$ping` is its `other` (Other, Ping
 and CSP reports; a `sendBeacon` is typed Other in both, the audit's L2),
-and so is `$other`, and `$websocket` is its `websocket`.
+and so is `$other`, and `$websocket` is its `websocket`. `$xmlhttprequest`
+(`$xhr`) is its `fetch` (an XHR or a `fetch()`, typed Fetch in both),
+where Brave writes `raw` (Fetch, WebSocket, Other and Ping together), too
+broad: the rename runs through all of Brave's rules, so `expected` makes it
+to the reference.
 Ours writes those names, and so a negated type's "every other type"
 (`$~stylesheet`) includes them too. `$~document` is every type but the
 page itself (Brave refuses it): its types written out, frames among them
@@ -288,21 +311,23 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$ping", vec![typed(ads, r#""other""#)]),
         ("||ads.example^$beacon", vec![typed(ads, r#""other""#)]),
         ("||ads.example^$ping,image", vec![typed(ads, r#""image","other""#)]),
+        ("||ads.example^$xhr", vec![typed(ads, r#""fetch""#)]),
+        ("||ads.example^$xmlhttprequest,script", vec![typed(ads, r#""fetch","script""#)]),
         ("||ads.example^$websocket", vec![typed(ads, r#""websocket""#)]),
         ("||ads.example^$websocket,script", vec![typed(ads, r#""script","websocket""#)]),
-        ("-ad-manager/$~stylesheet", vec![typed("-ad-manager/", r#""font","image","media","other","raw","script","websocket""#), frames_3p("-ad-manager/")]),
-        ("-banner-$~script,~image", vec![typed("-banner-", r#""font","media","other","raw","style-sheet","websocket""#), frames_3p("-banner-")]),
-        ("||ads.example^$image,~script", vec![typed(ads, r#""font","image","media","other","raw","style-sheet","websocket""#), frames_3p(ads)]),
-        ("||ads.example^$~websocket", vec![typed(ads, r#""font","image","media","other","raw","script","style-sheet""#), frames_3p(ads)]),
+        ("-ad-manager/$~stylesheet", vec![typed("-ad-manager/", r#""fetch","font","image","media","other","script","websocket""#), frames_3p("-ad-manager/")]),
+        ("-banner-$~script,~image", vec![typed("-banner-", r#""fetch","font","media","other","style-sheet","websocket""#), frames_3p("-banner-")]),
+        ("||ads.example^$image,~script", vec![typed(ads, r#""fetch","font","image","media","other","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~websocket", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet""#), frames_3p(ads)]),
         ("||ads.example^$other", vec![typed(ads, r#""other""#)]),
         ("||ads.example^$other,image", vec![typed(ads, r#""image","other""#)]),
-        ("||ads.example^$~ping", vec![typed(ads, r#""font","image","media","other","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
-        ("||ads.example^$~ping,~other", vec![typed(ads, r#""font","image","media","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
-        ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""font","image","media","other","raw","script","style-sheet","websocket""#)]),
-        ("||ads.example^$~document", vec![typed(ads, r#""font","image","media","other","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~ping", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~ping,~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","websocket""#)]),
+        ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","websocket""#), frames_3p(ads)]),
         (
             "||ads.example^$~doc,third-party",
-            vec![format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{ads}","resource-type":["document","font","image","media","other","raw","script","style-sheet","websocket"],"load-type":["third-party"]}}}}"#)],
+            vec![format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{ads}","resource-type":["document","fetch","font","image","media","other","script","style-sheet","websocket"],"load-type":["third-party"]}}}}"#)],
         ),
     ] {
         let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
@@ -2019,8 +2044,11 @@ filters with an "only on" site name WebKit can't read, which ours skips
 `unless-domain` (D134). `readable_by_webkit` and `trim_exceptions` do that
 to Brave's rules, and `brave_separators` writes each literal caret in
 Brave's expressions as the separator class ours writes (D146).
-`brave_unhide` folds Brave's rules for hiding exceptions (`#@#`) into the
-hiding they undo, as ours does. `brave_hiding` moves Brave's element
+`brave_fetch` renames Brave's `raw` as `fetch`, as ours writes
+`$xmlhttprequest` (Brave writes `raw` for nothing else, so the comparison
+below checks that each renamed rule is ours). `brave_unhide` folds Brave's
+rules for hiding exceptions (`#@#`) into the hiding they undo, as ours
+does. `brave_hiding` moves Brave's element
 hiding to after its first-party document exception, where ours is (M5: before it, the hiding did nothing
 on a page's own load). `brave_documents` moves each of Brave's blocks for the page itself (an
 empty type list, `$document`) to the end, after the first-party document
@@ -2926,6 +2954,15 @@ fn the_current_lists_convert_as_brave_does() {
             Value::Array(a) => a,
             other => panic!("Brave's rules for {name} aren't a list: {other}"),
         };
+        let renamed = {
+            let mut all = Value::Array(std::mem::take(&mut brave));
+            let renamed = brave_fetch(&mut all);
+            brave = match normalized(all) {
+                Value::Array(a) => a,
+                _ => vec![],
+            };
+            renamed
+        };
         let unhides = brave_unhide(&text.unhides, &mut brave);
         assert_eq!(unhides, (text.unhides.len(), text.under_a_site), "{name}: Brave's rules for hiding exceptions taken out, and its rules with a name that has an exception under it (left), aren't the list's hiding exceptions and such filters (right)");
         let (brave, dropped): (Vec<Value>, Vec<Value>) = brave.into_iter().partition(readable_by_webkit);
@@ -3001,8 +3038,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules)",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules); {} of Brave's raw renamed fetch",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents, renamed);
     }
 }
 ```

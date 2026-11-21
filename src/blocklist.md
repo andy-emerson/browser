@@ -151,6 +151,11 @@ What we changed, and why:
   hides it on every other site where none does (the other 35). Here it has
   no rule: its sites are taken out of the hiding filters of its selector,
   in every list given; see `cosmetic_rule`.
+- **`$xmlhttprequest` is WebKit's `fetch`** (the converter-skips audit,
+  part B). Brave writes it as `raw`, which also covers WebSockets, beacons
+  and pings (95 of EasyList's filters and 167 of EasyPrivacy's, 20 Nov
+  2026); WebKitGTK 2.52 and Safari 16.0 both have `fetch`, exactly XHR and
+  `fetch()`; see `CbResourceType`.
 - **`$~document` is every type but the page** (the converter-skips
   audit, part B). Brave refuses it (1 filter of EasyPrivacy, 20 Nov 2026);
   here its types are written out; see `resource_types`.
@@ -1970,9 +1975,8 @@ pub enum CbLoadType {
 }
 ```
 
-The resource types a filter converts to (WebKit's `raw` is any untyped
-load, such as a fetch; a frame is a `document`, and so is the page
-itself). They are declared in
+The resource types a filter converts to (a frame is a `document`, and so
+is the page itself). They are declared in
 alphabetical order of their names, which is the order a sorted set keeps
 them in, so every rule's `resource-type` array is sorted. `popup` is a
 window a page opens with `window.open`, checked before WebKit asks for
@@ -1983,21 +1987,27 @@ one: a `["popup"]` block doesn't stop it (reproduced in Q6's review).
 and an `<a ping>` are typed so in both (`toResourceType`: Beacon and Ping
 are Other), so `$ping` (`$beacon`) is `other`, as are favicons and
 manifests (the converter-skips audit, part B; Brave writes no type for
-it), and `$other` is `other` too. `websocket` is a WebSocket's handshake, `$websocket` (in both
-versions; Brave writes no type for it either). WebKit's `svg-document`
-isn't produced by any filter.
+it), and `$other` is `other` too. `websocket` is a WebSocket's
+handshake, `$websocket` (in both versions; Brave writes no type for it
+either). `fetch` is an XHR or a `fetch()` (in both: `toResourceType` gives
+Fetch for a raw load made by XHR or Fetch), `$xmlhttprequest`; Brave writes
+`raw`, which is Fetch, WebSocket, Other and Ping together, so an `$xhr`
+filter blocked the pattern's WebSockets, beacons and pings too (the
+converter-skips audit, part B; its L1 probe: `fetch` blocked a `fetch()`
+and an XHR). WebKit's `svg-document` and `raw` aren't produced by any
+filter.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CbResourceType {
     Document,
+    Fetch,
     Font,
     Image,
     Media,
     Other,
     Popup,
-    Raw,
     Script,
     StyleSheet,
     Websocket,
@@ -2450,7 +2460,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
         (M::FROM_STYLESHEET, Some(CbResourceType::StyleSheet)),
         (M::FROM_SUBDOCUMENT, Some(CbResourceType::Document)),
         (M::FROM_WEBSOCKET, Some(CbResourceType::Websocket)),
-        (M::FROM_XMLHTTPREQUEST, Some(CbResourceType::Raw)),
+        (M::FROM_XMLHTTPREQUEST, Some(CbResourceType::Fetch)),
         (M::FROM_FONT, Some(CbResourceType::Font)),
         (M::FROM_POPUP, Some(CbResourceType::Popup)),
     ] {
