@@ -294,7 +294,7 @@ Ours writes those names, and so a negated type's "every other type"
 `$ping` or `$other`: WebKit's `other` is both, so it can't be one without
 the other, and a rule for it would block what the filter leaves alone
 (EasyPrivacy's `||yandex.*/clck/$~ping` would block the pings), so the
-type list leaves it out (D120: a filter is never widened). `$~document` is every type but the
+type list leaves it out (D134: a filter is never widened). `$~document` is every type but the
 page itself (Brave refuses it): its types written out, WebKit's
 `svg-document` (an SVG file loaded as a resource, as by `<use href>`) and
 frames among them

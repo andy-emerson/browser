@@ -166,7 +166,10 @@ What we changed, and why:
   uBlock Origin, which the lists are written for: with a type named, the
   negated ones only take away from it. Brave's parser widens any filter
   with a negated type to every type but the negated ones, so it blocked
-  scripts, frames and the rest. Here a named type keeps the filter to the
+  frames, stylesheets and every other type but scripts. Adblock Plus
+  reads the options in order, so there `$~script,image` is every type but
+  scripts; here order is ignored, as uBlock Origin is understood to read
+  them (unchecked). Here a named type keeps the filter to the
   types named, less those negated (none of the 135 filters with a negated
   type in either list of 20 Nov 2026 names one beside it, nor in those of
   15 Nov); see `with_pattern`.
@@ -2530,13 +2533,13 @@ types written out, frames among them, since no `resource-type` would be
 the page too, and WebKit's `svg-document` among them (no option names it).
 Beside a type it names (`$image,~document`), `$~document` adds nothing:
 the filter is for the types named, and `svg-document` would widen it
-(D120).
+(a filter is never widened, D134).
 `$ping` and `$other` are `other` and `$websocket` is `websocket` (see
 `CbResourceType`). So a filter that negates either (`$~ping`, `$~other`)
 leaves `other` out of its types: WebKit's `other` holds both, and a rule
 for it would block what the filter excludes (EasyPrivacy's
 `||yandex.*/clck/$~ping`: its pings), and a filter is never widened
-(D120); one left with no type is refused (`$ping,~other`: pings, which
+(D134); one left with no type is refused (`$ping,~other`: pings, which
 WebKit's `other` can't hold without the rest). A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
 names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
