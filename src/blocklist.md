@@ -36,8 +36,8 @@ and one malformed list line crashes its conversion.
 - **Built as Brave's crate is built without its default features**, with
   `content-blocking` on, as the probe that showed the crash built it: CSS
   selectors aren't validated, and full regular-expression filters (`/.../`)
-  aren't parsed. With the feature on, the conversion refuses them instead,
-  so they are skipped either way.
+  aren't parsed. With the feature on, Brave's conversion refuses them
+  instead, so Brave skips them either way; ours rewrites them (below).
 
 What we changed, and why:
 
@@ -68,8 +68,8 @@ What we changed, and why:
   arguments (a scriptlet is never converted), and no rule fields or types
   that no filter converts to. Where Brave parsed something only for the
   conversion to refuse it (an action, a scriptlet, and the network options
-  `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`,
-  `$generichide` and `$ghide`), the parser refuses it instead. Where Brave
+  `$redirect`, `$rewrite`, `$redirect-rule`, `$csp` and `$removeparam`),
+  the parser refuses it instead. Where Brave
   unwrapped a search that can't fail, the code returns an error instead.
 - **A second crash** (Brave's `url_filter`, its `unreachable!("Invalid
   scheme information")`), found in review. Parsing can leave a filter with
@@ -99,24 +99,24 @@ What we changed, and why:
   and one such
   line makes WebKit refuse the whole set, switching blocking off. Here that
   filter is unconvertible (`SiteNameWebKitCantRead`), except for an
-  exception name (`~name`, which becomes `unless-domain`): that name is
-  dropped and the filter kept (D134), with no `unless-domain` if none is
-  left. Such a name can't be a real host name, so Brave's own engine would
+  exception name (`~name`, which Brave writes in `unless-domain`, ours in
+  `unless-top-url`): that name is dropped and the filter kept (D134), with
+  no exceptions if none is left. Such a name can't be a real host name, so Brave's own engine would
   never match it to a page either: dropping it gives what Brave's engine
   does. (WebKit itself reads some such names as patterns that do match
   real hosts, `*a(b)c.com` matching `abc.com`; `[` names it never
   matches.) So EasyPrivacy's `||0.0.0.0^` and `||[::]^` filters convert
   without `~[::1]` and `~[::]`. A filter left with nothing usable once they
   are dropped is still refused. A `#@#` filter has no `~` names (the parser
-  refuses `~name#@#` as a double negation); its own names still refuse
-  it.
+  refuses `~name#@#` as a double negation); a name of its own that WebKit
+  can't read excepts nothing (it can't be a real host).
 - **A site name IDNA refuses is one that can't be written** (CA-P3 of the
   M4 review, ruled B). It is treated as one WebKit can't read, above: an
-  "only on" name (or a `#@#` filter's) refuses the filter, an exception
-  name is dropped. Brave drops it from a cosmetic filter, which widens the
-  filter (`xn--zz.example##.ad` hides `.ad` on every site, and so does the
-  un-hide `xn--zz.example#@#.ad`), and panics on one in a network filter
-  (the crash above). None of today's lists has one.
+  "only on" name refuses the filter, an exception name is dropped, and a
+  `#@#` filter's excepts nothing. Brave drops it from a cosmetic filter,
+  which widens the filter (`xn--zz.example##.ad` hides `.ad` on every
+  site, and so does the un-hide `xn--zz.example#@#.ad`), and panics on one
+  in a network filter (the crash above). None of today's lists has one.
 - **A filter for the page itself blocks the page** (D156). `$document`
   means the page: `||host^$document` keeps the user off that site. Brave
   writes it with an empty type list, which WebKit reads as every type, and
@@ -144,6 +144,57 @@ What we changed, and why:
   `resource_types`. A negated `$~popup` refuses the filter. A pop-up
   filter's sites (`$popup,domain=`) are the opener's: the top page, as
   every filter's sites are (below).
+- **A hiding exception undoes the hiding it names** (the converter-skips
+  audit, part B). Brave writes `site#@#selector` as a hiding rule of its
+  own, "hide everywhere but on site", which does nothing where a generic
+  filter hides that selector (305 of EasyList's 340 on 20 Nov 2026) and
+  hides it on every other site where none does (the other 35). Here it has
+  no rule: its sites are taken out of the hiding filters of its selector,
+  in every list given; see `cosmetic_rule`.
+- **`$match-case` and `$to=`** (the converter-skips audit, part B; none
+  in today's lists). Brave refuses both. Here `$match-case` sets WebKit's
+  `url-filter-is-case-sensitive` and keeps the pattern's case, and
+  `$to=name` writes the request's host into the rule's expression; see
+  `to_filters`.
+- **`$xmlhttprequest` is WebKit's `fetch`** (the converter-skips audit,
+  part B). Brave writes it as `raw`, which also covers WebSockets, beacons
+  and pings (95 of EasyList's filters and 167 of EasyPrivacy's, 20 Nov
+  2026); WebKitGTK 2.52 and Safari 16.0 both have `fetch`, exactly XHR and
+  `fetch()`; see `CbResourceType`.
+- **A named type less a negated one is the named type** (round 3 of
+  part B's review). `$image,~script` is images in Adblock Plus and
+  uBlock Origin, which the lists are written for: with a type named, the
+  negated ones only take away from it. Brave's parser widens any filter
+  with a negated type to every type but the negated ones, so it blocked
+  frames, stylesheets and every other type but scripts. Adblock Plus
+  reads the options in order, so there `$~script,image` is every type but
+  scripts; here order is ignored, as uBlock Origin is understood to read
+  them (unchecked). Here a named type keeps the filter to the
+  types named, less those negated (none of the 135 filters with a negated
+  type in either list of 20 Nov 2026 names one beside it, nor in those of
+  15 Nov); see `with_pattern`.
+- **`$~document` is every type but the page** (the converter-skips
+  audit, part B). Brave refuses it (1 filter of EasyPrivacy, 20 Nov 2026);
+  here its types are written out; see `resource_types`.
+- **An important block isn't undone by an exception** (the converter-skips
+  audit, part B). Brave converts `$important` as if absent, so an exception
+  matching the same load undid the block (4 such filters convert, in
+  EasyPrivacy of 20 Nov 2026). Here the important blocks come after the
+  exceptions; see `convert`.
+- **A full regular expression is rewritten into WebKit's subset** (the
+  converter-skips audit, part B). Brave refuses every `/.../` filter (30 in
+  today's lists, 4 of them for pop-ups). Here it is rewritten, as one or
+  more expressions, when it can be: 21 of the 30, to 136 rules; the nine
+  with `.{100,}` (100 `.` in a row once written out) are refused, as
+  WebKit takes over a minute to compile each. See "Full regular
+  expressions".
+- **Types Brave writes no name for** (the converter-skips audit, part B).
+  Brave's converter drops `$ping` (`$beacon`), `$other` and `$websocket`
+  beside other types, and refuses a filter with only those (of 20 Nov
+  2026, EasyList has one with only `$ping` and one with only `$websocket`,
+  EasyPrivacy 56 and 4, and `$other` is beside other types in 2 and 3);
+  WebKit names them `other`, `other` and `websocket`; see `CbResourceType`
+  and `resource_types`.
 - **A filter's sites are the top page's host** (Q46). Brave writes a
   filter's sites (`$domain=`, `site##`) as `if-domain` and
   `unless-domain`, which WebKit matches against a `scheme://name` written
@@ -152,10 +203,14 @@ What we changed, and why:
   blocks, by naming it in its own address. Here they are conditions on
   the top page's host (`if-top-url`, `unless-top-url`), as Q6 first wrote
   them for pop-ups; a hiding filter's site includes its subdomains, as the
-  list means it (Brave wrote the exact host); an entity or empty name,
-  which WebKit's reading matched nothing for, is dropped from the names as
-  written, and refuses a filter left with none, or with an entity among its
-  exceptions; see `top_sites`.
+  list means it (Brave wrote the exact host). An entity (`google.*`), which
+  Brave drops or refuses in a hiding filter and writes as a name WebKit
+  matches nothing for in a network filter, is written as its name
+  followed by at least one more label, among either kind of name.
+  A name that can't be a host (the empty name, or one with a `*` that isn't
+  an entity's) is dropped from the names as written, and refuses a filter
+  left with none; among the exceptions the empty name is dropped and one
+  with such a `*` refuses the filter; see `top_sites`.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -174,6 +229,11 @@ What we changed, and why:
 - **A filter with a NUL is skipped** (D129). WebKit cuts a pattern off at
   a NUL (U+0000) and refuses the whole rule set; Brave writes the NUL into
   the rule. Here a line with a NUL anywhere is skipped; see `parse_filter`.
+- **A page's generic hiding can be switched off** (the converter-skips
+  audit, part B). Brave refuses `@@||site^$generichide` (and `$ghide`),
+  167 filters of EasyList on 20 Nov 2026. Here it is an exception for the
+  site's own page loads, after the generic hiding and before the site's
+  own; see `convert` and `network_rules`, and the limit below.
 - **Limits, stated** (M5's review, left for the Human to rule):
   - a page exception (`@@||site^$document`) undoes the rules on its
     page's own load only. WebKit adds a list's hiding again on each later
@@ -182,9 +242,11 @@ What we changed, and why:
     doesn't undo the blocks of the page's own requests, which in the
     list's syntax it does (probed, WebKitGTK 2.52.6: hiding back after the
     page's first image; a listed script on the excepted page blocked);
-  - `$generichide` (and `$ghide`) exceptions are refused, as Brave refuses
-    them, though WebKit could express them by order (the converter-skips
-    audit, part B).
+  - a `$generichide` exception has the same limit, for the same reason:
+    the generic hiding is off on its page's own load, and comes back with
+    the page's first other load (probed, WebKitGTK 2.52.6). Rules that
+    matched every load of the page would undo the blocks too, as long as
+    the hiding and the blocks are one rule set.
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -211,7 +273,7 @@ IDNA.
 // src/blocklist.md, "Where this comes from", says what and why.
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 ```
 
@@ -223,7 +285,10 @@ filter, or a filter WebKit's rules can't express, is skipped (Brave's
 `FilterSet::into_content_blocking`).
 
 A `$badfilter` filter cancels every filter that is the same apart from the
-`$badfilter`, and is never converted itself.
+`$badfilter`, and is never converted itself. A hiding exception (`#@#`) is
+never converted itself either: it takes its sites out of the hiding
+filters of its selector, in every list (`hiding_exceptions`,
+`cosmetic_rule`).
 
 WebKit applies the rules in order, and an `ignore-previous-rules` rule (an
 exception, `@@`) undoes only the rules before it. So each exception goes
@@ -231,7 +296,11 @@ after what it undoes. The rules come in this order, each group in list
 order:
 
 1. the blocking network rules;
-2. the exceptions;
+2. the exceptions, then the blocks marked `$important`, which the
+   exceptions then can't undo (the converter-skips audit, part B: WebKit's
+   rules have no priority, only order; probed with WebKitGTK 2.52.6, the
+   audit's L1, a block, then an exception, then the same block, blocked);
+   Brave converts them as if the option were absent;
 3. the first-party document exception, when any network filter converts
    (`ignore_previous_fp_documents`): by default a list's filters don't
    block the page the user goes to, only what it loads, and WebKit's rules
@@ -245,7 +314,11 @@ order:
    so a page hid nothing on its own load, only once it loaded something
    else (M5, probed below). After the exceptions of 2 too, so that a
    network exception matching the page's own load (`@@||site^$subdocument`)
-   doesn't undo it: in the list's syntax only a page exception does;
+   doesn't undo it: in the list's syntax only a page exception does. The
+   generic hiding (no names as written) comes first, then the `$generichide`
+   exceptions, which undo it on their pages' loads, then the hiding for
+   named sites, which they leave (the converter-skips audit, part B; see
+   `network_rules`);
 5. the page blocks: a filter for the page itself (`$document`,
    `for_page`) is the one kind that does block the page the user goes to
    (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
@@ -258,6 +331,8 @@ order:
    (Q5: an exception goes after what it undoes). A pop-up block that isn't
    a page block (`$popup`) is among the blocking rules of 1: the
    first-party document exception is for documents, so it can't undo it.
+   A page or pop-up block marked `$important` comes last, after the
+   exceptions of 6 (none in today's lists).
    A pop-up exception after a `$document,popup` block undoes only its
    pop-up half: the window opens, and its page is still blocked by the
    document half, as the list says (the exception names pop-ups, not the
@@ -305,6 +380,9 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     let mut other_rules = vec![];
     let mut page_blocks = vec![];
     let mut page_exceptions = vec![];
+    let mut generic_hide_exceptions = vec![];
+    let mut important_blocks = vec![];
+    let mut important_page_blocks = vec![];
     let mut any_network_used = false;
 
     for filter in &network_filters {
@@ -313,8 +391,20 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         }
         if let Ok(rules) = network_rules(filter) {
             any_network_used = true;
+            if filter.mask.contains(NetworkFilterMask::GENERIC_HIDE) {
+                generic_hide_exceptions.extend(rules);
+                continue;
+            }
             for cb_rule in rules {
                 let exception = cb_rule.action.typ == CbType::IgnorePreviousRules;
+                if !exception && filter.mask.contains(NetworkFilterMask::IS_IMPORTANT) {
+                    if for_page(filter) || for_popups(&cb_rule) {
+                        important_page_blocks.push(cb_rule);
+                    } else {
+                        important_blocks.push(cb_rule);
+                    }
+                    continue;
+                }
                 match (exception, for_page(filter) || (exception && (undoes_pages(filter) || for_popups(&cb_rule)))) {
                     (true, false) => ignore_previous_rules.push(cb_rule),
                     (false, false) => other_rules.push(cb_rule),
@@ -326,19 +416,30 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     }
 
     other_rules.extend(ignore_previous_rules);
+    other_rules.extend(important_blocks);
 
     if any_network_used {
         other_rules.push(ignore_previous_fp_documents());
     }
 
-    for filter in &cosmetic_filters {
-        if let Ok(cb_rule) = cosmetic_rule(filter) {
-            other_rules.push(cb_rule);
+    let excepted = hiding_exceptions(&cosmetic_filters);
+    let mut site_hiding = vec![];
+    for filter in cosmetic_filters.iter().filter(|f| !f.unhide) {
+        let names = excepted.get(filter.selector).map_or(&[][..], Vec::as_slice);
+        if let Ok(cb_rule) = cosmetic_rule(filter, names) {
+            if cb_rule.trigger.if_top_url.is_some() {
+                site_hiding.push(cb_rule);
+            } else {
+                other_rules.push(cb_rule);
+            }
         }
     }
+    other_rules.extend(generic_hide_exceptions);
+    other_rules.extend(site_hiding);
 
     other_rules.extend(page_blocks);
     other_rules.extend(page_exceptions);
+    other_rules.extend(important_page_blocks);
     other_rules
 }
 ```
@@ -432,11 +533,14 @@ is left of it is one `bool`.
 
 The mask holds the kinds of request a filter applies to (`FROM_*` types),
 its schemes, its party, its HTTP methods, and the kind of pattern it is.
-`FROM_NETWORK_TYPES` is every type a negated type implies; `FROM_ALL_TYPES`
+`FROM_NETWORK_TYPES` is every type a filter that names none is for;
+`FROM_ALL_TYPES`
 adds the top-level document and the pop-up (`FROM_POPUP`, ours: Brave has
 no such bit), which only an explicit option, or a plain `||host^` filter,
-blocks. Brave's `IS_COMPLETE_REGEX` and `MATCH_CASE` are
-left out: without full regular expressions neither survives parsing.
+blocks. `GENERIC_HIDE` (ours) marks a `$generichide` exception, so that a
+`$badfilter` of one cancels only it, and `MATCH_CASE` (Brave's) a
+filter matched with its case. Brave's `IS_COMPLETE_REGEX` is left out: a
+full regular expression is kept as its rewritten expressions.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -455,6 +559,8 @@ impl NetworkFilterMask {
     const FROM_XMLHTTPREQUEST: Self = Self(1 << 9);
     const FROM_FONT: Self = Self(1 << 10);
     const FROM_POPUP: Self = Self(1 << 14);
+    const GENERIC_HIDE: Self = Self(1 << 15);
+    const MATCH_CASE: Self = Self(1 << 23);
     const FROM_HTTP: Self = Self(1 << 11);
     const FROM_HTTPS: Self = Self(1 << 12);
     const IS_IMPORTANT: Self = Self(1 << 13);
@@ -586,16 +692,22 @@ enum NetworkFilterError {
     NegatedImportant,
     NegatedOptionMatchCase,
     NegatedTag,
-    NegatedDocument,
     NegatedPopup,
     NegatedAll,
-    // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`,
-    // `$generichide`, `$ghide`: no WebKit rule can do what they do.
+    // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`:
+    // WebKit's `redirect` and `modify-headers` actions parse, but run only
+    // for a rule list granted active actions
+    // (`activeContentRuleListActionPatterns`, which only Safari's
+    // web-extension SPI sets; WebKitGTK has no API for it: probed, a
+    // redirect and a response CSP had no effect). And a negated
+    // `$generichide`, which means nothing.
     NeverConverted,
+    // `$generichide` (`$ghide`) that isn't an exception, or names a type:
+    // it means nothing.
+    GenericHideMisused,
     UnrecognisedOption,
     FullRegexUnsupported,
     PunycodeError,
-    MatchCaseWithoutFullRegex,
     NoSupportedDomains,
 }
 ```
@@ -701,14 +813,16 @@ enum HttpMethod {
 
 enum NetworkFilterOption<'a> {
     Domain(Vec<(bool, &'a str)>),
-    To,
+    To(Vec<(bool, &'a str)>),
     Badfilter,
     Important,
     MatchCase,
     ThirdParty(bool),
     FirstParty(bool),
     Tag,
+    GenericHide,
     Document,
+    NotDocument,
     Popup,
     Image(bool),
     Media(bool),
@@ -754,12 +868,15 @@ negated with `~` (Brave's `parse_filter_options`). Several names are
 aliases, as in uBlock Origin. An option that is unknown, or negated where
 negation means nothing, refuses the whole filter. So does an option that
 changes a response rather than blocks it (`$redirect`, `$rewrite`,
-`$redirect-rule`, `$csp`, `$removeparam`) or that undoes element hiding
-on a page (`$generichide`, `$ghide`): WebKit's rules can't do either, and
-Brave parsed them only for its conversion to refuse them. Their
-`$badfilter` forms are refused with them, which changes nothing: Brave's
-identity for each carried a bit no convertible filter has, so it never
-cancelled one that converts.
+`$redirect-rule`, `$csp`, `$removeparam`): WebKitGTK can't apply them
+(see `NeverConverted`: the actions parse and match, and WebKit declines to
+run them for a list the embedder hasn't granted active actions, which
+WebKitGTK can't grant; the converter-skips audit's L1 and C1 probes), and
+Brave parsed them only for its conversion to refuse them. Their `$badfilter` forms are refused with
+them, which changes nothing: Brave's identity for each carried a bit no
+convertible filter has, so it never cancelled one that converts.
+`$generichide` (`$ghide`), which Brave refused too, is ours (the
+converter-skips audit, part B): see `network_rules`.
 
 ```rust
 fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>>, NetworkFilterError> {
@@ -773,10 +890,7 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
 
         result.push(match (option, negation) {
             ("domain", _) | ("from", _) => NetworkFilterOption::Domain(parse_pipe_delimited_domains(value)?),
-            ("to", _) => {
-                parse_pipe_delimited_domains(value)?;
-                NetworkFilterOption::To
-            }
+            ("to", _) => NetworkFilterOption::To(parse_pipe_delimited_domains(value)?),
             ("badfilter", true) => return Err(NetworkFilterError::NegatedBadFilter),
             ("badfilter", false) => NetworkFilterOption::Badfilter,
             ("important", true) => return Err(NetworkFilterError::NegatedImportant),
@@ -787,10 +901,12 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
             ("first-party", negated) | ("1p", negated) => NetworkFilterOption::FirstParty(!negated),
             ("tag", true) => return Err(NetworkFilterError::NegatedTag),
             ("tag", false) => NetworkFilterOption::Tag,
-            ("redirect" | "rewrite" | "redirect-rule" | "csp" | "removeparam" | "generichide" | "ghide", _) => {
+            ("redirect" | "rewrite" | "redirect-rule" | "csp" | "removeparam", _)
+            | ("generichide" | "ghide", true) => {
                 return Err(NetworkFilterError::NeverConverted);
             }
-            ("document", true) | ("doc", true) => return Err(NetworkFilterError::NegatedDocument),
+            ("generichide" | "ghide", false) => NetworkFilterOption::GenericHide,
+            ("document", true) | ("doc", true) => NetworkFilterOption::NotDocument,
             ("document", false) | ("doc", false) => NetworkFilterOption::Document,
             ("popup", true) => return Err(NetworkFilterError::NegatedPopup),
             ("popup", false) => NetworkFilterOption::Popup,
@@ -818,6 +934,12 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
 
 `$method=` takes `|`-separated HTTP methods, each possibly negated. Methods
 other than GET, HEAD and POST are ignored, and none left refuses the filter.
+The method itself isn't written into the rule, so the filter applies to
+every method: WebKitGTK 2.52's `request-method` matches the method of the
+page's own navigation, not the request's (the audit's L3: `"get"` blocked
+a POST `fetch()`), and Safari 16.0 has none. Whether to keep it so, or skip
+such a filter, is the Human's to rule (one filter in EasyPrivacy of 20 Nov
+2026).
 
 ```rust
 fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterError> {
@@ -851,10 +973,17 @@ fn parse_methods(value: &str) -> Result<Vec<(bool, HttpMethod)>, NetworkFilterEr
 A parsed network filter: its mask, whether it is a `$badfilter`, the part
 of its pattern after any hostname (`filter`), the hostname of a `||`
 filter, written as punycode, the pages it applies or doesn't apply on
-(`$domain=`), whether it has `$to=` (which isn't converted), the line
-it was parsed from, which the conversion reads again, and whether its
+(`$domain=`), the sites of its `$to=` (the request's host: see
+`to_filters`), the line
+it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
-`undoes_pages`).
+`undoes_pages`), whether they negate documents (`$~document`, ours: for
+the filter's identity), whether `$~document` is its only kind of type,
+every type but the page (no type named beside it; ours: see
+`resource_types`), whether they negate a kind WebKit's `other` type holds
+(`$~ping`, `$~other`, ours: see `resource_types`), and, for a full regular expression (`/.../`), the
+expressions it is rewritten as (ours: see `regex_expressions`; its
+`filter` is then the expression as written, for its identity).
 
 Brave keeps the domains as sorted hashes; here they are the domains
 themselves, sorted and without repeats, which compare the same way.
@@ -866,15 +995,20 @@ struct NetworkFilter<'a> {
     filter: Option<Cow<'a, str>>,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
-    has_to_option: bool,
+    opt_to: Option<Vec<(bool, &'a str)>>,
     hostname: Option<Cow<'a, str>>,
     raw_line: &'a str,
     names_documents: bool,
+    negates_document: bool,
+    every_type_but_page: bool,
+    negates_other: bool,
+    regex: Option<Vec<String>>,
 }
 ```
 
 What a filter is, apart from whether it is a `$badfilter` (Brave's
-`get_id`, which hashes the same parts, with the features mask less
+`get_id`, which hashes the same parts, and, ours, whether it negates
+documents, which Brave's mask doesn't keep, with the features mask less
 `$badfilter`, which here is always empty, and the value of a response
 option, which here never parses). A `$badfilter` cancels the filters with
 its identity, itself among them.
@@ -883,6 +1017,8 @@ its identity, itself among them.
 #[derive(PartialEq, Eq, Hash)]
 struct FilterId<'a> {
     mask: NetworkFilterMask,
+    negates_document: bool,
+    opt_to: Option<Vec<(bool, &'a str)>>,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
     filter: Option<Cow<'a, str>>,
@@ -893,6 +1029,8 @@ impl<'a> NetworkFilter<'a> {
     fn get_id(&self) -> FilterId<'a> {
         FilterId {
             mask: self.mask,
+            negates_document: self.negates_document,
+            opt_to: self.opt_to.clone(),
             opt_domains: self.opt_domains.clone(),
             opt_not_domains: self.opt_not_domains.clone(),
             filter: self.filter.clone(),
@@ -985,9 +1123,9 @@ impl<'a> NetworkFilter<'a> {
 
 What the options say, gathered: the mask so far and whether it is a
 `$badfilter`, the content types and methods named positively and
-negatively, which are applied once all are read, the domains, and whether
-`$match-case` was given, which without full regular expressions refuses
-the filter.
+negatively, which are applied once all are read, the domains, the
+`$to=` names, and whether `$match-case` was given (the pattern then keeps
+its case, below).
 
 ```rust
 struct ParsedOptions<'a> {
@@ -999,7 +1137,7 @@ struct ParsedOptions<'a> {
     method_mask_negative: NetworkFilterMask,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
-    has_to_option: bool,
+    opt_to: Option<Vec<(bool, &'a str)>>,
     match_case: bool,
 }
 ```
@@ -1021,7 +1159,7 @@ impl Default for ParsedOptions<'_> {
             method_mask_negative: NetworkFilterMask::NONE,
             opt_domains: None,
             opt_not_domains: None,
-            has_to_option: false,
+            opt_to: None,
             match_case: false,
         }
     }
@@ -1037,14 +1175,20 @@ impl<'a> ParsedOptions<'a> {
         use NetworkFilterOption as O;
         match option {
             O::Domain(domains) => sort_pipe_delimited_domains(domains, &mut self.opt_domains, &mut self.opt_not_domains),
-            O::To => self.has_to_option = true,
+            O::To(mut names) => {
+                names.sort_unstable();
+                names.dedup();
+                self.opt_to = Some(names);
+            }
             O::Badfilter => self.badfilter = true,
             O::Important => self.mask.set(M::IS_IMPORTANT, true),
             O::MatchCase => self.match_case = true,
             O::ThirdParty(false) | O::FirstParty(true) => self.mask.set(M::THIRD_PARTY, false),
             O::ThirdParty(true) | O::FirstParty(false) => self.mask.set(M::FIRST_PARTY, false),
             O::Tag => (),
+            O::GenericHide => self.mask.set(M::GENERIC_HIDE, true),
             O::Document => self.cpt_mask_positive.set(M::FROM_DOCUMENT, true),
+            O::NotDocument => self.cpt_mask_negative.set(M::FROM_DOCUMENT, true),
             O::Popup => self.cpt_mask_positive.set(M::FROM_POPUP, true),
             O::Image(enabled) => self.content_type(M::FROM_IMAGE, enabled),
             O::Media(enabled) => self.content_type(M::FROM_MEDIA, enabled),
@@ -1086,15 +1230,22 @@ impl<'a> ParsedOptions<'a> {
 ```
 
 The pattern and the rest, once the options are read. First the content
-types: a negated type implies all the others, and no positive type means
-every type a request can have, but not the top-level document.
+types: with a type named, the filter is for the types named less those
+negated (`$image,~script` is images); with none, for every type a request
+can have but the top-level document, less those negated (`$~script`). That
+is how Adblock Plus and uBlock Origin, which the lists are written for,
+read them; Brave's parser instead widens any filter with a negated type to
+every type (`$image,~script` is all but scripts; ours).
 
 Then the pattern. A `||` filter's hostname runs up to its first `/`, `*` or
 `^` (a `*` there makes the hostname itself a pattern); a lone `^` after it
 is the end of the hostname. Leading and trailing wildcards are dropped, and
-a pattern that is only a scheme becomes the scheme's bits. Full regular
-expressions are refused, as Brave without its full-regex feature refuses
-them, and so is `$match-case`, which only applies to them.
+a pattern that is only a scheme becomes the scheme's bits. A full regular
+expression is rewritten into WebKit's subset (`regex_expressions`), or
+refused if it can't be; Brave without its full-regex feature refuses them
+all. `$match-case` keeps the pattern's case (a hostname is still
+lowercased) and marks the filter `MATCH_CASE`, for a full regular
+expression too.
 
 ```rust
 impl<'a> NetworkFilter<'a> {
@@ -1113,15 +1264,12 @@ impl<'a> NetworkFilter<'a> {
             method_mask_negative,
             opt_domains,
             opt_not_domains,
-            has_to_option,
+            opt_to,
             match_case,
         } = options;
 
         mask |= cpt_mask_positive;
 
-        if (cpt_mask_negative & M::FROM_NETWORK_TYPES) != M::NONE {
-            mask |= M::FROM_NETWORK_TYPES;
-        }
         if (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty() {
             mask |= M::FROM_NETWORK_TYPES;
         }
@@ -1143,10 +1291,19 @@ impl<'a> NetworkFilter<'a> {
         let is_regex = check_is_regex(pattern);
         mask.set(M::IS_REGEX, is_regex);
 
-        if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 1 {
-            return Err(NetworkFilterError::FullRegexUnsupported);
-        } else if match_case {
-            return Err(NetworkFilterError::MatchCaseWithoutFullRegex);
+        if mask.contains(M::GENERIC_HIDE)
+            && (!mask.contains(M::IS_EXCEPTION) || !cpt_mask_positive.is_empty() || !cpt_mask_negative.is_empty())
+        {
+            return Err(NetworkFilterError::GenericHideMisused);
+        }
+
+        let regex = if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 1 {
+            Some(regex_expressions(&pattern[1..pattern.len() - 1]).ok_or(NetworkFilterError::FullRegexUnsupported)?)
+        } else {
+            None
+        };
+        if match_case {
+            mask.set(M::MATCH_CASE, true);
         }
 
         let (mut filter_index_start, mut filter_index_end) = (0, pattern.len());
@@ -1215,12 +1372,13 @@ impl<'a> NetworkFilter<'a> {
         let filter = if filter_index_end > filter_index_start {
             let filter_str = &pattern[filter_index_start..filter_index_end];
             mask.set(M::IS_REGEX, check_is_regex(filter_str));
-            Some(cow_ascii_lowercase(filter_str))
+            Some(if match_case { Cow::Borrowed(filter_str) } else { cow_ascii_lowercase(filter_str) })
         } else {
             None
         };
 
         let hostname = hostname.map(|h| decode_hostname(h.as_bytes())).transpose()?;
+        let (filter, hostname) = if regex.is_some() { (Some(Cow::Borrowed(pattern)), None) } else { (filter, hostname) };
 
         // Brave's note: uBlock Origin blocks the document `https://example.com`
         // itself for `||example.com`, `||example.com/`, `example.com` and
@@ -1253,12 +1411,383 @@ impl<'a> NetworkFilter<'a> {
             filter,
             opt_domains,
             opt_not_domains,
-            has_to_option,
+            opt_to,
             hostname,
             raw_line: line,
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
+            negates_document: cpt_mask_negative.contains(M::FROM_DOCUMENT),
+            every_type_but_page: cpt_mask_negative.contains(M::FROM_DOCUMENT)
+                && (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty(),
+            negates_other: cpt_mask_negative.intersects(M::FROM_PING | M::FROM_OTHER),
+            regex,
         })
     }
+}
+```
+
+### Full regular expressions
+
+A filter `/regex/` is a JavaScript regular expression for the address,
+read without regard to case. Brave built without its full-regex feature
+refuses them (the converter-skips audit, part B: 19 of EasyList's and 7 of
+EasyPrivacy's on 20 Nov 2026, and 4 more for pop-ups). WebKit's rules take
+a subset of regular expressions: characters, escapes, `.`, classes
+(`[...]`, `[^...]`), groups, `?`, `*` and `+`, `^` at the start and `$` at
+the end (`ContentExtensions::URLFilterParser`; WebKitGTK 2.52.6 refused
+`a{2}` and `a|b`, probed), and none of `|`, counted repeats, `\d`, `\w`,
+lookaround. So the expression is rewritten into that subset, as one or more
+expressions whose matches together are the original's:
+
+- `\d`, `\w`, `\D`, `\W` are the classes they name (inside a class too,
+  for `\d` and `\w`); `\/` and the like are the character, escaped if
+  WebKit gives it a meaning;
+- a counted repeat (`{n}`, `{n,}`, `{n,m}`) is its atom n times, then
+  `?`'d up to m, or `+` for no upper bound; a lazy one (`*?`) is the same,
+  since only whether it matches counts;
+- each `|` gives an expression per branch, and several groups every
+  combination; a group with one branch left and no repeat is written in
+  place, so a branch that ends the expression can end with `$`
+  (`\.(php|j$)`); a repeated group of one branch stays a group (or the
+  atom, if it is one); a repeated group with branches is spelled out for a
+  bounded repeat.
+
+What it can't rewrite refuses the filter (`FullRegexUnsupported`):
+lookaround and other `(?` groups but `(?:`, back references, word
+boundaries and other escapes, a repeated group with branches and no bound,
+`^` or `$` anywhere but the start and end, a class WebKit would refuse or
+read otherwise (`regex_class`, below), a counted repeat over
+`MAX_REPEAT` (50), and more than `MAX_EXPRESSIONS` (64) expressions. The
+repeat bound is what keeps the nine `/(https?:\/\/)104\.154\..{100,}/`
+filters out: written out, each has 100 `.` in a row after an unanchored
+start, and probed with WebKitGTK 2.52.6 (`…/scratchpad/lists-b/regex/`),
+compiling 40 such took 0.03 s, 60 took 2.8 s, 100 over 90 s (the audit:
+over 60 s each); the longest counted repeat of the others is 45. Each
+expression is checked against the original on addresses, by the tests and,
+for every one the lists give, by `tests/blocklists.sh`
+(`tests/blocklists_regexes.py`, on sampled addresses), which also compiles
+each with WebKit, with every other expression of the rules
+(`tests/blocklists_webkit.py`).
+
+```rust
+const MAX_REPEAT: usize = 50;
+const MAX_EXPRESSIONS: usize = 64;
+
+enum RegexNode {
+    // One character, class or `.`, as WebKit's subset writes it.
+    Atom(String),
+    // A group's branches.
+    Group(Vec<Vec<RegexItem>>),
+    Start,
+    End,
+}
+
+struct RegexItem {
+    node: RegexNode,
+    min: usize,
+    max: Option<usize>,
+}
+
+// The anchors while expressions are built: only where they end up is
+// known then.
+const START: char = '\u{1}';
+const END: char = '\u{2}';
+
+fn regex_expressions(source: &str) -> Option<Vec<String>> {
+    if !source.is_ascii() {
+        return None;
+    }
+    let chars: Vec<char> = source.chars().collect();
+    let mut at = 0;
+    let branches = regex_branches(&chars, &mut at)?;
+    if at != chars.len() {
+        return None;
+    }
+    let mut out: Vec<String> = vec![];
+    for branch in &branches {
+        for e in expand_sequence(branch)? {
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+        if out.len() > MAX_EXPRESSIONS {
+            return None;
+        }
+    }
+    out.into_iter()
+        .map(|e| {
+            let body = e.strip_prefix(START).unwrap_or(&e);
+            let body = body.strip_suffix(END).unwrap_or(body);
+            if body.is_empty() || body.contains([START, END]) {
+                return None;
+            }
+            let start = if e.starts_with(START) { "^" } else { "" };
+            let end = if e.ends_with(END) { "$" } else { "" };
+            Some(format!("{start}{body}{end}"))
+        })
+        .collect()
+}
+```
+
+Reading: branches until a `)` or the end, each a sequence of items, each
+an atom with its repeat.
+
+```rust
+fn regex_branches(p: &[char], at: &mut usize) -> Option<Vec<Vec<RegexItem>>> {
+    let mut branches = vec![vec![]];
+    while *at < p.len() && p[*at] != ')' {
+        if p[*at] == '|' {
+            *at += 1;
+            branches.push(vec![]);
+            continue;
+        }
+        let node = regex_atom(p, at)?;
+        let (min, max) = regex_repeat(p, at)?;
+        if matches!(node, RegexNode::Start | RegexNode::End) && (min, max) != (1, Some(1)) {
+            return None;
+        }
+        branches.last_mut()?.push(RegexItem { node, min, max });
+    }
+    Some(branches)
+}
+
+fn regex_atom(p: &[char], at: &mut usize) -> Option<RegexNode> {
+    let c = p[*at];
+    *at += 1;
+    Some(match c {
+        '(' => {
+            if p.get(*at) == Some(&'?') {
+                if p.get(*at + 1) != Some(&':') {
+                    return None;
+                }
+                *at += 2;
+            }
+            let branches = regex_branches(p, at)?;
+            if p.get(*at) != Some(&')') {
+                return None;
+            }
+            *at += 1;
+            RegexNode::Group(branches)
+        }
+        '[' => RegexNode::Atom(regex_class(p, at)?),
+        '\\' => {
+            let e = *p.get(*at)?;
+            *at += 1;
+            RegexNode::Atom(match e {
+                'd' => "[0-9]".into(),
+                'D' => "[^0-9]".into(),
+                'w' => "[a-zA-Z0-9_]".into(),
+                'W' => "[^a-zA-Z0-9_]".into(),
+                e if e.is_ascii_alphanumeric() => return None,
+                e => regex_char(e),
+            })
+        }
+        '.' => RegexNode::Atom(".".into()),
+        '^' => RegexNode::Start,
+        '$' => RegexNode::End,
+        '*' | '+' | '?' | '{' | '|' | ')' => return None,
+        c => RegexNode::Atom(regex_char(c)),
+    })
+}
+```
+
+A character as WebKit's subset writes it: escaped if it has a meaning
+there.
+
+```rust
+fn regex_char(c: char) -> String {
+    if ".*+?()[]{}|^$\\".contains(c) { format!("\\{c}") } else { c.to_string() }
+}
+```
+
+A class, from after its `[`: its characters as written, `\d` and `\w` as
+their ranges, other escapes of punctuation kept. Refused: a range with
+`\d` or `\w` at either end (`[\d-x]`, `[a-\d]`: in JavaScript the `-` is
+then a character, and written out it would be a range, reversed for
+`[a-\d]`, which WebKit refuses, or wider for `[%-\w]`, which is `%`, `-`
+and the word characters, not `%` to `a`), a reversed range (`[z-a]`,
+which WebKit refuses: one such rule and it refuses the whole set), and an
+empty class, `[]`, which in JavaScript matches nothing (so `x[]a]` never
+matches; read as a `]` in a class, it would), or `[^]`, any character.
+
+```rust
+fn regex_class(p: &[char], at: &mut usize) -> Option<String> {
+    let mut class = String::from("[");
+    if p.get(*at) == Some(&'^') {
+        class.push('^');
+        *at += 1;
+    }
+    if p.get(*at) == Some(&']') {
+        return None;
+    }
+    // One member: a character (as written, and the one it is, for a
+    // range's ends) or a shorthand (`None`).
+    let member = |at: &mut usize| -> Option<(String, Option<char>)> {
+        let c = *p.get(*at)?;
+        *at += 1;
+        Some(match c {
+            '\\' => {
+                let e = *p.get(*at)?;
+                *at += 1;
+                match e {
+                    'd' => ("0-9".into(), None),
+                    'w' => ("a-zA-Z0-9_".into(), None),
+                    e if e.is_ascii_alphanumeric() => return None,
+                    '/' | '.' | ',' | ':' | '@' | '_' | '=' | '&' | '%' | '#' | '~' | '!' | '?' | '*' | '+' => (e.to_string(), Some(e)),
+                    e => (format!("\\{e}"), Some(e)),
+                }
+            }
+            '[' => ("\\[".into(), Some('[')),
+            c => (c.to_string(), Some(c)),
+        })
+    };
+    loop {
+        if *p.get(*at)? == ']' {
+            *at += 1;
+            break;
+        }
+        let (written, low) = member(at)?;
+        class.push_str(&written);
+        if p.get(*at) == Some(&'-') && p.get(*at + 1).is_some_and(|&c| c != ']') {
+            *at += 1;
+            let (written, high) = member(at)?;
+            match (low, high) {
+                (Some(low), Some(high)) if low <= high => {
+                    class.push('-');
+                    class.push_str(&written);
+                }
+                _ => return None,
+            }
+        }
+    }
+    class.push(']');
+    Some(class)
+}
+```
+
+A repeat after an atom: none (once), `?`, `*`, `+`, `{n}`, `{n,}`,
+`{n,m}`, each possibly lazy (`?` after it).
+
+```rust
+fn regex_repeat(p: &[char], at: &mut usize) -> Option<(usize, Option<usize>)> {
+    let repeat = match p.get(*at) {
+        Some('?') => (0, Some(1)),
+        Some('*') => (0, None),
+        Some('+') => (1, None),
+        Some('{') => {
+            let close = p[*at..].iter().position(|&c| c == '}')? + *at;
+            let inside: String = p[*at + 1..close].iter().collect();
+            let (lo, hi) = match inside.split_once(',') {
+                Some((lo, "")) => (lo.parse().ok()?, None),
+                Some((lo, hi)) => (lo.parse().ok()?, Some(hi.parse().ok()?)),
+                None => {
+                    let n = inside.parse().ok()?;
+                    (n, Some(n))
+                }
+            };
+            if hi.is_some_and(|hi| hi < lo) {
+                return None;
+            }
+            *at = close;
+            (lo, hi)
+        }
+        _ => return Some((1, Some(1))),
+    };
+    *at += 1;
+    if p.get(*at) == Some(&'?') {
+        *at += 1;
+    }
+    Some(repeat)
+}
+```
+
+Writing out: a sequence is every combination of its items' forms.
+
+```rust
+fn expand_sequence(items: &[RegexItem]) -> Option<Vec<String>> {
+    let mut out = vec![String::new()];
+    for item in items {
+        let forms = expand_item(item)?;
+        out = out.iter().flat_map(|head| forms.iter().map(move |f| format!("{head}{f}"))).collect();
+        if out.len() > MAX_EXPRESSIONS {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn expand_item(item: &RegexItem) -> Option<Vec<String>> {
+    if item.min > MAX_REPEAT || item.max.is_some_and(|m| m > MAX_REPEAT) {
+        return None;
+    }
+    let (inline, atom) = match &item.node {
+        RegexNode::Start => return Some(vec![START.to_string()]),
+        RegexNode::End => return Some(vec![END.to_string()]),
+        RegexNode::Atom(a) => (a.clone(), a.clone()),
+        RegexNode::Group(branches) => {
+            let mut forms: Vec<String> = vec![];
+            for branch in branches {
+                for f in expand_sequence(branch)? {
+                    if !forms.contains(&f) {
+                        forms.push(f);
+                    }
+                }
+            }
+            if (item.min, item.max) == (1, Some(1)) {
+                return Some(forms);
+            }
+            if forms.iter().any(|f| f.contains([START, END])) {
+                return None;
+            }
+            match forms.as_slice() {
+                [one] if one.is_empty() => return Some(vec![String::new()]),
+                [one] if is_one_atom(one) => (one.clone(), one.clone()),
+                [one] => (one.clone(), format!("({one})")),
+                _ => {
+                    let max = item.max?;
+                    let mut out = vec![];
+                    for count in item.min..=max {
+                        let mut these = vec![String::new()];
+                        for _ in 0..count {
+                            these = these.iter().flat_map(|h| forms.iter().map(move |f| format!("{h}{f}"))).collect();
+                            if these.len() > MAX_EXPRESSIONS {
+                                return None;
+                            }
+                        }
+                        out.extend(these);
+                    }
+                    return Some(out);
+                }
+            }
+        }
+    };
+    Some(vec![match item.max {
+        None if item.min == 0 => format!("{atom}*"),
+        None => format!("{}{atom}+", inline.repeat(item.min - 1)),
+        Some(max) => format!("{}{}", inline.repeat(item.min), format!("{atom}?").repeat(max - item.min)),
+    }])
+}
+```
+
+Whether a written form is one atom (a character, an escaped one, `.`, or
+one class), which a repeat can follow without a group. A repeated group of
+one branch is written in place where it must match, and as a group where
+it may (`(ab){2}(cd)?` is `abab(cd)?`).
+
+```rust
+fn is_one_atom(form: &str) -> bool {
+    let n = form.len();
+    if n == 1 || (n == 2 && form.starts_with('\\')) {
+        return true;
+    }
+    let Some(inner) = form.strip_prefix('[').and_then(|f| f.strip_suffix(']')) else { return false };
+    let mut escaped = false;
+    for c in inner.chars() {
+        if c == ']' && !escaped {
+            return false;
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    true
 }
 ```
 
@@ -1268,9 +1797,15 @@ A cosmetic filter hides page elements: `sites##selector` hides what the CSS
 selector matches on those sites (on every site if none are named), and
 `sites#@#selector` undoes that. Other cosmetic syntaxes (AdGuard's `#%#` and
 `#$#`, scriptlets `##+js(...)`, actions such as `:style(...)` and
-`:remove()`, HTML filtering `##^`) can't be WebKit rules, so they are
-refused here; Brave refuses most of them in its conversion instead, with the
-same result.
+`:remove()`, HTML filtering `##^`) can't be WebKit rules (`css-display-none`
+is WebKit's only page action, in WebKitGTK 2.52.6 and Safari 16.0, and its
+rules don't see a page's HTML), and they aren't needed either: D102 takes
+what the engine does and rejected blocking of our own (scripts), which they
+would need. So they are refused here; Brave refuses most of them in its
+conversion instead, with the same result. Procedural selectors written
+`#?#` (`:has-text()`, `:-abp-properties()`, `:xpath()`) are passed to
+WebKit as selectors, and WebKit skips those its CSS can't parse, one rule
+at a time (a plain `:has()` it reads).
 
 A parsed cosmetic filter: whether it is an exception, the line it was
 parsed from and where its first `#` is, from which the conversion reads its
@@ -1521,37 +2056,56 @@ pub enum CbLoadType {
 }
 ```
 
-The resource types a filter converts to (WebKit's `raw` is any untyped
-load, such as a fetch; a frame is a `document`, and so is the page
-itself). They are declared in
+The resource types a filter converts to (a frame is a `document`, and so
+is the page itself). They are declared in
 alphabetical order of their names, which is the order a sorted set keeps
 them in, so every rule's `resource-type` array is sorted. `popup` is a
 window a page opens with `window.open`, checked before WebKit asks for
 the window (Q6). A link that opens a new window (`target=_blank`) isn't
 one: a `["popup"]` block doesn't stop it (reproduced in Q6's review).
-WebKit's `svg-document` isn't produced by any filter.
+`other` is WebKit's loads of no other type, pings and CSP reports
+(`readResourceType` in WebKitGTK 2.52.6 and Safari 16.0); a `sendBeacon`
+and an `<a ping>` are typed so in both (`toResourceType`: Beacon and Ping
+are Other), so `$ping` (`$beacon`) is `other`, as are favicons and
+manifests (the converter-skips audit, part B; Brave writes no type for
+it), and `$other` is `other` too. `websocket` is a WebSocket's
+handshake, `$websocket` (in both versions; Brave writes no type for it
+either). `fetch` is an XHR or a `fetch()` (in both: `toResourceType` gives
+Fetch for a raw load made by XHR or Fetch), `$xmlhttprequest`; Brave writes
+`raw`, which is Fetch, WebSocket, Other and Ping together, so an `$xhr`
+filter blocked the pattern's WebSockets, beacons and pings too (the
+converter-skips audit, part B; its L1 probe: `fetch` blocked a `fetch()`
+and an XHR). `svg-document` is an SVG file loaded as a resource (as by
+`<use href>`), which no option of the list's syntax names: only a filter
+that negates documents and names no type (`$~document`, every type but
+the page) is for it.
+WebKit's `raw` isn't produced by any filter.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CbResourceType {
     Document,
+    Fetch,
     Font,
     Image,
     Media,
+    Other,
     Popup,
-    Raw,
     Script,
     StyleSheet,
+    SvgDocument,
+    Websocket,
 }
 ```
 
 The trigger: a regular expression for the URL, the top pages a rule
 applies or doesn't apply on (expressions over the top page's address that
 read only its host: `top_sites`), its resource types (all when absent) and
-its load types (all when empty). WebKit's other fields (`if-domain` and
-`unless-domain`, which read a site anywhere in the top page's address,
-Q46; `url-filter-is-case-sensitive`, `top-url-filter-is-case-sensitive`,
+its load types (all when empty), and whether the `url-filter` is matched
+with its case (`$match-case`; WebKit's default reads it without). WebKit's
+other fields (`if-domain` and `unless-domain`, which read a site anywhere
+in the top page's address, Q46; `top-url-filter-is-case-sensitive`,
 `if-frame-url`) aren't produced by any filter.
 
 ```rust
@@ -1559,6 +2113,8 @@ Q46; `url-filter-is-case-sensitive`, `top-url-filter-is-case-sensitive`,
 #[serde(rename_all = "kebab-case")]
 pub struct CbTrigger {
     pub url_filter: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub url_filter_is_case_sensitive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_top_url: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1616,14 +2172,18 @@ enum Unconvertible {
     // Sites and exceptions together: WebKit's rules take one condition, and
     // its expressions can't take a name away.
     UnlessAndIfDomainTogetherUnsupported,
-    // Only content types WebKit has no name for (`$object`, `$other`,
-    // `$ping`, `$websocket`).
+    // Only content types WebKit has no name for (`$object`).
     NoSupportedNetworkOptions,
-    // Entities (`google.*`) or AdGuard's regular expressions as sites.
+    // Only AdGuard's regular expressions as sites (an entity, `google.*`,
+    // is written as a site: see `top_sites`).
     CosmeticEntitiesUnsupported,
     RuleContainsNonAscii,
-    // `$to=`, `$from=` and `$domain=` regular expressions.
+    // `$from=` and `$domain=` regular expressions; `$to=` with a `~` name,
+    // a `|` start anchor or a full regular expression.
     FromNotSupported,
+    // `$to=` naming no site a `||host` filter's host is under or over:
+    // it matches no request.
+    ToNowhere,
     // A filter for no scheme (`|ws://$~websocket`). Brave panicked here too.
     NoScheme,
     // A filter for neither party (`$third-party,~third-party`), D119.
@@ -1634,10 +2194,16 @@ enum Unconvertible {
     // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
     // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
-    // Sites that can't be written as the top page's host: only entities
-    // (`google.*`) or empty names, or an entity among the exceptions (Q6,
-    // Q46).
+    // Sites that can't be written as the top page's host: only names that
+    // can't be hosts (empty, or with a `*` that isn't an entity's), or
+    // among the exceptions a name with such a `*` (Q6, Q46).
     SiteNotHost,
+    // A hiding filter whose every site a hiding exception (`#@#`) of its
+    // selector covers: it hides nowhere.
+    ExceptedEverywhere,
+    // A `$generichide` exception for third parties only: the page it is
+    // for is the first party's.
+    GenericHideThirdParty,
 }
 ```
 
@@ -1957,7 +2523,24 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
-with only those is refused. A filter for the page itself is for documents
+with only those is refused (`$object`: WebKitGTK 2.52.6 and Safari 16.0
+have no object or plugin type in `readResourceType`, and the audit's K
+probe saw `"object"` refused; today two `@@...$object,domain=` exceptions
+of EasyList). A
+filter that negates documents (`$~document`: every type but the page
+itself; Brave refuses it, the converter-skips audit, part B) has its
+types written out, frames among them, since no `resource-type` would be
+the page too, and WebKit's `svg-document` among them (no option names it).
+Beside a type it names (`$image,~document`), `$~document` adds nothing:
+the filter is for the types named, and `svg-document` would widen it
+(a filter is never widened, D134).
+`$ping` and `$other` are `other` and `$websocket` is `websocket` (see
+`CbResourceType`). So a filter that negates either (`$~ping`, `$~other`)
+leaves `other` out of its types: WebKit's `other` holds both, and a rule
+for it would block what the filter excludes (EasyPrivacy's
+`||yandex.*/clck/$~ping`: its pings), and a filter is never widened
+(D134); one left with no type is refused (`$ping,~other`: pings, which
+WebKit's `other` can't hold without the rest). A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
 names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
@@ -1965,7 +2548,7 @@ pop-ups (Q6), with any other types it names; Brave's engine refuses it.
 ```rust
 fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>, Unconvertible> {
     use NetworkFilterMask as M;
-    if v.mask.contains(M::FROM_NETWORK_TYPES) {
+    if v.mask.contains(M::FROM_NETWORK_TYPES) && !v.every_type_but_page {
         return Ok(None);
     }
     let mut types = BTreeSet::new();
@@ -1974,13 +2557,13 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
         (M::FROM_IMAGE, Some(CbResourceType::Image)),
         (M::FROM_MEDIA, Some(CbResourceType::Media)),
         (M::FROM_OBJECT, None),
-        (M::FROM_OTHER, None),
-        (M::FROM_PING, None),
+        (M::FROM_OTHER, Some(CbResourceType::Other)),
+        (M::FROM_PING, Some(CbResourceType::Other)),
         (M::FROM_SCRIPT, Some(CbResourceType::Script)),
         (M::FROM_STYLESHEET, Some(CbResourceType::StyleSheet)),
         (M::FROM_SUBDOCUMENT, Some(CbResourceType::Document)),
-        (M::FROM_WEBSOCKET, None),
-        (M::FROM_XMLHTTPREQUEST, Some(CbResourceType::Raw)),
+        (M::FROM_WEBSOCKET, Some(CbResourceType::Websocket)),
+        (M::FROM_XMLHTTPREQUEST, Some(CbResourceType::Fetch)),
         (M::FROM_FONT, Some(CbResourceType::Font)),
         (M::FROM_POPUP, Some(CbResourceType::Popup)),
     ] {
@@ -1993,7 +2576,13 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
             }
         }
     }
-    if any_unsupported && types.is_empty() {
+    if v.every_type_but_page {
+        types.insert(CbResourceType::SvgDocument);
+    }
+    if v.negates_other {
+        types.remove(&CbResourceType::Other);
+    }
+    if (any_unsupported || v.negates_other) && types.is_empty() {
         return Err(Unconvertible::NoSupportedNetworkOptions);
     }
     if for_page(v) || undoes_pages(v) {
@@ -2013,6 +2602,30 @@ page itself (`$document,popup`) isn't split: its document is the page,
 which is blocked from any party; nor is an exception that names documents
 (Q5), which undoes a page block from any party.
 
+A `$generichide` exception (`@@||site^$generichide`, the converter-skips
+audit, part B) means: on the site's pages, no generic hiding (filters
+without names as written), and the site's own still applies. Brave
+refuses it. Here it is an exception for the documents of its pattern
+(and its sites) from the first party, one rule, which `convert` places
+after the generic hiding and before the rest: on the page's load it
+undoes the rules before it, so the generic hiding, and WebKit leaves out
+the list's sheet of generic hiding too, while the site's own hiding, after
+it, stays (probed with WebKitGTK 2.52.6: the audit's H4, and
+`…/scratchpad/lists-b/probe/` G1 and G2). It also undoes the network
+blocks before it on that load, as the first-party document exception before
+it already does, so it adds nothing there; the page blocks come after it.
+It is for first-party documents only so that a frame from another site,
+which the list's syntax would judge by its own address, isn't freed of the
+blocks of frames (its load would otherwise be undone too). A limit, the
+one the page exceptions have (above): WebKit adds a list's hiding again on
+each later load the page makes, which this exception, for documents,
+doesn't match, so the generic hiding comes back once the page loads
+anything (probed, the same G1: generic elements shown at the load event,
+hidden again once the page had loaded an image, from its own site or
+another). An exception that matched every load of the page would undo
+every block before it on them too, so it can't be written in one rule set
+with the blocks.
+
 ```rust
 fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     use NetworkFilterMask as M;
@@ -2026,11 +2639,19 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         vec![CbLoadType::FirstParty]
     };
 
-    let url_filter = url_filter(v)?;
+    let url_filters = match &v.regex {
+        Some(expressions) => {
+            scheme(v)?;
+            expressions.clone()
+        }
+        None => vec![url_filter(v)?],
+    };
 
-    if v.has_to_option {
-        return Err(Unconvertible::FromNotSupported);
-    }
+    let url_filters = match &v.opt_to {
+        Some(names) => to_filters(v, names, url_filters)?,
+        None => url_filters,
+    };
+    let url_filter_is_case_sensitive = v.mask.contains(M::MATCH_CASE);
 
     let (if_domain, unless_domain) = from_options(v)?;
     if if_domain.is_some() && unless_domain.is_some() {
@@ -2039,22 +2660,136 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
 
     let typ = if v.mask.contains(M::IS_EXCEPTION) { CbType::IgnorePreviousRules } else { CbType::Block };
     let action = CbAction { typ, selector: None };
+
+    let if_top_url = top_sites(&if_domain, true, &[])?;
+    let unless_top_url = top_sites(&unless_domain, false, &[])?;
+
+    if v.mask.contains(M::GENERIC_HIDE) {
+        if !v.mask.contains(M::FIRST_PARTY) {
+            return Err(Unconvertible::GenericHideThirdParty);
+        }
+        let rule = |url_filter| CbRule {
+            action: action.clone(),
+            trigger: CbTrigger {
+                url_filter,
+                url_filter_is_case_sensitive,
+                if_top_url: if_top_url.clone(),
+                unless_top_url: unless_top_url.clone(),
+                resource_type: Some(BTreeSet::from([CbResourceType::Document])),
+                load_type: vec![CbLoadType::FirstParty],
+            },
+        };
+        return Ok(url_filters.into_iter().map(rule).collect());
+    }
+
     let resource_type = resource_types(v)?;
 
-    let single_rule = CbRule {
-        action,
-        trigger: CbTrigger {
-            url_filter,
-            if_top_url: top_sites(&if_domain, true)?,
-            unless_top_url: top_sites(&unless_domain, false)?,
-            resource_type,
-            load_type,
-        },
-    };
-    if !single_rule.is_ascii() {
-        return Err(Unconvertible::RuleContainsNonAscii);
+    let mut rules = vec![];
+    for url_filter in url_filters {
+        let single_rule = CbRule {
+            action: action.clone(),
+            trigger: CbTrigger {
+                url_filter,
+                url_filter_is_case_sensitive,
+                if_top_url: if_top_url.clone(),
+                unless_top_url: unless_top_url.clone(),
+                resource_type: resource_type.clone(),
+                load_type: load_type.clone(),
+            },
+        };
+        if !single_rule.is_ascii() {
+            return Err(Unconvertible::RuleContainsNonAscii);
+        }
+        rules.extend(frame_split(v, single_rule));
     }
-    Ok(frame_split(v, single_rule))
+    Ok(rules)
+}
+```
+
+`$to=name` (the converter-skips audit, part B) means the request is to
+that site: its host is the name or a subdomain of it. Brave refuses it.
+A rule has one `url-filter`, so each name is written into it
+(`to_filters`), one or two expressions per name:
+
+- a filter with no `||` host: the filter's scheme, any user part, the
+  name's host (`host_part`, an entity too), a trailing dot or not, a port
+  or not, then `/`, `?` or `#` and anything before the pattern, and also
+  the pattern straight after the port if it starts with one of those, or
+  with a separator (`^ads^`), which is then that `/`, `?` or `#` (the
+  first character after the host and port is one of them); with
+  no pattern, the address ends there or goes on with one of them. A
+  pattern found inside the host part isn't matched (the one thing the
+  list's syntax means that this misses);
+- a `||host` filter: the name is a condition on its host. If the name
+  covers the host (`covers`), the expressions are as without `$to=`; if the
+  host covers the name, they are for the name's host instead; otherwise
+  the filter matches nothing (`ToNowhere`).
+
+Refused (`FromNotSupported`): a `~name`, which needs "a host that isn't
+this one" (expressible only label by label, as `host_parts` does for
+hiding; not written here), a pattern anchored at the start (`|https://...`),
+whose own text names the host, and a full regular expression, whose match
+can be anywhere. None of today's lists has a `$to=` filter.
+
+```rust
+fn to_filters(v: &NetworkFilter, names: &[(bool, &str)], url_filters: Vec<String>) -> Result<Vec<String>, Unconvertible> {
+    use NetworkFilterMask as M;
+    if names.iter().any(|(on, _)| !on) || v.regex.is_some() || (v.hostname.is_none() && v.mask.contains(M::IS_LEFT_ANCHOR)) {
+        return Err(Unconvertible::FromNotSupported);
+    }
+    let mut out: Vec<String> = vec![];
+    let mut push = |e: String| {
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    };
+    for (_, name) in names {
+        let lower = name.to_lowercase();
+        let name = if lower.is_ascii() { Some(lower) } else { idna::domain_to_ascii(&lower).ok() };
+        let name = name.filter(|n| webkit_reads_site_name(n)).ok_or(Unconvertible::SiteNameWebKitCantRead)?;
+        match &v.hostname {
+            Some(host) => {
+                if covers(&name, host) {
+                    url_filters.iter().cloned().for_each(&mut push);
+                } else if covers(host, &name) {
+                    let theirs = format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(host));
+                    let mine = format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(&name));
+                    url_filters.iter().filter_map(|f| f.strip_prefix(&theirs)).map(|rest| format!("{mine}{rest}")).for_each(&mut push);
+                }
+            }
+            None => {
+                let scheme = match scheme(v)? {
+                    Scheme::HttpAndHttps => "https?",
+                    Scheme::Http => "http",
+                    Scheme::Https => "https",
+                    Scheme::WebSocket => "wss?",
+                };
+                let start = format!("^{scheme}://([^/?#]*@)?{}\\.?(:[0-9]*)?", host_part(&name));
+                match &v.filter {
+                    None => {
+                        push(format!("{start}[/?#]"));
+                        push(format!("{start}$"));
+                    }
+                    Some(part) => {
+                        let mut pattern = url_filter_part(part);
+                        if v.mask.contains(M::IS_RIGHT_ANCHOR) {
+                            pattern += "$";
+                        }
+                        push(format!("{start}[/?#].*{pattern}"));
+                        if pattern.starts_with(['/', '#']) || pattern.starts_with("\\?") {
+                            push(format!("{start}{pattern}"));
+                        } else if let Some(rest) = pattern.strip_prefix(SEPARATOR) {
+                            push(format!("{start}[/?#]{rest}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(Unconvertible::ToNowhere);
+    }
+    Ok(out)
 }
 ```
 
@@ -2160,16 +2895,31 @@ IP address is a name like any other (`1.2.3.4` matches `x.1.2.3.4` too,
 which no address has). No list filter names a port; one that did
 (`domain=a.test:8080`) would match only that port's page.
 
-An entity (`google.*`, the site under any suffix) can't be written as a
-host, nor can the empty name (`$domain=`, `$domain=a.com|`). Among the
-names as written each is dropped, as WebKit's reading of it matched
-nothing (`*google.*` is a literal `*`; `*` alone, probed in M5's T2,
-applied nowhere), and a filter left with none is refused (`SiteNotHost`),
-since no condition would apply it everywhere. Among the `~` names the empty
-one is dropped, as WebKit's own reading excepted nothing for it, and an
-entity refuses the filter, since dropping it would apply the filter where
-the list excepts it. (One filter of today's EasyPrivacy has an entity, among
-twenty names as written: `||1.1.1.1/dns-query$xmlhttprequest,domain=...|wayfair.*`.)
+An entity (`google.*`: the site under any public suffix, and its
+subdomains; the converter-skips audit, part B) is written as the name
+followed by at least one more label (`google\.[^/:?#@][^/:?#@]*` for the host,
+after any subdomain). That approximates the public suffix, which only the
+suffix list knows, and a pattern for every suffix in it would be thousands
+of expressions per name: it matches every host the entity means, and also
+the name followed by labels that aren't a public suffix (google.example.com,
+or `accounts.google.com.signin.x.test`), which the entity doesn't mean.
+Probed with WebKitGTK 2.52.6 (the audit's H5: such an `if-top-url` hid on
+its page). Brave refuses a hiding filter whose sites are all entities (259
+of EasyList's on 20 Nov 2026), and drops the entity beside others (68 more);
+WebKit's own `if-domain` reading matched nothing for it (`*google.*` is a
+literal `*`). One filter of today's EasyPrivacy has an entity, among twenty
+names as written: `||1.1.1.1/dns-query$xmlhttprequest,domain=...|wayfair.*`.
+An exception under an entity (`google.*##.ad` with `google.de#@#.ad`) is
+not taken out of it (none in today's lists).
+
+The empty name (`$domain=`, `$domain=a.com|`) can't be written as a host,
+nor can a name with a `*` elsewhere. Among the names as written each is
+dropped, as WebKit's reading of it matched nothing (`*` alone, probed in
+M5's T2, applied nowhere), and a filter left with none is refused
+(`SiteNotHost`), since no condition would apply it everywhere. Among the
+`~` names the empty one is dropped, as WebKit's own reading excepted
+nothing for it, and another with a `*` refuses the filter, since dropping
+it would apply the filter where the list excepts it.
 
 A trigger can have only one of `if-domain`, `unless-domain`, `if-top-url`
 and `unless-top-url` (WebKit refused two: "A trigger cannot have more than
@@ -2177,24 +2927,49 @@ one condition"), so names of both kinds are refused (`network_rules`,
 `cosmetic_rule`): its expressions can't take a subdomain out of a site
 (`$domain=a.com|~b.a.com`). None of today's lists has such a filter.
 
+A name as written can have hosts under it excepted (`except`: the names
+of a hiding exception, `#@#`, of the filter's selector, that are
+subdomains of it; `cosmetic_rule` gives them, and drops a name an
+exception covers). The exception can't be an `unless-top-url` beside the
+`if-top-url`, and WebKit's expressions can't say "not" (no lookahead), so
+the name is written as the hosts it still covers (`host_parts`): the name
+itself, then any subdomain whose label before the name isn't one an
+exception starts with (`labels_but`), then, for each label that is one,
+the same again under it, unless that label is the whole exception (its
+host and subdomains are all excepted). Each is a host part of its own
+expression. EasyList of 20 Nov 2026 has one such pair, `yahoo.com##.ads`
+with `gemini.yahoo.com#@#.ads`: 13 host parts, 26 expressions.
+
 ```rust
-fn top_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec<String>>, Unconvertible> {
+fn top_sites(
+    names: &Option<Vec<String>>,
+    as_written: bool,
+    except: &[String],
+) -> Result<Option<Vec<String>>, Unconvertible> {
     let Some(names) = names else { return Ok(None) };
     let mut expressions = vec![];
     for name in names {
         let host = name.strip_prefix('*').unwrap_or(name);
-        if host.contains('*') && !as_written {
+        let entity = host.strip_suffix(".*").filter(|base| !base.is_empty() && !base.contains('*'));
+        if host.contains('*') && entity.is_none() && !as_written {
             return Err(Unconvertible::SiteNotHost);
         }
-        if host.is_empty() || host.contains('*') {
+        if host.is_empty() || (host.contains('*') && entity.is_none()) {
             continue;
         }
-        let start = format!(
-            "^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?([^/:?#@]*\\.)?{}\\.?(:[0-9]*)?",
-            escape_special_chars(host)
-        );
-        expressions.push(format!("{start}[/?#]"));
-        expressions.push(format!("{start}$"));
+        let under: Vec<&str> = except
+            .iter()
+            .filter_map(|e| e.strip_suffix(host).and_then(|e| e.strip_suffix('.')).filter(|e| !e.is_empty()))
+            .collect();
+        let parts = match entity {
+            Some(_) => vec![host_part(host)],
+            None => host_parts(host, &under),
+        };
+        for part in parts {
+            let start = format!("^(blob:)?[a-z][a-z0-9+.-]*://([^/?#]*@)?{part}\\.?(:[0-9]*)?");
+            expressions.push(format!("{start}[/?#]"));
+            expressions.push(format!("{start}$"));
+        }
     }
     if expressions.is_empty() && as_written {
         return Err(Unconvertible::SiteNotHost);
@@ -2203,32 +2978,164 @@ fn top_sites(names: &Option<Vec<String>>, as_written: bool) -> Result<Option<Vec
 }
 ```
 
+A name's host part: the name or a subdomain of it, for an entity
+(`google.*`) the name followed by at least one more label.
+
+```rust
+fn host_part(name: &str) -> String {
+    match name.strip_suffix(".*") {
+        Some(base) => format!("([^/:?#@]*\\.)?{}\\.[^/:?#@][^/:?#@]*", escape_special_chars(base)),
+        None => format!("([^/:?#@]*\\.)?{}", escape_special_chars(name)),
+    }
+}
+```
+
+The host parts for a name with the hosts `under` it excepted, each given
+as its labels before the name (`x` for x.a.test under a.test). With none,
+the name and its subdomains, as one part.
+
+```rust
+fn host_parts(host: &str, under: &[&str]) -> Vec<String> {
+    if under.is_empty() {
+        return vec![host_part(host)];
+    }
+    let host = escape_special_chars(host);
+    let tails: Vec<Vec<&str>> = under.iter().map(|u| u.rsplit('.').collect()).collect();
+    let mut parts = vec![];
+    hosts_left(&host, &tails, &mut parts);
+    parts
+}
+
+fn hosts_left(name: &str, tails: &[Vec<&str>], parts: &mut Vec<String>) {
+    parts.push(name.to_string());
+    let next: BTreeSet<&str> = tails.iter().filter_map(|t| t.first().copied()).collect();
+    for label in labels_but(&next) {
+        parts.push(format!("([^/:?#@]*\\.)?{label}\\.{name}"));
+    }
+    for label in next {
+        let deeper: Vec<Vec<&str>> = tails.iter().filter(|t| t.first() == Some(&label)).map(|t| t[1..].to_vec()).collect();
+        if deeper.iter().all(|t| !t.is_empty()) {
+            hosts_left(&format!("{}\\.{name}", escape_special_chars(label)), &deeper, parts);
+        }
+    }
+}
+```
+
+The labels that aren't any of `words`, as expressions without `|`: walking
+the words a character at a time, a label that stops where no word does, or
+goes on with a character no word has there (then anything), or follows a
+word's character and goes on the same way. A label is one or more
+characters, none of them a dot or what ends a host.
+
+```rust
+fn labels_but(words: &BTreeSet<&str>) -> Vec<String> {
+    let mut out = vec![];
+    labels_from(String::new(), &words.iter().copied().collect::<Vec<_>>(), &mut out);
+    out
+}
+
+fn labels_from(prefix: String, rests: &[&str], out: &mut Vec<String>) {
+    if !prefix.is_empty() && !rests.contains(&"") {
+        out.push(prefix.clone());
+    }
+    let next: BTreeSet<char> = rests.iter().filter_map(|w| w.chars().next()).collect();
+    let class: String =
+        next.iter().map(|&c| if "\\]^-[".contains(c) { format!("\\{c}") } else { c.to_string() }).collect();
+    out.push(format!("{prefix}[^{class}./:?#@][^./:?#@]*"));
+    for c in next {
+        let deeper: Vec<&str> = rests.iter().filter_map(|w| w.strip_prefix(c)).collect();
+        labels_from(format!("{prefix}{}", escape_special_chars(&c.to_string())), &deeper, out);
+    }
+}
+```
+
 ### Cosmetic filters as rules
 
 A cosmetic filter becomes a `css-display-none` rule for its selector, on
 any URL (Brave's `TryFrom<CosmeticFilter> for CbRule`). Its sites are read
-again from the line and written as punycode. Entities and AdGuard's
-regular expressions can't be WebKit sites, so a filter with only those is
+again from the line and written as punycode. An entity (`google.*`) is
+written as its name under any suffix (`top_sites`). AdGuard's regular
+expressions can't be WebKit sites, so a filter with only those is
 refused, and so is a filter with a site name that can't be written, one
 IDNA refuses or WebKit can't read (D120), except that such an exception
 (`~name`) is dropped instead (D134): it can't be a real host, so Brave's
 engine would never match it either. (Brave drops a site IDNA refuses,
 exception or not, which leaves a rule that had only such sites applying
 everywhere.) It is dropped before
-the check for nothing usable, so a filter left with only entities is still
-refused. A `#@#` filter has no `~` names, since the parser refuses
-`~name#@#` as a double negation; its names become exceptions only
-because Brave writes "undo hiding here" as "hide everywhere except here",
-and dropping one would hide everywhere, so they refuse it. A
+the check for nothing usable, so a filter left with only AdGuard's regular
+expressions is still refused. A
 selector WebKit can't parse
 needs no check here: WebKit skips that one rule and keeps the rest
-(`ContentExtensionParser.cpp`, `loadAction`). An exception
-(`#@#`) becomes the same hiding rule with its sites as exceptions
-(`unless-top-url`): hidden everywhere except there. The sites are written
+(`ContentExtensionParser.cpp`, `loadAction`). The sites are written
 by `top_sites`, as a network filter's are (Q46).
 
+A hiding exception (`sites#@#selector`) has no rule of its own (the
+converter-skips audit, part B). In the list's syntax it means "don't hide
+this selector on these sites": it undoes the hiding filters of the same
+selector there, in whichever list they are. Brave wrote it as a hiding rule
+of its own, hidden everywhere but there, which did nothing where a generic
+filter of that selector hides everywhere (305 of EasyList's 340 on 20 Nov
+2026: probed, WebKitGTK 2.52.6, the element stayed hidden on the excepted
+site) and hid the selector on every other site where none did (the other
+35: probed, hidden on a site no filter names). Here its sites are taken
+out of each hiding filter of its selector (`excepted`, from
+`hiding_exceptions`): a filter with no names as written (generic, or only
+`~` names) has them as exceptions too, after its own, in `unless-top-url`;
+a name as written that an exception covers (the name, or a subdomain of
+it) is dropped, and a filter left with none is refused
+(`ExceptedEverywhere`); an exception for a subdomain of a name as written
+is taken out of that name's expressions (`top_sites`). Probed with
+WebKitGTK 2.52.6 (the converter's own output for a list of such pairs,
+`…/scratchpad/lists-b/probe/`): each hid where the list hides and not
+where its exception is.
+
 ```rust
-fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
+fn hiding_exceptions<'a>(filters: &[CosmeticFilter<'a>]) -> HashMap<&'a str, Vec<String>> {
+    let mut excepted: HashMap<&'a str, Vec<String>> = HashMap::new();
+    for filter in filters.iter().filter(|f| f.unhide) {
+        let names = excepted.entry(filter.selector).or_default();
+        for (location_type, location) in locations_before_sharp(filter.raw_line, filter.sharp_index) {
+            let name = idna::domain_to_ascii(location).ok().filter(|name| webkit_reads_site_name(name));
+            let name = match location_type {
+                CosmeticFilterLocationType::Hostname => name,
+                CosmeticFilterLocationType::Entity => name.map(|name| format!("{name}.*")),
+                _ => None,
+            };
+            if let Some(name) = name.filter(|name| !names.contains(name)) {
+                names.push(name);
+            }
+        }
+    }
+    excepted
+}
+```
+
+A hide's name is covered by an exception's if it is that name or a
+subdomain of it; by an entity's (`google.*`) if it is the same entity, or
+a host that is the entity's name followed by at least one more label, or a
+subdomain of one (as the entity's expressions read it, `top_sites`).
+
+```rust
+fn covers(exception: &str, name: &str) -> bool {
+    if let Some(base) = exception.strip_suffix(".*") {
+        let mut rest = Some(name);
+        while let Some(host) = rest {
+            if host.strip_prefix(base).and_then(|r| r.strip_prefix('.')).is_some_and(|r| !r.is_empty() && r != "*") {
+                return true;
+            }
+            rest = host.split_once('.').map(|(_, r)| r);
+        }
+        return name == exception;
+    }
+    name == exception || name.strip_suffix(exception).is_some_and(|rest| rest.ends_with('.'))
+}
+```
+
+A hiding filter (not an exception) as a rule, less the sites its
+selector's exceptions take out (`excepted`).
+
+```rust
+fn cosmetic_rule(v: &CosmeticFilter, excepted: &[String]) -> Result<CbRule, Unconvertible> {
     use CosmeticFilterLocationType as LocationType;
 
     let mut hostnames_vec = vec![];
@@ -2238,9 +3145,11 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
     for (location_type, location) in locations_before_sharp(v.raw_line, v.sharp_index) {
         let written = || idna::domain_to_ascii(location).ok().filter(|name| webkit_reads_site_name(name));
         match location_type {
-            LocationType::Entity | LocationType::NotEntity | LocationType::Unsupported => any_unsupported = true,
+            LocationType::Unsupported => any_unsupported = true,
             LocationType::Hostname => hostnames_vec.push(written()),
             LocationType::NotHostname => not_hostnames_vec.push(written()),
+            LocationType::Entity => hostnames_vec.push(written().map(|name| format!("{name}.*"))),
+            LocationType::NotEntity => not_hostnames_vec.push(written().map(|name| format!("{name}.*"))),
         }
     }
 
@@ -2259,15 +3168,31 @@ fn cosmetic_rule(v: &CosmeticFilter) -> Result<CbRule, Unconvertible> {
         return Err(Unconvertible::UnlessAndIfDomainTogetherUnsupported);
     }
 
-    let (unless_domain, if_domain) =
-        if v.unhide { (hostnames_vec, not_hostnames_vec) } else { (not_hostnames_vec, hostnames_vec) };
+    let (if_domain, unless_domain) = match hostnames_vec {
+        Some(names) => {
+            let kept: Vec<String> = names.into_iter().filter(|n| !excepted.iter().any(|e| covers(e, n))).collect();
+            if kept.is_empty() {
+                return Err(Unconvertible::ExceptedEverywhere);
+            }
+            (Some(kept), None)
+        }
+        None => {
+            let mut unless = not_hostnames_vec.unwrap_or_default();
+            for name in excepted {
+                if !unless.contains(name) {
+                    unless.push(name.clone());
+                }
+            }
+            (None, non_empty(unless))
+        }
+    };
 
     let rule = CbRule {
         action: CbAction { typ: CbType::CssDisplayNone, selector: Some(v.selector.to_string()) },
         trigger: CbTrigger {
             url_filter: ".*".to_string(),
-            if_top_url: top_sites(&if_domain, true)?,
-            unless_top_url: top_sites(&unless_domain, false)?,
+            if_top_url: top_sites(&if_domain, true, excepted)?,
+            unless_top_url: top_sites(&unless_domain, false, &[])?,
             ..Default::default()
         },
     };

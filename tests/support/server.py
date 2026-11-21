@@ -1837,12 +1837,37 @@ def site_page(tag):
             f".then(() => fetch({json.dumps('/report/site-settled' + q)}, {{ keepalive: true }}));</script>")
 
 
-# M5 (block lists' element hiding): a page with four elements that the
-# stand-in lists' hiding filters name (scenario blocklists-hiding): #ub-hide-g
-# (a generic filter), .ub-hide-s (a filter for one site), .ub-hide-n (a
-# filter for every site but one) and .ub-hide-u (no filter: the control). On
-# its load event, before it asks for anything else, it reports what each
-# shows as /report/hide?tag=T&g=&s=&n=&u= (each element's computed display)
+# The converter-skips audit, part B (block lists' types): a page that sends
+# a beacon (navigator.sendBeacon, a POST) to an address a `$ping` filter
+# names and to one no filter names (scenario blocklists-types), and opens a
+# WebSocket (wss://, to this server, which answers it as any request, so
+# the socket fails once the server has been asked) to an address a
+# `$websocket` filter names and to one no filter names, each carrying the
+# page's tag (/types-page?tag=T), then, once both sockets have closed or
+# failed, reports /report/types-sent?tag=T&lb=&ub= (what sendBeacon
+# returned for each: false if the browser refused to send it).
+def types_page(tag):
+    from urllib.parse import quote
+    q = "?tag=" + quote(tag, safe="")
+    return ("<!doctype html><title>types page</title><body>types page<script>"
+            f"const q = {json.dumps(q)};"
+            "const lb = navigator.sendBeacon('/sub/ub-beacon-listed.txt' + q, 'x');"
+            "const ub = navigator.sendBeacon('/sub/ub-beacon-unlisted.txt' + q, 'x');"
+            "const ws = (n) => new Promise((done) => { try { const w = new WebSocket('wss://' + location.host + "
+            "'/sub/' + n + q); w.onerror = w.onclose = () => done(); } catch (e) { done(); } });"
+            "Promise.all([ws('ub-ws-listed.x'), ws('ub-ws-unlisted.x')]).then(() => "
+            "fetch('/report/types-sent' + q + '&lb=' + lb + '&ub=' + ub, { keepalive: true }));</script>")
+
+
+# M5 (block lists' element hiding): a page with elements that the stand-in
+# lists' hiding filters name (scenarios blocklists-hiding and the ones after
+# it): #ub-hide-g (a generic filter), .ub-hide-s (a filter for one site),
+# .ub-hide-n (a filter for every site but one), .ub-hide-u (no filter: the
+# control), .ub-hide-x and .ub-hide-y (filters with hiding exceptions,
+# blocklists-unhide) and .ub-hide-e (a filter for an entity, other.*,
+# blocklists-entity). On its load event, before it asks for anything else,
+# it reports what each shows as /report/hide?tag=T&g=&s=&n=&u=&x=&y=&e=
+# (each element's computed display)
 # with the page's own address (&at=). ?frame=<url> puts a frame of that
 # address in the page first. It loads nothing else: WebKit adds a list's
 # hiding to a page on each load the page makes, so a report after one would
@@ -1851,10 +1876,13 @@ def hide_page(tag, frame=""):
     framed = f"<iframe src={json.dumps(frame)}></iframe>" if frame else ""
     return ("<!doctype html><title>hide page</title><body>"
             '<div id="ub-hide-g">g</div><div class="ub-hide-s">s</div><div class="ub-hide-n">n</div>'
-            '<div class="ub-hide-u">u</div>' + framed + "<script>"
+            '<div class="ub-hide-u">u</div><div class="ub-hide-x">x</div><div class="ub-hide-y">y</div>'
+            '<div class="ub-hide-e">e</div>'
+            + framed + "<script>"
             "addEventListener('load', () => { const d = (s) => getComputedStyle(document.querySelector(s)).display; "
             f"fetch('/report/hide?' + new URLSearchParams({{ tag: {json.dumps(tag)}, g: d('#ub-hide-g'), "
-            "s: d('.ub-hide-s'), n: d('.ub-hide-n'), u: d('.ub-hide-u'), at: location.href }), "
+            "s: d('.ub-hide-s'), n: d('.ub-hide-n'), u: d('.ub-hide-u'), x: d('.ub-hide-x'), "
+            "y: d('.ub-hide-y'), e: d('.ub-hide-e'), at: location.href }), "
             "{ keepalive: true }); });</script>")
 
 
@@ -2099,6 +2127,10 @@ def make_handler(port):
                 qs = parse_qs(urlsplit(self.path).query)
                 self._send(200, "text/html", pair_page(qs.get("tag", [""])[0], qs.get("open", [""])[0],
                                                        int(qs.get("every", ["100"])[0])).encode())
+                return
+            if path == "/types-page":
+                from urllib.parse import parse_qs, urlsplit
+                self._send(200, "text/html", types_page(parse_qs(urlsplit(self.path).query).get("tag", [""])[0]).encode())
                 return
             if path == "/site-page":
                 from urllib.parse import parse_qs, urlsplit

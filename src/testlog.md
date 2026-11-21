@@ -1,8 +1,8 @@
 # Test log: events for the integration tests
 
 The integration tests (`tests/integration/run.py`) drive the real browser and
-need to know what it did: which navigations it allowed, which pastes it
-refused, when a shell exited. This module lets the browser report those
+need to know what it did: which navigations it allowed, what pastes it
+wrote to a shell, when a shell exited. This module lets the browser report those
 events to a file the tests read.
 
 Logging exists only in a build with the `test-hooks` feature, which the

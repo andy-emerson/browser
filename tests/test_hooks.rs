@@ -96,7 +96,7 @@ fn window_ub_screen_is_only_in_a_test_hooks_build() {
     let path = env!("CARGO_BIN_EXE_untitled-browser");
     let bin = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
     let page = terminal_page(&bin).expect("control: the terminal page is embedded in the binary");
-    assert!(contains(page, "pasteAccepted") && contains(page, "new Terminal("), "control: it is the real page");
+    assert!(contains(page, "pasted()") && contains(page, "new Terminal("), "control: it is the real page");
     let lossy = |m: regex::bytes::Match| String::from_utf8_lossy(m.as_bytes()).into_owned();
     if cfg!(feature = "test-hooks") {
         assert!(strict_screen().is_match(&bin), "a test-hooks build should supply window.ub.screen ({path})");
