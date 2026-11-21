@@ -247,9 +247,10 @@ callback or a thread reports:
   been reaped, with its exit status (none if waiting for it failed) and
   what it wrote on its standard output; `set` is the number of the rule
   set it was compiling.
-- `Loaded`: WebKit has answered the browser's request to load a compiled
-  rule set from the store; the answer waits in the browser's own slot
-  for it, since a compiled filter can't be sent between threads.
+- `Loaded`: WebKit has answered the browser's requests to load each
+  compiled rule list of a set from the store; the answers wait in the
+  browser's own slots for them, since a compiled filter can't be sent
+  between threads.
 
 ```rust
 #[derive(Debug)]

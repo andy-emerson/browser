@@ -14424,14 +14424,17 @@ def scenario_own_anchoring():
 #            that helper (it is gone, not a zombie): `code` its exit
 #            status, or null if a signal ended it; `signal` that signal's
 #            number, or null.
-#   blocklist-installed {rules}  a rule set converted from the lists, and
-#            accepted by WebKit, is in force from now on: while the browser
+#   blocklist-installed {rules, lists}  a rule set converted from the
+#            lists, its blocking list and its hiding list (T21 part C),
+#            each accepted by WebKit, is in force from now on: while the browser
 #            is untrusted, every web view, living or made after this event,
 #            is blocked by it, alongside the local-network guard's rules
 #            (D154: it is swapped into every living untrusted view before
 #            this event, the new set added before the old is taken off; a
 #            trusted view is left alone). `rules` is the
-#            number of rules converted from the lists (an integer > 0).
+#            number of rules converted from the lists (an integer > 0), and
+#            `lists` each rule list's kind and count, [["blocking", n],
+#            ["hiding", m]], a list with no rules left out.
 #            Logged at first launch once the lists are ready, after each
 #            later compile WebKit accepts, and at a launch that has a rule
 #            set from before (whose rules are then in force before any
@@ -14948,10 +14951,18 @@ def scenario_blocklists_hiding():
       undoes the rules before it on the page's own load.)
     - a page on LONG_HOST, the site the third filter excepts: the generic
       filter's element is hidden, the third filter's is shown.
-    - the page the exception (@@...$document) names, on public.test:
-      nothing is hidden. (Checked at its load event, before it loads
-      anything else: WebKit adds the hiding again on each later load the
-      page makes, which the exception, for documents, doesn't undo.)"""
+    - a page on public.test that loads a script in its <head> and an
+      image (?loads=plain): after both, the three filters' elements are
+      still hidden (the control for the next).
+    - the page the exception (@@...$document) names, on public.test,
+      loading the stand-in lists' listed tracker script in its <head> and
+      listed ad image (?loads=listed): after both, nothing is hidden, and
+      both reached the server: the exception holds for every load the
+      page makes, and undoes the blocks of the page's own requests, as the
+      list's syntax means. (Before T21 part C, with the hiding and the
+      blocks in one rule list, the exception matched only the page's own
+      load: WebKit added the hiding again with the page's script, and the
+      script and image were blocked.)"""
     reset_server_log()
     label = "blocklists-hiding"
     name = f"blh-{time.time_ns()}"
@@ -14969,12 +14980,16 @@ def scenario_blocklists_hiding():
             s["top"] = hide_report(st, f"{PUBLIC_ORIGIN}/hide-page?tag=h1-{name}&frame={quote(frame, safe='')}",
                                    [f"h1-{name}", f"h1f-{name}"])
             s["long"] = hide_report(st, f"https://{LONG_HOST}:8443/hide-page?tag=h2-{name}", [f"h2-{name}"])
-            s["excepted"] = hide_report(st, f"{PUBLIC_ORIGIN}/ub-hide-excepted?tag=h3-{name}", [f"h3-{name}"])
+            s["loaded"] = hide_report(st, f"{PUBLIC_ORIGIN}/hide-page?tag=h4-{name}&loads=plain", [f"h4-{name}"])
+            s["excepted"] = hide_report(st, f"{PUBLIC_ORIGIN}/ub-hide-excepted?tag=h3-{name}&loads=listed",
+                                        [f"h3-{name}"])
+            s["excepted loads"] = {p.split("?")[0] for p in paths() if p.endswith(f"?tag=h3-{name}")}
         steps_run(None, drive, data_dir=data, extra=hooks)
         top = (s.get("top") or {}).get(f"h1-{name}")
         frame = (s.get("top") or {}).get(f"h1f-{name}")
         long_ = (s.get("long") or {}).get(f"h2-{name}")
         exc = (s.get("excepted") or {}).get(f"h3-{name}")
+        loaded = (s.get("loaded") or {}).get(f"h4-{name}")
         shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
         hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
         check(f"{label}: the rules converted from the lists, with hiding filters, are installed",
@@ -14986,8 +15001,15 @@ def scenario_blocklists_hiding():
               "filter names is shown", hidden(frame, "g") and shown(frame, "u"), frame)
         check(f"{label}: on the site a hiding filter excepts (~site##), its element is shown, and the generic "
               "filter's is hidden", shown(long_, "n") and hidden(long_, "g") and shown(long_, "u"), long_)
-        check(f"{label}: on the page a page exception (@@...$document) names, nothing is hidden",
-              exc is not None and all(shown(exc, k) for k in "gsnu"), exc)
+        check(f"{label}: control: on a page that loads a script and an image, the three filters' elements are "
+              "still hidden after both", hidden(loaded, "g") and hidden(loaded, "s") and hidden(loaded, "n")
+              and shown(loaded, "u"), loaded)
+        check(f"{label}: on the page a page exception (@@...$document) names, nothing is hidden after the page "
+              "has loaded a script and an image", exc is not None and all(shown(exc, k) for k in "gsnu"), exc)
+        check(f"{label}: ... and the listed script and image it loads reach the server (the exception undoes the "
+              "blocks of the page's own requests)",
+              s.get("excepted loads") == {"/sub/ub-listed-tracker.js", "/sub/ub-listed-ad.png"},
+              s.get("excepted loads"))
         no_real_requests(real, label)
 
 
@@ -15062,17 +15084,22 @@ def scenario_blocklists_generichide():
     switches off the generic hiding filters on public.test's pages (and its
     subdomains'), and leaves the site's own. The stand-in EasyList adds
     HIDING_FILTERS and GENERICHIDE_FILTER. Untrusted (the switch at launch),
-    once the lists are installed, each /hide-page reports what its elements
-    show at its load event, before it loads anything else (a limit, stated
-    in blocklist.md: WebKit adds the generic hiding again with the page's
-    next load, which the exception, for the page's own load, doesn't
-    match):
+    once the lists are installed, each /hide-page loads a script in its
+    <head> and an image (?loads=plain), and reports what its elements show
+    at its load event, after both:
 
     - on public.test: the generic filter's element (#ub-hide-g) and the
       every-site-but-LONG_HOST one's (.ub-hide-n) are shown, public.test's
       own (.ub-hide-s) is hidden. (Before, Brave's converter refused the
-      filter, and both generic elements were hidden.)
-    - on other.test (control): the generic filter's element is hidden."""
+      filter, and both generic elements were hidden. Before T21 part C,
+      with the hiding and the blocks in one rule list, the exception
+      matched only the page's own load, and WebKit added the generic
+      hiding again with the page's script: they were hidden again.)
+    - on other.test (control): the generic filter's element is hidden.
+    - on public.test, the lists' blocks still hold (the /blocklist-page's
+      listed requests never reach the server): the exception, matching
+      every load of the site in the hiding list, undoes none of the
+      blocking list's rules."""
     reset_server_log()
     label = "blocklists-generichide"
     name = f"blg-{time.time_ns()}"
@@ -15088,17 +15115,26 @@ def scenario_blocklists_generichide():
                 return
             for key, origin in pages:
                 tag = f"g-{key}-{name}"
-                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}", [tag]) or {}).get(tag)
+                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}&loads=plain", [tag]) or {}).get(tag)
+                s[key + " loads"] = {p.split("?")[0] for p in paths() if p.endswith(f"?tag={tag}")}
+            _, s["blocks"] = blocklist_load(st, blocklist_page("public.test", f"g-b-{name}"), f"g-b-{name}")
         steps_run(None, drive, data_dir=data, extra=hooks)
         shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
         hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
         check(f"{label}: the rules converted from the lists, with a $generichide exception, are installed",
               bool(s.get("installed")), s.get("installed"))
         top, other = s.get("public"), s.get("other")
-        check(f"{label}: on public.test, at its load, the generic filters' elements are shown and the site's own "
-              "filter's is hidden", shown(top, "g") and shown(top, "n") and hidden(top, "s") and shown(top, "u"), top)
+        loads = {"/sub/ub-hide-head.js", "/sub/ub-hide-img.png"}
+        check(f"{label}: control: each page's script and image reached the server before it reported",
+              s.get("public loads") == loads and s.get("other loads") == loads,
+              (s.get("public loads"), s.get("other loads")))
+        check(f"{label}: on public.test, after the page's script and image, the generic filters' elements are "
+              "shown and the site's own filter's is hidden",
+              shown(top, "g") and shown(top, "n") and hidden(top, "s") and shown(top, "u"), top)
         check(f"{label}: control: on other.test the generic filter's element is hidden",
               hidden(other, "g") and shown(other, "u"), other)
+        check(f"{label}: on public.test, the lists' blocks still hold beside the $generichide exception",
+              blocked_ok(s.get("blocks")), s.get("blocks"))
         no_real_requests(real, label)
 
 
@@ -16098,7 +16134,7 @@ def scenario_blocklists_limits():
         # the first page unblocked).
         kept = data / "block-lists" / "installed.toml"
         text = kept.read_text() if kept.exists() else ""
-        kept.write_text(re.sub(r"rules\s*=\s*\d+", "rules = 150001", text))
+        kept.write_text(re.sub(r"blocking\s*=\s*\d+", "blocking = 150001", text))
         write_lists(name, hold=True)
         q = {}
 
@@ -16110,7 +16146,7 @@ def scenario_blocklists_limits():
                 release_lists(name)
         steps_run(blocklist_page("public.test", "c1"), drive2, data_dir=data,
                   extra={"UB_TEST_LIST_BASE": list_base(name)})
-        check(f"{label}: control: the kept set's record was found and changed", "rules = 150001" in kept.read_text()
+        check(f"{label}: control: the kept set's record was found and changed", "blocking = 150001" in kept.read_text()
               if kept.exists() else False, text)
         check(f"{label}: at a relaunch, a kept set whose record gives over WebKit's 150,000 rules is loaded from the "
               "store all the same (WebKit decides, MN-P3): it is installed at launch, with its record's count",
@@ -16862,6 +16898,9 @@ def padded_to(text, size):
     return out
 
 
+CAP_HIDE = "##.ub-cap-hide\n"   # one hiding filter: the hiding list's one rule
+
+
 def rule_padding(n):
     """`n` network filters, each its own rule, none matching anything the
     block-list page asks for."""
@@ -16934,12 +16973,16 @@ def scenario_blocklists_caps():
        MAX_LIST_BYTES: it downloads and is installed, and a page is then
        blocked by SECOND_FILTER. Fails if a list at the cap is refused
        (`>` made `>=` or `==`: blocklist-kept, download-failed).
-    2. EasyList padded with /ub-pad-<n>. filters so the set converts to
-       exactly MAX_RULES: it is installed with that count (WebKit takes
-       its cap). Fails if a set at the cap is refused (`>=`: too-many).
+    2. EasyList padded with /ub-pad-<n>. filters so the set's blocking
+       list converts to exactly MAX_RULES, and one hiding filter
+       (CAP_HIDE), so the set has MAX_RULES + 1 rules in all: it is
+       installed with those counts, MAX_RULES in the blocking list and 1 in
+       the hiding list (WebKit takes its cap, which is per list, T21 part
+       C). Fails if a list at the cap is refused (`>=`: too-many), or if
+       the cap is applied to the set as a whole.
     3. EasyList without SECOND_FILTER, padded to MAX_RULES + 1 rules: the
        round keeps the set in force (blocklist-kept, too-many, its error
-       naming 150001 rules), nothing is installed, and a page is still
+       naming 150001 blocking rules), nothing is installed, and a page is still
        blocked by step 2's SECOND_FILTER. Fails if a set over the cap is
        handed to WebKit (`==`: WebKit refuses it, reason refused) or put in
        force. The notice D145 adds is M5 T9's (D141), not checked here."""
@@ -16962,7 +17005,7 @@ def scenario_blocklists_caps():
                 return
             _, r["p1"] = blocklist_load(st, public("p1"), "p1")
             n1 = r["size"]["detail"]["rules"]
-            write_lists(name, easylist=EASYLIST + SECOND_FILTER + rule_padding(MAX_RULES - n1))
+            write_lists(name, easylist=EASYLIST + SECOND_FILTER + rule_padding(MAX_RULES - n1) + CAP_HIDE)
             t2 = st.send("blocklists-fetch")
             # WebKit compiles 150,000 rules: the bound on the wait is longer.
             r["at cap"] = list_outcome(t2, "the round of a set at WebKit's rule cap to end", timeout=4 * WAIT)
@@ -16982,13 +17025,15 @@ def scenario_blocklists_caps():
         check(f"{label}: ... and is in force: its new filter blocks", blocked_ok(r.get("p1"), blocked=LISTED | {"second"}),
               r.get("p1"))
         cap = r.get("at cap")
-        check(f"{label}: a set converted to exactly {MAX_RULES} rules (WebKit's cap) is installed, with that count",
-              bool(cap) and cap["event"] == "blocklist-installed" and cap["detail"].get("rules") == MAX_RULES, cap)
+        check(f"{label}: a set whose blocking list converts to exactly {MAX_RULES} rules (WebKit's cap, per list), "
+              "with one hiding rule beside it, is installed, with those counts",
+              bool(cap) and cap["event"] == "blocklist-installed" and cap["detail"].get("rules") == MAX_RULES + 1
+              and cap["detail"].get("lists") == [["blocking", MAX_RULES], ["hiding", 1]], cap)
         over = r.get("over cap")
         check(f"{label}: a set converted to {MAX_RULES + 1} rules isn't handed to WebKit: the round keeps the set in "
               f"force (blocklist-kept, too-many, naming {MAX_RULES + 1} rules)",
               bool(over) and over["event"] == "blocklist-kept" and over["detail"].get("reason") == "too-many"
-              and str(MAX_RULES + 1) in over["detail"].get("error", ""), over)
+              and f"{MAX_RULES + 1} blocking rules" in over["detail"].get("error", ""), over)
         check(f"{label}: ... nothing is installed", r.get("over installs") == [], r.get("over installs"))
         check(f"{label}: ... and the set in force still blocks, its SECOND_FILTER included (D145: the last set "
               "WebKit accepted stays)", blocked_ok(r.get("p3"), blocked=LISTED | {"second"}), r.get("p3"))

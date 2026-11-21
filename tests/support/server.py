@@ -1869,12 +1869,30 @@ def types_page(tag):
 # it reports what each shows as /report/hide?tag=T&g=&s=&n=&u=&x=&y=&e=
 # (each element's computed display)
 # with the page's own address (&at=). ?frame=<url> puts a frame of that
-# address in the page first. It loads nothing else: WebKit adds a list's
-# hiding to a page on each load the page makes, so a report after one would
-# show more than the page's own load gave (M5, probed).
-def hide_page(tag, frame=""):
+# address in the page first. By default it loads nothing else. With
+# ?loads=plain it loads a script in its <head> and then an image, neither
+# listed, before its load event; with ?loads=listed, the stand-in lists'
+# listed tracker script (in <head>) and listed ad image instead, each with
+# the page's tag (&tag=), so the server's log shows whether they were
+# blocked. WebKit adds a list's hiding again on each load a page makes
+# (M5, probed), so a page that loads things shows whether an exception
+# holds past the page's own load (T21 part C).
+HIDE_LOADS = {
+    "plain": ("/sub/ub-hide-head.js", "/sub/ub-hide-img.png"),
+    "listed": ("/sub/ub-listed-tracker.js", "/sub/ub-listed-ad.png"),
+}
+
+
+def hide_page(tag, frame="", loads=""):
+    from urllib.parse import quote
     framed = f"<iframe src={json.dumps(frame)}></iframe>" if frame else ""
-    return ("<!doctype html><title>hide page</title><body>"
+    head, body = "", ""
+    if loads in HIDE_LOADS:
+        q = "?tag=" + quote(tag, safe="")
+        script, image = HIDE_LOADS[loads]
+        head = f"<head><script src={json.dumps(script + q)}></script></head>"
+        body = f"<img src={json.dumps(image + q)}>"
+    return ("<!doctype html><title>hide page</title>" + head + "<body>" + body +
             '<div id="ub-hide-g">g</div><div class="ub-hide-s">s</div><div class="ub-hide-n">n</div>'
             '<div class="ub-hide-u">u</div><div class="ub-hide-x">x</div><div class="ub-hide-y">y</div>'
             '<div class="ub-hide-e">e</div>'
@@ -2139,7 +2157,8 @@ def make_handler(port):
             if path in ("/hide-page", "/ub-hide-excepted"):
                 from urllib.parse import parse_qs, urlsplit
                 qs = parse_qs(urlsplit(self.path).query)
-                self._send(200, "text/html", hide_page(qs.get("tag", [""])[0], qs.get("frame", [""])[0]).encode())
+                self._send(200, "text/html",
+                           hide_page(qs.get("tag", [""])[0], qs.get("frame", [""])[0], qs.get("loads", [""])[0]).encode())
                 return
             if path == "/blocklist-page":
                 from urllib.parse import parse_qs, urlsplit

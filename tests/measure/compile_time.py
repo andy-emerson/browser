@@ -6,8 +6,10 @@ Runs the browser's own compile helper (src/main.md, "The compile helper",
 D137) on the two lists, as the browser runs it, five times by default,
 each into a fresh, empty store, and reports for each run the wall time
 from start to exit, the helper's peak resident memory (from the kernel's
-accounting of the reaped child, `wait4`) and the size of the compiled
-store, then the medians. The system's load average before and after is
+accounting of the reaped child, `wait4`), the size of the compiled
+store, and the rule count of each rule list the helper compiled (the
+blocking list and the hiding list, T21 part C), with its headroom under
+WebKit's limit of 150,000 rules per list, then the medians. The system's load average before and after is
 printed too: on a shared machine other work slows the runs, and the
 numbers mean little without it.
 
@@ -34,6 +36,7 @@ import tempfile
 import time
 
 HELPER_ARG = "--compile-block-lists"
+MAX_RULES = 150_000  # WebKit's limit, per rule list (src/main.md, MAX_RULES)
 
 
 def peak_bytes(rusage):
@@ -49,7 +52,14 @@ def one_run(binary, lists, store, n):
     _, status, rusage = os.wait4(child.pid, 0)
     child.returncode = os.waitstatus_to_exitcode(status)
     wall = time.monotonic() - start
-    return {"wall_s": round(wall, 3), "peak_mib": round(peak_bytes(rusage) / 2**20, 1),
+    try:
+        compiled = json.loads(out).get("compiled")
+    except (ValueError, AttributeError):
+        compiled = None
+    # A helper from before the split answers one count for one list.
+    compiled = compiled if isinstance(compiled, dict) else {"one list": compiled} if isinstance(compiled, int) else {}
+    lists = {kind: {"rules": n, "headroom": MAX_RULES - n} for kind, n in compiled.items() if n is not None}
+    return {"wall_s": round(wall, 3), "lists": lists, "peak_mib": round(peak_bytes(rusage) / 2**20, 1),
             "user_s": round(rusage.ru_utime, 3), "sys_s": round(rusage.ru_stime, 3),
             "exit": child.returncode, "answer": out.decode(errors="replace").strip()}
 

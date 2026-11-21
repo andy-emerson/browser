@@ -8,7 +8,8 @@ This is part of the viewer (`WHAT.md`, "The four parts"; `viewer.md`, "The
 block lists' content rules"): it turns the text of EasyList and EasyPrivacy
 into the JSON rules WebKit's content blockers read, the same format as the
 local-network guard's rules. WebKit then does the blocking (D102). `convert`
-is the whole interface: lists in, rules out, which serialize to that JSON.
+is the whole interface: lists in, two lists of rules out (blocking and
+hiding, compiled apart), which serialize to that JSON.
 The browser fetches the lists, and compiles and applies the rules, elsewhere
 (D103, D107).
 
@@ -129,8 +130,21 @@ What we changed, and why:
   hiding rule before the first-party document exception, which matches the
   page's own load, so on it WebKit dropped them all, and hid nothing on the
   page the user goes to until the page loaded something else. Here hiding
-  comes after that exception (and the other exceptions), and before the page
-  exceptions, which still undo it on their pages; see `convert`.
+  is in a rule list of its own (below), which that exception isn't in;
+  the page exceptions still undo it on their pages; see `convert`.
+- **Two rule lists, one for blocking and one for hiding** (T21 part C,
+  the Human, 2026-11-20). Brave writes one list. Within one list an
+  exception (`ignore-previous-rules`) undoes every earlier rule that
+  matched, blocks and hiding alike, so an exception for every load of a
+  site's pages, which a page exception and `$generichide` mean, would
+  also have undone that site's blocks (`$generichide`) or couldn't be
+  written at all. Here `convert` gives two lists, `blocking` and
+  `hiding`, which the browser compiles and applies apart: WebKit applies
+  each list's exceptions within that list only (probed earlier with
+  WebKitGTK 2.52.6: hiding compiled as its own list, with a
+  `$generichide` exception matching every load of the site, kept the
+  generic hiding off after the page's loads, and the network list still
+  blocked). See `convert` and `on_its_pages`.
 - **A filter for pop-ups blocks the pop-up** (Q6). Brave's engine refuses
   `$popup` (an option its parser doesn't know), and with it
   `$document,popup`. Here `$popup` is WebKit's own `popup` type, so
@@ -214,23 +228,32 @@ What we changed, and why:
   a NUL (U+0000) and refuses the whole rule set; Brave writes the NUL into
   the rule. Here a line with a NUL anywhere is skipped; see `parse_filter`.
 - **A page's generic hiding can be switched off** (the converter-skips
-  audit, part B). Brave refuses `@@||site^$generichide` (and `$ghide`),
-  167 filters of EasyList on 20 Nov 2026. Here it is an exception for the
-  site's own page loads, after the generic hiding and before the site's
-  own; see `convert` and `network_rules`, and the limit below.
-- **Limits, stated** (M5's review, left for the Human to rule):
-  - a page exception (`@@||site^$document`) undoes the rules on its
-    page's own load only. WebKit adds a list's hiding again on each later
-    load the page makes, which the exception, for documents, doesn't
-    match, so the hiding comes back once the page loads something; and it
-    doesn't undo the blocks of the page's own requests, which in the
-    list's syntax it does (probed, WebKitGTK 2.52.6: hiding back after the
-    page's first image; a listed script on the excepted page blocked);
-  - a `$generichide` exception has the same limit, for the same reason:
-    the generic hiding is off on its page's own load, and comes back with
-    the page's first other load (probed, WebKitGTK 2.52.6). Rules that
-    matched every load of the page would undo the blocks too, as long as
-    the hiding and the blocks are one rule set.
+  audit, part B; T21 part C). Brave refuses `@@||site^$generichide` (and
+  `$ghide`), 167 filters of EasyList on 20 Nov 2026. Here it is an
+  exception in the hiding list for every load whose top page is on the
+  site, after the generic hiding and before the site's own; see
+  `convert`, `network_rules` and `on_its_pages`.
+- **A page exception means every load of its page** (T21 part C). In the
+  list's syntax `@@||site^$document` turns off every filter on that
+  site's pages. Written for documents only, as Brave writes it, it undid
+  the rules on its page's own load and nothing after: WebKit adds a
+  list's hiding again with each load the page makes, and the page's own
+  requests were still blocked. Here each exception that names documents
+  also has a rule for every load whose top page it names, in both lists
+  (`on_its_pages`). What is left, stated:
+  - in the blocking list that rule comes before the blocks marked
+    `$important` (no exception undoes them, as the audit's part B
+    ruled), and before the page blocks, so a frame on the excepted page
+    from a site with a page block (`$document`) is still blocked; its rule
+    for the page's own load still undoes the page block of the page
+    itself;
+  - its pages are top pages: a frame the exception names on another site's
+    page is excepted on the frame's own load only, as before (WebKit's
+    `if-frame-url` isn't on macOS 13);
+  - an exception whose pattern and sites can't be one condition on the top
+    page (a pattern with `$domain=`, `$to=` or `$match-case`) keeps its
+    rule for the page's own load only, with this limit; none in today's
+    lists.
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -274,58 +297,78 @@ never converted itself either: it takes its sites out of the hiding
 filters of its selector, in every list (`hiding_exceptions`,
 `cosmetic_rule`).
 
-WebKit applies the rules in order, and an `ignore-previous-rules` rule (an
-exception, `@@`) undoes only the rules before it. So each exception goes
-after what it undoes. The rules come in this order, each group in list
-order:
+The rules go in two lists (`RuleLists`), which the browser compiles and
+applies apart (T21 part C): `blocking`, the network rules, and `hiding`,
+element hiding and the exceptions that undo it. WebKit applies the rules
+of a list in order, and an `ignore-previous-rules` rule (an exception,
+`@@`) undoes only the rules before it in its own list. So each exception
+goes after what it undoes, in the list of what it undoes, and an exception
+for hiding can match every load of a page without undoing the page's
+blocks. The rules come in this order, each group in list order.
+
+The blocking list:
 
 1. the blocking network rules;
-2. the exceptions, then the blocks marked `$important`, which the
-   exceptions then can't undo (the converter-skips audit, part B: WebKit's
-   rules have no priority, only order; probed with WebKitGTK 2.52.6, the
-   audit's L1, a block, then an exception, then the same block, blocked);
-   Brave converts them as if the option were absent;
-3. the first-party document exception, when any network filter converts
-   (`ignore_previous_fp_documents`): by default a list's filters don't
-   block the page the user goes to, only what it loads, and WebKit's rules
-   have no other way to say that;
-4. element hiding, after that exception, which would otherwise undo it on
-   the page the user goes to: the exception matches every page's own
-   load, and on a load an `ignore-previous-rules` rule matches, WebKit
-   drops every earlier action, hiding among them, and leaves out the
-   list's sheet of generic hiding (`ContentExtensionsBackend.cpp` adds it
-   only if no such rule matched). Brave puts hiding before the exceptions,
-   so a page hid nothing on its own load, only once it loaded something
-   else (M5, probed below). After the exceptions of 2 too, so that a
-   network exception matching the page's own load (`@@||site^$subdocument`)
-   doesn't undo it: in the list's syntax only a page exception does. The
-   generic hiding (no names as written) comes first, then the `$generichide`
-   exceptions, which undo it on their pages' loads, then the hiding for
-   named sites, which they leave (the converter-skips audit, part B; see
-   `network_rules`);
-5. the page blocks: a filter for the page itself (`$document`,
+2. the exceptions, among them each page exception's rule for every load
+   of its pages (`on_its_pages`), then the blocks marked `$important`,
+   which the exceptions then can't undo (the converter-skips audit, part
+   B: WebKit's rules have no priority, only order; probed with WebKitGTK
+   2.52.6, the audit's L1, a block, then an exception, then the same
+   block, blocked); Brave converts them as if the option were absent;
+3. the first-party document exception, when any network filter but a
+   `$generichide` one converts (`ignore_previous_fp_documents`): by
+   default a list's filters don't block the page the user goes to, only
+   what it loads, and WebKit's rules have no other way to say that;
+4. the page blocks: a filter for the page itself (`$document`,
    `for_page`) is the one kind that does block the page the user goes to
    (D156), EasyList's scam and pop-under sites, `||host^$document`, so it
    comes after the exception above, which would otherwise undo it;
    `$document,popup` is one of them (Q6);
-6. the exceptions that name documents (`@@...$document`,
-   `@@...$document,subdocument`, `@@...$all`: `undoes_pages`), after the
-   page blocks they undo (Q5, ruled 2026-11-19), and the pop-up exceptions (`@@...$popup`, any exception rule
-   for pop-ups), after every pop-up block, the page blocks' among them
-   (Q5: an exception goes after what it undoes). A pop-up block that isn't
-   a page block (`$popup`) is among the blocking rules of 1: the
+5. the exceptions that name documents (`@@...$document`,
+   `@@...$document,subdocument`, `@@...$all`: `undoes_pages`), their rule
+   for the page's own load, after the page blocks they undo (Q5, ruled
+   2026-11-19), and the pop-up exceptions (`@@...$popup`, any exception
+   rule for pop-ups), after every pop-up block, the page blocks' among
+   them (Q5: an exception goes after what it undoes). A pop-up block that
+   isn't a page block (`$popup`) is among the blocking rules of 1: the
    first-party document exception is for documents, so it can't undo it.
    A page or pop-up block marked `$important` comes last, after the
-   exceptions of 6 (none in today's lists).
+   exceptions of 5 (none in today's lists).
    A pop-up exception after a `$document,popup` block undoes only its
    pop-up half: the window opens, and its page is still blocked by the
    document half, as the list says (the exception names pop-ups, not the
    page).
 
+The hiding list, written only when some hiding filter converts (a list of
+nothing but exceptions would do nothing):
+
+1. the generic hiding (no names as written);
+2. the `$generichide` exceptions, each for every load whose top page is on
+   its site (`network_rules`), which undo the generic hiding there; WebKit
+   then leaves out the list's sheet of generic hiding too
+   (`ContentExtensionsBackend.cpp` adds it only if no
+   `ignore-previous-rules` rule of that list matched);
+3. the hiding for named sites, which those exceptions leave (the
+   converter-skips audit, part B);
+4. the exceptions that name documents, each its rule for its page's own
+   load (as in the blocking list, so that a frame they name is excepted on
+   its load) and its rule for every load of its pages, which undo all the
+   hiding there.
+
+Hiding is in no list with the first-party document exception, which would
+undo it on the page the user goes to: on a load an `ignore-previous-rules`
+rule matches, WebKit drops every earlier action of its list, hiding among
+them. Brave puts hiding before the exceptions, in one list, so a page hid
+nothing on its own load, only once it loaded something else (M5, probed
+below). Nor is a network exception that matches the page's own load
+(`@@||site^$subdocument`) in the hiding list: in the list's syntax only a
+page exception undoes hiding.
+
 Probed with WebKitGTK 2.52.6 (M5), with a page that loads nothing, and
-again after it loads an image: hiding before the first-party document
-exception hid nothing on the page until the image loaded (each load a page
-makes adds the hiding its rules give); after it, a generic hide and a
+again after it loads an image, all in one list as it then was: hiding
+before the first-party document exception hid nothing on the page until
+the image loaded (each load a page makes adds the hiding its rules give);
+after it, a generic hide and a
 site's hid at once, on the page and in a frame from another site, and a
 page exception after them still undid them on its page's load. Probed with
 WebKitGTK 2.52.6 (M5's T2): a block for
@@ -343,8 +386,22 @@ half still blocks its page).
 fn for_popups(rule: &CbRule) -> bool {
     rule.trigger.resource_type.as_ref().is_some_and(|types| types.contains(&CbResourceType::Popup))
 }
+```
 
-pub fn convert(lists: &[&str]) -> Vec<CbRule> {
+The two rule lists, each compiled by WebKit as a list of its own:
+`blocking`, the network rules, and `hiding`, element hiding and the
+exceptions that undo it. Either can be empty: a list of filters of one
+kind gives rules of that kind only.
+
+```rust
+pub struct RuleLists {
+    pub blocking: Vec<CbRule>,
+    pub hiding: Vec<CbRule>,
+}
+```
+
+```rust
+pub fn convert(lists: &[&str]) -> RuleLists {
     let mut network_filters = vec![];
     let mut cosmetic_filters = vec![];
     for list in lists {
@@ -365,6 +422,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     let mut page_blocks = vec![];
     let mut page_exceptions = vec![];
     let mut generic_hide_exceptions = vec![];
+    let mut hiding_page_exceptions = vec![];
     let mut important_blocks = vec![];
     let mut important_page_blocks = vec![];
     let mut any_network_used = false;
@@ -374,10 +432,17 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
             continue;
         }
         if let Ok(rules) = network_rules(filter) {
-            any_network_used = true;
             if filter.mask.contains(NetworkFilterMask::GENERIC_HIDE) {
                 generic_hide_exceptions.extend(rules);
                 continue;
+            }
+            any_network_used = true;
+            if undoes_pages(filter) {
+                hiding_page_exceptions.extend(rules.iter().cloned());
+                if let Ok(Some(rule)) = on_its_pages(filter) {
+                    ignore_previous_rules.push(rule.clone());
+                    hiding_page_exceptions.push(rule);
+                }
             }
             for cb_rule in rules {
                 let exception = cb_rule.action.typ == CbType::IgnorePreviousRules;
@@ -399,14 +464,18 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
         }
     }
 
-    other_rules.extend(ignore_previous_rules);
-    other_rules.extend(important_blocks);
-
+    let mut blocking = other_rules;
+    blocking.extend(ignore_previous_rules);
+    blocking.extend(important_blocks);
     if any_network_used {
-        other_rules.push(ignore_previous_fp_documents());
+        blocking.push(ignore_previous_fp_documents());
     }
+    blocking.extend(page_blocks);
+    blocking.extend(page_exceptions);
+    blocking.extend(important_page_blocks);
 
     let excepted = hiding_exceptions(&cosmetic_filters);
+    let mut hiding = vec![];
     let mut site_hiding = vec![];
     for filter in cosmetic_filters.iter().filter(|f| !f.unhide) {
         let names = excepted.get(filter.selector).map_or(&[][..], Vec::as_slice);
@@ -414,17 +483,16 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
             if cb_rule.trigger.if_top_url.is_some() {
                 site_hiding.push(cb_rule);
             } else {
-                other_rules.push(cb_rule);
+                hiding.push(cb_rule);
             }
         }
     }
-    other_rules.extend(generic_hide_exceptions);
-    other_rules.extend(site_hiding);
-
-    other_rules.extend(page_blocks);
-    other_rules.extend(page_exceptions);
-    other_rules.extend(important_page_blocks);
-    other_rules
+    if !hiding.is_empty() || !site_hiding.is_empty() {
+        hiding.extend(generic_hide_exceptions);
+        hiding.extend(site_hiding);
+        hiding.extend(hiding_page_exceptions);
+    }
+    RuleLists { blocking, hiding }
 }
 ```
 
@@ -2114,9 +2182,9 @@ impl CbRule {
 }
 ```
 
-The rule after every other network rule when any network filter
-converts, but for the page blocks and their exceptions, and before element
-hiding (see `convert`): an exception for every first-party document.
+The rule after every other network rule of the blocking list when any
+network filter converts, but for the page blocks and their exceptions (see
+`convert`): an exception for every first-party document.
 
 ```rust
 fn ignore_previous_fp_documents() -> CbRule {
@@ -2285,6 +2353,63 @@ block for documents and another type is left as Brave writes it, D156.)
 ```rust
 fn undoes_pages(v: &NetworkFilter) -> bool {
     v.names_documents && v.mask.contains(NetworkFilterMask::IS_EXCEPTION)
+}
+```
+
+An exception for a page (`$document`, `$generichide`) means its page:
+every filter it undoes is off on that page, for everything the page
+loads, not only for the page's own load. WebKit judges each load by its
+own address, so an exception for the page's address matches the page's
+load and nothing after it, and WebKit adds a list's hiding again on every
+load the page makes (`ContentExtensionsBackend.cpp`,
+`maybeAddContentExtensionSheet`). `on_its_pages` is the exception that
+means the page: an `ignore-previous-rules` rule for every load
+(`url-filter` `.*`, any type, any party) whose top page the filter
+names (T21 part C). Its top pages are:
+
+- for `||host^` alone, the host and its subdomains, as a filter's sites
+  are written (`top_sites`, Q46), so that only that site's pages match;
+- for any other pattern, the filter's own expressions, matched against
+  the top page's address (`if-top-url` reads a whole address, as
+  `url-filter` does);
+- for no pattern (`@@$generichide,domain=a.com`), the filter's sites,
+  or with none, its schemes' every address.
+
+A pattern with sites can't be one condition (WebKit takes one of
+`if-top-url` and `unless-top-url`, and a rule's `url-filter` is the load's
+own address), nor can `$to=` (the request's host) or `$match-case` (the
+top page's address is read without case); for those it gives `None`, and
+the filter keeps only its rule for the page's own load. None of today's
+lists has one. Placed in a list with blocks, such a rule would undo them
+on every load of the page too; that is what a page exception means, and
+the reason `$generichide`'s goes in the hiding list only (`convert`).
+
+```rust
+fn on_its_pages(v: &NetworkFilter) -> Result<Option<CbRule>, Unconvertible> {
+    use NetworkFilterMask as M;
+    if v.opt_to.is_some() || v.mask.contains(M::MATCH_CASE) {
+        return Ok(None);
+    }
+    let (if_domain, unless_domain) = from_options(v)?;
+    let sites = if_domain.is_some() || unless_domain.is_some();
+    let any_page = v.regex.is_none() && v.filter.is_none() && v.hostname.is_none();
+    let (if_top_url, unless_top_url) = match (&v.regex, &v.filter, &v.hostname) {
+        _ if any_page && sites => (top_sites(&if_domain, true, &[])?, top_sites(&unless_domain, false, &[])?),
+        _ if sites => return Ok(None),
+        (None, None, Some(host)) if v.mask.contains(M::IS_RIGHT_ANCHOR) && !v.mask.contains(M::IS_HOSTNAME_REGEX) => {
+            (top_sites(&Some(vec![host.to_string()]), true, &[])?, None)
+        }
+        (Some(expressions), _, _) => (Some(expressions.clone()), None),
+        _ => (Some(vec![url_filter(v)?]), None),
+    };
+    let rule = CbRule {
+        action: CbAction { typ: CbType::IgnorePreviousRules, selector: None },
+        trigger: CbTrigger { url_filter: ".*".to_string(), if_top_url, unless_top_url, ..CbTrigger::default() },
+    };
+    if !rule.is_ascii() {
+        return Err(Unconvertible::RuleContainsNonAscii);
+    }
+    Ok(Some(rule))
 }
 ```
 
@@ -2576,26 +2701,22 @@ which is blocked from any party; nor is an exception that names documents
 A `$generichide` exception (`@@||site^$generichide`, the converter-skips
 audit, part B) means: on the site's pages, no generic hiding (filters
 without names as written), and the site's own still applies. Brave
-refuses it. Here it is an exception for the documents of its pattern
-(and its sites) from the first party, one rule, which `convert` places
-after the generic hiding and before the rest: on the page's load it
-undoes the rules before it, so the generic hiding, and WebKit leaves out
-the list's sheet of generic hiding too, while the site's own hiding, after
-it, stays (probed with WebKitGTK 2.52.6: the audit's H4, and
-`…/scratchpad/lists-b/probe/` G1 and G2). It also undoes the network
-blocks before it on that load, as the first-party document exception before
-it already does, so it adds nothing there; the page blocks come after it.
-It is for first-party documents only so that a frame from another site,
-which the list's syntax would judge by its own address, isn't freed of the
-blocks of frames (its load would otherwise be undone too). A limit, the
-one the page exceptions have (above): WebKit adds a list's hiding again on
-each later load the page makes, which this exception, for documents,
-doesn't match, so the generic hiding comes back once the page loads
-anything (probed, the same G1: generic elements shown at the load event,
-hidden again once the page had loaded an image, from its own site or
-another). An exception that matched every load of the page would undo
-every block before it on them too, so it can't be written in one rule set
-with the blocks.
+refuses it. Here it is one rule, for every load whose top page its pattern
+and sites name (`on_its_pages`, T21 part C), which `convert` places in the
+hiding list after the generic hiding and before the rest: on each load of
+the page it undoes the rules before it, so the generic hiding, and WebKit
+leaves out the list's sheet of generic hiding too, while the site's own
+hiding, after it, stays (probed with WebKitGTK 2.52.6: the audit's H4, and
+`…/scratchpad/lists-b/probe/` G1 and G2, for the page's own load; and the
+split's earlier probe, for every load). The blocking list hasn't got it,
+so it undoes no block. A third-party-only one is refused: the page it is
+for is the first party's. Where its pages can't be one condition
+(`on_its_pages` gives none), it is an exception for the documents of its
+pattern (and its sites) from the first party, as before the split: on the
+page's own load only, so the generic hiding comes back once the page loads
+anything (probed, the same G1); for first-party documents, so a frame from
+another site, which the list's syntax would judge by its own address, isn't
+excepted by it.
 
 ```rust
 fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
@@ -2638,6 +2759,9 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     if v.mask.contains(M::GENERIC_HIDE) {
         if !v.mask.contains(M::FIRST_PARTY) {
             return Err(Unconvertible::GenericHideThirdParty);
+        }
+        if let Some(rule) = on_its_pages(v)? {
+            return Ok(vec![rule]);
         }
         let rule = |url_filter| CbRule {
             action: action.clone(),

@@ -910,16 +910,19 @@ is shared by every content view. If they can't be compiled, `main.rs`
 refuses to show any web content and exits, since without them the guard
 doesn't hold.
 
-The block lists' rules (D102, D103) are a second filter, compiled by a
-helper process into a store in the data folder (D137), and loaded from
-there by the browser. Each content view has its own user content manager
-(wry builds one per view), and `main.rs` adds the lists' filter to it as
+The block lists' rules (D102, D103) are two more filters, the blocking
+list and the hiding list of one set (T21 part C), compiled by a helper
+process into a store in the data folder (D137), and loaded from there by
+the browser. Each content view has its own user content manager (wry
+builds one per view), and `main.rs` adds the lists' filters to it as
 the view is made, while the browser is untrusted (D154), alongside the
 guard's, which every content view always has. A newer set of the lists
 is swapped into every living untrusted view, added before the older set
 is taken off; the guard's filter is never taken off. WebKit applies each
-filter on its own: a request is blocked if either filter blocks it, and an
-exception in the lists (`ignore-previous-rules`) never undoes the guard.
+filter on its own: a request is blocked if any filter blocks it, and an
+exception (`ignore-previous-rules`) in one filter never undoes another's
+rules: one of the lists never undoes the guard, and the hiding list's
+never undo the blocking list's.
 
 ### The compiled rules
 
@@ -951,8 +954,8 @@ pages it governs (the `blocklists-orphan-popups` scenario). `rule_store`
 is a view's own manager, as a store. `add_to` and `remove_from` add a
 filter to a store and take it off: `main.rs` takes an older set of the
 lists off once a newer one has been added (D154). WebKit removes a filter
-by its identifier, and each set of the lists has its own (`main.md`,
-`set_id`), so the newer set, added first, stays.
+by its identifier, and each list of each set has its own (`main.md`,
+`list_id`), so the newer set, added first, stays.
 
 ```rust
 impl ContentRules {
