@@ -105,7 +105,13 @@ BUILT_DROP_RECEIVER = TARGET / "debug" / "examples" / "drop_receiver"
 CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
 DISPLAY = None  # set by start_display()
 SLOTS = [Path("/home/claude/.ub-integration.slot1"), Path("/home/claude/.ub-integration.slot2")]
-BUILD_LOCK = Path("/home/claude/.ub-integration.build")
+# The build lock guards the target folder, so it lives there: the path in
+# UB_BUILD_LOCK, or else ub-integration.build in Cargo's temporary folder in
+# the target folder (CARGO_TARGET_TMPDIR), which tests/test_hooks.rs falls
+# back to as well. Set in the environment, so every cargo this run starts
+# names the same file.
+BUILD_LOCK = Path(os.environ.get("UB_BUILD_LOCK") or TARGET / "tmp" / "ub-integration.build")
+os.environ["UB_BUILD_LOCK"] = str(BUILD_LOCK)
 LONG_HOST = "accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789abcdef.public.test"
 HOSTS_LINE = f"127.0.0.1 public.test other.test {LONG_HOST}\n"
 
@@ -17489,8 +17495,9 @@ def scenario_list_updates_relaunch():
     while the new list downloads (no gap at launch); once released, the
     new set is installed and the next load blocks its new entry. Both
     lists changed in run 3 (EasyPrivacy by a comment), as on the Mac in
-    M4's step 111. Run 4, a relaunch a day after run 3 (six days on): the
-    check that run 3's round recorded outlives the relaunch, so the check
+    M4's step 111 (step 180 of docs/manual-check.md now). Run 4, a
+    relaunch a day after run 3 (six days on): the check that run 3's
+    round recorded outlives the relaunch, so the check
     runs for launch with nothing due, and nothing is asked (on the Mac, a
     relaunch after such a round found both due)."""
     reset_server_log()
@@ -18026,6 +18033,7 @@ def build(src=ROOT):
     other run's build lands in the target folder between a build and its
     copy."""
     env = {**os.environ, "CARGO_TARGET_DIR": str(TARGET)}
+    BUILD_LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(BUILD_LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         plain = subprocess.run(["cargo", "build", "--bin", "untitled-browser"], cwd=src, env=env,
