@@ -497,9 +497,12 @@ filter for frames is, since its document is the page. (A block for
 documents and another type is left as Brave writes it, D156.) Each has
 its rule for every load of its pages too, among the other exceptions
 (`on_its_pages`), and both go in the hiding list as well, after the
-hiding, which they undo on their pages, as a page exception does. This
+hiding, which they undo on their pages, as a page exception does: there
+its rule for its page's own load is for documents only, since the hiding
+is undone on the page, not on every page that loads its other types. This
 fails if any of them comes before a page block, loses the document type
-or its other types, is split, or is missing from either list.
+or its other types in the blocking list, keeps them in the hiding list, is
+split, or is missing from either list.
 
 ```rust
 #[test]
@@ -516,6 +519,11 @@ fn every_exception_naming_documents_comes_after_the_page_blocks() {
         rule("ignore-previous-rules", "b", r#","resource-type":["document","script"]"#),
         rule("ignore-previous-rules", "c", ""),
     ];
+    let hiding = [
+        rule("ignore-previous-rules", "a", doc),
+        rule("ignore-previous-rules", "b", doc),
+        rule("ignore-previous-rules", "c", doc),
+    ];
     let rules = format!(
         r#"[{},{},{},{FP_DOCUMENTS},{},{},{},{},{},{},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{},{},{},{},{},{}]"#,
         pages("a"),
@@ -527,16 +535,43 @@ fn every_exception_naming_documents_comes_after_the_page_blocks() {
         exceptions[0],
         exceptions[1],
         exceptions[2],
-        exceptions[0],
+        hiding[0],
         pages("a"),
-        exceptions[1],
+        hiding[1],
         pages("b"),
-        exceptions[2],
+        hiding[2],
         pages("c"),
     );
     assert_eq!(
         ours(&["@@||a.example^$document,subdocument\n@@||b.example^$document,script\n@@||c.example^$all\n||a.example^$document\n||b.example^$document\n||c.example^$document\n##.ad"]),
         expected(&rules),
+    );
+}
+```
+
+In the hiding list, an exception naming documents and another type has
+its document rule only: `@@||b.example^$document,script` undoes the hiding
+on b.example's pages, and a script exception there would undo the hiding
+of every page that loads a script from b.example. Its rule for its page's
+own load and its rule for every load of its pages are there; nothing for
+scripts is, though the blocking list keeps its script exception. This
+fails if the hiding list has a rule of the exception for another type, or
+lacks its document rule.
+
+```rust
+#[test]
+fn the_hiding_list_has_only_an_exceptions_document_rule() {
+    let lists = convert(&["@@||b.example^$document,script", "##.ad"]);
+    let own = |r: &&CbRule| r.action.typ == CbType::IgnorePreviousRules && r.trigger.url_filter != ".*";
+    let types = |rules: &[CbRule]| -> Vec<Option<BTreeSet<CbResourceType>>> {
+        rules.iter().filter(own).map(|r| r.trigger.resource_type.clone()).collect()
+    };
+    assert_eq!(types(&lists.hiding), vec![Some(BTreeSet::from([CbResourceType::Document]))], "the hiding list: {:?}", lists.hiding);
+    assert!(lists.hiding.iter().any(|r| r.trigger.url_filter == ".*" && r.trigger.if_top_url.is_some()), "the hiding list lacks the rule for every load of its pages: {:?}", lists.hiding);
+    assert!(
+        types(&lists.blocking).contains(&Some(BTreeSet::from([CbResourceType::Document, CbResourceType::Script]))),
+        "the blocking list keeps the exception's script type: {:?}",
+        lists.blocking
     );
 }
 ```
@@ -3053,8 +3088,9 @@ fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec
 (`undoes_pages`) gives beyond its rule in the blocking list, which
 `brave_page_exceptions` checks: its rule for every load of its pages
 (`on_its_pages`), in the blocking list and in the hiding list, and its
-rule for its page's own load again in the hiding list (each filter's
-rules as `network_rules` writes it alone): ours against ours for what the
+rule for its page's own load again in the hiding list, for documents only
+(each filter's rules as `network_rules` writes it alone, through
+`document_only`): ours against ours for what the
 rules are, which "A filter for the page itself" checks; what this checks
 is that each is there, and how many filters there are, against the text
 (`documents`). The hiding list's are taken from the end, where it is, the
@@ -3090,7 +3126,7 @@ fn our_pages(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) 
         if let Some(pages) = &pages {
             take(ours, pages.clone(), true);
         }
-        for rule in rules.into_iter().rev() {
+        for rule in rules.iter().filter_map(document_only).rev() {
             take(ours, to_json(rule), true);
         }
         if let Some(pages) = pages {

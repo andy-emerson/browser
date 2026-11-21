@@ -383,8 +383,11 @@ nothing but exceptions would do nothing):
 3. the hiding for named sites, which those exceptions leave (the
    converter-skips audit, part B);
 4. the exceptions that name documents, each its rule for its page's own
-   load (as in the blocking list, so that a frame they name is excepted on
-   its load) and its rule for every load of its pages, which undo all the
+   load, for documents only (`document_only`: as in the blocking list but
+   for its other types, so that a frame they name is excepted on its load,
+   and an exception that names scripts too, `@@||b.example^$document,script`,
+   doesn't undo the hiding of every page that loads a script from
+   b.example), and its rule for every load of its pages, which undo all the
    hiding there.
 
 Hiding is in no list with the first-party document exception, which would
@@ -470,7 +473,7 @@ pub fn convert(lists: &[&str]) -> RuleLists {
             }
             any_network_used = true;
             if undoes_pages(filter) {
-                hiding_page_exceptions.extend(rules.iter().cloned());
+                hiding_page_exceptions.extend(rules.iter().filter_map(document_only));
                 match on_its_pages(filter) {
                     Ok(rule) => {
                         ignore_previous_rules.push(rule.clone());
@@ -2430,6 +2433,22 @@ block for documents and another type is left as Brave writes it, D156.)
 ```rust
 fn undoes_pages(v: &NetworkFilter) -> bool {
     v.names_documents && v.mask.contains(NetworkFilterMask::IS_EXCEPTION)
+}
+```
+
+`document_only` is an exception's rule as the hiding list takes it: a
+rule for documents (one naming them, or every type, `$all`) for documents
+only, and none for a rule of other types. In the list's syntax a page
+exception undoes hiding on its page, and nothing else does (`convert`).
+
+```rust
+fn document_only(rule: &CbRule) -> Option<CbRule> {
+    let documents = rule.trigger.resource_type.as_ref().is_none_or(|types| types.contains(&CbResourceType::Document));
+    documents.then(|| {
+        let mut rule = rule.clone();
+        rule.trigger.resource_type = Some(BTreeSet::from([CbResourceType::Document]));
+        rule
+    })
 }
 ```
 
