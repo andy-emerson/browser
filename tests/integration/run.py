@@ -6601,10 +6601,12 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
     return release_and_end(press_and_begin(x1, y1, path, start))
 
 
-def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
+def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told="drag-over"):
     """`drag`, onto a view that takes drops from outside it (`view`: "bar"
     or "launcher"), released only once that view has been told of the
-    drag's motion over it (drag-over). GTK sends a view a drag's motions
+    drag's motion over it (drag-over). With `told` "drag-refused", onto one
+    of our views that refuses drags (the terminal, the pane), released
+    once it has refused the drag's motion over it. GTK sends a view a drag's motions
     late under load, from an idle and only once the last was answered
     (gtkdnd.c, gtk_drag_update_idle), and a release drops where the last
     motion sent was (gtk_drag_end): released too soon, the drop lands on
@@ -6627,7 +6629,7 @@ def drag_onto(view, x1, y1, x2, y2, start=DRAG_START):
         # reports (the drag's icon follows the pointer), until the usual
         # wait ends; a failed wait names how many moves were made.
         end, nudge, moves = time.monotonic() + WAIT, 0, 0
-        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
+        hit = lambda: next((e for e in events(CURRENT.get("log")) if is_event(told, view=view)(e)
                             and e["t"] >= t0), None)
         while time.monotonic() < end and not (over := hit()):
             nudge = 1 - nudge
@@ -6837,7 +6839,17 @@ def scenario_outside_drops():
                     xdo("mousemove", str(so[0] + 200), str(so[1] + 300), "click", "1")
                     t0 = time.time()
                     n = len(source_says("source-dragend"))
-                    drag(*at, *to(x, y))
+                    # Onto the bar, released only once the bar has the drag,
+                    # and onto the terminal or the pane, once it has refused
+                    # it (drag_onto; B45: under load a text drop meant for
+                    # the field landed elsewhere, and no notice came; the
+                    # pane logged no refusal of the native file's drag).
+                    if view == "bar":
+                        drag_onto("bar", *at, *to(x, y))
+                    elif view in ("terminal", "pane"):
+                        drag_onto(view, *at, *to(x, y), told="drag-refused")
+                    else:
+                        drag(*at, *to(x, y))
                     # The source reports the drag's end with its drop effect.
                     wait_until(lambda: len(source_says("source-dragend")) > n, f"the source to end the {kind} drag")
                     if then:
@@ -6851,7 +6863,14 @@ def scenario_outside_drops():
             # after, for step 4.
             if not (handled(st, "pane", {"type": "select", "row": "e2"}) and wait_for(before, loaded("e1"), "e1 to load")):
                 return
+            t_bar = time.time()
             drags("bar", 300, 22, lambda: (xdo("key", "Return"), seen.update(returned=time.time())))
+            # The native file, dropped last, commits in e1 before e1 is
+            # typed back (B45: under load the next step's navigation came
+            # first and cut it short, or it committed after this window).
+            wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                     and e["detail"]["entry"] == "e1" and e["detail"]["url"] == dropped_url,
+                     "the native file dropped on the field to commit in e1", after=t_bar)
             screenshot("drops-bar")
             t = seen["bar_back"] = time.time()
             st.send("bar", {"type": "navigate", "input": "localhost:8080/drop-target"})
