@@ -69,10 +69,21 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // term.modes, from the output written to it so far. With the mode off, a
   // paste's lines run. Rust gives the size limit (window.ubLimits) before
   // this page runs, and a larger paste is refused here, with a notice.
+  //
+  // A page's string can hold a lone surrogate (half of a UTF-16 pair, with
+  // no other half), which no Rust string can: JSON carries it as "\ud800",
+  // Rust can't parse the message, and the whole paste would be lost. So
+  // lone surrogates are removed here first, as Rust removes what can't be
+  // seen, and the size is measured after. toWellFormed() would put U+FFFD
+  // in their place, a visible character, so the replace below is used;
+  // isWellFormed() (WebKitGTK 2.40, Safari 16.4) skips it for most pastes.
+  // A pair is matched first and kept, so only a lone half is taken.
+  const wellFormed = (s) => s.isWellFormed() ? s
+    : s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length === 2 ? m : ""));
   document.addEventListener("paste", (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
-    const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+    const text = wellFormed(e.clipboardData ? e.clipboardData.getData("text/plain") : "");
     if (!text) return;
     const max = window.ubLimits.maxPaste;
     if (new TextEncoder().encode(text).length > max) {

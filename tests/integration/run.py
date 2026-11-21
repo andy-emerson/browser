@@ -4019,6 +4019,32 @@ def scenario_paste():
           "harmless[201~" in last and "echo PWNED-$((2+2))" in last, last[-300:])
     check("an early end marker: nothing of it runs", "PWNED-4" not in last, last[-300:])
 
+    # A lone surrogate (half of a UTF-16 pair, with no other half), which a
+    # page's string can hold and Rust's can't: the page removes it before
+    # sending, so the paste isn't lost (as a message Rust can't parse), and
+    # a real pair (an emoji) is kept. A high half, then a low one, each
+    # alone, in a one-line paste with the mode on; Enter runs it.
+    units = lambda s: [u for c in s for u in (
+        [ord(c)] if ord(c) < 0x10000 else [0xD800 + ((ord(c) - 0x10000) >> 10), 0xDC00 + ((ord(c) - 0x10000) & 0x3FF)])]
+    lone = units("echo lone-") + [0xD800] + units("x-$((3+3))") + [0xDC00] + units(" ok-\U0001F600")
+    kept = "echo lone-x-$((3+3)) ok-\U0001F600"
+    seen = {}
+
+    def lone_surrogate(st):
+        if not prompt(st):
+            return
+        t = st.send("paste", lone)
+        seen["bytes"] = pasted(st, kept, t)
+        if screen_until(st, lambda t: "echo lone-x-" in t, "the pasted line"):
+            st.send("type", "\r")
+            seen["after"] = screen_until(st, lambda t: "lone-x-6 ok-" in t.replace(kept, ""), "the command's output")
+    steps_run(None, lone_surrogate, extra={"UB_TEST_SHELL": BASH})
+    after = seen.get("after") or ""
+    check("lone surrogates: the paste reaches the guard, without them (and bracketed)",
+          seen.get("bytes") == len(kept.encode()) + 12, (seen.get("bytes"), len(kept.encode())))
+    check("lone surrogates: the rest of the paste runs after Enter, the emoji's pair kept",
+          "lone-x-6 ok-\U0001F600" in after.replace(kept, ""), after[-300:])
+
     # zsh with bracketed paste takes a large paste as one block: its
     # bracketed-paste widget runs once, with the whole text, and the
     # self-insert widget, which a paste read one keystroke at a time runs
@@ -5819,7 +5845,8 @@ def scenario_test_hooks():
 #            release now drops there. Logged at each such motion.
 #
 # Step targets (UB_TEST_STEPS, as UB_TEST_SCRIPT's): "type", "paste" and "screen" act on the
-# focused page when it is a terminal, and do nothing otherwise.
+# focused page when it is a terminal, and do nothing otherwise. "paste" takes a string, or
+# a list of UTF-16 code units (for a lone surrogate, which JSON text to Rust can't carry).
 #
 # Added in T10 (the pane-ui scenarios read them):
 #   pane     each page in rows[].left and rows[].right gains

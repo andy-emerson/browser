@@ -3859,7 +3859,14 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             }
         }
         "ui-rects" => log_ui_rects(browser, message.as_str().unwrap_or("").to_string()),
-        "paste" | "type" | "screen" => drive_terminal(browser, target, message.as_str().unwrap_or("")),
+        "paste" if message.is_array() => {
+            let units: Vec<u16> = serde_json::from_value(message).unwrap_or_default();
+            drive_terminal(browser, target, &format!("String.fromCharCode(...{})", serde_json::json!(units)));
+        }
+        "paste" | "type" | "screen" => {
+            let text = serde_json::to_string(message.as_str().unwrap_or("")).unwrap_or_default();
+            drive_terminal(browser, target, &text);
+        }
         "blocklists-fetch" => {
             browser.fetch_lists(&(0..LIST_NAMES.len()).collect::<Vec<_>>());
         }
@@ -4039,16 +4046,22 @@ The terminal targets act on the focused terminal, and do nothing when the
 focused page isn't a terminal:
 
 - `paste`: text pasted into it, as a real paste event in its page, so the
-  page's own paste handling runs.
+  page's own paste handling runs. The text is a string, or an array of
+  UTF-16 code units, which the page makes into its string: that way a test
+  can paste what no Rust string can hold, such as a lone surrogate (half
+  of a pair with no other half), which a JavaScript string can.
 - `type`: keystrokes, sent through its page as the page sends typed input.
 - `screen`: logs its text, as the page reports it.
+
+`drive_terminal` takes the text as a JavaScript expression, made by the
+step (`run_script_step`): a string as its JSON, which is a JavaScript
+string literal, or the code units as a call that builds the string.
 
 ```rust
 #[cfg(feature = "test-hooks")]
 fn drive_terminal(browser: &Browser, target: &str, text: &str) {
     let Some(id) = browser.focused() else { return };
     let Some(Running::Terminal(t)) = browser.running.get(&id) else { return };
-    let text = serde_json::to_string(text).unwrap_or_default();
     match target {
         "paste" => {
             let _ = t.view.evaluate_script(&format!(

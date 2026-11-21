@@ -518,7 +518,10 @@ Every paste goes through. The rules are:
 - **What reaches the shell is what the user sees.** Characters that are
   invisible, reorder the text around them, or are control characters are
   removed, and spaces that look like an ordinary space become one. The
-  rest is sent as it is, as if typed.
+  rest is sent as it is, as if typed. One of these is removed by the page, not
+  here: a lone surrogate (half of a UTF-16 pair with no other half), which
+  a page's string can hold and a Rust string can't, so a paste holding one
+  wouldn't parse, and would be lost (`terminal.html`).
 - **Bracketed paste is used whenever the shell has it on.** Bracketed
   paste is the terminal convention of wrapping a paste in two markers,
   `ESC[200~` before and `ESC[201~` after, so the shell knows it was pasted.
