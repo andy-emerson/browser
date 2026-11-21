@@ -787,8 +787,12 @@ else ask();
 #                 clips but that the user can't scroll: hidden (overflow:
 #                 hidden), x-hidden (overflow-x: hidden; its overflow-y is
 #                 then auto, with nothing to scroll) or clip (overflow:
-#                 clip); ask-insert-top then puts its block at the top of
-#                 the wrapper, not of the body;
+#                 clip); or, the Human's ruling of 2026-11-21, cursor (a
+#                 page-wide wrapper whose own cursor is pointer, which
+#                 doesn't clip); ask-insert-top then puts its block at the
+#                 top of the wrapper, not of the body;
+#   cursor=body   (the ruling of 2026-11-21) a style sheet gives the body
+#                 cursor: pointer, before the page is built;
 #   down=<N>      a spacer N px tall (#down) goes in at the top of the body
 #                 before the page is built, and at load (before anc-ready)
 #                 the page scrolls itself to N: everything is where it is in
@@ -797,8 +801,8 @@ else ask();
 #                 away from its top;
 #   kind=<k>      #b is, instead of the button, built before the page is.
 #                 Clickable (D158's list, as M5's Q30 and its review set
-#                 it; frames are the /anchor-frame and /anchor-xframe
-#                 shapes, below): link (an a href, to anc-nav), inlink (a
+#                 it, and the Human's ruling of 2026-11-21 narrowed it
+#                 again): link (an a href, to anc-nav), inlink (a
 #                 span#b inside an a href), area (an img#b with a usemap
 #                 whose one area href covers it; its mouseover is the
 #                 area's), input, select, textarea, editable (a div,
@@ -807,20 +811,21 @@ else ask();
 #                 (a div with role=button), role-<r> (a div with role=<r>),
 #                 rowfocus (a div with role=row and tabindex=-1), tabindex
 #                 (a div with tabindex=0), onclick (a div with an onclick
-#                 attribute), cursor (a div whose own cursor is pointer),
-#                 shadow (a plain div#b holding, in an open shadow root, a
+#                 attribute), shadow (a plain div#b holding, in an open shadow root, a
 #                 button that fills it), slot (a plain div#b whose open
 #                 shadow root holds a button with a <slot> in it, and whose
 #                 light-DOM child, span#bt, 120 px tall, is slotted there:
 #                 the pointer is on the span), in-<k> (kind <k> inside a
-#                 div, #pp, whose own cursor is pointer; with into=1 the
-#                 slot the insertion goes into is moved to #pp's top, above
-#                 #b);
+#                 div, #pp, with role=button; with into=1 the slot the
+#                 insertion goes into is moved to #pp's top, above #b);
 #                 not clickable: p (a paragraph), aname (an a without
 #                 href), main (a main with role=main), role-region and
 #                 role-row (role-<r> without a tabindex), tabneg (a div
 #                 with tabindex=-1), details (open, the pointer on its
-#                 content), img, video (no controls), canvas, svg (empty);
+#                 content), img, video (no controls), canvas, svg (empty),
+#                 cursor (a div whose own cursor is pointer); embedded
+#                 frames are the /anchor-frame and /anchor-xframe shapes,
+#                 below;
 #                 margin (#b is a 10 px wide div at the left, so the
 #                 pointer's spot, x 900, is on the page's body, nothing but
 #                 the page: its mouseover there is anc-over). With any kind
@@ -901,7 +906,8 @@ else ask();
 #                  shape isn't for the probe);
 #   /anchor-xframe the same, the frame's page from another origin
 #                  (https://other.test:8443/anchor-xframe-doc), which tells
-#                  the page by postMessage.
+#                  the page of its mouseover and mousemoves by postMessage,
+#                  and of no click.
 ANCHOR_HEAD = """<!doctype html><title>anchor</title>
 <script>
 (() => {
@@ -1184,11 +1190,10 @@ on(document, 'DOMContentLoaded', () => {
     rowfocus: '<div id="b" role="row" tabindex="-1">a focusable row</div>' };
   const role = (k) => k.startsWith('role-') ? '<div id="b" role="' + k.slice(5) + '">' + k + '</div>' : kinds[k];
   if (kind.startsWith('role-')) kinds[kind] = role(kind);
-  // in-<k>: kind <k> inside a div (#pp) whose own cursor is pointer, and
-  // nothing else clickable about it; with into=1 the slot the insertion
-  // goes into is moved into #pp, above #b.
+  // in-<k>: kind <k> inside a div (#pp) with role=button; with into=1 the
+  // slot the insertion goes into is moved into #pp, above #b.
   if (kind.startsWith('in-') && role(kind.slice(3))) {
-    kinds[kind] = '<div id="pp" style="cursor: pointer">' + role(kind.slice(3)) + '</div>';
+    kinds[kind] = '<div id="pp" role="button">' + role(kind.slice(3)) + '</div>';
   }
   if (kinds[kind]) {
     const t = document.createElement('template');
@@ -1208,8 +1213,10 @@ on(document, 'DOMContentLoaded', () => {
   // wrap=<w>: everything in the body goes into a wrapper (#wrap) whose
   // overflow clips but can't be scrolled by the user: hidden (overflow:
   // hidden), x-hidden (overflow-x: hidden, which makes its overflow-y
-  // auto, with nothing to scroll), clip (overflow: clip).
-  const wraps = { hidden: 'overflow: hidden', 'x-hidden': 'overflow-x: hidden', clip: 'overflow: clip' };
+  // auto, with nothing to scroll), clip (overflow: clip); or one whose
+  // own cursor is pointer, which doesn't clip (cursor).
+  const wraps = { hidden: 'overflow: hidden', 'x-hidden': 'overflow-x: hidden', clip: 'overflow: clip',
+    cursor: 'cursor: pointer' };
   if (wraps[wrap]) {
     const w = document.createElement('div');
     w.id = 'wrap';
@@ -1217,7 +1224,14 @@ on(document, 'DOMContentLoaded', () => {
     while (document.body.firstChild) w.appendChild(document.body.firstChild);
     document.body.appendChild(w);
   }
-  if (down || kinds[kind] || wraps[wrap]) built = dom();
+  // cursor=body: the body's cursor is pointer, by a style sheet.
+  const bodyCursor = q.get('cursor') === 'body';
+  if (bodyCursor) {
+    const st = document.createElement('style');
+    st.textContent = 'body { cursor: pointer; }';
+    document.head.appendChild(st);
+  }
+  if (down || kinds[kind] || wraps[wrap] || bodyCursor) built = dom();
   // kind=margin: the pointer's spot is on the body itself.
   if (kind === 'margin') on(document, 'mouseover', (e) => {
     if (e.target === document.body || e.target === document.documentElement) over(e.clientX, e.clientY);
@@ -1369,10 +1383,11 @@ PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="p
 PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
                           + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
 # Q30's review: the same, the frame's page from another origin, which
-# tells the page what happened in it by postMessage.
+# tells the page of the pointer's moves in it by postMessage (no run
+# clicks in it).
 PAGES["/anchor-xframe-doc"] = ANCHOR_FRAME_DOC.replace(
     "parent.ancFrame('over', e)", "parent.postMessage(['over', e.clientX, e.clientY], '*')").replace(
-    "parent.ancFrame('click', e)", "parent.postMessage(['click', e.clientX, e.clientY], '*')").replace(
+    "document.addEventListener('click', (e) => parent.ancFrame('click', e), true);", "").replace(
     "parent.ancFrame('move', e)", "parent.postMessage(['move', e.clientX, e.clientY], '*')")
 PAGES["/anchor-xframe"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div>'
                            '<iframe id="b" src="https://other.test:8443/anchor-xframe-doc"></iframe>' + ANCHOR_REST)
