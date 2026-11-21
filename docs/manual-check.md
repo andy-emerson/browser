@@ -438,7 +438,7 @@ The browser starts untrusted at every launch: the shield is one switch for the w
 | 16 | Type `192.168.x.x:8000` (your machine's address, without `http://`). Also type your router's address, such as `192.168.1.1`, if it has a web page. | Both open over plain `http://`. |
 | 17 | Type `http://example.com`. Then, on the test index, click "a public plain-HTTP link". | Neither opens. Both give the notice "Refused: plain HTTP is only allowed on your local network". |
 | 18 | Type `localhost:8000/slow` (it answers after 10 seconds; `httpbin.org/delay/10` is a public one), and click the reload button while it loads. | While it loads, the button shows Stop. Clicking it stops the load. The address field never shows the stopped address, even briefly. |
-| 19 | Drag a link or a file from another app onto the bar. | Nothing happens; the bar doesn't navigate. |
+| 19 | Drag a link, then a file, from another app onto the bar. | Each opens in the focused row, as if its address were typed (Q10, Q13); a folder is refused with the notice on macOS (Q26). |
 
 ### Pages and the navigator
 
