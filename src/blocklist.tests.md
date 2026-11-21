@@ -267,6 +267,7 @@ fn a_filter_that_can_match_nothing_is_skipped() {
         "||x^$1p,3p",
         "@@||x^$first-party,~first-party",
         "||x^$~image,~media,~object,~other,~ping,~script,~stylesheet,~subdocument,~websocket,~xhr,~font",
+        "||x^$image,~image",
     ];
     let converted: Vec<&str> = filters.into_iter().filter(|f| !convert(&[f]).is_empty()).collect();
     assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
@@ -301,7 +302,13 @@ frames among them
 frames), since a rule with no `resource-type` would be for the page too.
 Beside a type it names (`$image,~document`), `$~document` takes nothing
 more: the filter is for that type, and `svg-document` would widen it.
-This fails if any of these gives other rules than shown.
+So it is for any negated type: with a type named, the filter is for the
+types named less the negated ones (`$image,~script` is images), as Adblock
+Plus and uBlock Origin read it, where Brave widens it to every type but
+the negated one. A filter left with only `$object`, or with `$ping` or
+`$other` beside the other negated, has no type WebKit can write, and is
+refused. This fails if any of these gives other rules than shown, or if
+the last three convert.
 
 ```rust
 fn typed(url: &str, types: &str) -> String {
@@ -325,13 +332,15 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$websocket,script", vec![typed(ads, r#""script","websocket""#)]),
         ("-ad-manager/$~stylesheet", vec![typed("-ad-manager/", r#""fetch","font","image","media","other","script","websocket""#), frames_3p("-ad-manager/")]),
         ("-banner-$~script,~image", vec![typed("-banner-", r#""fetch","font","media","other","style-sheet","websocket""#), frames_3p("-banner-")]),
-        ("||ads.example^$image,~script", vec![typed(ads, r#""fetch","font","image","media","other","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$image,~script", vec![typed(ads, r#""image""#)]),
+        ("||ads.example^$script,~ping", vec![typed(ads, r#""script""#)]),
+        ("||ads.example^$script,font,~font", vec![typed(ads, r#""script""#)]),
         ("||ads.example^$~websocket", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet""#), frames_3p(ads)]),
         ("||ads.example^$other", vec![typed(ads, r#""other""#)]),
         ("||ads.example^$other,image", vec![typed(ads, r#""image","other""#)]),
         ("||ads.example^$~ping", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("||ads.example^$~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
-        ("||ads.example^$~beacon,image", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~beacon,image", vec![typed(ads, r#""image""#)]),
         ("||ads.example^$~ping,~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#)]),
         ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#), frames_3p(ads)]),
@@ -344,6 +353,9 @@ fn types_brave_writes_no_name_for() {
     ] {
         let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
         assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
+    }
+    for filter in ["||ads.example^$ping,~other", "||ads.example^$other,~beacon", "||ads.example^$object,~image"] {
+        assert_eq!(ours(&[filter]), serde_json::json!([]), "{filter} is refused");
     }
 }
 ```
@@ -1950,8 +1962,8 @@ EasyPrivacy, and the kinds the converter skips:
 - **Types:** `$script`, `$image`, `$stylesheet`, `$font`, `$media`, `$xhr`,
   negated types (which split into a rule for the other types and a
   third-party document rule), a type with a negated one (`$image,~script`:
-  every type but the negated one, as a negated type alone gives, not just
-  the one named, is ours now: see "Types Brave writes no name for"),
+  Brave widens it to every type but the negated one; ours is the type
+  named, see "Types Brave writes no name for"),
   `$subdocument` and `$frame`, `$all`, and the types Brave has no name
   for (`$object`; skipped; `$ping`, `$other` and `$websocket` are ours,
   see the same). (`$document` is ours, not Brave's: see "A filter for the page

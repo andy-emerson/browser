@@ -161,6 +161,15 @@ What we changed, and why:
   and pings (95 of EasyList's filters and 167 of EasyPrivacy's, 20 Nov
   2026); WebKitGTK 2.52 and Safari 16.0 both have `fetch`, exactly XHR and
   `fetch()`; see `CbResourceType`.
+- **A named type less a negated one is the named type** (round 3 of
+  part B's review). `$image,~script` is images in Adblock Plus and
+  uBlock Origin, which the lists are written for: with a type named, the
+  negated ones only take away from it. Brave's parser widens any filter
+  with a negated type to every type but the negated ones, so it blocked
+  scripts, frames and the rest. Here a named type keeps the filter to the
+  types named, less those negated (none of the 135 filters with a negated
+  type in either list of 20 Nov 2026 names one beside it, nor in those of
+  15 Nov); see `with_pattern`.
 - **`$~document` is every type but the page** (the converter-skips
   audit, part B). Brave refuses it (1 filter of EasyPrivacy, 20 Nov 2026);
   here its types are written out; see `resource_types`.
@@ -517,7 +526,8 @@ is left of it is one `bool`.
 
 The mask holds the kinds of request a filter applies to (`FROM_*` types),
 its schemes, its party, its HTTP methods, and the kind of pattern it is.
-`FROM_NETWORK_TYPES` is every type a negated type implies; `FROM_ALL_TYPES`
+`FROM_NETWORK_TYPES` is every type a filter that names none is for;
+`FROM_ALL_TYPES`
 adds the top-level document and the pop-up (`FROM_POPUP`, ours: Brave has
 no such bit), which only an explicit option, or a plain `||host^` filter,
 blocks. `GENERIC_HIDE` (ours) marks a `$generichide` exception, so that a
@@ -1213,8 +1223,12 @@ impl<'a> ParsedOptions<'a> {
 ```
 
 The pattern and the rest, once the options are read. First the content
-types: a negated type implies all the others, and no positive type means
-every type a request can have, but not the top-level document.
+types: with a type named, the filter is for the types named less those
+negated (`$image,~script` is images); with none, for every type a request
+can have but the top-level document, less those negated (`$~script`). That
+is how Adblock Plus and uBlock Origin, which the lists are written for,
+read them; Brave's parser instead widens any filter with a negated type to
+every type (`$image,~script` is all but scripts; ours).
 
 Then the pattern. A `||` filter's hostname runs up to its first `/`, `*` or
 `^` (a `*` there makes the hostname itself a pattern); a lone `^` after it
@@ -1249,9 +1263,6 @@ impl<'a> NetworkFilter<'a> {
 
         mask |= cpt_mask_positive;
 
-        if (cpt_mask_negative & M::FROM_NETWORK_TYPES) != M::NONE {
-            mask |= M::FROM_NETWORK_TYPES;
-        }
         if (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty() {
             mask |= M::FROM_NETWORK_TYPES;
         }
@@ -2519,7 +2530,8 @@ the filter is for the types named, and `svg-document` would widen it
 leaves `other` out of its types: WebKit's `other` holds both, and a rule
 for it would block what the filter excludes (EasyPrivacy's
 `||yandex.*/clck/$~ping`: its pings), and a filter is never widened
-(D120); one left with no type is refused. A filter for the page itself is for documents
+(D120); one left with no type is refused (`$ping,~other`: pings, which
+WebKit's `other` can't hold without the rest). A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
 names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
