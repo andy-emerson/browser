@@ -926,7 +926,7 @@ pub fn display(url: &str) -> Display {
     let whole = || Display { before: url.to_string(), domain: String::new(), after: String::new() };
     let Ok(parsed) = Url::parse(url) else { return whole() };
     let Some(host) = parsed.host_str() else { return whole() };
-    let Some(host_start) = host_in_text(url, host) else { return whole() };
+    let Some(host_start) = host_in_text(url, host, parsed.scheme()) else { return whole() };
     let (domain_start, domain_end) = emphasized(&parsed, host, host_start);
     Display {
         before: url[..domain_start].to_string(),
@@ -937,19 +937,27 @@ pub fn display(url: &str) -> Display {
 ```
 
 Where the parsed host starts in the URL's text: after `scheme://`, inside
-the authority (up to the first `/`, `?` or `#`), and after the last `@`, so
+the authority, and after the last `@`, so
 that a name before an `@` (`https://bank.example@evil.example/`) is never
-taken for the host. The search ignores ASCII letter case; lowercasing ASCII
+taken for the host. The authority ends where the parser ends it: at the
+first `/`, `?` or `#`, and, in a special scheme (`http`, `https`, `ws`,
+`wss`, `ftp`, `file`), also at the first `\`, which the parser reads there
+as a `/` (B26). So in `https://b\@ab.example/` the host is `b`, and the
+`ab.example` after the `\` is path, as the typed-address check also reads
+it (`typed_authority`). In any other scheme a `\` is an ordinary
+character of the authority. The search ignores ASCII letter case; lowercasing ASCII
 doesn't change byte lengths, so a position found in the lowercased text is
 valid in the original. It finds nothing when the URL has no `://`, or when
 the parsed host isn't in the text as written, which can happen if the
 parser rewrote it (for example a Unicode name into its ASCII form).
 
 ```rust
-fn host_in_text(url: &str, host: &str) -> Option<usize> {
+fn host_in_text(url: &str, host: &str, scheme: &str) -> Option<usize> {
+    const SPECIAL: &[&str] = &["http", "https", "ws", "wss", "ftp", "file"];
     let scheme_end = url.find("://")? + 3;
     let rest = &url[scheme_end..];
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let end = if SPECIAL.contains(&scheme) { rest.find(['/', '\\', '?', '#']) } else { rest.find(['/', '?', '#']) };
+    let authority = &rest[..end.unwrap_or(rest.len())];
     let after_at = authority.rfind('@').map_or(0, |i| i + 1);
     let found = authority[after_at..].to_ascii_lowercase().find(&host.to_ascii_lowercase())?;
     Some(scheme_end + after_at + found)
