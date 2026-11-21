@@ -349,29 +349,46 @@
   // The script doesn't ask whether the engine anchors on its own (WebKitGTK
   // has it only as an experimental feature, off; WKWebView doesn't).
   //
-  // Clickable (D158's list, as the Human narrowed it in M5's Q30): links
-  // (a[href], area[href]); buttons and fields (an editable region is a
-  // field); an element with an interactive ARIA role; one with a tabindex
-  // of 0 or more (-1 only lets a script focus it: a page gives it to
-  // containers such as its main); and one with a click handler, as far as
-  // this world can see one: an onclick attribute (a listener added by
-  // script can't be seen from here). Structure, text, media and embedded
-  // content aren't, nor is a container with a landmark role
-  // (<main role="main">). Something inside a clickable element counts as
-  // it (a span in a link is the link), so the element found is the
-  // nearest clickable one from the pointer's out, and that is what stays
-  // still. A role is a list of words, the first the page's choice and the
-  // rest fallbacks; any of them interactive counts.
+  // Clickable (D158's list, as the Human narrowed it in M5's Q30, and as
+  // its review widened it by D158's own reason: resting on a control
+  // suggests a click): links (a[href], area[href]); buttons and fields (an
+  // editable region is a field); labels and summary; an embedded frame,
+  // of the same origin or another (D132: the frame is one thing on its
+  // page, so resting on it holds it); video and audio with controls; an
+  // element with an interactive ARIA role (a row only when it can take
+  // the focus, with a tabindex of any value: a grid moves the focus
+  // between its rows with tabindex -1); one with a tabindex of 0 or more
+  // (-1 only lets a script focus it: a page gives it to containers such
+  // as its main); and one with a click handler, as far as this world can
+  // see one: an onclick attribute, or the pointer cursor, which a page
+  // gives what it handles clicks on by script (a listener added by script
+  // can't be seen from here). Only an element whose own cursor is pointer
+  // counts, not one that inherits it: its parent's cursor isn't pointer.
+  // So a container inside a clickable element whose cursor it inherits
+  // (a main, a region, a div with tabindex -1) isn't clickable itself,
+  // and resolves to that element; nor do the page's root and body count
+  // by their cursor, since they hold everything. Structure, text, media
+  // without controls and other embedded content aren't clickable, nor is
+  // a container with a landmark role (<main role="main">). Something
+  // inside a clickable element counts as it (a span in a link is the
+  // link), so the element found is the nearest clickable one from the
+  // pointer's out, and that is what stays still. A role is a list of
+  // words, the first the page's choice and the rest fallbacks; any of
+  // them interactive counts.
   const roles = ['button', 'link', 'checkbox', 'radio', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab',
-    'option', 'switch', 'slider', 'spinbutton', 'combobox', 'textbox', 'searchbox'];
-  const clickableSel = 'a[href], area[href], button, input, select, textarea, '
-    + '[contenteditable]:not([contenteditable="false" i]), [onclick], '
-    + roles.map((r) => `[role~="${r}" i]`).join(', ');
-  const isClickable = (el) => el.matches(clickableSel)
-    || (el.hasAttribute('tabindex') && Number.parseInt(el.getAttribute('tabindex'), 10) >= 0);
+    'option', 'switch', 'slider', 'spinbutton', 'combobox', 'textbox', 'searchbox', 'treeitem', 'gridcell',
+    'scrollbar', 'columnheader'];
+  const clickableSel = 'a[href], area[href], button, input, select, textarea, label, summary, iframe, frame, '
+    + 'video[controls], audio[controls], [contenteditable]:not([contenteditable="false" i]), [onclick], '
+    + '[role~="row" i][tabindex], ' + roles.map((r) => `[role~="${r}" i]`).join(', ');
   // The element's parent, out of a shadow root into its host: what holds
   // it on the page.
   const outer = (el) => el.parentElement || (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
+  const pointerCursor = (el) => getComputedStyle(el).cursor === 'pointer';
+  const ownPointer = (el) => el !== document.body && el !== document.documentElement && pointerCursor(el)
+    && !(outer(el) && pointerCursor(outer(el)));
+  const isClickable = (el) => el.matches(clickableSel)
+    || (el.hasAttribute('tabindex') && Number.parseInt(el.getAttribute('tabindex'), 10) >= 0) || ownPointer(el);
   const nearestClickable = (el) => {
     for (let up = el; up; up = outer(up)) if (isClickable(up)) return up;
     return null;

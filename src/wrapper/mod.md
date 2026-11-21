@@ -1069,19 +1069,30 @@ it only as an experimental feature, off by default; WKWebView doesn't).
 - **Pointer anchoring.** While the pointer rests on something clickable,
   the thing under it stays still: content added or resized above it
   scrolls the page by the same amount. Clickable is D158's list, as the
-  Human narrowed it (M5's Q30): links (`a[href]`, `area[href]`); buttons
-  and fields (`button`, `input`, `select`, `textarea`, and an editable
-  region, `contenteditable`); an element with an interactive ARIA role
+  Human narrowed it (M5's Q30) and its review widened it by D158's own
+  reason (resting on a control suggests a click): links (`a[href]`,
+  `area[href]`); buttons and fields (`button`, `input`, `select`,
+  `textarea`, and an editable region, `contenteditable`); `label` and
+  `summary`; an embedded frame (`iframe`, `frame`), of the same origin or
+  another, since the frame is one thing on its page (D132); `video` and
+  `audio` with `controls`; an element with an interactive ARIA role
   (button, link, checkbox, radio, menuitem and its checkbox and radio
   variants, tab, option, switch, slider, spinbutton, combobox, textbox,
-  searchbox); one with a `tabindex` of 0 or more; and one with a click
-  handler the script can see, an `onclick` attribute. A container with
-  a landmark role (`<main role="main">`) or `tabindex="-1"` isn't, nor
-  are labels, `summary` and `details`, media and embedded content
-  (images, video, frames). Something inside a clickable element counts
-  as it, since the element is found from the pointer's out: a span in a
-  link is the link, and an image map's area is held by its image (an
-  area has no box of its own). A web component's own buttons count too: the script
+  searchbox, treeitem, gridcell, scrollbar, columnheader, and row when
+  it has a `tabindex`, so it can take the focus); one with a `tabindex`
+  of 0 or more; and one with a click handler the script can see: an
+  `onclick` attribute, or a computed `cursor` of `pointer`, the visible
+  stand-in for a handler added by script. Only an element whose own
+  cursor is pointer counts (its parent's isn't), so a child that merely
+  inherits it resolves to the ancestor it inherits from, and the page's
+  root and body don't count by their cursor. A container with a landmark
+  role (`<main role="main">`, `role="region"`) or `tabindex="-1"` isn't
+  clickable, even with a pointer cursor inherited from a clickable
+  ancestor; nor are `details`' content, media without controls, and
+  other embedded content (images, `object`, `embed`). Something inside
+  a clickable element counts as it, since the element is found from the
+  pointer's out: a span in a link is the link, and an image map's area
+  is held by its image (an area has no box of its own). A web component's own buttons count too: the script
   looks into open shadow roots, from the pointer's place, for what is
   under it inside the component (a closed one can't be looked into, and
   a change inside a shadow root isn't heard, only changes around the

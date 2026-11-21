@@ -13101,7 +13101,7 @@ def arrive(wid, shape="", run=None):
     spot before anything else happens (WebKit merges motions that come
     faster than the page takes them, so the second is made only once the
     page has had the first). Returns whether both came."""
-    what, field = ("fmove", "fx") if shape == "frame" else ("pmove", "px")
+    what, field = ("fmove", "fx") if shape in ("frame", "xframe") else ("pmove", "px")
     for x in (ANCHOR_POINT[0] - 1, ANCHOR_POINT[0]):
         seen = len(anchor_reports(run, what))
         xdo("mousemove", "--window", wid, "--sync", str(x), str(ANCHOR_POINT[1]))
@@ -13473,8 +13473,8 @@ def scenario_anchoring():
       the page doesn't scroll, and the still click is stopped); a button
       in a scrolling panel stays put, the
       panel scrolling for an insertion inside it above the button and the
-      page for one above the panel; an embedded frame, no longer
-      clickable (Q30), moves down with the insertion.
+      page for one above the panel; an embedded frame stays put, of the
+      same origin or another, and the click lands in it.
     - click guard (D135): the page swaps the hovered button for a link
       under a still pointer: a real click there reaches none of the page's
       handlers and follows no link; after a 1 px move a click lands on the
@@ -13525,7 +13525,7 @@ def scenario_anchoring():
 
     # D132: a scrolling panel scrolls for a change inside it, the page for
     # a change above it; an embedded frame is one thing on its page, and
-    # since Q30 not a clickable one. The frame shape isn't
+    # resting on it holds it (Q30's review). The frame shapes aren't
     # probed: its frame is a name on window (window[0]) and its hooks are
     # the page's.
 
@@ -13539,12 +13539,13 @@ def scenario_anchoring():
     anchored("in a panel, insert above the panel", got)
     unseen("in a panel, insert above the panel", got, anchor_passed(start))
 
-    # Q30: an embedded frame is no longer on the clickable list (D158's:
-    # links, buttons, fields, interactive roles, tabindex 0 or more, a
-    # click handler), so it moves down with the insertion like any other
-    # element under the pointer that isn't clickable.
-    not_held("an embedded frame (not clickable, Q30), insert above it",
-             anchor_run("ask-insert", shape="frame", click=False))
+    # Q30's review: an embedded frame is clickable again, by D158's reason
+    # and D132's (the frame is one thing on its page, so resting on it
+    # holds it), whether its page is of the same origin or another.
+    got = anchor_run("ask-insert", shape="frame")
+    anchored("an embedded frame, insert above it", got, on="inframe")
+    got = anchor_run("ask-insert", shape="xframe")
+    anchored("an embedded frame of another origin, insert above it", got, on="inframe")
 
     swap_checks("swap under a still pointer", anchor_swap_run())
     swap_checks("an embedded frame swapped in under a still pointer", anchor_swap_run("ask-swap-frame"), on="inframe")
@@ -14099,14 +14100,18 @@ def scenario_own_anchoring():
     7. the page can't see the script (unseen) in a pointer-anchoring run,
        a scroll-anchoring run with the pointer on the page and one with it
        on the bar.
-    8. each kind on the clickable list (Q30, narrowed to D158's: links,
-       a[href] and area[href]; buttons and fields; each interactive ARIA
-       role; tabindex 0 or more; an onclick attribute), and a button
-       inside an open shadow root, is held under the pointer; a p, an a
-       without href, a main with role=main, a div with tabindex=-1, and
-       what the list no longer has (label, summary, details, media and
-       embedded content) aren't, nor is a div (scenario anchoring's
-       flipped run).
+    8. each kind on the clickable list (Q30, D158's, widened by its
+       review: links, a[href] and area[href]; buttons and fields; labels
+       and summary; each interactive ARIA role, and a row with a
+       tabindex; tabindex 0 or more; an onclick attribute; video and
+       audio with controls; an element whose own cursor is pointer), and
+       a button inside an open shadow root, is held under the pointer; a
+       p, an a without href, a main with role=main, a div with
+       role=region or tabindex=-1, a row without a tabindex, the content
+       of a details, and media without controls aren't, nor is a div
+       (scenario anchoring's flipped run); a container whose cursor is
+       pointer only by inheritance resolves to its ancestor whose own
+       cursor it is (an insertion inside that ancestor moves it).
 
     Review round 2 of T3:
     9. a smooth scroll the page makes and a real Page Down run to their
@@ -14243,24 +14248,48 @@ def scenario_own_anchoring():
     # click, and audio's controls would play: no click on those.
     # Q30: the list narrowed to D158's. An area's click would follow its
     # link (the page follows only an a's): no click on it either.
+    # The review of Q30 widened the list by D158's reason (resting on a
+    # control suggests a click): labels, summary, frames (scenario
+    # anchoring's runs), video and audio with controls, an element whose
+    # own cursor is pointer, and the roles treeitem, gridcell, row (when
+    # focusable), scrollbar and columnheader. A video's controls would
+    # play too: no click on it.
     roles = ["link", "checkbox", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "switch",
-             "slider", "spinbutton", "combobox", "textbox", "searchbox"]
+             "slider", "spinbutton", "combobox", "textbox", "searchbox", "treeitem", "gridcell", "scrollbar",
+             "columnheader"]
     for kind, what, click in [
             ("inlink", "a span inside a link", True), ("area", "an area href of an image map", False),
             ("input", "an input", True), ("select", "a select", False), ("textarea", "a textarea", True),
             ("role", "a div with role=button", True), *[(f"role-{r}", f"a div with role={r}", True) for r in roles],
+            ("rowfocus", "a div with role=row and tabindex=-1 (a focusable row)", True),
             ("tabindex", "a div with tabindex=0", True),
             ("onclick", "a div with an onclick attribute", True), ("editable", "a contenteditable div", True),
-            ("shadow", "a button inside an open shadow root", True)]:
+            ("shadow", "a button inside an open shadow root", True),
+            ("label", "a label", True), ("summary", "a summary", True),
+            ("vcontrols", "a video with controls", False), ("audio", "an audio with controls", False),
+            ("cursor", "a div whose own cursor is pointer", True),
+            ("in-main", "a main with role=main inside a div whose own cursor is pointer (the div is held)", True),
+            ("in-role-region", "a div with role=region inside a div whose own cursor is pointer (the div is held)",
+             True)]:
         anchored(f"clickable: {what}, insert above it", anchor_run("ask-insert", click=click, extra=f"&kind={kind}"),
                  click=click)
     for kind, what in (("p", "a paragraph"), ("aname", "an a without href"), ("main", "a main with role=main"),
                        ("role-region", "a div with role=region"), ("tabneg", "a div with tabindex=-1"),
-                       ("label", "a label"), ("summary", "a summary"), ("details", "the content of a details"),
-                       ("img", "an img"), ("video", "a video"), ("audio", "an audio with controls"),
+                       ("role-row", "a div with role=row and no tabindex"),
+                       ("details", "the content of a details"),
+                       ("img", "an img"), ("video", "a video without controls"),
                        ("canvas", "a canvas"), ("svg", "an svg")):
         not_held(f"not clickable (Q30): {what}, insert above it",
                  anchor_run("ask-insert", click=False, extra=f"&kind={kind}"))
+    # A container whose cursor is pointer only by inheritance isn't
+    # clickable itself: what is held is the ancestor whose own cursor it
+    # is. So an insertion inside that ancestor, above the container,
+    # moves the container down with it, and the page doesn't scroll (were
+    # the container held, the page would scroll by the insertion).
+    for kind, what in (("in-main", "a main with role=main"), ("in-role-region", "a div with role=region"),
+                       ("in-tabneg", "a div with tabindex=-1")):
+        not_held(f"not clickable (Q30): {what} whose cursor is pointer by inheritance, insert inside its "
+                 "pointer ancestor above it", anchor_run("ask-insert", click=False, extra=f"&kind={kind}&into=1"))
 
     # 9. The user's own scrolls, and the page's, run to their end while
     # the page changes: no adjustment of nothing interrupts them.

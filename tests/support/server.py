@@ -809,6 +809,11 @@ else ask();
 #                 div#b holding, in an open shadow root, a button that
 #                 fills it), role-<r> (a div with role=<r>), main (a main
 #                 with role=main), tabneg (a div with tabindex=-1);
+#                 Q30's review: vcontrols (a video with controls), cursor
+#                 (a div whose own cursor is pointer), rowfocus (a div with
+#                 role=row and tabindex=-1), in-<k> (kind <k> inside a div,
+#                 #pp, whose own cursor is pointer; with into=1 the slot the
+#                 insertion goes into is moved to #pp's top, above #b);
 #                 plain ones: p (a paragraph), aname (an a without href);
 #                 margin (#b is a 10 px wide div at the left, so the
 #                 pointer's spot, x 900, is on the page's body, nothing but
@@ -887,7 +892,10 @@ else ask();
 #                  anc-fmove with fx=<clientX in the top page's viewport>,
 #                  through the page's
 #                  window.ancFrame (a name the probe would see, so the frame
-#                  shape isn't for the probe).
+#                  shape isn't for the probe);
+#   /anchor-xframe the same, the frame's page from another origin
+#                  (https://other.test:8443/anchor-xframe-doc), which tells
+#                  the page by postMessage.
 ANCHOR_HEAD = """<!doctype html><title>anchor</title>
 <script>
 (() => {
@@ -1122,13 +1130,20 @@ const over = (cx, cy) => {
   report('over', { cx, cy });
   if (mode === 'hover-insert') change();
 };
-if (location.pathname === '/anchor-frame') {
+if (location.pathname === '/anchor-frame' || location.pathname === '/anchor-xframe') {
   window.ancFrame = (what, e) => {
     const r = F.gbcr.call(btn());
     if (what === 'over') over(e.clientX + r.left, e.clientY + r.top);
     else if (what === 'move') report('fmove', { fx: e.clientX + r.left });
     else report('click', { on: 'inframe', cx: e.clientX + r.left, cy: e.clientY + r.top });
   };
+}
+if (location.pathname === '/anchor-xframe') {
+  on(window, 'message', (m) => {
+    if (m.origin === 'https://other.test:8443' && Array.isArray(m.data)) {
+      window.ancFrame(m.data[0], { clientX: m.data[1], clientY: m.data[2] });
+    }
+  });
 }
 on(document, 'DOMContentLoaded', () => {
   built = dom();
@@ -1155,9 +1170,19 @@ on(document, 'DOMContentLoaded', () => {
     margin: '<div id="b" style="width: 10px"></div>',
     area: '<img id="b" alt="" usemap="#ubmap" src="' + gif + '"><map name="ubmap">'
       + '<area href="NAV" shape="rect" coords="0,0,4000,120" alt="area"></map>',
-    shadow: '<div id="b"></div>', main: '<main id="b" role="main">main text</main>',
-    tabneg: '<div id="b" tabindex="-1">tabindex -1</div>' };
-  if (kind.startsWith('role-')) kinds[kind] = '<div id="b" role="' + kind.slice(5) + '">' + kind + '</div>';
+    shadow: '<div id="b"></div>',
+    main: '<main id="b" role="main">main text</main>',
+    tabneg: '<div id="b" tabindex="-1">tabindex -1</div>',
+    vcontrols: '<video id="b" controls></video>', cursor: '<div id="b" style="cursor: pointer">cursor pointer</div>',
+    rowfocus: '<div id="b" role="row" tabindex="-1">a focusable row</div>' };
+  const role = (k) => k.startsWith('role-') ? '<div id="b" role="' + k.slice(5) + '">' + k + '</div>' : kinds[k];
+  if (kind.startsWith('role-')) kinds[kind] = role(kind);
+  // in-<k>: kind <k> inside a div (#pp) whose own cursor is pointer, and
+  // nothing else clickable about it; with into=1 the slot the insertion
+  // goes into is moved into #pp, above #b.
+  if (kind.startsWith('in-') && role(kind.slice(3))) {
+    kinds[kind] = '<div id="pp" style="cursor: pointer">' + role(kind.slice(3)) + '</div>';
+  }
   if (kinds[kind]) {
     const t = document.createElement('template');
     t.innerHTML = kinds[kind].replace('NAV', '/report/anc-nav?run=' + encodeURIComponent(run));
@@ -1167,6 +1192,7 @@ on(document, 'DOMContentLoaded', () => {
         + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
     }
     if (kind === 'area') on(document.querySelector('area'), 'mouseover', (e) => over(e.clientX, e.clientY));
+    if (q.get('into')) document.getElementById('pp').prepend(document.getElementById('slot'));
   }
   // wrap=<w>: everything in the body goes into a wrapper (#wrap) whose
   // overflow clips but can't be scrolled by the user: hidden (overflow:
@@ -1331,6 +1357,14 @@ PAGES["/anchor-panel"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div id="panel"><div id="p
                           '<button id="b">button</button><div style="height: 2000px"></div></div>' + ANCHOR_REST)
 PAGES["/anchor-frame"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div><iframe id="b" srcdoc="'
                           + ANCHOR_FRAME_DOC.replace('"', '&quot;') + '"></iframe>' + ANCHOR_REST)
+# Q30's review: the same, the frame's page from another origin, which
+# tells the page what happened in it by postMessage.
+PAGES["/anchor-xframe-doc"] = ANCHOR_FRAME_DOC.replace(
+    "parent.ancFrame('over', e)", "parent.postMessage(['over', e.clientX, e.clientY], '*')").replace(
+    "parent.ancFrame('click', e)", "parent.postMessage(['click', e.clientX, e.clientY], '*')").replace(
+    "parent.ancFrame('move', e)", "parent.postMessage(['move', e.clientX, e.clientY], '*')")
+PAGES["/anchor-xframe"] = (ANCHOR_HEAD + ANCHOR_TOP + '<div style="height: 50px"></div>'
+                           '<iframe id="b" src="https://other.test:8443/anchor-xframe-doc"></iframe>' + ANCHOR_REST)
 
 
 # M5 T3, review round 2: three more pages of the anchoring's.
