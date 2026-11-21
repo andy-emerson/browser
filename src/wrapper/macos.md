@@ -2474,7 +2474,7 @@ reloaded), the browser's stays.
 
 A cancelled sign-in is answered `RejectProtectionSpace`, so that the load
 goes on without a credential and the server's own 401 page shows, as on
-Linux (step 86 of `docs/manual-check.md`). Not
+Linux (step 122 of `docs/manual-check.md`). Not
 `CancelAuthenticationChallenge`: WebKit hands that to Foundation's
 session, which then cancels the whole request (Apple's documentation of
 `NSURLSessionAuthChallengeDisposition`), so the 401 page would not show.

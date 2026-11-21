@@ -26,12 +26,27 @@
 //! its own before letting the lock go. A caller that already holds the lock
 //! (run.py, which runs this test inside its own builds) says so with
 //! `UB_BUILD_LOCK_HELD=1`, and the lock is then not taken again.
+//!
+//! The lock guards the target folder, so it lives there, on any machine
+//! (`build_lock`): the path in `UB_BUILD_LOCK`, which run.py sets to its
+//! own, or else `ub-integration.build` in Cargo's `CARGO_TARGET_TMPDIR`
+//! (`<target>/tmp`), the same file run.py uses when nothing is set.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// run.py's `BUILD_LOCK`.
-const BUILD_LOCK: &str = "/home/claude/.ub-integration.build";
+/// The build lock's file, run.py's `BUILD_LOCK`: `UB_BUILD_LOCK` if set,
+/// else `ub-integration.build` in Cargo's temporary folder in the target
+/// folder, made if missing.
+fn build_lock() -> PathBuf {
+    let path = std::env::var_os("UB_BUILD_LOCK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("ub-integration.build"));
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("make the build lock's folder {}: {e}", folder.display()));
+    }
+    path
+}
 
 /// This run's own copy of the binary of this test's kind (plain, or with
 /// the `test-hooks` feature), built and copied under the build lock; made
@@ -40,8 +55,9 @@ fn binary() -> &'static Path {
     static COPY: OnceLock<PathBuf> = OnceLock::new();
     COPY.get_or_init(|| {
         let lock = (std::env::var("UB_BUILD_LOCK_HELD").as_deref() != Ok("1")).then(|| {
-            let file = std::fs::OpenOptions::new().create(true).append(true).open(BUILD_LOCK)
-                .unwrap_or_else(|e| panic!("open the build lock {BUILD_LOCK}: {e}"));
+            let path = build_lock();
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+                .unwrap_or_else(|e| panic!("open the build lock {}: {e}", path.display()));
             use std::os::fd::AsRawFd;
             assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0, "take the build lock");
             file
