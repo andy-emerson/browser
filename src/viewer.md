@@ -555,6 +555,16 @@ page reads the mode from the output it has written into its screen, so
 output still on its way, such as a prompt that turns the mode on again,
 isn't counted yet.
 
+The same holds the other way, just after the mode goes off. A program that
+doesn't read bracketed paste usually starts by the shell writing
+`ESC[?2004l` as it runs the program. A paste made before the page has
+drawn that output is still wrapped, so the program gets the markers
+(`ESC[200~`, `ESC[201~`) in its input, around the pasted text: it reads
+them as text or keys, a stray `[200~` say, though the paste's line breaks
+are still carriage returns and nothing in the paste itself is changed.
+xterm.js's own paste handling does the same, since it reads the mode the
+same way. This is known and accepted, not handled.
+
 `prepare_paste` works in two stages, so that what it removes can't change
 how the line breaks around it are read.
 
