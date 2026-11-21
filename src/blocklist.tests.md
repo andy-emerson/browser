@@ -1210,7 +1210,9 @@ subdomain of it). Brave refuses it. A rule has one `url-filter`, so ours
 writes, for each name, the filter's pattern after an address of that host:
 the scheme, any user part, the host, a port, then a `/`, `?` or `#` and
 anything before the pattern (or the pattern right there, if it starts with
-one of those), or the end, for a filter with no pattern. A pattern found
+one of those, or with a separator, which is then that character:
+`^ads^$to=cdn.example` matches `https://cdn.example/ads`), or the end, for
+a filter with no pattern. A pattern found
 inside the host part isn't matched, the one thing the list's syntax means
 that this misses. For a `||host` filter, the name is a condition on its
 host: if the name covers the host the rule is as without `$to=`; if the
@@ -1247,6 +1249,17 @@ fn to_restricts_the_requests_host() {
         (
             "*$script,to=a.example|b.example",
             vec![("https://a.example", true), ("https://b.example/x.js", true), ("https://c.example/x.js", false)],
+        ),
+        (
+            "^ads^$to=cdn.example",
+            vec![
+                ("https://cdn.example/ads", true),
+                ("https://cdn.example/x/ads", true),
+                ("https://cdn.example:8080/ads/x", true),
+                ("https://cdn.example/?ads", true),
+                ("https://cdn.example/xads", false),
+                ("https://x.test/ads?h=cdn.example", false),
+            ],
         ),
         ("||sub.cdn.example^$to=cdn.example", vec![("https://sub.cdn.example/x", true), ("https://cdn.example/x", false)]),
         ("||cdn.example^$to=x.cdn.example", vec![("https://x.cdn.example/x", true), ("https://y.cdn.example/x", false)]),

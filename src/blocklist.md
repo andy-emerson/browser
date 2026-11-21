@@ -2674,7 +2674,9 @@ A rule has one `url-filter`, so each name is written into it
 - a filter with no `||` host: the filter's scheme, any user part, the
   name's host (`host_part`, an entity too), a trailing dot or not, a port
   or not, then `/`, `?` or `#` and anything before the pattern, and also
-  the pattern straight after the port if it starts with one of those; with
+  the pattern straight after the port if it starts with one of those, or
+  with a separator (`^ads^`), which is then that `/`, `?` or `#` (the
+  first character after the host and port is one of them); with
   no pattern, the address ends there or goes on with one of them. A
   pattern found inside the host part isn't matched (the one thing the
   list's syntax means that this misses);
@@ -2736,6 +2738,8 @@ fn to_filters(v: &NetworkFilter, names: &[(bool, &str)], url_filters: Vec<String
                         push(format!("{start}[/?#].*{pattern}"));
                         if pattern.starts_with(['/', '#']) || pattern.starts_with("\\?") {
                             push(format!("{start}{pattern}"));
+                        } else if let Some(rest) = pattern.strip_prefix(SEPARATOR) {
+                            push(format!("{start}[/?#]{rest}"));
                         }
                     }
                 }
