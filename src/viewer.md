@@ -619,8 +619,13 @@ does one added without a test. It covers:
   left-to-right and right-to-left marks), which can make text display in a
   different order from the one the shell reads;
 - format characters from various scripts, fillers that render as blank,
-  variation selectors, tag characters and noncharacters;
-- private-use characters, whose appearance depends on the font.
+  variation selectors and tag characters;
+- private-use characters, whose appearance depends on the font;
+- the 66 noncharacters, which Unicode reserves for a program's own use and
+  never for text passed between programs, and which
+  show as nothing or as a box. They follow a rule rather than the table
+  (`is_noncharacter`): U+FDD0 to U+FDEF, and the last two code points of
+  each of the 17 planes, those whose low 16 bits are FFFE or FFFF.
 
 Unassigned code points are not caught. Control characters and look-alike
 spaces are not in this list; `prepare_paste` tests them separately, with
@@ -631,7 +636,7 @@ zero-width joiners (a family, say) arrive as the separate emoji, because
 the joiner is invisible and a shell command has no need for one.
 
 ```rust
-const HIDDEN: [(char, char); 30] = [
+const HIDDEN: [(char, char); 29] = [
     ('\u{00AD}', '\u{00AD}'),       // soft hyphen
     ('\u{034F}', '\u{034F}'),       // combining grapheme joiner
     ('\u{0600}', '\u{0605}'),       // Arabic number signs (format characters)
@@ -653,7 +658,6 @@ const HIDDEN: [(char, char); 30] = [
     ('\u{FEFF}', '\u{FEFF}'),       // zero-width no-break space
     ('\u{FFA0}', '\u{FFA0}'),       // halfwidth Hangul filler
     ('\u{FFF9}', '\u{FFFC}'),       // interlinear annotation, object replacement
-    ('\u{FFFE}', '\u{FFFF}'),       // noncharacters
     ('\u{110BD}', '\u{110BD}'),     // Kaithi number sign
     ('\u{110CD}', '\u{110CD}'),     // Kaithi number sign above
     ('\u{13430}', '\u{1345F}'),     // Egyptian hieroglyph format controls
@@ -665,7 +669,12 @@ const HIDDEN: [(char, char); 30] = [
 ];
 
 fn is_hidden(c: char) -> bool {
-    HIDDEN.iter().any(|&(first, last)| first <= c && c <= last)
+    is_noncharacter(c) || HIDDEN.iter().any(|&(first, last)| first <= c && c <= last)
+}
+
+fn is_noncharacter(c: char) -> bool {
+    let n = c as u32;
+    (0xFDD0..=0xFDEF).contains(&n) || n & 0xFFFE == 0xFFFE
 }
 ```
 

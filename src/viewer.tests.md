@@ -743,11 +743,11 @@ private-use characters, in every plane the list covers, are removed. This
 fails if one of those ranges leaves `is_hidden`.
 
 ```rust
-const BLANK_FORMAT_PRIVATE: [char; 30] = [
+const BLANK_FORMAT_PRIVATE: [char; 28] = [
     '\u{2800}', '\u{3164}', '\u{FFA0}', '\u{115F}', '\u{1160}', '\u{17B4}', '\u{17B5}',
     '\u{0600}', '\u{0605}', '\u{06DD}', '\u{070F}', '\u{0890}', '\u{0891}', '\u{08E2}',
     '\u{110BD}', '\u{110CD}', '\u{13430}', '\u{1345F}', '\u{1BCA0}', '\u{1BCA3}', '\u{1D173}', '\u{1D17A}',
-    '\u{FFF9}', '\u{FFFC}', '\u{FFFE}', '\u{FFFF}',
+    '\u{FFF9}', '\u{FFFC}',
     '\u{E000}', '\u{F8FF}', '\u{F0000}', '\u{10FFFF}',
 ];
 
@@ -755,6 +755,30 @@ const BLANK_FORMAT_PRIVATE: [char; 30] = [
 fn blanks_format_and_private_use_characters_are_removed() {
     for c in BLANK_FORMAT_PRIVATE {
         assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
+    }
+}
+```
+
+All 66 noncharacters are removed: U+FDD0 to U+FDEF, and the last two code
+points of every plane (U+FFFE and U+FFFF, U+1FFFE and U+1FFFF, and so on to
+U+10FFFE and U+10FFFF). Their neighbours, assigned letters (U+FDCF, U+FDF0)
+and ordinary text, are kept. This fails if any noncharacter is kept, or
+the rule takes more than them.
+
+```rust
+#[test]
+fn every_noncharacter_is_removed() {
+    let mut nonchars: Vec<u32> = (0xFDD0..=0xFDEF).collect();
+    for plane in 0..=0x10 {
+        nonchars.extend([plane * 0x10000 + 0xFFFE, plane * 0x10000 + 0xFFFF]);
+    }
+    assert_eq!(nonchars.len(), 66);
+    for n in nonchars {
+        let c = char::from_u32(n).unwrap();
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{n:04X}");
+    }
+    for c in ['\u{FDCF}', '\u{FDF0}', '\u{1FFFD}', '\u{10000}', 'x'] {
+        assert!(!is_noncharacter(c), "U+{:04X}", c as u32);
     }
 }
 ```
