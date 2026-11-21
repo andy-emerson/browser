@@ -415,8 +415,39 @@ fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
             _ => hit.media_uri(),
         };
         replace_downloads(menu, |action| address_of(action).map(|a| a.to_string()), download);
+        log_menu(menu);
         false
     });
+}
+```
+
+`log_menu` tells the test log the menu's items as it will show them, once
+the Download items are replaced: each item's label (WebKit's, with its
+mnemonic; `null` if it can't be read) and whether it can be chosen, in
+order, separators left out. A scenario (`run.py`, `choose_menu_item`)
+picks an item by its label from this, not by its place: the items a menu
+has change with the build (M5's merge: the Inspect Element item went with
+the content views' developer tools, and items counted from the menu's
+bottom then chose the wrong ones).
+
+```rust
+#[allow(deprecated)]
+fn log_menu(menu: &webkit2gtk::ContextMenu) {
+    use webkit2gtk::{ContextMenuExt, ContextMenuItemExt};
+    if !crate::testlog::enabled() {
+        return;
+    }
+    let items: Vec<serde_json::Value> = menu
+        .items()
+        .iter()
+        .filter(|item| !item.is_separator())
+        .map(|item| {
+            let action = unsafe { webkit2gtk_sys::webkit_context_menu_item_get_action(item.to_glib_none().0) };
+            let enabled = !action.is_null() && unsafe { gtk::ffi::gtk_action_get_sensitive(action.cast()) } != 0;
+            serde_json::json!({ "label": stock_label(item), "enabled": enabled })
+        })
+        .collect();
+    crate::testlog::event!("context-menu", { "items": items });
 }
 ```
 

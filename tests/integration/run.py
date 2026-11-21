@@ -1030,13 +1030,35 @@ def visible_ids():
     return set(xdo("search", "--onlyvisible", "--name", "").split())
 
 
+def choose_menu_item(label, after):
+    """Chooses the item labelled `label` (mnemonic underscores aside) of the
+    right-click menu opened at or after `after`, from the keyboard: Down
+    once for each item the keyboard stops at up to it, then Return. The
+    items are read from the menu's `context-menu` event (src/wrapper/linux.md,
+    log_menu), not counted from what a menu used to hold: the items change
+    with the build (M5's merge took Inspect Element away, and counting from
+    the bottom then chose the wrong items). Down from no selection selects
+    the first item the keyboard stops at, skipping separators (not logged)
+    and items that can't be chosen. Returns True, or False with a failed
+    check naming the items there were."""
+    e = logged(lambda e: e["event"] == "context-menu", "the right-click menu's items", after=after)
+    if not e:
+        return False
+    names = [(i["label"] or "").replace("_", "") for i in e["detail"]["items"] if i["enabled"]]
+    if label not in names:
+        check(f"the right-click menu has an item {label!r} that can be chosen", False, names)
+        return False
+    for k in ("Down",) * (names.index(label) + 1) + ("Return",):
+        xdo("key", k)
+    return True
+
+
 def open_link_in_new_window(st, opener_url):
     """Selects the opener's row (e2), waits for its page (e1) to load, opens
     the right-click menu over the middle of the content view (a link),
-    waits for the menu's window, and chooses WebKit's own second item over
-    a link, "Open Link in New Window" (after "Open Link"), from the
-    keyboard (Down, Down, Return). Returns the time of the right-click, or
-    None (failed checks say why)."""
+    waits for the menu's window, and chooses WebKit's own item "Open Link
+    in New Window" by its label (choose_menu_item). Returns the time of the
+    right-click, or None (failed checks say why)."""
     sel = handled(st, "pane", {"type": "select", "row": "e2"})
     wid = window_id()
     if not sel or not wid or not logged(loaded("e1"), f"the opener {opener_url} to load", after=sel["t"]):
@@ -1047,10 +1069,7 @@ def open_link_in_new_window(st, opener_url):
     if not wait_until(lambda: visible_ids() - before, "the right-click menu's window on screen", x=True,
                       alive=CURRENT.get("proc")):
         return None
-    xdo("key", "Down")
-    xdo("key", "Down")
-    xdo("key", "Return")
-    return t
+    return t if choose_menu_item("Open Link in New Window", t) else None
 
 
 def scenario_popup_menu():
@@ -1067,12 +1086,10 @@ def scenario_popup_menu():
                     ask=lambda st: open_link_in_new_window(st, url), no_opener=False)
 
 
-def link_menu_download_run(case, target, inner="", src="", keys=("Down", "Down", "Down")):
+def link_menu_download_run(case, target, inner="", src="", item="Download Linked File"):
     """B61, D20: a Download item of WebKit's own right-click menu (D142: the
-    menu is WebKit's), over a link to `target`, chosen from the keyboard
-    with `keys` and Return. By default the item is Download Linked File,
-    the menu's third item over a link, after Open Link and Open Link in New
-    Window. With `inner` (img, video or audio) the link wraps that element,
+    menu is WebKit's), over a link to `target`, chosen from the keyboard by
+    its label, `item` (choose_menu_item). With `inner` (img, video or audio) the link wraps that element,
     with `src` as its source (server.py's /link); a video or audio is
     waited on until it has loaded (WebKit offers its Download item only
     then). Returns {menu: the right-click's time, or None; ev: the run's
@@ -1100,8 +1117,8 @@ def link_menu_download_run(case, target, inner="", src="", keys=("Down", "Down",
                           alive=CURRENT.get("proc")):
             return
         seen["menu"] = t
-        for k in (*keys, "Return"):
-            xdo("key", k)
+        if not choose_menu_item(item, t):
+            return
         if case == "allowed":
             dl_latest(lambda i: i.get("state") == "finished", "the menu's download finished in the list", after=t)
         else:
@@ -1149,22 +1166,19 @@ def scenario_link_menu_download():
     # B61, the review of T22: each replaced item downloads its own address.
     # Over a link wrapping an image, a video or an audio, the menu has two
     # Download items, Download Linked File and the element's; each, chosen,
-    # downloads its own address and not the other's. The element's item is
-    # chosen from the bottom of the menu (Up from no selection wraps to the
-    # last item): for an image, after it, Copy Image, Copy Image Address,
-    # and Inspect Element (past a separator); for a video or an audio,
-    # Inspect Element (past a separator) and one item of WebKit's own
-    # (a Custom item, not ours). The video plays a sound: in the browser
+    # downloads its own address and not the other's. Each is chosen by its
+    # label (choose_menu_item): WebKit's for an image's is Save Image As.
+    # The video plays a sound: in the browser
     # here, WebKit refused a small VP8 video (MEDIA_ERR_SRC_NOT_SUPPORTED)
     # that a bare WebKitGTK program played; the cause wasn't looked into,
     # and the element, and so its menu, is a video either way.
-    for inner, ext, item, up in (("img", "png", "Download Image", 4), ("video", "wav", "Download Video", 3),
-                                 ("audio", "wav", "Download Audio", 3)):
+    for inner, ext, item in (("img", "png", "Save Image As"), ("video", "wav", "Download Video"),
+                             ("audio", "wav", "Download Audio")):
         link_name, media_name = f"b61-link-{inner}.txt", f"b61-{inner}.{ext}"
         link, media = dl_url("file", link_name, size=64), f"https://public.test:8443/media/{media_name}"
-        for chose, keys, want, other in (("Download Linked File", ("Down",) * 3, link_name, media_name),
-                                         (item, ("Up",) * up, media_name, link_name)):
-            r = link_menu_download_run("allowed", link, inner, media, keys)
+        for chose, want, other in (("Download Linked File", link_name, media_name),
+                                   (item, media_name, link_name)):
+            r = link_menu_download_run("allowed", link, inner, media, chose)
             files = sorted(p.name for p in r["folder"].iterdir())
             judged = [e["detail"]["url"] for e in r["ev"] if e["event"] == "navigation"
                       and e["detail"]["url"] in (link, media)]
@@ -6200,6 +6214,12 @@ def scenario_test_hooks():
 #            element marked data-ub-text: the notice panel's p#notice-text);
 #            the notice icon is button#notice, its panel section#notice-panel
 #   chrome-message "NoticePanel { open: true }" / "... false }"
+#
+# The merge of M5 (B61's scenarios):
+#   context-menu {items}  a content view's right-click menu as it will show,
+#            its Download items replaced: each item {label, enabled}, in
+#            order, separators left out; label is WebKit's, with its
+#            mnemonic, or null (src/wrapper/linux.md, log_menu)
 
 L_PAIR, R_PAIR = (300, 400), (900, 400)  # inside each half of a pair, pane closed, 1200 wide
 
