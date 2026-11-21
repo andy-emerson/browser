@@ -8,11 +8,14 @@
 # ignored test that converts each list, and both together, with ours and
 # compares the rules. That test writes
 # each list's converted full regular expressions beside them
-# (NAME.regexes.jsonl): tests/blocklists_regexes.py then checks that each
-# filter's expressions match what the filter does, on sampled addresses,
-# and tests/blocklists_webkit.py compiles each expression with WebKitGTK,
-# failing on any it refuses. Needs python3-gi with WebKitGTK 4.1's
-# bindings (gir1.2-webkit2-4.1); no display.
+# (NAME.regexes.jsonl), and our rules for both together, as the browser
+# converts them (combined.ours.json): tests/blocklists_regexes.py then
+# checks that each full regular expression's expressions match what the
+# filter does, on sampled addresses, and tests/blocklists_webkit.py
+# compiles every expression of our rules (url-filter, if-top-url,
+# unless-top-url) with WebKitGTK, failing on any it refuses. Needs
+# python3-gi with WebKitGTK 4.1's bindings (gir1.2-webkit2-4.1); no
+# display.
 #
 # Brave's crate is built in a scratch folder, deleted on exit; it is never
 # part of the browser or its build. It is built as the converter's earlier
@@ -87,5 +90,5 @@ for p in ${PYTHON:-} python3 /usr/bin/python3 python3.13 python3.12 python3.11; 
   fi
 done
 [ -n "$py" ] || { echo "no python3 here loads WebKitGTK 4.1's bindings (python3-gi, gir1.2-webkit2-4.1)" >&2; exit 1; }
-"$py" -I "$repo/tests/blocklists_webkit.py" "$dir/easylist.regexes.jsonl" "$dir/easyprivacy.regexes.jsonl" \
-  || { echo "WebKit refused an expression of the converted full regular expressions" >&2; exit 1; }
+"$py" -I "$repo/tests/blocklists_webkit.py" "$dir/combined.ours.json" \
+  || { echo "WebKit refused an expression of our rules" >&2; exit 1; }

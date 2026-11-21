@@ -1462,7 +1462,8 @@ over 60 s each); the longest counted repeat of the others is 45. Each
 expression is checked against the original on addresses, by the tests and,
 for every one the lists give, by `tests/blocklists.sh`
 (`tests/blocklists_regexes.py`, on sampled addresses), which also compiles
-each with WebKit (`tests/blocklists_webkit.py`).
+each with WebKit, with every other expression of the rules
+(`tests/blocklists_webkit.py`).
 
 ```rust
 const MAX_REPEAT: usize = 50;

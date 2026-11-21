@@ -2780,9 +2780,11 @@ out, the rules it couldn't find, and each converted filter with its
 expressions (`{"line", "exprs", "match_case"}`), which the test writes out
 for `tests/blocklists.sh` to check against the originals on sampled
 addresses (`tests/blocklists_regexes.py`, which "Full regular expressions"
-does by hand for four filters) and to compile with WebKit
-(`tests/blocklists_webkit.py`): WebKit refuses a whole rule set over one
-expression outside its subset.
+does by hand for four filters). The test also writes our rules for the
+two lists together, as the browser converts them (`combined.ours.json`),
+whose every expression (`url-filter`, `if-top-url`, `unless-top-url`) the
+script compiles with WebKit (`tests/blocklists_webkit.py`): WebKit refuses
+a whole rule set over one expression outside its subset.
 
 ```rust
 fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec<Value>, Vec<Value>) {
@@ -3191,6 +3193,10 @@ fn the_current_lists_convert_as_brave_does() {
             other => panic!("our rules for {name} aren't a list: {other}"),
         };
         let all_ours = ours.len();
+        if name == "combined" {
+            let json = serde_json::to_string(&ours).expect("our rules serialize");
+            std::fs::write(dir.join("combined.ours.json"), json).expect("our rules are written");
+        }
         let entities = our_entities(&mut ours);
         assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
         let (regexes, regex_rules, missing, written) = our_regexes(&list, &mut ours);
