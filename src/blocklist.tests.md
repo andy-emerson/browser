@@ -1085,6 +1085,46 @@ fn a_rewritten_regular_expression_matches_what_it_came_from() {
 }
 ```
 
+## An important filter isn't undone by an exception
+
+`$important` means: block even where an exception (`@@`) would allow it.
+WebKit's rules have no priority, only order, so ours places a block marked
+`$important` after the exceptions, which then can't undo it, and before the
+first-party document exception, which still keeps it off the page the user
+goes to, as for any block (probed with WebKitGTK 2.52.6, the audit's L1: a
+block, then an exception, then the same block, blocked). Brave converts it
+as if the option were absent, so the exception undid it. An exception
+marked `$important` is an exception. This fails if any of these gives other
+rules than shown, or out of that order.
+
+```rust
+#[test]
+fn an_important_filter_comes_after_the_exceptions() {
+    let rule = |typ: &str, host: &str, extra: &str| {
+        format!(r#"{{"action":{{"type":"{typ}"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?{host}\\.example"{extra}}}}}"#)
+    };
+    for (list, rules) in [
+        (
+            "@@||ads.example^\n||ads.example^$important\n||other.example^",
+            vec![rule("block", "other", ""), rule("ignore-previous-rules", "ads", ""), rule("block", "ads", ""), FP_DOCUMENTS.to_string()],
+        ),
+        (
+            "||ads.example^$important,script,subdocument\n@@||ads.example^",
+            vec![
+                rule("ignore-previous-rules", "ads", ""),
+                rule("block", "ads", r#","resource-type":["script"]"#),
+                rule("block", "ads", r#","resource-type":["document"],"load-type":["third-party"]"#),
+                FP_DOCUMENTS.to_string(),
+            ],
+        ),
+        ("@@||ads.example^$important\n||ads.example^", vec![rule("block", "ads", ""), rule("ignore-previous-rules", "ads", ""), FP_DOCUMENTS.to_string()]),
+    ] {
+        let rules: Value = serde_json::from_str(&format!("[{}]", rules.join(","))).expect("JSON");
+        assert_eq!(ours(&[list]), normalized(rules), "rules for {list}");
+    }
+}
+```
+
 ## A page's generic hiding switched off
 
 `@@||site^$generichide` (or `$ghide`) means: on that site's pages, the
@@ -1760,7 +1800,9 @@ EasyPrivacy, and the kinds the converter skips:
   expressions".)
 - **Options Brave doesn't convert:** `$redirect`, `$csp`, `$removeparam`,
   `$generichide`, `$to`, `$elemhide`, `$badfilter` on its own; and
-  `$important` and `$method`, which convert as if absent, unless no method
+  `$important` (on its own: its place among other rules is ours, see "An
+  important filter isn't undone by an exception") and `$method`, which
+  convert as if absent, unless no method
   it names is one Brave knows (`$method=put`), which refuses the filter.
 - **Element hiding** (`##`): generic and per site, several sites, negated
   sites, a Unicode site, a site that is AdGuard's
@@ -2053,6 +2095,8 @@ gives:
   whose "only on" names are all ones that can't be a host (empty, or with a
   `*` that isn't an entity's `name.*`) or with such a `*` among their `~`
   names, whose rules ours refuses (Q46);
+- `important`: the blocks marked `$important`, but pop-ups, pages and
+  those with an option both converters refuse (`$redirect` and the like);
 - `regexes`: the full regular expressions (`/.../`), but a `$badfilter`
   and one with `$match-case`, (those ours converts, those it refuses: a
   counted repeat over 50, `{51` and up);
@@ -2095,6 +2139,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
+    important: usize,
     regexes: (usize, usize),
     new_types: (usize, usize),
     generic_hides: usize,
@@ -2195,6 +2240,15 @@ fn from_text(list: &str) -> FromText {
                 }
                 if named("badfilter") || regex {
                     continue;
+                }
+                let refused_options = ["redirect", "rewrite", "redirect-rule", "csp", "removeparam", "to"];
+                if !exception
+                    && named("important")
+                    && !named("popup")
+                    && !named("document")
+                    && !options.iter().any(|o| refused_options.contains(&o.split('=').next().unwrap_or("")))
+                {
+                    t.important += 1;
                 }
                 if exception && (named("generichide") || named("ghide")) {
                     t.generic_hides += 1;
@@ -2458,6 +2512,47 @@ fn brave_hiding(rules: &mut Vec<Value>) -> usize {
     rules.extend(generic);
     rules.extend(sites);
     moved
+}
+```
+
+`brave_important` moves Brave's rules of the list's blocks marked
+`$important` (which Brave converts as if the option were absent) to where
+ours are: after the exceptions, before the first-party document exception
+("An important filter isn't undone by an exception"). Each filter's rules
+are found in Brave's as ours writes them alone (a filter `$important`
+doesn't change), each once, and moved in list order. It gives the
+filters moved, which is checked against the text (`important`), and the
+filters whose rules it couldn't find.
+
+```rust
+fn brave_important(list: &str, rules: &mut Vec<Value>) -> (usize, Vec<String>) {
+    let filters: Vec<NetworkFilter> = list
+        .lines()
+        .filter_map(|line| match parse_filter(line) {
+            Some(ParsedLine::Network(f)) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
+    let fp: Value = serde_json::from_str(FP_DOCUMENTS).expect("JSON");
+    let (mut moved, mut count, mut missing) = (vec![], 0, vec![]);
+    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
+        if !f.mask.contains(NetworkFilterMask::IS_IMPORTANT) || f.mask.contains(NetworkFilterMask::IS_EXCEPTION) {
+            continue;
+        }
+        let Ok(ours) = network_rules(f) else { continue };
+        count += 1;
+        for rule in ours {
+            let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
+            match rules.iter().position(|r| *r == rule) {
+                Some(at) => moved.push(rules.remove(at)),
+                None => missing.push(f.raw_line.to_string()),
+            }
+        }
+    }
+    let at = rules.iter().position(|r| *r == fp).unwrap_or(rules.len());
+    rules.splice(at..at, moved);
+    (count, missing)
 }
 ```
 
@@ -2824,6 +2919,9 @@ fn the_current_lists_convert_as_brave_does() {
             .count();
         let mut brave: Vec<Value> = brave.into_iter().filter_map(as_top_sites).collect();
         let sites_dropped = before - brave.len();
+        let (important, not_found) = brave_important(&list, &mut brave);
+        assert_eq!(not_found, Vec::<String>::new(), "{name}: blocks marked $important whose rules aren't in Brave's");
+        assert_eq!(important, text.important, "{name}: Brave's rules of blocks marked $important moved (left) aren't the list's (right)");
         let hiding = brave_hiding(&mut brave);
         let page_blocks = brave_documents(&mut brave);
         let (page_exceptions, not_found) = brave_page_exceptions(&list, &mut brave);
@@ -2866,8 +2964,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important);
     }
 }
 ```

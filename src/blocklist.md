@@ -151,6 +151,11 @@ What we changed, and why:
   hides it on every other site where none does (the other 35). Here it has
   no rule: its sites are taken out of the hiding filters of its selector,
   in every list given; see `cosmetic_rule`.
+- **An important block isn't undone by an exception** (the converter-skips
+  audit, part B). Brave converts `$important` as if absent, so an exception
+  matching the same load undid the block (4 such filters convert, in
+  EasyPrivacy of 20 Nov 2026). Here the important blocks come after the
+  exceptions; see `convert`.
 - **A full regular expression is rewritten into WebKit's subset** (the
   converter-skips audit, part B). Brave refuses every `/.../` filter (30 in
   today's lists, 4 of them for pop-ups). Here it is rewritten, as one or
@@ -262,7 +267,11 @@ after what it undoes. The rules come in this order, each group in list
 order:
 
 1. the blocking network rules;
-2. the exceptions;
+2. the exceptions, then the blocks marked `$important`, which the
+   exceptions then can't undo (the converter-skips audit, part B: WebKit's
+   rules have no priority, only order; probed with WebKitGTK 2.52.6, the
+   audit's L1, a block, then an exception, then the same block, blocked);
+   Brave converts them as if the option were absent;
 3. the first-party document exception, when any network filter converts
    (`ignore_previous_fp_documents`): by default a list's filters don't
    block the page the user goes to, only what it loads, and WebKit's rules
@@ -293,6 +302,8 @@ order:
    (Q5: an exception goes after what it undoes). A pop-up block that isn't
    a page block (`$popup`) is among the blocking rules of 1: the
    first-party document exception is for documents, so it can't undo it.
+   A page or pop-up block marked `$important` comes last, after the
+   exceptions of 6 (none in today's lists).
    A pop-up exception after a `$document,popup` block undoes only its
    pop-up half: the window opens, and its page is still blocked by the
    document half, as the list says (the exception names pop-ups, not the
@@ -341,6 +352,8 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     let mut page_blocks = vec![];
     let mut page_exceptions = vec![];
     let mut generic_hide_exceptions = vec![];
+    let mut important_blocks = vec![];
+    let mut important_page_blocks = vec![];
     let mut any_network_used = false;
 
     for filter in &network_filters {
@@ -355,6 +368,14 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
             }
             for cb_rule in rules {
                 let exception = cb_rule.action.typ == CbType::IgnorePreviousRules;
+                if !exception && filter.mask.contains(NetworkFilterMask::IS_IMPORTANT) {
+                    if for_page(filter) || for_popups(&cb_rule) {
+                        important_page_blocks.push(cb_rule);
+                    } else {
+                        important_blocks.push(cb_rule);
+                    }
+                    continue;
+                }
                 match (exception, for_page(filter) || (exception && (undoes_pages(filter) || for_popups(&cb_rule)))) {
                     (true, false) => ignore_previous_rules.push(cb_rule),
                     (false, false) => other_rules.push(cb_rule),
@@ -366,6 +387,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
     }
 
     other_rules.extend(ignore_previous_rules);
+    other_rules.extend(important_blocks);
 
     if any_network_used {
         other_rules.push(ignore_previous_fp_documents());
@@ -388,6 +410,7 @@ pub fn convert(lists: &[&str]) -> Vec<CbRule> {
 
     other_rules.extend(page_blocks);
     other_rules.extend(page_exceptions);
+    other_rules.extend(important_page_blocks);
     other_rules
 }
 ```
