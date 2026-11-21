@@ -518,7 +518,7 @@ Every paste goes through. The rules are:
 - **What reaches the shell is what the user sees.** Characters that are
   invisible, reorder the text around them, or are control characters are
   removed, and spaces that look like an ordinary space become one. The
-  rest is sent as it is, as if typed. One of these is removed by the page, not
+  rest is sent as it is, as if typed. One kind is removed by the page, not
   here: a lone surrogate (half of a UTF-16 pair with no other half), which
   a page's string can hold and a Rust string can't, so a paste holding one
   wouldn't parse, and would be lost (`terminal.html`).
@@ -563,7 +563,7 @@ drawn that output is still wrapped, so the program gets the markers
 them as text or keys, a stray `[200~` say, though the paste's line breaks
 are still carriage returns and nothing in the paste itself is changed.
 xterm.js's own paste handling does the same, since it reads the mode the
-same way. This is known and accepted, not handled.
+same way. This is known and not handled; no ruling covers it yet.
 
 `prepare_paste` works in two stages, so that what it removes can't change
 how the line breaks around it are read.

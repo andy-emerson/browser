@@ -75,11 +75,11 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // Rust can't parse the message, and the whole paste would be lost. So
   // lone surrogates are removed here first, as Rust removes what can't be
   // seen, and the size is measured after. toWellFormed() would put U+FFFD
-  // in their place, a visible character, so the replace below is used;
-  // isWellFormed() (WebKitGTK 2.40, Safari 16.4) skips it for most pastes.
+  // in their place, a visible character, so the replace below is used. It
+  // runs on every paste: isWellFormed() would skip it for most, but needs
+  // Safari 16.4 (macOS 13.3), and the minimum is macOS 13 (D155).
   // A pair is matched first and kept, so only a lone half is taken.
-  const wellFormed = (s) => s.isWellFormed() ? s
-    : s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length === 2 ? m : ""));
+  const wellFormed = (s) => s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length === 2 ? m : ""));
   document.addEventListener("paste", (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();

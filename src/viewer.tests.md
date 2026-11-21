@@ -743,12 +743,12 @@ private-use characters, in every plane the list covers, are removed. This
 fails if one of those ranges leaves `is_hidden`.
 
 ```rust
-const BLANK_FORMAT_PRIVATE: [char; 28] = [
+const BLANK_FORMAT_PRIVATE: [char; 29] = [
     '\u{2800}', '\u{3164}', '\u{FFA0}', '\u{115F}', '\u{1160}', '\u{17B4}', '\u{17B5}',
     '\u{0600}', '\u{0605}', '\u{06DD}', '\u{070F}', '\u{0890}', '\u{0891}', '\u{08E2}',
     '\u{110BD}', '\u{110CD}', '\u{13430}', '\u{1345F}', '\u{1BCA0}', '\u{1BCA3}', '\u{1D173}', '\u{1D17A}',
     '\u{FFF9}', '\u{FFFC}',
-    '\u{E000}', '\u{F8FF}', '\u{F0000}', '\u{10FFFF}',
+    '\u{E000}', '\u{F8FF}', '\u{F0000}', '\u{10FFFD}', '\u{10FFFF}',
 ];
 
 #[test]
