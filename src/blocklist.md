@@ -960,7 +960,9 @@ filter, written as punycode, the pages it applies or doesn't apply on
 `to_filters`), the line
 it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
-`undoes_pages`), whether they negate documents (`$~document`, ours: see
+`undoes_pages`), whether they negate documents (`$~document`, ours: for
+the filter's identity), whether `$~document` is its only kind of type,
+every type but the page (no type named beside it; ours: see
 `resource_types`), whether they negate a kind WebKit's `other` type holds
 (`$~ping`, `$~other`, ours: see `resource_types`), and, for a full regular expression (`/.../`), the
 expressions it is rewritten as (ours: see `regex_expressions`; its
@@ -981,6 +983,7 @@ struct NetworkFilter<'a> {
     raw_line: &'a str,
     names_documents: bool,
     negates_document: bool,
+    every_type_but_page: bool,
     negates_other: bool,
     regex: Option<Vec<String>>,
 }
@@ -1395,6 +1398,8 @@ impl<'a> NetworkFilter<'a> {
             raw_line: line,
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
             negates_document: cpt_mask_negative.contains(M::FROM_DOCUMENT),
+            every_type_but_page: cpt_mask_negative.contains(M::FROM_DOCUMENT)
+                && (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty(),
             negates_other: cpt_mask_negative.intersects(M::FROM_PING | M::FROM_OTHER),
             regex,
         })
@@ -2506,6 +2511,9 @@ filter that negates documents (`$~document`: every type but the page
 itself; Brave refuses it, the converter-skips audit, part B) has its
 types written out, frames among them, since no `resource-type` would be
 the page too, and WebKit's `svg-document` among them (no option names it).
+Beside a type it names (`$image,~document`), `$~document` adds nothing:
+the filter is for the types named, and `svg-document` would widen it
+(D120).
 `$ping` and `$other` are `other` and `$websocket` is `websocket` (see
 `CbResourceType`). So a filter that negates either (`$~ping`, `$~other`)
 leaves `other` out of its types: WebKit's `other` holds both, and a rule
@@ -2519,7 +2527,7 @@ pop-ups (Q6), with any other types it names; Brave's engine refuses it.
 ```rust
 fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>, Unconvertible> {
     use NetworkFilterMask as M;
-    if v.mask.contains(M::FROM_NETWORK_TYPES) && !v.negates_document {
+    if v.mask.contains(M::FROM_NETWORK_TYPES) && !v.every_type_but_page {
         return Ok(None);
     }
     let mut types = BTreeSet::new();
@@ -2547,7 +2555,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
             }
         }
     }
-    if v.negates_document {
+    if v.every_type_but_page {
         types.insert(CbResourceType::SvgDocument);
     }
     if v.negates_other {

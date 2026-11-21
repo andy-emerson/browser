@@ -299,6 +299,8 @@ page itself (Brave refuses it): its types written out, WebKit's
 frames among them
 (WebKit's `document`, for frames from other sites, as for any filter for
 frames), since a rule with no `resource-type` would be for the page too.
+Beside a type it names (`$image,~document`), `$~document` takes nothing
+more: the filter is for that type, and `svg-document` would widen it.
 This fails if any of these gives other rules than shown.
 
 ```rust
@@ -333,6 +335,8 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$~ping,~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#)]),
         ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$image,~document", vec![typed(ads, r#""image""#)]),
+        ("||ads.example^$~doc,script,font", vec![typed(ads, r#""font","script""#)]),
         (
             "||ads.example^$~doc,third-party",
             vec![format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{ads}","resource-type":["document","fetch","font","image","media","other","script","style-sheet","svg-document","websocket"],"load-type":["third-party"]}}}}"#)],
