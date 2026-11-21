@@ -4736,15 +4736,18 @@ fn a_plain_file_name_is_one_name_in_its_folder() {
 ## A dialog's text
 
 A dialog shows at most `DIALOG_TEXT_MAX` characters of a page's words,
-then "…" (M5's Q34). Text of that length or less is shown as it is; longer
+2,000, then "…" (M5's Q34 and Q38). Text of that length or less is shown as it is; longer
 text is cut after that many characters, so a character that takes several
 bytes in UTF-8 is never split (`é`, two bytes, and `😀`, four, are placed
 across the cut). This fails if short text is changed, long text isn't cut
-or has no "…", or the cut falls inside a character, which would panic.
+or has no "…", the cut falls inside a character, which would panic, or
+the cap is other than the Human's 2,000.
 
 ```rust
 #[test]
 fn a_dialog_shows_at_most_its_cap_of_a_pages_words() {
+    assert_eq!(DIALOG_TEXT_MAX, 2_000);
+    assert_eq!(dialog_text(&"a".repeat(2_001)), format!("{}…", "a".repeat(2_000)));
     assert_eq!(dialog_text("Leave this page?"), "Leave this page?");
     assert_eq!(dialog_text(""), "");
     let full = "a".repeat(DIALOG_TEXT_MAX);

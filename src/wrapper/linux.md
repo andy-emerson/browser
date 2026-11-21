@@ -1876,7 +1876,8 @@ impl Drop for Asked {
 ```
 
 A page's dialog is asked as WebKit gives it, headed with the committed
-page's host (`host`), its message capped (`ui::dialog_text`, M5's Q34). The leave question's words
+page's host (`host`), its message and a prompt's default text capped
+(`ui::dialog_text`, M5's Q34 and Q38). The leave question's words
 are WebKit's own ("Are you sure you want to leave this page?"), with the
 page's message, if any, below them, and its buttons are WebKit's: Leave
 Page and Stay on Page. A kind WebKit adds later is shown as an alert, OK
@@ -1889,7 +1890,7 @@ fn script_asked(host: Option<&str>, dialog: &webkit2gtk::ScriptDialog) -> Asked 
     let (kind, text, fields, ok, cancel) = match dialog.dialog_type() {
         ScriptDialogType::Confirm => ("confirm", message, Vec::new(), "OK", Some("Cancel")),
         ScriptDialogType::Prompt => {
-            let text = dialog.prompt_get_default_text().map(|t| t.to_string()).unwrap_or_default();
+            let text = dialog.prompt_get_default_text().map(|t| crate::ui::dialog_text(&t)).unwrap_or_default();
             ("prompt", message, vec![FieldSpec { secure: false, text, placeholder: None }], "OK", Some("Cancel"))
         }
         ScriptDialogType::BeforeUnloadConfirm => {
@@ -2385,7 +2386,12 @@ keyboard when its page is focused (`focus`).
 ```rust
 impl Dialogs {
     fn push(self: &Rc<Self>, asked: Asked) {
-        crate::testlog::event!("dialog-asked", { "kind": asked.kind });
+        crate::testlog::event!("dialog-asked", {
+            "kind": asked.kind,
+            "chars": asked.text.chars().count(),
+            "ends": asked.text.chars().last().map(String::from),
+            "field": asked.fields.first().map(|f| f.text.chars().count()),
+        });
         self.queue.borrow_mut().push_back(asked);
         let focused = self.webview.upgrade().is_some_and(|w| w.is_focus()) || self.holds_focus();
         self.settle(focused);

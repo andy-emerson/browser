@@ -1298,7 +1298,10 @@ def scenario_dialog_box():
     leaves); a page's dialog ends with its process; a sign-in box that
     WebKit no longer holds ends when the load fails (`Gone::Load`); and a
     password lasts until quit, beyond its view, and is forgotten once
-    refused."""
+    refused.
+
+    Q34/Q38: a prompt's message and its default text, and a sign-in's
+    realm, are each cut to 2,000 characters, then "…"."""
     dialog_box_inside_run()
     dialog_box_usable_run()
     dialog_box_sign_in_stop_run()
@@ -1306,6 +1309,7 @@ def scenario_dialog_box():
     dialog_box_keys_run()
     dialog_box_redirect_run()
     dialog_box_tall_run()
+    dialog_box_long_run()
     dialog_box_greys_run()
     dialog_box_leave_run()
     dialog_box_process_end_run()
@@ -1736,6 +1740,61 @@ def dialog_box_tall_run():
           and all(inside(r, view) for r in [parts["heading"], *parts["fields"], *parts["buttons"]]), (parts, view))
     check(f"{label}: ... and the field still takes the answer", bool(seen.get("answer"))
           and seen["answer"]["path"] == "/report/tall-answered?r=tall", seen.get("answer"))
+
+
+DIALOG_CAP = 2000
+
+
+def dialog_box_long_run():
+    """Q34/Q38: a prompt whose message is 10,000 characters and whose
+    default text is 5,000 shows 2,000 of each, then "…" (the browser's
+    dialog-asked event counts the characters it holds); Return answers
+    with the field as shown, so the page gets the cut default text. A
+    sign-in box for a realm of 5,000 characters shows 2,000 of it, then
+    "…". This fails if any of the three is uncut, cut elsewhere, or
+    without its "…"."""
+    reset_server_log()
+    seen = {}
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p == "/report/tall-asking", "the page asking", after=t):
+            return
+        seen["asked"] = logged(lambda e: e["event"] == "dialog-asked" and e["detail"]["kind"] == "prompt",
+                               "the prompt asked", after=t)
+        dialog_box_event(t, "prompt")
+        ta = time.time()
+        xdo("key", "Return")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/tall-answered"), "the prompt answered", after=ta)
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialog-tall?n=5000&words=1&def=5000"))
+    label = "dialog box: a prompt of 10,000 characters with a default text of 5,000"
+    asked = (seen.get("asked") or {}).get("detail") or {}
+    check(f"{label}: its message is cut to {DIALOG_CAP} characters, then \u2026",
+          asked.get("chars") == DIALOG_CAP + 1 and asked.get("ends") == "\u2026", asked)
+    check(f"{label}: ... and its default text too", asked.get("field") == DIALOG_CAP + 1, asked)
+    answer = urllib.parse.unquote((seen.get("answer") or {}).get("path", ""))
+    check(f"{label}: Return answers with the field as shown: {DIALOG_CAP} letters, then \u2026",
+          answer == "/report/tall-answered?r=" + "y" * DIALOG_CAP + "\u2026", answer[:40] + "..." + answer[-10:])
+
+    reset_server_log()
+    seen.clear()
+
+    def sign_in(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not sel:
+            return
+        seen["asked"] = logged(lambda e: e["event"] == "dialog-asked" and e["detail"]["kind"] == "sign-in",
+                               "the sign-in box asked", after=sel["t"])
+        if dialog_box_event(sel["t"], "sign-in"):
+            xdo("key", "Escape")
+    steps_run(None, sign_in, data_dir=one_page_row("https://public.test:8443/auth?realm=" + "z" * 5000))
+    asked = (seen.get("asked") or {}).get("detail") or {}
+    check(f"dialog box: a sign-in box for a realm of 5,000 characters shows {DIALOG_CAP} of it, then \u2026",
+          asked.get("chars") == DIALOG_CAP + 1 and asked.get("ends") == "\u2026", asked)
 
 
 def dialog_box_greys_run():

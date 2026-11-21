@@ -2711,33 +2711,29 @@ impl Clock {
 ## A dialog's text
 
 A page's dialog (an alert, a confirm, a prompt, and the realm of an HTTP
-sign-in box) shows the page's words, and a page chooses how many. A
-prompt's default text, in its field, is not capped here; whether to cap it
-is the Human's to rule. Laying
-out a huge one freezes the whole browser while it lasts: a 1 MB alert took
-about 2 minutes in our own box on Linux, and about 4 in WebKit's (M5's
-Q20). So a dialog shows at most `DIALOG_TEXT_MAX` characters of them,
-then "…", as browsers bound their dialogs (M5's Q34, the Human's
-provisional default). The cap is meant to be applied where each platform
-takes the message from WebKit. macOS applies it now, on the `NSString`
-itself, counting UTF-16 units and cutting at a composed character sequence
-(`wrapper/macos.md`, `capped`), so it never converts the page's text to a
-Rust string; `dialog_text` is the rule for Linux, where our own dialogs
-apply it as they take the message (`script_asked`) and the realm
-(`sign_in_asked`, both in `wrapper/linux.md`). `dialog_text` cuts at a character
-(a Unicode scalar value), never inside one. A combining mark can still be
-parted from the letter before it at the cut; at 10,000 characters that is
-harmless.
+sign-in box) shows the page's words, and a page chooses how many, and a
+prompt's field starts with the page's default text. Laying out a huge
+one freezes the whole browser while it lasts: a 1 MB alert took about 2
+minutes in our own box on Linux, and about 4 in WebKit's (M5's Q20). So
+a dialog's message, a sign-in's realm and a prompt's default text each
+show at most `DIALOG_TEXT_MAX` characters, 2,000, the limit Chromium
+sets, then "…" (M5's Q34 and Q38, as the Human ruled them). A prompt
+answered OK gives the page its field as shown, so a default text left as
+it was comes back cut. `dialog_text` is the one rule, on both systems,
+applied where each takes the page's words from WebKit: on Linux the
+message and the default text (`script_asked`) and the realm
+(`sign_in_asked`, both in `wrapper/linux.md`); on macOS the same three,
+through `capped` (`wrapper/macos.md`), which hands it the start of the
+`NSString`. `dialog_text` cuts at a character (a Unicode scalar value),
+never inside one. A combining mark can still be parted from the letter
+before it at the cut; at 2,000 characters that is harmless.
 
 ```rust
-pub const DIALOG_TEXT_MAX: usize = 10_000;
+pub const DIALOG_TEXT_MAX: usize = 2_000;
 ```
 
 ```rust
 pub fn dialog_text(text: &str) -> String {
-    // Linux's own dialogs: wrapper/linux.md's `script_asked` (the
-    // message) and `sign_in_asked` (the realm). macOS caps the NSString
-    // itself (wrapper/macos.md, `capped`).
     match text.char_indices().nth(DIALOG_TEXT_MAX) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_string(),

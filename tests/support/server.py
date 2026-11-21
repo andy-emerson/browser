@@ -1956,8 +1956,9 @@ document.getElementById('b').addEventListener('click', () => {
 });
 </script>"""
 # A click asks a prompt whose message is ?n= lines ("line 0" ...), or, with
-# &words=1, n words "x" on one line; it reports /report/tall-asking first
-# and /report/tall-answered?r=<answer> once answered.
+# &words=1, n words "x" on one line; with &def=<m>, its default text is m
+# letters "y" (Q38); it reports /report/tall-asking first and
+# /report/tall-answered?r=<answer> once answered.
 PAGES["/dialog-tall"] = """<!doctype html><title>dialog tall</title><style>""" + DIALOG_GREEN + """</style>
 <button id="b"></button><script>
 const q = new URLSearchParams(location.search);
@@ -1965,7 +1966,7 @@ document.getElementById('b').addEventListener('click', () => {
   const n = +q.get('n');
   const msg = q.get('words') ? 'x '.repeat(n) : Array.from({length: n}, (_, i) => 'line ' + i).join('\\n');
   fetch('/report/tall-asking', { keepalive: true });
-  const r = prompt(msg);
+  const r = q.get('def') ? prompt(msg, 'y'.repeat(+q.get('def'))) : prompt(msg);
   fetch('/report/tall-answered?r=' + r, { keepalive: true });
 });
 </script>"""

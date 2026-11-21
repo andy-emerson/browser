@@ -1680,7 +1680,7 @@ define_class!(
             frame: &AnyObject,
             done: &block2::DynBlock<dyn Fn(*mut NSString)>,
         ) {
-            let text = default_text.map_or_else(NSString::new, |t| t.retain());
+            let text = default_text.map_or_else(NSString::new, capped);
             let fields = vec![FieldSpec { secure: false, text, placeholder: None }];
             ask(webview, Asked::new(frame_host(frame), prompt, fields, Reply::Prompt(done.copy())));
         }
@@ -2229,26 +2229,29 @@ impl Asked {
 }
 ```
 
-`capped` is a dialog's words cut to the cap every dialog's text has
-(`ui::DIALOG_TEXT_MAX`, M5's Q34), then "…". It works on the `NSString`
-itself and never converts it to a Rust string: that goes through
-`UTF8String`, which may give nothing for text that isn't valid Unicode, a
-lone surrogate (`alert("\uD800")`), which a page can make. So here the cap
-counts the string's UTF-16 units (`length`), not characters as
-`ui::dialog_text` does on Linux, and the cut is at the start of the
-composed character sequence that holds the unit at the cap
-(`rangeOfComposedCharacterSequenceAtIndex:`), so no character, surrogate
-pair or letter with its marks is split. Text within the cap is kept as it
-is, unconverted.
+`capped` is a dialog's words (its message, a sign-in's realm, a prompt's
+default text) cut by the one rule both systems follow, `ui::dialog_text`
+(2,000 characters, then "…"; M5's Q34 and Q38). It hands that rule only
+the start of the `NSString`: at most twice the cap plus two UTF-16 units,
+which hold more characters than the cap whenever the text is longer than
+that, so a huge text is never copied whole. The units are read as they
+are (`getCharacters:range:`) and made a Rust string with
+`String::from_utf16_lossy`, not through `UTF8String`, which may give
+nothing for text that isn't valid Unicode, a lone surrogate
+(`alert("\uD800")`), which a page can make: such a unit is shown as
+U+FFFD instead. A surrogate pair parted at the end of the start read is
+past the cut.
 
 ```rust
 fn capped(text: &NSString) -> Retained<NSString> {
-    let max = untitled::ui::DIALOG_TEXT_MAX;
-    if text.length() <= max {
-        return text.retain();
+    let take = text.length().min(2 * (untitled::ui::DIALOG_TEXT_MAX + 1));
+    let mut units = vec![0u16; take];
+    if let Some(buffer) = NonNull::new(units.as_mut_ptr()) {
+        // SAFETY: `units` holds `take` units, the range's length, and
+        // the range is inside the string (`take` <= its length).
+        unsafe { text.getCharacters_range(buffer, objc2_foundation::NSRange::new(0, take)) };
     }
-    let cut = text.rangeOfComposedCharacterSequenceAtIndex(max).location;
-    text.substringToIndex(cut).stringByAppendingString(ns_string!("…"))
+    NSString::from_str(&untitled::ui::dialog_text(&String::from_utf16_lossy(&units)))
 }
 ```
 
