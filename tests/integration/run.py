@@ -9846,6 +9846,14 @@ def fullscreen_run(mode):
         entered(seen["t_click"], "the click")
         # 54ff932 read these 2 s after the click.
         seen["wins_during"], seen["fs_during"] = windows_over(wid, seen["t_click"], 2.0)
+        # The page's own report of its viewport at the window's size, before
+        # "during" is read (t_shot): the screen can show the page full screen
+        # before the page's report of its resize reaches the server (B45,
+        # seen under load: the last report read was 1200x800 with the
+        # window 1400x900).
+        full = (seen["wins_during"].get(int(wid)) or (0, 0, 0, 0))[2:]
+        wait_until(lambda: viewport(fs_reports(), seen["t_click"], time.time() + 1) == tuple(full),
+                   "the page's report of its viewport at the window's size")
         shot = shows(lambda: window_shot(wid, f"fs-{mode}-during-window"), lambda sh: "page" in ocr(sh),
                      "the page's word in the full-screen window")
         seen["ocr_fs"] = ocr(shot)
