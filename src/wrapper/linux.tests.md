@@ -121,3 +121,29 @@ fn each_replaced_item_has_an_action_of_its_own_name() {
     });
 }
 ```
+
+## Removed items don't move the rest
+
+An item whose address can't be had is removed, with nothing in its place
+(B61, the review of T22), so every later item is a place nearer the top
+than it was. Each replacement still takes the place of the item it
+replaces, among the rest in their order. Two removals ahead of a
+replacement are needed to see it: a replacement put back one place too far
+lands just after its own item, which is then removed, so one removal
+alone leaves the order as it should be.
+
+```rust
+#[test]
+fn a_replacement_takes_its_items_place_after_items_removed_above_it() {
+    on_gtk_thread(|| {
+        use ContextMenuAction::*;
+        let menu = menu_of(&[DownloadLinkToDisk, DownloadImageToDisk, OpenLink, DownloadVideoToDisk,
+                             CopyVideoLinkToClipboard, OpenVideoInNewWindow]);
+        let (_, download) = chosen();
+        replace_downloads(&menu, addresses(&[(DownloadVideoToDisk, "https://l.test/video")]), download);
+        let actions: Vec<ContextMenuAction> = shape(&menu).into_iter().map(|(a, _)| a).collect();
+        assert_eq!(actions, [OpenLink, Custom, CopyVideoLinkToClipboard, OpenVideoInNewWindow],
+                   "the two without an address removed, the video's replaced in its place: {:?}", shape(&menu));
+    });
+}
+```

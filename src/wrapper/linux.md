@@ -420,6 +420,10 @@ fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
 address a Download item's stock action would download (from the hit test,
 in the browser; given by the unit tests, `linux.tests.md`), and
 `download`, what choosing a replacement does with its address.
+It walks the items as the menu opened with them; an item removed with
+nothing in its place moves every later one a place up, so a replacement
+goes in at its item's place less the items removed above it (B61: put
+in at its first place, it could land after the item below).
 
 ```rust
 fn replace_downloads(
@@ -428,7 +432,8 @@ fn replace_downloads(
     download: Rc<dyn Fn(String)>,
 ) {
     use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt};
-    for (position, item) in menu.items().into_iter().enumerate() {
+    let mut removed = 0;
+    for (index, item) in menu.items().into_iter().enumerate() {
         let action = item.stock_action();
         if !matches!(
             action,
@@ -440,10 +445,13 @@ fn replace_downloads(
             continue;
         }
         if let (Some(address), Some(label)) = (address_of(action), stock_label(&item)) {
-            let action = gio::SimpleAction::new(&format!("untitled-download-{position}"), None);
+            let action = gio::SimpleAction::new(&format!("untitled-download-{index}"), None);
             let download = download.clone();
             action.connect_activate(move |_, _| download(address.clone()));
+            let position = index - removed;
             menu.insert(&ContextMenuItem::from_gaction(&action, &label, None), position as i32);
+        } else {
+            removed += 1;
         }
         menu.remove(&item);
     }
