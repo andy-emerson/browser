@@ -753,14 +753,15 @@ sixteen as its site, for `if-top-url` and `unless-top-url`. This fails if
 an expression matches a page not on its site, or misses one that is.
 
 The matcher: `^` at the start, `$` at the end, literal and escaped
-characters, classes (`[...]`, `[^...]`, with ranges), groups, and `?` and
-`*` after any of them; it answers whether the expression matches the
+characters, `.`, classes (`[...]`, `[^...]`, with ranges), groups, and
+`?`, `*` and `+` after any of them; it answers whether the expression matches the
 start of the address (the whole of it with `$`), lowercased, as WebKit's
 top-page conditions aren't case sensitive.
 
 ```rust
 #[derive(Debug)]
 enum Atom {
+    Any,
     Char(char),
     Class(bool, Vec<(char, char)>),
     Group(Vec<(Atom, char)>),
@@ -803,11 +804,12 @@ fn parse_expression(p: &[char], i: &mut usize) -> Vec<(Atom, char)> {
                 }
                 Atom::Class(negated, ranges)
             }
+            '.' => Atom::Any,
             c => Atom::Char(c),
         };
         *i += 1;
         let rep = match p.get(*i) {
-            Some(&q) if q == '?' || q == '*' => {
+            Some(&q) if q == '?' || q == '*' || q == '+' => {
                 *i += 1;
                 q
             }
@@ -820,6 +822,7 @@ fn parse_expression(p: &[char], i: &mut usize) -> Vec<(Atom, char)> {
 
 fn match_atom(atom: &Atom, s: &[char], at: usize, k: &dyn Fn(usize) -> bool) -> bool {
     match atom {
+        Atom::Any => at < s.len() && k(at + 1),
         Atom::Char(c) => s.get(at) == Some(c) && k(at + 1),
         Atom::Class(negated, ranges) => {
             s.get(at).is_some_and(|c| ranges.iter().any(|&(lo, hi)| lo <= *c && *c <= hi) != *negated) && k(at + 1)
@@ -838,6 +841,12 @@ fn match_seq(seq: &[(Atom, char)], s: &[char], at: usize, k: &dyn Fn(usize) -> b
                 match_atom(atom, s, at, &|j| j > at && star(atom, s, j, then)) || then(at)
             }
             star(atom, s, at, &then)
+        }
+        '+' => {
+            fn plus(atom: &Atom, s: &[char], at: usize, then: &dyn Fn(usize) -> bool) -> bool {
+                match_atom(atom, s, at, &|j| then(j) || (j > at && plus(atom, s, j, then)))
+            }
+            plus(atom, s, at, &then)
         }
         _ => match_atom(atom, s, at, &then),
     }
@@ -917,6 +926,162 @@ fn the_matcher_reads_the_subset() {
     assert!(matches_top("^[^/:]*x", "abcx") && !matches_top("^[^/:]*x", "a/x"));
     assert!(matches_top("^a\\.b", "a.b/c") && !matches_top("^a\\.b", "axb"));
     assert!(matches_top("^[a-c]*$", "abc") && !matches_top("^[a-c]*$", "abd"));
+    assert!(matches_top("^a.c$", "abc") && !matches_top("^a.c$", "ac"));
+    assert!(matches_top("^ab+c$", "abbc") && !matches_top("^ab+c$", "ac"));
+    assert!(matches_url("b+c$", "xabbc") && !matches_url("^b+c", "xabbc"));
+}
+```
+
+## Full regular expressions
+
+A filter `/regex/` is a regular expression for the address (JavaScript's,
+read without regard to case). Brave built without its full-regex feature
+refuses them (26 in today's lists, and 4 more for pop-ups); WebKit's
+subset has no `|`, no counted repeats (`{n,m}`) and no `\d` or `\w`. Ours
+rewrites one into that subset: `\d` and `\w` (and `\D`, `\W`) become
+classes, `\/` a `/`, a counted repeat its atom repeated (then `?` for each
+optional one, or `+` for no upper bound), and each `|` one expression per
+branch (several groups, every combination), so one filter can be several
+rules. A group of one branch is written in place, so a branch that ends
+the pattern can end with `$` (`\.(php|j$)`). What it can't rewrite it
+refuses: lookaround, back references, word boundaries and other escapes,
+a repeated group with branches, an anchor not at the start or end, more
+than 64 expressions, and a counted repeat over 50 (the nine
+`/(https?:\/\/)104\.154\..{100,}/` and the like: probed with WebKitGTK
+2.52.6, an unanchored pattern with 40 `.` in a row compiled in 0.03 s, 60
+in 2.8 s, 100 in over 90 s, the audit's over 60 s). This fails if any of
+these gives other expressions than shown, or converts where it shouldn't.
+
+```rust
+#[test]
+fn a_full_regular_expression_is_rewritten_into_webkits_subset() {
+    for (filter, filters) in [
+        (r"/banner[0-9]+\.gif/$image", vec![r"banner[0-9]+\.gif"]),
+        (r"/^https?:\/\/[a-z]+\.example\/ad/", vec![r"^https?://[a-z]+\.example/ad"]),
+        (r"/^https?:\/\/x\.(a|bc)\//$script", vec![r"^https?://x\.a/", r"^https?://x\.bc/"]),
+        (r"/(a|b)-(c|d)/", vec!["a-c", "a-d", "b-c", "b-d"]),
+        (r"/(a|b|a)c/", vec!["ac", "bc"]),
+        (r"/\/[0-9a-f]{3}\/x\.js/", vec![r"/[0-9a-f][0-9a-f][0-9a-f]/x\.js"]),
+        (r"/\d{2,3}x/", vec!["[0-9][0-9][0-9]?x"]),
+        (r"/\w{2,}y\W/", vec!["[a-zA-Z0-9_][a-zA-Z0-9_]+y[^a-zA-Z0-9_]"]),
+        (r"/z\D{0,}/", vec!["z[^0-9]*"]),
+        (r"/\.(php|j$)/$script", vec![r"\.php", r"\.j$"]),
+        (r"/(\d){1,3}\./", vec![r"[0-9][0-9]?[0-9]?\."]),
+        (r"/(ab){2}(cd)?e/", vec!["abab(cd)?e"]),
+        (r"/x(?:y|z)/", vec!["xy", "xz"]),
+        (r"/a\-b\?c\*/", vec![r"a-b\?c\*"]),
+        (r"/[-a-z_]{2}@[\w.]/", vec!["[-a-z_][-a-z_]@[a-zA-Z0-9_.]"]),
+        (r"/AbC*?/", vec!["AbC*"]),
+        (r"/^about:blank.*/$popup", vec!["^about:blank.*"]),
+    ] {
+        let rules = ours(&[filter]);
+        let got: Vec<&str> = rules
+            .as_array()
+            .expect("rules")
+            .iter()
+            .filter(|r| r["action"]["type"] == "block")
+            .filter_map(|r| r["trigger"]["url-filter"].as_str())
+            .collect();
+        assert_eq!(got, filters, "expressions for {filter}");
+    }
+    for filter in [
+        r"/(https?:\/\/)104\.154\..{100,}/",
+        r"/a{51}/",
+        r"/a(?=b)/",
+        r"/(a)\1/",
+        r"/a\bb/",
+        r"/\sa/",
+        r"/(a|b)*c/",
+        r"/a^b/",
+        r"/a$b/",
+        r"/[\d-x]/",
+        r"/a{2/",
+        r"/(a|b)(c|d)(e|f)(g|h)(i|j)(k|l)(m|n)/",
+    ] {
+        assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
+    }
+}
+```
+
+What the expressions match is checked against the expression they came
+from, on addresses, by the matcher of "What the expressions match"
+(extended here with `.`, `+` and a search anywhere in the address, as
+WebKit's are read when not anchored), for EasyList's expressions of 20 Nov
+2026 with branches, counted repeats and a `$` in a group. The answer for
+each address is written by hand from the original. This fails if a rule
+matches an address its filter doesn't, or misses one it does.
+
+```rust
+fn matches_url(expression: &str, address: &str) -> bool {
+    let anchored = expression.starts_with('^');
+    let body = expression.strip_prefix('^').unwrap_or(expression);
+    let p: Vec<char> = body.chars().collect();
+    let (p, to_end) = match p.split_last() {
+        Some((&'$', rest)) if rest.last() != Some(&'\\') => (rest.to_vec(), true),
+        _ => (p, false),
+    };
+    let mut i = 0;
+    let seq = parse_expression(&p, &mut i);
+    assert_eq!(i, p.len(), "the whole of {expression} is read");
+    let s: Vec<char> = address.to_lowercase().chars().collect();
+    let starts = if anchored { 0..1 } else { 0..s.len() + 1 };
+    starts.into_iter().any(|at| match_seq(&seq, &s, at, &|j| !to_end || j == s.len()))
+}
+
+#[test]
+fn a_rewritten_regular_expression_matches_what_it_came_from() {
+    for (filter, addresses) in [
+        (
+            r"/^https?:\/\/[a-z]{10,}\.(cfd|click|xyz)\/\d{6,}\/\d{6,}\/[a-z]$/$media",
+            vec![
+                ("https://abcdefghij.cfd/123456/1234567/a", true),
+                ("http://abcdefghijklm.xyz/1234567/123456/z", true),
+                ("https://abcdefghi.cfd/123456/123456/a", false),
+                ("https://abcdefghij.top/123456/123456/a", false),
+                ("https://abcdefghij.cfd/12345/123456/a", false),
+                ("https://abcdefghij.cfd/123456/123456/ab", false),
+                ("https://abcdefghij.click/123456/123456/q", true),
+            ],
+        ),
+        (
+            r"/^https?:\/\/.*\/[a-z0-9A-Z_]{2,15}\.(php|jx|j$)/$script",
+            vec![
+                ("https://x.test/ab.php?q", true),
+                ("https://x.test/abcdefghijklmno.jx", true),
+                ("https://x.test/ab.j", true),
+                ("https://x.test/ab.js", false),
+                ("https://x.test/a.php", false),
+                ("https://x.test/abcdefghijklmnop.php", false),
+                ("https://x.test/a/abcdefghijklmno.php", true),
+            ],
+        ),
+        (
+            r"/^https?:\/\/(35|104)\.(\d){1,3}\.(\d){1,3}\.(\d){1,3}\//$popup",
+            vec![
+                ("http://35.1.22.255/x", true),
+                ("https://104.0.0.1/", true),
+                ("https://105.0.0.1/", false),
+                ("https://35.1.2222.3/", false),
+                ("https://35.1.2/", false),
+            ],
+        ),
+        (
+            r"/(https?:\/\/)\w{30,}\.me\/\w{30,}\./$script",
+            vec![
+                (&*format!("https://{}.me/{}.js", "a".repeat(30), "b".repeat(30)), true),
+                (&*format!("https://{}.me/{}.js", "a".repeat(29), "b".repeat(30)), false),
+                (&*format!("https://x.test/?u=http://{}.me/{}.", "a".repeat(31), "b".repeat(40)), true),
+            ],
+        ),
+    ] {
+        let rules = ours(&[filter]);
+        let expressions: Vec<&str> =
+            rules.as_array().expect("rules").iter().filter_map(|r| r["trigger"]["url-filter"].as_str()).filter(|e| *e != ".*").collect();
+        assert!(!expressions.is_empty(), "{filter} converts");
+        for (address, on) in addresses {
+            assert_eq!(expressions.iter().any(|e| matches_url(e, address)), on, "{filter} on {address}");
+        }
+    }
 }
 ```
 
@@ -1590,8 +1755,9 @@ EasyPrivacy, and the kinds the converter skips:
   see the same). (`$document` is ours, not Brave's: see "A filter for the page
   itself"; so is `$popup`, which Brave refuses: see "A filter for
   pop-ups".)
-- **Regular-expression filters** (`/.../`), which are skipped, as Brave
-  built without its full-regex feature skips them.
+- (**Regular-expression filters**, `/.../`, which Brave built without its
+  full-regex feature skips, are ours now: see "Full regular
+  expressions".)
 - **Options Brave doesn't convert:** `$redirect`, `$csp`, `$removeparam`,
   `$generichide`, `$to`, `$elemhide`, `$badfilter` on its own; and
   `$important` and `$method`, which convert as if absent, unless no method
@@ -1641,8 +1807,6 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"||ads.example^$generichide"#, r#"[]"#),
     (r#"||ads.example^$to=cdn.example"#, r#"[]"#),
     (r#"||ads.example^$method=post"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"/^https?:\/\/[a-z]+\.example\/ad/"#, r#"[]"#),
-    (r#"/banner[0-9]+\.gif/$image"#, r#"[]"#),
     (r#"/ad-*.js^$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad-.*\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"ws://ads.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"ws://ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=/news\.example/"#, r#"[]"#),
@@ -1889,6 +2053,9 @@ gives:
   whose "only on" names are all ones that can't be a host (empty, or with a
   `*` that isn't an entity's `name.*`) or with such a `*` among their `~`
   names, whose rules ours refuses (Q46);
+- `regexes`: the full regular expressions (`/.../`), but a `$badfilter`
+  and one with `$match-case`, (those ours converts, those it refuses: a
+  counted repeat over 50, `{51` and up);
 - `new_types`: the network filters, but those both converters refuse
   (pop-ups, `$~document`, `$generichide`, `$redirect` and the like), whose types, as
   ours reads them (those named; every network type if one is negated or
@@ -1928,6 +2095,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
+    regexes: (usize, usize),
     new_types: (usize, usize),
     generic_hides: usize,
     entity_hides: (usize, usize),
@@ -2014,6 +2182,17 @@ fn from_text(list: &str) -> FromText {
                 let domains: Vec<&str> =
                     options.iter().filter_map(|o| o.strip_prefix("domain=")).flat_map(|d| d.split('|')).collect();
                 let sites = domains.iter().any(|d| !d.trim_start_matches('~').starts_with('/'));
+                let slow = regex && {
+                    let counts = pattern.split('{').skip(1).filter_map(|r| r.split([',', '}']).next()?.parse::<usize>().ok());
+                    counts.into_iter().any(|n| n > 50)
+                };
+                if regex && !named("badfilter") && !named("match-case") {
+                    if slow {
+                        t.regexes.1 += 1;
+                    } else {
+                        t.regexes.0 += 1;
+                    }
+                }
                 if named("badfilter") || regex {
                     continue;
                 }
@@ -2282,6 +2461,60 @@ fn brave_hiding(rules: &mut Vec<Value>) -> usize {
 }
 ```
 
+`our_regexes` takes out of our rules those of the list's full regular
+expressions (`/.../`, pop-ups among them), which Brave refuses (each
+filter's rules as `network_rules` writes it alone, each rule once): ours
+against ours for what the rules are, which "Full regular expressions"
+checks, and a probe against the originals; what this checks is that each
+is there, and how many filters convert and how many are refused, against
+the list's text (`regexes`). It gives those two counts, the rules taken
+out, and the rules it couldn't find.
+
+```rust
+fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec<Value>) {
+    let (mut converted, mut refused, mut taken, mut missing) = (0, 0, 0, vec![]);
+    let lines: Vec<&str> = list.lines().map(str::trim).filter(|l| !l.contains('\0')).collect();
+    let bad: HashSet<FilterId> = lines
+        .iter()
+        .filter_map(|l| match parse_filter(l) {
+            Some(ParsedLine::Network(f)) if f.badfilter => Some(f.get_id()),
+            _ => None,
+        })
+        .collect();
+    for line in lines {
+        let body = line.strip_prefix("@@").unwrap_or(line);
+        let pattern = body.rfind('$').map_or(body, |i| &body[..i]);
+        if !(pattern.len() > 1 && pattern.starts_with('/') && pattern.ends_with('/')) || detect_filter_type(line) != FilterType::Network {
+            continue;
+        }
+        let options = body.rfind('$').map_or("", |i| &body[i + 1..]);
+        if options.split(',').any(|o| o == "badfilter" || o == "match-case") {
+            continue;
+        }
+        let Some(f) = NetworkFilter::parse(line).ok().filter(|f| !bad.contains(&f.get_id())) else {
+            refused += 1;
+            continue;
+        };
+        let Ok(rules) = network_rules(&f) else {
+            refused += 1;
+            continue;
+        };
+        converted += 1;
+        for rule in rules {
+            let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
+            match ours.iter().position(|r| *r == rule) {
+                Some(at) => {
+                    ours.remove(at);
+                    taken += 1;
+                }
+                None => missing.push(rule),
+            }
+        }
+    }
+    ((converted, refused), taken, missing)
+}
+```
+
 `our_generic_hides` takes out of our rules those of the list's
 `$generichide` exceptions, which Brave refuses (each filter's rules as
 `network_rules` writes it alone, each rule once): ours against ours for
@@ -2344,7 +2577,7 @@ fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize, usize), Vec<
     let mut wanted: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
         let options = f.raw_line.rfind('$').map_or("", |i| &f.raw_line[i + 1..]);
-        if !options.split(',').any(|o| o == "popup") {
+        if !options.split(',').any(|o| o == "popup") || f.regex.is_some() {
             continue;
         }
         let Ok(rules) = network_rules(f) else { continue };
@@ -2604,6 +2837,9 @@ fn the_current_lists_convert_as_brave_does() {
         let all_ours = ours.len();
         let entities = our_entities(&mut ours);
         assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
+        let (regexes, regex_rules, missing) = our_regexes(&list, &mut ours);
+        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our full regular expressions that aren't in our rules");
+        assert_eq!(regexes, text.regexes, "{name}: our full regular expressions converted and refused (left) aren't the list's (right)");
         let (generic_hides, missing) = our_generic_hides(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $generichide exceptions that aren't in our rules");
         assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
@@ -2630,8 +2866,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed)",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules);
     }
 }
 ```

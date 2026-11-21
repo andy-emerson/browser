@@ -36,8 +36,8 @@ and one malformed list line crashes its conversion.
 - **Built as Brave's crate is built without its default features**, with
   `content-blocking` on, as the probe that showed the crash built it: CSS
   selectors aren't validated, and full regular-expression filters (`/.../`)
-  aren't parsed. With the feature on, the conversion refuses them instead,
-  so they are skipped either way.
+  aren't parsed. With the feature on, Brave's conversion refuses them
+  instead, so Brave skips them either way; ours rewrites them (below).
 
 What we changed, and why:
 
@@ -151,6 +151,13 @@ What we changed, and why:
   hides it on every other site where none does (the other 35). Here it has
   no rule: its sites are taken out of the hiding filters of its selector,
   in every list given; see `cosmetic_rule`.
+- **A full regular expression is rewritten into WebKit's subset** (the
+  converter-skips audit, part B). Brave refuses every `/.../` filter (30 in
+  today's lists, 4 of them for pop-ups). Here it is rewritten, as one or
+  more expressions, when it can be: 21 of the 30, to 136 rules; the nine
+  with `.{100,}` (100 `.` in a row once written out) are refused, as
+  WebKit takes over a minute to compile each. See "Full regular
+  expressions".
 - **Types Brave writes no name for** (the converter-skips audit, part B).
   Brave's converter drops `$ping` (`$beacon`), `$other` and `$websocket`
   beside other types, and refuses a filter with only those (of 20 Nov
@@ -903,9 +910,11 @@ A parsed network filter: its mask, whether it is a `$badfilter`, the part
 of its pattern after any hostname (`filter`), the hostname of a `||`
 filter, written as punycode, the pages it applies or doesn't apply on
 (`$domain=`), whether it has `$to=` (which isn't converted), the line
-it was parsed from, which the conversion reads again, and whether its
+it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
-`undoes_pages`).
+`undoes_pages`), and, for a full regular expression (`/.../`), the
+expressions it is rewritten as (ours: see `regex_expressions`; its
+`filter` is then the expression as written, for its identity).
 
 Brave keeps the domains as sorted hashes; here they are the domains
 themselves, sorted and without repeats, which compare the same way.
@@ -921,6 +930,7 @@ struct NetworkFilter<'a> {
     hostname: Option<Cow<'a, str>>,
     raw_line: &'a str,
     names_documents: bool,
+    regex: Option<Vec<String>>,
 }
 ```
 
@@ -1144,9 +1154,10 @@ every type a request can have, but not the top-level document.
 Then the pattern. A `||` filter's hostname runs up to its first `/`, `*` or
 `^` (a `*` there makes the hostname itself a pattern); a lone `^` after it
 is the end of the hostname. Leading and trailing wildcards are dropped, and
-a pattern that is only a scheme becomes the scheme's bits. Full regular
-expressions are refused, as Brave without its full-regex feature refuses
-them, and so is `$match-case`, which only applies to them.
+a pattern that is only a scheme becomes the scheme's bits. A full regular
+expression is rewritten into WebKit's subset (`regex_expressions`), or
+refused if it can't be; Brave without its full-regex feature refuses them
+all. `$match-case` is refused.
 
 ```rust
 impl<'a> NetworkFilter<'a> {
@@ -1201,9 +1212,12 @@ impl<'a> NetworkFilter<'a> {
             return Err(NetworkFilterError::GenericHideMisused);
         }
 
-        if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 1 {
-            return Err(NetworkFilterError::FullRegexUnsupported);
-        } else if match_case {
+        let regex = if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 1 {
+            Some(regex_expressions(&pattern[1..pattern.len() - 1]).ok_or(NetworkFilterError::FullRegexUnsupported)?)
+        } else {
+            None
+        };
+        if match_case {
             return Err(NetworkFilterError::MatchCaseWithoutFullRegex);
         }
 
@@ -1279,6 +1293,7 @@ impl<'a> NetworkFilter<'a> {
         };
 
         let hostname = hostname.map(|h| decode_hostname(h.as_bytes())).transpose()?;
+        let (filter, hostname) = if regex.is_some() { (Some(Cow::Borrowed(pattern)), None) } else { (filter, hostname) };
 
         // Brave's note: uBlock Origin blocks the document `https://example.com`
         // itself for `||example.com`, `||example.com/`, `example.com` and
@@ -1315,8 +1330,351 @@ impl<'a> NetworkFilter<'a> {
             hostname,
             raw_line: line,
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
+            regex,
         })
     }
+}
+```
+
+### Full regular expressions
+
+A filter `/regex/` is a JavaScript regular expression for the address,
+read without regard to case. Brave built without its full-regex feature
+refuses them (the converter-skips audit, part B: 19 of EasyList's and 7 of
+EasyPrivacy's on 20 Nov 2026, and 4 more for pop-ups). WebKit's rules take
+a subset of regular expressions: characters, escapes, `.`, classes
+(`[...]`, `[^...]`), groups, `?`, `*` and `+`, `^` at the start and `$` at
+the end (`ContentExtensions::URLFilterParser`; WebKitGTK 2.52.6 refused
+`a{2}` and `a|b`, probed), and none of `|`, counted repeats, `\d`, `\w`,
+lookaround. So the expression is rewritten into that subset, as one or more
+expressions whose matches together are the original's:
+
+- `\d`, `\w`, `\D`, `\W` are the classes they name (inside a class too,
+  for `\d` and `\w`); `\/` and the like are the character, escaped if
+  WebKit gives it a meaning;
+- a counted repeat (`{n}`, `{n,}`, `{n,m}`) is its atom n times, then
+  `?`'d up to m, or `+` for no upper bound; a lazy one (`*?`) is the same,
+  since only whether it matches counts;
+- each `|` gives an expression per branch, and several groups every
+  combination; a group with one branch left and no repeat is written in
+  place, so a branch that ends the expression can end with `$`
+  (`\.(php|j$)`); a repeated group of one branch stays a group (or the
+  atom, if it is one); a repeated group with branches is spelled out for a
+  bounded repeat.
+
+What it can't rewrite refuses the filter (`FullRegexUnsupported`):
+lookaround and other `(?` groups but `(?:`, back references, word
+boundaries and other escapes, a repeated group with branches and no bound,
+`^` or `$` anywhere but the start and end, a counted repeat over
+`MAX_REPEAT` (50), and more than `MAX_EXPRESSIONS` (64) expressions. The
+repeat bound is what keeps the nine `/(https?:\/\/)104\.154\..{100,}/`
+filters out: written out, each has 100 `.` in a row after an unanchored
+start, and probed with WebKitGTK 2.52.6 (`…/scratchpad/lists-b/regex/`),
+compiling 40 such took 0.03 s, 60 took 2.8 s, 100 over 90 s (the audit:
+over 60 s each); the longest counted repeat of the others is 45. Each
+expression is checked against the original on addresses, by the tests and
+by a probe of all of today's (`…/scratchpad/lists-b/regex/`).
+
+```rust
+const MAX_REPEAT: usize = 50;
+const MAX_EXPRESSIONS: usize = 64;
+
+enum RegexNode {
+    // One character, class or `.`, as WebKit's subset writes it.
+    Atom(String),
+    // A group's branches.
+    Group(Vec<Vec<RegexItem>>),
+    Start,
+    End,
+}
+
+struct RegexItem {
+    node: RegexNode,
+    min: usize,
+    max: Option<usize>,
+}
+
+// The anchors while expressions are built: only where they end up is
+// known then.
+const START: char = '\u{1}';
+const END: char = '\u{2}';
+
+fn regex_expressions(source: &str) -> Option<Vec<String>> {
+    if !source.is_ascii() {
+        return None;
+    }
+    let chars: Vec<char> = source.chars().collect();
+    let mut at = 0;
+    let branches = regex_branches(&chars, &mut at)?;
+    if at != chars.len() {
+        return None;
+    }
+    let mut out: Vec<String> = vec![];
+    for branch in &branches {
+        for e in expand_sequence(branch)? {
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+        if out.len() > MAX_EXPRESSIONS {
+            return None;
+        }
+    }
+    out.into_iter()
+        .map(|e| {
+            let body = e.strip_prefix(START).unwrap_or(&e);
+            let body = body.strip_suffix(END).unwrap_or(body);
+            if body.is_empty() || body.contains([START, END]) {
+                return None;
+            }
+            let start = if e.starts_with(START) { "^" } else { "" };
+            let end = if e.ends_with(END) { "$" } else { "" };
+            Some(format!("{start}{body}{end}"))
+        })
+        .collect()
+}
+```
+
+Reading: branches until a `)` or the end, each a sequence of items, each
+an atom with its repeat.
+
+```rust
+fn regex_branches(p: &[char], at: &mut usize) -> Option<Vec<Vec<RegexItem>>> {
+    let mut branches = vec![vec![]];
+    while *at < p.len() && p[*at] != ')' {
+        if p[*at] == '|' {
+            *at += 1;
+            branches.push(vec![]);
+            continue;
+        }
+        let node = regex_atom(p, at)?;
+        let (min, max) = regex_repeat(p, at)?;
+        if matches!(node, RegexNode::Start | RegexNode::End) && (min, max) != (1, Some(1)) {
+            return None;
+        }
+        branches.last_mut()?.push(RegexItem { node, min, max });
+    }
+    Some(branches)
+}
+
+fn regex_atom(p: &[char], at: &mut usize) -> Option<RegexNode> {
+    let c = p[*at];
+    *at += 1;
+    Some(match c {
+        '(' => {
+            if p.get(*at) == Some(&'?') {
+                if p.get(*at + 1) != Some(&':') {
+                    return None;
+                }
+                *at += 2;
+            }
+            let branches = regex_branches(p, at)?;
+            if p.get(*at) != Some(&')') {
+                return None;
+            }
+            *at += 1;
+            RegexNode::Group(branches)
+        }
+        '[' => RegexNode::Atom(regex_class(p, at)?),
+        '\\' => {
+            let e = *p.get(*at)?;
+            *at += 1;
+            RegexNode::Atom(match e {
+                'd' => "[0-9]".into(),
+                'D' => "[^0-9]".into(),
+                'w' => "[a-zA-Z0-9_]".into(),
+                'W' => "[^a-zA-Z0-9_]".into(),
+                e if e.is_ascii_alphanumeric() => return None,
+                e => regex_char(e),
+            })
+        }
+        '.' => RegexNode::Atom(".".into()),
+        '^' => RegexNode::Start,
+        '$' => RegexNode::End,
+        '*' | '+' | '?' | '{' | '|' | ')' => return None,
+        c => RegexNode::Atom(regex_char(c)),
+    })
+}
+```
+
+A character as WebKit's subset writes it: escaped if it has a meaning
+there.
+
+```rust
+fn regex_char(c: char) -> String {
+    if ".*+?()[]{}|^$\\".contains(c) { format!("\\{c}") } else { c.to_string() }
+}
+```
+
+A class, from after its `[`: its characters as written, `\d` and `\w` as
+their ranges, other escapes of punctuation kept; `\d` or `\w` as one end of
+a range (`[\d-x]`) refuses the filter.
+
+```rust
+fn regex_class(p: &[char], at: &mut usize) -> Option<String> {
+    let mut class = String::from("[");
+    if p.get(*at) == Some(&'^') {
+        class.push('^');
+        *at += 1;
+    }
+    let mut first = true;
+    loop {
+        let c = *p.get(*at)?;
+        *at += 1;
+        match c {
+            ']' if !first => break,
+            '\\' => {
+                let e = *p.get(*at)?;
+                *at += 1;
+                match e {
+                    'd' | 'w' => {
+                        if p.get(*at) == Some(&'-') && p.get(*at + 1) != Some(&']') {
+                            return None;
+                        }
+                        class.push_str(if e == 'd' { "0-9" } else { "a-zA-Z0-9_" });
+                    }
+                    e if e.is_ascii_alphanumeric() => return None,
+                    '/' | '.' | ',' | ':' | '@' | '_' | '=' | '&' | '%' | '#' | '~' | '!' | '?' | '*' | '+' => class.push(e),
+                    e => {
+                        class.push('\\');
+                        class.push(e);
+                    }
+                }
+            }
+            '[' => class.push_str("\\["),
+            c => class.push(c),
+        }
+        first = false;
+    }
+    class.push(']');
+    Some(class)
+}
+```
+
+A repeat after an atom: none (once), `?`, `*`, `+`, `{n}`, `{n,}`,
+`{n,m}`, each possibly lazy (`?` after it).
+
+```rust
+fn regex_repeat(p: &[char], at: &mut usize) -> Option<(usize, Option<usize>)> {
+    let repeat = match p.get(*at) {
+        Some('?') => (0, Some(1)),
+        Some('*') => (0, None),
+        Some('+') => (1, None),
+        Some('{') => {
+            let close = p[*at..].iter().position(|&c| c == '}')? + *at;
+            let inside: String = p[*at + 1..close].iter().collect();
+            let (lo, hi) = match inside.split_once(',') {
+                Some((lo, "")) => (lo.parse().ok()?, None),
+                Some((lo, hi)) => (lo.parse().ok()?, Some(hi.parse().ok()?)),
+                None => {
+                    let n = inside.parse().ok()?;
+                    (n, Some(n))
+                }
+            };
+            if hi.is_some_and(|hi| hi < lo) {
+                return None;
+            }
+            *at = close;
+            (lo, hi)
+        }
+        _ => return Some((1, Some(1))),
+    };
+    *at += 1;
+    if p.get(*at) == Some(&'?') {
+        *at += 1;
+    }
+    Some(repeat)
+}
+```
+
+Writing out: a sequence is every combination of its items' forms.
+
+```rust
+fn expand_sequence(items: &[RegexItem]) -> Option<Vec<String>> {
+    let mut out = vec![String::new()];
+    for item in items {
+        let forms = expand_item(item)?;
+        out = out.iter().flat_map(|head| forms.iter().map(move |f| format!("{head}{f}"))).collect();
+        if out.len() > MAX_EXPRESSIONS {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn expand_item(item: &RegexItem) -> Option<Vec<String>> {
+    if item.min > MAX_REPEAT || item.max.is_some_and(|m| m > MAX_REPEAT) {
+        return None;
+    }
+    let (inline, atom) = match &item.node {
+        RegexNode::Start => return Some(vec![START.to_string()]),
+        RegexNode::End => return Some(vec![END.to_string()]),
+        RegexNode::Atom(a) => (a.clone(), a.clone()),
+        RegexNode::Group(branches) => {
+            let mut forms: Vec<String> = vec![];
+            for branch in branches {
+                for f in expand_sequence(branch)? {
+                    if !forms.contains(&f) {
+                        forms.push(f);
+                    }
+                }
+            }
+            if (item.min, item.max) == (1, Some(1)) {
+                return Some(forms);
+            }
+            if forms.iter().any(|f| f.contains([START, END])) {
+                return None;
+            }
+            match forms.as_slice() {
+                [one] if one.is_empty() => return Some(vec![String::new()]),
+                [one] if is_one_atom(one) => (one.clone(), one.clone()),
+                [one] => (one.clone(), format!("({one})")),
+                _ => {
+                    let max = item.max?;
+                    let mut out = vec![];
+                    for count in item.min..=max {
+                        let mut these = vec![String::new()];
+                        for _ in 0..count {
+                            these = these.iter().flat_map(|h| forms.iter().map(move |f| format!("{h}{f}"))).collect();
+                            if these.len() > MAX_EXPRESSIONS {
+                                return None;
+                            }
+                        }
+                        out.extend(these);
+                    }
+                    return Some(out);
+                }
+            }
+        }
+    };
+    Some(vec![match item.max {
+        None if item.min == 0 => format!("{atom}*"),
+        None => format!("{}{atom}+", inline.repeat(item.min - 1)),
+        Some(max) => format!("{}{}", inline.repeat(item.min), format!("{atom}?").repeat(max - item.min)),
+    }])
+}
+```
+
+Whether a written form is one atom (a character, an escaped one, `.`, or
+one class), which a repeat can follow without a group. A repeated group of
+one branch is written in place where it must match, and as a group where
+it may (`(ab){2}(cd)?` is `abab(cd)?`).
+
+```rust
+fn is_one_atom(form: &str) -> bool {
+    let n = form.len();
+    if n == 1 || (n == 2 && form.starts_with('\\')) {
+        return true;
+    }
+    let Some(inner) = form.strip_prefix('[').and_then(|f| f.strip_suffix(']')) else { return false };
+    let mut escaped = false;
+    for c in inner.chars() {
+        if c == ']' && !escaped {
+            return false;
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    true
 }
 ```
 
@@ -2125,7 +2483,13 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         vec![CbLoadType::FirstParty]
     };
 
-    let url_filter = url_filter(v)?;
+    let url_filters = match &v.regex {
+        Some(expressions) => {
+            scheme(v)?;
+            expressions.clone()
+        }
+        None => vec![url_filter(v)?],
+    };
 
     if v.has_to_option {
         return Err(Unconvertible::FromNotSupported);
@@ -2139,38 +2503,46 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     let typ = if v.mask.contains(M::IS_EXCEPTION) { CbType::IgnorePreviousRules } else { CbType::Block };
     let action = CbAction { typ, selector: None };
 
+    let if_top_url = top_sites(&if_domain, true, &[])?;
+    let unless_top_url = top_sites(&unless_domain, false, &[])?;
+
     if v.mask.contains(M::GENERIC_HIDE) {
         if !v.mask.contains(M::FIRST_PARTY) {
             return Err(Unconvertible::GenericHideThirdParty);
         }
-        return Ok(vec![CbRule {
-            action,
+        let rule = |url_filter| CbRule {
+            action: action.clone(),
             trigger: CbTrigger {
                 url_filter,
-                if_top_url: top_sites(&if_domain, true, &[])?,
-                unless_top_url: top_sites(&unless_domain, false, &[])?,
+                if_top_url: if_top_url.clone(),
+                unless_top_url: unless_top_url.clone(),
                 resource_type: Some(BTreeSet::from([CbResourceType::Document])),
                 load_type: vec![CbLoadType::FirstParty],
             },
-        }]);
+        };
+        return Ok(url_filters.into_iter().map(rule).collect());
     }
 
     let resource_type = resource_types(v)?;
 
-    let single_rule = CbRule {
-        action,
-        trigger: CbTrigger {
-            url_filter,
-            if_top_url: top_sites(&if_domain, true, &[])?,
-            unless_top_url: top_sites(&unless_domain, false, &[])?,
-            resource_type,
-            load_type,
-        },
-    };
-    if !single_rule.is_ascii() {
-        return Err(Unconvertible::RuleContainsNonAscii);
+    let mut rules = vec![];
+    for url_filter in url_filters {
+        let single_rule = CbRule {
+            action: action.clone(),
+            trigger: CbTrigger {
+                url_filter,
+                if_top_url: if_top_url.clone(),
+                unless_top_url: unless_top_url.clone(),
+                resource_type: resource_type.clone(),
+                load_type: load_type.clone(),
+            },
+        };
+        if !single_rule.is_ascii() {
+            return Err(Unconvertible::RuleContainsNonAscii);
+        }
+        rules.extend(frame_split(v, single_rule));
     }
-    Ok(frame_split(v, single_rule))
+    Ok(rules)
 }
 ```
 
