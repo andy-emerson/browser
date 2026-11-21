@@ -1567,13 +1567,7 @@ fn start_unrelated_with_pid(
 ) -> (Result<std::process::Child, String>, usize) {
     use std::os::unix::process::CommandExt;
     const ATTEMPTS: usize = 50;
-    const LAST_PID: &str = "/proc/sys/kernel/ns_last_pid";
-    let last = || std::fs::read_to_string(LAST_PID).ok().and_then(|t| t.trim().parse::<i32>().ok());
     for attempt in 1..=ATTEMPTS {
-        let before = last();
-        if let Err(e) = std::fs::write(LAST_PID, format!("{}", want - 1)) {
-            return (Err(format!("can't write {LAST_PID}: {e}")), attempt);
-        }
         let mut cmd = std::process::Command::new("/usr/bin/env");
         cmd.args(["python3", script.to_str().unwrap(), rec.to_str().unwrap()])
             .stdin(std::process::Stdio::null())
@@ -1583,10 +1577,10 @@ fn start_unrelated_with_pid(
         unsafe {
             cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
         }
-        let spawned = cmd.spawn();
-        if let (Some(b), Some(now)) = (before, last()) {
-            let _ = std::fs::write(LAST_PID, format!("{}", b.max(now)));
-        }
+        let spawned = match with_pid_counter_at(want - 1, || cmd.spawn()) {
+            Ok(spawned) => spawned,
+            Err(e) => return (Err(format!("can't write {LAST_PID}: {e}")), attempt),
+        };
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => return (Err(format!("can't start python3: {e}")), attempt),
@@ -1598,6 +1592,71 @@ fn start_unrelated_with_pid(
         let _ = child.wait();
     }
     (Err(format!("PID {want} was taken by something else in each of {ATTEMPTS} attempts")), ATTEMPTS)
+}
+```
+
+`with_pid_counter_at` runs `start` with the PID counter moved back to
+`to`, and puts it back after (`last_pid` reads it), or gives the error that
+kept it from being moved. The putting back is a guard's (`PutBack`), made
+before the counter is moved, so it happens as the guard drops: when
+`start` returns, and when it panics.
+
+```rust
+const LAST_PID: &str = "/proc/sys/kernel/ns_last_pid";
+
+fn last_pid() -> Option<i32> {
+    std::fs::read_to_string(LAST_PID).ok().and_then(|t| t.trim().parse::<i32>().ok())
+}
+
+// Puts the PID counter back as it drops: where it was when the guard was
+// made, or later, if it has moved on since.
+struct PutBack(Option<i32>);
+
+impl Drop for PutBack {
+    fn drop(&mut self) {
+        if let (Some(b), Some(now)) = (self.0, last_pid()) {
+            let _ = std::fs::write(LAST_PID, format!("{}", b.max(now)));
+        }
+    }
+}
+
+fn with_pid_counter_at<T>(to: i32, start: impl FnOnce() -> T) -> std::io::Result<T> {
+    let _put_back = PutBack(last_pid());
+    std::fs::write(LAST_PID, format!("{to}"))?;
+    Ok(start())
+}
+```
+
+The counter is put back however `start` ends, a panic included: a panic
+between the rewind and the putting back would leave every later process
+on the machine taking recently freed PIDs (the review of T22). The test
+moves the counter well back (10,000 PIDs, so the few processes other tests
+start in the meantime can't carry it back up past where it was) and
+panics in `start`; afterwards the counter must be where it was or later.
+If it isn't, the test puts it back itself before failing, so the other
+tests aren't disturbed by its failure. Skipped, saying so, where the
+counter can't be written (not root).
+
+```rust
+#[test]
+fn the_pid_counter_is_put_back_when_the_start_panics() {
+    let Some(before) = last_pid() else {
+        eprintln!("\n*** SKIPPED the_pid_counter_is_put_back_when_the_start_panics: can't read {LAST_PID}. NOTHING WAS CHECKED. ***\n");
+        return;
+    };
+    let to = before.saturating_sub(10_000).max(1);
+    let ended = std::panic::catch_unwind(|| with_pid_counter_at::<()>(to, || panic!("between the rewind and the putting back")));
+    let now = last_pid();
+    if now.is_some_and(|n| n < before) {
+        let _ = std::fs::write(LAST_PID, format!("{before}"));
+    }
+    match ended {
+        Ok(Err(e)) => {
+            eprintln!("\n*** SKIPPED the_pid_counter_is_put_back_when_the_start_panics: can't write {LAST_PID}: {e}. NOTHING WAS CHECKED. ***\n");
+        }
+        Ok(Ok(())) => panic!("control: the start should have panicked"),
+        Err(_) => assert!(now.is_some_and(|n| n >= before), "the counter is put back: it was {before}, moved to {to}, now {now:?}"),
+    }
 }
 ```
 
