@@ -486,15 +486,20 @@ pub fn rule_store(view: &WebView) -> Result<RuleStore, String> {
 
 ### The store
 
-`store_dir` is unused on macOS: WebKit keeps compiled lists itself, in
-the app's default store, which the helper, the same program, shares. The
-store is a main-thread object. `outcome` turns WebKit's answer, a list or
+Each data folder has its own store, at `store_dir`, as on Linux
+(WebKit's `storeWithURL:`, public since macOS 10.13), which the helper,
+the same program given the same folder, shares. It isn't the app's
+default store, which every data folder would share: there one folder's
+sweep of the sets not in force (`store_listed` in main) would remove
+another's (unchecked on a Mac). The store is a main-thread object. `outcome` turns WebKit's answer, a list or
 an error, into a result.
 
 ```rust
-fn store() -> Result<Retained<WKContentRuleListStore>, String> {
+fn store(store_dir: &Path) -> Result<Retained<WKContentRuleListStore>, String> {
     let mtm = MainThreadMarker::new().ok_or("content rules must be handled on the main thread")?;
-    unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or_else(|| "no content rule list store".to_string())
+    std::fs::create_dir_all(store_dir).map_err(|e| format!("can't make the rule store's folder: {e}"))?;
+    let folder = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&store_dir.to_string_lossy()), true);
+    unsafe { WKContentRuleListStore::storeWithURL(Some(&folder), mtm) }.ok_or_else(|| "no content rule list store".to_string())
 }
 ```
 
@@ -516,8 +521,13 @@ which WebKit calls on the main thread. The block may be called only once,
 so `done` is taken out of it the first time.
 
 ```rust
-fn start(identifier: &str, save: Option<&str>, done: Box<dyn FnOnce(Result<ContentRules, String>)>) -> Result<(), String> {
-    let store = store()?;
+fn start(
+    store_dir: &Path,
+    identifier: &str,
+    save: Option<&str>,
+    done: Box<dyn FnOnce(Result<ContentRules, String>)>,
+) -> Result<(), String> {
+    let store = store(store_dir)?;
     let identifier = NSString::from_str(identifier);
     let done = RefCell::new(Some(done));
     let block: RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)> =
@@ -546,14 +556,14 @@ As on Linux, `compile_content_rules` and `load_content_rules` block until
 WebKit answers, through `wait`.
 
 ```rust
-pub fn compile_content_rules(rules_json: &str, _store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
-    wait(|done| start(identifier, Some(rules_json), done))
+pub fn compile_content_rules(rules_json: &str, store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(store_dir, identifier, Some(rules_json), done))
 }
 ```
 
 ```rust
-pub fn load_content_rules(_store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
-    wait(|done| start(identifier, None, done))
+pub fn load_content_rules(store_dir: &Path, identifier: &str) -> Result<ContentRules, String> {
+    wait(|done| start(store_dir, identifier, None, done))
 }
 ```
 
@@ -597,25 +607,25 @@ loop, as the other store completions are expected to.
 
 ```rust
 pub fn load_content_rules_later(
-    _store_dir: &Path,
+    store_dir: &Path,
     identifier: &str,
     done: impl FnOnce(Result<ContentRules, String>) + 'static,
 ) -> Result<(), String> {
-    start(identifier, None, Box::new(done))
+    start(store_dir, identifier, None, Box::new(done))
 }
 ```
 
 ```rust
-pub fn forget_content_rules(_store_dir: &Path, identifier: &str) {
-    let Ok(store) = store() else { return };
+pub fn forget_content_rules(store_dir: &Path, identifier: &str) {
+    let Ok(store) = store(store_dir) else { return };
     let block: RcBlock<dyn Fn(*mut NSError)> = RcBlock::new(|_error: *mut NSError| {});
     unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(identifier)), Some(&*block)) };
 }
 ```
 
 ```rust
-pub fn content_rule_identifiers(_store_dir: &Path, done: impl FnOnce(Vec<String>) + 'static) {
-    let Ok(store) = store() else { return done(vec![]) };
+pub fn content_rule_identifiers(store_dir: &Path, done: impl FnOnce(Vec<String>) + 'static) {
+    let Ok(store) = store(store_dir) else { return done(vec![]) };
     let done = RefCell::new(Some(done));
     let block: RcBlock<dyn Fn(*mut NSArray<NSString>)> = RcBlock::new(move |ids: *mut NSArray<NSString>| {
         if let Some(done) = done.borrow_mut().take() {
