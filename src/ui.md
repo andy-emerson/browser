@@ -75,8 +75,12 @@ The rules it implements:
   can be paired into a single-page row on either side, leaving its old row;
   a pair can be unpaired into two rows, left first (D40). Pairing works only
   within a folder until folders are managed (G15).
-- **Closing.** Closing removes a page. A row left empty disappears, and if it
-  was the selected row nothing is selected afterwards (D41, D54).
+- **Closing.** Closing removes a page. A row left empty disappears (D41).
+  If it was the selected row, a neighbouring row is selected, as tabs do:
+  the next row, or the previous if it was the last; the empty view shows
+  only when no rows are left (D54). A new page from a page that closes
+  itself selects its opener's row instead, if the opener is still there
+  (M5's Q27, as the Human ruled it).
 - **Ids.** Every page and every row has an id unique among the current rows.
   A new id never repeats one already present.
 - **Titles and URLs** come from web pages, so they are bounded before they
@@ -208,14 +212,19 @@ another (opened by a page, dropped on the launcher, unpaired) is in that
 row's folder. A move keeps it when its place is among its own folder's
 rows, which is the only place the pane offers (`target`, in `pane.html`);
 `move_row` itself doesn't check. The selection and the focus are one
-`Option`, so with nothing selected there is no focus to go stale. The fields are private, so every change goes
-through the operations below and their rules.
+`Option`, so with nothing selected there is no focus to go stale.
+`openers` names, for each new page from a page (`open_after`), the page
+that opened it, so that its row can be selected when it closes itself
+(`close_itself`); like the focus, it is runtime state only, never saved.
+The fields are private, so every change goes through the operations below
+and their rules.
 
 ```rust
 #[derive(Debug)]
 pub struct Navigator {
     rows: Vec<Row>,
     selected: Option<(String, Side)>,
+    openers: std::collections::HashMap<String, String>,
     next: Ids,
 }
 ```
@@ -264,7 +273,12 @@ impl Navigator {
             .filter_map(|id| id[1..].parse::<u64>().ok())
             .max()
             .map_or(1, |n| n + 1);
-        Navigator { rows: grouped(rows), selected: None, next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))) }
+        Navigator {
+            rows: grouped(rows),
+            selected: None,
+            openers: std::collections::HashMap::new(),
+            next: Ids(std::rc::Rc::new(std::cell::Cell::new(next))),
+        }
     }
 }
 ```
@@ -414,8 +428,9 @@ A new page a page opens (D126) goes in a new single row right after the
 row of the page that opened it, its opener, in the same folder, and is
 shown at once: selected and focused. A new page gets its view before main
 knows where it goes, so its id is taken first, from `ids`, and given to
-`open_after` later; the row's id is taken then. `open_after` returns
-false, changing nothing, if the opener is gone.
+`open_after` later; the row's id is taken then. The opener is kept in
+`openers`, for `close_itself`. `open_after` returns false, changing
+nothing, if the opener is gone.
 
 ```rust
 impl Navigator {
@@ -426,6 +441,7 @@ impl Navigator {
     pub fn open_after(&mut self, opener: &str, page: String, url: &str) -> bool {
         let Some(i) = self.row_of(opener) else { return false };
         let id = self.new_id();
+        self.openers.insert(page.clone(), opener.to_string());
         let left = Page { id: page, title: String::new(), url: url.to_string(), kind: Kind::Page };
         let folder = self.rows[i].folder.clone();
         self.rows.insert(i + 1, Row { id: id.clone(), folder, left, right: None });
@@ -526,17 +542,47 @@ impl Navigator {
 }
 ```
 
-Closing removes a page, and with it a row left empty; `refocus` then
-leaves nothing selected if that row was the selected one. `take` takes a
-page out of row `i`, for pairing and closing: from a pair, the page left
-behind ends up on the left; from a single-page row, the row goes. It
-returns the page and whether the row went; nothing else works that out.
+Closing removes a page, and with it a row left empty. If that row was
+the selected one, `close` selects its neighbour (Q27): the row that took
+its place, the next, or, if it was the last, the one before it; with no
+rows left, nothing. `close_itself` is a page closing itself
+(`window.close()`, main's `page_closed`): the same, except that a new
+page from a page selects its opener's row, on the opener's half, if the
+opener is still in the rows. A user's close (`close`) and a shell's end
+go to the neighbour: what the user closed isn't where they came from. A
+close of a row that wasn't selected leaves the selection alone, so a
+pop-up closing itself in the background takes nothing from the row the
+user is on. `refocus` then puts a single row's focus on Left. `take`
+takes a page out of row `i`, for pairing and closing: from a pair, the
+page left behind ends up on the left; from a single-page row, the row
+goes. It returns the page and whether the row went; nothing else works
+that out.
 
 ```rust
 impl Navigator {
     pub fn close(&mut self, page: &str) -> bool {
+        self.closed(page, None)
+    }
+
+    pub fn close_itself(&mut self, page: &str) -> bool {
+        let opener = self.openers.get(page).cloned();
+        self.closed(page, opener.as_deref())
+    }
+
+    fn closed(&mut self, page: &str, opener: Option<&str>) -> bool {
         let Some(i) = self.row_of(page) else { return false };
-        self.take(i, page);
+        let was_selected = self.is_selected(&self.rows[i].id);
+        let (_, gone) = self.take(i, page);
+        self.openers.remove(page);
+        if was_selected && gone {
+            let to_opener = opener.and_then(|o| {
+                let r = &self.rows[self.row_of(o)?];
+                let side = if r.right.as_ref().is_some_and(|p| p.id == o) { Side::Right } else { Side::Left };
+                Some((r.id.clone(), side))
+            });
+            let neighbour = self.rows.get(i).or(self.rows.last()).map(|r| (r.id.clone(), Side::Left));
+            self.selected = to_opener.or(neighbour);
+        }
         self.refocus();
         true
     }
@@ -555,7 +601,8 @@ impl Navigator {
 ### The focus rule
 
 After any change to the rows or the focus, `refocus` applies the focus rule
-in one place: a selected row that has gone leaves nothing selected, and a
+in one place: a selected row that has gone leaves nothing selected (the
+operations that remove a row choose another first, as `close` does), and a
 selected single row is focused on Left. So the selected row always exists,
 which `focus_at` relies on, and Right is focused only in a pair.
 `focus_at` gives the selected row's place in the list and the focused

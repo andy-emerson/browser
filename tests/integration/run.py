@@ -893,6 +893,12 @@ def scenario_popup_signin():
           [e["detail"] for e in ev if e["event"] == "entry-stopped"])
     check("signin: D113: ... and the opener goes on running",
           bool(arranges(ev)) and "e1" in arranges(ev)[-1]["running"], arranges(ev)[-1:])
+    # Q27: a pop-up that closes itself gives the selection back to its
+    # opener's row (e2), not to the next row (e4), which the neighbour
+    # rule alone would pick.
+    last = arranges([e for e in ev if e["t"] >= t])[-1:] or [{}]
+    check("signin: Q27: ... and its opener's row (e2) is selected again, the opener e1 shown (not the next row, e4)",
+          last[0].get("selected") == "e2" and last[0].get("shown") == ["e1"], last)
 
 
 def popup_opens_run(label, opener_url, target_path, report_ok=None, ask=None, no_opener=True):
@@ -1065,12 +1071,15 @@ def scenario_popup_menu():
                     ask=lambda st: open_link_in_new_window(st, url), no_opener=False)
 
 
-def close_self_run(label, rows, want_rows, closer, other):
+def close_self_run(label, rows, want_rows, closer, other, neighbour=None):
     """D113: a page that closes itself (/close-self, window.close() once it
     has reported) goes with its window, as if the user had closed it. The
     run selects e2 from the saved `rows`; `closer` is the closing page's
     id, `other` the id of a page that must go on running, or None; once the
-    page has closed itself, the pane must list `want_rows`."""
+    page has closed itself, the pane must list `want_rows`. With no
+    `other`, its row goes, and `neighbour`, a (row, page) pair, is the row
+    that must then be selected, its page shown and running (Q27: the next
+    row, as tabs do)."""
     reset_server_log()
     data = WORK / f"close-self-{time.time_ns()}"
     write_rows(data, rows)
@@ -1106,9 +1115,11 @@ def close_self_run(label, rows, want_rows, closer, other):
         check(f"close-self {label}: D113: ... and the other page stays, running, its row selected and unpaired",
               other in last[0].get("running", []) and last[0].get("selected") == "e2", last)
     else:
-        check(f"close-self {label}: D113: ... and, its row gone, nothing is selected (as a user's close of the "
-              "selected row leaves it)", last[0].get("selected") is None and closer not in last[0].get("running", []),
-              last)
+        row, page = neighbour
+        check(f"close-self {label}: Q27: ... and, its row gone, the next row ({row}) is selected, its page {page} "
+              "shown and running (a page with no opener goes to its neighbour, as a user's close does)",
+              last[0].get("selected") == row and last[0].get("shown") == [page]
+              and page in last[0].get("running", []) and closer not in last[0].get("running", []), last)
 
 
 def scenario_close_self():
@@ -1118,7 +1129,7 @@ def scenario_close_self():
     `popup-signin` is checked the same way."""
     close_self_run("alone", [("e2", ("e1", "https://public.test:8443/close-self", "page"), None),
                              ("e4", ("e3", POPUP_OTHER, "page"), None)],
-                   [("e4", "e3", None)], "e1", None)
+                   [("e4", "e3", None)], "e1", None, neighbour=("e4", "e3"))
     close_self_run("in a pair", [("e2", ("e1", "https://public.test:8443/blue", "page"),
                                   ("e3", "https://public.test:8443/close-self", "page"))],
                    [("e2", "e1", None)], "e3", "e1")
@@ -3553,8 +3564,8 @@ def scenario_terminal():
           "after-42" in sc[-1] and took is not None and took <= FLOOD_STOP, (took, sc[-1][-300:]))
 
     # Closing a terminal ends its shell (D53): the page is removed, and its
-    # row with it (D41), and as it was the selected row, nothing is selected
-    # afterwards (D54). The shell's PID, printed by the shell itself, is
+    # row with it (D41), and as it was the selected row, the row after it,
+    # e3's (e4), is selected (Q27). The shell's PID, printed by the shell itself, is
     # watched from outside the browser while it still runs. (That typing
     # exit does the same is shell-end's.)
     r = close_terminal_run()
@@ -3566,8 +3577,8 @@ def scenario_terminal():
           [p.get("id") for p in nav_pages(parse_nav(r["nav_before"]))] == ["e1", "e3"], r["nav_before"])
     check("a shell ending by itself (e5) leaves the other terminals (e1, e3) running, e1's shell alive",
           r["running_after_e5"] == [["e1", "e3"]] and r["alive_before"], (r["running_after_e5"], r["proc"]))
-    check("closing e1 stops it and shows the empty view, leaving the other terminal e3 running (D41, D54)",
-          r["stopped"] == ["e5", "e1"] and r["final"] == (None, [], ["e3"]), (r["stopped"], r["final"]))
+    check("closing e1 stops it and selects the next row, e3's (e4), leaving the other terminal e3 running (D41, Q27)",
+          r["stopped"] == ["e5", "e1"] and r["final"] == ("e4", ["e3"], ["e3"]), (r["stopped"], r["final"]))
     check("closing the terminal ends its shell", r["gone_after"], r["proc"])
     check("closing removes the page and its row from the file, and only those",
           nav_shape(parse_nav(r["nav"])) == [("e4", ["e3"])], r["nav"])
@@ -3628,7 +3639,8 @@ def close_terminal_run():
         seen["browser_running"] = log is not None and not any(e["event"] == "exit" for e in events(log))
         # What the close did to the views, before the exit.
         wait_for(before, is_event("entry-stopped", entry="e1"), "e1 to stop", after=t)
-        wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] is None, "the empty view", after=t)
+        wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] == "e4", "the next row (e4) selected",
+                 after=t)
         # Nothing else is stopped, and e3 keeps running: watched 3.4 s from
         # the close (54ff932: close at 4.6 s, exit at 8 s).
         watch_on(t, 3.4)

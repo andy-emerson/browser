@@ -1144,9 +1144,12 @@ changes nothing more. When a shell ends, its terminal closes as its
 close button would close it, removing the page (D41, D53); if it ended in
 an error, the bar says so. A web page that closes its window goes the same
 way (D113): alone in its row it takes the row with it, and from a pair it
-leaves the other page in the row, unpaired (`ui::Navigator::close`).
-Both close the page as the pane's close button does: the navigator's
-`close`, then `apply` (`close_page`).
+leaves the other page in the row, unpaired. Both close the page as the
+pane's close button does, and then `apply`: a shell's end with the
+navigator's `close` (`close_page`), and a page closing its window with
+`close_itself`, which, if its row was the selected one, selects its
+opener's row rather than the neighbour when the page was opened by
+another still open (Q27, `ui::Navigator::close_itself`).
 
 ```rust
 impl Browser {
@@ -1172,7 +1175,9 @@ impl Browser {
 
     fn page_closed(&mut self, id: &str) {
         testlog::event!("page-closed", { "entry": id });
-        self.close_page(id);
+        if self.ui.rows.close_itself(id) {
+            self.apply();
+        }
     }
 
     fn close_page(&mut self, id: &str) {

@@ -1048,26 +1048,95 @@ fn closing_removes_the_page_and_an_empty_row() {
 }
 ```
 
-When the selected row disappears, nothing is selected (D54), and `focus`
-is Left, even if the right half was clicked before. The control: closing one
-page of the selected pair keeps it selected, and closing a page in another
-row leaves the selection alone. This fails if the selection outlives its
-row, which `focus_at` would then fail to find.
+When the selected row disappears, a neighbouring row is selected, as tabs
+do (Q27): the next row, or the previous if it was the last, with the focus
+on its left, even if the right half was clicked before; with no rows left,
+nothing is (the empty view, D54). The controls: closing a page in another
+row leaves the selection alone, side and all; closing one page of the
+selected pair keeps it selected; and with nothing selected (as at launch)
+a close selects nothing. This fails if the selection outlives its row
+(which `focus_at` would then fail to find), goes to nothing while rows
+are left, goes to a row other than the next (or the previous for the
+last), or keeps a stale side.
 
 ```rust
 #[test]
-fn closing_the_selected_row_selects_nothing() {
+fn closing_the_selected_row_selects_a_neighbour() {
+    let mut n = sample();
+    assert!(n.close("p2"));
+    assert_eq!(n.selected(), None, "nothing was selected: a close selects nothing");
+
     let mut n = sample();
     assert!(n.select("r2"));
-    assert!(n.close("p2"));
-    assert_eq!(n.selected(), Some("r2"));
-    assert!(n.close("e1"));
-    assert_eq!(n.selected(), Some("r2"));
     n.click(Side::Right);
+    assert!(n.close("p2"));
+    assert_eq!((n.selected(), focus(&n)), (Some("r2"), Side::Right), "a close in another row");
+    assert!(n.close("e1"));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e2")), "half the selected pair");
     assert!(n.close("e2"));
-    assert_eq!(n.selected(), None);
-    assert_eq!(focus(&n), Side::Left);
+    assert_eq!((n.selected(), focus(&n)), (Some("r3"), Side::Left), "the next row");
+    assert!(n.close("e3"));
+    assert_eq!((n.selected(), focus(&n)), (Some("r1"), Side::Left), "the previous row, as the last went");
+    assert!(n.close("p1"));
+    assert_eq!(n.selected(), None, "no rows left: the empty view");
     assert!(n.focused_page().is_none());
+
+    let mut n = sample();
+    assert!(n.select("r4"));
+    assert!(n.close("p2"));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e1")), "the next row, a pair, on its left");
+}
+```
+
+A page that closes itself (`close_itself`, `window.close()`) selects its
+opener's row instead, if the page was a new page from a page (D126) whose
+opener is still in the rows, with the focus on the opener's half (Q27).
+The opener is in the row before the pop-up's, so the neighbour rule alone
+would pick another row. The controls: an opener that has gone gives the
+neighbour; a user's close of the pop-up (`close`) gives the neighbour,
+not the opener; a pop-up that closes itself while another row is
+selected changes nothing; and a page with no opener closing itself gives
+the neighbour. This fails if the opener is forgotten, the wrong side is
+focused, a gone opener is selected, or a pop-up's close moves a selection
+that wasn't on it.
+
+```rust
+#[test]
+fn a_page_closing_itself_selects_its_openers_row() {
+    let opened = |n: &mut Navigator, opener: &str| {
+        let id = n.ids().take();
+        assert!(n.open_after(opener, id.clone(), ""));
+        id
+    };
+
+    let mut n = sample();
+    assert!(n.select("r2"));
+    let popup = opened(&mut n, "e2");
+    assert!(n.close_itself(&popup));
+    assert_eq!((n.selected(), focused(&n).as_deref()), (Some("r2"), Some("e2")), "the opener's row, on its half");
+
+    let mut n = sample();
+    let popup = opened(&mut n, "p2");
+    assert!(n.close("p2"));
+    assert!(n.close_itself(&popup));
+    assert_eq!((n.selected(), focus(&n)), (Some("r2"), Side::Left), "the opener gone: the next row");
+
+    let mut n = sample();
+    let popup = opened(&mut n, "p2");
+    assert!(n.close(&popup));
+    assert_eq!(n.selected(), Some("r2"), "the user's close: the next row, not the opener's");
+
+    let mut n = sample();
+    let popup = opened(&mut n, "e3");
+    assert!(n.select("r1"));
+    assert!(n.close_itself(&popup));
+    assert_eq!(n.selected(), Some("r1"), "another row selected: left alone");
+
+    let mut n = sample();
+    assert!(n.select("r4"));
+    assert!(n.close_itself("p2"));
+    assert_eq!(n.selected(), Some("r2"), "no opener: the next row");
+    assert!(!n.close_itself("p2"), "a closed page is gone");
 }
 ```
 
@@ -1121,8 +1190,11 @@ fn new_ids_never_repeat_present_ones() {
         assert!(!rows.contains(&new_row), "new row reused {new_row}");
         assert_ids_unique(&n);
 
-        // Close it so nothing is selected, then type: a new page row.
+        // Close it (a neighbour is selected, Q27), then read the rows
+        // back as the file does, so nothing is selected (D54), and type: a
+        // new page row.
         assert!(n.close(&id));
+        n = Navigator::from_rows(n.rows().to_vec());
         let pages: HashSet<String> = all_page_ids(&n).into_iter().collect();
         let rows: HashSet<String> = row_ids(&n).into_iter().collect();
         let id = n.typed("https://e.example/");
@@ -3991,8 +4063,8 @@ fn damaged_files_are_reported() {
 
 ### Ids made after loading are new
 
-New, a typed URL with nothing selected, and unpairing, repeated, never give
-an id the file held, for a page or a row, nor one given before. This holds
+A typed URL with nothing selected (as at launch), then New and a new page
+from a page, repeated, and unpairing never give an id the file held, for a page or a row, nor one given before. This holds
 for the file sample, whose highest id is a row's, for a converted version-1
 file, and for a file whose ids are sparse and large. This fails if `next` is
 set from some of the ids only, such as the pages'.
@@ -4018,6 +4090,10 @@ fn ids_made_after_loading_are_new() {
             assert!(valid_id(&id), "{id}");
             assert_ids_unique(n);
         };
+        let page = n.typed("https://e.example/");
+        fresh(&n, page, &mut seen);
+        let r = n.selected().unwrap().to_string();
+        fresh(&n, r, &mut seen);
         for _ in 0..10 {
             let id = n.new_launcher();
             fresh(&n, id, &mut seen);
@@ -4025,7 +4101,9 @@ fn ids_made_after_loading_are_new() {
             fresh(&n, r, &mut seen);
             let focused = n.focused_page().unwrap().id.clone();
             assert!(n.close(&focused));
-            let page = n.typed("https://e.example/");
+            let opener = n.focused_page().unwrap().id.clone();
+            let page = n.ids().take();
+            assert!(n.open_after(&opener, page.clone(), "https://e.example/"));
             fresh(&n, page, &mut seen);
             let r = n.selected().unwrap().to_string();
             fresh(&n, r, &mut seen);
