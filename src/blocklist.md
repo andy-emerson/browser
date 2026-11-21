@@ -101,9 +101,9 @@ What we changed, and why:
   and one such
   line makes WebKit refuse the whole set, switching blocking off. Here that
   filter is unconvertible (`SiteNameWebKitCantRead`), except for an
-  exception name (`~name`, which becomes `unless-domain`): that name is
-  dropped and the filter kept (D134), with no `unless-domain` if none is
-  left. Such a name can't be a real host name, so Brave's own engine would
+  exception name (`~name`, which Brave writes in `unless-domain`, ours in
+  `unless-top-url`): that name is dropped and the filter kept (D134), with
+  no exceptions if none is left. Such a name can't be a real host name, so Brave's own engine would
   never match it to a page either: dropping it gives what Brave's engine
   does. (WebKit itself reads some such names as patterns that do match
   real hosts, `*a(b)c.com` matching `abc.com`; `[` names it never
@@ -176,6 +176,18 @@ What we changed, and why:
   and pings (95 of EasyList's filters and 167 of EasyPrivacy's, 20 Nov
   2026); WebKitGTK 2.52 and Safari 16.0 both have `fetch`, exactly XHR and
   `fetch()`; see `CbResourceType`.
+- **A named type less a negated one is the named type** (round 3 of
+  part B's review). `$image,~script` is images in Adblock Plus and
+  uBlock Origin, which the lists are written for: with a type named, the
+  negated ones only take away from it. Brave's parser widens any filter
+  with a negated type to every type but the negated ones, so it blocked
+  frames, stylesheets and every other type but scripts. Adblock Plus
+  reads the options in order, so there `$~script,image` is every type but
+  scripts; here order is ignored, as uBlock Origin is understood to read
+  them (unchecked). Here a named type keeps the filter to the
+  types named, less those negated (none of the 135 filters with a negated
+  type in either list of 20 Nov 2026 names one beside it, nor in those of
+  15 Nov); see `with_pattern`.
 - **`$~document` is every type but the page** (the converter-skips
   audit, part B). Brave refuses it (1 filter of EasyPrivacy, 20 Nov 2026);
   here its types are written out; see `resource_types`.
@@ -206,10 +218,14 @@ What we changed, and why:
   blocks, by naming it in its own address. Here they are conditions on
   the top page's host (`if-top-url`, `unless-top-url`), as Q6 first wrote
   them for pop-ups; a hiding filter's site includes its subdomains, as the
-  list means it (Brave wrote the exact host); an entity or empty name,
-  which WebKit's reading matched nothing for, is dropped from the names as
-  written, and refuses a filter left with none, or with an entity among its
-  exceptions; see `top_sites`.
+  list means it (Brave wrote the exact host). An entity (`google.*`), which
+  Brave drops or refuses in a hiding filter and writes as a name WebKit
+  matches nothing for in a network filter, is written as its name
+  followed by at least one more label, among either kind of name.
+  A name that can't be a host (the empty name, or one with a `*` that isn't
+  an entity's) is dropped from the names as written, and refuses a filter
+  left with none; among the exceptions the empty name is dropped and one
+  with such a `*` refuses the filter; see `top_sites`.
 - **An empty expression means any address** (D125). Some patterns of
   wildcards and separators come out as an empty `url-filter` once the
   parser drops a leading and a trailing `*` and the conversion a trailing
@@ -600,7 +616,8 @@ is left of it is one `bool`.
 
 The mask holds the kinds of request a filter applies to (`FROM_*` types),
 its schemes, its party, its HTTP methods, and the kind of pattern it is.
-`FROM_NETWORK_TYPES` is every type a negated type implies; `FROM_ALL_TYPES`
+`FROM_NETWORK_TYPES` is every type a filter that names none is for;
+`FROM_ALL_TYPES`
 adds the top-level document and the pop-up (`FROM_POPUP`, ours: Brave has
 no such bit), which only an explicit option, or a plain `||host^` filter,
 blocks. `GENERIC_HIDE` (ours) marks a `$generichide` exception, so that a
@@ -1051,7 +1068,9 @@ filter, written as punycode, the pages it applies or doesn't apply on
 `to_filters`), the line
 it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
-`undoes_pages`), whether they negate documents (`$~document`, ours: see
+`undoes_pages`), whether they negate documents (`$~document`, ours: for
+the filter's identity), whether `$~document` is its only kind of type,
+every type but the page (no type named beside it; ours: see
 `resource_types`), whether they negate a kind WebKit's `other` type holds
 (`$~ping`, `$~other`, ours: see `resource_types`), whether it has
 `$redirect=` (ours: for its identity), and, for a full regular expression (`/.../`), the
@@ -1073,6 +1092,7 @@ struct NetworkFilter<'a> {
     raw_line: &'a str,
     names_documents: bool,
     negates_document: bool,
+    every_type_but_page: bool,
     negates_other: bool,
     redirect: bool,
     regex: Option<Vec<String>>,
@@ -1311,8 +1331,12 @@ impl<'a> ParsedOptions<'a> {
 ```
 
 The pattern and the rest, once the options are read. First the content
-types: a negated type implies all the others, and no positive type means
-every type a request can have, but not the top-level document.
+types: with a type named, the filter is for the types named less those
+negated (`$image,~script` is images); with none, for every type a request
+can have but the top-level document, less those negated (`$~script`). That
+is how Adblock Plus and uBlock Origin, which the lists are written for,
+read them; Brave's parser instead widens any filter with a negated type to
+every type (`$image,~script` is all but scripts; ours).
 
 Then the pattern. A `||` filter's hostname runs up to its first `/`, `*` or
 `^` (a `*` there makes the hostname itself a pattern); a lone `^` after it
@@ -1348,9 +1372,6 @@ impl<'a> NetworkFilter<'a> {
 
         mask |= cpt_mask_positive;
 
-        if (cpt_mask_negative & M::FROM_NETWORK_TYPES) != M::NONE {
-            mask |= M::FROM_NETWORK_TYPES;
-        }
         if (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty() {
             mask |= M::FROM_NETWORK_TYPES;
         }
@@ -1501,6 +1522,8 @@ impl<'a> NetworkFilter<'a> {
             raw_line: line,
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
             negates_document: cpt_mask_negative.contains(M::FROM_DOCUMENT),
+            every_type_but_page: cpt_mask_negative.contains(M::FROM_DOCUMENT)
+                && (cpt_mask_positive & M::FROM_ALL_TYPES).is_empty(),
             negates_other: cpt_mask_negative.intersects(M::FROM_PING | M::FROM_OTHER),
             redirect,
             regex,
@@ -1549,7 +1572,8 @@ over 60 s each); the longest counted repeat of the others is 45. Each
 expression is checked against the original on addresses, by the tests and,
 for every one the lists give, by `tests/blocklists.sh`
 (`tests/blocklists_regexes.py`, on sampled addresses), which also compiles
-each with WebKit (`tests/blocklists_webkit.py`).
+each with WebKit, with every other expression of the rules
+(`tests/blocklists_webkit.py`).
 
 ```rust
 const MAX_REPEAT: usize = 50;
@@ -2160,7 +2184,8 @@ filter blocked the pattern's WebSockets, beacons and pings too (the
 converter-skips audit, part B; its L1 probe: `fetch` blocked a `fetch()`
 and an XHR). `svg-document` is an SVG file loaded as a resource (as by
 `<use href>`), which no option of the list's syntax names: only a filter
-that negates documents (`$~document`, every type but the page) is for it.
+that negates documents and names no type (`$~document`, every type but
+the page) is for it.
 WebKit's `raw` isn't produced by any filter.
 
 ```rust
@@ -2276,9 +2301,9 @@ enum Unconvertible {
     // (`a^b.com`, an empty one), D120, or one IDNA refuses (where Brave
     // panicked on a `$domain=` value).
     SiteNameWebKitCantRead,
-    // Sites that can't be written as the top page's host: only empty
-    // names, or among the exceptions a name with a `*` that isn't an
-    // entity (Q6, Q46).
+    // Sites that can't be written as the top page's host: only names that
+    // can't be hosts (empty, or with a `*` that isn't an entity's), or
+    // among the exceptions a name with such a `*` (Q6, Q46).
     SiteNotHost,
     // A hiding filter whose every site a hiding exception (`#@#`) of its
     // selector covers: it hides nowhere.
@@ -2670,12 +2695,16 @@ filter that negates documents (`$~document`: every type but the page
 itself; Brave refuses it, the converter-skips audit, part B) has its
 types written out, frames among them, since no `resource-type` would be
 the page too, and WebKit's `svg-document` among them (no option names it).
+Beside a type it names (`$image,~document`), `$~document` adds nothing:
+the filter is for the types named, and `svg-document` would widen it
+(a filter is never widened, D134).
 `$ping` and `$other` are `other` and `$websocket` is `websocket` (see
 `CbResourceType`). So a filter that negates either (`$~ping`, `$~other`)
 leaves `other` out of its types: WebKit's `other` holds both, and a rule
 for it would block what the filter excludes (EasyPrivacy's
 `||yandex.*/clck/$~ping`: its pings), and a filter is never widened
-(D120); one left with no type is refused. A filter for the page itself is for documents
+(D134); one left with no type is refused (`$ping,~other`: pings, which
+WebKit's `other` can't hold without the rest). A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
 names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
@@ -2683,7 +2712,7 @@ pop-ups (Q6), with any other types it names; Brave's engine refuses it.
 ```rust
 fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>, Unconvertible> {
     use NetworkFilterMask as M;
-    if v.mask.contains(M::FROM_NETWORK_TYPES) && !v.negates_document {
+    if v.mask.contains(M::FROM_NETWORK_TYPES) && !v.every_type_but_page {
         return Ok(None);
     }
     let mut types = BTreeSet::new();
@@ -2711,7 +2740,7 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
             }
         }
     }
-    if v.negates_document {
+    if v.every_type_but_page {
         types.insert(CbResourceType::SvgDocument);
     }
     if v.negates_other {

@@ -274,6 +274,7 @@ fn a_filter_that_can_match_nothing_is_skipped() {
         "||x^$1p,3p",
         "@@||x^$first-party,~first-party",
         "||x^$~image,~media,~object,~other,~ping,~script,~stylesheet,~subdocument,~websocket,~xhr,~font",
+        "||x^$image,~image",
     ];
     let converted: Vec<&str> = filters.into_iter().filter(|f| !joined(convert(&[f])).is_empty()).collect();
     assert!(converted.is_empty(), "these should be skipped but convert: {converted:?}");
@@ -300,13 +301,21 @@ Ours writes those names, and so a negated type's "every other type"
 `$ping` or `$other`: WebKit's `other` is both, so it can't be one without
 the other, and a rule for it would block what the filter leaves alone
 (EasyPrivacy's `||yandex.*/clck/$~ping` would block the pings), so the
-type list leaves it out (D120: a filter is never widened). `$~document` is every type but the
+type list leaves it out (D134: a filter is never widened). `$~document` is every type but the
 page itself (Brave refuses it): its types written out, WebKit's
 `svg-document` (an SVG file loaded as a resource, as by `<use href>`) and
 frames among them
 (WebKit's `document`, for frames from other sites, as for any filter for
 frames), since a rule with no `resource-type` would be for the page too.
-This fails if any of these gives other rules than shown.
+Beside a type it names (`$image,~document`), `$~document` takes nothing
+more: the filter is for that type, and `svg-document` would widen it.
+So it is for any negated type: with a type named, the filter is for the
+types named less the negated ones (`$image,~script` is images), as Adblock
+Plus and uBlock Origin read it, where Brave widens it to every type but
+the negated one. A filter left with only `$object`, or with `$ping` or
+`$other` beside the other negated, has no type WebKit can write, and is
+refused. This fails if any of these gives other rules than shown, or if
+the last three convert.
 
 ```rust
 fn typed(url: &str, types: &str) -> String {
@@ -330,16 +339,20 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$websocket,script", vec![typed(ads, r#""script","websocket""#)]),
         ("-ad-manager/$~stylesheet", vec![typed("-ad-manager/", r#""fetch","font","image","media","other","script","websocket""#), frames_3p("-ad-manager/")]),
         ("-banner-$~script,~image", vec![typed("-banner-", r#""fetch","font","media","other","style-sheet","websocket""#), frames_3p("-banner-")]),
-        ("||ads.example^$image,~script", vec![typed(ads, r#""fetch","font","image","media","other","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$image,~script", vec![typed(ads, r#""image""#)]),
+        ("||ads.example^$script,~ping", vec![typed(ads, r#""script""#)]),
+        ("||ads.example^$script,font,~font", vec![typed(ads, r#""script""#)]),
         ("||ads.example^$~websocket", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet""#), frames_3p(ads)]),
         ("||ads.example^$other", vec![typed(ads, r#""other""#)]),
         ("||ads.example^$other,image", vec![typed(ads, r#""image","other""#)]),
         ("||ads.example^$~ping", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("||ads.example^$~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
-        ("||ads.example^$~beacon,image", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~beacon,image", vec![typed(ads, r#""image""#)]),
         ("||ads.example^$~ping,~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#)]),
         ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$image,~document", vec![typed(ads, r#""image""#)]),
+        ("||ads.example^$~doc,script,font", vec![typed(ads, r#""font","script""#)]),
         (
             "||ads.example^$~doc,third-party",
             vec![format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{ads}","resource-type":["document","fetch","font","image","media","other","script","style-sheet","svg-document","websocket"],"load-type":["third-party"]}}}}"#)],
@@ -347,6 +360,9 @@ fn types_brave_writes_no_name_for() {
     ] {
         let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
         assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
+    }
+    for filter in ["||ads.example^$ping,~other", "||ads.example^$other,~beacon", "||ads.example^$object,~image"] {
+        assert_eq!(ours(&[filter]), serde_json::json!([]), "{filter} is refused");
     }
 }
 ```
@@ -609,7 +625,7 @@ A `$popup` filter for frames too (EasyList's `/earn.php?z=$popup,subdocument`)
 is split as any filter for frames among other types is: a rule for the
 pop-up, from any party, and one for frames from third parties only. A
 negated `$~popup` means nothing (a pop-up is never one of the types a
-negated type implies) and refuses the filter, as `$~document` does. This
+negated type implies) and refuses the filter. This
 fails if the frame rule loses its party, or if `$~popup` converts.
 
 ```rust
@@ -1909,7 +1925,8 @@ fn site_names_webkit_reads_as_written_still_convert() {
 
 ## Exception names WebKit can't read
 
-In a filter's exceptions (`~name`, which become `unless-domain`), a name
+In a filter's exceptions (`~name`, which Brave writes in `unless-domain`
+and ours in `unless-top-url`), a name
 WebKit can't read is dropped and the filter kept (D134). Such a name can't
 be a real host name, so Brave's own engine would never match it to a page
 either: dropping it gives what Brave's engine does, without making WebKit
@@ -2094,8 +2111,8 @@ EasyPrivacy, and the kinds the converter skips:
 - **Types:** `$script`, `$image`, `$stylesheet`, `$font`, `$media`, `$xhr`,
   negated types (which split into a rule for the other types and a
   third-party document rule), a type with a negated one (`$image,~script`:
-  every type but the negated one, as a negated type alone gives, not just
-  the one named, is ours now: see "Types Brave writes no name for"),
+  Brave widens it to every type but the negated one; ours is the type
+  named, see "Types Brave writes no name for"),
   `$subdocument` and `$frame`, `$all`, and the types Brave has no name
   for (`$object`; skipped; `$ping`, `$other` and `$websocket` are ours,
   see the same). (`$document` is ours, not Brave's: see "A filter for the page
@@ -2928,11 +2945,14 @@ is there, and how many filters convert and how many are refused, against
 the list's text (`regexes`). It gives those two counts, the rules taken
 out, the rules it couldn't find, and each converted filter with its
 expressions (`{"line", "exprs", "match_case"}`), which the test writes out
-for `tests/blocklists.sh` to check against the originals on sampled
+for each list alone (both together are the same filters again) for
+`tests/blocklists.sh` to check against the originals on sampled
 addresses (`tests/blocklists_regexes.py`, which "Full regular expressions"
-does by hand for four filters) and to compile with WebKit
-(`tests/blocklists_webkit.py`): WebKit refuses a whole rule set over one
-expression outside its subset.
+does by hand for four filters). The test also writes our rules for the
+two lists together, as the browser converts them (`combined.ours.json`),
+whose every expression (`url-filter`, `if-top-url`, `unless-top-url`) the
+script compiles with WebKit (`tests/blocklists_webkit.py`): WebKit refuses
+a whole rule set over one expression outside its subset.
 
 ```rust
 fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec<Value>, Vec<Value>) {
@@ -3404,14 +3424,22 @@ fn the_current_lists_convert_as_brave_does() {
             other => panic!("our rules for {name} aren't a list: {other}"),
         };
         let all_ours = ours.len();
+        if name == "combined" {
+            let json = serde_json::to_string(&ours).expect("our rules serialize");
+            std::fs::write(dir.join("combined.ours.json"), json).expect("our rules are written");
+        }
         let (pages, missing) = our_pages(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our exceptions naming documents, for their pages' loads and in the hiding list, that aren't in our rules");
         assert_eq!(pages.0, text.documents.1, "{name}: our exceptions naming documents with rules for their pages' loads and in the hiding list (left) aren't the list's (right)");
         let entities = our_entities(&mut ours);
         assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
         let (regexes, regex_rules, missing, written) = our_regexes(&list, &mut ours);
-        let jsonl: String = written.iter().map(|w| format!("{w}\n")).collect();
-        std::fs::write(dir.join(format!("{name}.regexes.jsonl")), jsonl).expect("the converted regular expressions are written");
+        // Each list's, for tests/blocklists_regexes.py; both together's
+        // would be the same filters again.
+        if name != "combined" {
+            let jsonl: String = written.iter().map(|w| format!("{w}\n")).collect();
+            std::fs::write(dir.join(format!("{name}.regexes.jsonl")), jsonl).expect("the converted regular expressions are written");
+        }
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our full regular expressions that aren't in our rules");
         assert_eq!(regexes, text.regexes, "{name}: our full regular expressions converted and refused (left) aren't the list's (right)");
         let (generic_hides, missing) = our_generic_hides(&list, &mut ours);
