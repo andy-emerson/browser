@@ -1185,7 +1185,16 @@ def scenario_save_failed():
     is made to fail from outside: navigator.toml is replaced by a folder
     (holding a file), so renaming the new file over it fails, whoever runs
     the browser (root ignores permissions). Each action is a pane or bar
-    step, each a user action that saves (D58)."""
+    step, each a user action that saves (D58).
+
+    The second failure follows a pane action, which clears the pane's
+    notice (main.md, handle_pane) before its save, so a notice set again
+    would be sent to the pane anew. The notice's deliveries are counted:
+    a failure delivers it when the first pane state sent after the
+    failure's event carries it (main's save sends the pane at once when it
+    sets a notice). Exactly one is wanted. (The review of T22: the check
+    once allowed later pane states to carry the first notice, so a second
+    delivery of the same text couldn't fail it.)"""
     reset_server_log()
     data = WORK / f"save-failed-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=S", "page"), None)])
@@ -1207,13 +1216,13 @@ def scenario_save_failed():
         seen["shown"] = pane_items([logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "notice",
                                            "the pane's elements", after=st.send("pane-rects", "notice"))], "notice")
         t = seen["t2"] = time.time()
-        if not handled(st, "bar", {"type": "new"}):
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
             return
         seen["fail2"] = logged(is_event("navigator-save-failed"), "the second save to fail", after=t)
         (f / "in-the-way").unlink()
         f.rmdir()
         t = seen["t3"] = time.time()
-        if handled(st, "pane", {"type": "select", "row": "e2"}):
+        if handled(st, "bar", {"type": "new"}):
             seen["saved"] = logged(is_event("navigator-saved"), "the next save to write", after=t)
     log = steps_run(None, drive, data_dir=data)
     ev = events(log)
@@ -1227,12 +1236,21 @@ def scenario_save_failed():
           notices[-3:])
     shown = (seen.get("shown") or {}).get("div#notice")
     check(f"{label}: ... and the pane's page shows it", bool(shown) and shown[1] is True, seen.get("shown"))
-    t2 = seen.get("t2")
-    later = [n for e in ev if e["event"] == "pane" and t2 and e["t"] >= t2 for n in [e["detail"]["notice"]]]
     check(f"{label}: control: a second save failed too", bool(seen.get("fail2")), fails)
     first = seen["pane1"]["detail"]["notice"] if seen.get("pane1") else None
-    check(f"{label}: the second failure sets no new notice (the pane is sent only the first one)",
-          bool(seen.get("fail2")) and first is not None and all(n in ("", first) for n in later), later)
+    delivered = []
+    for i, e in enumerate(ev):
+        if e["event"] == "navigator-save-failed":
+            sent = next((x for x in ev[i + 1:] if x["event"] == "pane"), None)
+            if sent and first and sent["detail"]["notice"] == first:
+                delivered.append(e["t"])
+    check(f"{label}: the second failure sets no new notice (the notice is delivered once, by the first failure)",
+          bool(seen.get("fail2")) and first is not None and len(delivered) == 1, (len(fails), delivered))
+    t2 = seen.get("t2")
+    after = [e["detail"]["notice"] for e in ev if e["event"] == "pane" and t2 and e["t"] >= t2]
+    check(f"{label}: ... and after the pane action before it, which clears the notice, the pane is sent none",
+          bool(after) and all(n == "" for n in after),
+          [(e["t"], e["detail"]["notice"]) for e in ev if e["event"] == "pane"][-6:])
     nav = read_nav(data)
     check(f"{label}: the next save that can write writes every change kept in memory (both new launchers' rows)",
           bool(seen.get("saved")) and nav is not None and len(nav_shape(nav) or []) == 3, nav_shape(nav))
