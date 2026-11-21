@@ -1159,6 +1159,95 @@ fn an_important_filter_comes_after_the_exceptions() {
 }
 ```
 
+## Case, and the request's host
+
+`$match-case` means the pattern is matched with its case; WebKit's
+`url-filter-is-case-sensitive` says so (WebKitGTK 2.52.6, the audit's L1:
+blocked `/AdX.txt`, not `/adx.txt`; Safari 16.0 has it too). Brave refuses
+it without its full-regex feature. Ours keeps the pattern's case (a
+hostname is lowercased, as any is) and sets that field, for a full
+regular expression too. This fails if any of these gives other rules than
+shown.
+
+```rust
+#[test]
+fn match_case_keeps_the_patterns_case() {
+    let case = |url: &str| {
+        format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{url}","url-filter-is-case-sensitive":true}}}},{FP_DOCUMENTS}]"#)
+    };
+    for (filter, rules) in [
+        ("/AdX.txt$match-case", case(r"/AdX\\.txt")),
+        ("||Ads.Example/Path$match-case", case(r"^[^:]+:(//)?([^/]+\\.)?ads\\.example/Path")),
+        ("/^https?:\\/\\/[A-Z]+\\//$match-case", case(r"^https?://[A-Z]+/")),
+    ] {
+        assert_eq!(ours(&[filter]), normalized(serde_json::from_str(&rules).expect("JSON")), "rules for {filter}");
+    }
+    let cased = NetworkFilter::parse("/AdX$match-case").ok().map(|f| f.get_id());
+    let plain = NetworkFilter::parse("/adx").ok().map(|f| f.get_id());
+    assert!(cased.is_some() && cased != plain, "a $match-case filter is another filter for $badfilter");
+}
+```
+
+`$to=name` means the request is to that site (its host the name or a
+subdomain of it). Brave refuses it. A rule has one `url-filter`, so ours
+writes, for each name, the filter's pattern after an address of that host:
+the scheme, any user part, the host, a port, then a `/`, `?` or `#` and
+anything before the pattern (or the pattern right there, if it starts with
+one of those), or the end, for a filter with no pattern. A pattern found
+inside the host part isn't matched, the one thing the list's syntax means
+that this misses. For a `||host` filter, the name is a condition on its
+host: if the name covers the host the rule is as without `$to=`; if the
+host covers the name, the rule is for the name's host; otherwise the
+filter matches nothing. A `~name` (not to that site), a `|`-anchored
+pattern and a full regular expression with `$to=` are refused (none in
+today's lists). This fails if a rule matches a request it shouldn't, or
+misses one it should, or any of these gives other rules than shown.
+
+```rust
+#[test]
+fn to_restricts_the_requests_host() {
+    let urls = |filter: &str| -> Vec<String> {
+        ours(&[filter])
+            .as_array()
+            .expect("rules")
+            .iter()
+            .filter(|r| r["action"]["type"] == "block")
+            .filter_map(|r| r["trigger"]["url-filter"].as_str().map(String::from))
+            .collect()
+    };
+    for (filter, requests) in [
+        (
+            "/ads/*$to=cdn.example",
+            vec![
+                ("https://cdn.example/ads/x", true),
+                ("http://a.cdn.example:81/x/ads/", true),
+                ("https://u@cdn.example/p?q=/ads/", true),
+                ("https://cdn.example.evil/ads/", false),
+                ("https://x.test/ads/?h=cdn.example", false),
+                ("https://xcdn.example/ads/", false),
+            ],
+        ),
+        (
+            "*$script,to=a.example|b.example",
+            vec![("https://a.example", true), ("https://b.example/x.js", true), ("https://c.example/x.js", false)],
+        ),
+        ("||sub.cdn.example^$to=cdn.example", vec![("https://sub.cdn.example/x", true), ("https://cdn.example/x", false)]),
+        ("||cdn.example^$to=x.cdn.example", vec![("https://x.cdn.example/x", true), ("https://y.cdn.example/x", false)]),
+    ] {
+        let expressions = urls(filter);
+        assert!(!expressions.is_empty(), "{filter} converts");
+        for (address, on) in requests {
+            assert_eq!(expressions.iter().any(|e| matches_url(e, address)), on, "{filter} on {address}");
+        }
+    }
+    assert_eq!(urls("/ads/*$to=cdn.example").len(), 2);
+    assert_eq!(urls("||sub.cdn.example^$to=cdn.example"), urls("||sub.cdn.example^"));
+    for filter in ["||cdn.example^$to=other.example", "/ads/*$to=~cdn.example", "|https://cdn.example/$to=cdn.example", "/a[0-9]/$to=cdn.example"] {
+        assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
+    }
+}
+```
+
 ## A page's generic hiding switched off
 
 `@@||site^$generichide` (or `$ghide`) means: on that site's pages, the
@@ -1833,7 +1922,7 @@ EasyPrivacy, and the kinds the converter skips:
   full-regex feature skips, are ours now: see "Full regular
   expressions".)
 - **Options Brave doesn't convert:** `$redirect`, `$csp`, `$removeparam`,
-  `$generichide`, `$to`, `$elemhide`, `$badfilter` on its own; and
+  `$generichide`, `$elemhide`, `$badfilter` on its own; and
   `$important` (on its own: its place among other rules is ours, see "An
   important filter isn't undone by an exception") and `$method`, which
   convert as if absent, unless no method
@@ -1881,7 +1970,6 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"||ads.example^$csp=script-src 'none'"#, r#"[]"#),
     (r#"||ads.example^$removeparam=utm_source"#, r#"[]"#),
     (r#"||ads.example^$generichide"#, r#"[]"#),
-    (r#"||ads.example^$to=cdn.example"#, r#"[]"#),
     (r#"||ads.example^$method=post"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"/ad-*.js^$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad-.*\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"ws://ads.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"ws://ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
@@ -2132,15 +2220,19 @@ gives:
   whose "only on" names are all ones that can't be a host (empty, or with a
   `*` that isn't an entity's `name.*`) or with such a `*` among their `~`
   names, whose rules ours refuses (Q46);
+- `case_and_to`: the filters with `$match-case` or `$to=`, but full
+  regular expressions, `$~document` ones, those with an option both
+  converters refuse but `$to=`, and those with a `~` name in `$to=` (none in
+  today's lists);
 - `negated_documents`: the filters with `$~document` (`$~doc`), but
   pop-ups and those with an option both converters refuse; one rule each,
   or two for one with frames among its types and no party, which the
   counts of rules don't check (ours against ours);
 - `important`: the blocks marked `$important`, but pop-ups, pages and
   those with an option both converters refuse (`$redirect` and the like);
-- `regexes`: the full regular expressions (`/.../`), but a `$badfilter`
-  and one with `$match-case`, (those ours converts, those it refuses: a
-  counted repeat over 50, `{51` and up);
+- `regexes`: the full regular expressions (`/.../`), but a `$badfilter`,
+  (those ours converts, those it refuses: a counted repeat over 50, `{51`
+  and up);
 - `new_types`: the network filters, but those both converters refuse
   (pop-ups, `$~document`, `$generichide`, `$redirect` and the like), whose types, as
   ours reads them (those named; every network type if one is negated or
@@ -2180,6 +2272,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
+    case_and_to: usize,
     negated_documents: usize,
     important: usize,
     regexes: (usize, usize),
@@ -2273,7 +2366,7 @@ fn from_text(list: &str) -> FromText {
                     let counts = pattern.split('{').skip(1).filter_map(|r| r.split([',', '}']).next()?.parse::<usize>().ok());
                     counts.into_iter().any(|n| n > 50)
                 };
-                if regex && !named("badfilter") && !named("match-case") {
+                if regex && !named("badfilter") {
                     if slow {
                         t.regexes.1 += 1;
                     } else {
@@ -2286,11 +2379,19 @@ fn from_text(list: &str) -> FromText {
                 let refused_options = ["redirect", "rewrite", "redirect-rule", "csp", "removeparam", "to"];
                 if !exception
                     && named("important")
+                    && !named("match-case")
                     && !named("popup")
                     && !named("document")
                     && !options.iter().any(|o| refused_options.contains(&o.split('=').next().unwrap_or("")))
                 {
                     t.important += 1;
+                }
+                if (named("match-case") || options.iter().any(|o| o.starts_with("to=")))
+                    && !options.iter().any(|o| *o == "~document" || *o == "~doc")
+                    && !options.iter().any(|o| refused_options[..5].contains(&o.split('=').next().unwrap_or("")))
+                    && !options.iter().any(|o| o.strip_prefix("to=").is_some_and(|v| v.split('|').any(|n| n.starts_with('~'))))
+                {
+                    t.case_and_to += 1;
                 }
                 if options.iter().any(|o| *o == "~document" || *o == "~doc")
                     && !named("popup")
@@ -2329,6 +2430,7 @@ fn from_text(list: &str) -> FromText {
                 let ours_only = |o: &str| NEW_TYPES.contains(&o);
                 let named_by_brave = |o: &str| TYPE_OPTIONS.contains(&o) && !unnamed(o) && o != "all";
                 let refused_by_both = named("popup")
+                    || named("match-case")
                     || options.iter().any(|o| *o == "~document" || *o == "~doc")
                     || named("generichide")
                     || named("ghide")
@@ -2585,7 +2687,11 @@ fn brave_important(list: &str, rules: &mut Vec<Value>) -> (usize, Vec<String>) {
     let fp: Value = serde_json::from_str(FP_DOCUMENTS).expect("JSON");
     let (mut moved, mut count, mut missing) = (vec![], 0, vec![]);
     for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
-        if !f.mask.contains(NetworkFilterMask::IS_IMPORTANT) || f.mask.contains(NetworkFilterMask::IS_EXCEPTION) {
+        if !f.mask.contains(NetworkFilterMask::IS_IMPORTANT)
+            || f.mask.contains(NetworkFilterMask::IS_EXCEPTION)
+            || f.opt_to.is_some()
+            || f.mask.contains(NetworkFilterMask::MATCH_CASE)
+        {
             continue;
         }
         let Ok(ours) = network_rules(f) else { continue };
@@ -2631,7 +2737,7 @@ fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec
             continue;
         }
         let options = body.rfind('$').map_or("", |i| &body[i + 1..]);
-        if options.split(',').any(|o| o == "badfilter" || o == "match-case") {
+        if options.split(',').any(|o| o == "badfilter") {
             continue;
         }
         let Some(f) = NetworkFilter::parse(line).ok().filter(|f| !bad.contains(&f.get_id())) else {
@@ -2672,13 +2778,21 @@ fn our_generic_hides(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<
 }
 ```
 
-`our_filters_rules` does that for the filters `which` picks (and
-`our_negated_documents` for those with `$~document`, which Brave refuses
-too: "Types Brave writes no name for").
+`our_filters_rules` does that for the filters `which` picks
+(`our_negated_documents` for those with `$~document`, which Brave refuses
+too: "Types Brave writes no name for"; `our_case_and_to` for those with
+`$match-case` or `$to=`, but full regular expressions: "Case, and the
+request's host").
 
 ```rust
 fn our_negated_documents(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
     our_filters_rules(list, ours, |f| f.negates_document)
+}
+
+fn our_case_and_to(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
+    our_filters_rules(list, ours, |f| {
+        f.regex.is_none() && !f.negates_document && (f.opt_to.is_some() || f.mask.contains(NetworkFilterMask::MATCH_CASE))
+    })
 }
 
 fn our_filters_rules(list: &str, ours: &mut Vec<Value>, which: fn(&NetworkFilter) -> bool) -> ((usize, usize), Vec<Value>) {
@@ -3014,6 +3128,9 @@ fn the_current_lists_convert_as_brave_does() {
         assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
+        let (case_and_to, missing) = our_case_and_to(&list, &mut ours);
+        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $match-case and $to= filters that aren't in our rules");
+        assert_eq!(case_and_to.0, text.case_and_to, "{name}: our $match-case and $to= filters converted (left) aren't the list's (right)");
         let (negated_documents, missing) = our_negated_documents(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $~document filters that aren't in our rules");
         assert_eq!(negated_documents.0, text.negated_documents, "{name}: our $~document filters converted (left) aren't the list's (right)");
@@ -3059,6 +3176,24 @@ fn an_all_exception_is_moved_and_counted() {
     assert_eq!(brave_page_exceptions(list, &mut brave), (1, vec![]));
     assert_eq!(brave, vec![serde_json::json!({"marker": 1}), exception]);
     assert_eq!(from_text(list).documents, (1, 1));
+}
+```
+
+None of today's lists has a `$match-case` or `$to=` filter, so the
+full-list check can't show that it takes their rules out of ours and
+counts them. This fails if a list with one of each would fail it: a rule
+of theirs left in ours, or a count that isn't the text's.
+
+```rust
+#[test]
+fn case_and_to_filters_are_taken_out_and_counted() {
+    let list = "/ads/*$to=cdn.example\n/AdX$match-case\n||x.example^\n/b/*$to=~c.example";
+    let mut rules = ours(&[list]).as_array().cloned().expect("rules");
+    let before = rules.len();
+    let ((filters, taken), missing) = our_case_and_to(list, &mut rules);
+    assert_eq!((filters, taken, missing), (2, 3, vec![]));
+    assert_eq!(before - rules.len(), 3);
+    assert_eq!(from_text(list).case_and_to, 2);
 }
 ```
 

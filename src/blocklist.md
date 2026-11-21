@@ -151,6 +151,11 @@ What we changed, and why:
   hides it on every other site where none does (the other 35). Here it has
   no rule: its sites are taken out of the hiding filters of its selector,
   in every list given; see `cosmetic_rule`.
+- **`$match-case` and `$to=`** (the converter-skips audit, part B; none
+  in today's lists). Brave refuses both. Here `$match-case` sets WebKit's
+  `url-filter-is-case-sensitive` and keeps the pattern's case, and
+  `$to=name` writes the request's host into the rule's expression; see
+  `to_filters`.
 - **`$xmlhttprequest` is WebKit's `fetch`** (the converter-skips audit,
   part B). Brave writes it as `raw`, which also covers WebSockets, beacons
   and pings (95 of EasyList's filters and 167 of EasyPrivacy's, 20 Nov
@@ -516,8 +521,9 @@ its schemes, its party, its HTTP methods, and the kind of pattern it is.
 adds the top-level document and the pop-up (`FROM_POPUP`, ours: Brave has
 no such bit), which only an explicit option, or a plain `||host^` filter,
 blocks. `GENERIC_HIDE` (ours) marks a `$generichide` exception, so that a
-`$badfilter` of one cancels only it. Brave's `IS_COMPLETE_REGEX` and `MATCH_CASE` are
-left out: without full regular expressions neither survives parsing.
+`$badfilter` of one cancels only it, and `MATCH_CASE` (Brave's) a
+filter matched with its case. Brave's `IS_COMPLETE_REGEX` is left out: a
+full regular expression is kept as its rewritten expressions.
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -537,6 +543,7 @@ impl NetworkFilterMask {
     const FROM_FONT: Self = Self(1 << 10);
     const FROM_POPUP: Self = Self(1 << 14);
     const GENERIC_HIDE: Self = Self(1 << 15);
+    const MATCH_CASE: Self = Self(1 << 23);
     const FROM_HTTP: Self = Self(1 << 11);
     const FROM_HTTPS: Self = Self(1 << 12);
     const IS_IMPORTANT: Self = Self(1 << 13);
@@ -679,7 +686,6 @@ enum NetworkFilterError {
     UnrecognisedOption,
     FullRegexUnsupported,
     PunycodeError,
-    MatchCaseWithoutFullRegex,
     NoSupportedDomains,
 }
 ```
@@ -785,7 +791,7 @@ enum HttpMethod {
 
 enum NetworkFilterOption<'a> {
     Domain(Vec<(bool, &'a str)>),
-    To,
+    To(Vec<(bool, &'a str)>),
     Badfilter,
     Important,
     MatchCase,
@@ -860,10 +866,7 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
 
         result.push(match (option, negation) {
             ("domain", _) | ("from", _) => NetworkFilterOption::Domain(parse_pipe_delimited_domains(value)?),
-            ("to", _) => {
-                parse_pipe_delimited_domains(value)?;
-                NetworkFilterOption::To
-            }
+            ("to", _) => NetworkFilterOption::To(parse_pipe_delimited_domains(value)?),
             ("badfilter", true) => return Err(NetworkFilterError::NegatedBadFilter),
             ("badfilter", false) => NetworkFilterOption::Badfilter,
             ("important", true) => return Err(NetworkFilterError::NegatedImportant),
@@ -958,7 +961,7 @@ struct NetworkFilter<'a> {
     filter: Option<Cow<'a, str>>,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
-    has_to_option: bool,
+    opt_to: Option<Vec<(bool, &'a str)>>,
     hostname: Option<Cow<'a, str>>,
     raw_line: &'a str,
     names_documents: bool,
@@ -979,6 +982,7 @@ its identity, itself among them.
 struct FilterId<'a> {
     mask: NetworkFilterMask,
     negates_document: bool,
+    opt_to: Option<Vec<(bool, &'a str)>>,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
     filter: Option<Cow<'a, str>>,
@@ -990,6 +994,7 @@ impl<'a> NetworkFilter<'a> {
         FilterId {
             mask: self.mask,
             negates_document: self.negates_document,
+            opt_to: self.opt_to.clone(),
             opt_domains: self.opt_domains.clone(),
             opt_not_domains: self.opt_not_domains.clone(),
             filter: self.filter.clone(),
@@ -1096,7 +1101,7 @@ struct ParsedOptions<'a> {
     method_mask_negative: NetworkFilterMask,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
-    has_to_option: bool,
+    opt_to: Option<Vec<(bool, &'a str)>>,
     match_case: bool,
 }
 ```
@@ -1118,7 +1123,7 @@ impl Default for ParsedOptions<'_> {
             method_mask_negative: NetworkFilterMask::NONE,
             opt_domains: None,
             opt_not_domains: None,
-            has_to_option: false,
+            opt_to: None,
             match_case: false,
         }
     }
@@ -1134,7 +1139,11 @@ impl<'a> ParsedOptions<'a> {
         use NetworkFilterOption as O;
         match option {
             O::Domain(domains) => sort_pipe_delimited_domains(domains, &mut self.opt_domains, &mut self.opt_not_domains),
-            O::To => self.has_to_option = true,
+            O::To(mut names) => {
+                names.sort_unstable();
+                names.dedup();
+                self.opt_to = Some(names);
+            }
             O::Badfilter => self.badfilter = true,
             O::Important => self.mask.set(M::IS_IMPORTANT, true),
             O::MatchCase => self.match_case = true,
@@ -1213,7 +1222,7 @@ impl<'a> NetworkFilter<'a> {
             method_mask_negative,
             opt_domains,
             opt_not_domains,
-            has_to_option,
+            opt_to,
             match_case,
         } = options;
 
@@ -1255,7 +1264,7 @@ impl<'a> NetworkFilter<'a> {
             None
         };
         if match_case {
-            return Err(NetworkFilterError::MatchCaseWithoutFullRegex);
+            mask.set(M::MATCH_CASE, true);
         }
 
         let (mut filter_index_start, mut filter_index_end) = (0, pattern.len());
@@ -1324,7 +1333,7 @@ impl<'a> NetworkFilter<'a> {
         let filter = if filter_index_end > filter_index_start {
             let filter_str = &pattern[filter_index_start..filter_index_end];
             mask.set(M::IS_REGEX, check_is_regex(filter_str));
-            Some(cow_ascii_lowercase(filter_str))
+            Some(if match_case { Cow::Borrowed(filter_str) } else { cow_ascii_lowercase(filter_str) })
         } else {
             None
         };
@@ -1363,7 +1372,7 @@ impl<'a> NetworkFilter<'a> {
             filter,
             opt_domains,
             opt_not_domains,
-            has_to_option,
+            opt_to,
             hostname,
             raw_line: line,
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
@@ -2017,9 +2026,10 @@ pub enum CbResourceType {
 The trigger: a regular expression for the URL, the top pages a rule
 applies or doesn't apply on (expressions over the top page's address that
 read only its host: `top_sites`), its resource types (all when absent) and
-its load types (all when empty). WebKit's other fields (`if-domain` and
-`unless-domain`, which read a site anywhere in the top page's address,
-Q46; `url-filter-is-case-sensitive`, `top-url-filter-is-case-sensitive`,
+its load types (all when empty), and whether the `url-filter` is matched
+with its case (`$match-case`; WebKit's default reads it without). WebKit's
+other fields (`if-domain` and `unless-domain`, which read a site anywhere
+in the top page's address, Q46; `top-url-filter-is-case-sensitive`,
 `if-frame-url`) aren't produced by any filter.
 
 ```rust
@@ -2027,6 +2037,8 @@ Q46; `url-filter-is-case-sensitive`, `top-url-filter-is-case-sensitive`,
 #[serde(rename_all = "kebab-case")]
 pub struct CbTrigger {
     pub url_filter: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub url_filter_is_case_sensitive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_top_url: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2090,8 +2102,12 @@ enum Unconvertible {
     // is written as a site: see `top_sites`).
     CosmeticEntitiesUnsupported,
     RuleContainsNonAscii,
-    // `$to=`, `$from=` and `$domain=` regular expressions.
+    // `$from=` and `$domain=` regular expressions; `$to=` with a `~` name,
+    // a `|` start anchor or a full regular expression.
     FromNotSupported,
+    // `$to=` naming no site a `||host` filter's host is under or over:
+    // it matches no request.
+    ToNowhere,
     // A filter for no scheme (`|ws://$~websocket`). Brave panicked here too.
     NoScheme,
     // A filter for neither party (`$third-party,~third-party`), D119.
@@ -2538,9 +2554,11 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         None => vec![url_filter(v)?],
     };
 
-    if v.has_to_option {
-        return Err(Unconvertible::FromNotSupported);
-    }
+    let url_filters = match &v.opt_to {
+        Some(names) => to_filters(v, names, url_filters)?,
+        None => url_filters,
+    };
+    let url_filter_is_case_sensitive = v.mask.contains(M::MATCH_CASE);
 
     let (if_domain, unless_domain) = from_options(v)?;
     if if_domain.is_some() && unless_domain.is_some() {
@@ -2561,6 +2579,7 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
             action: action.clone(),
             trigger: CbTrigger {
                 url_filter,
+                url_filter_is_case_sensitive,
                 if_top_url: if_top_url.clone(),
                 unless_top_url: unless_top_url.clone(),
                 resource_type: Some(BTreeSet::from([CbResourceType::Document])),
@@ -2578,6 +2597,7 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
             action: action.clone(),
             trigger: CbTrigger {
                 url_filter,
+                url_filter_is_case_sensitive,
                 if_top_url: if_top_url.clone(),
                 unless_top_url: unless_top_url.clone(),
                 resource_type: resource_type.clone(),
@@ -2590,6 +2610,89 @@ fn network_rules(v: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
         rules.extend(frame_split(v, single_rule));
     }
     Ok(rules)
+}
+```
+
+`$to=name` (the converter-skips audit, part B) means the request is to
+that site: its host is the name or a subdomain of it. Brave refuses it.
+A rule has one `url-filter`, so each name is written into it
+(`to_filters`), one or two expressions per name:
+
+- a filter with no `||` host: the filter's scheme, any user part, the
+  name's host (`host_part`, an entity too), a trailing dot or not, a port
+  or not, then `/`, `?` or `#` and anything before the pattern, and also
+  the pattern straight after the port if it starts with one of those; with
+  no pattern, the address ends there or goes on with one of them. A
+  pattern found inside the host part isn't matched (the one thing the
+  list's syntax means that this misses);
+- a `||host` filter: the name is a condition on its host. If the name
+  covers the host (`covers`), the expressions are as without `$to=`; if the
+  host covers the name, they are for the name's host instead; otherwise
+  the filter matches nothing (`ToNowhere`).
+
+Refused (`FromNotSupported`): a `~name`, which needs "a host that isn't
+this one" (expressible only label by label, as `host_parts` does for
+hiding; not written here), a pattern anchored at the start (`|https://...`),
+whose own text names the host, and a full regular expression, whose match
+can be anywhere. None of today's lists has a `$to=` filter.
+
+```rust
+fn to_filters(v: &NetworkFilter, names: &[(bool, &str)], url_filters: Vec<String>) -> Result<Vec<String>, Unconvertible> {
+    use NetworkFilterMask as M;
+    if names.iter().any(|(on, _)| !on) || v.regex.is_some() || (v.hostname.is_none() && v.mask.contains(M::IS_LEFT_ANCHOR)) {
+        return Err(Unconvertible::FromNotSupported);
+    }
+    let mut out: Vec<String> = vec![];
+    let mut push = |e: String| {
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    };
+    for (_, name) in names {
+        let lower = name.to_lowercase();
+        let name = if lower.is_ascii() { Some(lower) } else { idna::domain_to_ascii(&lower).ok() };
+        let name = name.filter(|n| webkit_reads_site_name(n)).ok_or(Unconvertible::SiteNameWebKitCantRead)?;
+        match &v.hostname {
+            Some(host) => {
+                if covers(&name, host) {
+                    url_filters.iter().cloned().for_each(&mut push);
+                } else if covers(host, &name) {
+                    let theirs = format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(host));
+                    let mine = format!("^[^:]+:(//)?([^/]+\\.)?{}", escape_special_chars(&name));
+                    url_filters.iter().filter_map(|f| f.strip_prefix(&theirs)).map(|rest| format!("{mine}{rest}")).for_each(&mut push);
+                }
+            }
+            None => {
+                let scheme = match scheme(v)? {
+                    Scheme::HttpAndHttps => "https?",
+                    Scheme::Http => "http",
+                    Scheme::Https => "https",
+                    Scheme::WebSocket => "wss?",
+                };
+                let start = format!("^{scheme}://([^/?#]*@)?{}\\.?(:[0-9]*)?", host_part(&name));
+                match &v.filter {
+                    None => {
+                        push(format!("{start}[/?#]"));
+                        push(format!("{start}$"));
+                    }
+                    Some(part) => {
+                        let mut pattern = url_filter_part(part);
+                        if v.mask.contains(M::IS_RIGHT_ANCHOR) {
+                            pattern += "$";
+                        }
+                        push(format!("{start}[/?#].*{pattern}"));
+                        if pattern.starts_with(['/', '#']) || pattern.starts_with("\\?") {
+                            push(format!("{start}{pattern}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(Unconvertible::ToNowhere);
+    }
+    Ok(out)
 }
 ```
 
@@ -2762,7 +2865,7 @@ fn top_sites(
             .filter_map(|e| e.strip_suffix(host).and_then(|e| e.strip_suffix('.')).filter(|e| !e.is_empty()))
             .collect();
         let parts = match entity {
-            Some(base) => vec![format!("([^/:?#@]*\\.)?{}\\.[^/:?#@][^/:?#@]*", escape_special_chars(base))],
+            Some(_) => vec![host_part(host)],
             None => host_parts(host, &under),
         };
         for part in parts {
@@ -2778,16 +2881,28 @@ fn top_sites(
 }
 ```
 
+A name's host part: the name or a subdomain of it, for an entity
+(`google.*`) the name followed by at least one more label.
+
+```rust
+fn host_part(name: &str) -> String {
+    match name.strip_suffix(".*") {
+        Some(base) => format!("([^/:?#@]*\\.)?{}\\.[^/:?#@][^/:?#@]*", escape_special_chars(base)),
+        None => format!("([^/:?#@]*\\.)?{}", escape_special_chars(name)),
+    }
+}
+```
+
 The host parts for a name with the hosts `under` it excepted, each given
 as its labels before the name (`x` for x.a.test under a.test). With none,
 the name and its subdomains, as one part.
 
 ```rust
 fn host_parts(host: &str, under: &[&str]) -> Vec<String> {
-    let host = escape_special_chars(host);
     if under.is_empty() {
-        return vec![format!("([^/:?#@]*\\.)?{host}")];
+        return vec![host_part(host)];
     }
+    let host = escape_special_chars(host);
     let tails: Vec<Vec<&str>> = under.iter().map(|u| u.rsplit('.').collect()).collect();
     let mut parts = vec![];
     hosts_left(&host, &tails, &mut parts);
