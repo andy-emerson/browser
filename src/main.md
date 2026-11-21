@@ -3484,7 +3484,8 @@ The browser doesn't wait: each of WebKit's answers is left in its slot
 (`Loads`), and once every slot holds one, `ListsEvent::Loaded` tells the
 event loop they are there. A load that can't be started ends the round as
 kept; an answer to a list it had already started then comes to a round no
-longer loading, and is dropped with its slots.
+longer loading, and is dropped with its slots. In a test-hooks build,
+`load_fail_hook` can answer the second list's load itself, as a failure.
 
 ```rust
 impl Browser {
@@ -3494,13 +3495,18 @@ impl Browser {
         let id = set_id(new.set);
         for (i, (kind, _)) in lists.iter().enumerate() {
             let (answers, proxy) = (slot.clone(), self.proxy.clone());
-            let started = wrapper::load_content_rules_later(&self.lists.dir, &list_id(&id, kind), move |outcome| {
+            let answer = move |outcome| {
                 let mut answers = answers.borrow_mut();
                 answers[i] = Some(outcome);
                 if answers.iter().all(Option::is_some) {
                     let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Loaded));
                 }
-            });
+            };
+            if i == 1 && load_fail_hook(&self.lists.dir) {
+                answer(Err("the test hook failed this list's load".into()));
+                continue;
+            }
+            let started = wrapper::load_content_rules_later(&self.lists.dir, &list_id(&id, kind), answer);
             if let Err(e) = started {
                 return self.lists_kept("not-loaded", e);
             }
@@ -3772,14 +3778,14 @@ fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Outcome {
 ```
 
 In a test-hooks build three hooks stand in for lists the tests can't
-write. With `UB_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
+write, and a fourth for a store that can't load a list. With `UB_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
 aborts (SIGABRT), as one whose compile crashed or ran out of memory would
 end. With `UB_TEST_HELPER_HANG_ON`, it never ends by itself, as one whose
 compile hangs. With `UB_TEST_RULES_REFUSE_ON`, a helper whose lists hold that
 text adds one rule WebKit can't compile to the set's first list: a `url-filter` of
 `(`, an unbalanced group, which WebKitGTK refuses with the whole set, as
 it would a hostile line the converter let through. A plain build has
-neither.
+none of them.
 
 ```rust
 fn crash_hook(texts: &[String]) {
@@ -3806,6 +3812,25 @@ fn hang_hook(texts: &[String]) {
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = texts;
+}
+```
+
+With `UB_TEST_LOAD_FAIL_ON`, the browser's load of a new set's second
+list (`load_set`) fails, without asking WebKit, when a list the round
+downloaded (in the `block-lists` folder until the set is in force) holds
+that text: as a store that compiled a set but can't load one of its lists
+would answer, so that the round's end with one list failed can be tested.
+
+```rust
+fn load_fail_hook(dir: &Path) -> bool {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(mark) = std::env::var("UB_TEST_LOAD_FAIL_ON") {
+        return !mark.is_empty()
+            && LIST_NAMES.iter().any(|name| std::fs::read_to_string(dir.join(name)).is_ok_and(|t| t.contains(&mark)));
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = dir;
+    false
 }
 ```
 

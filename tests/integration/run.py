@@ -17060,6 +17060,70 @@ def scenario_list_updates_removal():
         no_real_requests(real, label)
 
 
+LOAD_FAIL_MARK = "ubloadfailmark"   # UB_TEST_LOAD_FAIL_ON
+
+
+def scenario_list_updates_load_failure():
+    """T21 part C review, item 2: one list of a new set failing to load
+    keeps the whole old set in force, and adds nothing of the new set. The
+    first lists hold SECOND_FILTER and hide .ub-hide-x; once installed, a
+    page loads the block-list page and the hiding page. Then EasyList
+    changes: without SECOND_FILTER, blocking the unlisted image
+    (/ub-unlisted.) and hiding .ub-hide-y instead, with LOAD_FAIL_MARK, so
+    that the browser's load of the new set's second list (its hiding list)
+    fails (UB_TEST_LOAD_FAIL_ON, a test-hooks build's): the round ends kept
+    (blocklist-kept, not-loaded), nothing is installed, and in the same
+    view the old set still blocks SECOND_FILTER's entry and hides x, and
+    nothing of the new set is there: the unlisted image reaches the server
+    and y is shown. Fails if a set is put in force with a list missing, or
+    if the lists that did load are added."""
+    reset_server_log()
+    label = "list updates load failure"
+    name = f"llf-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + SECOND_FILTER + "##.ub-hide-x\n")
+    public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
+    hide = lambda st, tag: (hide_report(st, f"{PUBLIC_ORIGIN}/hide-page?tag={tag}", [tag]) or {}).get(tag)  # noqa: E731
+    r = {}
+    with RealListHosts() as real:
+        def drive(st):
+            r["installed"] = installed_after(0)
+            if not (r["installed"] and bar_ready()):
+                return
+            _, r["p1"] = blocklist_load(st, public(f"lf1-{name}"), f"lf1-{name}")
+            r["h1"] = hide(st, f"lfh1-{name}")
+            r["rows1"] = shown_rows()
+            write_lists(name, easylist=EASYLIST + "/ub-unlisted.\n##.ub-hide-y\n" + f"! {LOAD_FAIL_MARK}\n")
+            t = st.send("blocklists-fetch")
+            r["outcome"] = list_outcome(t, "the round whose second list fails to load to end")
+            watch_on(time.time(), 1.0)  # an install that might follow
+            r["installs"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blocklist-installed" and e["t"] >= t]
+            _, r["p2"] = blocklist_load(st, public(f"lf2-{name}"), f"lf2-{name}")
+            r["h2"] = hide(st, f"lfh2-{name}")
+            r["rows2"] = shown_rows()
+        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LOAD_FAIL_ON": LOAD_FAIL_MARK})
+        hidden = lambda h, k: bool(h) and h.get(k) == "none"  # noqa: E731
+        shown = lambda h, k: bool(h) and h.get(k) not in (None, "none")  # noqa: E731
+        check(f"{label}: control: the first set is installed, its two lists",
+              bool(r.get("installed")) and [k for k, _ in r["installed"]["detail"]["lists"]] == ["blocking", "hiding"],
+              r.get("installed"))
+        check(f"{label}: control: the first set blocks SECOND_FILTER's entry and hides x, and y is shown",
+              blocked_ok(r.get("p1"), blocked=LISTED | {"second"}) and hidden(r.get("h1"), "x")
+              and shown(r.get("h1"), "y"), (r.get("p1"), r.get("h1")))
+        out = r.get("outcome")
+        check(f"{label}: the new set's second list failing to load ends the round kept (blocklist-kept, not-loaded), "
+              "and nothing is installed", bool(out) and out["event"] == "blocklist-kept"
+              and out["detail"]["reason"] == "not-loaded" and r.get("installs") == [], (out, r.get("installs")))
+        check(f"{label}: control: the later loads were in the same page (no row added)",
+              r.get("rows1") is not None and r.get("rows1") == r.get("rows2"), (r.get("rows1"), r.get("rows2")))
+        check(f"{label}: the whole old set stays in force in the living view: its blocking (SECOND_FILTER's entry "
+              "and the rest blocked) and its hiding (x hidden)",
+              blocked_ok(r.get("p2"), blocked=LISTED | {"second"}, allowed=("excepted", "unlisted"))
+              and hidden(r.get("h2"), "x"), (r.get("p2"), r.get("h2")))
+        check(f"{label}: ... and nothing of the new set is added: its block's image reaches the server, and its "
+              "hiding's element is shown", r.get("p2") is not None and "unlisted" in r["p2"] and shown(r.get("h2"), "y"),
+              (r.get("p2"), r.get("h2")))
+        no_real_requests(real, label)
+
 def scenario_blocklists_caps():
     """M5 T6 (mutation gaps: read_body's size cap, wrapper/linux.md;
     compile_lists' MAX_RULES, main.md; D145). One run, after the first
@@ -17239,6 +17303,7 @@ SCENARIOS = {
     "list-updates-no-expiry": scenario_list_updates_no_expiry,
     "list-updates-removal": scenario_list_updates_removal,
     "list-updates-upgrade": scenario_list_updates_upgrade,
+    "list-updates-load-failure": scenario_list_updates_load_failure,
     "blocklists-caps": scenario_blocklists_caps,
 }
 
