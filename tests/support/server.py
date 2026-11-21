@@ -93,6 +93,19 @@ def solid_png(size, rgb):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def wav_bytes():
+    """B61: a sound for /media/<name>.wav, a second of silence (8 kHz, 16-bit, mono)."""
+    import io
+    import wave
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * 8000)
+    return out.getvalue()
+
+
 # Pages served with a long-lived cookie (persist=yes) and a session cookie
 # (session=yes).
 COOKIE_SETTERS = {"/cookie-set", "/store-set", "/signin-opener"}
@@ -2213,6 +2226,17 @@ def make_handler(port):
             if path == "/dragged-out.png":
                 self._send(200, "image/png", solid_png(120, (200, 60, 30)))
                 return
+            if path.startswith("/media/"):
+                # B61: media a page shows, by the name's extension: .png an
+                # image, .wav a sound.
+                kind = path.rsplit(".", 1)[-1]
+                if kind == "png":
+                    self._send(200, "image/png", solid_png(120, (30, 90, 200)))
+                elif kind == "wav":
+                    self._send(200, "audio/wav", wav_bytes())
+                else:
+                    self._send(404, "text/plain", b"no such media")
+                return
             if path == "/doc.pdf":
                 self._send(200, "application/pdf", pdf_bytes())
                 return
@@ -2225,15 +2249,28 @@ def make_handler(port):
                 from urllib.parse import parse_qs, urlsplit
                 import html
                 q = parse_qs(urlsplit(self.path).query)
+                # &inner=img|video|audio&src=<url> (B61, the link menu's
+                # Download items): the link wraps that element, filling it,
+                # with <url> as its source. A video or audio element reports
+                # /report/media-ready once it has loaded its metadata
+                # (`loadedmetadata`): WebKit offers Download Video or Download
+                # Audio only for media it has loaded.
                 to = q.get("to", [""])[0]
                 target = q.get("target", [""])[0]
                 tattr = f' target="{html.escape(target, quote=True)}"' if target else ""
+                inner = q.get("inner", [""])[0]
+                src = html.escape(q.get("src", [""])[0], quote=True)
+                content = {"": "link", "img": f'<img src="{src}">', "video": f'<video src="{src}"></video>',
+                           "audio": f'<audio controls src="{src}"></audio>'}[inner]
                 body = (
                     "<!doctype html><title>link</title>"
-                    "<style>a { position: fixed; inset: 0; display: block; background: #eef; }</style>"
-                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>link</a><script>'
+                    "<style>a { position: fixed; inset: 0; display: block; background: #eef; }"
+                    " a > * { display: block; width: 100%; height: 100%; }</style>"
+                    f'<a id="a" href="{html.escape(to, quote=True)}"{tattr}>{content}</a><script>'
                     "document.getElementById('a').addEventListener('click', () => "
                     "fetch('/report/link-clicked', { keepalive: true }));"
+                    "for (const m of document.querySelectorAll('video, audio')) m.addEventListener('loadedmetadata', () => "
+                    "fetch('/report/media-ready', { keepalive: true }));"
                     "</script>"
                 )
                 self._send(200, "text/html", body.encode())

@@ -282,14 +282,14 @@ navigation handler (every navigation is checked there, the same on every
 platform), the downloads to follow, `opener`, given for a new page a page
 opened, `nav`, the view's navigator, `trusted`, the trust switch as the
 view is made (for the sign-in passwords kept until quit, apart by trust,
-under "Dialogs"), `_judge`, how a download chosen from
-the link menu is judged (unused here: it is for macOS's link menu,
-`macos.md`, "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
+under "Dialogs"), `judge`, how a download chosen from
+the link menu is judged (under "Downloading from the link menu"), and `on_failed`, what to do when the main frame's load fails, given the
 address that failed.
 The view is built, then its downloads followed (`Downloads::watch`, under
 "Downloads"; a new page's are its opener's, below), given the failure
 hook, its drops watched (`watch_drops`, under "Watching drops on a
-page") and its dialogs (`watch_dialogs`, under "Dialogs"), before it loads anything,
+page"), its dialogs (`watch_dialogs`, under "Dialogs") and its link menu
+(`watch_link_menu`), before it loads anything,
 since `main.rs` navigates it only later.
 
 A new page's view is built on its opener's (WebKitGTK's related view,
@@ -342,7 +342,7 @@ pub fn build_content(
     opener: Option<&wry::NewWindowFeatures>,
     nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
     trusted: bool,
-    _judge: impl Fn(String) -> bool + 'static,
+    judge: impl Fn(String) -> bool + 'static,
     on_failed: impl Fn(&str) + 'static,
 ) -> wry::Result<WebView> {
     let builder = match opener {
@@ -360,7 +360,119 @@ pub fn build_content(
     add_anchoring(&view)?;
     watch_drops(&view, nav);
     watch_dialogs(&view, &container.fixed, trusted);
+    watch_link_menu(&view, judge);
     Ok(view)
+}
+```
+
+### Downloading from the link menu
+
+WebKit's own right-click menu (D142) has Download items: Download Linked
+File, Download Image, Download Video and Download Audio. Chosen, WebKitGTK
+starts the download itself (`WebPageProxy::contextMenuItemSelected`, which
+asks for the download straight away): no navigation is asked about, so the
+request policy (D20) never sees it (B61). The `link-menu-download` scenario
+showed it before this: a link to a public site over plain HTTP, which a
+click can't follow (D9), was fetched and saved from the menu.
+
+So each of those items is replaced, as the menu opens, by one of ours with
+WebKit's own label in the same place, as on macOS (D160): chosen, it asks
+`judge`, the same judgement a page's navigation gets (`wrapper/mod.md`,
+`allowed`: logged, and a refusal's notice shown), and only if it allows the
+address does it start the download with WebKitGTK's public call
+(`webkit_web_view_download_uri`), which the downloads list then follows
+like any other (the context announces it). The address is the one WebKit
+would have downloaded: the link's, the image's, or the media's, from the
+menu's hit test. An item whose label or address can't be had is removed,
+so the menu never shows an item that would skip the policy, nor a dead one.
+
+Each new item's action has a name of its own, from the item's place in
+the menu as it opened: WebKitGTK files a menu's actions by name when it
+shows the menu, so items whose actions shared a name would all run the
+one filed last (B61: over a link wrapping an image, Download Linked File
+downloaded the image).
+
+The label is read from the item's `GtkAction`, which WebKitGTK still makes
+for every stock item (`webkit_context_menu_item_get_action`, deprecated
+since 2.18 but public and present in 2.52), with its mnemonic. The new
+item's action holds the view weakly: the menu, which holds the action, is
+WebKit's, and outlives nothing of ours.
+
+```rust
+fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
+    use webkit2gtk::{ContextMenuAction, HitTestResultExt};
+    let judge = Rc::new(judge);
+    view.webview().connect_context_menu(move |webview, menu, _event, hit| {
+        let (judge, view) = (judge.clone(), webview.downgrade());
+        let download: Rc<dyn Fn(String)> = Rc::new(move |address| {
+            if let Some(view) = view.upgrade().filter(|_| judge(address.clone())) {
+                view.download_uri(&address);
+            }
+        });
+        let address_of = |action| match action {
+            ContextMenuAction::DownloadLinkToDisk => hit.link_uri(),
+            ContextMenuAction::DownloadImageToDisk => hit.image_uri(),
+            _ => hit.media_uri(),
+        };
+        replace_downloads(menu, |action| address_of(action).map(|a| a.to_string()), download);
+        false
+    });
+}
+```
+
+`replace_downloads` does the replacing in `menu`, given `address_of`, the
+address a Download item's stock action would download (from the hit test,
+in the browser; given by the unit tests, `linux.tests.md`), and
+`download`, what choosing a replacement does with its address.
+It walks the items as the menu opened with them; an item removed with
+nothing in its place moves every later one a place up, so a replacement
+goes in at its item's place less the items removed above it (B61: put
+in at its first place, it could land after the item below).
+
+```rust
+fn replace_downloads(
+    menu: &webkit2gtk::ContextMenu,
+    address_of: impl Fn(webkit2gtk::ContextMenuAction) -> Option<String>,
+    download: Rc<dyn Fn(String)>,
+) {
+    use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt};
+    let mut removed = 0;
+    for (index, item) in menu.items().into_iter().enumerate() {
+        let action = item.stock_action();
+        if !matches!(
+            action,
+            ContextMenuAction::DownloadLinkToDisk
+                | ContextMenuAction::DownloadImageToDisk
+                | ContextMenuAction::DownloadVideoToDisk
+                | ContextMenuAction::DownloadAudioToDisk
+        ) {
+            continue;
+        }
+        if let (Some(address), Some(label)) = (address_of(action), stock_label(&item)) {
+            let action = gio::SimpleAction::new(&format!("untitled-download-{index}"), None);
+            let download = download.clone();
+            action.connect_activate(move |_, _| download(address.clone()));
+            let position = index - removed;
+            menu.insert(&ContextMenuItem::from_gaction(&action, &label, None), position as i32);
+        } else {
+            removed += 1;
+        }
+        menu.remove(&item);
+    }
+}
+```
+
+`stock_label` is the label WebKit gave a stock item, or `None`.
+
+```rust
+#[allow(deprecated)]
+fn stock_label(item: &webkit2gtk::ContextMenuItem) -> Option<String> {
+    let action = unsafe { webkit2gtk_sys::webkit_context_menu_item_get_action(item.to_glib_none().0) };
+    if action.is_null() {
+        return None;
+    }
+    let label = unsafe { gtk::ffi::gtk_action_get_label(action.cast()) };
+    (!label.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(label) }.to_string_lossy().into_owned())
 }
 ```
 

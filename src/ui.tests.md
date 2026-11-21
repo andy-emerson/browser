@@ -1929,6 +1929,39 @@ fn a_name_before_an_at_sign_is_not_the_domain() {
 }
 ```
 
+In a web address a `\` ends the authority as a `/` does, because the URL
+parser reads it as one in the special schemes (`http`, `https`, `ws`,
+`wss`, `ftp`, `file`). So in `https://b\@ab.example/` the host is `b`, and
+`ab.example` is only text in the path: the emphasis falls on the `b` before
+the `\`, never on the `b` inside `ab.example`. Each case first checks the
+parser's host, so the test pins the parser's reading as well as ours. In a
+scheme that isn't special a `\` is not a `/`, so there the `@` still ends
+the credentials: the control that `\` is judged by the scheme. This fails
+if `host_in_text` doesn't end the authority at a `\` in a special scheme
+(B26), or ends it there in every scheme.
+
+```rust
+#[test]
+fn a_backslash_ends_the_authority_in_a_web_address() {
+    for (url, host, want) in [
+        ("https://b\\@ab.example/", "b", ("https://", "b", "\\@ab.example/")),
+        ("http://a.example\\@evil.example/x", "a.example", ("http://", "a.example", "\\@evil.example/x")),
+        ("wss://b\\x@b.example/", "b", ("wss://", "b", "\\x@b.example/")),
+    ] {
+        assert_eq!(host_of(url), host, "the parser's host of {url}");
+        let (before, domain, after) = split_address(url);
+        assert_eq!((before.as_str(), domain.as_str(), after.as_str()), want, "{url}");
+    }
+    let control = "foo://b\\@ab.example/";
+    assert_eq!(host_of(control), "ab.example", "control: the parser's host of {control}");
+    assert_eq!(
+        split_address(control),
+        ("foo://b\\@".into(), "ab.example".into(), "/".into()),
+        "control: {control}"
+    );
+}
+```
+
 A port stays outside the emphasis. This fails if the emphasis runs to the
 end of the authority.
 

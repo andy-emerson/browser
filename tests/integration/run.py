@@ -250,7 +250,8 @@ _EVENTS = {}  # log path -> (its stat when read, its events)
 
 def events(log):
     """The events in `log`, a file the browser may still be writing. A last
-    line without its newline is one being written, and is left out: a wait
+    line without its newline is one being written, and is left out, read
+    as bytes, so a line cut inside a character is left out too: a wait
     for an event is woken again when the browser finishes writing it, and a
     read after the browser has ended sees the file whole. Every complete
     line must be JSON: a bad one still raises. The parse is kept while the
@@ -264,11 +265,12 @@ def events(log):
     kept = _EVENTS.get(str(log))
     if kept and kept[0] == key:
         return list(kept[1])
-    text = Path(log).read_text()
-    lines = text.split("\n")
-    if not text.endswith("\n"):
-        lines = lines[:-1]  # the unfinished last line
-    ev = [json.loads(l) for l in lines if l.strip()]
+    # Only the complete lines are decoded: a read can end anywhere in a
+    # line the browser is still writing, inside a character of more than
+    # one byte too (B51), and only the unfinished line can hold that.
+    data = Path(log).read_bytes()
+    complete = data[:data.rfind(b"\n") + 1]
+    ev = [json.loads(l) for l in complete.decode().split("\n") if l.strip()]
     for e in ev:
         if isinstance(e.get("detail"), dict):
             e["detail"] = Fields(e["detail"])
@@ -1063,6 +1065,276 @@ def scenario_popup_menu():
     url = "https://public.test:8443/link?to=https%3A%2F%2Fother.test%3A8443%2Fopener-check%3Fname%3Dmenu"
     popup_opens_run("right-click, Open Link in New Window", url, "/opener-check?name=menu",
                     ask=lambda st: open_link_in_new_window(st, url), no_opener=False)
+
+
+def link_menu_download_run(case, target, inner="", src="", keys=("Down", "Down", "Down")):
+    """B61, D20: a Download item of WebKit's own right-click menu (D142: the
+    menu is WebKit's), over a link to `target`, chosen from the keyboard
+    with `keys` and Return. By default the item is Download Linked File,
+    the menu's third item over a link, after Open Link and Open Link in New
+    Window. With `inner` (img, video or audio) the link wraps that element,
+    with `src` as its source (server.py's /link); a video or audio is
+    waited on until it has loaded (WebKit offers its Download item only
+    then). Returns {menu: the right-click's time, or None; ev: the run's
+    events; folder: the Downloads folder}."""
+    reset_server_log()
+    home, folder = downloads_home()
+    page = "https://public.test:8443/link?to=" + urllib.parse.quote(target, safe="")
+    if inner:
+        page += f"&inner={inner}&src=" + urllib.parse.quote(src, safe="")
+    data = popup_rows_data(page)
+    seen = {"folder": folder}
+
+    def drive(st):
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        wid = window_id()
+        if not sel or not wid or not logged(loaded("e1"), "the link's page to load", after=sel["t"]):
+            return
+        if inner in ("video", "audio") and not wait_server(lambda p: p == "/report/media-ready",
+                                                          f"the page's {inner} to load", after=sel["t"]):
+            return
+        before = visible_ids()
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "3")
+        if not wait_until(lambda: visible_ids() - before, "the right-click menu's window on screen", x=True,
+                          alive=CURRENT.get("proc")):
+            return
+        seen["menu"] = t
+        for k in (*keys, "Return"):
+            xdo("key", k)
+        if case == "allowed":
+            dl_latest(lambda i: i.get("state") == "finished", "the menu's download finished in the list", after=t)
+        else:
+            # Nothing may be asked of the refused address, which no event
+            # can show never will: watched 4 s from the menu (the allowed
+            # run's download is asked for and finished well within that).
+            watch_on(t, 4.0)
+    log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home)})
+    seen["ev"] = events(log)
+    return seen
+
+
+def scenario_link_menu_download():
+    """B61 (D20, as D160 does on macOS): WebKit's own Download Linked File
+    is judged by the request policy like a clicked link. A link to a public
+    site over plain HTTP (refused by D9) is not fetched from the menu
+    either, and the refusal is the policy's (a navigation event, refused
+    for plain HTTP). Control: the same menu item over a link the policy
+    allows (HTTPS) downloads it, finished in the list, so the keys reach
+    the item and the item downloads.
+
+    B61, the review of T22: over a link wrapping an image, a video or an
+    audio, Download Linked File and the element's own Download item each
+    download their own address (each replacement's action has a name of
+    its own: WebKitGTK files a menu's actions by name)."""
+    name_ok, name_no = "b61-allowed.txt", "b61-refused.txt"
+    ok_url = dl_url("file", name_ok, size=64)
+    no_url = ok_url.replace("https://public.test:8443/", "http://public.test:8080/").replace(name_ok, name_no)
+    r = link_menu_download_run("allowed", ok_url)
+    asked = [x["path"] for x in server_log() if x["path"].startswith("/dl/file")]
+    check("link menu download: control: the right-click menu opened over the link", r.get("menu") is not None)
+    check("link menu download: control: Download Linked File over an allowed link downloads it (asked for, "
+          "finished in the list)", any(name_ok in x for x in asked) and (r["folder"] / name_ok).exists(),
+          (asked, sorted(p.name for p in r["folder"].iterdir())))
+    r = link_menu_download_run("refused", no_url)
+    asked = [x["path"] for x in server_log() if x["path"].startswith("/dl/file")]
+    check("link menu download: control: the right-click menu opened over the plain-HTTP link", r.get("menu") is not None)
+    check("link menu download: Download Linked File over a link the policy refuses (plain HTTP to a public "
+          "site) asks nothing of it", r.get("menu") is not None and not any(name_no in x for x in asked)
+          and not any(p.name.startswith("b61") for p in r["folder"].iterdir()),
+          (asked, sorted(p.name for p in r["folder"].iterdir())))
+    refused = [e["detail"] for e in r["ev"] if e["event"] == "navigation" and e["detail"]["url"] == no_url]
+    check("link menu download: ... the request policy refused it, for plain HTTP",
+          [d["decision"] for d in refused] == ["Refuse(PlainHttp)"], refused)
+    # B61, the review of T22: each replaced item downloads its own address.
+    # Over a link wrapping an image, a video or an audio, the menu has two
+    # Download items, Download Linked File and the element's; each, chosen,
+    # downloads its own address and not the other's. The element's item is
+    # chosen from the bottom of the menu (Up from no selection wraps to the
+    # last item): for an image, after it, Copy Image, Copy Image Address,
+    # and Inspect Element (past a separator); for a video or an audio,
+    # Inspect Element (past a separator) and one item of WebKit's own
+    # (a Custom item, not ours). The video plays a sound: in the browser
+    # here, WebKit refused a small VP8 video (MEDIA_ERR_SRC_NOT_SUPPORTED)
+    # that a bare WebKitGTK program played; the cause wasn't looked into,
+    # and the element, and so its menu, is a video either way.
+    for inner, ext, item, up in (("img", "png", "Download Image", 4), ("video", "wav", "Download Video", 3),
+                                 ("audio", "wav", "Download Audio", 3)):
+        link_name, media_name = f"b61-link-{inner}.txt", f"b61-{inner}.{ext}"
+        link, media = dl_url("file", link_name, size=64), f"https://public.test:8443/media/{media_name}"
+        for chose, keys, want, other in (("Download Linked File", ("Down",) * 3, link_name, media_name),
+                                         (item, ("Up",) * up, media_name, link_name)):
+            r = link_menu_download_run("allowed", link, inner, media, keys)
+            files = sorted(p.name for p in r["folder"].iterdir())
+            judged = [e["detail"]["url"] for e in r["ev"] if e["event"] == "navigation"
+                      and e["detail"]["url"] in (link, media)]
+            check(f"link menu download, a link wrapping {inner}: control: the right-click menu opened",
+                  r.get("menu") is not None)
+            check(f"link menu download, a link wrapping {inner}: {chose} downloads its own address "
+                  f"({want}), not the other item's ({other})",
+                  want in files and other not in files and judged == [link if want == link_name else media],
+                  (files, judged))
+
+
+def scenario_save_failed():
+    """B25 (main's handling of a failed save, main.md "Saving the
+    navigator"): a save that fails is logged (navigator-save-failed) and,
+    the first time in the run, shown as the pane's notice, which the pane's
+    page then shows; a second failure doesn't set it again; the change is
+    kept in memory and written by the next save that can write. The write
+    is made to fail from outside: navigator.toml is replaced by a folder
+    (holding a file), so renaming the new file over it fails, whoever runs
+    the browser (root ignores permissions). Each action is a pane or bar
+    step, each a user action that saves (D58).
+
+    The second failure follows a pane action, which clears the pane's
+    notice (main.md, handle_pane) before its save, so a notice set again
+    would be sent to the pane anew. The notice's deliveries are counted:
+    a failure delivers it when the first pane state sent after the
+    failure's event carries it (main's save sends the pane at once when it
+    sets a notice). Exactly one is wanted. (The review of T22: the check
+    once allowed later pane states to carry the first notice, so a second
+    delivery of the same text couldn't fail it.)"""
+    reset_server_log()
+    data = WORK / f"save-failed-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=S", "page"), None)])
+    f = data / "navigator.toml"
+    seen = {}
+
+    def drive(st):
+        if not (window_id() and bar_ready()):
+            return
+        f.unlink()
+        f.mkdir()
+        (f / "in-the-way").write_text("x")
+        t = time.time()
+        if not (handled(st, "bar", {"type": "toggle-pane"}) and handled(st, "bar", {"type": "new"})):
+            return
+        seen["fail1"] = logged(is_event("navigator-save-failed"), "the first save to fail", after=t)
+        seen["pane1"] = logged(lambda e: e["event"] == "pane" and "couldn't be saved" in (e["detail"]["notice"] or ""),
+                               "the pane to be sent the notice", after=t)
+        seen["shown"] = pane_items([logged(lambda e: e["event"] == "pane-rects" and e["detail"]["label"] == "notice",
+                                           "the pane's elements", after=st.send("pane-rects", "notice"))], "notice")
+        t = seen["t2"] = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        seen["fail2"] = logged(is_event("navigator-save-failed"), "the second save to fail", after=t)
+        (f / "in-the-way").unlink()
+        f.rmdir()
+        t = seen["t3"] = time.time()
+        if handled(st, "bar", {"type": "new"}):
+            seen["saved"] = logged(is_event("navigator-saved"), "the next save to write", after=t)
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    fails = [e for e in ev if e["event"] == "navigator-save-failed"]
+    notices = [e["detail"]["notice"] for e in ev if e["event"] == "pane"]
+    label = "failed save"
+    check(f"{label}: control: the save after the first action failed, and the error is logged",
+          bool(seen.get("fail1")) and bool(seen["fail1"]["detail"]["error"]), fails[:1])
+    check(f"{label}: the first failure is sent to the pane as its notice, naming the navigator",
+          bool(seen.get("pane1")) and seen["pane1"]["detail"]["notice"].startswith("The navigator couldn't be saved ("),
+          notices[-3:])
+    shown = (seen.get("shown") or {}).get("div#notice")
+    check(f"{label}: ... and the pane's page shows it", bool(shown) and shown[1] is True, seen.get("shown"))
+    check(f"{label}: control: a second save failed too", bool(seen.get("fail2")), fails)
+    first = seen["pane1"]["detail"]["notice"] if seen.get("pane1") else None
+    delivered = []
+    for i, e in enumerate(ev):
+        if e["event"] == "navigator-save-failed":
+            sent = next((x for x in ev[i + 1:] if x["event"] == "pane"), None)
+            if sent and first and sent["detail"]["notice"] == first:
+                delivered.append(e["t"])
+    check(f"{label}: the second failure sets no new notice (the notice is delivered once, by the first failure)",
+          bool(seen.get("fail2")) and first is not None and len(delivered) == 1, (len(fails), delivered))
+    t2 = seen.get("t2")
+    after = [e["detail"]["notice"] for e in ev if e["event"] == "pane" and t2 and e["t"] >= t2]
+    check(f"{label}: ... and after the pane action before it, which clears the notice, the pane is sent none",
+          bool(after) and all(n == "" for n in after),
+          [(e["t"], e["detail"]["notice"]) for e in ev if e["event"] == "pane"][-6:])
+    nav = read_nav(data)
+    check(f"{label}: the next save that can write writes every change kept in memory (both new launchers' rows)",
+          bool(seen.get("saved")) and nav is not None and len(nav_shape(nav) or []) == 3, nav_shape(nav))
+
+
+def colours(shot):
+    """How many distinct colours a shot holds (ImageMagick's %k)."""
+    r = subprocess.run(["convert", str(shot), "-format", "%k", "info:"], env=X_ENV, capture_output=True, text=True)
+    try:
+        return int(r.stdout.strip())
+    except ValueError:
+        return 0
+
+
+def launcher_pair_run(mover, side):
+    """B46: a page (e1, /bright) and a launcher made into a pair: `mover`
+    ("page" or "launcher") is paired into the other's row on `side`. Once
+    the pair is arranged, our views are asked where the launcher's elements
+    are, and the window is read where the launcher is, at each drawing,
+    until that half is drawn (more than a few colours: its text and
+    button). Returns what was seen."""
+    reset_server_log()
+    data = WORK / f"launcher-pair-{mover}-{side}-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=P", "page"), None)])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+    name = f"{mover}-{side}"
+
+    def drive(st):
+        wid = window_id()
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (wid and sel and wait_for(before, loaded("e1"), "e1 to load") and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                          "the launcher to open", after=t)
+        entry = opened and opened["detail"]["entry"]
+        if not (entry and wait_for(before, is_event("launcher-ready", entry=entry), "the launcher ready", after=t)):
+            return
+        pane = wait_for(before, lambda e: e["event"] == "pane" and any(
+            (r.get("left") or {}).get("id") == entry for r in e["detail"]["rows"]), "the launcher's row", after=t)
+        row = pane and next(r["id"] for r in pane["detail"]["rows"] if r["left"]["id"] == entry)
+        if not row:
+            return
+        t = time.time()
+        page, into, stays = ("e1", row, entry) if mover == "page" else (entry, "e2", "e1")
+        if not handled(st, "pane", {"type": "pair", "page": page, "row": into, "side": side}):
+            return
+        if into != (wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] in (row, "e2"),
+                             "the selection after the pair", after=t) or {"detail": {}})["detail"].get("selected"):
+            handled(st, "pane", {"type": "select", "row": into})
+        want = [stays, page] if side == "right" else [page, stays]
+        arr = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == want,
+                       f"the pair {want} arranged", after=t)
+        if not arr:
+            return
+        rect = arr["detail"]["left" if want[0] == entry else "right"]
+        seen["rect"] = rect
+        seen["items"] = ui_rects(st, f"launcher pair {name}")
+        seen["shot"] = shows(lambda: window_shot(wid, f"launcher-pair-{name}"),
+                             lambda sh: colours(crop(sh, tuple(rect), f"launcher-pair-{name}-half")) > 8,
+                             f"the launcher's half to be drawn ({name})")
+        seen["colours"] = colours(crop(seen["shot"], tuple(rect), f"launcher-pair-{name}-half"))
+    steps_run(None, drive, data_dir=data)
+    return seen
+
+
+def scenario_launcher_pair():
+    """B46: a launcher shows in its half of a pair whichever side it is on,
+    and whichever of the two was paired into the other's row: its Terminal
+    button is visible there (our views' own answer), and the screen shows
+    the launcher drawn in that half (more than a flat colour)."""
+    for mover in ["page", "launcher"]:
+        for side in ["right", "left"]:
+            r = launcher_pair_run(mover, side)
+            label = f"launcher pair ({mover} paired on the {side})"
+            btn = [i for i in r.get("items") or [] if i.get("ub") == LAUNCHER_TERMINAL and i.get("view") == "launcher"]
+            check(f"{label}: the launcher's Terminal button is visible in its half",
+                  bool(btn) and btn[0].get("visible") is True and bool(r.get("rect"))
+                  and r["rect"][0] <= btn[0]["rect"][0] < r["rect"][0] + r["rect"][2], (btn, r.get("rect")))
+            check(f"{label}: the screen shows the launcher drawn in its half", (r.get("colours") or 0) > 8,
+                  r.get("colours"))
 
 
 def close_self_run(label, rows, want_rows, closer, other):
@@ -6506,12 +6778,14 @@ def drag(x1, y1, x2, y2, start=DRAG_START):
     return release_and_end(press_and_begin(x1, y1, path, start))
 
 
-def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told=None):
+def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told="drag-over"):
     """`drag`, onto a view that takes drops from outside it (`view`: "bar"
     or "launcher"), released only once that view has been told of the
-    drag's motion over it (drag-over), or, given `told` (a function of the
-    drag's start time returning what shows it, such as a page's report of
-    the drag over it), once that shows it. GTK sends a view a drag's motions
+    drag's motion over it (drag-over). With `told` "drag-refused", onto one
+    of our views that refuses drags (the terminal, the pane), released
+    once it has refused the drag's motion over it. Given `told` as a
+    function of the drag's start time returning what shows it (such as a
+    page's report of the drag over it), once that shows it. GTK sends a view a drag's motions
     late under load, from an idle and only once the last was answered
     (gtkdnd.c, gtk_drag_update_idle), and a release drops where the last
     motion sent was (gtk_drag_end): released too soon, the drop lands on
@@ -6534,8 +6808,8 @@ def drag_onto(view, x1, y1, x2, y2, start=DRAG_START, told=None):
         # reports (the drag's icon follows the pointer), until the usual
         # wait ends; a failed wait names how many moves were made.
         end, nudge, moves = time.monotonic() + WAIT, 0, 0
-        hit = (lambda: told(t0)) if told else (
-            lambda: next((e for e in events(CURRENT.get("log")) if is_event("drag-over", view=view)(e)
+        hit = (lambda: told(t0)) if callable(told) else (
+            lambda: next((e for e in events(CURRENT.get("log")) if is_event(told, view=view)(e)
                           and e["t"] >= t0), None))
         while time.monotonic() < end and not (over := hit()):
             nudge = 1 - nudge
@@ -6752,6 +7026,9 @@ def scenario_outside_drops():
                     # page under the bar, so a drop missed its view. (Under
                     # load, before these waits, the bar's and the page's
                     # drops missed their views in runs of 0ae37b5 too.)
+                    # Onto the terminal or the pane, released once it has
+                    # refused the drag (B45: the pane logged no refusal of
+                    # the native file's drag).
                     if view == "bar" or view.startswith("launcher"):
                         drag_onto("launcher" if view.startswith("launcher") else "bar", *at, *to(x, y))
                     elif view.startswith("page"):
@@ -6764,6 +7041,8 @@ def scenario_outside_drops():
                         drag_onto(view, *at, *to(x, y), told=lambda t0: next(
                             (e for e in server_log() if e["path"].startswith("/report/drop-target-drag?")
                              and e["t"] >= t0), None))
+                    elif view in ("terminal", "pane"):
+                        drag_onto(view, *at, *to(x, y), told="drag-refused")
                     else:
                         drag(*at, *to(x, y))
                     # The source reports the drag's end with its drop effect.
@@ -6779,7 +7058,14 @@ def scenario_outside_drops():
             # after, for step 4.
             if not (handled(st, "pane", {"type": "select", "row": "e2"}) and wait_for(before, loaded("e1"), "e1 to load")):
                 return
+            t_bar = time.time()
             drags("bar", 300, 22, lambda: (xdo("key", "Return"), seen.update(returned=time.time())))
+            # The native file, dropped last, commits in e1 before e1 is
+            # typed back (B45: under load the next step's navigation came
+            # first and cut it short, or it committed after this window).
+            wait_for(before, lambda e: e["event"] == "page-load" and e["detail"]["started"]
+                     and e["detail"]["entry"] == "e1" and e["detail"]["url"] == dropped_url,
+                     "the native file dropped on the field to commit in e1", after=t_bar)
             screenshot("drops-bar")
             # The step's window (bar_back) ends only once the native file,
             # dropped last, has committed in e1 (D91: on its event, not a
@@ -7588,19 +7874,27 @@ def scenario_bar_buttons():
             if not (handled(st, "bar", {"type": "navigate", "input": f"localhost:8080/{page}"})
                     and finished(f"http://localhost:8080/{page}", after=t)):
                 return
+        # B39: the icons themselves, as the bar's page shows them, each read
+        # once the bar has been sent the state it shows (its state script
+        # runs in the bar's page before the step's script does): loaded,
+        # then loading, then the stopped load over.
+        if wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == BB_TWO
+                    and e["detail"]["loading"] is False, "the bar to show bb-two loaded"):
+            seen["icons_loaded"] = bar_rects(st, "icons loaded")
         st.send("bar", {"type": "navigate", "input": "localhost:8080/slow"})
         msg = wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"],
                        "the slow page to be typed")
         if msg and wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is True,
                             "the bar to show the slow page loading", after=msg["t"]):
+            seen["icons_loading"] = bar_rects(st, "icons loading")
             seen["t_action"] = time.time()
             xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS["stop"]), "click", "1")
             xdo("mousemove", "--window", wid, "600", "500")  # off the button, so a hover doesn't linger
             stop = wait_for(before, lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Stop",
                             "the bar's Stop", after=seen["t_action"])
-            if stop:
-                wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is False,
-                         "the stopped load to be over", after=stop["t"])
+            if stop and wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is False,
+                                 "the stopped load to be over", after=stop["t"]):
+                seen["icons_stopped"] = bar_rects(st, "icons stopped")
             # The stopped page must never commit or show: watched past when
             # /slow answers (2 s after it is asked for), to 5.5 s after it
             # was typed (54ff932: typed at 5.5 s, exit at 11 s).
@@ -7621,6 +7915,18 @@ def scenario_bar_buttons():
     check(f"{label}: the address never shows the stopped page", not any(u.endswith("/slow") for u in addr_after), addr_after)
     check(f"{label}: the address field shows bb-two afterwards", t_msg is not None and last_address(ev) == BB_TWO,
           (last_address(ev), addr_after[-3:]))
+    # B39: which icon the button shows: the circling arrow (Reload) while
+    # nothing loads, the cross (Stop) while a page loads. Each icon must be
+    # found in the answer, so a renamed icon can't pass as hidden.
+    def icons(key):
+        items = seen.get(key) or {}
+        return tuple(items.get(f"svg#{n}-icon", (None, None))[1] for n in ("reload", "stop"))
+    for key, what, want in [("icons_loaded", "with bb-two loaded", (True, False)),
+                            ("icons_loading", "while the slow page loads", (False, True)),
+                            ("icons_stopped", "after Stop, the load over", (True, False))]:
+        shows_now = {(True, False): "the Reload icon only", (False, True): "the Stop icon only"}[want]
+        check(f"bar icons: {what}, the button shows {shows_now}", icons(key) == want,
+              {"reload, stop visible": icons(key)})
 
 
 # ------------------------------------------------------------- M3, T9 to T12
@@ -9100,7 +9406,14 @@ def divider_repair():
         if not regroup("right", ["e1", "e3"]):
             return
         d = divider_x(before)
-        if d:
+        # The pair on screen before the press (B45): the arrange is logged
+        # as the views are moved, but GTK places the divider's window at its
+        # next layout, so a press made at once landed on the page under it
+        # and the drag moved nothing (the split followed none of the moves,
+        # seen 1 in 4 runs, two at once). The right page drawn at its place,
+        # in the same layout as the divider, is the event.
+        if d and shows(lambda: rgb_at(wid, [(d + 100, y)]), lambda v: [hue(c) for c in v] == ["blue"],
+                       "the pair drawn again, the right page at its place"):
             seen["drags"].append(pointer_drag(list(range(d, 901, 40)) + [900], y, seen))
         regroup("left", ["e3", "e1"])
 
@@ -9745,6 +10058,14 @@ def fullscreen_run(mode):
         entered(seen["t_click"], "the click")
         # 54ff932 read these 2 s after the click.
         seen["wins_during"], seen["fs_during"] = windows_over(wid, seen["t_click"], 2.0)
+        # The page's own report of its viewport at the window's size, before
+        # "during" is read (t_shot): the screen can show the page full screen
+        # before the page's report of its resize reaches the server (B45,
+        # seen under load: the last report read was 1200x800 with the
+        # window 1400x900).
+        full = (seen["wins_during"].get(int(wid)) or (0, 0, 0, 0))[2:]
+        wait_until(lambda: viewport(fs_reports(), seen["t_click"], time.time() + 1) == tuple(full),
+                   "the page's report of its viewport at the window's size")
         shot = shows(lambda: window_shot(wid, f"fs-{mode}-during-window"), lambda sh: "page" in ocr(sh),
                      "the page's word in the full-screen window")
         seen["ocr_fs"] = ocr(shot)
@@ -10304,6 +10625,19 @@ def scenario_harness_events():
         raised = True
     check("harness: control: only the unfinished last line is forgiven, once finished it is read",
           not raised and (f.write_text(good + "\n" + '{"event": "b", "t": 2}\n') or len(events(f)) == 2))
+    # B51: a read can end inside a character of more than one byte, in the
+    # line still being written. The complete lines before it are read; the
+    # cut one is left out like any unfinished line.
+    cut = (good + "\n").encode() + '{"event": "é'.encode()[:-1]
+    f.write_bytes(cut)
+    try:
+        got = len(events(f))
+    except UnicodeDecodeError as e:
+        got = e
+    check("harness: a last line cut inside a character is left out, the lines before it read", got == 1, got)
+    f.write_bytes((good + "\n" + json.dumps({"event": "é", "t": 2, "detail": {}}, ensure_ascii=False) + "\n").encode())
+    check("harness: control: once finished, the line with that character is read",
+          [e["event"] for e in events(f)] == ["a", "é"], events(f))
 
 
 # ------------------------------------------- M5: app essentials (WebKit's own)
@@ -15669,6 +16003,32 @@ def rounds_after(tag, t):
     return min(late) if late else None
 
 
+def pair_sent(kind, tag):
+    """The requests (sent, n) of a pair page's `kind` requests for the page
+    tagged `tag` (as pair_requests), each with the time the page sent it by
+    its own clock (&at=, ms), for those that carry one."""
+    path = {"listed": "/sub/ub-listed-tracker.json", "unlisted": "/sub/ub-unlisted.png"}[kind] + f"?tag={tag}&n="
+    out = []
+    for e in server_log():
+        if e["path"].startswith(path):
+            n, _, at = e["path"][len(path):].partition("&at=")
+            if n.isdigit() and at.isdigit():
+                out.append((int(at) / 1000, int(n)))
+    return out
+
+
+def first_blocked_round(tag, k):
+    """The first round (n) of the pair page tagged `tag`, at or after round
+    `k`, whose unlisted request reached the server and whose listed request
+    didn't: the round from which the page's own requests show the rules in
+    force in its web process. Read once the run is over, so no request of
+    that round is still on its way. None if there is none."""
+    unlisted = {n for _, n in pair_requests("unlisted", tag)}
+    listed = {n for _, n in pair_requests("listed", tag)}
+    blocked = sorted(n for n in unlisted - listed if k is not None and n >= k)
+    return blocked[0] if blocked else None
+
+
 def listed_after_round(tag, k):
     """The listed requests (time, n) of the pair page tagged `tag` from a
     round after `k`."""
@@ -15842,10 +16202,11 @@ def scenario_blocklists_first_launch():
     same view, a /pair-page (public.test), which asks for a listed tracker
     and an unlisted image every 100 ms, opens on a click a pop-up of the
     same kind; both reach the server with their listed requests. Once the
-    server answers, the rules are installed: from the round after the
-    first one to reach the server after blocklist-installed (event waits
-    can't tell the round under way), neither page's listed requests reach
-    the server, and both go on running. A newer set (adding SECOND_FILTER)
+    server answers, the rules are installed: from the second round after
+    the first one to reach the server after blocklist-installed (event
+    waits can't tell the round under way, and one more may be in flight),
+    neither page's listed requests reach the server, and both go on
+    running. A newer set (adding SECOND_FILTER)
     swapped in lifts nothing: no listed request gets through, then or after;
     and the next load of the pop-up's view (focused, its row shown at once;
     `w2`, a /blocklist-page typed there) is blocked by the newer set's
@@ -15925,11 +16286,29 @@ def scenario_blocklists_first_launch():
         k = s.get("k") or {}
         for tag, what in [("fo", "the opener, a view made before the first set"),
                           ("fop", "its pop-up, which follows the opener's rules on Linux")]:
+            # D154: a view made before the first set is blocked from its
+            # next request once the set is installed. Round k is the first
+            # to reach the server after blocklist-installed (event waits
+            # can't tell the round under way), so it, and the round after
+            # it, may have been sent before the install and be in flight;
+            # from round k + 2 on, no listed request may reach the server,
+            # through the swap of a newer set too. (B45, the review of
+            # T22: the bound once moved to the page's own first blocked
+            # round, which let blocking start any time before the newer
+            # set.) A failure's details give, for each listed request that
+            # got through late, its round and when the page sent it (its
+            # own clock, &at=) less the install's time, to tell a round
+            # sent before the install from one the rules reached late.
             got = k.get(tag)
-            late = got is not None and [(t, n) for t, n in pair_requests("listed", tag) if n > got]
-            check(f"{label}: {what}: blocked from its next round once the set is in force, and through the swap "
-                  "of a newer set: no listed request gets through", got is not None and late == [],
-                  (got, (late or [])[:5]))
+            installed_t = (s.get("installed") or {}).get("t", 0)
+            late = got is not None and [(t, n) for t, n in pair_requests("listed", tag) if n > got + 1]
+            sent = [(n, round(at - installed_t, 3)) for at, n in pair_sent("listed", tag) if got is not None
+                    and n > got + 1]
+            check(f"{label}: {what}: blocked from its next request once the set is installed (no listed request "
+                  "of a round after k + 1, k the first round to reach the server after blocklist-installed), "
+                  "and through the swap of a newer set",
+                  got is not None and late == [],
+                  (got, first_blocked_round(tag, got), (late or [])[:5], sent[:5]))
             runs = got is not None and pair_requests("unlisted", tag, after=(s.get("installed 2") or {}).get("t", 0))
             check(f"{label}: ... and it goes on running through both (its unlisted requests reach the server)",
                   bool(runs), len(runs or []))
@@ -17358,6 +17737,9 @@ SCENARIOS = {
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,
+    "launcher-pair": scenario_launcher_pair,
+    "save-failed": scenario_save_failed,
+    "link-menu-download": scenario_link_menu_download,
     "harness-events": scenario_harness_events,
     "fullscreen-focus": scenario_fullscreen_focus,
     "fullscreen-restore": scenario_fullscreen_restore,
@@ -17482,8 +17864,10 @@ def build(src=ROOT):
             shutil.copy2(BUILT_BIN, BIN)
         # tests/test_hooks.rs in the test-hooks build: it holds every hook, so the
         # plain build's search for them (in `cargo test`) can't pass vacuously.
+        # It builds and copies its own binary under BUILD_LOCK, held here
+        # (UB_BUILD_LOCK_HELD, so it doesn't wait on this run's own lock).
         t = subprocess.run(["cargo", "test", "--features", TEST_HOOKS_FEATURE, "--test", "test_hooks"],
-                           cwd=src, env=env, capture_output=True, text=True)
+                           cwd=src, env={**env, "UB_BUILD_LOCK_HELD": "1"}, capture_output=True, text=True)
         check(f"the test-hooks build holds every hook (cargo test --features {TEST_HOOKS_FEATURE} --test test_hooks)",
               t.returncode == 0, (t.stdout + t.stderr)[-1500:])
         if hooks.returncode != 0:
