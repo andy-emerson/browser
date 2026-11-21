@@ -69,8 +69,9 @@ What we changed, and why:
   arguments (a scriptlet is never converted), and no rule fields or types
   that no filter converts to. Where Brave parsed something only for the
   conversion to refuse it (an action, a scriptlet, and the network options
-  `$redirect`, `$rewrite`, `$redirect-rule`, `$csp` and `$removeparam`),
-  the parser refuses it instead. Where Brave
+  `$rewrite`, `$redirect-rule`, `$csp` and `$removeparam`, and
+  `$redirect` on an exception or with `$important`), the parser refuses
+  it instead. Where Brave
   unwrapped a search that can't fail, the code returns an error instead.
 - **A second crash** (Brave's `url_filter`, its `unreachable!("Invalid
   scheme information")`), found in review. Parsing can leave a filter with
@@ -254,6 +255,20 @@ What we changed, and why:
     page (a pattern with `$domain=`, `$to=` or `$match-case`) keeps its
     rule for the page's own load only, with this limit; none in today's
     lists.
+- **A redirect filter is its plain block** (T21 part C, option C, the
+  Human, 2026-11-20). `$redirect=name` blocks a request and serves a
+  stand-in resource in its place; WebKitGTK can't serve one (see
+  `NeverConverted`), and Brave refuses the filter. Here a block with it is
+  converted as the plain block, with its other options: what it blocks is
+  blocked, with no stand-in (23 such filters in EasyPrivacy of 20 Nov
+  2026). One marked `$important` is still refused (6 today): it overrides
+  an exception the list made because blocking broke the site, and the
+  stand-in is what keeps the site working, so without it blocking would
+  break the site again. An exception with it is refused too: it turns off
+  only the stand-in, and as a plain exception it would undo the block.
+  `$redirect-rule=` stays refused: it redirects only what another filter
+  blocks, and blocks nothing itself, so it adds nothing here (none
+  today). See `parse_filter_options` and `with_pattern`.
 - **Our layout:** the code is in literate blocks, and Brave's doc comments,
   which the tangler refuses, are prose or plain comments.
 
@@ -745,9 +760,11 @@ enum NetworkFilterError {
     NegatedTag,
     NegatedPopup,
     NegatedAll,
-    // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`:
-    // WebKit's `redirect` and `modify-headers` actions parse, but run only
-    // for a rule list granted active actions
+    // `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`, and
+    // `$redirect` negated, on an exception or with `$important` (a
+    // `$redirect` block is its plain block, `with_pattern`): WebKit's
+    // `redirect` and `modify-headers` actions parse, but run only for a
+    // rule list granted active actions
     // (`activeContentRuleListActionPatterns`, which only Safari's
     // web-extension SPI sets; WebKitGTK has no API for it: probed, a
     // redirect and a response CSP had no effect). And a negated
@@ -872,6 +889,7 @@ enum NetworkFilterOption<'a> {
     FirstParty(bool),
     Tag,
     GenericHide,
+    Redirect,
     Document,
     NotDocument,
     Popup,
@@ -918,8 +936,8 @@ The options are separated by commas, each `name` or `name=value`, possibly
 negated with `~` (Brave's `parse_filter_options`). Several names are
 aliases, as in uBlock Origin. An option that is unknown, or negated where
 negation means nothing, refuses the whole filter. So does an option that
-changes a response rather than blocks it (`$redirect`, `$rewrite`,
-`$redirect-rule`, `$csp`, `$removeparam`): WebKitGTK can't apply them
+changes a response rather than blocks it (`$rewrite`, `$redirect-rule`,
+`$csp`, `$removeparam`): WebKitGTK can't apply them
 (see `NeverConverted`: the actions parse and match, and WebKit declines to
 run them for a list the embedder hasn't granted active actions, which
 WebKitGTK can't grant; the converter-skips audit's L1 and C1 probes), and
@@ -927,7 +945,11 @@ Brave parsed them only for its conversion to refuse them. Their `$badfilter` for
 them, which changes nothing: Brave's identity for each carried a bit no
 convertible filter has, so it never cancelled one that converts.
 `$generichide` (`$ghide`), which Brave refused too, is ours (the
-converter-skips audit, part B): see `network_rules`.
+converter-skips audit, part B): see `network_rules`. So is `$redirect=`
+(T21 part C): a block with it is the plain block, the stand-in left out;
+`with_pattern` refuses it on an exception or with `$important` ("A
+redirect filter is its plain block", above), and a negated one, which
+means nothing.
 
 ```rust
 fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>>, NetworkFilterError> {
@@ -952,6 +974,7 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
             ("first-party", negated) | ("1p", negated) => NetworkFilterOption::FirstParty(!negated),
             ("tag", true) => return Err(NetworkFilterError::NegatedTag),
             ("tag", false) => NetworkFilterOption::Tag,
+            ("redirect", false) => NetworkFilterOption::Redirect,
             ("redirect" | "rewrite" | "redirect-rule" | "csp" | "removeparam", _)
             | ("generichide" | "ghide", true) => {
                 return Err(NetworkFilterError::NeverConverted);
@@ -1030,7 +1053,8 @@ it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
 `undoes_pages`), whether they negate documents (`$~document`, ours: see
 `resource_types`), whether they negate a kind WebKit's `other` type holds
-(`$~ping`, `$~other`, ours: see `resource_types`), and, for a full regular expression (`/.../`), the
+(`$~ping`, `$~other`, ours: see `resource_types`), whether it has
+`$redirect=` (ours: for its identity), and, for a full regular expression (`/.../`), the
 expressions it is rewritten as (ours: see `regex_expressions`; its
 `filter` is then the expression as written, for its identity).
 
@@ -1050,15 +1074,19 @@ struct NetworkFilter<'a> {
     names_documents: bool,
     negates_document: bool,
     negates_other: bool,
+    redirect: bool,
     regex: Option<Vec<String>>,
 }
 ```
 
 What a filter is, apart from whether it is a `$badfilter` (Brave's
 `get_id`, which hashes the same parts, and, ours, whether it negates
-documents, which Brave's mask doesn't keep, with the features mask less
-`$badfilter`, which here is always empty, and the value of a response
-option, which here never parses). A `$badfilter` cancels the filters with
+documents, which Brave's mask doesn't keep, and whether it has
+`$redirect=`, which Brave's features mask keeps as a bit, with that mask
+less `$badfilter` and `$redirect`, which here is always empty, and the
+value of a response option, which here never parses or, for
+`$redirect=`, Brave doesn't hash either). So a `$badfilter` of a redirect
+filter cancels it and not the plain filter without the option. A `$badfilter` cancels the filters with
 its identity, itself among them.
 
 ```rust
@@ -1066,6 +1094,7 @@ its identity, itself among them.
 struct FilterId<'a> {
     mask: NetworkFilterMask,
     negates_document: bool,
+    redirect: bool,
     opt_to: Option<Vec<(bool, &'a str)>>,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
@@ -1078,6 +1107,7 @@ impl<'a> NetworkFilter<'a> {
         FilterId {
             mask: self.mask,
             negates_document: self.negates_document,
+            redirect: self.redirect,
             opt_to: self.opt_to.clone(),
             opt_domains: self.opt_domains.clone(),
             opt_not_domains: self.opt_not_domains.clone(),
@@ -1170,7 +1200,7 @@ impl<'a> NetworkFilter<'a> {
 ```
 
 What the options say, gathered: the mask so far and whether it is a
-`$badfilter`, the content types and methods named positively and
+`$badfilter`, whether it has `$redirect=`, the content types and methods named positively and
 negatively, which are applied once all are read, the domains, the
 `$to=` names, and whether `$match-case` was given (the pattern then keeps
 its case, below).
@@ -1187,6 +1217,7 @@ struct ParsedOptions<'a> {
     opt_not_domains: Option<Vec<&'a str>>,
     opt_to: Option<Vec<(bool, &'a str)>>,
     match_case: bool,
+    redirect: bool,
 }
 ```
 
@@ -1209,6 +1240,7 @@ impl Default for ParsedOptions<'_> {
             opt_not_domains: None,
             opt_to: None,
             match_case: false,
+            redirect: false,
         }
     }
 }
@@ -1235,6 +1267,7 @@ impl<'a> ParsedOptions<'a> {
             O::ThirdParty(true) | O::FirstParty(false) => self.mask.set(M::FIRST_PARTY, false),
             O::Tag => (),
             O::GenericHide => self.mask.set(M::GENERIC_HIDE, true),
+            O::Redirect => self.redirect = true,
             O::Document => self.cpt_mask_positive.set(M::FROM_DOCUMENT, true),
             O::NotDocument => self.cpt_mask_negative.set(M::FROM_DOCUMENT, true),
             O::Popup => self.cpt_mask_positive.set(M::FROM_POPUP, true),
@@ -1310,6 +1343,7 @@ impl<'a> NetworkFilter<'a> {
             opt_not_domains,
             opt_to,
             match_case,
+            redirect,
         } = options;
 
         mask |= cpt_mask_positive;
@@ -1342,6 +1376,10 @@ impl<'a> NetworkFilter<'a> {
             && (!mask.contains(M::IS_EXCEPTION) || !cpt_mask_positive.is_empty() || !cpt_mask_negative.is_empty())
         {
             return Err(NetworkFilterError::GenericHideMisused);
+        }
+
+        if redirect && mask.intersects(M::IS_IMPORTANT | M::IS_EXCEPTION) {
+            return Err(NetworkFilterError::NeverConverted);
         }
 
         let regex = if pattern.starts_with('/') && pattern.ends_with('/') && pattern.len() > 1 {
@@ -1464,6 +1502,7 @@ impl<'a> NetworkFilter<'a> {
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
             negates_document: cpt_mask_negative.contains(M::FROM_DOCUMENT),
             negates_other: cpt_mask_negative.intersects(M::FROM_PING | M::FROM_OTHER),
+            redirect,
             regex,
         })
     }

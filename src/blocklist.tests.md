@@ -1437,6 +1437,56 @@ fn blocks_and_hiding_are_in_lists_of_their_own() {
 }
 ```
 
+## A redirect filter
+
+`$redirect=` (uBlock Origin's) blocks a request and serves a stand-in
+resource in its place (`noopjs`, a 1x1 GIF). WebKitGTK can't serve one
+(its `redirect` action runs only for a list granted active actions, which
+it can't grant), so such a filter is written as the plain block it also is,
+with its other options (option C, the Human, 2026-11-20): what it blocks is
+blocked, with no stand-in. Brave refuses it. Not when it is `$important`:
+that overrides an exception the list made because blocking broke the site,
+and the stand-in is what keeps the site working; without it, blocking
+would break the site again, so it stays refused. Nor an exception
+(`@@...$redirect=`), which in the list's syntax turns off only the
+stand-in, not the block, so as a plain exception it would undo blocks it
+doesn't mean to. `$redirect-rule=` redirects only what another filter
+blocks, and blocks nothing itself: for us it adds nothing, and is refused.
+A `$badfilter` of a redirect filter cancels it, not the plain filter
+without the option (Brave's identity carries the option too). This fails
+if a redirect filter isn't its plain block, or if any of the others gives a
+rule.
+
+```rust
+#[test]
+fn a_redirect_filter_is_its_plain_block() {
+    for (redirect, plain) in [
+        ("||x.example^$redirect=noopjs,script", "||x.example^$script"),
+        ("||x.example/a.js$script,redirect=noop.js,domain=a.example", "||x.example/a.js$script,domain=a.example"),
+        ("/ub-ad.gif$image,redirect=1x1.gif", "/ub-ad.gif$image"),
+    ] {
+        assert_eq!(ours(&[redirect]), ours(&[plain]), "rules for {redirect}");
+        assert!(!joined(convert(&[plain])).is_empty());
+    }
+    for refused in [
+        "||x.example^$important,redirect=noopjs,script",
+        "@@||x.example^$redirect=noopjs,script",
+        "||x.example^$redirect-rule=noopjs,script",
+        "||x.example^$~redirect,script",
+    ] {
+        assert_eq!(ours(&[refused]), serde_json::json!([]), "rules for {refused}");
+    }
+    assert_eq!(
+        ours(&["||x.example^$script,redirect=noopjs\n||x.example^$script,redirect=noopjs,badfilter\n||y.example^$script"]),
+        ours(&["||y.example^$script"])
+    );
+    assert_eq!(
+        ours(&["||x.example^$script\n||x.example^$script,redirect=noopjs,badfilter"]),
+        ours(&["||x.example^$script"])
+    );
+}
+```
+
 ## A site under any suffix
 
 A site written `name.*` (an entity: `google.*`, `amazon.*`) means `name`
@@ -2051,10 +2101,11 @@ EasyPrivacy, and the kinds the converter skips:
   see the same). (`$document` is ours, not Brave's: see "A filter for the page
   itself"; so is `$popup`, which Brave refuses: see "A filter for
   pop-ups".)
+- (`$redirect=` is ours too, as a plain block: see "A redirect filter".)
 - (**Regular-expression filters**, `/.../`, which Brave built without its
   full-regex feature skips, are ours now: see "Full regular
   expressions".)
-- **Options Brave doesn't convert:** `$redirect`, `$csp`, `$removeparam`,
+- **Options Brave doesn't convert:** `$redirect-rule`, `$csp`, `$removeparam`,
   `$generichide`, `$elemhide`, `$badfilter` on its own; and
   `$important` (on its own: its place among other rules is ours, see "An
   important filter isn't undone by an exception") and `$method`, which
@@ -2099,7 +2150,7 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"||ads.example^$object"#, r#"[]"#),
     (r#"||ads.example^$all"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$important"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"||ads.example^$redirect=noopjs"#, r#"[]"#),
+    (r#"||ads.example^$redirect-rule=noopjs"#, r#"[]"#),
     (r#"||ads.example^$csp=script-src 'none'"#, r#"[]"#),
     (r#"||ads.example^$removeparam=utm_source"#, r#"[]"#),
     (r#"||ads.example^$generichide"#, r#"[]"#),
@@ -2373,6 +2424,10 @@ gives:
   pop-ups and those with an option both converters refuse; one rule each,
   or two for one with frames among its types and no party, which the
   counts of rules don't check (ours against ours);
+- `redirects`: the blocks with `$redirect=` (not exceptions, not a
+  `$badfilter`, not full regular expressions), (those not marked
+  `$important`, which ours converts as plain blocks, those marked
+  `$important`, which it refuses);
 - `important`: the blocks marked `$important`, but pop-ups, pages and
   those with an option both converters refuse (`$redirect` and the like);
 - `regexes`: the full regular expressions (`/.../`), but a `$badfilter`,
@@ -2419,6 +2474,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 struct FromText {
     case_and_to: usize,
     negated_documents: usize,
+    redirects: (usize, usize),
     important: usize,
     regexes: (usize, usize),
     new_types: (usize, usize),
@@ -2520,6 +2576,13 @@ fn from_text(list: &str) -> FromText {
                 }
                 if named("badfilter") || regex {
                     continue;
+                }
+                if !exception && options.iter().any(|o| o.starts_with("redirect=")) {
+                    if named("important") {
+                        t.redirects.1 += 1;
+                    } else {
+                        t.redirects.0 += 1;
+                    }
                 }
                 let refused_options = ["redirect", "rewrite", "redirect-rule", "csp", "removeparam", "to"];
                 if !exception
@@ -2991,17 +3054,28 @@ fn our_generic_hides(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<
 (`our_negated_documents` for those with `$~document`, which Brave refuses
 too: "Types Brave writes no name for"; `our_case_and_to` for those with
 `$match-case` or `$to=`, but full regular expressions: "Case, and the
-request's host").
+request's host"; `our_redirects` for the `$redirect=` blocks, which Brave
+refuses, and ours converts as plain blocks but for those marked
+`$important`, which it refuses, so they have no rules to take out: "A
+redirect filter"; the first two leave the redirect filters to the
+third).
 
 ```rust
 fn our_negated_documents(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
-    our_filters_rules(list, ours, |f| f.negates_document)
+    our_filters_rules(list, ours, |f| f.negates_document && !f.redirect)
 }
 
 fn our_case_and_to(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
     our_filters_rules(list, ours, |f| {
-        f.regex.is_none() && !f.negates_document && (f.opt_to.is_some() || f.mask.contains(NetworkFilterMask::MATCH_CASE))
+        f.regex.is_none()
+            && !f.negates_document
+            && !f.redirect
+            && (f.opt_to.is_some() || f.mask.contains(NetworkFilterMask::MATCH_CASE))
     })
+}
+
+fn our_redirects(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
+    our_filters_rules(list, ours, |f| f.redirect && f.regex.is_none())
 }
 
 fn our_filters_rules(list: &str, ours: &mut Vec<Value>, which: fn(&NetworkFilter) -> bool) -> ((usize, usize), Vec<Value>) {
@@ -3345,6 +3419,9 @@ fn the_current_lists_convert_as_brave_does() {
         assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
+        let (redirects, missing) = our_redirects(&list, &mut ours);
+        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $redirect= blocks that aren't in our rules");
+        assert_eq!(redirects.0, text.redirects.0, "{name}: our $redirect= blocks converted (left) aren't the list's not marked $important (right); those marked $important are refused ({})", text.redirects.1);
         let (case_and_to, missing) = our_case_and_to(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $match-case and $to= filters that aren't in our rules");
         assert_eq!(case_and_to.0, text.case_and_to, "{name}: our $match-case and $to= filters converted (left) aren't the list's (right)");
@@ -3375,8 +3452,8 @@ fn the_current_lists_convert_as_brave_does() {
         let split = convert(&given.iter().map(String::as_str).collect::<Vec<_>>());
         let (in_blocking, in_hiding) = (split.blocking.len(), split.hiding.len());
         assert_eq!(in_blocking + in_hiding, all_ours, "{name}: the two lists' rules aren't all our rules");
-        println!("{name}: {all_ours} rules ({in_blocking} in the blocking list, {} under WebKit's 150,000; {in_hiding} in the hiding list, {} under it), {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules); {} of Brave's raw renamed fetch; {:?} (our exceptions naming documents, their rules for their pages and in the hiding list)",
-                 150_000 - in_blocking as i64, 150_000 - in_hiding as i64, ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents, renamed, pages);
+        println!("{name}: {all_ours} rules ({in_blocking} in the blocking list, {} under WebKit's 150,000; {in_hiding} in the hiding list, {} under it), {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules); {} of Brave's raw renamed fetch; {:?} (our exceptions naming documents, their rules for their pages and in the hiding list); {:?} (our $redirect= blocks, their rules), {} $important ones refused",
+                 150_000 - in_blocking as i64, 150_000 - in_hiding as i64, ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents, renamed, pages, redirects, text.redirects.1);
     }
 }
 ```

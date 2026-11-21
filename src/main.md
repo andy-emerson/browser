@@ -3645,8 +3645,8 @@ enum Outcome {
 ```
 
 WebKit's limit on the rules in one list (its `maxRuleCount`), which holds
-for each list of a set on its own. The lists of 20 Nov 2026 give 134,905
-rules: 110,314 in the blocking list, 39,686 under the limit, and 24,591 in
+for each list of a set on its own. The lists of 20 Nov 2026 give 134,928
+rules: 110,337 in the blocking list, 39,663 under the limit, and 24,591 in
 the hiding list, 125,409 under it (`tests/blocklists.sh`).
 
 ```rust
