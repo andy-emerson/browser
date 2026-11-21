@@ -7569,19 +7569,27 @@ def scenario_bar_buttons():
             if not (handled(st, "bar", {"type": "navigate", "input": f"localhost:8080/{page}"})
                     and finished(f"http://localhost:8080/{page}", after=t)):
                 return
+        # B39: the icons themselves, as the bar's page shows them, each read
+        # once the bar has been sent the state it shows (its state script
+        # runs in the bar's page before the step's script does): loaded,
+        # then loading, then the stopped load over.
+        if wait_for(before, lambda e: e["event"] == "address" and e["detail"]["url"] == BB_TWO
+                    and e["detail"]["loading"] is False, "the bar to show bb-two loaded"):
+            seen["icons_loaded"] = bar_rects(st, "icons loaded")
         st.send("bar", {"type": "navigate", "input": "localhost:8080/slow"})
         msg = wait_for(before, lambda e: e["event"] == "chrome-message" and "/slow" in e["detail"]["message"],
                        "the slow page to be typed")
         if msg and wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is True,
                             "the bar to show the slow page loading", after=msg["t"]):
+            seen["icons_loading"] = bar_rects(st, "icons loading")
             seen["t_action"] = time.time()
             xdo("mousemove", "--window", wid, *map(str, BAR_BUTTONS["stop"]), "click", "1")
             xdo("mousemove", "--window", wid, "600", "500")  # off the button, so a hover doesn't linger
             stop = wait_for(before, lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "Stop",
                             "the bar's Stop", after=seen["t_action"])
-            if stop:
-                wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is False,
-                         "the stopped load to be over", after=stop["t"])
+            if stop and wait_for(before, lambda e: e["event"] == "address" and e["detail"]["loading"] is False,
+                                 "the stopped load to be over", after=stop["t"]):
+                seen["icons_stopped"] = bar_rects(st, "icons stopped")
             # The stopped page must never commit or show: watched past when
             # /slow answers (2 s after it is asked for), to 5.5 s after it
             # was typed (54ff932: typed at 5.5 s, exit at 11 s).
@@ -7602,6 +7610,18 @@ def scenario_bar_buttons():
     check(f"{label}: the address never shows the stopped page", not any(u.endswith("/slow") for u in addr_after), addr_after)
     check(f"{label}: the address field shows bb-two afterwards", t_msg is not None and last_address(ev) == BB_TWO,
           (last_address(ev), addr_after[-3:]))
+    # B39: which icon the button shows: the circling arrow (Reload) while
+    # nothing loads, the cross (Stop) while a page loads. Each icon must be
+    # found in the answer, so a renamed icon can't pass as hidden.
+    def icons(key):
+        items = seen.get(key) or {}
+        return tuple(items.get(f"svg#{n}-icon", (None, None))[1] for n in ("reload", "stop"))
+    for key, what, want in [("icons_loaded", "with bb-two loaded", (True, False)),
+                            ("icons_loading", "while the slow page loads", (False, True)),
+                            ("icons_stopped", "after Stop, the load over", (True, False))]:
+        shows_now = {(True, False): "the Reload icon only", (False, True): "the Stop icon only"}[want]
+        check(f"bar icons: {what}, the button shows {shows_now}", icons(key) == want,
+              {"reload, stop visible": icons(key)})
 
 
 # ------------------------------------------------------------- M3, T9 to T12
