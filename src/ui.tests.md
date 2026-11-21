@@ -2988,9 +2988,9 @@ fn terminal_drops_messages_that_are_not_objects_with_a_string_type() {
     assert_eq!(parse_terminal(r#"{"type":"ready"}"#), Some(TerminalMessage::Ready {}));
     assert_eq!(parse_terminal(r#"{"type":"resize","cols":80,"rows":24}"#), Some(TerminalMessage::Resize { cols: 80, rows: 24 }));
     assert_eq!(parse_terminal(r#"{"type":"input","data":"ls\n"}"#), Some(TerminalMessage::Input { data: "ls\n".into() }));
-    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x"}"#), Some(TerminalMessage::Paste { data: "x".into() }));
+    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), Some(TerminalMessage::Paste { data: "x".into(), bracketed: true }));
     assert_eq!(parse_terminal(r#"{"type":"ack","bytes":5}"#), Some(TerminalMessage::Ack { bytes: 5 }));
-    for raw in [r#"["ready"]"#, r#"["resize",80,24]"#, r#"["input","ls\n"]"#, r#"["paste","x"]"#, r#"["ack",5]"#] {
+    for raw in [r#"["ready"]"#, r#"["resize",80,24]"#, r#"["input","ls\n"]"#, r#"["paste","x",true]"#, r#"["ack",5]"#] {
         assert_eq!(parse_terminal(raw), None, "array form must be dropped: {raw}");
     }
     for raw in NOT_AN_OBJECT_WITH_A_STRING_TYPE {

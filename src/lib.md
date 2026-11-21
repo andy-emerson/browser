@@ -36,7 +36,7 @@ so each declaration names its generated file.
   the state sent to them, and the mark of a navigation the user started.
 - `viewer`: the viewer part (`viewer.md`): the request policy, the
   local-network guard's content rules, the block lists' converter
-  (`blocklist.md`), the terminal's messages, the paste check, the
+  (`blocklist.md`), the terminal's messages, the paste guard, the
   terminal's session, and the shell in its pseudo-terminal.
 
 ```rust

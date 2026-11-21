@@ -429,8 +429,8 @@ pub mod blocklist;
 ## The terminal
 
 A terminal entry runs a real shell (D11), and two things stand between it
-and the browser: the paste guard, which decides whether pasted text may
-reach the shell at all, and the pseudo-terminal the shell runs in. The
+and the browser: the paste guard, which decides what of pasted text
+reaches the shell, and the pseudo-terminal the shell runs in. The
 terminal's page talks to the session (below) through its messages.
 
 ### The terminal's messages
@@ -442,17 +442,21 @@ accepted (D7). A terminal view may say it is ready, and send:
 
 - `input`: keystrokes, written to the shell as they are;
 - `resize`: its new size in columns and rows;
-- `paste`: text the user pasted, which is checked by the paste guard
-  (below) before it reaches the shell, and refused if it fails;
+- `paste`: text the user pasted, and whether the shell has bracketed
+  paste on (`bracketed`, as the page's xterm.js tracks it), which the
+  paste guard (below) cleans, and wraps while the mode is on, before it
+  reaches the shell;
 - `ack`: how many bytes of output the view has drawn. The shell's output is
   paused while too much of it is sent but not yet drawn (below), and
   these acknowledgements let it continue.
 
-Only pastes are checked; keystrokes go to the shell unchecked. The field
-types do part of the checking: a negative or fractional size or byte count
-doesn't fit `u16` or `u32` and the message is dropped. A byte count has no
-other limit: the reader's count of bytes in flight saturates at zero
-(`Pty::ack`), so a count larger than what was sent only empties it.
+Only pastes are cleaned; keystrokes go to the shell unchanged. The field
+types do part of the checking: `bracketed` must be there, and be `true` or
+`false`, so a page that forgot it has its pastes dropped, not run; and a
+negative or fractional size or byte count doesn't fit `u16` or `u32`, and
+the message is dropped. A byte count has no other limit: the reader's
+count of bytes in flight saturates at zero (`Pty::ack`), so a count larger
+than what was sent only empties it.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -461,7 +465,7 @@ pub enum TerminalMessage {
     Ready {},
     Input { data: String },
     Resize { cols: u16, rows: u16 },
-    Paste { data: String },
+    Paste { data: String, bracketed: bool },
     Ack { bytes: u32 },
 }
 ```
@@ -492,7 +496,7 @@ message is parsed, the limits are applied to what it holds:
 pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
     let message: TerminalMessage = crate::ui::parse_within(raw, 6 * MAX_PASTE_BYTES + 1024)?;
     match &message {
-        TerminalMessage::Input { data } | TerminalMessage::Paste { data } if data.len() > MAX_PASTE_BYTES => None,
+        TerminalMessage::Input { data } | TerminalMessage::Paste { data, .. } if data.len() > MAX_PASTE_BYTES => None,
         TerminalMessage::Resize { cols, rows } if *cols == 0 || *rows == 0 || *cols > 1000 || *rows > 500 => None,
         _ => Some(message),
     }
@@ -503,159 +507,203 @@ pub fn parse_terminal(raw: &str) -> Option<TerminalMessage> {
 
 Pasting into a shell is a common way to be tricked: text copied from a web
 page can hold more than it shows, and a shell runs whatever reaches it. The
-paste guard decides whether a paste may reach the shell at all (D36). The
+paste guard decides what of a paste reaches the shell (D11, D36). The
 terminal view sends a paste to Rust as its own message
-(`TerminalMessage::Paste`, above), separately from keystrokes, and the
-session (below) asks `check_paste` about it before writing anything to the
-shell.
+(`TerminalMessage::Paste`, above), separately from keystrokes, with
+whether the shell has bracketed paste on, and the session (below) writes
+to the shell what `prepare_paste` makes of it.
 
-The rules are:
+Every paste goes through. The rules are:
 
-- **A paste never runs anything.** A paste holding a line break is refused,
-  because the shell would treat the line break as Enter and run the text
-  before the user had a chance to read it.
-- **A paste shows everything it does.** Text with control characters, or with
-  characters that are invisible, reorder the text around them, or look like
-  an ordinary space, is refused.
-- Tab is the only control character allowed.
+- **What reaches the shell is what the user sees.** Characters that are
+  invisible, reorder the text around them, or are control characters are
+  removed, and spaces that look like an ordinary space become one. The
+  rest is sent as it is, as if typed. One kind is removed by the page, not
+  here: a lone surrogate (half of a UTF-16 pair with no other half), which
+  a page's string can hold and a Rust string can't, so a paste holding one
+  wouldn't parse, and would be lost (`terminal.html`).
+- **Bracketed paste is used whenever the shell has it on.** Bracketed
+  paste is the terminal convention of wrapping a paste in two markers,
+  `ESC[200~` before and `ESC[201~` after, so the shell knows it was pasted.
+  A shell turns it on by writing `ESC[?2004h` to the terminal (DECSET
+  2004); the terminal view's xterm.js keeps track of it, and the page
+  sends what it says with each paste. While it is on, every paste is
+  wrapped, a single line included: a shell that has it on takes the paste
+  as one block, so a paste with line breaks waits at the prompt until the
+  user presses Enter, and zsh doesn't read a large paste one keystroke at
+  a time. While it is off, the paste is sent bare, and its line breaks run
+  its lines, as they would in any terminal.
+- **A paste can't end bracketed paste early.** Escape characters are
+  control characters, so a paste holding the end marker loses its escape
+  character, and the shell sees only the end marker the guard adds.
 
-Accepted text is sent to the shell exactly as it is, as if typed. Bracketed
-paste (the terminal convention of wrapping a paste in escape sequences so the
-shell knows it was pasted) is not used: the shell gets plain text. Since an
-accepted paste has no line break, the user still has to press Enter to run it.
+Line breaks are kept, and sent as a terminal sends Enter: as a carriage
+return. That is what xterm.js does with a paste of its own (it turns
+`\r?\n` into `\r`), so a carriage return and newline together are one line
+break, and a newline or a carriage return alone is one too. xterm.js
+leaves the other line breaks as they are; here they become a carriage
+return each, since Unicode counts each as the end of a line (a mandatory
+break, in its line-breaking rules), and two of them, vertical tab and form feed, are the control characters
+Ctrl-K and Ctrl-L, which a shell's line editor would act on.
 
-The paste check refuses rather than cleans: it never strips the offending
-characters and sends the rest, so what reaches the shell is always exactly
-the text that was pasted.
+**A known risk.** Whether a paste runs is the shell's choice, made through
+the mode, and anything that writes to the terminal can change it: a
+program's output can switch bracketed paste off (`ESC[?2004l`), and a
+multi-line paste after that runs its lines. So can a shell that never
+turns it on. The Human ruled (2026-11-20) that a paste then runs. The
+page reads the mode from the output it has written into its screen, so
+output still on its way, such as a prompt that turns the mode on again,
+isn't counted yet.
 
-`check_paste` looks at each character in turn and refuses at the first one
-that breaks a rule; `Ok` means the paste may go to the terminal, and an
-empty paste passes. The order of the arms matters:
+The same holds the other way, just after the mode goes off. A program that
+doesn't read bracketed paste usually starts by the shell writing
+`ESC[?2004l` as it runs the program. A paste made before the page has
+drawn that output is still wrapped, so the program gets the markers
+(`ESC[200~`, `ESC[201~`) in its input, around the pasted text: it reads
+them as text or keys, a stray `[200~` say, though the paste's line breaks
+are still carriage returns and nothing in the paste itself is changed.
+xterm.js's own paste handling does the same, since it reads the mode the
+same way. This is known and not handled; no ruling covers it yet.
 
-1. Tab is allowed before anything else, since it is a control character.
-2. Line breaks are caught next, so they are reported as `LineBreak` rather
-   than as control characters. The line breaks are newline, carriage return,
-   the Unicode line and paragraph separators (U+2028, U+2029), next line
-   (U+0085), vertical tab (U+000B) and form feed (U+000C). Several of these
-   are also control characters; the two separators are not, which is why
-   they are listed here by name.
-3. Any other control character (C0, delete, and C1) is refused. This is
-   what stops escape sequences, which begin with the escape character
-   (U+001B), or with U+009B in its one-character form.
-4. A space other than the plain space (no-break, en, em, thin, ideographic
-   and the rest) is refused as a hidden character: it can make an argument
-   look like two when it is one, or the reverse. These are Unicode's
+`prepare_paste` works in two stages, so that what it removes can't change
+how the line breaks around it are read.
+
+First, every character to be removed is taken out (`is_removed`): any
+control character (C0, delete, and C1) other than tab and the line breaks,
+and the hidden characters (`is_hidden`). Removing control characters is
+what removes escape sequences' power, since they begin with the escape
+character (U+001B), or with U+009B in its one-character form; the rest of
+a sequence is ordinary text, and stays as the user sees it.
+
+Then each character left is looked at in turn, with what follows it:
+
+1. Line breaks become carriage returns. A carriage return followed by a
+   newline is dropped, and the newline then gives the one carriage return.
+   Since removed characters are already gone, a carriage return and a
+   newline with only removed characters between them (an escape
+   character, a zero-width space) are one line break too, as the user sees
+   them, not two. The line breaks are newline, carriage return, the
+   Unicode line and paragraph separators (U+2028, U+2029), next line
+   (U+0085), vertical tab (U+000B) and form feed (U+000C)
+   (`is_line_break`). Several of these are also control characters, which
+   is why the first stage keeps them; the two separators are not, which
+   is why they are listed by name.
+2. Tab is kept, as it is: it is White_Space, so it is taken before the
+   spaces.
+3. A space other than the plain space (no-break, en, em, thin, ideographic
+   and the rest) becomes a plain space: it would make an argument look
+   like two when it is one, or the reverse. These are Unicode's
    White_Space characters (`char::is_whitespace`) that the arms above
    haven't taken, so the set is Unicode's, not a list kept here.
-5. Hidden characters (`is_hidden`) are refused last.
+4. Anything else is sent as it is.
+
+The markers are added only around the cleaned text, so nothing in the
+paste can come before the start marker or after the end marker.
 
 ```rust
-pub fn check_paste(text: &str) -> Result<(), Refusal> {
-    for c in text.chars() {
+const PASTE_START: &str = "\u{1B}[200~";
+const PASTE_END: &str = "\u{1B}[201~";
+
+pub fn prepare_paste(text: &str, bracketed: bool) -> String {
+    let mut sent = String::with_capacity(text.len() + PASTE_START.len() + PASTE_END.len());
+    if bracketed {
+        sent.push_str(PASTE_START);
+    }
+    let mut chars = text.chars().filter(|&c| !is_removed(c)).peekable();
+    while let Some(c) = chars.next() {
         match c {
-            '\t' => {}
-            '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' | '\u{0B}' | '\u{0C}' => return Err(Refusal::LineBreak),
-            c if c.is_control() => return Err(Refusal::ControlCharacter(c)),
-            c if c.is_whitespace() && c != ' ' => return Err(Refusal::HiddenCharacter(c)),
-            c if is_hidden(c) => return Err(Refusal::HiddenCharacter(c)),
-            _ => {}
+            '\r' if chars.peek() == Some(&'\n') => {}
+            c if is_line_break(c) => sent.push('\r'),
+            '\t' => sent.push('\t'),
+            c if c.is_whitespace() => sent.push(' '),
+            c => sent.push(c),
         }
     }
-    Ok(())
-}
-```
-
-A refusal names one of three reasons, carrying the offending character where
-there is one:
-
-- `LineBreak`: one of the characters that end a line, listed above. This
-  would run the paste.
-- `ControlCharacter`: a control character other than tab, such as escape.
-- `HiddenCharacter`: a character that takes up no space, reorders text, or
-  looks like an ordinary space but isn't one.
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
-    LineBreak,
-    ControlCharacter(char),
-    HiddenCharacter(char),
-}
-```
-
-Each refusal has a message for the user, which the terminal view shows as a
-notice. The messages for characters name the character by its code
-point (`U+001B`), since by definition the user can't see it.
-
-```rust
-impl Refusal {
-    pub fn message(&self) -> String {
-        match self {
-            Refusal::LineBreak => {
-                "Paste refused: it contains a line break, which would run it. Paste one line at a time.".to_string()
-            }
-            Refusal::ControlCharacter(c) => {
-                format!("Paste refused: it contains a hidden control character (U+{:04X}).", *c as u32)
-            }
-            Refusal::HiddenCharacter(c) => {
-                format!("Paste refused: it contains an invisible or look-alike character (U+{:04X}).", *c as u32)
-            }
-        }
+    if bracketed {
+        sent.push_str(PASTE_END);
     }
+    sent
+}
+
+fn is_removed(c: char) -> bool {
+    c != '\t' && !is_line_break(c) && (c.is_control() || is_hidden(c))
+}
+
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' | '\u{0B}' | '\u{0C}')
 }
 ```
 
-`is_hidden` lists the other characters that are invisible or change how
-the text around them displays. It is a hand-kept list of code points and
-ranges, each labelled with what it is. It covers:
+`is_hidden` says whether a character is one of the others that are
+invisible or change how the text around them displays. `HIDDEN` is a
+hand-kept table of them, each entry a range from its first code point to
+its last (one code point is a range of one), labelled with what it is.
+The tests name both ends of every range in lists of their own, by kind,
+check that each is removed, and check that the table has no range whose
+ends they don't name: so a range dropped or narrowed fails them, and so
+does one added without a test. It covers:
 
 - zero-width characters and joiners;
 - the bidirectional controls (embeddings, overrides, isolates, and the
   left-to-right and right-to-left marks), which can make text display in a
   different order from the one the shell reads;
 - format characters from various scripts, fillers that render as blank,
-  variation selectors, tag characters and noncharacters;
-- private-use characters, whose appearance depends on the font.
+  variation selectors and tag characters;
+- private-use characters, whose appearance depends on the font;
+- the 66 noncharacters, which Unicode reserves for a program's own use and
+  never for text passed between programs, and which
+  show as nothing or as a box. They follow a rule rather than the table
+  (`is_noncharacter`): U+FDD0 to U+FDEF, and the last two code points of
+  each of the 17 planes, those whose low 16 bits are FFFE or FFFF.
 
 Unassigned code points are not caught. Control characters and look-alike
-spaces are not in this list; `check_paste` tests them separately, with
+spaces are not in this list; `prepare_paste` tests them separately, with
 `char::is_control` and `char::is_whitespace`.
 
 One consequence is deliberate: emoji built from several emoji with
-zero-width joiners (a family, say) are refused, because the joiner is
-invisible and a shell command has no need for one.
+zero-width joiners (a family, say) arrive as the separate emoji, because
+the joiner is invisible and a shell command has no need for one.
 
 ```rust
+const HIDDEN: [(char, char); 29] = [
+    ('\u{00AD}', '\u{00AD}'),       // soft hyphen
+    ('\u{034F}', '\u{034F}'),       // combining grapheme joiner
+    ('\u{0600}', '\u{0605}'),       // Arabic number signs (format characters)
+    ('\u{061C}', '\u{061C}'),       // Arabic letter mark
+    ('\u{06DD}', '\u{06DD}'),       // Arabic end of ayah
+    ('\u{070F}', '\u{070F}'),       // Syriac abbreviation mark
+    ('\u{0890}', '\u{0891}'),       // Arabic pound and piastre marks above
+    ('\u{08E2}', '\u{08E2}'),       // Arabic disputed end of ayah
+    ('\u{115F}', '\u{1160}'),       // Hangul choseong and jungseong fillers
+    ('\u{17B4}', '\u{17B5}'),       // Khmer inherent vowels
+    ('\u{180B}', '\u{180F}'),       // Mongolian variation selectors and vowel separator
+    ('\u{200B}', '\u{200F}'),       // zero-width space, joiners, LRM, RLM
+    ('\u{202A}', '\u{202E}'),       // bidirectional embeddings and overrides
+    ('\u{2060}', '\u{206F}'),       // word joiner, invisible operators, bidi isolates, deprecated format characters
+    ('\u{2800}', '\u{2800}'),       // braille blank
+    ('\u{3164}', '\u{3164}'),       // Hangul filler
+    ('\u{E000}', '\u{F8FF}'),       // private use
+    ('\u{FE00}', '\u{FE0F}'),       // variation selectors
+    ('\u{FEFF}', '\u{FEFF}'),       // zero-width no-break space
+    ('\u{FFA0}', '\u{FFA0}'),       // halfwidth Hangul filler
+    ('\u{FFF9}', '\u{FFFC}'),       // interlinear annotation, object replacement
+    ('\u{110BD}', '\u{110BD}'),     // Kaithi number sign
+    ('\u{110CD}', '\u{110CD}'),     // Kaithi number sign above
+    ('\u{13430}', '\u{1345F}'),     // Egyptian hieroglyph format controls
+    ('\u{1BCA0}', '\u{1BCA3}'),     // shorthand format controls
+    ('\u{1D173}', '\u{1D17A}'),     // musical symbol format controls
+    ('\u{E0000}', '\u{E007F}'),     // tags
+    ('\u{E0100}', '\u{E01EF}'),     // variation selectors supplement
+    ('\u{F0000}', '\u{10FFFF}'),    // private use planes
+];
+
 fn is_hidden(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}'                      // soft hyphen
-        | '\u{034F}'                    // combining grapheme joiner
-        | '\u{0600}'..='\u{0605}'       // Arabic number signs (format characters)
-        | '\u{061C}'                    // Arabic letter mark
-        | '\u{06DD}' | '\u{070F}'       // end of ayah, Syriac abbreviation mark
-        | '\u{0890}' | '\u{0891}' | '\u{08E2}' // Arabic format characters
-        | '\u{115F}' | '\u{1160}'       // Hangul fillers
-        | '\u{17B4}' | '\u{17B5}'       // Khmer inherent vowels
-        | '\u{180B}'..='\u{180F}'       // Mongolian variation selectors and vowel separator
-        | '\u{200B}'..='\u{200F}'       // zero-width space, joiners, LRM, RLM
-        | '\u{202A}'..='\u{202E}'       // bidirectional embeddings and overrides
-        | '\u{2060}'..='\u{206F}'       // word joiner, invisible operators, bidi isolates
-        | '\u{2800}'                    // braille blank
-        | '\u{3164}'                    // Hangul filler
-        | '\u{E000}'..='\u{F8FF}'       // private use
-        | '\u{FE00}'..='\u{FE0F}'       // variation selectors
-        | '\u{FEFF}'                    // zero-width no-break space
-        | '\u{FFA0}'                    // halfwidth Hangul filler
-        | '\u{FFF9}'..='\u{FFFC}'       // interlinear annotation, object replacement
-        | '\u{FFFE}' | '\u{FFFF}'       // noncharacters
-        | '\u{110BD}' | '\u{110CD}'     // Kaithi number signs
-        | '\u{13430}'..='\u{1345F}'     // Egyptian hieroglyph format controls
-        | '\u{1BCA0}'..='\u{1BCA3}'     // shorthand format controls
-        | '\u{1D173}'..='\u{1D17A}'     // musical symbol format controls
-        | '\u{E0000}'..='\u{E007F}'     // tags
-        | '\u{E0100}'..='\u{E01EF}'     // variation selectors supplement
-        | '\u{F0000}'..='\u{10FFFF}'    // private use planes
-    )
+    is_noncharacter(c) || HIDDEN.iter().any(|&(first, last)| first <= c && c <= last)
+}
+
+fn is_noncharacter(c: char) -> bool {
+    let n = c as u32;
+    (0xFDD0..=0xFDEF).contains(&n) || n & 0xFFFE == 0xFFFE
 }
 ```
 
@@ -681,11 +729,12 @@ pub struct Terminal {
 ```
 
 What the session tells the page: output to write, to give the keyboard to
-the terminal inside it, or that a paste was accepted or refused. `script`
-is each as the page's own call: output goes as base64 text to
+the terminal inside it, or that a paste went to the shell. `script` is
+each as the page's own call: output goes as base64 text to
 `window.ub.write`, since base64 has no character that could end the
-script's string, whatever bytes the shell writes; a refusal's message goes
-as a JSON string to `window.ub.notice`.
+script's string, whatever bytes the shell writes. `Pasted` carries how
+many bytes went to the shell, markers included, for the tests' log
+(`main.md`, "Terminal messages").
 
 ```rust
 use base64::Engine as _;
@@ -693,8 +742,7 @@ use base64::Engine as _;
 pub enum ToPage {
     Write(Vec<u8>),
     Focus,
-    PasteAccepted { bytes: usize },
-    PasteRefused(Refusal),
+    Pasted { bytes: usize },
 }
 
 impl ToPage {
@@ -702,8 +750,7 @@ impl ToPage {
         match self {
             ToPage::Write(bytes) => format!("window.ub.write('{}');", base64::engine::general_purpose::STANDARD.encode(bytes)),
             ToPage::Focus => "window.ub && window.ub.focus();".to_string(),
-            ToPage::PasteAccepted { .. } => "window.ub.pasteAccepted();".to_string(),
-            ToPage::PasteRefused(refusal) => format!("window.ub.notice({});", Value::from(refusal.message())),
+            ToPage::Pasted { .. } => "window.ub.pasted();".to_string(),
         }
     }
 }
@@ -714,13 +761,12 @@ A session starts holding output for its page. When the page is ready
 take the keyboard then: it focuses its terminal itself as it loads
 (`terminal.html`), and a view given the keyboard later is told to by main
 (`Running::focus`). Keystrokes go to the shell, as do resizes and
-acknowledgements of the output the page has written. A paste is checked by
-the paste guard first: an accepted paste is written to the shell and the
-page told so; a refused one is not written, and the page shows why. A
-session whose shell couldn't start has nothing to send keystrokes, pastes,
-resizes or acknowledgements to, and drops them, telling the page nothing.
-Shell output (`output`) is held until the page is ready, and written
-straight to the page after that.
+acknowledgements of the output the page has written. A paste goes to the
+shell as the paste guard prepares it (`prepare_paste`), and the page is
+told it went. A session whose shell couldn't start has nothing to send
+keystrokes, pastes, resizes or acknowledgements to, and drops them,
+telling the page nothing. Shell output (`output`) is held until the page
+is ready, and written straight to the page after that.
 
 ```rust
 impl Terminal {
@@ -734,13 +780,11 @@ impl Terminal {
                 return self.pending.take().filter(|p| !p.is_empty()).map(ToPage::Write).into_iter().collect();
             }
             (_, None) => {}
-            (TerminalMessage::Paste { data }, Some(pty)) => match check_paste(&data) {
-                Ok(()) => {
-                    pty.write(data.as_bytes());
-                    return vec![ToPage::PasteAccepted { bytes: data.len() }];
-                }
-                Err(refusal) => return vec![ToPage::PasteRefused(refusal)],
-            },
+            (TerminalMessage::Paste { data, bracketed }, Some(pty)) => {
+                let sent = prepare_paste(&data, bracketed);
+                pty.write(sent.as_bytes());
+                return vec![ToPage::Pasted { bytes: sent.len() }];
+            }
             (TerminalMessage::Input { data }, Some(pty)) => pty.write(data.as_bytes()),
             (TerminalMessage::Resize { cols, rows }, Some(pty)) => pty.resize(cols, rows),
             (TerminalMessage::Ack { bytes }, Some(pty)) => pty.ack(bytes as usize),
