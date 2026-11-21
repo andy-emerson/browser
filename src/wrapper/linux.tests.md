@@ -1,0 +1,123 @@
+# The Linux wrapper: tests
+
+The tests of what the link menu's replacement (`replace_downloads`, under
+"Downloading from the link menu") does to a menu, without a window or a
+page: WebKitGTK's menus and items are plain objects, made here as WebKit
+makes them, with its stock actions. What a chosen item does in the
+browser, through WebKit's own menu, is the `link-menu-download`
+scenario's (`tests/integration/run.py`). These tests are the body of the
+`tests` module inside `wrapper::linux`, so `super::*` is this module,
+private items included.
+
+```rust
+use super::*;
+use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock};
+use webkit2gtk::{ContextMenu, ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt};
+```
+
+## One thread for GTK
+
+The bindings let GTK's objects be made only on the thread that set GTK up,
+and each test runs on a thread of its own. So the tests hand their work to
+one thread kept for it, which sets GTK up once. `cargo test` runs with no
+display, where `gtk::init` fails after setting up all of GTK but the
+display; the bindings are then told GTK is set up
+(`gtk::set_initialized`), since nothing here draws. A test's failure on
+that thread is handed back to the test, which fails with it.
+
+```rust
+type Job = Box<dyn FnOnce() + Send>;
+
+fn on_gtk_thread(job: impl FnOnce() + Send + 'static) {
+    static JOBS: OnceLock<Mutex<mpsc::Sender<(Job, mpsc::Sender<std::thread::Result<()>>)>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (send, receive) = mpsc::channel::<(Job, mpsc::Sender<std::thread::Result<()>>)>();
+        std::thread::spawn(move || {
+            if gtk::init().is_err() {
+                unsafe { gtk::set_initialized() };
+            }
+            for (job, done) in receive {
+                let _ = done.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)));
+            }
+        });
+        Mutex::new(send)
+    });
+    let (done, result) = mpsc::channel();
+    jobs.lock().unwrap().send((Box::new(job), done)).unwrap();
+    if let Err(panic) = result.recv().unwrap() {
+        std::panic::resume_unwind(panic);
+    }
+}
+```
+
+`menu_of` is a menu of WebKit's stock items, in order. `shape` is what a
+menu holds, in order: each item's stock action, and for one of ours (a
+`Custom` item) its action's name. `addresses` gives an address to each of
+the given Download actions and none to the others. `chosen` collects the
+addresses the replacements download, as `download` is called with them.
+
+```rust
+fn menu_of(actions: &[ContextMenuAction]) -> ContextMenu {
+    let menu = ContextMenu::new();
+    for &a in actions {
+        menu.append(&ContextMenuItem::from_stock_action(a));
+    }
+    menu
+}
+
+fn shape(menu: &ContextMenu) -> Vec<(ContextMenuAction, Option<String>)> {
+    menu.items()
+        .iter()
+        .map(|i| {
+            let name = (i.stock_action() == ContextMenuAction::Custom).then(|| i.gaction().unwrap().name().to_string());
+            (i.stock_action(), name)
+        })
+        .collect()
+}
+
+fn addresses(given: &'static [(ContextMenuAction, &'static str)]) -> impl Fn(ContextMenuAction) -> Option<String> {
+    move |action| given.iter().find(|(a, _)| *a == action).map(|(_, s)| s.to_string())
+}
+
+fn chosen() -> (Rc<RefCell<Vec<String>>>, Rc<dyn Fn(String)>) {
+    let got = Rc::new(RefCell::new(Vec::new()));
+    let to = got.clone();
+    (got, Rc::new(move |a| to.borrow_mut().push(a)))
+}
+```
+
+## Each item downloads its own address
+
+WebKitGTK files a menu's actions by name when it shows the menu, so two
+items whose actions share a name both run the one filed last (B61, the
+review of T22: over a link wrapping an image, Download Linked File
+downloaded the image; the reviewer's probe showed it in WebKitGTK and that
+distinct names fix it). So every replacement's action has a name of its
+own. The control: choosing each replacement downloads its own address,
+which holds by the action objects alone, whatever their names.
+
+```rust
+#[test]
+fn each_replaced_item_has_an_action_of_its_own_name() {
+    on_gtk_thread(|| {
+        use ContextMenuAction::*;
+        let menu = menu_of(&[OpenLink, DownloadLinkToDisk, CopyLinkToClipboard, OpenImageInNewWindow,
+                             DownloadImageToDisk, DownloadVideoToDisk, DownloadAudioToDisk]);
+        let (got, download) = chosen();
+        replace_downloads(&menu, addresses(&[(DownloadLinkToDisk, "https://l.test/link"),
+                                             (DownloadImageToDisk, "https://l.test/image"),
+                                             (DownloadVideoToDisk, "https://l.test/video"),
+                                             (DownloadAudioToDisk, "https://l.test/audio")]), download);
+        let names: Vec<String> = shape(&menu).into_iter().filter_map(|(_, n)| n).collect();
+        assert_eq!(names.len(), 4, "four replacements: {:?}", shape(&menu));
+        let distinct: HashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), 4, "each replacement's action has its own name: {names:?}");
+        for item in menu.items().iter().filter(|i| i.stock_action() == Custom) {
+            item.gaction().unwrap().activate(None);
+        }
+        assert_eq!(*got.borrow(), ["https://l.test/link", "https://l.test/image", "https://l.test/video",
+                                   "https://l.test/audio"], "control: each downloads its own address");
+    });
+}
+```

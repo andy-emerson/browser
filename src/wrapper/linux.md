@@ -382,6 +382,12 @@ would have downloaded: the link's, the image's, or the media's, from the
 menu's hit test. An item whose label or address can't be had is removed,
 so the menu never shows an item that would skip the policy, nor a dead one.
 
+Each new item's action has a name of its own, from the item's place in
+the menu as it opened: WebKitGTK files a menu's actions by name when it
+shows the menu, so items whose actions shared a name would all run the
+one filed last (B61: over a link wrapping an image, Download Linked File
+downloaded the image).
+
 The label is read from the item's `GtkAction`, which WebKitGTK still makes
 for every stock item (`webkit_context_menu_item_get_action`, deprecated
 since 2.18 but public and present in 2.52), with its mnemonic. The new
@@ -390,30 +396,57 @@ WebKit's, and outlives nothing of ours.
 
 ```rust
 fn watch_link_menu(view: &WebView, judge: impl Fn(String) -> bool + 'static) {
-    use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt, HitTestResultExt};
+    use webkit2gtk::{ContextMenuAction, HitTestResultExt};
     let judge = Rc::new(judge);
     view.webview().connect_context_menu(move |webview, menu, _event, hit| {
-        for (position, item) in menu.items().into_iter().enumerate() {
-            let address = match item.stock_action() {
-                ContextMenuAction::DownloadLinkToDisk => hit.link_uri(),
-                ContextMenuAction::DownloadImageToDisk => hit.image_uri(),
-                ContextMenuAction::DownloadVideoToDisk | ContextMenuAction::DownloadAudioToDisk => hit.media_uri(),
-                _ => continue,
-            };
-            if let (Some(address), Some(label)) = (address, stock_label(&item)) {
-                let action = gio::SimpleAction::new("untitled-download", None);
-                let (judge, view) = (judge.clone(), webview.downgrade());
-                action.connect_activate(move |_, _| {
-                    if let Some(view) = view.upgrade().filter(|_| judge(address.to_string())) {
-                        view.download_uri(&address);
-                    }
-                });
-                menu.insert(&ContextMenuItem::from_gaction(&action, &label, None), position as i32);
+        let (judge, view) = (judge.clone(), webview.downgrade());
+        let download: Rc<dyn Fn(String)> = Rc::new(move |address| {
+            if let Some(view) = view.upgrade().filter(|_| judge(address.clone())) {
+                view.download_uri(&address);
             }
-            menu.remove(&item);
-        }
+        });
+        let address_of = |action| match action {
+            ContextMenuAction::DownloadLinkToDisk => hit.link_uri(),
+            ContextMenuAction::DownloadImageToDisk => hit.image_uri(),
+            _ => hit.media_uri(),
+        };
+        replace_downloads(menu, |action| address_of(action).map(|a| a.to_string()), download);
         false
     });
+}
+```
+
+`replace_downloads` does the replacing in `menu`, given `address_of`, the
+address a Download item's stock action would download (from the hit test,
+in the browser; given by the unit tests, `linux.tests.md`), and
+`download`, what choosing a replacement does with its address.
+
+```rust
+fn replace_downloads(
+    menu: &webkit2gtk::ContextMenu,
+    address_of: impl Fn(webkit2gtk::ContextMenuAction) -> Option<String>,
+    download: Rc<dyn Fn(String)>,
+) {
+    use webkit2gtk::{ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt};
+    for (position, item) in menu.items().into_iter().enumerate() {
+        let action = item.stock_action();
+        if !matches!(
+            action,
+            ContextMenuAction::DownloadLinkToDisk
+                | ContextMenuAction::DownloadImageToDisk
+                | ContextMenuAction::DownloadVideoToDisk
+                | ContextMenuAction::DownloadAudioToDisk
+        ) {
+            continue;
+        }
+        if let (Some(address), Some(label)) = (address_of(action), stock_label(&item)) {
+            let action = gio::SimpleAction::new(&format!("untitled-download-{position}"), None);
+            let download = download.clone();
+            action.connect_activate(move |_, _| download(address.clone()));
+            menu.insert(&ContextMenuItem::from_gaction(&action, &label, None), position as i32);
+        }
+        menu.remove(&item);
+    }
 }
 ```
 

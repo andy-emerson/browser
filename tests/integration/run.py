@@ -1067,21 +1067,31 @@ def scenario_popup_menu():
                     ask=lambda st: open_link_in_new_window(st, url), no_opener=False)
 
 
-def link_menu_download_run(case, target):
-    """B61, D20: WebKit's own Download Linked File, from the right-click
-    menu over a link to `target` (D142: the menu is WebKit's). The menu's
-    third item over a link, after Open Link and Open Link in New Window, is
-    chosen from the keyboard (Down three times, Return). Returns
-    {menu: the right-click's time, or None; ev: the run's events}."""
+def link_menu_download_run(case, target, inner="", src="", keys=("Down", "Down", "Down")):
+    """B61, D20: a Download item of WebKit's own right-click menu (D142: the
+    menu is WebKit's), over a link to `target`, chosen from the keyboard
+    with `keys` and Return. By default the item is Download Linked File,
+    the menu's third item over a link, after Open Link and Open Link in New
+    Window. With `inner` (img, video or audio) the link wraps that element,
+    with `src` as its source (server.py's /link); a video or audio is
+    waited on until it has loaded (WebKit offers its Download item only
+    then). Returns {menu: the right-click's time, or None; ev: the run's
+    events; folder: the Downloads folder}."""
     reset_server_log()
     home, folder = downloads_home()
-    data = popup_rows_data("https://public.test:8443/link?to=" + urllib.parse.quote(target, safe=""))
+    page = "https://public.test:8443/link?to=" + urllib.parse.quote(target, safe="")
+    if inner:
+        page += f"&inner={inner}&src=" + urllib.parse.quote(src, safe="")
+    data = popup_rows_data(page)
     seen = {"folder": folder}
 
     def drive(st):
         sel = handled(st, "pane", {"type": "select", "row": "e2"})
         wid = window_id()
         if not sel or not wid or not logged(loaded("e1"), "the link's page to load", after=sel["t"]):
+            return
+        if inner in ("video", "audio") and not wait_server(lambda p: p == "/report/media-ready",
+                                                          f"the page's {inner} to load", after=sel["t"]):
             return
         before = visible_ids()
         t = time.time()
@@ -1090,7 +1100,7 @@ def link_menu_download_run(case, target):
                           alive=CURRENT.get("proc")):
             return
         seen["menu"] = t
-        for k in ("Down", "Down", "Down", "Return"):
+        for k in (*keys, "Return"):
             xdo("key", k)
         if case == "allowed":
             dl_latest(lambda i: i.get("state") == "finished", "the menu's download finished in the list", after=t)
@@ -1111,7 +1121,12 @@ def scenario_link_menu_download():
     either, and the refusal is the policy's (a navigation event, refused
     for plain HTTP). Control: the same menu item over a link the policy
     allows (HTTPS) downloads it, finished in the list, so the keys reach
-    the item and the item downloads."""
+    the item and the item downloads.
+
+    B61, the review of T22: over a link wrapping an image, a video or an
+    audio, Download Linked File and the element's own Download item each
+    download their own address (each replacement's action has a name of
+    its own: WebKitGTK files a menu's actions by name)."""
     name_ok, name_no = "b61-allowed.txt", "b61-refused.txt"
     ok_url = dl_url("file", name_ok, size=64)
     no_url = ok_url.replace("https://public.test:8443/", "http://public.test:8080/").replace(name_ok, name_no)
@@ -1131,6 +1146,34 @@ def scenario_link_menu_download():
     refused = [e["detail"] for e in r["ev"] if e["event"] == "navigation" and e["detail"]["url"] == no_url]
     check("link menu download: ... the request policy refused it, for plain HTTP",
           [d["decision"] for d in refused] == ["Refuse(PlainHttp)"], refused)
+    # B61, the review of T22: each replaced item downloads its own address.
+    # Over a link wrapping an image, a video or an audio, the menu has two
+    # Download items, Download Linked File and the element's; each, chosen,
+    # downloads its own address and not the other's. The element's item is
+    # chosen from the bottom of the menu (Up from no selection wraps to the
+    # last item): for an image, after it, Copy Image, Copy Image Address,
+    # and Inspect Element (past a separator); for a video or an audio,
+    # Inspect Element (past a separator) and one item of WebKit's own
+    # (a Custom item, not ours). The video plays a sound: in the browser
+    # here, WebKit refused a small VP8 video (MEDIA_ERR_SRC_NOT_SUPPORTED)
+    # that a bare WebKitGTK program played; the cause wasn't looked into,
+    # and the element, and so its menu, is a video either way.
+    for inner, ext, item, up in (("img", "png", "Download Image", 4), ("video", "wav", "Download Video", 3),
+                                 ("audio", "wav", "Download Audio", 3)):
+        link_name, media_name = f"b61-link-{inner}.txt", f"b61-{inner}.{ext}"
+        link, media = dl_url("file", link_name, size=64), f"https://public.test:8443/media/{media_name}"
+        for chose, keys, want, other in (("Download Linked File", ("Down",) * 3, link_name, media_name),
+                                         (item, ("Up",) * up, media_name, link_name)):
+            r = link_menu_download_run("allowed", link, inner, media, keys)
+            files = sorted(p.name for p in r["folder"].iterdir())
+            judged = [e["detail"]["url"] for e in r["ev"] if e["event"] == "navigation"
+                      and e["detail"]["url"] in (link, media)]
+            check(f"link menu download, a link wrapping {inner}: control: the right-click menu opened",
+                  r.get("menu") is not None)
+            check(f"link menu download, a link wrapping {inner}: {chose} downloads its own address "
+                  f"({want}), not the other item's ({other})",
+                  want in files and other not in files and judged == [link if want == link_name else media],
+                  (files, judged))
 
 
 def scenario_save_failed():
