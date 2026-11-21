@@ -14917,7 +14917,7 @@ def hide_report(st, url, tags):
     """Opens `url` (a /hide-page, or one with frames) in the focused page
     with the bar's navigate, as if typed, and waits for each page tagged in
     `tags` to report what its elements show. Returns {tag: {"g", "s", "n",
-    "u": the element's computed display}}, or None."""
+    "u", "x", "y", "e": the element's computed display}}, or None."""
     msg = handled(st, "bar", {"type": "navigate", "input": url})
     if not msg:
         return None
@@ -14928,7 +14928,7 @@ def hide_report(st, url, tags):
             return None
         from urllib.parse import parse_qs, urlsplit
         path = next(e["path"] for e in server_log() if e["path"].startswith(f"/report/hide?tag={tag}&"))
-        got[tag] = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items() if k in "gsnu"}
+        got[tag] = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items() if k in "gsnuxye"}
     return got
 
 
@@ -14988,6 +14988,221 @@ def scenario_blocklists_hiding():
               "filter's is hidden", shown(long_, "n") and hidden(long_, "g") and shown(long_, "u"), long_)
         check(f"{label}: on the page a page exception (@@...$document) names, nothing is hidden",
               exc is not None and all(shown(exc, k) for k in "gsnu"), exc)
+        no_real_requests(real, label)
+
+
+# The converter-skips audit, part B: a hiding exception (#@#) undoes the
+# hiding of its selector on its sites. The stand-in EasyList adds a generic
+# filter with an exception for other.test, and a filter for public.test with
+# an exception for LONG_HOST, its subdomain.
+UNHIDE_FILTERS = (
+    "##.ub-hide-x\nother.test#@#.ub-hide-x\n"
+    f"public.test##.ub-hide-y\n{LONG_HOST}#@#.ub-hide-y\n"
+)
+
+
+def scenario_blocklists_unhide():
+    """The converter-skips audit, part B: a hiding exception (`#@#`) undoes
+    the hiding filters of its selector on its sites, and hides nothing of
+    its own. The stand-in EasyList adds UNHIDE_FILTERS. Untrusted (the
+    switch at launch), once the lists are installed, each /hide-page
+    reports what its elements show at its load event:
+
+    - on public.test: the generic filter's element (.ub-hide-x) and
+      public.test's (.ub-hide-y) are hidden;
+    - on other.test, the generic filter's exception: .ub-hide-x is shown,
+      and so is .ub-hide-y, which no filter for other.test names. (Before,
+      the exception was a rule of its own, hide everywhere but there: the
+      generic filter still hid .ub-hide-x on other.test, and the other
+      exception hid .ub-hide-y on every site but LONG_HOST.)
+    - on LONG_HOST, a subdomain of public.test that the second exception
+      names: .ub-hide-y is shown, .ub-hide-x hidden.
+    In each, the element no filter names is shown (the control)."""
+    reset_server_log()
+    label = "blocklists-unhide"
+    name = f"blu-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + UNHIDE_FILTERS)
+    data = WORK / f"blocklists-unhide-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    s = {}
+    pages = [("public", PUBLIC_ORIGIN), ("other", "https://other.test:8443"), ("long", f"https://{LONG_HOST}:8443")]
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            for key, origin in pages:
+                tag = f"u-{key}-{name}"
+                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}", [tag]) or {}).get(tag)
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
+        hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with hiding exceptions, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        top, other, long_ = s.get("public"), s.get("other"), s.get("long")
+        check(f"{label}: on public.test, the generic filter's and public.test's elements are hidden, and the "
+              "element no filter names is shown", hidden(top, "x") and hidden(top, "y") and shown(top, "u"), top)
+        check(f"{label}: on other.test, which the generic filter's exception names, its element is shown, and "
+              "so is the element only public.test's filter names (the other exception hides nothing)",
+              shown(other, "x") and shown(other, "y") and shown(other, "u"), other)
+        check(f"{label}: on a subdomain of public.test that an exception names, public.test's filter's element "
+              "is shown, and the generic filter's hidden", shown(long_, "y") and hidden(long_, "x") and shown(long_, "u"),
+              long_)
+        no_real_requests(real, label)
+
+
+# The converter-skips audit, part B: `$generichide` switches a site's generic
+# hiding off. The stand-in EasyList adds one for public.test, beside
+# HIDING_FILTERS.
+GENERICHIDE_FILTER = "@@||public.test^$generichide\n"
+
+
+def scenario_blocklists_generichide():
+    """The converter-skips audit, part B: `@@||public.test^$generichide`
+    switches off the generic hiding filters on public.test's pages (and its
+    subdomains'), and leaves the site's own. The stand-in EasyList adds
+    HIDING_FILTERS and GENERICHIDE_FILTER. Untrusted (the switch at launch),
+    once the lists are installed, each /hide-page reports what its elements
+    show at its load event, before it loads anything else (a limit, stated
+    in blocklist.md: WebKit adds the generic hiding again with the page's
+    next load, which the exception, for the page's own load, doesn't
+    match):
+
+    - on public.test: the generic filter's element (#ub-hide-g) and the
+      every-site-but-LONG_HOST one's (.ub-hide-n) are shown, public.test's
+      own (.ub-hide-s) is hidden. (Before, Brave's converter refused the
+      filter, and both generic elements were hidden.)
+    - on other.test (control): the generic filter's element is hidden."""
+    reset_server_log()
+    label = "blocklists-generichide"
+    name = f"blg-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + HIDING_FILTERS + GENERICHIDE_FILTER)
+    data = WORK / f"blocklists-generichide-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    s = {}
+    pages = [("public", PUBLIC_ORIGIN), ("other", "https://other.test:8443")]
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            for key, origin in pages:
+                tag = f"g-{key}-{name}"
+                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}", [tag]) or {}).get(tag)
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
+        hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with a $generichide exception, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        top, other = s.get("public"), s.get("other")
+        check(f"{label}: on public.test, at its load, the generic filters' elements are shown and the site's own "
+              "filter's is hidden", shown(top, "g") and shown(top, "n") and hidden(top, "s") and shown(top, "u"), top)
+        check(f"{label}: control: on other.test the generic filter's element is hidden",
+              hidden(other, "g") and shown(other, "u"), other)
+        no_real_requests(real, label)
+
+
+# The converter-skips audit, part B: types Brave writes no name for. The
+# stand-in EasyPrivacy adds a `$ping` filter and a `$websocket` one
+# (server.py's /types-page sends a beacon and opens a WebSocket to each one's
+# address, and to an address no filter names).
+TYPE_FILTERS = "/ub-beacon-listed.$ping\n/ub-ws-listed.$websocket\n"
+
+
+def scenario_blocklists_types():
+    """The converter-skips audit, part B: a `$ping` filter blocks a beacon
+    (WebKit's `other` type; Brave's converter refused a filter with only
+    `$ping`), and a `$websocket` filter blocks a WebSocket (WebKit's
+    `websocket` type; refused too). The stand-in EasyPrivacy adds
+    TYPE_FILTERS. Untrusted (the switch at launch), once the lists are
+    installed, a page on public.test (server.py's /types-page) sends a
+    beacon to the listed address and one to an unlisted one, and opens a
+    WebSocket to each of two such addresses, and reports what sendBeacon
+    returned for each: the listed beacon is refused (false) and never
+    reaches the server; the unlisted one is sent (true) and does (the
+    control); the listed socket's handshake never reaches the server, the
+    unlisted one's does (the control)."""
+    reset_server_log()
+    label = "blocklists-types"
+    name = f"blt-{time.time_ns()}"
+    write_lists(name, easyprivacy=EASYPRIVACY + TYPE_FILTERS)
+    data = WORK / f"blocklists-types-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    tag = f"t-{name}"
+    s = {}
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            msg = handled(st, "bar", {"type": "navigate", "input": f"{PUBLIC_ORIGIN}/types-page?tag={tag}"})
+            if not msg:
+                return
+            s["report"] = wait_server(lambda p: p.startswith(f"/report/types-sent?tag={tag}&"), "the types page to report",
+                                      after=msg["t"])
+            s["unlisted"] = wait_server(lambda p: p == f"/sub/ub-beacon-unlisted.txt?tag={tag}",
+                                        "the unlisted beacon to reach the server", after=msg["t"])
+            s["ws unlisted"] = wait_server(lambda p: p == f"/sub/ub-ws-unlisted.x?tag={tag}",
+                                           "the unlisted WebSocket's handshake to reach the server", after=msg["t"])
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        from urllib.parse import parse_qs, urlsplit
+        got = [e["path"] for e in server_log()]
+        report = next((parse_qs(urlsplit(p).query) for p in got if p.startswith(f"/report/types-sent?tag={tag}&")), {})
+        check(f"{label}: the rules converted from the lists, with a $ping filter, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        check(f"{label}: the beacon to the address the $ping filter names is refused and never reaches the server",
+              report.get("lb") == ["false"] and f"/sub/ub-beacon-listed.txt?tag={tag}" not in got, (report, got[-6:]))
+        check(f"{label}: control: the beacon to an unlisted address is sent and reaches the server",
+              report.get("ub") == ["true"] and bool(s.get("unlisted")), report)
+        check(f"{label}: the WebSocket to the address the $websocket filter names never reaches the server, and "
+              "the one to an unlisted address does (the control)",
+              bool(report) and f"/sub/ub-ws-listed.x?tag={tag}" not in got and bool(s.get("ws unlisted")), got[-6:])
+        no_real_requests(real, label)
+
+
+# The converter-skips audit, part B: an entity (`name.*`) is the site under
+# any suffix. The stand-in EasyList adds a hiding filter for other.*.
+ENTITY_FILTER = "other.*##.ub-hide-e\n"
+
+
+def scenario_blocklists_entity():
+    """The converter-skips audit, part B: a hiding filter for an entity
+    (`other.*`: other under any suffix) hides on other.test and not
+    elsewhere. The stand-in EasyList adds ENTITY_FILTER. Untrusted (the
+    switch at launch), once the lists are installed, each /hide-page
+    reports what its elements show at its load event:
+
+    - on other.test, the entity's element (.ub-hide-e) is hidden. (Before,
+      Brave's converter refused a filter whose sites are all entities.)
+    - on public.test, it is shown.
+    In each, the element no filter names is shown (the control). (The
+    expressions approximate the public suffix, and match any host that is
+    `other.` followed by more labels: blocklist.md, `top_sites`.)"""
+    reset_server_log()
+    label = "blocklists-entity"
+    name = f"ble-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + ENTITY_FILTER)
+    data = WORK / f"blocklists-entity-{time.time_ns()}"
+    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    s = {}
+    pages = [("other", "https://other.test:8443"), ("public", PUBLIC_ORIGIN)]
+    with RealListHosts() as real:
+        def drive(st):
+            s["installed"] = logged(lambda e: e["event"] == "blocklist-installed", "the block rules to be installed")
+            if not s["installed"] or not bar_ready():
+                return
+            for key, origin in pages:
+                tag = f"e-{key}-{name}"
+                s[key] = (hide_report(st, f"{origin}/hide-page?tag={tag}", [tag]) or {}).get(tag)
+        steps_run(None, drive, data_dir=data, extra=hooks)
+        shown = lambda r, k: bool(r) and r.get(k) not in (None, "none")  # noqa: E731
+        hidden = lambda r, k: bool(r) and r.get(k) == "none"  # noqa: E731
+        check(f"{label}: the rules converted from the lists, with an entity's hiding filter, are installed",
+              bool(s.get("installed")), s.get("installed"))
+        other, top = s.get("other"), s.get("public")
+        check(f"{label}: on other.test, the entity other.*'s element is hidden, and the element no filter names "
+              "is shown", hidden(other, "e") and shown(other, "u"), other)
+        check(f"{label}: on public.test, the entity's element is shown", shown(top, "e") and shown(top, "u"), top)
         no_real_requests(real, label)
 
 
@@ -16864,6 +17079,10 @@ SCENARIOS = {
     "blocklists-document": scenario_blocklists_document,
     "blocklists-popups": scenario_blocklists_popups,
     "blocklists-hiding": scenario_blocklists_hiding,
+    "blocklists-unhide": scenario_blocklists_unhide,
+    "blocklists-generichide": scenario_blocklists_generichide,
+    "blocklists-entity": scenario_blocklists_entity,
+    "blocklists-types": scenario_blocklists_types,
     "blocklists-sites": scenario_blocklists_sites,
     "blocklists-first-launch": scenario_blocklists_first_launch,
     "blocklists-orphan-popups": scenario_blocklists_orphan_popups,
