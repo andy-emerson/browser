@@ -15513,6 +15513,18 @@ def rounds_after(tag, t):
     return min(late) if late else None
 
 
+def first_blocked_round(tag, k):
+    """The first round (n) of the pair page tagged `tag`, at or after round
+    `k`, whose unlisted request reached the server and whose listed request
+    didn't: the round from which the page's own requests show the rules in
+    force in its web process. Read once the run is over, so no request of
+    that round is still on its way. None if there is none."""
+    unlisted = {n for _, n in pair_requests("unlisted", tag)}
+    listed = {n for _, n in pair_requests("listed", tag)}
+    blocked = sorted(n for n in unlisted - listed if k is not None and n >= k)
+    return blocked[0] if blocked else None
+
+
 def listed_after_round(tag, k):
     """The listed requests (time, n) of the pair page tagged `tag` from a
     round after `k`."""
@@ -15769,12 +15781,25 @@ def scenario_blocklists_first_launch():
         k = s.get("k") or {}
         for tag, what in [("fo", "the opener, a view made before the first set"),
                           ("fop", "its pop-up, which follows the opener's rules on Linux")]:
-            got = k.get(tag)
-            late = got is not None and [(t, n) for t, n in pair_requests("listed", tag) if n > got]
-            check(f"{label}: {what}: blocked from its next round once the set is in force, and through the swap "
-                  "of a newer set: no listed request gets through", got is not None and late == [],
-                  (got, (late or [])[:5]))
-            runs = got is not None and pair_requests("unlisted", tag, after=(s.get("installed 2") or {}).get("t", 0))
+            # B45: the rules reach the page's web process a moment after
+            # blocklist-installed is logged, and no event says when; the
+            # round after that event could still be sent before, and get
+            # through (seen under load: the opener's first round after the
+            # event was 15, its listed request 16 got through, and its
+            # first blocked round was 17). So the page's own
+            # requests say when the set is in force there: its first round
+            # whose listed request was blocked. From then on none may get
+            # through, through the swap too; and that round must come
+            # within the rounds watched after the install.
+            begun = first_blocked_round(tag, k.get(tag))
+            ended = (s.get("installed 2") or {}).get("t")
+            within = begun is not None and ended is not None and any(
+                n == begun and at < ended for at, n in pair_requests("unlisted", tag))
+            late = begun is not None and [(t, n) for t, n in pair_requests("listed", tag) if n > begun]
+            check(f"{label}: {what}: blocked once the set is in force in its page, before the newer set, and through "
+                  "the swap of a newer set: no listed request gets through after", within and late == [],
+                  (k.get(tag), begun, (late or [])[:5]))
+            runs = begun is not None and pair_requests("unlisted", tag, after=(s.get("installed 2") or {}).get("t", 0))
             check(f"{label}: ... and it goes on running through both (its unlisted requests reach the server)",
                   bool(runs), len(runs or []))
         check(f"{label}: control: a newer set (adding a filter) is installed", bool(s.get("installed 2")),
