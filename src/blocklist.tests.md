@@ -979,7 +979,12 @@ branch (several groups, every combination), so one filter can be several
 rules. A group of one branch is written in place, so a branch that ends
 the pattern can end with `$` (`\.(php|j$)`). What it can't rewrite it
 refuses: lookaround, back references, word boundaries and other escapes,
-a repeated group with branches, an anchor not at the start or end, more
+a repeated group with branches, an anchor not at the start or end, a
+class with a range WebKit refuses or that would mean something else (a
+`\d` or `\w` at either end: `[a-\d]` would become the reversed `a-0`, and
+`[%-\w]` the range `%-a`; a reversed range, `[z-a]`), an empty class
+(`[]`, which in JavaScript matches nothing, so `x[]a]` never matches, and
+`[^]`, any character), more
 than 64 expressions, and a counted repeat over 50 (the nine
 `/(https?:\/\/)104\.154\..{100,}/` and the like: probed with WebKitGTK
 2.52.6, an unanchored pattern with 40 `.` in a row compiled in 0.03 s, 60
@@ -1005,6 +1010,7 @@ fn a_full_regular_expression_is_rewritten_into_webkits_subset() {
         (r"/x(?:y|z)/", vec!["xy", "xz"]),
         (r"/a\-b\?c\*/", vec![r"a-b\?c\*"]),
         (r"/[-a-z_]{2}@[\w.]/", vec!["[-a-z_][-a-z_]@[a-zA-Z0-9_.]"]),
+        (r"/[\w-][a-a][!-\/]/", vec!["[a-zA-Z0-9_-][a-a][!-/]"]),
         (r"/AbC*?/", vec!["AbC*"]),
         (r"/^about:blank.*/$popup", vec!["^about:blank.*"]),
     ] {
@@ -1029,6 +1035,11 @@ fn a_full_regular_expression_is_rewritten_into_webkits_subset() {
         r"/a^b/",
         r"/a$b/",
         r"/[\d-x]/",
+        r"/[a-\d]x/",
+        r"/[%-\w]x/",
+        r"/[z-a]x/",
+        r"/x[]a]/",
+        r"/x[^]a/",
         r"/a{2/",
         r"/(a|b)(c|d)(e|f)(g|h)(i|j)(k|l)(m|n)/",
     ] {
@@ -2717,11 +2728,15 @@ against ours for what the rules are, which "Full regular expressions"
 checks, and a probe against the originals; what this checks is that each
 is there, and how many filters convert and how many are refused, against
 the list's text (`regexes`). It gives those two counts, the rules taken
-out, and the rules it couldn't find.
+out, the rules it couldn't find, and each converted filter with its
+expressions (`{"line", "exprs", "match_case"}`), which the test writes out
+for `tests/blocklists.sh` to compile with WebKit
+(`tests/blocklists_webkit.py`): WebKit refuses a whole rule set over one
+expression outside its subset.
 
 ```rust
-fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec<Value>) {
-    let (mut converted, mut refused, mut taken, mut missing) = (0, 0, 0, vec![]);
+fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec<Value>, Vec<Value>) {
+    let (mut converted, mut refused, mut taken, mut missing, mut written) = (0, 0, 0, vec![], vec![]);
     let lines: Vec<&str> = list.lines().map(str::trim).filter(|l| !l.contains('\0')).collect();
     let bad: HashSet<FilterId> = lines
         .iter()
@@ -2749,7 +2764,11 @@ fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec
             continue;
         };
         converted += 1;
+        let mut exprs: Vec<String> = vec![];
         for rule in rules {
+            if !exprs.contains(&rule.trigger.url_filter) {
+                exprs.push(rule.trigger.url_filter.clone());
+            }
             let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
             match ours.iter().position(|r| *r == rule) {
                 Some(at) => {
@@ -2759,8 +2778,9 @@ fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec
                 None => missing.push(rule),
             }
         }
+        written.push(serde_json::json!({"line": line, "exprs": exprs, "match_case": f.mask.contains(NetworkFilterMask::MATCH_CASE)}));
     }
-    ((converted, refused), taken, missing)
+    ((converted, refused), taken, missing, written)
 }
 ```
 
@@ -3120,7 +3140,9 @@ fn the_current_lists_convert_as_brave_does() {
         let all_ours = ours.len();
         let entities = our_entities(&mut ours);
         assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
-        let (regexes, regex_rules, missing) = our_regexes(&list, &mut ours);
+        let (regexes, regex_rules, missing, written) = our_regexes(&list, &mut ours);
+        let jsonl: String = written.iter().map(|w| format!("{w}\n")).collect();
+        std::fs::write(dir.join(format!("{name}.regexes.jsonl")), jsonl).expect("the converted regular expressions are written");
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our full regular expressions that aren't in our rules");
         assert_eq!(regexes, text.regexes, "{name}: our full regular expressions converted and refused (left) aren't the list's (right)");
         let (generic_hides, missing) = our_generic_hides(&list, &mut ours);

@@ -1425,7 +1425,8 @@ expressions whose matches together are the original's:
 What it can't rewrite refuses the filter (`FullRegexUnsupported`):
 lookaround and other `(?` groups but `(?:`, back references, word
 boundaries and other escapes, a repeated group with branches and no bound,
-`^` or `$` anywhere but the start and end, a counted repeat over
+`^` or `$` anywhere but the start and end, a class WebKit would refuse or
+read otherwise (`regex_class`, below), a counted repeat over
 `MAX_REPEAT` (50), and more than `MAX_EXPRESSIONS` (64) expressions. The
 repeat bound is what keeps the nine `/(https?:\/\/)104\.154\..{100,}/`
 filters out: written out, each has 100 `.` in a row after an unanchored
@@ -1567,8 +1568,14 @@ fn regex_char(c: char) -> String {
 ```
 
 A class, from after its `[`: its characters as written, `\d` and `\w` as
-their ranges, other escapes of punctuation kept; `\d` or `\w` as one end of
-a range (`[\d-x]`) refuses the filter.
+their ranges, other escapes of punctuation kept. Refused: a range with
+`\d` or `\w` at either end (`[\d-x]`, `[a-\d]`: in JavaScript the `-` is
+then a character, and written out it would be a range, reversed for
+`[a-\d]`, which WebKit refuses, or wider for `[%-\w]`, which is `%`, `-`
+and the word characters, not `%` to `a`), a reversed range (`[z-a]`,
+which WebKit refuses: one such rule and it refuses the whole set), and an
+empty class, `[]`, which in JavaScript matches nothing (so `x[]a]` never
+matches; read as a `]` in a class, it would), or `[^]`, any character.
 
 ```rust
 fn regex_class(p: &[char], at: &mut usize) -> Option<String> {
@@ -1577,34 +1584,48 @@ fn regex_class(p: &[char], at: &mut usize) -> Option<String> {
         class.push('^');
         *at += 1;
     }
-    let mut first = true;
-    loop {
+    if p.get(*at) == Some(&']') {
+        return None;
+    }
+    // One member: a character (as written, and the one it is, for a
+    // range's ends) or a shorthand (`None`).
+    let member = |at: &mut usize| -> Option<(String, Option<char>)> {
         let c = *p.get(*at)?;
         *at += 1;
-        match c {
-            ']' if !first => break,
+        Some(match c {
             '\\' => {
                 let e = *p.get(*at)?;
                 *at += 1;
                 match e {
-                    'd' | 'w' => {
-                        if p.get(*at) == Some(&'-') && p.get(*at + 1) != Some(&']') {
-                            return None;
-                        }
-                        class.push_str(if e == 'd' { "0-9" } else { "a-zA-Z0-9_" });
-                    }
+                    'd' => ("0-9".into(), None),
+                    'w' => ("a-zA-Z0-9_".into(), None),
                     e if e.is_ascii_alphanumeric() => return None,
-                    '/' | '.' | ',' | ':' | '@' | '_' | '=' | '&' | '%' | '#' | '~' | '!' | '?' | '*' | '+' => class.push(e),
-                    e => {
-                        class.push('\\');
-                        class.push(e);
-                    }
+                    '/' | '.' | ',' | ':' | '@' | '_' | '=' | '&' | '%' | '#' | '~' | '!' | '?' | '*' | '+' => (e.to_string(), Some(e)),
+                    e => (format!("\\{e}"), Some(e)),
                 }
             }
-            '[' => class.push_str("\\["),
-            c => class.push(c),
+            '[' => ("\\[".into(), Some('[')),
+            c => (c.to_string(), Some(c)),
+        })
+    };
+    loop {
+        if *p.get(*at)? == ']' {
+            *at += 1;
+            break;
         }
-        first = false;
+        let (written, low) = member(at)?;
+        class.push_str(&written);
+        if p.get(*at) == Some(&'-') && p.get(*at + 1).is_some_and(|&c| c != ']') {
+            *at += 1;
+            let (written, high) = member(at)?;
+            match (low, high) {
+                (Some(low), Some(high)) if low <= high => {
+                    class.push('-');
+                    class.push_str(&written);
+                }
+                _ => return None,
+            }
+        }
     }
     class.push(']');
     Some(class)
