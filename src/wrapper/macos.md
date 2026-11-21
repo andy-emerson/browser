@@ -3277,9 +3277,11 @@ has no public call that does it: `stopLoading` ends only loads, not
 scripts (on Linux its counterpart changed nothing measured), a load of
 `about:blank` replaces the page only when it commits, after the view is
 gone, and the call that ends the web content process
-(`_killWebContentProcess`) is private. So nothing is done here, and on
-macOS a page may still ask for requests for a moment after its view is
-dropped (T19; not measured on a Mac), which D154 says it doesn't.
+(`_killWebContentProcess`) is private. So nothing is done here. D154's
+claim that a page asks for nothing once the switch flips holds on Linux
+(measured: `trust-switch-loads`) and is open on macOS: here a page may
+still ask for requests for a moment after its view is dropped. Measuring
+that, and any fix, is Q33, at the Mac session.
 
 ```rust
 pub fn end_page(_view: &WebView) {}

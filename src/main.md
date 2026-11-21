@@ -2480,9 +2480,12 @@ each web page is ended in the engine at once (`wrapper::end_page`; on
 Linux its web process is ended, since a dropped view's page runs on until
 its process handles the close; on macOS WebKit has no public call for it,
 see `macos.md`), its view is dropped (`stop`), and from then on the page
-asks for nothing (the `trust-switch-loads` scenario: no listed request a
-running page asks for after its view is dropped reaches the server, and a page
-mid-load at the flip sends none), and the event loop's `apply` gives each page on screen a new
+asks for nothing. That holds on Linux (the `trust-switch-loads` scenario:
+no listed request a running page asks for after its view is dropped
+reaches the server, and a page mid-load at the flip sends none); on macOS
+it is open, since `end_page` does nothing there, so a page may still ask
+for requests for a moment after the flip (Q33, measured at the Mac
+session). Then the event loop's `apply` gives each page on screen a new
 view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
