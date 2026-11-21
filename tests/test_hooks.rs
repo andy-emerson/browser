@@ -15,6 +15,65 @@
 //!
 //! `tests/integration/run.py` checks the same from outside, by running the
 //! plain binary with `UB_EXIT_AFTER_MS` set and seeing that it doesn't exit.
+//!
+//! The plain and the test-hooks builds write the same file
+//! (`target/debug/untitled-browser`), so a build of the other kind between
+//! Cargo's build for this run and these tests' reading it made every test
+//! read the wrong binary (B28: all three failed, then passed on a rerun).
+//! So the binary these tests read is their own copy (`binary`): this test
+//! builds the binary of its own kind, under the build lock the integration
+//! runs build under (D73, run.py's `BUILD_LOCK`), and copies it to a path of
+//! its own before letting the lock go. A caller that already holds the lock
+//! (run.py, which runs this test inside its own builds) says so with
+//! `UB_BUILD_LOCK_HELD=1`, and the lock is then not taken again.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// run.py's `BUILD_LOCK`.
+const BUILD_LOCK: &str = "/home/claude/.ub-integration.build";
+
+/// This run's own copy of the binary of this test's kind (plain, or with
+/// the `test-hooks` feature), built and copied under the build lock; made
+/// once, the first time a test asks.
+fn binary() -> &'static Path {
+    static COPY: OnceLock<PathBuf> = OnceLock::new();
+    COPY.get_or_init(|| {
+        let lock = (std::env::var("UB_BUILD_LOCK_HELD").as_deref() != Ok("1")).then(|| {
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(BUILD_LOCK)
+                .unwrap_or_else(|e| panic!("open the build lock {BUILD_LOCK}: {e}"));
+            use std::os::fd::AsRawFd;
+            assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0, "take the build lock");
+            file
+        });
+        let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        build.current_dir(env!("CARGO_MANIFEST_DIR")).args(["build", "--bin", "untitled-browser"]);
+        if cfg!(feature = "test-hooks") {
+            build.args(["--features", "test-hooks"]);
+        }
+        let status = build.status().expect("run cargo build");
+        assert!(status.success(), "the binary builds: {status}");
+        let kind = if cfg!(feature = "test-hooks") { "hooks" } else { "plain" };
+        let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("test_hooks-{kind}-{}", std::process::id()));
+        std::fs::copy(env!("CARGO_BIN_EXE_untitled-browser"), &copy)
+            .unwrap_or_else(|e| panic!("copy the binary to {}: {e}", copy.display()));
+        drop(lock);
+        copy
+    })
+}
+
+/// The copy's bytes, read once, and the copy then removed: each run makes
+/// its own, and a full-debug binary is large.
+fn binary_bytes() -> (&'static str, &'static [u8]) {
+    static BYTES: OnceLock<(String, Vec<u8>)> = OnceLock::new();
+    let (path, bytes) = BYTES.get_or_init(|| {
+        let path = binary();
+        let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let _ = std::fs::remove_file(path);
+        (path.display().to_string(), bytes)
+    });
+    (path, bytes)
+}
 
 const HOOKS: &[&str] = &[
     "UB_TEST_LOG",
@@ -47,8 +106,7 @@ fn contains(hay: &[u8], needle: &str) -> bool {
 
 #[test]
 fn the_binary_holds_the_test_hooks_only_in_a_test_hooks_build() {
-    let path = env!("CARGO_BIN_EXE_untitled-browser");
-    let bin = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let (path, bin) = binary_bytes();
     assert!(contains(&bin, "UB_DATA_DIR"), "control: the search should find UB_DATA_DIR in {path}");
     let present: Vec<&str> = HOOKS.iter().copied().filter(|h| contains(&bin, h)).collect();
     if cfg!(feature = "test-hooks") {
@@ -93,8 +151,7 @@ fn window_ub_screen_is_only_in_a_test_hooks_build() {
     let old = b"window.ub = {\n    screen() {\n      const lines = [];";
     assert!(strict_screen().is_match(old) && loose_screen().is_match(old), "control: the old definition is found");
     assert!(!strict_screen().is_match(b"t.view.evaluate_script(\"window.ub.screen()\")"), "control: a call isn't a definition");
-    let path = env!("CARGO_BIN_EXE_untitled-browser");
-    let bin = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let (path, bin) = binary_bytes();
     let page = terminal_page(&bin).expect("control: the terminal page is embedded in the binary");
     assert!(contains(page, "pasteAccepted") && contains(page, "new Terminal("), "control: it is the real page");
     let lossy = |m: regex::bytes::Match| String::from_utf8_lossy(m.as_bytes()).into_owned();
@@ -133,8 +190,7 @@ fn names(hay: &[u8], name: &str) -> bool {
 
 #[test]
 fn the_plain_binary_holds_no_state_only_the_test_hooks_read() {
-    let path = env!("CARGO_BIN_EXE_untitled-browser");
-    let bin = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let (path, bin) = binary_bytes();
     assert!(names(&bin, "may_full_screen"), "control: the debug information should name may_full_screen in {path}");
     if !cfg!(feature = "test-hooks") {
         let present: Vec<&str> = TEST_ONLY_STATE.iter().copied().filter(|n| names(&bin, n)).collect();

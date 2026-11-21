@@ -17294,8 +17294,10 @@ def build(src=ROOT):
             shutil.copy2(BUILT_BIN, BIN)
         # tests/test_hooks.rs in the test-hooks build: it holds every hook, so the
         # plain build's search for them (in `cargo test`) can't pass vacuously.
+        # It builds and copies its own binary under BUILD_LOCK, held here
+        # (UB_BUILD_LOCK_HELD, so it doesn't wait on this run's own lock).
         t = subprocess.run(["cargo", "test", "--features", TEST_HOOKS_FEATURE, "--test", "test_hooks"],
-                           cwd=src, env=env, capture_output=True, text=True)
+                           cwd=src, env={**env, "UB_BUILD_LOCK_HELD": "1"}, capture_output=True, text=True)
         check(f"the test-hooks build holds every hook (cargo test --features {TEST_HOOKS_FEATURE} --test test_hooks)",
               t.returncode == 0, (t.stdout + t.stderr)[-1500:])
         if hooks.returncode != 0:
