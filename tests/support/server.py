@@ -1883,8 +1883,10 @@ def hide_page(tag, frame=""):
 # still runs, and whether a request that reached the server late was asked
 # for before or after a given moment (T19: a keepalive request asked for
 # just before a page's view is dropped is still in flight then, and reaches
-# the server after). It reports
-# /report/pair-ready?tag=T&opener=0|1 as it loads (whether it has an
+# the server after). Each load of the page names itself with a random
+# &load=, on its requests and its report (Q23: so a late request is known
+# to be the old page's or the page's loaded again). It reports
+# /report/pair-ready?tag=T&opener=0|1&load=L as it loads (whether it has an
 # opener). With `open`, a click anywhere (a button filling the window)
 # opens `open` with window.open, keeping the link (no noopener), and
 # reports /report/pair-opened?tag=T&handle=0|1. The interval belongs to the
@@ -1896,11 +1898,12 @@ def pair_page(tag, open_url, every=100):
               '<button id="b">open</button>') if open_url else ""
     return ("<!doctype html><title>pair page</title><body>" + button + "<script>"
             f"const open = {json.dumps(open_url)};"
-            f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0), {{ keepalive: true }});"
+            "const load = Math.random().toString(36).slice(2, 10);"
+            f"fetch({json.dumps('/report/pair-ready' + q)} + '&opener=' + (window.opener ? 1 : 0) + '&load=' + load, {{ keepalive: true }});"
             "let n = 0;"
             "setInterval(() => { n++;"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n + '&at=' + Date.now(), {{ keepalive: true }}).catch(() => {{}});"
-            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n + '&at=' + Date.now(), {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-listed-tracker.json' + q)} + '&n=' + n + '&at=' + Date.now() + '&load=' + load, {{ keepalive: true }}).catch(() => {{}});"
+            f" fetch({json.dumps('https://other.test:8443/sub/ub-unlisted.png' + q)} + '&n=' + n + '&at=' + Date.now() + '&load=' + load, {{ keepalive: true }}).catch(() => {{}});"
             f" }}, {int(every)});"
             "if (open) document.getElementById('b').addEventListener('click', () => {"
             " const w = window.open(open);"

@@ -11074,24 +11074,32 @@ def pair_page_url(origin, tag, open_url="", every=None):
             + (f"&every={every}" if every else ""))
 
 
-def pair_requests(kind, tag, after=0.0, before=None, asked_after=None, asked_before=None):
+def pair_requests(kind, tag, after=0.0, before=None, asked_after=None, asked_before=None, loads=False):
     """The server's log entries (time, n) of a pair page's `kind` ("listed",
     the tracker, or "unlisted") requests for the page tagged `tag`, between
     `after` and `before`; with `asked_after` (and `asked_before`), only those
     the page asked for at or after that time (and before that one), by its
     own clock (&at=, ms). A request without a readable stamp is kept: when
-    it was asked for is unknown, so it is never excused."""
+    it was asked for is unknown, so it is never excused. With `loads`, each
+    entry is (time, n, load): the load of the page that asked (&load=, a
+    name each load of the page picks; Q23's probe)."""
     path = {"listed": "/sub/ub-listed-tracker.json", "unlisted": "/sub/ub-unlisted.png"}[kind] + f"?tag={tag}&n="
     out = []
     for e in server_log():
         if not (e["path"].startswith(path) and e["t"] >= after and (before is None or e["t"] < before)):
             continue
         n, _, rest = e["path"][len(path):].partition("&at=")
+        rest, _, load = rest.partition("&load=")
         asked = int(rest) / 1000 if rest.isdigit() else None
         if asked is None or ((asked_after is None or asked >= asked_after)
                              and (asked_before is None or asked < asked_before)):
-            out.append((e["t"], int(n) if n.isdigit() else 0))
+            out.append((e["t"], int(n) if n.isdigit() else 0) + ((load,) if loads else ()))
     return out
+
+
+def pair_ready_load(entry):
+    """The load named in a pair page's /report/pair-ready entry, or None."""
+    return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(entry["path"]).query)).get("load") if entry else None
 
 
 def held_page_url(origin, tag, gate):
@@ -11249,11 +11257,13 @@ def scenario_trust_switch_loads():
                     return
                 s.setdefault("stopped", stopped["t"])
                 s.setdefault("again", again["t"])
+                s.setdefault("new loads", []).append(pair_ready_load(again))
                 watch_on(again["t"], 0.5)  # a hundred of the new page's rounds, and the old one's had it gone on
                 s["windows"].append((stopped["t"], time.time()))
             s["flip 1"] = True
             s["m1 listed after"] = [r for a, b in s["windows"]
-                                    for r in pair_requests("listed", "m1", after=a, asked_after=a, asked_before=b)]
+                                    for r in pair_requests("listed", "m1", after=a, asked_after=a, asked_before=b,
+                                                           loads=True)]
             s["m1 listed in flight"] = [r for a, _ in s["windows"][:1] for r in pair_requests("listed", "m1", after=a)]
             s["m1 unlisted after"] = pair_requests("unlisted", "m1", after=s["again"])
             # Part 2.
@@ -11298,7 +11308,10 @@ def scenario_trust_switch_loads():
     check(f"{label}: flipped to untrusted, the running page's view is dropped (entry-stopped)", bool(st_t), sorted(s))
     check(f"{label}: ... from then on, none of its listed requests reaches the server (it asks for nothing more "
           "under the old setting; the page loaded again is blocked)", bool(st_t) and late == [],
-          ((late or [])[:5], len(s.get("m1 listed in flight") or []), "reached after the drop in all"))
+          ((late or [])[:5], len(s.get("m1 listed in flight") or []), "reached after the drop in all",
+           # Q23's probe: whose they are, the old page's or the page loaded again (its load in pair-ready).
+           {"old page's": len([r for r in late or [] if r[2] not in (s.get("new loads") or [])]),
+            "new page's": len([r for r in late or [] if r[2] in (s.get("new loads") or [])])}))
     check(f"{label}: ... and the page, loaded again, runs (its unlisted requests reach the server)",
           bool(s.get("m1 unlisted after")), len(s.get("m1 unlisted after") or []))
     check(f"{label}: control: the held page was answered and not committed when the switch flipped",
