@@ -960,7 +960,8 @@ filter, written as punycode, the pages it applies or doesn't apply on
 it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
 `undoes_pages`), whether they negate documents (`$~document`, ours: see
-`resource_types`), and, for a full regular expression (`/.../`), the
+`resource_types`), whether they negate a kind WebKit's `other` type holds
+(`$~ping`, `$~other`, ours: see `resource_types`), and, for a full regular expression (`/.../`), the
 expressions it is rewritten as (ours: see `regex_expressions`; its
 `filter` is then the expression as written, for its identity).
 
@@ -979,6 +980,7 @@ struct NetworkFilter<'a> {
     raw_line: &'a str,
     names_documents: bool,
     negates_document: bool,
+    negates_other: bool,
     regex: Option<Vec<String>>,
 }
 ```
@@ -1390,6 +1392,7 @@ impl<'a> NetworkFilter<'a> {
             raw_line: line,
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
             negates_document: cpt_mask_negative.contains(M::FROM_DOCUMENT),
+            negates_other: cpt_mask_negative.intersects(M::FROM_PING | M::FROM_OTHER),
             regex,
         })
     }
@@ -2496,7 +2499,11 @@ itself; Brave refuses it, the converter-skips audit, part B) has its
 types written out, frames among them, since no `resource-type` would be
 the page too.
 `$ping` and `$other` are `other` and `$websocket` is `websocket` (see
-`CbResourceType`). A filter for the page itself is for documents
+`CbResourceType`). So a filter that negates either (`$~ping`, `$~other`)
+leaves `other` out of its types: WebKit's `other` holds both, and a rule
+for it would block what the filter excludes (EasyPrivacy's
+`||yandex.*/clck/$~ping`: its pings), and a filter is never widened
+(D120); one left with no type is refused. A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
 names documents among other types (`undoes_pages`, Q5). A `$popup` filter is for
 pop-ups (Q6), with any other types it names; Brave's engine refuses it.
@@ -2532,7 +2539,10 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
             }
         }
     }
-    if any_unsupported && types.is_empty() {
+    if v.negates_other {
+        types.remove(&CbResourceType::Other);
+    }
+    if (any_unsupported || v.negates_other) && types.is_empty() {
         return Err(Unconvertible::NoSupportedNetworkOptions);
     }
     if for_page(v) || undoes_pages(v) {

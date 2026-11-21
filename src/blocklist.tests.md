@@ -289,7 +289,11 @@ where Brave writes `raw` (Fetch, WebSocket, Other and Ping together), too
 broad: the rename runs through all of Brave's rules, so `expected` makes it
 to the reference.
 Ours writes those names, and so a negated type's "every other type"
-(`$~stylesheet`) includes them too. `$~document` is every type but the
+(`$~stylesheet`) includes them too, but for `other` beside a negated
+`$ping` or `$other`: WebKit's `other` is both, so it can't be one without
+the other, and a rule for it would block what the filter leaves alone
+(EasyPrivacy's `||yandex.*/clck/$~ping` would block the pings), so the
+type list leaves it out (D120: a filter is never widened). `$~document` is every type but the
 page itself (Brave refuses it): its types written out, frames among them
 (WebKit's `document`, for frames from other sites, as for any filter for
 frames), since a rule with no `resource-type` would be for the page too.
@@ -321,7 +325,9 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$~websocket", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet""#), frames_3p(ads)]),
         ("||ads.example^$other", vec![typed(ads, r#""other""#)]),
         ("||ads.example^$other,image", vec![typed(ads, r#""image","other""#)]),
-        ("||ads.example^$~ping", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~ping", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~beacon,image", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("||ads.example^$~ping,~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","websocket""#)]),
         ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","websocket""#), frames_3p(ads)]),
