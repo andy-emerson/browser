@@ -2719,10 +2719,12 @@ prompt's field starts with the page's default text. Laying out a huge
 one freezes the whole browser while it lasts: a 1 MB alert took about 2
 minutes in our own box on Linux, and about 4 in WebKit's (M5's Q20). So
 a dialog's message, a sign-in's realm and a prompt's default text each
-show at most `DIALOG_TEXT_MAX` characters, 2,000, the limit Chromium
-sets, then "…" (M5's Q34 and Q38, as the Human ruled them). A prompt
-answered OK gives the page its field as shown, so a default text left as
-it was comes back cut. `dialog_text` is the one rule, on both systems,
+show at most `DIALOG_TEXT_MAX` characters, 2,000, then "…" (M5's Q34
+and Q38, as the Human ruled them). Chromium uses 2,000 too, except on
+Linux and the other POSIX systems that aren't Apple's, where it shows at
+most 32 rows of 132 columns; we use Chromium's 2,000 on every system, as
+one rule. A prompt answered OK gives the page its field as shown, so a
+default text left as it was comes back cut. `dialog_text` is the one rule, on both systems,
 applied where each takes the page's words from WebKit: on Linux the
 message and the default text (`script_asked`) and the realm
 (`sign_in_asked`, both in `wrapper/linux.md`); on macOS the same three,
