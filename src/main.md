@@ -306,7 +306,7 @@ struct Maker {
     next_gen: Rc<std::cell::Cell<u64>>,
     born: Rc<RefCell<Vec<Born>>>,
     trusted: Rc<std::cell::Cell<bool>>,
-    lists: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
+    lists: Rc<RefCell<Option<Rc<RuleSet>>>>,
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
     governing: Rc<RefCell<HashMap<String, std::rc::Weak<Store>>>>,
 }
@@ -2523,7 +2523,16 @@ helper down. Everything is driven by events: each download's answer, the
 helper's end and WebKit's answer to a load arrive as `ListsEvent`s
 (`wrapper/mod.md`); nothing waits on a clock.
 
-The rule set in force is kept: the helper compiles it into the store in
+The lists' rules come as a set of two rule lists, one for blocking and
+one for hiding (`blocklist.md`, "Converting lists"), compiled by WebKit
+apart, so that an exception for every load of a site's pages, which a page
+exception and `$generichide` mean, undoes only what is in its own list (T21
+part C). The set is one unit everywhere below: compiled, loaded, given to
+a view, swapped and kept together, and in force only once WebKit has
+accepted every list of it. A list with no rules (the hiding list of lists
+with no hiding) isn't in the set, since WebKit refuses an empty list.
+
+The set in force is kept: the helper compiles it into the store in
 the data folder's `block-lists` folder, and `installed.toml` there names
 it, so the next launch loads it from the store before any page loads, and
 blocks from its first page. A first launch has nothing kept: the lists
@@ -2545,21 +2554,23 @@ a compiled set for each list. The converter reads both lists as one: an
 exception (`@@`) in one undoes a filter of the other, a `$badfilter` in
 one cancels the other's filter, and the rules are written in one order
 for both, the page blocks after the rule that spares the page the user
-goes to (D156; `blocklist.md`, "Converting lists"). Two compiled sets, each from one list, would lose all
-of that, since WebKit applies each set's `ignore-previous-rules` within
-that set only, and WebKit's limit (`MAX_RULES`, D145) would no longer be
-the limit of what is in force. So the list that didn't change keeps its
-text, and the set is compiled again from both texts, which gives the
-unchanged list the same rules it had.
+goes to (D156; `blocklist.md`, "Converting lists"). Rule lists compiled
+from each downloaded list apart would lose all of that, since WebKit
+applies each rule list's `ignore-previous-rules` within that list only:
+the split is by kind of rule (blocking, hiding), not by downloaded list,
+and both kinds are converted from both texts. So the list that didn't
+change keeps its text, and the set is compiled again from both texts,
+which gives the unchanged list the same rules it had.
 
 A new set is used only once WebKit has accepted it (D120 B): if the
 download fails, the helper crashes or exits without an answer, WebKit
-refuses the rules, or the lists give none or more than WebKit takes, the
-set in force stays (at a first launch, none), and the local-network
-guard's rules, a filter of their own, are never touched. An empty set is
-never handed to WebKit. What the user sees is the test log's
-`blocklist-kept`, with the reason: so far nothing on screen. For a set
-that outgrows WebKit's limit, D145 asks for a notice that the lists
+refuses the rules of any list of the set, or the lists give no rules, or
+more than WebKit takes in one of the rule lists (its limit is per list,
+`MAX_RULES`), the set in force stays, both of its lists (at a first
+launch, none), and the local-network guard's rules, a filter of their own,
+are never touched. An empty list is never handed to WebKit. What the user
+sees is the test log's `blocklist-kept`, with the reason: so far nothing
+on screen. For a set that outgrows WebKit's limit, D145 asks for a notice that the lists
 couldn't be updated. It isn't built: M5 moved only the notices there
 were out of the address field (D141, Q19's provisional default), and
 added none.
@@ -2571,11 +2582,9 @@ added none.
   which gives them to every content view made while untrusted, and
   swapped into the living ones (`refresh_blocking`);
 - `kept`, what `installed.toml` names: the number of the set in force (or
-  of the last one kept, if the store couldn't load it at launch) and how
-  many rules it has;
+  of the last one kept, if the store couldn't load it at launch), its rule
+  lists and how many rules each has;
 - `stage`, what is under way, if anything;
-- `loaded`, the slot WebKit's answer to a load waits in until the event
-  loop takes it (`ListsEvent::Loaded`);
 - `checks`, for each list (in `LIST_NAMES`' order), what its last good
   check left (`ListCheck`), or nothing if no text of it is in force;
 - `offset`, seconds added to the wall clock the lists' expiry is judged by
@@ -2584,10 +2593,9 @@ added none.
 ```rust
 struct Lists {
     dir: PathBuf,
-    installed: Rc<RefCell<Option<Rc<wrapper::ContentRules>>>>,
+    installed: Rc<RefCell<Option<Rc<RuleSet>>>>,
     kept: Option<Kept>,
     stage: Stage,
-    loaded: Rc<RefCell<Option<Result<wrapper::ContentRules, String>>>>,
     checks: Vec<Option<ListCheck>>,
     offset: f64,
 }
@@ -2605,15 +2613,21 @@ helper.
 
 Downloading holds each list's answer as it comes (`Answer`); compiling and
 loading hold, for each list, its new check if the round changed it, or
-nothing if the set keeps the text in force.
+nothing if the set keeps the text in force. Loading also holds the slots
+WebKit's answers wait in (`Loads`), one for each rule list of the set,
+until the event loop takes them all (`ListsEvent::Loaded`).
 
 ```rust
 enum Stage {
     Idle,
     Downloading(Vec<Answer>),
     Compiling(Helper, Vec<Option<ListCheck>>),
-    Loading(Kept, Vec<Option<ListCheck>>),
+    Loading(Kept, Vec<Option<ListCheck>>, Loads),
 }
+```
+
+```rust
+type Loads = Rc<RefCell<Vec<Option<Result<wrapper::ContentRules, String>>>>>;
 ```
 
 A list's answer in a round: asked and not answered yet; not asked (its
@@ -2643,24 +2657,76 @@ struct Helper {
 }
 ```
 
-`installed.toml` holds a set's number and its rule count. Each compiled
-set has its own identifier in the store (`set_id`), and a new set takes
-the next number, so a helper that crashes while writing can't damage the
-set in force.
+`installed.toml` holds a set's number and, for each of its rule lists,
+`blocking` and `hiding`, its rule count; a list the set hasn't got (one
+with no rules) is left out. Each compiled list has its own identifier in
+the store (`list_id`: the set's, `set_id`, and its kind), and a new set
+takes the next number, so a helper that crashes while writing can't
+damage the set in force. A record written before the split (`rules = N`)
+names no list, and is a set that can't be loaded (below).
 
 ```rust
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Kept {
     set: u64,
-    rules: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocking: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hiding: Option<usize>,
+}
+```
+
+`lists` gives a set's lists, by kind, with their rule counts; `rules`
+their sum, for the log.
+
+```rust
+impl Kept {
+    fn lists(&self) -> Vec<(&'static str, usize)> {
+        [("blocking", self.blocking), ("hiding", self.hiding)]
+            .into_iter()
+            .filter_map(|(kind, rules)| Some((kind, rules?)))
+            .collect()
+    }
+
+    fn rules(&self) -> usize {
+        self.lists().iter().map(|(_, rules)| rules).sum()
+    }
 }
 ```
 
 ```rust
 const KEPT_FILE: &str = "installed.toml";
 
+const SET_PREFIX: &str = "block-lists-";
+
 fn set_id(set: u64) -> String {
-    format!("block-lists-{set}")
+    format!("{SET_PREFIX}{set}")
+}
+
+fn list_id(set_id: &str, kind: &str) -> String {
+    format!("{set_id}-{kind}")
+}
+```
+
+A set of lists in force, compiled, in `Kept::lists`' order. It is added
+to a rule store and taken off as one: `add_to` adds each of its lists,
+`remove_from` takes each off.
+
+```rust
+struct RuleSet(Vec<wrapper::ContentRules>);
+
+impl RuleSet {
+    fn add_to(&self, store: &wrapper::RuleStore) {
+        for list in &self.0 {
+            list.add_to(store);
+        }
+    }
+
+    fn remove_from(&self, store: &wrapper::RuleStore) {
+        for list in &self.0 {
+            list.remove_from(store);
+        }
+    }
 }
 ```
 
@@ -2769,13 +2835,14 @@ fn list_base() -> String {
 ### At launch
 
 `Lists::open` reads `installed.toml` and loads the set it names from the
-store, waiting for WebKit's answer (`wrapper::load_content_rules`): no
-content view exists yet, and the first page must find the rules in force.
-A file that can't be read names nothing. The set is loaded whatever
-its record says of its rule count: that number is ours, for the log, and
+store, each of its lists, waiting for WebKit's answer to each
+(`load_kept`, `wrapper::load_content_rules`): no content view exists yet,
+and the first page must find the rules in force. A file that can't be read
+names nothing. Which lists the set has is the record's; each is loaded
+whatever its record says of its rule count: that number is ours, for the log, and
 the set was compiled by WebKit, which takes no more than its limit, so
 whether it loads is WebKit's answer: the browser follows it. A set
-the store can't load is reported on standard error and not used, and the
+of which the store can't load every list is reported on standard error and not used, and the
 lists are downloaded again as at a first launch; its number is still
 kept, so the next set doesn't reuse it.
 
@@ -2789,9 +2856,9 @@ impl Lists {
     fn open(data: &Path) -> Lists {
         let dir = data.join("block-lists");
         let kept = std::fs::read_to_string(dir.join(KEPT_FILE)).ok().and_then(|t| toml::from_str::<Kept>(&t).ok());
-        let rules = kept.and_then(|k| match wrapper::load_content_rules(&dir, &set_id(k.set)) {
+        let rules = kept.and_then(|k| match load_kept(&dir, k) {
             Ok(rules) => {
-                testlog::event!("blocklist-installed", { "rules": k.rules });
+                testlog::event!("blocklist-installed", { "rules": k.rules(), "lists": k.lists() });
                 Some(Rc::new(rules))
             }
             Err(e) => {
@@ -2809,11 +2876,25 @@ impl Lists {
             installed: Rc::new(RefCell::new(rules)),
             kept,
             stage: Stage::Idle,
-            loaded: Rc::default(),
             checks,
             offset: lists_clock_start(),
         }
     }
+}
+```
+
+`load_kept` loads each list of a kept set, waiting for WebKit's answer to
+each; one that doesn't load fails the whole set, and so does a record
+that names no list (one written before the lists were split names none).
+
+```rust
+fn load_kept(dir: &Path, kept: Kept) -> Result<RuleSet, String> {
+    let lists = kept.lists();
+    if lists.is_empty() {
+        return Err("the record names no rule list".into());
+    }
+    let id = set_id(kept.set);
+    lists.iter().map(|(kind, _)| wrapper::load_content_rules(dir, &list_id(&id, kind))).collect::<Result<_, _>>().map(RuleSet)
 }
 ```
 
@@ -2838,7 +2919,7 @@ lists are ready, and the rules in force otherwise.
 
 ```rust
 impl Maker {
-    fn blocking(&self) -> Option<Rc<wrapper::ContentRules>> {
+    fn blocking(&self) -> Option<Rc<RuleSet>> {
         if self.trusted.get() { None } else { self.lists.borrow().clone() }
     }
 }
@@ -2858,7 +2939,7 @@ weakly.
 ```rust
 struct Store {
     rules: wrapper::RuleStore,
-    lists: RefCell<Option<Rc<wrapper::ContentRules>>>,
+    lists: RefCell<Option<Rc<RuleSet>>>,
 }
 ```
 
@@ -2894,7 +2975,13 @@ living view). It does nothing while the browser is trusted: every living
 web view was then made trusted (a flip ends every web page), and is left
 alone, as our own views always are. A view made before the first set had
 none, and is blocked from its next request. In each store the new set is
-added before the old is taken off, so blocking never lifts. No store
+added before the old is taken off, so blocking never lifts: every list of
+the new set is added (`RuleSet::add_to`), then every list of the old is
+taken off. So for the moment of the swap a view holds both sets, each whole
+or arriving list by list after the other, never one list of the new set
+in place of the old set's: WebKit applies each list on its own, and a load
+is blocked or an element hidden if any list says so, so the moment holds at
+least what either set holds. No store
 already holds the new set: it has just come into force (`lists_loaded`,
 the one caller), and no store has been made since. Stores no longer held
 by any view are dropped from the list as it goes.
@@ -3061,6 +3148,7 @@ impl Browser {
             ListsEvent::Fetched { list, result } => self.list_fetched(list, result),
             ListsEvent::HelperEnded { pid, set, status, output } => self.helper_ended(pid, set, status, &output),
             ListsEvent::Loaded => self.lists_loaded(),
+            ListsEvent::StoreListed(identifiers) => self.store_listed(identifiers),
         }
     }
 }
@@ -3363,9 +3451,11 @@ impl Browser {
         match answer {
             None => self.lists_kept("helper-crashed", format!("exit status {code:?}, signal {signal:?}")),
             Some(Outcome::Empty) => self.lists_kept("empty", "the lists gave no rules".into()),
-            Some(Outcome::TooMany(n)) => self.lists_kept("too-many", format!("{n} rules, over WebKit's {MAX_RULES}")),
+            Some(Outcome::TooMany { list, rules }) => {
+                self.lists_kept("too-many", format!("{rules} {list} rules, over WebKit's {MAX_RULES} in a list"))
+            }
             Some(Outcome::Refused(error)) => self.lists_kept("refused", error),
-            Some(Outcome::Compiled(rules)) => self.load_set(Kept { set, rules }, new),
+            Some(Outcome::Compiled { blocking, hiding }) => self.load_set(Kept { set, blocking, hiding }, new),
         }
     }
 }
@@ -3389,46 +3479,70 @@ impl Browser {
 
 ### Putting a set in force
 
-`load_set` asks WebKit to load the set the helper compiled. The browser
-doesn't wait: WebKit's answer is left in the `loaded` slot, and
-`ListsEvent::Loaded` tells the event loop it is there.
+`load_set` asks WebKit to load each list of the set the helper compiled.
+The browser doesn't wait: each of WebKit's answers is left in its slot
+(`Loads`), and once every slot holds one, `ListsEvent::Loaded` tells the
+event loop they are there. A load that can't be started ends the round as
+kept; an answer to a list it had already started then comes to a round no
+longer loading, and is dropped with its slots. In a test-hooks build,
+`load_fail_hook` can answer the second list's load itself, as a failure.
 
 ```rust
 impl Browser {
     fn load_set(&mut self, new: Kept, checks: Vec<Option<ListCheck>>) {
-        let (slot, proxy) = (self.lists.loaded.clone(), self.proxy.clone());
-        let started = wrapper::load_content_rules_later(&self.lists.dir, &set_id(new.set), move |outcome| {
-            *slot.borrow_mut() = Some(outcome);
-            let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Loaded));
-        });
-        match started {
-            Ok(()) => self.lists.stage = Stage::Loading(new, checks),
-            Err(e) => self.lists_kept("not-loaded", e),
+        let lists = new.lists();
+        let slot: Loads = Rc::new(RefCell::new(lists.iter().map(|_| None).collect()));
+        let id = set_id(new.set);
+        for (i, (kind, _)) in lists.iter().enumerate() {
+            let (answers, proxy) = (slot.clone(), self.proxy.clone());
+            let answer = move |outcome| {
+                let mut answers = answers.borrow_mut();
+                answers[i] = Some(outcome);
+                if answers.iter().all(Option::is_some) {
+                    let _ = proxy.send_event(AppEvent::Lists(ListsEvent::Loaded));
+                }
+            };
+            if i == 1 && load_fail_hook(&self.lists.dir) {
+                answer(Err("the test hook failed this list's load".into()));
+                continue;
+            }
+            let started = wrapper::load_content_rules_later(&self.lists.dir, &list_id(&id, kind), answer);
+            if let Err(e) = started {
+                return self.lists_kept("not-loaded", e);
+            }
         }
+        self.lists.stage = Stage::Loading(new, checks, slot);
     }
 }
 ```
 
-`lists_loaded` puts the loaded set in force. First its texts are kept in
+`lists_loaded` puts the loaded set in force, once every list of it has an
+answer, and only if every answer is a list: one WebKit couldn't load ends
+the round as kept, the whole set with it, so blocking from one set never
+goes with hiding from another. First its texts are kept in
 its own folder, with their checks (`keep_texts`). Then it is written to
 `installed.toml` (through a new file renamed over the old, so a crash
 leaves one or the other), and becomes the rules every content view made
 from then on takes while the browser is untrusted (`Maker::blocking`), and
 is swapped into every living untrusted view (`refresh_blocking`, D154).
-Then the set it replaced is removed from the store, with its texts, and
-the new set is logged. If `installed.toml` couldn't be written, the new
-set is still in force for this run, and the old one stays in the store,
-with its texts, for the next launch, which the file still names.
+Then every other compiled list is removed from the store (`sweep_store`),
+the set it replaced and anything else, and the old set's texts, and the
+new set is logged, with each list's rule count. If `installed.toml`
+couldn't be written, the new set is still in force for this run, and the
+store and the old set's texts are left as they are for the next launch,
+which the file still names.
 
 ```rust
 impl Browser {
     fn lists_loaded(&mut self) {
-        let Stage::Loading(new, checks) = std::mem::replace(&mut self.lists.stage, Stage::Idle) else { return };
-        let Some(outcome) = self.lists.loaded.borrow_mut().take() else {
-            return self.lists.drop_list_files();
-        };
-        let rules = match outcome {
-            Ok(rules) => rules,
+        let Stage::Loading(_, _, slot) = &self.lists.stage else { return };
+        if !slot.borrow().iter().all(Option::is_some) {
+            return;
+        }
+        let Stage::Loading(new, checks, slot) = std::mem::replace(&mut self.lists.stage, Stage::Idle) else { return };
+        let outcomes: Vec<_> = slot.borrow_mut().drain(..).flatten().collect();
+        let rules = match outcomes.into_iter().collect::<Result<Vec<_>, _>>() {
+            Ok(lists) => RuleSet(lists),
             Err(e) => return self.lists_kept("not-loaded", e),
         };
         let checks = self.lists.keep_texts(new.set, checks);
@@ -3440,11 +3554,64 @@ impl Browser {
         let old = self.lists.kept.replace(new);
         self.lists.checks = checks;
         self.refresh_blocking();
-        if let (Ok(()), Some(old)) = (saved, old) {
-            wrapper::forget_content_rules(&self.lists.dir, &set_id(old.set));
-            let _ = std::fs::remove_dir_all(lists_dir(&self.lists.dir, old.set));
+        if saved.is_ok() {
+            self.sweep_store();
+            if let Some(old) = old {
+                let _ = std::fs::remove_dir_all(lists_dir(&self.lists.dir, old.set));
+            }
         }
-        testlog::event!("blocklist-installed", { "rules": new.rules });
+        testlog::event!("blocklist-installed", { "rules": new.rules(), "lists": new.lists() });
+    }
+}
+```
+
+`sweep_store` is the store's half of a set going in force: the store is
+made to hold only the set in force, whatever the set before it was or
+what its record said. It isn't the old set's lists that are removed, but
+every compiled list of the block lists' that isn't the set in force's: so
+a record from before the split (`rules = N`, which names no list: its
+compiled list is `block-lists-N`, some 52 MB with today's lists), a list a
+refused compile left (the helper's `Refused`, below), or one a crash left
+between a compile and its record, is removed at the first set in force
+after it. The store is asked which lists it holds
+(`wrapper::content_rule_identifiers`), and its answer comes as
+`ListsEvent::StoreListed`.
+
+```rust
+impl Browser {
+    fn sweep_store(&self) {
+        let proxy = self.proxy.clone();
+        wrapper::content_rule_identifiers(&self.lists.dir, move |identifiers| {
+            let _ = proxy.send_event(AppEvent::Lists(ListsEvent::StoreListed(identifiers)));
+        });
+    }
+}
+```
+
+`store_listed` removes each list the store holds, by its identifier,
+that is a block list's (`SET_PREFIX`, `set_id`'s: on macOS the store is shared
+with the local-network guard's rules, which are never touched) and isn't
+part of the set in force. The set in force is read when the answer comes,
+not when it was asked for. If a round has started since, compiling or
+loading, the set it is making (the next number) is kept too, since the
+helper may be writing it; a round only downloading has no helper yet, and
+nothing it makes is in the store, so it is judged as idle (the removal is
+WebKit's, done before a download, a conversion and a compile could finish;
+were it not, the round's load would fail and the set in force stay).
+
+```rust
+impl Browser {
+    fn store_listed(&mut self, identifiers: Vec<String>) {
+        let Some(kept) = self.lists.kept else { return };
+        let ids = |set: u64, kinds: &[&str]| kinds.iter().map(|kind| list_id(&set_id(set), kind)).collect::<Vec<_>>();
+        let in_force: Vec<&str> = kept.lists().iter().map(|(kind, _)| *kind).collect();
+        let mut keep = ids(kept.set, &in_force);
+        if matches!(self.lists.stage, Stage::Compiling(..) | Stage::Loading(..)) {
+            keep.extend(ids(kept.set + 1, &["blocking", "hiding"]));
+        }
+        for id in identifiers.iter().filter(|id| id.starts_with(SET_PREFIX) && !keep.contains(id)) {
+            wrapper::forget_content_rules(&self.lists.dir, id);
+        }
     }
 }
 ```
@@ -3502,8 +3669,9 @@ The block lists' rules are compiled in a short-lived process of the
 browser's own program (D137): `main` hands over to `compile_helper` before
 anything else, and the helper is the browser started with `HELPER_ARG`,
 then the store's folder, the set's identifier, and the lists' files. It
-reads the lists, converts them, has WebKit compile the rules into the
-store, writes its answer on standard output as one line of JSON, and exits
+reads the lists, converts them into the set's two rule lists, has WebKit
+compile each list that has rules into the store, under the set's
+identifier and its kind (`list_id`), writes its answer on standard output as one line of JSON, and exits
 with status 0. A helper started with anything missing exits with status 2,
 and one that can't read a list with status 1, writing why on standard
 error; the browser takes either for a crash. Run without `HELPER_ARG`,
@@ -3517,28 +3685,32 @@ const HELPER_ARG: &str = "--compile-block-lists";
 
 The answer (`Outcome`) is one of:
 
-- `Compiled`: WebKit accepted the rules, this many of them, now in the
-  store under the identifier;
+- `Compiled`: WebKit accepted every list, now in the store, with each
+  one's rule count (none for a list with no rules, which isn't compiled);
 - `Empty`: the lists gave no rules, and nothing was handed to WebKit
-  (WebKit refuses an empty set, D120);
-- `TooMany`: more rules than WebKit takes in one set (`MAX_RULES`), so
-  nothing was handed to it (D145);
-- `Refused`: WebKit refused the rules, with its error.
+  (WebKit refuses an empty list, D120);
+- `TooMany`: one rule list has more rules than WebKit takes in one list
+  (`MAX_RULES`), so nothing was handed to it (D145);
+- `Refused`: WebKit refused a list, with its error. A list compiled before
+  it stays in the store under its identifier, which no record names; the
+  next round takes the same set number and so writes over it, and the next
+  set in force removes it if not (`sweep_store`).
 
 ```rust
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Outcome {
-    Compiled(usize),
+    Compiled { blocking: Option<usize>, hiding: Option<usize> },
     Empty,
-    TooMany(usize),
+    TooMany { list: String, rules: usize },
     Refused(String),
 }
 ```
 
-WebKit's limit on the rules in one set (its `maxRuleCount`); today's
-lists give 134,652 (EasyList 78,101, EasyPrivacy 56,551, with Q6's pop-up
-rules), 15,348 under it.
+WebKit's limit on the rules in one list (its `maxRuleCount`), which holds
+for each list of a set on its own. The lists of 20 Nov 2026 give 134,928
+rules: 110,337 in the blocking list, 39,663 under the limit, and 24,591 in
+the hiding list, 125,409 under it (`tests/blocklists.sh`).
 
 ```rust
 const MAX_RULES: usize = 150_000;
@@ -3570,8 +3742,9 @@ fn compile_helper() -> Option<i32> {
 }
 ```
 
-`compile_lists` converts the lists into one rule set and hands it to
-WebKit, unless it is empty or too large. The compile waits for WebKit's
+`compile_lists` converts the lists into the set's two rule lists and
+hands each that has rules to WebKit, unless both are empty or one is too
+large, checked for both before either is compiled. The compile waits for WebKit's
 answer (`wrapper::compile_content_rules`), which is all the helper is for.
 The rule count is that of the rules converted from the lists.
 
@@ -3580,31 +3753,39 @@ fn compile_lists(texts: &[String], store: &Path, identifier: &str) -> Outcome {
     crash_hook(texts);
     hang_hook(texts);
     let lists: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let rules = viewer::blocklist::convert(&lists);
-    if rules.is_empty() {
+    let converted = viewer::blocklist::convert(&lists);
+    let kinds = [("blocking", &converted.blocking), ("hiding", &converted.hiding)];
+    let kinds: Vec<_> = kinds.into_iter().filter(|(_, rules)| !rules.is_empty()).collect();
+    if kinds.is_empty() {
         return Outcome::Empty;
     }
-    if rules.len() > MAX_RULES {
-        return Outcome::TooMany(rules.len());
+    if let Some((kind, rules)) = kinds.iter().find(|(_, rules)| rules.len() > MAX_RULES) {
+        return Outcome::TooMany { list: kind.to_string(), rules: rules.len() };
     }
-    let mut json = serde_json::to_value(&rules).expect("rules serialize");
-    refuse_hook(texts, &mut json);
-    match wrapper::compile_content_rules(&json.to_string(), store, identifier) {
-        Ok(_) => Outcome::Compiled(rules.len()),
-        Err(e) => Outcome::Refused(e),
+    let mut counts = HashMap::new();
+    for (i, (kind, rules)) in kinds.iter().enumerate() {
+        let mut json = serde_json::to_value(rules).expect("rules serialize");
+        if i == 0 {
+            refuse_hook(texts, &mut json);
+        }
+        if let Err(e) = wrapper::compile_content_rules(&json.to_string(), store, &list_id(identifier, kind)) {
+            return Outcome::Refused(format!("the {kind} list: {e}"));
+        }
+        counts.insert(*kind, rules.len());
     }
+    Outcome::Compiled { blocking: counts.get("blocking").copied(), hiding: counts.get("hiding").copied() }
 }
 ```
 
 In a test-hooks build three hooks stand in for lists the tests can't
-write. With `UB_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
+write, and a fourth for a store that can't load a list. With `UB_TEST_HELPER_CRASH_ON`, a helper whose lists hold that text
 aborts (SIGABRT), as one whose compile crashed or ran out of memory would
 end. With `UB_TEST_HELPER_HANG_ON`, it never ends by itself, as one whose
 compile hangs. With `UB_TEST_RULES_REFUSE_ON`, a helper whose lists hold that
-text adds one rule WebKit can't compile to the set: a `url-filter` of
+text adds one rule WebKit can't compile to the set's first list: a `url-filter` of
 `(`, an unbalanced group, which WebKitGTK refuses with the whole set, as
 it would a hostile line the converter let through. A plain build has
-neither.
+none of them.
 
 ```rust
 fn crash_hook(texts: &[String]) {
@@ -3631,6 +3812,25 @@ fn hang_hook(texts: &[String]) {
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = texts;
+}
+```
+
+With `UB_TEST_LOAD_FAIL_ON`, the browser's load of a new set's second
+list (`load_set`) fails, without asking WebKit, when a list the round
+downloaded (in the `block-lists` folder until the set is in force) holds
+that text: as a store that compiled a set but can't load one of its lists
+would answer, so that the round's end with one list failed can be tested.
+
+```rust
+fn load_fail_hook(dir: &Path) -> bool {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(mark) = std::env::var("UB_TEST_LOAD_FAIL_ON") {
+        return !mark.is_empty()
+            && LIST_NAMES.iter().any(|name| std::fs::read_to_string(dir.join(name)).is_ok_and(|t| t.contains(&mark)));
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = dir;
+    false
 }
 ```
 

@@ -73,6 +73,7 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 (with its `place`), `build_content`, `created`, `on_click`, `guard_drags`, `take_drops`,
 `ContentRules` (with its `add_to` and `remove_from`), `OPENER_GOVERNS`, `RuleStore`, `rule_store`, `compile_content_rules`,
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
+`content_rule_identifiers`,
 `harden_content_view`,
 `on_close` and `CloseWatch`,
 `allow_full_screen`, `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
@@ -247,9 +248,12 @@ callback or a thread reports:
   been reaped, with its exit status (none if waiting for it failed) and
   what it wrote on its standard output; `set` is the number of the rule
   set it was compiling.
-- `Loaded`: WebKit has answered the browser's request to load a compiled
-  rule set from the store; the answer waits in the browser's own slot
-  for it, since a compiled filter can't be sent between threads.
+- `Loaded`: WebKit has answered the browser's requests to load each
+  compiled rule list of a set from the store; the answers wait in the
+  browser's own slots for them, since a compiled filter can't be sent
+  between threads.
+- `StoreListed`: the block lists' store has answered which compiled lists
+  it holds, by their identifiers (`content_rule_identifiers`).
 
 ```rust
 #[derive(Debug)]
@@ -257,6 +261,7 @@ pub enum ListsEvent {
     Fetched { list: usize, result: Result<Fetched, String> },
     HelperEnded { pid: u32, set: u64, status: Option<std::process::ExitStatus>, output: Vec<u8> },
     Loaded,
+    StoreListed(Vec<String>),
 }
 ```
 
