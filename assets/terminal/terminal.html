@@ -39,11 +39,16 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   term.open(document.getElementById("term"));
   const notice = document.getElementById("notice");
 
-  // A notice stays until the user's next action in this view: a click, a key
-  // (typing, or Escape to dismiss it) or a paste. No timer hides it. These
-  // are listened for in the capture phase, before the action itself runs, so
-  // a paste that is refused again shows its notice afresh. They
-  // are added before the paste handler below, which stops the event there.
+  // The one notice is for a paste larger than Rust takes (below). It stays
+  // until the user's next action in this view: a click, a key (typing, or
+  // Escape to dismiss it) or a paste. No timer hides it. These are listened
+  // for in the capture phase, before the action itself runs, so a paste
+  // that is too large again shows its notice afresh. They are added before
+  // the paste handler below, which stops the event there.
+  const showNotice = (text) => {
+    notice.textContent = text;
+    notice.hidden = false;
+  };
   const hideNotice = () => { notice.hidden = true; };
   for (const ev of ["pointerdown", "keydown", "paste"]) document.addEventListener(ev, hideNotice, true);
 
@@ -56,9 +61,14 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
   // Keystrokes go straight to the shell.
   term.onData((data) => send({ type: "input", data }));
 
-  // Pastes go to Rust, which checks them (D11, D36) and sends accepted ones
-  // to the shell itself. A paste never runs anything. Rust gives the size
-  // limit (window.ubLimits) before this page runs.
+  // Pastes go to Rust, not through xterm.js's own paste handling. Rust
+  // removes hidden and control characters, sends line breaks as carriage
+  // returns, and wraps the paste in bracketed paste's markers while the
+  // shell has the mode on (D11, D36; viewer.md, "The paste guard"). The page
+  // only says whether it is on: xterm.js tracks the shell's DECSET 2004 in
+  // term.modes, from the output written to it so far. With the mode off, a
+  // paste's lines run. Rust gives the size limit (window.ubLimits) before
+  // this page runs, and a larger paste is refused here, with a notice.
   document.addEventListener("paste", (e) => {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -66,10 +76,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
     if (!text) return;
     const max = window.ubLimits.maxPaste;
     if (new TextEncoder().encode(text).length > max) {
-      window.ub.notice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
+      showNotice("Paste refused: it is larger than " + max / (1024 * 1024) + " MB.");
       return;
     }
-    send({ type: "paste", data: text });
+    send({ type: "paste", data: text, bracketed: term.modes.bracketedPasteMode });
   }, true);
 
   // Dropped files and links are ignored (D7).
@@ -85,11 +95,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; }
       const bytes = decoder(b64);
       term.write(bytes, () => send({ type: "ack", bytes: bytes.length }));
     },
-    pasteAccepted() { term.scrollToBottom(); },
-    notice(text) {
-      notice.textContent = text;
-      notice.hidden = false;
-    },
+    pasted() { term.scrollToBottom(); },
     focus() { term.focus(); },
   };
 

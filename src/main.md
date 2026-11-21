@@ -17,7 +17,7 @@ UB-P1), the launcher New opens (D118), a view of ours from which the user
 chooses what the row becomes. The selected row's pages are placed beside
 the menu pane; every other view is moved out of sight and keeps running
 (D30). The request policy, the address display, the layout and the paste
-check are likewise decided in the UI and the viewer (`ui.md`, `viewer.md`);
+guard are likewise decided in the UI and the viewer (`ui.md`, `viewer.md`);
 this file calls them and acts on the answer.
 
 The document reads in this order:
@@ -1368,7 +1368,9 @@ impl Browser {
 A terminal's messages and its shell's output go to its session
 (`viewer::Terminal`), and the page is shown what the session returns, as
 the page's own calls (`ToPage::script`). A
-paste the session accepted or refused is logged for the tests, and so is
+paste the session wrote to the shell is logged for the tests, with how
+many bytes it wrote (markers included, so a bracketed paste shows as 12
+bytes more than its cleaned text), and so is
 the page saying it is ready (`terminal-ready`): from then on it takes
 input and draws the shell's output, and nothing else tells the tests so.
 Typed input is logged too (`terminal-input`): the page sends it once it
@@ -1392,10 +1394,8 @@ impl Browser {
         }
         let Some(Running::Terminal(t)) = self.running.get_mut(id) else { return };
         for to in t.session.message(message) {
-            match &to {
-                ToPage::PasteAccepted { bytes } => testlog::event!("paste", { "entry": id, "accepted": true, "bytes": bytes }),
-                ToPage::PasteRefused(r) => testlog::event!("paste", { "entry": id, "accepted": false, "why": r.message() }),
-                _ => {}
+            if let ToPage::Pasted { bytes } = &to {
+                testlog::event!("paste", { "entry": id, "bytes": bytes });
             }
             let _ = t.view.evaluate_script(&to.script());
         }

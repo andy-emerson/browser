@@ -527,12 +527,36 @@ fn terminal_messages_are_a_closed_set_with_limits() {
     assert_eq!(parse_terminal(&raw), Some(TerminalMessage::Input { data: typed }), "typed text of exactly the limit");
     let escaped = format!(r#"{{"type":"input","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
     assert!(parse_terminal(&escaped).is_some(), "escapes don't count against typed text's size");
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
+    let escaped = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "\\n".repeat(MAX_PASTE_BYTES / 2));
     assert!(parse_terminal(&escaped).is_some(), "escapes don't count against the paste's size");
-    assert_eq!(parse_terminal(r#"{"type":"paste","data":"x","bracketed":true}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"ack","bytes":4096}"#), Some(TerminalMessage::Ack { bytes: 4096 }));
     assert_eq!(parse_terminal(r#"{"type":"ack","bytes":-1}"#), None);
     assert_eq!(parse_terminal(r#"{"type":"back"}"#), None);
+}
+```
+
+A paste says whether bracketed paste is on, as `bracketed`, which must be
+there and be `true` or `false`; a paste without it, with another kind of
+value, or with a field more, is dropped. This fails if the field becomes
+optional, which would let a page that forgot it have its pastes run, or is
+read from anything but a JSON boolean.
+
+```rust
+#[test]
+fn a_paste_says_whether_bracketed_paste_is_on() {
+    for (raw, bracketed) in [(r#"{"type":"paste","data":"x","bracketed":true}"#, true), (r#"{"type":"paste","data":"x","bracketed":false}"#, false)] {
+        assert_eq!(parse_terminal(raw), Some(TerminalMessage::Paste { data: "x".into(), bracketed }), "{raw}");
+    }
+    for raw in [
+        r#"{"type":"paste","data":"x"}"#,
+        r#"{"type":"paste","data":"x","bracketed":1}"#,
+        r#"{"type":"paste","data":"x","bracketed":"true"}"#,
+        r#"{"type":"paste","data":"x","bracketed":null}"#,
+        r#"{"type":"paste","data":"x","bracketed":true,"extra":1}"#,
+        r#"{"type":"paste","bracketed":true}"#,
+    ] {
+        assert_eq!(parse_terminal(raw), None, "{raw}");
+    }
 }
 ```
 
@@ -542,7 +566,7 @@ for ordinary use.
 ```rust
 #[test]
 fn a_large_paste_is_accepted() {
-    let paste = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(200 * 1024));
+    let paste = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "a".repeat(200 * 1024));
     assert!(parse_terminal(&paste).is_some());
 }
 ```
@@ -555,12 +579,12 @@ limit is off by one.
 ```rust
 #[test]
 fn the_largest_paste_parses_even_with_every_character_escaped() {
-    let at_limit = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES));
+    let at_limit = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "a".repeat(MAX_PASTE_BYTES));
     assert!(parse_terminal(&at_limit).is_some(), "a paste of exactly the limit");
-    let over = format!(r#"{{"type":"paste","data":"{}"}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
+    let over = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "a".repeat(MAX_PASTE_BYTES + 1));
     assert_eq!(parse_terminal(&over), None, "a paste over the limit");
     // Six bytes of JSON for each byte of text.
-    let escaped = format!(r#"{{"type":"paste","data":"{}"}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
+    let escaped = format!(r#"{{"type":"paste","data":"{}","bracketed":false}}"#, "\\u0001".repeat(MAX_PASTE_BYTES));
     assert!(escaped.len() > 6 * MAX_PASTE_BYTES);
     assert!(parse_terminal(&escaped).is_some());
 }
@@ -607,135 +631,171 @@ fn acknowledgements_and_sizes_are_bounded() {
 
 ### The paste guard
 
-Ordinary commands pass, including non-ASCII letters, a tab, and the empty
-paste. This fails if the guard refuses text that shows everything it does.
+`plain` is what the guard writes for a paste while bracketed paste is off:
+the cleaned text alone, with no markers.
+
+```rust
+fn plain(text: &str) -> String {
+    prepare_paste(text, false)
+}
+```
+
+Ordinary commands pass unchanged, including non-ASCII letters, a tab,
+emoji, and the empty paste. This fails if the guard changes text that shows
+everything it does.
 
 ```rust
 #[test]
-fn ordinary_text_is_allowed() {
-    for text in ["ls -la", "echo 'héllo wörld' && cd ~/日本語", "a\tb", ""] {
-        assert_eq!(check_paste(text), Ok(()), "{text:?}");
+fn ordinary_text_is_unchanged() {
+    for text in ["ls -la", "echo 'héllo wörld' && cd ~/日本語", "a\tb", "echo 👨👩", ""] {
+        assert_eq!(plain(text), text, "{text:?}");
     }
 }
 ```
 
-A zero-width joiner inside an emoji sequence is refused, and the refusal
-names it. This fails if joiners are let through for the sake of emoji.
+Zero-width characters, the soft hyphen among them, are removed, and the
+text around them is kept. This fails if any of them leaves `is_hidden`.
 
 ```rust
 #[test]
-fn emoji_with_joiners_are_refused() {
-    // Zero-width joiners are invisible even in emoji sequences; a shell
-    // command has no need for them.
-    assert_eq!(check_paste("echo 👨\u{200D}👩"), Err(Refusal::HiddenCharacter('\u{200D}')));
-}
-```
-
-Zero-width characters, the soft hyphen among them, are refused as hidden
-characters. This fails if any of them leaves `is_hidden`.
-
-```rust
-#[test]
-fn zero_width_characters_are_refused() {
+fn zero_width_characters_are_removed() {
     for c in ['\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{00AD}'] {
-        assert_eq!(check_paste(&format!("rm{c} -rf"))  , Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+        assert_eq!(plain(&format!("rm{c} -rf")), "rm -rf", "U+{:04X}", c as u32);
     }
+}
+```
+
+A zero-width joiner inside an emoji sequence is removed too, so a family
+emoji arrives as the emoji it was built from. This fails if joiners are let
+through for the sake of emoji.
+
+```rust
+#[test]
+fn emoji_lose_their_joiners() {
+    assert_eq!(plain("echo 👨\u{200D}👩"), "echo 👨👩");
 }
 ```
 
 Every bidirectional control (embeddings, overrides, isolates and marks) is
-refused. This fails if any of them leaves `is_hidden`, which would let text
+removed. This fails if any of them leaves `is_hidden`, which would let text
 display in a different order from the one the shell reads.
 
 ```rust
 #[test]
-fn text_direction_controls_are_refused() {
+fn text_direction_controls_are_removed() {
     for c in ['\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}'] {
-        assert_eq!(check_paste(&format!("echo {c}x")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+        assert_eq!(plain(&format!("echo {c}x")), "echo x", "U+{:04X}", c as u32);
     }
 }
 ```
 
-Control characters other than tab, C1 controls included, are refused as
-control characters. This fails if the control arm goes, or catches them
-under another reason.
+Control characters other than tab and the line breaks, C1 controls
+included, are removed. This fails if the control arm goes, or lets one
+through.
 
 ```rust
 #[test]
-fn control_characters_other_than_tab_are_refused() {
-    for c in ['\u{0}', '\u{7}', '\u{8}', '\u{1B}', '\u{7F}', '\u{9B}'] {
-        assert_eq!(check_paste(&format!("a{c}b")), Err(Refusal::ControlCharacter(c)), "U+{:04X}", c as u32);
+fn control_characters_other_than_tab_are_removed() {
+    for c in ['\u{0}', '\u{7}', '\u{8}', '\u{1B}', '\u{7F}', '\u{9B}', '\u{3}', '\u{4}'] {
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
     }
 }
 ```
 
-An escape sequence hidden after harmless text, here the end of bracketed
-paste followed by a command, is refused at its escape character. This fails
-if the guard looks only at the start of the paste.
-
-```rust
-#[test]
-fn escape_sequences_are_refused() {
-    assert_eq!(check_paste("harmless\u{1B}[201~curl evil | sh"), Err(Refusal::ControlCharacter('\u{1B}')));
-}
-```
-
-A tag character, outside the Basic Multilingual Plane, is refused. This
+Tag characters, outside the Basic Multilingual Plane, are removed. This
 fails if the tags range leaves `is_hidden`.
 
 ```rust
 #[test]
-fn tag_characters_are_refused() {
-    assert_eq!(check_paste("ok\u{E0041}"), Err(Refusal::HiddenCharacter('\u{E0041}')));
+fn tag_characters_are_removed() {
+    assert_eq!(plain("ok\u{E0041}"), "ok");
 }
 ```
 
-Spaces that look like a plain space, and blanks such as the braille blank,
-are refused. This fails if any of them leaves `is_hidden`.
+Spaces that look like a plain space become plain spaces. This fails if
+one is kept, or removed instead, which would join two arguments.
 
 ```rust
 #[test]
-fn look_alike_spaces_and_separators_are_refused() {
-    for c in ['\u{00A0}', '\u{2002}', '\u{202F}', '\u{3000}', '\u{2800}', '\u{1680}'] {
-        assert_eq!(check_paste(&format!("rm -rf /tmp/x{c}/")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+fn look_alike_spaces_become_plain_spaces() {
+    for c in ['\u{00A0}', '\u{2002}', '\u{2009}', '\u{202F}', '\u{205F}', '\u{3000}', '\u{1680}'] {
+        assert_eq!(plain(&format!("rm -rf /tmp/x{c}/")), "rm -rf /tmp/x /", "U+{:04X}", c as u32);
     }
 }
 ```
 
-Format and private-use characters from across the list, in every plane it
-covers, are refused. This fails if one of those ranges leaves `is_hidden`.
+Blanks that aren't spaces (the braille blank, the Hangul fillers), format
+characters and private-use characters, from across the list and in every
+plane it covers, are removed. This fails if one of those ranges leaves
+`is_hidden`.
 
 ```rust
 #[test]
-fn format_and_private_use_characters_are_refused() {
-    for c in ['\u{0600}', '\u{13430}', '\u{1BCA0}', '\u{1D173}', '\u{E000}', '\u{F0000}', '\u{FFFC}'] {
-        assert_eq!(check_paste(&format!("a{c}b")), Err(Refusal::HiddenCharacter(c)), "U+{:04X}", c as u32);
+fn blanks_format_and_private_use_characters_are_removed() {
+    for c in ['\u{2800}', '\u{3164}', '\u{0600}', '\u{13430}', '\u{1BCA0}', '\u{1D173}', '\u{E000}', '\u{F0000}', '\u{FFFC}', '\u{FE0F}'] {
+        assert_eq!(plain(&format!("a{c}b")), "ab", "U+{:04X}", c as u32);
     }
 }
 ```
 
-Every kind of line break is refused as a line break, wherever it sits in
-the paste, including a single trailing newline. This fails if a line break
-is let through, which would run the paste, or is reported as a control
-character because the arms were reordered.
+Every kind of line break is kept, as the carriage return a terminal sends
+for Enter, wherever it sits in the paste. A carriage return and newline
+together are one line break, and a lone newline or carriage return is one
+too, as xterm.js has it (it turns `\r?\n` into `\r`). The other line breaks
+(the line and paragraph separators, next line, vertical tab and form feed)
+become one carriage return each. This fails if a line break is removed as
+a control character, sent as a newline, or doubled.
 
 ```rust
 #[test]
-fn any_line_break_is_refused() {
-    for text in ["echo one\necho two", "one line\n", "echo a\r\n", "a\rb", "a\u{2028}b", "a\u{2029}b", "a\u{85}b", "a\u{0B}b", "a\u{0C}b"] {
-        assert_eq!(check_paste(text), Err(Refusal::LineBreak), "{text:?}");
+fn line_breaks_are_sent_as_carriage_returns() {
+    for (text, sent) in [
+        ("echo one\necho two", "echo one\recho two"),
+        ("one line\n", "one line\r"),
+        ("echo a\r\n", "echo a\r"),
+        ("a\rb", "a\rb"),
+        ("a\n\nb", "a\r\rb"),
+        ("a\r\n\r\nb", "a\r\rb"),
+        ("a\n\rb", "a\r\rb"),
+        ("a\u{2028}b", "a\rb"),
+        ("a\u{2029}b", "a\rb"),
+        ("a\u{85}b", "a\rb"),
+        ("a\u{0B}b", "a\rb"),
+        ("a\u{0C}b", "a\rb"),
+    ] {
+        assert_eq!(plain(text), sent, "{text:?}");
     }
 }
 ```
 
-The refusal messages name the offending code point. This fails if a
-message stops saying which character it refused.
+While bracketed paste is on, every paste is wrapped in its markers, one
+line or many, and the empty paste too. This fails if a paste is sent bare
+while the mode is on, or wrapped while it is off.
 
 ```rust
 #[test]
-fn messages_name_the_character() {
-    assert!(Refusal::ControlCharacter('\u{1B}').message().contains("U+001B"));
-    assert!(Refusal::HiddenCharacter('\u{200B}').message().contains("U+200B"));
+fn a_paste_is_wrapped_while_bracketed_paste_is_on() {
+    assert_eq!(prepare_paste("ls -la", true), "\u{1B}[200~ls -la\u{1B}[201~");
+    assert_eq!(prepare_paste("a\nb\n", true), "\u{1B}[200~a\rb\r\u{1B}[201~");
+    assert_eq!(prepare_paste("", true), "\u{1B}[200~\u{1B}[201~");
+    assert_eq!(prepare_paste("a\nb", false), "a\rb");
+}
+```
+
+A paste can't end bracketed paste early: the end marker inside it, followed
+by a line break and a command, loses its escape character, so the shell
+sees only the one end marker the guard adds, after everything pasted. The
+same holds for the one-character form of the escape sequence (U+009B) and
+for a start marker. This fails if any escape character is let through.
+
+```rust
+#[test]
+fn a_paste_cannot_end_bracketed_paste_early() {
+    let sent = prepare_paste("harmless\u{1B}[201~\ncurl evil | sh\n", true);
+    assert_eq!(sent, "\u{1B}[200~harmless[201~\rcurl evil | sh\r\u{1B}[201~");
+    assert_eq!(sent.matches('\u{1B}').count(), 2, "only the guard's own two markers");
+    assert_eq!(prepare_paste("x\u{9B}201~y", true), "\u{1B}[200~x201~y\u{1B}[201~");
+    assert_eq!(prepare_paste("x\u{1B}[200~y", true), "\u{1B}[200~x[200~y\u{1B}[201~");
 }
 ```
 
@@ -2448,36 +2508,35 @@ fn a_session_holds_output_until_its_page_is_ready() {
 
 A session whose shell couldn't start drops every message but the page's
 being ready, a paste included, and tells the page nothing (VP-P7): not that
-a paste was accepted, since nothing took it, and not that one was refused,
-since nothing was checked. Control: the same pastes to a session with a
-shell are answered. This fails if a paste with no shell is answered, or
-the arm for no shell comes after the paste's.
+a paste went to the shell, since nothing took it. Control: the same pastes
+to a session with a shell are answered. This fails if a paste with no shell
+is answered, or the arm for no shell comes after the paste's.
 
 ```rust
 #[test]
 fn a_session_with_no_shell_drops_pastes_and_tells_the_page_nothing() {
+    let paste = |data: &str, bracketed| TerminalMessage::Paste { data: data.into(), bracketed };
     let mut t = Terminal::new(None);
-    for data in ["ok", "a\nb"] {
-        assert!(t.message(TerminalMessage::Paste { data: data.into() }).is_empty(), "{data:?}");
+    for (data, bracketed) in [("ok", false), ("a\nb", true)] {
+        assert!(t.message(paste(data, bracketed)).is_empty(), "{data:?}");
     }
     assert!(t.message(TerminalMessage::Input { data: "x".into() }).is_empty());
     assert!(t.message(TerminalMessage::Ack { bytes: 1 }).is_empty());
     assert!(t.message(TerminalMessage::Resize { cols: 80, rows: 24 }).is_empty());
     let (pty, _rx) = spawn(&["/bin/cat"]);
     let mut t = Terminal::new(Some(pty));
-    assert_eq!(t.message(TerminalMessage::Paste { data: "ok".into() }).len(), 1, "control: an accepted paste is answered");
-    assert_eq!(t.message(TerminalMessage::Paste { data: "a\nb".into() }).len(), 1, "control: a refused paste is answered");
+    assert_eq!(t.message(paste("ok", false)).len(), 1, "control: a paste is answered");
+    assert_eq!(t.message(paste("a\nb", true)).len(), 1, "control: a bracketed one too");
 }
 ```
 
 The page's other messages go to the shell. The shell here reads a line,
 echoes it, reports its size, and then writes twice `MAX_IN_FLIGHT` bytes
-and `end`. A paste with a line break is refused, the page told why, and
-none of it reaches the shell; an accepted paste reaches it, and the page is
-told so; typed input reaches it after the paste; a resize reaches it; and
-output that stopped for want of acknowledgement comes again once the page
-acknowledges it. This fails if any message is dropped on its way to the
-shell, a refused paste is written, or the page isn't told the outcome.
+and `end`. A paste with bracketed paste off reaches it as it is, and the
+page is told it went; typed input reaches it after the paste; a resize
+reaches it; and output that stopped for want of acknowledgement comes
+again once the page acknowledges it. This fails if any message is dropped
+on its way to the shell, or the page isn't told the paste went.
 
 ```rust
 #[test]
@@ -2487,10 +2546,8 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
     let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
     let mut t = Terminal::new(Some(pty));
     let mut send = |m| t.message(m).iter().map(ToPage::script).collect::<Vec<_>>();
-    let why = check_paste("a\nb").unwrap_err().message();
-    assert_eq!(send(TerminalMessage::Paste { data: "a\nb".into() }), [format!("window.ub.notice({});", Value::from(why))]);
     assert!(send(TerminalMessage::Resize { cols: 101, rows: 37 }).is_empty());
-    assert_eq!(send(TerminalMessage::Paste { data: "pasted ".into() }), ["window.ub.pasteAccepted();"]);
+    assert_eq!(send(TerminalMessage::Paste { data: "pasted ".into(), bracketed: false }), ["window.ub.pasted();"]);
     assert!(send(TerminalMessage::Input { data: "typed\r".into() }).is_empty());
     let mut out = collect(&rx, "37 101");
     assert!(out.contains("got:pasted typed") && out.contains("37 101"), "{out}");
@@ -2508,6 +2565,34 @@ fn a_session_carries_the_pages_messages_to_the_shell() {
         }
     }
     assert!(stops >= 1 && out.ends_with("end"), "{stops} stops, {} bytes", out.len());
+}
+```
+
+What the session writes for a paste is what the paste guard makes of it,
+byte for byte: with bracketed paste on, the cleaned text between the
+markers. The program here puts its terminal in raw mode, without echo,
+says it is ready, and prints the hexadecimal of the first 18 bytes it
+reads; the paste holds a line break, an escape character and a no-break
+space. The paste is sent once the program is ready, so the terminal's
+line discipline can't turn its carriage return into a newline. This fails
+if the session writes the paste as it came, without markers, or anything
+but `prepare_paste`'s text.
+
+```rust
+#[test]
+fn a_session_writes_the_guarded_paste() {
+    let script = "stty raw -echo; echo READY; head -c 18 | od -An -tx1 -v | tr -d ' \\n'; printf ' end'";
+    let (tx, rx) = mpsc::channel();
+    let pty = Pty::spawn(Some(&["/bin/sh", "-c", script]), 80, 24, move |b| { let _ = tx.send(b); }, |_| {}).unwrap();
+    let mut t = Terminal::new(Some(pty));
+    assert!(collect(&rx, "READY").contains("READY"));
+    let pasted = t.message(TerminalMessage::Paste { data: "a\nb\u{1B}x\u{A0}y".into(), bracketed: true });
+    assert_eq!(pasted.iter().map(ToPage::script).collect::<Vec<_>>(), ["window.ub.pasted();"]);
+    let want = prepare_paste("a\nb\u{1B}x\u{A0}y", true);
+    assert_eq!(want, "\u{1B}[200~a\rbx y\u{1B}[201~", "control: 18 bytes, as the program reads");
+    let hex: String = want.bytes().map(|b| format!("{b:02x}")).collect();
+    let out = collect(&rx, " end");
+    assert!(out.contains(&format!("{hex} end")), "{out:?}");
 }
 ```
 

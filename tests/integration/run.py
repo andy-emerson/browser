@@ -3907,140 +3907,215 @@ def scenario_address_after_last_terminal():
 
 
 def scenario_paste():
-    """D11, D36: a paste never runs anything; pastes with line breaks or
-    hidden or control characters are refused; one line reaches the prompt."""
+    """D11, D36 (as the Human changed them, 2026-11-20): every paste goes
+    through. While the shell has bracketed paste on, a paste is wrapped in
+    its markers and waits at the prompt until Enter, one line or many; with
+    it off, a paste's lines run. An escape sequence in a paste can't end
+    the bracket early. zsh takes a large bracketed paste as one block. The
+    guard's character classes are its unit tests (viewer.tests.md)."""
     def prompt(st):
         # The shell's prompt on its terminal's screen: it is reading.
         return new_terminal(st) and screen_until(st, lambda t: t.strip(), "the shell's prompt")
 
+    def cleaned(text):
+        # What the guard sends for these texts: ASCII, with \n as \r.
+        return len(text.replace("\n", "\r").encode())
+
+    def pasted(st, text, after):
+        # The paste's log event: how many bytes went to the shell.
+        e = logged(lambda e: e["event"] == "paste", "the paste to reach the guard", after=after)
+        return e and e["detail"].get("bytes")
+
     PASTE_WINDOW = 1.0
+    ONE = "echo pasted-$((1+1))"
+    TWO = "echo one-$((5+5))\necho two-$((1+1))"
+    OFF = {"bash": "bind 'set enable-bracketed-paste off'", "zsh": "unset zle_bracketed_paste"}
     for name, shell in [("bash", BASH), ("zsh", ZSH)]:
+        # With the mode on (both shells' default): a one-line paste, then a
+        # two-line one. Each: the paste once the shell's prompt shows;
+        # "before" read once the pasted text shows and 1 s has passed since
+        # the paste; Enter; "after" read once its output shows.
         seen = {}
 
-        def one_line(st):
-            # The paste once the shell's prompt shows; "before" read once the
-            # pasted line shows and 1 s has passed since the paste; Enter;
-            # "after" read once its output shows.
+        def mode_on(st):
             if not prompt(st):
                 return
-            t = st.send("paste", "echo pasted-$((1+1))")
-            logged(lambda e: e["event"] == "paste", "the paste to reach the guard", after=t)
-            if screen_until(st, lambda t: "echo pasted-$((1+1))" in t, "the pasted line"):
+            t = st.send("paste", ONE)
+            seen["one bytes"] = pasted(st, ONE, t)
+            if screen_until(st, lambda t: ONE in t, "the pasted line"):
                 # A paste that ran wrongly prints its output some time after
                 # its line is drawn: the screen is read 1 s after the paste
                 # (54ff932: paste at 2 s, screen at 3 s).
-                seen["before"] = screen_after(st, t, PASTE_WINDOW, "before Enter")
+                seen["one before"] = screen_after(st, t, PASTE_WINDOW, "before Enter")
             st.send("type", "\r")
-            seen["after"] = screen_until(st, lambda t: "pasted-2" in t.replace("echo pasted-$((1+1))", ""),
-                                         "the command's output")
-        log = steps_run(None, one_line, extra={"UB_TEST_SHELL": shell})
-        before, after = seen.get("before") or "", seen.get("after") or ""
-        check(f"{name}: a one-line paste reaches the prompt", "echo pasted-$((1+1))" in before, before)
-        check(f"{name}: it doesn't run before Enter", "pasted-2" not in before.replace("echo pasted-$((1+1))", ""), before)
-        check(f"{name}: it runs after Enter", "pasted-2" in after.replace("echo pasted-$((1+1))", ""), after)
+            seen["one after"] = screen_until(st, lambda t: "pasted-2" in t.replace(ONE, ""), "the command's output")
+            # The next prompt: the shell has turned the mode on again.
+            screen_until(st, lambda t: re.search(r"pasted-2\n.*\S", t), "the prompt after it")
+            t = st.send("paste", TWO)
+            seen["two bytes"] = pasted(st, TWO, t)
+            if screen_until(st, lambda t: "echo two-$((1+1))" in t, "the pasted lines"):
+                seen["two before"] = screen_after(st, t, PASTE_WINDOW, "before Enter")
+            st.send("type", "\r")
+            seen["two after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both commands' output")
+        steps_run(None, mode_on, extra={"UB_TEST_SHELL": shell})
+        g = lambda k: seen.get(k) or ""
+        check(f"{name}, mode on: the one-line paste went bracketed (its markers' 12 bytes more)",
+              seen.get("one bytes") == cleaned(ONE) + 12, (seen.get("one bytes"), cleaned(ONE)))
+        check(f"{name}, mode on: a one-line paste reaches the prompt", ONE in g("one before"), g("one before"))
+        check(f"{name}, mode on: it doesn't run before Enter", "pasted-2" not in g("one before").replace(ONE, ""),
+              g("one before"))
+        check(f"{name}, mode on: it runs after Enter", "pasted-2" in g("one after").replace(ONE, ""), g("one after"))
+        check(f"{name}, mode on: the two-line paste went bracketed",
+              seen.get("two bytes") == cleaned(TWO) + 12, (seen.get("two bytes"), cleaned(TWO)))
+        check(f"{name}, mode on: a two-line paste reaches the prompt, both lines",
+              "echo one-$((5+5))" in g("two before") and "echo two-$((1+1))" in g("two before"), g("two before")[-300:])
+        check(f"{name}, mode on: neither line runs before Enter",
+              "one-10" not in g("two before") and "two-2" not in g("two before"), g("two before")[-300:])
+        check(f"{name}, mode on: both run after Enter", "one-10" in g("two after") and "two-2" in g("two after"),
+              g("two after")[-300:])
 
-    # Each kind of refused text is the paste guard's unit tests (viewer.tests.md);
-    # end to end, a line break and an escape sequence.
-    for label, text in [("escape sequence", "x\u001b[201~echo PWNED"), ("line break", "echo one-$((5+5))\necho two")]:
-        # After the paste, Enter and a marker command are typed: the marker
-        # shows the shell was alive and reading, so an empty screen can't
-        # pass for a refused paste, and Enter would run anything that got in.
+        # With the mode off (typed first, with a marker command whose
+        # output shows it ran: the shell turns the mode off as it takes
+        # the line, before the output): the paste's lines run with no
+        # Enter. The first line ends in a line break, so its output shows.
         seen = {}
 
-        def refused(st):
+        def mode_off(st):
             if not prompt(st):
                 return
-            t = st.send("paste", text)
-            logged(lambda e: e["event"] == "paste", "the paste to reach the guard", after=t)
-            st.send("type", "\r")
-            st.send("type", "echo alive-$((3+4))\r")
-            if screen_until(st, lambda t: "alive-7" in t.replace("echo alive-$((3+4))", ""), "the marker"):
-                # Nothing of it may show: the screen checked is read 2.3 s
-                # after the paste (54ff932: paste at 2 s, screen at 4.3 s).
-                seen["last"] = screen_after(st, t, 2.3, "after the marker")
-        log = steps_run(None, refused, extra={"UB_TEST_SHELL": BASH})
-        ev = events(log)
-        pastes = [e["detail"] for e in ev if e["event"] == "paste"]
-        last = seen.get("last") or ""
-        check(f"a paste with a {label} is refused", pastes and pastes[0]["accepted"] is False, pastes)
-        check(f"the shell was alive and reading after it ({label})", "alive-7" in last, last[-300:])
-        rest = last.replace("echo alive-$((3+4))", "")
-        check(f"nothing of it reaches the shell ({label})",
-              "echo" not in rest and "PWNED" not in rest and "one-10" not in rest, last[-300:])
+            st.send("type", f"{OFF[name]}; echo off-$((4+4))\r")
+            if not screen_until(st, lambda t: re.search(r"off-8\n.*\S", t), "the mode turned off, and a prompt"):
+                return
+            t = st.send("paste", TWO)
+            seen["bytes"] = pasted(st, TWO, t)
+            seen["ran"] = screen_until(st, lambda t: "one-10" in t, "the first line's output, with no Enter")
+        steps_run(None, mode_off, extra={"UB_TEST_SHELL": shell})
+        check(f"{name}, mode off: the paste went bare (no markers)", seen.get("bytes") == cleaned(TWO),
+              (seen.get("bytes"), cleaned(TWO)))
+        check(f"{name}, mode off: a two-line paste's first line runs with no Enter", "one-10" in (seen.get("ran") or ""),
+              (seen.get("ran") or "")[-300:])
 
-    # A real paste from the system clipboard (seeded by xclip, pasted with the
-    # paste key in the terminal) takes the same guarded route: a two-line
-    # text is refused and runs nothing, and, as the control, a one-line text
-    # reaches the prompt. Enter is typed after each.
+    # An attempt to end the bracket early, with the mode on: the end
+    # marker, a line break and a command. The guard removes the escape
+    # character, so the shell sees the text up to its own end marker, and
+    # the command waits at the prompt with the rest: it doesn't run. No
+    # Enter is typed; the screen is read 2.3 s after the paste (54ff932:
+    # paste at 2 s, screen at 4.3 s).
+    attack = "harmless\u001b[201~\necho PWNED-$((2+2))\n"
+    seen = {}
+
+    def early_end(st):
+        if not prompt(st):
+            return
+        t = st.send("paste", attack)
+        seen["bytes"] = pasted(st, attack, t)
+        if screen_until(st, lambda t: "echo PWNED-$((2+2))" in t, "the pasted text"):
+            seen["last"] = screen_after(st, t, 2.3, "after the paste")
+    steps_run(None, early_end, extra={"UB_TEST_SHELL": BASH})
+    last = seen.get("last") or ""
+    check("an early end marker: the paste went with the guard's markers, its own escape removed",
+          seen.get("bytes") == cleaned(attack) - 1 + 12, (seen.get("bytes"), cleaned(attack)))
+    check("an early end marker: the text shows at the prompt, without its escape character",
+          "harmless[201~" in last and "echo PWNED-$((2+2))" in last, last[-300:])
+    check("an early end marker: nothing of it runs", "PWNED-4" not in last, last[-300:])
+
+    # zsh with bracketed paste takes a large paste as one block: its
+    # bracketed-paste widget runs once, with the whole text, and the
+    # self-insert widget, which a paste read one keystroke at a time runs
+    # for each character, doesn't run for it. Both widgets are wrapped to
+    # count (typed first, with a marker); the paste once the prompt after
+    # the marker shows; then Ctrl-U clears the line and the counts are
+    # printed. The typed echo line runs self-insert for each of its own
+    # characters, fewer than 100.
+    big = "x" * 20000
+    seen = {}
+
+    def zsh_block(st):
+        if not prompt(st):
+            return
+        st.send("type", "n=0 s=0; bp() { (( n++ )); zle .bracketed-paste; len=$#BUFFER }; "
+                        "si() { (( s++ )); zle .self-insert }; zle -N bracketed-paste bp; zle -N self-insert si; "
+                        "echo defs-$((6+6))\r")
+        if not screen_until(st, lambda t: re.search(r"defs-12\n.*\S", t), "the widgets defined, and a prompt"):
+            return
+        t = st.send("paste", big)
+        seen["bytes"] = pasted(st, big, t)
+        st.send("type", "\u0015echo BP-$n SI-$s LEN-$len\r")
+        seen["sc"] = screen_until(st, lambda t: re.search(r"BP-\d+ SI-\d+ LEN-\d*", t), "the counts")
+    steps_run(None, zsh_block, extra={"UB_TEST_SHELL": ZSH})
+    m = re.search(r"BP-(\d+) SI-(\d+) LEN-(\d*)", seen.get("sc") or "")
+    check("zsh: control: the large paste went bracketed", seen.get("bytes") == len(big) + 12, seen.get("bytes"))
+    check("zsh with bracketed paste takes a 20,000-character paste as one block: bracketed-paste once, with all of it",
+          m is not None and m.group(1) == "1" and m.group(3) == str(len(big)), m and m.groups())
+    check("zsh: ... and not one keystroke at a time (self-insert ran only for the typed echo line)",
+          m is not None and int(m.group(2)) < 100, m and m.groups())
+
+    # A real paste from the system clipboard (seeded by xclip, pasted with
+    # the paste key in the terminal) takes the same guarded route: a
+    # two-line text waits at bash's prompt, and runs, both lines, after
+    # Enter.
     clip = Clipboard()
     seeded = {}
     seen = {}
 
-    def real_pastes(st):
-        # Each paste once the terminal is ready and the click has focused
-        # it; the next text is seeded once the guard has had the last (the
-        # browser has read the clipboard). Enter reaches the shell after the
-        # paste, in order, through the same terminal page. The screen is
-        # read last, until the accepted paste's output shows.
+    def real_paste(st):
+        # The paste once the terminal is ready and the click has focused it;
+        # "before" read 1 s after the paste key, once the second line shows;
+        # Enter; "after" read until both lines' output shows.
         wid = window_id()
         if not (wid and prompt(st)):
             return
-        pasted = {}
-        for label, text in [("two lines", "echo one-$((5+5))\necho two"), ("one line", "echo real-$((2+3))")]:
-            seeded[label] = clip.seed(text)
-            t = pasted[label] = time.time()
-            xdo("mousemove", "--window", wid, "600", "400", "click", "1")
-            if not logged(is_event("focus", page="e1"), "the click to focus the terminal", after=t):
-                return
-            pasted[label] = time.time()
-            xdo("key", "ctrl+shift+v")
-            logged(lambda e: e["event"] == "paste", f"the {label} paste to reach the guard", after=t)
-            xdo("type", "--delay", "20", "\n")  # --delay: input pacing, not a wait
-        if screen_until(st, lambda t: "real-5" in t.replace("echo real-$((2+3))", ""),
-                        "the accepted paste's output"):
-            # The refused one must run nothing: the screen checked is read
-            # 5.7 s after its paste key (54ff932: pressed at 2.3 s or later,
-            # screen at 8 s).
-            seen["last"] = screen_after(st, pasted["two lines"], 5.7, "after both pastes")
+        seeded["two lines"] = clip.seed(TWO)
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "400", "click", "1")
+        if not logged(is_event("focus", page="e1"), "the click to focus the terminal", after=t):
+            return
+        t = time.time()
+        xdo("key", "ctrl+shift+v")
+        seen["bytes"] = pasted(st, TWO, t)
+        if screen_until(st, lambda t: "echo two-$((1+1))" in t, "the pasted lines"):
+            seen["before"] = screen_after(st, t, PASTE_WINDOW, "before Enter")
+        xdo("type", "--delay", "20", "\n")  # --delay: input pacing, not a wait
+        seen["after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both commands' output")
     try:
-        log = steps_run(None, real_pastes, extra={"UB_TEST_SHELL": BASH})
+        steps_run(None, real_paste, extra={"UB_TEST_SHELL": BASH})
     finally:
         clip.stop()
-    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
-    last = seen.get("last") or ""
-    check("real paste: control: the clipboard was seeded with each text", seeded == {"two lines": True, "one line": True},
-          seeded)
-    check("a real paste from the system clipboard reaches the terminal's guard: the two-line one refused, "
-          "the one-line one accepted", [p["accepted"] for p in pastes] == [False, True], pastes)
-    check("the refused real paste runs nothing, and the accepted one runs after Enter",
-          "one-10" not in last and "echo two" not in last and "real-5" in
-          last.replace("echo real-$((2+3))", ""), last[-300:])
+    before, after = seen.get("before") or "", seen.get("after") or ""
+    check("real paste: control: the clipboard was seeded with the text", seeded == {"two lines": True}, seeded)
+    check("a real paste from the system clipboard reaches the terminal's guard, and goes bracketed",
+          seen.get("bytes") == cleaned(TWO) + 12, seen.get("bytes"))
+    check("the real two-line paste waits at the prompt: neither line runs before Enter",
+          "echo two-$((1+1))" in before and "one-10" not in before and "two-2" not in before, before[-300:])
+    check("the real two-line paste runs, both lines, after Enter", "one-10" in after and "two-2" in after,
+          after[-300:])
 
-    # A large paste reaches the shell whole (it is bigger than one keystroke
-    # message may be), byte for byte: the program reports the SHA-256 of what
-    # it read, so a tab (the one control character a paste may hold) or a
-    # non-ASCII character changed on the way fails, even at the same length.
+    # A large paste reaches the program whole (it is bigger than one
+    # keystroke message may be), byte for byte: the program reports the
+    # SHA-256 of what it read, so a tab (kept by the guard) or a non-ASCII
+    # character changed on the way fails, even at the same length. The
+    # program never turns bracketed paste on, so the paste goes bare.
     import hashlib
     big = "#\tcafé\t" + "x" * (100 * 1024) + "\tend"
     want = big.encode()
-    # The program counts what it reads until a Ctrl-D (EOT, which a paste
-    # can't hold), typed after the paste: it reaches the shell after the
-    # paste, in order, so the count ends with the paste, however it is cut up.
-    # The paste once the program says it is reading (raw).
+    # The program counts what it reads until a Ctrl-D (EOT, which the guard
+    # removes from a paste), typed after the paste: it reaches the shell
+    # after the paste, in order, so the count ends with the paste, however
+    # it is cut up. The paste once the program says it is reading (raw).
     seen = {}
 
     def big_paste(st):
         if not (new_terminal(st) and screen_until(st, lambda t: "READY" in t, "the program to read")):
             return
         t = st.send("paste", big)
-        logged(lambda e: e["event"] == "paste", "the paste to reach the guard", after=t)
+        seen["bytes"] = pasted(st, big, t)
         st.send("type", "\u0004")
         seen["sc"] = screen_until(st, lambda t: "GOT " in t, "the program's count")
-    log = steps_run(None, big_paste, extra={
+    steps_run(None, big_paste, extra={
         "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}"})
     sc = [seen["sc"]] if seen.get("sc") else []
-    pastes = [e["detail"] for e in events(log) if e["event"] == "paste"]
-    check("a 100 KB paste is accepted", pastes and pastes[0]["accepted"] is True, pastes)
+    check("a 100 KB paste goes to a program without bracketed paste bare, all of it",
+          seen.get("bytes") == len(want), (seen.get("bytes"), len(want)))
     check("and reaches the program whole, byte for byte (tabs included)",
           sc and f"GOT {len(want)} {hashlib.sha256(want).hexdigest()}" in sc[-1], sc[-1][-200:] if sc else sc)
 
@@ -4587,6 +4662,9 @@ BAR_NOTICE_POINT = (1166, 22)
 # start 53 px higher.
 PANE_FIRST_ENTRY = ("100", "72")
 TERMINAL_NOTICE_POINT = (1184, 784)
+# The terminal page's test hook (assets/terminal/test-hooks.js) reports its
+# notice coming on screen as {"type":"test-notice"}, logged as ipc-dropped.
+TERMINAL_NOTICE_LEN = len('{"type":"test-notice"}')
 TERMINAL_AREA = (0, 44, 1200, 756)  # on the screen: the window is at 0, 0
 
 
@@ -4645,11 +4723,16 @@ def scenario_notices():
         if logged(is_event("terminal-input", entry="e1"), "the terminal to handle the key", after=t):
             drawn_after(TERMINAL_AREA, "the terminal drawn after the key")
 
+    # The terminal's one notice is the page's own, for a paste larger than
+    # Rust takes (1 MiB, viewer::MAX_PASTE_BYTES): every other paste goes
+    # through (D36 as changed 2026-11-20). The page's test hook reports the
+    # notice coming on screen as a dropped message (TERMINAL_NOTICE_LEN).
     term = notice_pixel_run(
-        "terminal", TERMINAL_NOTICE_POINT, ("paste", "echo one\necho two"),
-        lambda e: e["event"] == "paste" and e["detail"]["accepted"] is False,
+        "terminal", TERMINAL_NOTICE_POINT, ("paste", "x" * (1024 * 1024 + 1)),
+        lambda e: (e["event"] == "ipc-dropped" and e["detail"]["page"] == "/terminal.html"
+                   and e["detail"]["len"] == TERMINAL_NOTICE_LEN),
         type_key, hold=7.0, setup=["new"], page="terminal/terminal.html")
-    check_run("terminal (refused paste)", term, 7.0)
+    check_run("terminal (a paste over 1 MiB)", term, 7.0)
 
     # The bar's notice also goes with a user action in the side pane: a
     # click on a row there. Two terminals are made and the pane opened by
