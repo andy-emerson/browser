@@ -16861,6 +16861,82 @@ def scenario_list_updates_relaunch():
 
 
 
+def store_files(data):
+    """The compiled rule lists in the data folder's block-lists store (the
+    files WebKitGTK names ContentRuleList-<identifier>), sorted."""
+    return sorted(p.name for p in (data / "block-lists").glob("ContentRuleList-*"))
+
+
+def scenario_list_updates_upgrade():
+    """T21 part C review, item 1: a set goes in force, and every compiled
+    list in the store that isn't part of it is removed, whatever the old
+    record says. Run 1, a first launch, installs set 1 (lists with a hiding
+    filter, so its blocking and hiding lists). Then the folder is made as a
+    browser from before the split left it: installed.toml names set 1 as
+    `rules = N` (no list), and the store holds set 1 compiled as one list,
+    `block-lists-1` (run 1's blocking list under that name), with neither
+    of run 1's lists; and an orphan of another set, `block-lists-3-blocking`
+    (as a refused partial compile, or a crash, can leave). Run 2: the old
+    record names no list, so the set can't be loaded and both lists are
+    downloaded again; set 2 is installed and blocks; then the store holds
+    only set 2's two lists, and the folder only the set in use (installed.toml
+    and lists-2 beside them). Fails if the old compiled list (some 52 MB
+    with today's lists) or the orphan is left in the store."""
+    reset_server_log()
+    label = "list updates upgrade"
+    name = f"lup-{time.time_ns()}"
+    write_lists(name, easylist=EASYLIST + "##.ub-hide-x\n")
+    data = WORK / f"list-updates-upgrade-{time.time_ns()}"
+    store = data / "block-lists"
+    extra = {"UB_TEST_LIST_BASE": list_base(name)}
+    r = {}
+    with RealListHosts() as real:
+        def drive1(st):
+            r["installed1"] = installed_after(0)
+        steps_run(None, drive1, data_dir=data, extra=extra)
+        r["files1"] = store_files(data)
+        check(f"{label}: control: run 1 installs a set of two lists, in the store as set 1's blocking and hiding",
+              bool(r.get("installed1")) and r["files1"] == ["ContentRuleList-block-lists-1-blocking",
+                                                           "ContentRuleList-block-lists-1-hiding"],
+              (r.get("installed1"), r["files1"]))
+        if r["files1"] != ["ContentRuleList-block-lists-1-blocking", "ContentRuleList-block-lists-1-hiding"]:
+            return
+        blocking = store / "ContentRuleList-block-lists-1-blocking"
+        shutil.copy2(blocking, store / "ContentRuleList-block-lists-1")
+        shutil.copy2(blocking, store / "ContentRuleList-block-lists-3-blocking")
+        blocking.unlink()
+        (store / "ContentRuleList-block-lists-1-hiding").unlink()
+        (store / "installed.toml").write_text("set = 1\nrules = 4\n")
+        r["files old"] = store_files(data)
+        check(f"{label}: control: the folder is as before the split, with an orphan",
+              r["files old"] == ["ContentRuleList-block-lists-1", "ContentRuleList-block-lists-3-blocking"],
+              r["files old"])
+
+        def drive2(st):
+            r["installed2"] = installed_after(0)
+            if not (r["installed2"] and bar_ready()):
+                return
+            _, r["page"] = blocklist_load(st, blocklist_page("public.test", "up1"), "up1")
+            want = ["ContentRuleList-block-lists-2-blocking", "ContentRuleList-block-lists-2-hiding"]
+            r["files2"] = wait_until(lambda: store_files(data) == want and want,
+                                     "the store to hold only set 2's lists", files=[store], alive=CURRENT.get("proc"),
+                                     timeout=10)
+            r["files2 seen"] = store_files(data)
+            r["folder"] = sorted(p.name for p in store.iterdir())
+        ev = events(steps_run(None, drive2, data_dir=data, extra=extra))
+        launch = [e for e in ev if e["event"] == "blocklist-installed"]
+        check(f"{label}: the old record names no list: nothing is installed at launch, the lists are downloaded "
+              "again, and set 2 is installed (one install)", bool(r.get("installed2")) and len(launch) == 1
+              and [k for k, _ in r["installed2"]["detail"]["lists"]] == ["blocking", "hiding"], (r.get("installed2"), launch))
+        check(f"{label}: ... and blocks", blocked_ok(r.get("page")), r.get("page"))
+        check(f"{label}: once set 2 is in force, the store holds only its two lists: the old record's compiled "
+              "list and the orphan are removed", bool(r.get("files2")), r.get("files2 seen"))
+        check(f"{label}: ... and the folder only the set in use (its record and texts beside them)",
+              r.get("folder") == ["ContentRuleList-block-lists-2-blocking", "ContentRuleList-block-lists-2-hiding",
+                                  "installed.toml", "lists-2"], r.get("folder"))
+        no_real_requests(real, label)
+
+
 # ------------------------------------------- M5, T6: main's mutation gaps
 #
 # Written before the code (M5 T6), from M4's mutation run
@@ -17142,6 +17218,7 @@ SCENARIOS = {
     "list-updates-page-load": scenario_list_updates_page_load,
     "list-updates-no-expiry": scenario_list_updates_no_expiry,
     "list-updates-removal": scenario_list_updates_removal,
+    "list-updates-upgrade": scenario_list_updates_upgrade,
     "blocklists-caps": scenario_blocklists_caps,
 }
 

@@ -37,7 +37,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_foundation::{
-    ns_string, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
+    ns_string, NSArray, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
     NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSPoint,
     NSRect, NSRunLoop, NSString, NSURL, NSURLResponse, NSURLSession,
 };
@@ -586,8 +586,14 @@ fn wait(begin: impl FnOnce(Box<dyn FnOnce(Result<ContentRules, String>)>) -> Res
 }
 ```
 
-`load_content_rules_later` loads a list without waiting, and
-`forget_content_rules` removes one from the store, as on Linux.
+`load_content_rules_later` loads a list without waiting,
+`forget_content_rules` removes one from the store, and
+`content_rule_identifiers` answers which lists the store holds
+(`getAvailableContentRuleListIdentifiers:`), as on Linux. The store is
+WebKit's default one, which holds the local-network guard's rules too;
+`main.md` removes only the block lists' (by their identifiers' prefix).
+Unchecked on a Mac: that the completion comes on the main thread's run
+loop, as the other store completions are expected to.
 
 ```rust
 pub fn load_content_rules_later(
@@ -604,6 +610,20 @@ pub fn forget_content_rules(_store_dir: &Path, identifier: &str) {
     let Ok(store) = store() else { return };
     let block: RcBlock<dyn Fn(*mut NSError)> = RcBlock::new(|_error: *mut NSError| {});
     unsafe { store.removeContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(identifier)), Some(&*block)) };
+}
+```
+
+```rust
+pub fn content_rule_identifiers(_store_dir: &Path, done: impl FnOnce(Vec<String>) + 'static) {
+    let Ok(store) = store() else { return done(vec![]) };
+    let done = RefCell::new(Some(done));
+    let block: RcBlock<dyn Fn(*mut NSArray<NSString>)> = RcBlock::new(move |ids: *mut NSArray<NSString>| {
+        if let Some(done) = done.borrow_mut().take() {
+            let ids = unsafe { ids.as_ref() }.map(|ids| ids.iter().map(|id| id.to_string()).collect()).unwrap_or_default();
+            done(ids);
+        }
+    });
+    unsafe { store.getAvailableContentRuleListIdentifiers(Some(&*block)) };
 }
 ```
 

@@ -14,7 +14,8 @@ larger of the platform modules:
 - Content rules use WebKitGTK's user content filters, which have no safe
   binding in the `webkit2gtk` crate, so a small, contained amount of FFI is
   used here (under "Content rules": `ContentRules`, the store's `start`,
-  its callbacks and `finish`, and `forget_content_rules`). The two other
+  its callbacks and `finish`, `forget_content_rules` and
+  `content_rule_identifiers`). The two other
   `unsafe` blocks are in `harden_content_view` and in answering a sign-in
   box (`authenticate`, under "Dialogs"), which the crate doesn't bind.
 - The page's dialogs are drawn by the browser (under "Dialogs"), on a
@@ -1178,9 +1179,10 @@ pub fn load_content_rules_later(
 }
 ```
 
-`forget_content_rules` removes a rule set from the store once a newer one
-is in force, so the folder holds only the set in use. Nothing waits for
-it: its callback only releases what the removal held. A filter already
+`forget_content_rules` removes one compiled list from the store: each the
+store holds that isn't part of the set in force, once a set goes in force
+(`main.md`, "Putting a set in force"). Nothing waits for it: its callback
+only releases what the removal held. A filter already
 loaded stays as it is, since WebKit maps the file and the mapping outlives
 the file's name.
 
@@ -1221,6 +1223,54 @@ unsafe extern "C" fn on_removed(
         glib::ffi::g_error_free(error);
     }
     glib::gobject_ffi::g_object_unref(user_data as *mut _);
+}
+```
+
+`content_rule_identifiers` asks the store which lists it holds, and calls
+`done` with their identifiers from the event loop's own GLib main context
+once WebKit answers (`webkit_user_content_filter_store_fetch_identifiers`),
+or at once with none if the folder's path can't be handed to WebKit. An
+answer WebKit gives as nothing is no identifiers, so nothing is removed for
+it. The callback releases the store this made.
+
+```rust
+pub fn content_rule_identifiers(store_dir: &Path, done: impl FnOnce(Vec<String>) + 'static) {
+    let Ok(path) = CString::new(store_dir.to_string_lossy().as_bytes()) else {
+        return done(vec![]);
+    };
+    let done: Box<Box<dyn FnOnce(Vec<String>)>> = Box::new(Box::new(done));
+    unsafe {
+        let store = webkit2gtk_sys::webkit_user_content_filter_store_new(path.as_ptr());
+        webkit2gtk_sys::webkit_user_content_filter_store_fetch_identifiers(
+            store,
+            ptr::null_mut(),
+            Some(on_identifiers),
+            Box::into_raw(done) as *mut c_void,
+        );
+    }
+}
+```
+
+```rust
+unsafe extern "C" fn on_identifiers(
+    source: *mut gtk::glib::gobject_ffi::GObject,
+    result: *mut gio::ffi::GAsyncResult,
+    user_data: *mut c_void,
+) {
+    let done = Box::from_raw(user_data as *mut Box<dyn FnOnce(Vec<String>)>);
+    let store = source as *mut webkit2gtk_sys::WebKitUserContentFilterStore;
+    let list = webkit2gtk_sys::webkit_user_content_filter_store_fetch_identifiers_finish(store, result);
+    let mut identifiers = vec![];
+    if !list.is_null() {
+        let mut at = list;
+        while !(*at).is_null() {
+            identifiers.push(std::ffi::CStr::from_ptr(*at).to_string_lossy().into_owned());
+            at = at.add(1);
+        }
+        glib::ffi::g_strfreev(list);
+    }
+    glib::gobject_ffi::g_object_unref(source);
+    done(identifiers);
 }
 ```
 

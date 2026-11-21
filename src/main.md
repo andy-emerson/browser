@@ -2697,8 +2697,10 @@ impl Kept {
 ```rust
 const KEPT_FILE: &str = "installed.toml";
 
+const SET_PREFIX: &str = "block-lists-";
+
 fn set_id(set: u64) -> String {
-    format!("block-lists-{set}")
+    format!("{SET_PREFIX}{set}")
 }
 
 fn list_id(set_id: &str, kind: &str) -> String {
@@ -3146,6 +3148,7 @@ impl Browser {
             ListsEvent::Fetched { list, result } => self.list_fetched(list, result),
             ListsEvent::HelperEnded { pid, set, status, output } => self.helper_ended(pid, set, status, &output),
             ListsEvent::Loaded => self.lists_loaded(),
+            ListsEvent::StoreListed(identifiers) => self.store_listed(identifiers),
         }
     }
 }
@@ -3516,10 +3519,12 @@ its own folder, with their checks (`keep_texts`). Then it is written to
 leaves one or the other), and becomes the rules every content view made
 from then on takes while the browser is untrusted (`Maker::blocking`), and
 is swapped into every living untrusted view (`refresh_blocking`, D154).
-Then the set it replaced is removed from the store, each of its lists,
-with its texts, and the new set is logged, with each list's rule count. If `installed.toml` couldn't be written, the new
-set is still in force for this run, and the old one stays in the store,
-with its texts, for the next launch, which the file still names.
+Then every other compiled list is removed from the store (`sweep_store`),
+the set it replaced and anything else, and the old set's texts, and the
+new set is logged, with each list's rule count. If `installed.toml`
+couldn't be written, the new set is still in force for this run, and the
+store and the old set's texts are left as they are for the next launch,
+which the file still names.
 
 ```rust
 impl Browser {
@@ -3543,13 +3548,64 @@ impl Browser {
         let old = self.lists.kept.replace(new);
         self.lists.checks = checks;
         self.refresh_blocking();
-        if let (Ok(()), Some(old)) = (saved, old) {
-            for (kind, _) in old.lists() {
-                wrapper::forget_content_rules(&self.lists.dir, &list_id(&set_id(old.set), kind));
+        if saved.is_ok() {
+            self.sweep_store();
+            if let Some(old) = old {
+                let _ = std::fs::remove_dir_all(lists_dir(&self.lists.dir, old.set));
             }
-            let _ = std::fs::remove_dir_all(lists_dir(&self.lists.dir, old.set));
         }
         testlog::event!("blocklist-installed", { "rules": new.rules(), "lists": new.lists() });
+    }
+}
+```
+
+`sweep_store` is the store's half of a set going in force: the store is
+made to hold only the set in force, whatever the set before it was or
+what its record said. It isn't the old set's lists that are removed, but
+every compiled list of the block lists' that isn't the set in force's: so
+a record from before the split (`rules = N`, which names no list: its
+compiled list is `block-lists-N`, some 52 MB with today's lists), a list a
+refused compile left (the helper's `Refused`, below), or one a crash left
+between a compile and its record, is removed at the first set in force
+after it. The store is asked which lists it holds
+(`wrapper::content_rule_identifiers`), and its answer comes as
+`ListsEvent::StoreListed`.
+
+```rust
+impl Browser {
+    fn sweep_store(&self) {
+        let proxy = self.proxy.clone();
+        wrapper::content_rule_identifiers(&self.lists.dir, move |identifiers| {
+            let _ = proxy.send_event(AppEvent::Lists(ListsEvent::StoreListed(identifiers)));
+        });
+    }
+}
+```
+
+`store_listed` removes each list the store holds, by its identifier,
+that is a block list's (`SET_PREFIX`, `set_id`'s: on macOS the store is shared
+with the local-network guard's rules, which are never touched) and isn't
+part of the set in force. The set in force is read when the answer comes,
+not when it was asked for. If a round has started since, compiling or
+loading, the set it is making (the next number) is kept too, since the
+helper may be writing it; a round only downloading has no helper yet, and
+nothing it makes is in the store, so it is judged as idle (the removal is
+WebKit's, done before a download, a conversion and a compile could finish;
+were it not, the round's load would fail and the set in force stay).
+
+```rust
+impl Browser {
+    fn store_listed(&mut self, identifiers: Vec<String>) {
+        let Some(kept) = self.lists.kept else { return };
+        let ids = |set: u64, kinds: &[&str]| kinds.iter().map(|kind| list_id(&set_id(set), kind)).collect::<Vec<_>>();
+        let in_force: Vec<&str> = kept.lists().iter().map(|(kind, _)| *kind).collect();
+        let mut keep = ids(kept.set, &in_force);
+        if matches!(self.lists.stage, Stage::Compiling(..) | Stage::Loading(..)) {
+            keep.extend(ids(kept.set + 1, &["blocking", "hiding"]));
+        }
+        for id in identifiers.iter().filter(|id| id.starts_with(SET_PREFIX) && !keep.contains(id)) {
+            wrapper::forget_content_rules(&self.lists.dir, id);
+        }
     }
 }
 ```
@@ -3631,7 +3687,8 @@ The answer (`Outcome`) is one of:
   (`MAX_RULES`), so nothing was handed to it (D145);
 - `Refused`: WebKit refused a list, with its error. A list compiled before
   it stays in the store under its identifier, which no record names; the
-  next round takes the same set number and so writes over it.
+  next round takes the same set number and so writes over it, and the next
+  set in force removes it if not (`sweep_store`).
 
 ```rust
 #[derive(serde::Serialize, serde::Deserialize)]
