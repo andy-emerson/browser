@@ -1195,6 +1195,87 @@ def scenario_save_failed():
           bool(seen.get("saved")) and nav is not None and len(nav_shape(nav) or []) == 3, nav_shape(nav))
 
 
+def colours(shot):
+    """How many distinct colours a shot holds (ImageMagick's %k)."""
+    r = subprocess.run(["convert", str(shot), "-format", "%k", "info:"], env=X_ENV, capture_output=True, text=True)
+    try:
+        return int(r.stdout.strip())
+    except ValueError:
+        return 0
+
+
+def launcher_pair_run(mover, side):
+    """B46: a page (e1, /bright) and a launcher made into a pair: `mover`
+    ("page" or "launcher") is paired into the other's row on `side`. Once
+    the pair is arranged, our views are asked where the launcher's elements
+    are, and the window is read where the launcher is, at each drawing,
+    until that half is drawn (more than a few colours: its text and
+    button). Returns what was seen."""
+    reset_server_log()
+    data = WORK / f"launcher-pair-{mover}-{side}-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=P", "page"), None)])
+    seen = {}
+    before = set(WORK.glob("events-*.log"))
+    name = f"{mover}-{side}"
+
+    def drive(st):
+        wid = window_id()
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (wid and sel and wait_for(before, loaded("e1"), "e1 to load") and bar_ready()):
+            return
+        t = time.time()
+        if not handled(st, "bar", {"type": "new"}):
+            return
+        opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
+                          "the launcher to open", after=t)
+        entry = opened and opened["detail"]["entry"]
+        if not (entry and wait_for(before, is_event("launcher-ready", entry=entry), "the launcher ready", after=t)):
+            return
+        pane = wait_for(before, lambda e: e["event"] == "pane" and any(
+            (r.get("left") or {}).get("id") == entry for r in e["detail"]["rows"]), "the launcher's row", after=t)
+        row = pane and next(r["id"] for r in pane["detail"]["rows"] if r["left"]["id"] == entry)
+        if not row:
+            return
+        t = time.time()
+        page, into, stays = ("e1", row, entry) if mover == "page" else (entry, "e2", "e1")
+        if not handled(st, "pane", {"type": "pair", "page": page, "row": into, "side": side}):
+            return
+        if into != (wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["selected"] in (row, "e2"),
+                             "the selection after the pair", after=t) or {"detail": {}})["detail"].get("selected"):
+            handled(st, "pane", {"type": "select", "row": into})
+        want = [stays, page] if side == "right" else [page, stays]
+        arr = wait_for(before, lambda e: e["event"] == "arrange" and e["detail"]["shown"] == want,
+                       f"the pair {want} arranged", after=t)
+        if not arr:
+            return
+        rect = arr["detail"]["left" if want[0] == entry else "right"]
+        seen["rect"] = rect
+        seen["items"] = ui_rects(st, f"launcher pair {name}")
+        seen["shot"] = shows(lambda: window_shot(wid, f"launcher-pair-{name}"),
+                             lambda sh: colours(crop(sh, tuple(rect), f"launcher-pair-{name}-half")) > 8,
+                             f"the launcher's half to be drawn ({name})")
+        seen["colours"] = colours(crop(seen["shot"], tuple(rect), f"launcher-pair-{name}-half"))
+    steps_run(None, drive, data_dir=data)
+    return seen
+
+
+def scenario_launcher_pair():
+    """B46: a launcher shows in its half of a pair whichever side it is on,
+    and whichever of the two was paired into the other's row: its Terminal
+    button is visible there (our views' own answer), and the screen shows
+    the launcher drawn in that half (more than a flat colour)."""
+    for mover in ["page", "launcher"]:
+        for side in ["right", "left"]:
+            r = launcher_pair_run(mover, side)
+            label = f"launcher pair ({mover} paired on the {side})"
+            btn = [i for i in r.get("items") or [] if i.get("ub") == LAUNCHER_TERMINAL and i.get("view") == "launcher"]
+            check(f"{label}: the launcher's Terminal button is visible in its half",
+                  bool(btn) and btn[0].get("visible") is True and bool(r.get("rect"))
+                  and r["rect"][0] <= btn[0]["rect"][0] < r["rect"][0] + r["rect"][2], (btn, r.get("rect")))
+            check(f"{label}: the screen shows the launcher drawn in its half", (r.get("colours") or 0) > 8,
+                  r.get("colours"))
+
+
 def close_self_run(label, rows, want_rows, closer, other):
     """D113: a page that closes itself (/close-self, window.close() once it
     has reported) goes with its window, as if the user had closed it. The
@@ -16952,6 +17033,7 @@ SCENARIOS = {
     "upload": scenario_upload,
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,
+    "launcher-pair": scenario_launcher_pair,
     "save-failed": scenario_save_failed,
     "link-menu-download": scenario_link_menu_download,
     "harness-events": scenario_harness_events,
