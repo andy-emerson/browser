@@ -151,6 +151,9 @@ What we changed, and why:
   hides it on every other site where none does (the other 35). Here it has
   no rule: its sites are taken out of the hiding filters of its selector,
   in every list given; see `cosmetic_rule`.
+- **`$~document` is every type but the page** (the converter-skips
+  audit, part B). Brave refuses it (1 filter of EasyPrivacy, 20 Nov 2026);
+  here its types are written out; see `resource_types`.
 - **An important block isn't undone by an exception** (the converter-skips
   audit, part B). Brave converts `$important` as if absent, so an exception
   matching the same load undid the block (4 such filters convert, in
@@ -660,7 +663,6 @@ enum NetworkFilterError {
     NegatedImportant,
     NegatedOptionMatchCase,
     NegatedTag,
-    NegatedDocument,
     NegatedPopup,
     NegatedAll,
     // `$redirect`, `$rewrite`, `$redirect-rule`, `$csp`, `$removeparam`:
@@ -787,6 +789,7 @@ enum NetworkFilterOption<'a> {
     Tag,
     GenericHide,
     Document,
+    NotDocument,
     Popup,
     Image(bool),
     Media(bool),
@@ -871,7 +874,7 @@ fn parse_filter_options(raw_options: &str) -> Result<Vec<NetworkFilterOption<'_>
                 return Err(NetworkFilterError::NeverConverted);
             }
             ("generichide" | "ghide", false) => NetworkFilterOption::GenericHide,
-            ("document", true) | ("doc", true) => return Err(NetworkFilterError::NegatedDocument),
+            ("document", true) | ("doc", true) => NetworkFilterOption::NotDocument,
             ("document", false) | ("doc", false) => NetworkFilterOption::Document,
             ("popup", true) => return Err(NetworkFilterError::NegatedPopup),
             ("popup", false) => NetworkFilterOption::Popup,
@@ -935,7 +938,8 @@ filter, written as punycode, the pages it applies or doesn't apply on
 (`$domain=`), whether it has `$to=` (which isn't converted), the line
 it was parsed from, which the conversion reads again, whether its
 options name documents (`$document`, `$all`; ours, Q5: see
-`undoes_pages`), and, for a full regular expression (`/.../`), the
+`undoes_pages`), whether they negate documents (`$~document`, ours: see
+`resource_types`), and, for a full regular expression (`/.../`), the
 expressions it is rewritten as (ours: see `regex_expressions`; its
 `filter` is then the expression as written, for its identity).
 
@@ -953,12 +957,14 @@ struct NetworkFilter<'a> {
     hostname: Option<Cow<'a, str>>,
     raw_line: &'a str,
     names_documents: bool,
+    negates_document: bool,
     regex: Option<Vec<String>>,
 }
 ```
 
 What a filter is, apart from whether it is a `$badfilter` (Brave's
-`get_id`, which hashes the same parts, with the features mask less
+`get_id`, which hashes the same parts, and, ours, whether it negates
+documents, which Brave's mask doesn't keep, with the features mask less
 `$badfilter`, which here is always empty, and the value of a response
 option, which here never parses). A `$badfilter` cancels the filters with
 its identity, itself among them.
@@ -967,6 +973,7 @@ its identity, itself among them.
 #[derive(PartialEq, Eq, Hash)]
 struct FilterId<'a> {
     mask: NetworkFilterMask,
+    negates_document: bool,
     opt_domains: Option<Vec<&'a str>>,
     opt_not_domains: Option<Vec<&'a str>>,
     filter: Option<Cow<'a, str>>,
@@ -977,6 +984,7 @@ impl<'a> NetworkFilter<'a> {
     fn get_id(&self) -> FilterId<'a> {
         FilterId {
             mask: self.mask,
+            negates_document: self.negates_document,
             opt_domains: self.opt_domains.clone(),
             opt_not_domains: self.opt_not_domains.clone(),
             filter: self.filter.clone(),
@@ -1130,6 +1138,7 @@ impl<'a> ParsedOptions<'a> {
             O::Tag => (),
             O::GenericHide => self.mask.set(M::GENERIC_HIDE, true),
             O::Document => self.cpt_mask_positive.set(M::FROM_DOCUMENT, true),
+            O::NotDocument => self.cpt_mask_negative.set(M::FROM_DOCUMENT, true),
             O::Popup => self.cpt_mask_positive.set(M::FROM_POPUP, true),
             O::Image(enabled) => self.content_type(M::FROM_IMAGE, enabled),
             O::Media(enabled) => self.content_type(M::FROM_MEDIA, enabled),
@@ -1353,6 +1362,7 @@ impl<'a> NetworkFilter<'a> {
             hostname,
             raw_line: line,
             names_documents: cpt_mask_positive.contains(M::FROM_DOCUMENT),
+            negates_document: cpt_mask_negative.contains(M::FROM_DOCUMENT),
             regex,
         })
     }
@@ -2411,7 +2421,11 @@ fn from_options(v: &NetworkFilter) -> Result<Domains, Unconvertible> {
 
 The resource types: none named means all of them, so the rule has no
 `resource-type`. Types WebKit has no name for are dropped, and a filter
-with only those is refused (`$object`, which WebKit has no type for).
+with only those is refused (`$object`, which WebKit has no type for). A
+filter that negates documents (`$~document`: every type but the page
+itself; Brave refuses it, the converter-skips audit, part B) has its
+types written out, frames among them, since no `resource-type` would be
+the page too.
 `$ping` and `$other` are `other` and `$websocket` is `websocket` (see
 `CbResourceType`). A filter for the page itself is for documents
 (`for_page`, D156); Brave gives it an empty list. So is an exception that
@@ -2421,7 +2435,7 @@ pop-ups (Q6), with any other types it names; Brave's engine refuses it.
 ```rust
 fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>, Unconvertible> {
     use NetworkFilterMask as M;
-    if v.mask.contains(M::FROM_NETWORK_TYPES) {
+    if v.mask.contains(M::FROM_NETWORK_TYPES) && !v.negates_document {
         return Ok(None);
     }
     let mut types = BTreeSet::new();

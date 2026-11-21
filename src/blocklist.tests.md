@@ -266,8 +266,11 @@ and Safari 16.0's `readResourceType`): `$ping` is its `other` (Other, Ping
 and CSP reports; a `sendBeacon` is typed Other in both, the audit's L2),
 and so is `$other`, and `$websocket` is its `websocket`.
 Ours writes those names, and so a negated type's "every other type"
-(`$~stylesheet`) includes them too. This fails if any of these gives other
-rules than shown.
+(`$~stylesheet`) includes them too. `$~document` is every type but the
+page itself (Brave refuses it): its types written out, frames among them
+(WebKit's `document`, for frames from other sites, as for any filter for
+frames), since a rule with no `resource-type` would be for the page too.
+This fails if any of these gives other rules than shown.
 
 ```rust
 fn typed(url: &str, types: &str) -> String {
@@ -295,6 +298,12 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$other,image", vec![typed(ads, r#""image","other""#)]),
         ("||ads.example^$~ping", vec![typed(ads, r#""font","image","media","other","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("||ads.example^$~ping,~other", vec![typed(ads, r#""font","image","media","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""font","image","media","other","raw","script","style-sheet","websocket""#)]),
+        ("||ads.example^$~document", vec![typed(ads, r#""font","image","media","other","raw","script","style-sheet","websocket""#), frames_3p(ads)]),
+        (
+            "||ads.example^$~doc,third-party",
+            vec![format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{ads}","resource-type":["document","font","image","media","other","raw","script","style-sheet","websocket"],"load-type":["third-party"]}}}}"#)],
+        ),
     ] {
         let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
         assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
@@ -2095,6 +2104,10 @@ gives:
   whose "only on" names are all ones that can't be a host (empty, or with a
   `*` that isn't an entity's `name.*`) or with such a `*` among their `~`
   names, whose rules ours refuses (Q46);
+- `negated_documents`: the filters with `$~document` (`$~doc`), but
+  pop-ups and those with an option both converters refuse; one rule each,
+  or two for one with frames among its types and no party, which the
+  counts of rules don't check (ours against ours);
 - `important`: the blocks marked `$important`, but pop-ups, pages and
   those with an option both converters refuse (`$redirect` and the like);
 - `regexes`: the full regular expressions (`/.../`), but a `$badfilter`
@@ -2139,6 +2152,7 @@ const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "stri
 
 #[derive(Debug, Default, PartialEq)]
 struct FromText {
+    negated_documents: usize,
     important: usize,
     regexes: (usize, usize),
     new_types: (usize, usize),
@@ -2249,6 +2263,12 @@ fn from_text(list: &str) -> FromText {
                     && !options.iter().any(|o| refused_options.contains(&o.split('=').next().unwrap_or("")))
                 {
                     t.important += 1;
+                }
+                if options.iter().any(|o| *o == "~document" || *o == "~doc")
+                    && !named("popup")
+                    && !options.iter().any(|o| refused_options.contains(&o.split('=').next().unwrap_or("")))
+                {
+                    t.negated_documents += 1;
                 }
                 if exception && (named("generichide") || named("ghide")) {
                     t.generic_hides += 1;
@@ -2620,6 +2640,20 @@ out, and the rules it couldn't find.
 
 ```rust
 fn our_generic_hides(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
+    our_filters_rules(list, ours, |f| f.mask.contains(NetworkFilterMask::GENERIC_HIDE))
+}
+```
+
+`our_filters_rules` does that for the filters `which` picks (and
+`our_negated_documents` for those with `$~document`, which Brave refuses
+too: "Types Brave writes no name for").
+
+```rust
+fn our_negated_documents(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
+    our_filters_rules(list, ours, |f| f.negates_document)
+}
+
+fn our_filters_rules(list: &str, ours: &mut Vec<Value>, which: fn(&NetworkFilter) -> bool) -> ((usize, usize), Vec<Value>) {
     let filters: Vec<NetworkFilter> = list
         .lines()
         .filter_map(|line| match parse_filter(line) {
@@ -2630,7 +2664,7 @@ fn our_generic_hides(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<
     let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
     let (mut converted, mut taken, mut missing) = (0, 0, vec![]);
     for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
-        if !f.mask.contains(NetworkFilterMask::GENERIC_HIDE) {
+        if !which(f) {
             continue;
         }
         let Ok(rules) = network_rules(f) else { continue };
@@ -2943,6 +2977,9 @@ fn the_current_lists_convert_as_brave_does() {
         assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
         let (popups, missing) = our_popups(&list, &mut ours);
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
+        let (negated_documents, missing) = our_negated_documents(&list, &mut ours);
+        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $~document filters that aren't in our rules");
+        assert_eq!(negated_documents.0, text.negated_documents, "{name}: our $~document filters converted (left) aren't the list's (right)");
         let types = our_types(&mut ours);
         assert_eq!(types, text.new_types, "{name}: our rules with types Brave writes no name for, taken out (only those) and trimmed (beside others) (left), aren't the list's filters with such types (right)");
         assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
@@ -2964,8 +3001,8 @@ fn the_current_lists_convert_as_brave_does() {
             panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
                    ours.get(i), brave.get(i), ours.len(), brave.len());
         }
-        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved",
-                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important);
+        println!("{name}: {all_ours} rules, {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules)",
+                 ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents);
     }
 }
 ```
