@@ -2890,8 +2890,8 @@ impl Maker {
 A rule store is what governs a web view's content rules: the store holds
 the lists' rules it was given (`lists`), none while the browser is
 trusted or before any lists are ready. A page opened from another page
-is governed by its root opener's store (`wrapper::OPENER_GOVERNS`, true
-on both systems; `wrapper/linux.md`, `wrapper/macos.md`), so it is given
+is governed by its root opener's store, on both systems (WR-P2, as
+ruled; `wrapper/linux.md`, `wrapper/macos.md`), so it is given
 its opener's, and keeps hold of it for as long as it lives, after its
 opener has closed too; a page opened from that page gets the same. A
 store is freed once no living view holds it: every page holds its own
@@ -2906,16 +2906,14 @@ struct Store {
 ```
 
 `store_for` is the store that governs a view just made, given the view's
-own rule store, `own`: its opener's, by the opener's page id, where the
-opener governs; otherwise a new one, the view's own, given the lists'
+own rule store, `own`: its opener's, by the opener's page id, while the
+opener's store lives; otherwise a new one, the view's own, given the lists'
 rules a view made now takes (`blocking`), and kept, weakly, in `stores`.
 
 ```rust
 impl Maker {
     fn store_for(&self, own: wrapper::RuleStore, opener: Option<&str>) -> Rc<Store> {
-        let governed = opener
-            .filter(|_| wrapper::OPENER_GOVERNS)
-            .and_then(|o| self.governing.borrow().get(o).and_then(std::rc::Weak::upgrade));
+        let governed = opener.and_then(|o| self.governing.borrow().get(o).and_then(std::rc::Weak::upgrade));
         if let Some(store) = governed {
             return store;
         }

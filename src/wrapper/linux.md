@@ -309,7 +309,7 @@ applies the opener's rules to a page it opened, which shares its web
 process (`blocklists-popups` at the M4 merge, 9417d2b); with one trust
 switch (D154) every view made under the same setting has the same rules,
 so nothing is added here: the lists' rules go to the opener's manager,
-which governs the new page (`OPENER_GOVERNS`, under "Content rules").
+which governs the new page (under "Content rules").
 
 A new page's view shares its opener's WebKit context too: WebKitGTK gives
 a related view the related view's context, and wry 0.57.1 then sets no
@@ -947,9 +947,9 @@ The lists' rules go to the rule store that governs a view.
 A page opened from another is governed by its opener's manager, not by
 its own (above, "Building a content view"): the `blocklists-popups`
 scenario at the M4 merge, 9417d2b, and at a301a19 a pop-up whose opener
-had closed followed the closed opener's last rules. So `OPENER_GOVERNS`
-tells `main.rs` to give such a page its opener's store, and keep it while
-the page lives; a filter added to a closed opener's manager reaches the
+had closed followed the closed opener's last rules. So `main.rs` gives
+such a page its opener's store, and keeps it while the page lives, on
+both systems (WR-P2); a filter added to a closed opener's manager reaches the
 pages it governs (the `blocklists-orphan-popups` scenario). `rule_store`
 is a view's own manager, as a store. `add_to` and `remove_from` add a
 filter to a store and take it off: `main.rs` takes an older set of the
@@ -967,10 +967,6 @@ impl ContentRules {
         unsafe { webkit2gtk_sys::webkit_user_content_manager_remove_filter(manager_ptr(&store.0), self.filter) };
     }
 }
-```
-
-```rust
-pub const OPENER_GOVERNS: bool = true;
 ```
 
 ```rust

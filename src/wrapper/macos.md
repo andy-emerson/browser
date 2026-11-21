@@ -172,8 +172,8 @@ a copy of its preferences of its own before the view is built.
 
 The configuration's user content controller, which holds the scripts and
 the content rules, is the opener's, and is kept, as on Linux, where a new
-page follows its opener's rules (`OPENER_GOVERNS`, under "Content
-rules"). wry 0.57.1 allows for this: it counts the views of each
+page follows its opener's rules (under "Content rules"; WR-P2, as
+ruled: one way on both systems). wry 0.57.1 allows for this: it counts the views of each
 controller, and for one already in use adds none of its own scripts and
 no IPC handler, and takes its handler off only with the controller's last
 view (`CONTROLLER_REF_COUNT` in its `wkwebview/mod.rs`); a content view
@@ -184,12 +184,8 @@ would run twice in every page of both views. The block lists' rules are
 the opener's too: `main.rs` gives a page opened from another its opener's
 store (D154), and adds no rules of its own to it.
 
-`OPENER_GOVERNS` is this file's one switch between that and a controller
-of the new page's own: false, the configuration is given a new, empty
-controller, which carries the same scripts and rules as any view's (wry
-adds its own to a controller no other view of its uses; `main.rs` adds
-the block lists' rules to the view's own store, and the anchoring script
-is added to it here). Unchecked on a Mac, as is all of this: that the
+Unchecked on a Mac, as is all of this (the manual check's pop-up
+steps, which check WR-P2): that the
 preferences are shared without the copy; that WebKit takes a new page's
 view built on a configuration with other preferences, keeping the page's
 link to its opener; that the opener's anchoring script reaches the new
@@ -222,10 +218,6 @@ pub fn build_content(
                 let shared: Retained<AnyObject> = msg_send![&*configuration, preferences];
                 let own: Retained<AnyObject> = msg_send![&*shared, copy];
                 let _: () = msg_send![&*configuration, setPreferences: &*own];
-                if !OPENER_GOVERNS {
-                    let controller: Retained<AnyObject> = msg_send![objc2::class!(WKUserContentController), new];
-                    let _: () = msg_send![&*configuration, setUserContentController: &*controller];
-                }
             }
             builder.with_webview_configuration(configuration)
         }
@@ -234,7 +226,7 @@ pub fn build_content(
     let _ = built.set(objc2::rc::Weak::from_retained(&Retained::into_super(view.webview())));
     hook_link_menu(&view);
     front_delegates(&view, downloads, trusted, judge);
-    if opener.is_none() || !OPENER_GOVERNS {
+    if opener.is_none() {
         add_anchoring(&view)?;
     }
     Ok(view)
@@ -664,11 +656,9 @@ controller: `main.rs` adds the guard's to every content view's own
 (`rule_store`, `view.manager()`, wry's handle on the view's live
 controller). The lists' rules go to the rule store that governs a view: a
 page opened from another shares its opener's controller (`build_content`),
-which so governs it, and `OPENER_GOVERNS` is true, as on Linux. A pop-up
-whose opener has closed keeps that controller, which its view holds, and
-so the opener's rules. Unchecked on a Mac (the manual check's pop-up
-steps); were it to fail there, `OPENER_GOVERNS` false gives each new page
-a controller of its own again, and its own store (`build_content`).
+which so governs it, as on Linux. A pop-up whose opener has closed keeps
+that controller, which its view holds, and so the opener's rules.
+Unchecked on a Mac (the manual check's pop-up steps, WR-P2).
 `add_to` and `remove_from` add a list to a store and take it off:
 `main.rs` takes an older set of the lists off once the newer one is added
 (D154).
@@ -683,10 +673,6 @@ impl ContentRules {
         unsafe { store.0.removeContentRuleList(&self.list) };
     }
 }
-```
-
-```rust
-pub const OPENER_GOVERNS: bool = true;
 ```
 
 ```rust
