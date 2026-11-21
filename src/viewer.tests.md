@@ -1545,6 +1545,20 @@ with the PID `want`. It writes to `/proc/sys/kernel/ns_last_pid` (root
 only) and retries, up to 50 times, while something else takes the PID
 first. It returns the child, or why it couldn't, and the attempts made.
 
+Writing `ns_last_pid` moves the system's PID counter back, and every
+process started after it takes the next free PID above it, so recently
+freed PIDs come round again at once, to any process on the machine. The
+other tests, which run alongside this one, judge processes by PID (`ended`,
+`in_session`): a shell that had just ended, its PID given at once to a new
+`ps`, read as still running, and a process another test watched could be
+mistaken for one in its session. So the counter is put back where it was
+(or later, if it has moved on) after each attempt (B25, B38: three runs of
+the `dropping_` tests at once, beside a loaded machine, failed in 6 of 18
+with this test among them, "still running 3 s after the close" and "no
+process has PID", and in none of 24 without it, nor in 18 once the counter
+was put back). The rewind still spans the start of one program;
+a process another test starts in that moment can still take a freed PID.
+
 ```rust
 fn start_unrelated_with_pid(
     want: i32,
@@ -1553,9 +1567,12 @@ fn start_unrelated_with_pid(
 ) -> (Result<std::process::Child, String>, usize) {
     use std::os::unix::process::CommandExt;
     const ATTEMPTS: usize = 50;
+    const LAST_PID: &str = "/proc/sys/kernel/ns_last_pid";
+    let last = || std::fs::read_to_string(LAST_PID).ok().and_then(|t| t.trim().parse::<i32>().ok());
     for attempt in 1..=ATTEMPTS {
-        if let Err(e) = std::fs::write("/proc/sys/kernel/ns_last_pid", format!("{}", want - 1)) {
-            return (Err(format!("can't write /proc/sys/kernel/ns_last_pid: {e}")), attempt);
+        let before = last();
+        if let Err(e) = std::fs::write(LAST_PID, format!("{}", want - 1)) {
+            return (Err(format!("can't write {LAST_PID}: {e}")), attempt);
         }
         let mut cmd = std::process::Command::new("/usr/bin/env");
         cmd.args(["python3", script.to_str().unwrap(), rec.to_str().unwrap()])
@@ -1566,7 +1583,11 @@ fn start_unrelated_with_pid(
         unsafe {
             cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
         }
-        let mut child = match cmd.spawn() {
+        let spawned = cmd.spawn();
+        if let (Some(b), Some(now)) = (before, last()) {
+            let _ = std::fs::write(LAST_PID, format!("{}", b.max(now)));
+        }
+        let mut child = match spawned {
             Ok(c) => c,
             Err(e) => return (Err(format!("can't start python3: {e}")), attempt),
         };
