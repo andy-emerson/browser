@@ -2046,8 +2046,10 @@ Fetch for a raw load made by XHR or Fetch), `$xmlhttprequest`; Brave writes
 `raw`, which is Fetch, WebSocket, Other and Ping together, so an `$xhr`
 filter blocked the pattern's WebSockets, beacons and pings too (the
 converter-skips audit, part B; its L1 probe: `fetch` blocked a `fetch()`
-and an XHR). WebKit's `svg-document` and `raw` aren't produced by any
-filter.
+and an XHR). `svg-document` is an SVG file loaded as a resource (as by
+`<use href>`), which no option of the list's syntax names: only a filter
+that negates documents (`$~document`, every type but the page) is for it.
+WebKit's `raw` isn't produced by any filter.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -2062,6 +2064,7 @@ pub enum CbResourceType {
     Popup,
     Script,
     StyleSheet,
+    SvgDocument,
     Websocket,
 }
 ```
@@ -2497,7 +2500,7 @@ of EasyList). A
 filter that negates documents (`$~document`: every type but the page
 itself; Brave refuses it, the converter-skips audit, part B) has its
 types written out, frames among them, since no `resource-type` would be
-the page too.
+the page too, and WebKit's `svg-document` among them (no option names it).
 `$ping` and `$other` are `other` and `$websocket` is `websocket` (see
 `CbResourceType`). So a filter that negates either (`$~ping`, `$~other`)
 leaves `other` out of its types: WebKit's `other` holds both, and a rule
@@ -2538,6 +2541,9 @@ fn resource_types(v: &NetworkFilter) -> Result<Option<BTreeSet<CbResourceType>>,
                 None => any_unsupported = true,
             }
         }
+    }
+    if v.negates_document {
+        types.insert(CbResourceType::SvgDocument);
     }
     if v.negates_other {
         types.remove(&CbResourceType::Other);

@@ -294,7 +294,9 @@ Ours writes those names, and so a negated type's "every other type"
 the other, and a rule for it would block what the filter leaves alone
 (EasyPrivacy's `||yandex.*/clck/$~ping` would block the pings), so the
 type list leaves it out (D120: a filter is never widened). `$~document` is every type but the
-page itself (Brave refuses it): its types written out, frames among them
+page itself (Brave refuses it): its types written out, WebKit's
+`svg-document` (an SVG file loaded as a resource, as by `<use href>`) and
+frames among them
 (WebKit's `document`, for frames from other sites, as for any filter for
 frames), since a rule with no `resource-type` would be for the page too.
 This fails if any of these gives other rules than shown.
@@ -329,11 +331,11 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("||ads.example^$~beacon,image", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
         ("||ads.example^$~ping,~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
-        ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","websocket""#)]),
-        ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#)]),
+        ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#), frames_3p(ads)]),
         (
             "||ads.example^$~doc,third-party",
-            vec![format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{ads}","resource-type":["document","fetch","font","image","media","other","script","style-sheet","websocket"],"load-type":["third-party"]}}}}"#)],
+            vec![format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{ads}","resource-type":["document","fetch","font","image","media","other","script","style-sheet","svg-document","websocket"],"load-type":["third-party"]}}}}"#)],
         ),
     ] {
         let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
