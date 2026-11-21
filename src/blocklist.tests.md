@@ -2778,7 +2778,8 @@ is there, and how many filters convert and how many are refused, against
 the list's text (`regexes`). It gives those two counts, the rules taken
 out, the rules it couldn't find, and each converted filter with its
 expressions (`{"line", "exprs", "match_case"}`), which the test writes out
-for `tests/blocklists.sh` to check against the originals on sampled
+for each list alone (both together are the same filters again) for
+`tests/blocklists.sh` to check against the originals on sampled
 addresses (`tests/blocklists_regexes.py`, which "Full regular expressions"
 does by hand for four filters). The test also writes our rules for the
 two lists together, as the browser converts them (`combined.ours.json`),
@@ -3200,8 +3201,12 @@ fn the_current_lists_convert_as_brave_does() {
         let entities = our_entities(&mut ours);
         assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
         let (regexes, regex_rules, missing, written) = our_regexes(&list, &mut ours);
-        let jsonl: String = written.iter().map(|w| format!("{w}\n")).collect();
-        std::fs::write(dir.join(format!("{name}.regexes.jsonl")), jsonl).expect("the converted regular expressions are written");
+        // Each list's, for tests/blocklists_regexes.py; both together's
+        // would be the same filters again.
+        if name != "combined" {
+            let jsonl: String = written.iter().map(|w| format!("{w}\n")).collect();
+            std::fs::write(dir.join(format!("{name}.regexes.jsonl")), jsonl).expect("the converted regular expressions are written");
+        }
         assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our full regular expressions that aren't in our rules");
         assert_eq!(regexes, text.regexes, "{name}: our full regular expressions converted and refused (left) aren't the list's (right)");
         let (generic_hides, missing) = our_generic_hides(&list, &mut ours);

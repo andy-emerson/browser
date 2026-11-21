@@ -75,10 +75,16 @@ unset CARGO_TARGET_DIR
 # By its exact name, and only if exactly that one test ran and passed: a
 # renamed test would otherwise run nothing and pass. (sh has no pipefail,
 # so the log, not cargo's status, is what is checked.)
+# What the test writes is cleared first, and afterwards must be exactly
+# what the checks below read, so that a file nothing reads is found.
 cd "$repo"
+ls "$dir" | grep -E '\.(regexes\.jsonl|ours\.json)$' | while read -r f; do rm -f "$dir/$f"; done
 cargo test --lib viewer::blocklist::tests::the_current_lists_convert_as_brave_does -- --ignored --exact --nocapture \
   | tee "$work/test.log"
 grep -q '^test result: ok\. 1 passed; 0 failed' "$work/test.log" || { echo "the full-list test didn't run exactly once" >&2; exit 1; }
+written=$(ls "$dir" | grep -E '\.(regexes\.jsonl|ours\.json)$' | tr '\n' ' ')
+[ "$written" = "combined.ours.json easylist.regexes.jsonl easyprivacy.regexes.jsonl " ] \
+  || { echo "the full-list test wrote $written, not what the checks read" >&2; exit 1; }
 python3 -I "$repo/tests/blocklists_regexes.py" "$dir/easylist.regexes.jsonl" "$dir/easyprivacy.regexes.jsonl" \
   || { echo "an expression of the converted full regular expressions doesn't match what its filter does" >&2; exit 1; }
 # The first Python that can load WebKitGTK's bindings ($PYTHON first, if
