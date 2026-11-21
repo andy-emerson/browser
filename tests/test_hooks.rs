@@ -31,6 +31,15 @@
 //! (`build_lock`): the path in `UB_BUILD_LOCK`, which run.py sets to its
 //! own, or else `ub-integration.build` in Cargo's `CARGO_TARGET_TMPDIR`
 //! (`<target>/tmp`), the same file run.py uses when nothing is set.
+//!
+//! The last test searches the binary's debug information, which is not
+//! always in the binary. On macOS rustc leaves it in the object files
+//! (Cargo's default `split-debuginfo` there is `unpacked`), and the binary
+//! holds only a list of them, its debug map. There `dsymutil`, from the
+//! Command Line Tools that the build already needs (rustc runs it itself for
+//! `packed`), gathers it into a `.dSYM` beside the copy. It runs under the
+//! build lock, while the object files are still the ones the copy was linked
+//! from.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -50,7 +59,8 @@ fn build_lock() -> PathBuf {
 
 /// This run's own copy of the binary of this test's kind (plain, or with
 /// the `test-hooks` feature), built and copied under the build lock; made
-/// once, the first time a test asks.
+/// once, the first time a test asks. On macOS its debug information is
+/// gathered under the lock too, into `<copy>.dSYM` (`dsym`).
 fn binary() -> &'static Path {
     static COPY: OnceLock<PathBuf> = OnceLock::new();
     COPY.get_or_init(|| {
@@ -73,22 +83,67 @@ fn binary() -> &'static Path {
         let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("test_hooks-{kind}-{}", std::process::id()));
         std::fs::copy(env!("CARGO_BIN_EXE_untitled-browser"), &copy)
             .unwrap_or_else(|e| panic!("copy the binary to {}: {e}", copy.display()));
+        if cfg!(target_os = "macos") {
+            let status = std::process::Command::new("dsymutil").arg(&copy).arg("-o").arg(dsym(&copy)).status();
+            let status = status.expect("run dsymutil");
+            assert!(status.success(), "dsymutil gathers the copy's debug information: {status}");
+        }
         drop(lock);
         copy
     })
 }
 
-/// The copy's bytes, read once, and the copy then removed: each run makes
-/// its own, and a full-debug binary is large.
-fn binary_bytes() -> (&'static str, &'static [u8]) {
-    static BYTES: OnceLock<(String, Vec<u8>)> = OnceLock::new();
-    let (path, bytes) = BYTES.get_or_init(|| {
+/// Where `dsymutil` puts a binary's debug information.
+fn dsym(binary: &Path) -> PathBuf {
+    let mut name = binary.as_os_str().to_owned();
+    name.push(".dSYM");
+    PathBuf::from(name)
+}
+
+/// What the tests read, each read once: the copy's bytes, and on macOS its
+/// debug information's (`None` elsewhere, where it is in the binary).
+struct Read {
+    binary: (String, Vec<u8>),
+    debug: Option<(String, Vec<u8>)>,
+}
+
+/// Reads the copy, and on macOS the one file in its `.dSYM`'s `DWARF`
+/// folder, and then removes them: each run makes its own, and a full-debug
+/// binary and its debug information are large.
+fn read() -> &'static Read {
+    static READ: OnceLock<Read> = OnceLock::new();
+    READ.get_or_init(|| {
         let path = binary();
         let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         let _ = std::fs::remove_file(path);
-        (path.display().to_string(), bytes)
-    });
+        let debug = cfg!(target_os = "macos").then(|| {
+            let bundle = dsym(path);
+            let folder = bundle.join("Contents/Resources/DWARF");
+            let files: Vec<PathBuf> = std::fs::read_dir(&folder)
+                .unwrap_or_else(|e| panic!("list {}: {e}", folder.display()))
+                .map(|entry| entry.expect("list the DWARF folder").path())
+                .collect();
+            assert_eq!(files.len(), 1, "one file of debug information in {}: {files:?}", folder.display());
+            let bytes = std::fs::read(&files[0]).unwrap_or_else(|e| panic!("read {}: {e}", files[0].display()));
+            let _ = std::fs::remove_dir_all(&bundle);
+            (files[0].display().to_string(), bytes)
+        });
+        Read { binary: (path.display().to_string(), bytes), debug }
+    })
+}
+
+fn binary_bytes() -> (&'static str, &'static [u8]) {
+    let (path, bytes) = &read().binary;
     (path, bytes)
+}
+
+/// The bytes that hold the binary's debug information: the binary's own,
+/// except on macOS.
+fn debug_bytes() -> (&'static str, &'static [u8]) {
+    match &read().debug {
+        Some((path, bytes)) => (path, bytes),
+        None => binary_bytes(),
+    }
 }
 
 const HOOKS: &[&str] = &[
@@ -125,8 +180,8 @@ fn contains(hay: &[u8], needle: &str) -> bool {
 #[test]
 fn the_binary_holds_the_test_hooks_only_in_a_test_hooks_build() {
     let (path, bin) = binary_bytes();
-    assert!(contains(&bin, "UB_DATA_DIR"), "control: the search should find UB_DATA_DIR in {path}");
-    let present: Vec<&str> = HOOKS.iter().copied().filter(|h| contains(&bin, h)).collect();
+    assert!(contains(bin, "UB_DATA_DIR"), "control: the search should find UB_DATA_DIR in {path}");
+    let present: Vec<&str> = HOOKS.iter().copied().filter(|h| contains(bin, h)).collect();
     if cfg!(feature = "test-hooks") {
         assert_eq!(present, HOOKS, "a test-hooks build should hold every hook");
     } else {
@@ -170,15 +225,15 @@ fn window_ub_screen_is_only_in_a_test_hooks_build() {
     assert!(strict_screen().is_match(old) && loose_screen().is_match(old), "control: the old definition is found");
     assert!(!strict_screen().is_match(b"t.view.evaluate_script(\"window.ub.screen()\")"), "control: a call isn't a definition");
     let (path, bin) = binary_bytes();
-    let page = terminal_page(&bin).expect("control: the terminal page is embedded in the binary");
+    let page = terminal_page(bin).expect("control: the terminal page is embedded in the binary");
     assert!(contains(page, "pasted()") && contains(page, "new Terminal("), "control: it is the real page");
     let lossy = |m: regex::bytes::Match| String::from_utf8_lossy(m.as_bytes()).into_owned();
     if cfg!(feature = "test-hooks") {
-        assert!(strict_screen().is_match(&bin), "a test-hooks build should supply window.ub.screen ({path})");
+        assert!(strict_screen().is_match(bin), "a test-hooks build should supply window.ub.screen ({path})");
     } else {
         let in_page: Vec<String> = loose_screen().find_iter(page).map(lossy).collect();
         assert!(in_page.is_empty(), "the plain binary's terminal page defines screen: {in_page:?}");
-        let anywhere: Vec<String> = strict_screen().find_iter(&bin).map(lossy).collect();
+        let anywhere: Vec<String> = strict_screen().find_iter(bin).map(lossy).collect();
         assert!(anywhere.is_empty(), "the plain binary defines screen: {anywhere:?}");
     }
 }
@@ -190,15 +245,18 @@ fn window_ub_screen_is_only_in_a_test_hooks_build() {
 // time `UB_TEST_CHROME_NAV`) and the number of the bar's last state
 // (`bar_seq`, for the `address` and `bar-updated` events). A plain build
 // must hold none of them. The binary is the debug build Cargo makes for
-// this test, whose debug information names every field of every type and
-// every local variable, each once, as a null-terminated string: a plain
-// build holding such a field, wherever it is kept, names it. The control is
-// a field every build keeps (`may_full_screen`), found the same way, so the
-// search can't pass by finding no names at all (a binary without debug
-// information). In a test-hooks build nothing is asserted of the three:
-// where they live there is the code's choice. Fails on master before M5
-// T6 (all three found). A launcher's own flag (`LauncherView::ready`) has a
-// name too common to search for: main.tests.md checks it.
+// this test, whose debug information (in the binary, or on macOS gathered
+// by `dsymutil`, which keeps what the linked code uses) names every field
+// of every type and every local variable, each once, as a null-terminated
+// string: a plain build holding such a field, wherever it is kept, names
+// it. The control is a field every build keeps (`may_full_screen`), found
+// the same way, so the search can't pass by finding no names at all (a
+// binary without debug information, or on macOS debug information that
+// `dsymutil` couldn't gather). In a test-hooks build nothing is asserted
+// of the three: where they live there is the code's choice. Fails on
+// master before M5 T6 (all three found). A launcher's own flag
+// (`LauncherView::ready`) has a name too common to search for:
+// main.tests.md checks it.
 
 const TEST_ONLY_STATE: &[&str] = &["bar_ready", "pane_ready", "bar_seq"];
 
@@ -208,10 +266,10 @@ fn names(hay: &[u8], name: &str) -> bool {
 
 #[test]
 fn the_plain_binary_holds_no_state_only_the_test_hooks_read() {
-    let (path, bin) = binary_bytes();
-    assert!(names(&bin, "may_full_screen"), "control: the debug information should name may_full_screen in {path}");
+    let (path, debug) = debug_bytes();
+    assert!(names(debug, "may_full_screen"), "control: the debug information should name may_full_screen in {path}");
     if !cfg!(feature = "test-hooks") {
-        let present: Vec<&str> = TEST_ONLY_STATE.iter().copied().filter(|n| names(&bin, n)).collect();
+        let present: Vec<&str> = TEST_ONLY_STATE.iter().copied().filter(|n| names(debug, n)).collect();
         assert!(present.is_empty(), "a plain build holds state only the test hooks read: {present:?} (in {path})");
     }
 }

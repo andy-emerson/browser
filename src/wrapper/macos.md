@@ -1302,11 +1302,14 @@ the moment Resume asks WebKit to go on from that data until WebKit hands
 back the new download. Only a running download, of either kind, can be
 paused, cut off or ended; only a paused one with data can be resumed; and
 only one running as WebKit started it is ever wry's to end (`download_hooks`).
+A running phase holds its `ProgressWatch` only so that dropping the phase
+ends the watch (its `Drop` removes the observer); nothing reads it, as
+`PtyClosing` holds its stream in `unix.md`.
 
 ```rust
 enum Phase {
-    Running(ProgressWatch),
-    Resumed(ProgressWatch),
+    Running(#[allow(dead_code)] ProgressWatch),
+    Resumed(#[allow(dead_code)] ProgressWatch),
     Paused(Option<Retained<NSData>>),
     Resuming,
 }

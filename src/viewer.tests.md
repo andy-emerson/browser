@@ -2359,22 +2359,36 @@ arrives after. It is checked by order, with no time limit but the waits'
 own deadlines, which end only a wait that has failed. The program writes
 one byte over the limit and waits for a line; once all of it has arrived,
 the reader is paused. The test then types the line, and the program writes
-`end` and exits. Once the program has ended, `end` is waiting in the
-terminal, and none of it, nor the echo of the line, has arrived; after the
-acknowledgement it does. This fails if the reader pauses early (the limit's
-worth never arrives) or doesn't wake on `ack` (`end` never arrives). A
+`end` and then, outside the terminal, `wrote` to a file of the test's. Once
+the file says so, `end` is waiting in the terminal, and none of it, nor the
+echo of the line, has arrived; after the acknowledgement it does, and then
+the program's end is reported. This fails if the reader pauses early (the
+limit's worth never arrives), doesn't wake on `ack` (`end` never arrives),
+or the program's end is never reported once its output has been read. A
 reader that doesn't pause at all delivers `end` as soon as it is written,
-while the program's end reaches the test through the waiter thread only
-after the program has exited, so it is caught unless the reader thread is
-delayed past both; `output_at_the_limit_does_not_pause` pins the limit
-itself.
+while the file is written only after that and seen by a poll, so it is
+caught unless the reader thread is delayed past both;
+`output_at_the_limit_does_not_pause` pins the limit itself.
+
+The file, not the program's end, says that `end` was written, because the
+end can't come before the output is read on macOS: a session leader's exit
+waits there for its terminal's output to drain (XNU's `proc_exit` calls
+`ttywait`), so a shell whose last output is held by a paused reader ends
+only once the view has acknowledged enough for the reader to read it. On
+Linux the end comes at once. Either way it is reported after the
+acknowledgement, which is all this checks of it.
 
 ```rust
 #[test]
 fn output_pauses_until_acknowledged() {
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let (exit_tx, exit_rx) = mpsc::channel();
-    let script = format!("head -c {} /dev/zero | tr '\\0' a; read line; printf end", MAX_IN_FLIGHT + 1);
+    let wrote = temp("paused");
+    let script = format!(
+        "head -c {} /dev/zero | tr '\\0' a; read line; printf end; echo wrote > '{}'",
+        MAX_IN_FLIGHT + 1,
+        wrote.display()
+    );
     let pty = Pty::spawn(Some(&["/bin/sh", "-c", &script]), 80, 24, move |b| { let _ = tx.send(b); }, move |e| {
         let _ = exit_tx.send(e);
     })
@@ -2385,7 +2399,9 @@ fn output_pauses_until_acknowledged() {
     }
     assert_eq!(first, MAX_IN_FLIGHT + 1, "only what the program wrote before waiting");
     pty.write(b"go\n");
-    assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "control: the program wrote end and exited");
+    let control = wait_for_text(&wrote, &["wrote"], 10);
+    let _ = std::fs::remove_file(&wrote);
+    assert!(control.contains("wrote"), "control: the program wrote end");
     let held: Vec<Vec<u8>> = rx.try_iter().collect();
     assert!(held.is_empty(), "nothing more until acknowledged: {:?}", String::from_utf8_lossy(&held.concat()));
     pty.ack(first);
@@ -2393,6 +2409,7 @@ fn output_pauses_until_acknowledged() {
     while !after.ends_with(b"end") {
         after.extend(rx.recv_timeout(Duration::from_secs(10)).expect("more after acknowledging"));
     }
+    assert!(exit_rx.recv_timeout(Duration::from_secs(10)).is_ok(), "the program's end is reported once its output is read");
 }
 ```
 
