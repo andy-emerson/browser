@@ -13547,6 +13547,12 @@ def scenario_anchoring():
     got = anchor_run("ask-insert", shape="xframe")
     anchored("an embedded frame of another origin, insert above it", got, on="inframe")
 
+    # Q30's review: a button in an open shadow root whose text is the
+    # page's own, slotted into it: the pointer on that text holds the
+    # button (found out through the text's slot, assignedSlot).
+    anchored("a button in an open shadow root, the pointer on its slotted text, insert above it",
+             anchor_run("ask-insert", extra="&kind=slot"), on="bt")
+
     swap_checks("swap under a still pointer", anchor_swap_run())
     swap_checks("an embedded frame swapped in under a still pointer", anchor_swap_run("ask-swap-frame"), on="inframe")
     swap_checks("swap after the page rewrote itself (document.open)", anchor_swap_run("ask-reopen", then="ask-swap"))

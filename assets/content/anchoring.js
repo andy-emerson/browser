@@ -381,9 +381,14 @@
   const clickableSel = 'a[href], area[href], button, input, select, textarea, label, summary, iframe, frame, '
     + 'video[controls], audio[controls], [contenteditable]:not([contenteditable="false" i]), [onclick], '
     + '[role~="row" i][tabindex], ' + roles.map((r) => `[role~="${r}" i]`).join(', ');
-  // The element's parent, out of a shadow root into its host: what holds
-  // it on the page.
-  const outer = (el) => el.parentElement || (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
+  // The element's parent as the page is drawn (the flat tree): the slot
+  // it is shown in, if a shadow root shows it in one (an open one: a
+  // closed one's slot isn't given), else its parent, and out of a shadow
+  // root into its host. That is what holds it on the page, and what it
+  // inherits its cursor from: so the page's own text inside a component's
+  // button (<button><slot></slot></button>) is the button's.
+  const outer = (el) => el.assignedSlot || el.parentElement
+    || (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
   const pointerCursor = (el) => getComputedStyle(el).cursor === 'pointer';
   const ownPointer = (el) => el !== document.body && el !== document.documentElement && pointerCursor(el)
     && !(outer(el) && pointerCursor(outer(el)));

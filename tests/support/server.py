@@ -809,7 +809,10 @@ else ask();
 #                 div#b holding, in an open shadow root, a button that
 #                 fills it), role-<r> (a div with role=<r>), main (a main
 #                 with role=main), tabneg (a div with tabindex=-1);
-#                 Q30's review: vcontrols (a video with controls), cursor
+#                 Q30's review: slot (a plain div#b whose open shadow root
+#                 holds a button with a <slot> in it, and whose light-DOM
+#                 child, span#bt, 120 px tall, is slotted there: the pointer
+#                 is on the span), vcontrols (a video with controls), cursor
 #                 (a div whose own cursor is pointer), rowfocus (a div with
 #                 role=row and tabindex=-1), in-<k> (kind <k> inside a div,
 #                 #pp, whose own cursor is pointer; with into=1 the slot the
@@ -1171,6 +1174,7 @@ on(document, 'DOMContentLoaded', () => {
     area: '<img id="b" alt="" usemap="#ubmap" src="' + gif + '"><map name="ubmap">'
       + '<area href="NAV" shape="rect" coords="0,0,4000,120" alt="area"></map>',
     shadow: '<div id="b"></div>',
+    slot: '<div id="b"><span id="bt" style="display: block; width: 100%; height: 120px">slotted text</span></div>',
     main: '<main id="b" role="main">main text</main>',
     tabneg: '<div id="b" tabindex="-1">tabindex -1</div>',
     vcontrols: '<video id="b" controls></video>', cursor: '<div id="b" style="cursor: pointer">cursor pointer</div>',
@@ -1190,6 +1194,10 @@ on(document, 'DOMContentLoaded', () => {
     if (kind === 'shadow') {
       btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
         + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
+    }
+    if (kind === 'slot') {
+      btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button><slot></slot></button>';
     }
     if (kind === 'area') on(document.querySelector('area'), 'mouseover', (e) => over(e.clientX, e.clientY));
     if (q.get('into')) document.getElementById('pp').prepend(document.getElementById('slot'));

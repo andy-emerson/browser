@@ -1094,8 +1094,10 @@ it only as an experimental feature, off by default; WKWebView doesn't).
   pointer's out: a span in a link is the link, and an image map's area
   is held by its image (an area has no box of its own). A web component's own buttons count too: the script
   looks into open shadow roots, from the pointer's place, for what is
-  under it inside the component (a closed one can't be looked into, and
-  a change inside a shadow root isn't heard, only changes around the
+  under it inside the component, and walks out through the slot the
+  page's own content is shown in, so the page's text slotted into a
+  component's button is the button (a closed one can't be looked into,
+  and a change inside a shadow root isn't heard, only changes around the
   component). Inside a scrolling panel the thing stays still whichever
   changed: content changing above it inside the panel scrolls the
   panel, and content changing above the panel scrolls the page (D132;
