@@ -1037,11 +1037,11 @@ fn judge(to: &ViewSender, nav: &RefCell<ViewNavigator>, url: String) -> bool {
 typed), logs the outcome for the tests, and returns whether the request
 may go ahead. A refusal is also sent to the event loop with its reason, so
 the bar can say why the page didn't go where it tried to. Besides every
-navigation (`judge`), on macOS it judges a download chosen from the link
-menu, which is no navigation, so that the menu is no way around the
-policy (given to `wrapper::build_content`; `macos.md`, "Downloading from
-the link menu"): a refused one isn't downloaded, and the bar says why, as
-for a refused click.
+navigation (`judge`), on both systems it judges a download chosen from
+the link menu, which is no navigation, so that the menu is no way around
+the policy (given to `wrapper::build_content`; `linux.md` and `macos.md`,
+"Downloading from the link menu"): a refused one isn't downloaded, and
+the bar says why, as for a refused click.
 
 ```rust
 fn allowed(to: &ViewSender, url: String) -> bool {
