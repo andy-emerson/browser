@@ -4360,11 +4360,13 @@ holds it"). Before that was so (M5's Mac session of 2026-11-22, F8), no
 page view was ever freed, and a page whose view a trust flip replaced, or
 whose row was closed, ran on until quit, which by reading the code
 explains the request a second "without end" of the 2026-11-21 session.
-At M5's Mac session of 2026-11-22, with the fix, each view replaced by a
+At M5's Mac session of 2026-11-22 (a test-hooks build of this design, the ties included: `DropProbe` and `watch_freed`), each view replaced by a
 trust flip or whose row was closed logged `view-dropped` and then
-`view-freed` within about 60 ms (a test-hooks build's `DropProbe` and
-`watch_freed`), and the flood page's requests (the manual check's step
-190) stopped when its row was closed. D154's claim that a
+`view-freed`; the flood page's requests (the manual check's step
+190) stopped when its row was closed; a row closed with a prompt showing,
+and a trust flip under a prompt, ended the dialog with no crash (step 135);
+and a download whose row was closed went on to the end (Finished, the
+whole file). D154's claim that a
 page asks for nothing once the switch flips holds on Linux (measured:
 `trust-switch-loads`) and is open on macOS: here a page may still ask for
 requests until its process handles the close. Measuring that, and any
