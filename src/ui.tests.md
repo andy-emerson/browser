@@ -4903,3 +4903,205 @@ fn a_dialog_shows_at_most_its_cap_of_a_pages_words() {
     }
 }
 ```
+
+## A dialog's lines
+
+`dialog_lines` breaks the page's words into lines of at most
+`DIALOG_LINE_MAX` characters, so that no stretch without a line break is
+longer: each line ends after the last space or `/` that fits on it, or,
+with neither, at the line's length (M5's dialog-text rulings). `pieces` is
+what it should give: the pieces joined by line breaks, and `a` is a
+stretch of letters with no space or `/`.
+
+```rust
+fn pieces(parts: &[String]) -> String {
+    parts.join("\n")
+}
+```
+
+```rust
+fn a(k: usize) -> String {
+    "a".repeat(k)
+}
+```
+
+A line that would be longer than the line's length ends after its last
+space, or its last `/`, whichever comes later, and what follows starts the
+next line; a space or `/` that is the line's last character ends it
+there. This fails if a long stretch is left whole, if a line ends before
+its last space or `/`, or after it, or at a space or `/` that doesn't fit.
+
+```rust
+#[test]
+fn a_dialogs_line_ends_after_its_last_space_or_slash() {
+    let n = DIALOG_LINE_MAX;
+    let text = format!("{} {}", a(n - 5), a(10));
+    assert_eq!(dialog_lines(&text), pieces(&[format!("{} ", a(n - 5)), a(10)]), "after a space");
+    let text = format!("{}/{}", a(n - 10), a(20));
+    assert_eq!(dialog_lines(&text), pieces(&[format!("{}/", a(n - 10)), a(20)]), "after a /");
+    let text = format!("{} {}/{}", a(40), a(40), a(30));
+    assert_eq!(dialog_lines(&text), pieces(&[format!("{} {}/", a(40), a(40)), a(30)]), "the / is the later");
+    let text = format!("{}/{} {}", a(40), a(40), a(30));
+    assert_eq!(dialog_lines(&text), pieces(&[format!("{}/{} ", a(40), a(40)), a(30)]), "the space is the later");
+    let text = format!("{} {}", a(n - 1), a(5));
+    assert_eq!(dialog_lines(&text), pieces(&[format!("{} ", a(n - 1)), a(5)]), "the space ends the line");
+    let text = format!("{} {}", a(n), a(5));
+    assert_eq!(dialog_lines(&text), pieces(&[a(n), format!(" {}", a(5))]), "a space that doesn't fit");
+    let prose = "ab ".repeat(n);
+    let per = n / 3;
+    let mut lines = vec!["ab ".repeat(per); n / per];
+    if !n.is_multiple_of(per) {
+        lines.push("ab ".repeat(n % per));
+    }
+    assert_eq!(dialog_lines(&prose), pieces(&lines), "prose: each full line ends after its last space");
+}
+```
+
+A stretch of more than the line's length with no space or `/` in a line
+is broken at the line's length, on a character (a Unicode scalar value):
+a letter and a combining mark after it can be parted, as Chromium parts
+them in its own dialogs on Linux. This fails if such a stretch is left
+whole or broken anywhere else.
+
+```rust
+#[test]
+fn a_dialogs_line_with_no_space_or_slash_ends_at_its_length() {
+    let n = DIALOG_LINE_MAX;
+    assert_eq!(dialog_lines(&a(n + 1)), pieces(&[a(n), a(1)]));
+    assert_eq!(dialog_lines(&a(2 * n + 50)), pieces(&[a(n), a(n), a(50)]));
+    let text = format!("{}e\u{301}bc", a(n - 1));
+    assert_eq!(dialog_lines(&text), pieces(&[format!("{}e", a(n - 1)), "\u{301}bc".into()]));
+    let wide = "漢😀".repeat(n);
+    let shown = dialog_lines(&wide);
+    assert_eq!(shown.split('\n').map(|l| l.chars().count()).collect::<Vec<_>>(), [n, n]);
+    let text = format!("{} {}", a(10), a(2 * n));
+    assert_eq!(dialog_lines(&text), pieces(&[format!("{} ", a(10)), a(n), a(n)]), "the space is in the first line only");
+}
+```
+
+No line is ever longer than the line's length, whatever the words, and
+breaking adds line breaks and nothing else. This fails if any line of
+these texts is longer, or if a character of the page's is dropped, added
+or moved.
+
+```rust
+#[test]
+fn a_dialogs_lines_are_never_longer_than_its_line() {
+    let n = DIALOG_LINE_MAX;
+    let url = format!("https://www.example.com/{}?q={}", "segment-of-a-long-address/".repeat(40), "x".repeat(300));
+    let texts = [
+        a(10 * n + 3),
+        "ab ".repeat(500),
+        url,
+        "/".repeat(3 * n + 1),
+        " ".repeat(3 * n + 1),
+        "漢字かな交じり文😀👍🏽éñ 한국어 \u{915}\u{94d}\u{937}e\u{301}🇫🇷 ".repeat(200),
+        format!("{} {}/{}", a(3 * n), a(n / 2), a(3 * n)),
+    ];
+    for text in texts {
+        let shown = dialog_lines(&text);
+        assert_eq!(shown.replace('\n', ""), text);
+        assert!(shown.split('\n').all(|l| l.chars().count() <= n), "{text:?}");
+    }
+}
+```
+
+Text with no stretch longer than the line is given back as it is, and so
+are its own line breaks: each of the four that end a line in a text view
+(`\n`, `\r`, `\r\n` and the paragraph separator, U+2029) starts the count
+again. The line separator, U+2028, doesn't: GTK keeps it inside its line.
+This fails if short text is changed, a break of the page's own is moved
+or doubled, or a break doesn't start the count again.
+
+```rust
+#[test]
+fn a_dialogs_short_stretches_and_own_line_breaks_are_left_as_they_are() {
+    let n = DIALOG_LINE_MAX;
+    let full = a(n);
+    let spaced = format!("{} {}", a(n / 2), a(n / 2 - 1));
+    for text in ["", "Leave this page?", "one\ntwo\n\nthree\n", &full, &spaced] {
+        assert_eq!(dialog_lines(text), text);
+    }
+    for sep in ["\n", "\r", "\r\n", "\u{2029}", "\n\n"] {
+        let text = format!("{full}{sep}{full}{sep}{spaced}");
+        assert_eq!(dialog_lines(&text), text, "{sep:?}");
+    }
+    let text = format!("{full}\u{2028}b");
+    assert_eq!(dialog_lines(&text), format!("{full}\n\u{2028}b"));
+}
+```
+
+A space or `/` on a line the page ended itself is forgotten with that
+line: a long stretch after the page's own break is broken at the line's
+length, counted from the break, as if the earlier line weren't there.
+This fails if a space or `/` from before the page's break is used to end
+a later line (which would put the break in the wrong place, or make a
+line longer than the line's length).
+
+```rust
+#[test]
+fn a_dialogs_own_line_break_forgets_the_spaces_before_it() {
+    let n = DIALOG_LINE_MAX;
+    for before in ["ab ", "ab/", "a b/c", " "] {
+        for sep in ["\n", "\r", "\r\n", "\u{2029}"] {
+            let text = format!("{before}{sep}{}", a(n + n / 2));
+            assert_eq!(dialog_lines(&text), format!("{before}{sep}{}\n{}", a(n), a(n / 2)), "{before:?} {sep:?}");
+        }
+    }
+}
+```
+
+A line is 100 characters at most, as ruled (M5's dialog-text ruling),
+not some other length. This fails if `DIALOG_LINE_MAX` is changed from
+100, or if 100 unbroken letters are broken or 101 are not.
+
+```rust
+#[test]
+fn a_dialogs_line_is_100_characters_at_most() {
+    assert_eq!(DIALOG_LINE_MAX, 100);
+    let hundred = "a".repeat(100);
+    assert_eq!(dialog_lines(&hundred), hundred);
+    assert_eq!(dialog_lines(&"a".repeat(101)), format!("{hundred}\na"));
+    let spaced = format!("{} {}", "a".repeat(98), "b".repeat(5));
+    assert_eq!(dialog_lines(&spaced), format!("{} \n{}", "a".repeat(98), "b".repeat(5)));
+}
+```
+
+Breaking comes after the cap: the page's characters shown are still at
+most `DIALOG_TEXT_MAX` then "…", in the order given. This fails if the
+cap no longer holds once the text is broken.
+
+```rust
+#[test]
+fn a_dialogs_lines_keep_its_cap() {
+    let n = DIALOG_LINE_MAX;
+    for huge in ["b".repeat(1 << 20), "word ".repeat(1 << 18)] {
+        let shown = dialog_lines(&dialog_text(&huge));
+        assert_ne!(shown, dialog_text(&huge), "the capped text is broken too");
+        assert_eq!(shown.replace('\n', ""), dialog_text(&huge));
+        assert_eq!(shown.chars().filter(|&c| c != '\n').count(), DIALOG_TEXT_MAX + 1);
+        assert!(shown.ends_with('…'));
+        assert!(shown.split('\n').all(|l| l.chars().count() <= n));
+    }
+}
+```
+
+Only a space or `/` ends a line early: a hyphen, a tab, a no-break
+space or any other character doesn't, so a 150-character stretch of
+them breaks at exactly 100. This fails if any other character is taken
+as a place to break.
+
+```rust
+#[test]
+fn only_a_space_or_a_slash_ends_a_dialogs_line_early() {
+    for unit in ["a-", "a\t", "a\u{a0}", "a.", "a,", "a?", "a&", "a="] {
+        // One letter first, so the character at 100 is a letter and a
+        // break after the one at 99 would make a shorter line.
+        let stretch = format!("a{}", unit.repeat(75));
+        let shown = dialog_lines(&stretch);
+        let lines: Vec<&str> = shown.split('\n').collect();
+        let first: usize = lines[0].chars().count();
+        assert_eq!(first, 100, "{unit:?} is not a break point");
+    }
+}
+```

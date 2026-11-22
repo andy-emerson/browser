@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>m</title><body style="background:#3a3">
+<script>
+const p = new URLSearchParams(location.search);
+const kind = p.get('kind'), n = +p.get('n'), runs = +p.get('runs'), how = p.get('how') || 'alert';
+const UNITS = {
+  words: "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua ",
+  long: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+  lines: "a short line\n",
+  complex: "漢字かな交じり文😀👍🏽éñ 한국어 ",
+};
+function make(kind, n) {
+  const unit = Array.from(UNITS[kind]); const u = unit.join(''); const ul = unit.length;
+  const reps = Math.floor(n / ul);
+  return u.repeat(reps) + unit.slice(0, n - reps * ul).join('');
+}
+function ask(t) { if (how === 'prompt') prompt('', t); else alert(t); }
+window.addEventListener('load', () => setTimeout(() => {
+  ask(make(kind, 100));            // warm-up: fonts, widgets
+  const text = make(kind, n);
+  for (let i = 0; i < runs; i++) ask(text);
+}, 300));
+</script>
