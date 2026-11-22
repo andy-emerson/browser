@@ -5037,6 +5037,24 @@ fn a_page_exceptions_party_is_kept() {
     judge("||ads.example^\n@@||news.example^$document,~third-party", &[(script, false)]);
     let Some(ParsedLine::Request(f)) = parse_filter("@@||news.example^$document,third-party") else { panic!("a network filter") };
     assert_eq!(on_its_pages(&f), Err(OwnLoad::ThirdParty));
+    let Some(ParsedLine::Request(f)) = parse_filter("@@||news.example^$generichide,third-party") else { panic!("a network filter") };
+    assert_eq!(request_rules(&f), Err(Unconvertible::ThirdPartyPages));
+}
+```
+
+An exception for both the page and pop-ups (`@@||news.example^$document,popup`)
+undoes a pop-up block for the same site: its pop-up part goes with its page
+part, after the page and pop-up blocks (group 6, `pages_or_rest`). A pop-up
+to news.example, opened from another site, opens. This fails if the pop-up
+part is left behind with the ordinary exceptions (review round 3).
+
+```rust
+#[test]
+fn a_page_and_popup_exception_undoes_a_popup_block() {
+    judge(
+        "||news.example^$popup\n@@||news.example^$document,popup",
+        &[(popup("https://blog.test/post", "https://news.example/f"), false)],
+    );
 }
 ```
 

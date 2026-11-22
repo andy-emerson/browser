@@ -183,10 +183,11 @@ The blocking list:
    is, says `$important` "means to ignore all exception filters" (its wiki,
    "Static filter syntax", `important`), so they come after the page
    exceptions' rules for their pages' loads too, and no later exception
-   undoes what they block: the exceptions of group 6 are for the page and
-   pop-ups only, which group 4 spares from these blocks anyway, but for
-   frames, which a frame's document is too; so a block here that is for
-   frames is written again for frames alone in group 7 (`frames_of`).
+   undoes what they block. The exceptions of group 6 are for the page and
+   pop-ups only, which group 4 spares from these blocks anyway. A frame's
+   page is a document too, though, so group 6 would undo a frame; a block
+   here that is for frames is therefore written again for frames alone in
+   group 7 (`frames_of`).
 4. **What a plain filter doesn't block** (`spares`): the page itself and
    pop-ups. A filter blocks a page's requests; only `$document` blocks a
    page and only `$popup` a pop-up (Adblock Plus's guide, whose syntax the
@@ -369,8 +370,8 @@ fn pages_or_rest(rule: &Rule, pages: bool) -> Option<Rule> {
 }
 ```
 
-A block marked `$important` that is for frames too (no type, or
-`$subdocument`) is written again for frames alone in group 7, after the
+A block marked `$important` that is for frames too (no type, `$subdocument`,
+or every type but some others, such as `$~script`) is written again for frames alone in group 7, after the
 exceptions of group 6, which undo documents: so no exception undoes its
 frames either. It is the same rule with `document` as its only type and
 `child-frame` as its context: a page's own load is spared by group 4
@@ -691,8 +692,9 @@ lists write them.
   and the first stands.
 - **`$to=`**: the sites the request is to.
 - **`$important`**, **`$badfilter`**, **`$match-case`**.
-- **`$redirect=`**: block, and answer with a stand-in (D162; "A network
-  filter's rules", below).
+- **`$redirect=`**: block, and answer with a stand-in. WebKit's rules have
+  no stand-in, so a filter that isn't `$important` is written as a plain
+  block, and an `$important` one is skipped (D162).
   Adblock Plus's `$rewrite=abp-resource:...` is the same thing in its
   words, and is read the same way (the Agent's ruling for T24: a plain
   block does what the filter is for, less the stand-in). So are uBlock
