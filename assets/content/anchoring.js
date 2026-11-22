@@ -16,24 +16,21 @@
 
   // The trace (a test-hooks build on macOS only, for M5's F9): the
   // browser registers a message handler, untitledTrace, in this script's
-  // world, and untitledTracePage in the page's, and logs what each is sent
-  // (anchoring-trace). Which one this copy finds says which world it runs
-  // in. Where neither exists (every other build, and Linux), nothing is
-  // traced and nothing is built for it.
+  // world only, and logs what it is sent (anchoring-trace). Where there is
+  // none (every other build, and Linux), nothing is traced, and each place
+  // that traces builds nothing for it (it asks `tracing` first).
   const traceTo = (() => {
     try {
-      const handlers = window.webkit.messageHandlers;
-      if (handlers.untitledTrace) return [handlers.untitledTrace, 'anchoring'];
-      if (handlers.untitledTracePage) return [handlers.untitledTracePage, 'page'];
+      return window.webkit.messageHandlers.untitledTrace || null;
     } catch (e) {
       // No handlers in this world.
+      return null;
     }
-    return null;
   })();
   const tracing = traceTo !== null && topLevel;
   const trace = (what) => {
     try {
-      traceTo[0].postMessage(JSON.stringify(what));
+      traceTo.postMessage(JSON.stringify(what));
     } catch (e) {
       // The handler went with its page.
     }
@@ -84,7 +81,7 @@
   const me = {};
   const again = window.untitledAnchoring !== undefined;
   window.untitledAnchoring = me;
-  if (tracing) trace({ t: 'start', world: traceTo[1], again, href: location.href });
+  if (tracing) trace({ t: 'start', world: 'anchoring', again, href: location.href });
   let away = !topLevel || again;
   // Whether the pointer is over this document itself (not off it, nor in
   // a frame of it): what the guard at the widget is told about.
@@ -157,12 +154,15 @@
   // root (`inside`, below), since an event's target, here outside the
   // component, is the component itself wherever in it the pointer is
   // (the engine retargets it), so a move from the component's margin onto
-  // its own button would otherwise choose nothing again.
+  // its own button would otherwise choose nothing again. Only a target
+  // with an open shadow root (a component) is looked into, so a move
+  // anywhere else makes no hit test.
   let deep = null;
   const take = (el, why) => {
     const was = deep;
     under = el;
-    deep = el instanceof Element ? inside(el) : el;
+    if (tracing) insideHits = [];
+    deep = el instanceof Element && el.shadowRoot ? inside(el) : el;
     links = linksOf(el);
     if (tracing) {
       trace({ t: 'take', why, target: desc(el), deep: desc(deep), was: desc(was), chooses: deep !== was,
@@ -446,13 +446,13 @@
   // (the page's MutationObserver doesn't reach into one), so what is held
   // is held against changes in the page around the component and changes
   // of the size of what holds it.
-  // What the last look inside found at each shadow root (for the trace).
+  // What the last look inside found at each shadow root, kept only for
+  // the trace.
   let insideHits = [];
   const inside = (el) => {
-    insideHits = [];
     for (let root = el.shadowRoot; root && sx !== null && !away; root = el.shadowRoot) {
       const hit = root.elementFromPoint(cx, cy);
-      insideHits.push(hit);
+      if (tracing) insideHits.push(hit);
       if (!hit || hit === el || hit.getRootNode() !== root) break;
       el = hit;
     }

@@ -260,11 +260,15 @@ controller (`view.manager()`, wry's handle on it), in a named
 page's world. It is injected at document start, in every frame (not for
 the main frame only: the click guard runs in each, and the script anchors
 only in the top-level frame). No script message handler is added, in that
-world or any other.
+world or any other, except the test-hooks build's trace (below). It needs
+the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
+(`Cargo.toml`).
 
-Unchecked on a Mac: this code has not been compiled or run, and needs the
-`WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
-(`Cargo.toml`). The integration tests that check it are Linux's.
+Checked on a Mac only by hand (M5's session of 2026-11-22, the manual
+check's step 196 with the trace below): the script runs in its own world
+(the trace's `start` line said `"world": "anchoring"`), and a button in a
+web component is held. The integration tests that check the script are
+Linux's.
 
 ```rust
 fn add_anchoring(view: &WebView) -> wry::Result<()> {
@@ -281,24 +285,23 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
         );
         view.manager().addUserScript(&script);
         #[cfg(feature = "test-hooks")]
-        trace_anchoring(&view.manager(), &world, mtm);
+        trace_anchoring(&view.manager(), &world);
     }
     Ok(())
 }
 ```
 
 In a test-hooks build the script's decisions are logged, for M5's F9 (a
-button in a web component not held on a Mac, which Linux holds): the
+button in a web component not held when the pointer came onto it from
+the component's padding, on both systems: `wrapper/mod.md`): the
 controller gets a script message handler of ours, `AnchoringTrace`,
-under the name `untitledTrace` in the script's world and
-`untitledTracePage` in the page's (`pageWorld`), and logs each message
-as `anchoring-trace`, its JSON as sent. The script traces only when it
-finds one of the two, and says which (`"world"` in its `start` line), so
-the log shows the world it runs in: a page could send to the page
-world's, which is why only a test-hooks build has it. The handler holds
-nothing, so the controller holding it keeps no view alive. A new page's
+under the name `untitledTrace` in the script's world only, and logs each
+message as `anchoring-trace`, its JSON as sent. The script traces only
+when it finds that handler, and its `start` line says it found it in its
+own world (`"world": "anchoring"`). The handler holds nothing, so the
+controller holding it keeps no view alive. A new page's
 view shares its opener's controller, and so its handler (adding it twice
-would raise). Each controller given the handlers logs
+would raise). Each controller given the handler logs
 `anchoring-trace-ready` once. What each line holds is in
 `assets/content/anchoring.js` ("The trace").
 
@@ -321,18 +324,11 @@ define_class!(
 );
 
 #[cfg(feature = "test-hooks")]
-fn trace_anchoring(
-    controller: &objc2_web_kit::WKUserContentController,
-    world: &objc2_web_kit::WKContentWorld,
-    mtm: MainThreadMarker,
-) {
-    let page = unsafe { objc2_web_kit::WKContentWorld::pageWorld(mtm) };
-    for (in_world, name) in [(world, "untitledTrace"), (&*page, "untitledTracePage")] {
-        let handler: Retained<AnchoringTrace> = unsafe { msg_send![AnchoringTrace::alloc(), init] };
-        let _: () = unsafe {
-            msg_send![controller, addScriptMessageHandler: &*handler, contentWorld: in_world, name: &*NSString::from_str(name)]
-        };
-    }
+fn trace_anchoring(controller: &objc2_web_kit::WKUserContentController, world: &objc2_web_kit::WKContentWorld) {
+    let handler: Retained<AnchoringTrace> = unsafe { msg_send![AnchoringTrace::alloc(), init] };
+    let _: () = unsafe {
+        msg_send![controller, addScriptMessageHandler: &*handler, contentWorld: world, name: ns_string!("untitledTrace")]
+    };
     crate::testlog::event!("anchoring-trace-ready", { "controller": controller as *const _ as usize });
 }
 ```
@@ -1119,8 +1115,7 @@ permissions). The view's piece in front of wry's delegates answers it
 `on_close` puts nothing of its own in front: it finds the view's front
 piece and gives it the callback. The front piece goes with wry's view
 (under "In front of wry's delegates", "Who holds it"), so `CloseWatch`
-holds nothing, as on Linux. Unchecked on a Mac: never
-compiled.
+holds nothing, as on Linux. Unchecked on a Mac.
 
 ```rust
 pub type CloseWatch = ();
@@ -1142,8 +1137,8 @@ the focus, as on Linux. WebKit does the work (D66): on macOS it moves the
 page's view into a full-screen window of its own, and back when full
 screen ends, and leaves full screen on Esc itself. The browser adds
 nothing to that but the check below and telling `main.rs`. All of this
-section is unchecked on a Mac: it was written to match the Linux version
-and has never been compiled.
+section is unchecked on a Mac beyond its compiling there: it was written
+to match the Linux version.
 
 **Only the shown, focused page.** As on Linux, the refusal is the
 engine's own setting, element full screen in the view's preferences, which
@@ -1507,7 +1502,7 @@ The delegate is the front piece of the view that started the download
 (`FrontDelegate`, under "In front of wry's delegates"), which passes the
 download's calls on to wry's download delegate. WebKit holds a download's
 delegate weakly, and wry's view holds its front piece (through wry's
-navigation delegate, "Who holds it"), so once the view is
+delegates' ties, "Who holds it"), so once the view is
 gone (a flip of the trust switch ends every web page, D154, or the page is
 closed) nothing would hold it, and the download's end would reach no one.
 So the download's entry holds it, for as long as the download is followed:
@@ -1945,7 +1940,9 @@ define_class!(
 D124: wry is a content view's only navigation and UI delegate, and keeps
 some of WebKit's calls to itself. One piece of our own, `FrontDelegate`,
 sits in front of wry's delegates, answers the calls the browser needs, and
-hands every other call on to wry's. Unchecked on a Mac: never run.
+hands every other call on to wry's. Run on a Mac in M5's sessions; what
+each part does is checked there by the manual check's steps that name
+it, and unchecked where they don't.
 
 It also answers the UI delegate's `webViewDidClose:`, a page closing its
 window (D113), with the callback `on_close` gives it ("A page closing its
@@ -1967,16 +1964,39 @@ no message, and neither does the download delegate's.
 
 **Who holds it.** A view holds its delegates weakly, and wry's two are
 held by wry's `WebView` (its `InnerWebView`), so they go when `main.rs`
-drops that. The front piece lives exactly as long: it is an associated
-object of wry's navigation delegate, and holds wry's two delegates only
-weakly. So when wry's `WebView` is dropped, wry's delegates go, the front
-piece with them, and the view's weak delegates become nil, as with wry's
-alone: WebKit calls no one, and nothing is forwarded to a delegate that
-has gone. The front piece holds nothing that holds the view, so the view
-is freed as soon as `main.rs` lets go of it, and WebKit then closes its
-page ("Ending a page at once"). A download the front piece started that
-is still followed keeps the front piece alive past that
-(`Downloads::follow`), for that download's calls only.
+drops that. The front piece holds wry's two delegates only weakly, and is
+held by each of them, through a `Tie`: an associated object of wry's
+delegate that holds the front piece and the view. The first of wry's
+delegates to go drops its tie, and the tie, before it lets go, ends
+the view's dialogs (as a page that goes ends them, `end_dialogs_of`) and
+takes the front piece off the view as its navigation and UI delegate.
+From then on WebKit calls no delegate of the view's, as with wry's own
+delegates gone: none of the calls the front piece said it answers (WebKit
+asks once, when a delegate is set) can reach it with wry's delegate gone,
+which `forwardingTargetForSelector:` would have no answer for, and so
+abort the browser. The front piece holds nothing that holds the view, so
+the view is freed as soon as the ties and `main.rs` let go of it, and
+WebKit then closes its page ("Ending a page at once").
+
+A download the front piece started that is still followed keeps the front
+piece alive past that (`Downloads::follow`): it is still that download's
+delegate, which WebKit holds weakly. WebKit calls a download's delegate
+only with the download delegate's calls (`WKDownloadDelegate`; taken from
+the protocol, unchecked in WebKit's code): those it answers
+itself (the download's end), or forwards to wry's download delegate,
+which it holds (`download`), so every one has an answer. It is no longer
+the view's delegate, so no call of the view's reaches it.
+
+The dialogs end in the tie, not as the view is freed, so that each is
+answered while its page is still open, and the panel's drag shield, a
+sibling of the view in the window (`Over`), goes with the panel
+(`close`), not when AppKit frees the view. Freed with the view, the panel
+would answer them from the view's `dealloc`, after WebKit has closed the
+page (a reply WebKit is then expected to drop; unchecked),
+and the shield would stay over the view's place, refusing drags meant
+for whatever is shown there, until the view went. When the tie runs, wry
+has taken the view out of the window, so the panel's close moves the
+keyboard nowhere (`close` finds no window).
 
 This is the cause of M5's Mac finding that no page view was ever freed
 (F8: `view-freed` logged for none of seven views built, and a page whose
@@ -2014,21 +2034,53 @@ fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: 
     unsafe {
         let _: () = msg_send![&*webview, setNavigationDelegate: &*front];
         let _: () = msg_send![&*webview, setUIDelegate: &*front];
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&navigation) as *mut AnyObject,
-            FRONT_KEY.as_ptr().cast(),
-            Retained::as_ptr(&front) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
+    }
+    for wry in std::iter::once(navigation).chain(ui) {
+        let tie = Tied::alloc().set_ivars(Tie { front: front.clone(), view: webview.clone() });
+        let tie: Retained<Tied> = unsafe { msg_send![super(tie), init] };
+        unsafe {
+            objc2::ffi::objc_setAssociatedObject(
+                Retained::as_ptr(&wry) as *mut AnyObject,
+                TIE_KEY.as_ptr().cast(),
+                Retained::as_ptr(&tie) as *mut AnyObject,
+                objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+            );
+        }
     }
 }
 ```
 
-The associated object's key is the address of this static, which nothing
-else uses.
+`Tie` is what a tie holds, and what it does as it goes (above); `Tied`
+is the object that holds it, associated with one of wry's delegates by
+the address of `TIE_KEY`, which nothing else uses. Ending the dialogs and
+setting the delegates to nil are each done once, by the first tie to go:
+the second finds no panel and no delegate.
 
 ```rust
-static FRONT_KEY: [u8; 1] = [0];
+struct Tie {
+    #[allow(dead_code)]
+    front: Retained<FrontDelegate>,
+    view: Retained<WKWebView>,
+}
+
+impl Drop for Tie {
+    fn drop(&mut self) {
+        end_dialogs_of(&self.view, Gone::Page);
+        unsafe {
+            let _: () = msg_send![&*self.view, setNavigationDelegate: std::ptr::null::<AnyObject>()];
+            let _: () = msg_send![&*self.view, setUIDelegate: std::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledTie"]
+    #[ivars = Tie]
+    struct Tied;
+);
+
+static TIE_KEY: [u8; 1] = [0];
 ```
 
 `front_of` is a view's front piece: its navigation delegate, if that is
@@ -2439,7 +2491,7 @@ only:
    the browser needs 13), and answers WebKit with no window, so no row is
    made (`download_instead`). The download is then followed as any other.
 
-Unchecked on a Mac, all of it: never compiled or run. In particular,
+Unchecked on a Mac, all of it, beyond its compiling there. In particular,
 whether the partner's action, done from our item's action after the menu
 has closed, still makes WebKit ask for a new window (iCab does it so, and
 says it works; WebKit's source shows its menu items' target, `WKMenuTarget`,
@@ -2995,7 +3047,7 @@ the box, take the keys and swallow every other event:
   macOS 14 a view doesn't clip its drawing to its bounds by default
   (`clipsToBounds`), and the rectangle can reach past them, so in M5's
   Mac run a dialog greyed the other page of a pair and, from a hidden
-  row, the page shown (`within`).
+  row, the page shown (the two rectangles' intersection, `NSIntersectionRect`).
 
 The field that has the keyboard changes with a press (`hitTest:` is
 asked first for every press, and a field's own press moves the keyboard)
@@ -3016,7 +3068,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
             NSColor::colorWithWhite_alpha(0.0, DIMMING).set();
-            NSRectFillUsingOperation(within(dirty, self.bounds()), NSCompositingOperation::SourceOver);
+            NSRectFillUsingOperation(objc2_foundation::NSIntersectionRect(dirty, self.bounds()), NSCompositingOperation::SourceOver);
             if let Some(shown) = &*self.ivars().shown.borrow() {
                 let frame = shown.dialog.frame();
                 NSColor::windowBackgroundColor().set();
@@ -3803,19 +3855,6 @@ pub fn end_page_dialogs(view: &WebView) {
 }
 ```
 
-`within` is the part of a rectangle inside another (their intersection;
-an empty rectangle where they don't meet), for the panel's dimming.
-
-```rust
-fn within(a: NSRect, b: NSRect) -> NSRect {
-    let left = a.origin.x.max(b.origin.x);
-    let bottom = a.origin.y.max(b.origin.y);
-    let right = (a.origin.x + a.size.width).min(b.origin.x + b.size.width);
-    let top = (a.origin.y + a.size.height).min(b.origin.y + b.size.height);
-    NSRect::new(NSPoint::new(left, bottom), NSSize::new((right - left).max(0.0), (top - bottom).max(0.0)))
-}
-```
-
 `holds_focus` says whether the keyboard is in `view` or anything inside
 it (a field being typed into is edited by the window's field editor, put
 inside the field for the time).
@@ -4321,8 +4360,11 @@ holds it"). Before that was so (M5's Mac session of 2026-11-22, F8), no
 page view was ever freed, and a page whose view a trust flip replaced, or
 whose row was closed, ran on until quit, which by reading the code
 explains the request a second "without end" of the 2026-11-21 session.
-Unchecked on a Mac since the fix: that the view is freed (a test-hooks
-build's `view-freed`, `watch_freed`) and its page then sends nothing. D154's claim that a
+At M5's Mac session of 2026-11-22, with the fix, each view replaced by a
+trust flip or whose row was closed logged `view-dropped` and then
+`view-freed` within about 60 ms (a test-hooks build's `DropProbe` and
+`watch_freed`), and the flood page's requests (the manual check's step
+190) stopped when its row was closed. D154's claim that a
 page asks for nothing once the switch flips holds on Linux (measured:
 `trust-switch-loads`) and is open on macOS: here a page may still ask for
 requests until its process handles the close. Measuring that, and any

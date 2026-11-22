@@ -2171,8 +2171,8 @@ whatever realm that page's server names: signed in at `/auth`, a first
 request to `/auth-strict` on the same server carries it. So "for that
 server and realm" is what our keeping (`KEPT_SIGN_INS`) means across
 views; inside one view WebKit's own goes further, within the one
-server. Probed on Linux (scratch scenario `probe-f5`, WebKitGTK 2.52.6)
-and seen on macOS at the Mac session.
+server. Seen at M5's Mac session of 2026-11-21 (F5); no test here holds
+it, on either system.
 
 `KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
 since every request and every answer comes on the main thread, and
