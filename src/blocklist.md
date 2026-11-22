@@ -1070,8 +1070,18 @@ fn websockets_only(f: &RequestFilter) -> bool {
 they are, but for "any address" (D125, above), which for a WebSocket is
 `^wss?://` and for the other types `^https?://`. A list with `websocket`
 and other types is two, the WebSockets apart; no type list (every type) is
-two too, the other types being those of a filter for every type but
-WebSockets (`$~websocket`, "Types").
+two too, the other types being every type but WebSockets. That is the list
+of a filter for every type but WebSockets (`$~websocket`, "Types"), which
+has no `popup`, and, for an exception naming documents (`undoes_pages`),
+`popup` too: a rule with no type was for pop-ups as well, and such an
+exception's rule for the page and pop-ups (`pages_or_rest`, group 6) must
+keep them, or it would no longer undo the pop-up blocks of its pages
+(`@@*$all,third-party,domain=a.example`, which has no rule for every load
+of its pages). For a block, and for any other exception, `popup` stays
+out, as before the split: a block's pop-ups are spared after the blocks
+anyway, and with `popup` in its list a block would go with the pop-up
+blocks (group 5) and an exception after the `$important` blocks (group
+6).
 
 ```rust
 type ByScheme = Vec<(String, Option<BTreeSet<ResourceType>>)>;
@@ -1085,7 +1095,11 @@ fn by_scheme(f: &RequestFilter, url_filter: &str, types: &Option<BTreeSet<Resour
     let rest = match types {
         None => {
             let every_but = RequestFilter { named: Types::default(), negated: Types::WEBSOCKET, all: false, ..f.clone() };
-            rule_types(&every_but, parties)?.into_iter().next().and_then(|(t, _)| t)
+            let mut rest = rule_types(&every_but, parties)?.into_iter().next().and_then(|(t, _)| t);
+            if undoes_pages(f) {
+                rest.get_or_insert_with(BTreeSet::new).insert(ResourceType::Popup);
+            }
+            rest
         }
         Some(t) if t.contains(&ResourceType::Websocket) => Some(t.iter().filter(|t| **t != ResourceType::Websocket).cloned().collect::<BTreeSet<_>>()),
         Some(_) => return Ok(whole),

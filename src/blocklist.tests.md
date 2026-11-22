@@ -5173,3 +5173,30 @@ fn any_address_is_written_in_each_types_schemes() {
     );
 }
 ```
+
+An exception naming documents with no pattern keeps pop-ups in its rule
+for the other types than WebSockets, as its rule with no type had them:
+`@@*$all,third-party,domain=a.example` (which has no rule for every load
+of its pages, "Pages") still undoes `$popup,domain=a.example` for a pop-up
+a.example opens to another site, and not for one to its own site (first
+party), and one that names pop-ups and
+WebSockets (`@@$document,popup,websocket,domain=a.example`) keeps both
+in their rules. This fails if either loses `popup`.
+
+```rust
+#[test]
+fn an_exception_with_no_pattern_keeps_its_popups() {
+    judge(
+        "@@*$all,third-party,domain=a.example\n$popup,domain=a.example",
+        &[(popup("https://a.example/", "https://ads.example/win"), false), (popup("https://a.example/", "https://www.a.example/win"), true)],
+    );
+    let list = "@@$document,popup,websocket,domain=a.example\n||ads.example^$popup";
+    judge(list, &[(popup("https://a.example/", "https://ads.example/win"), false), (popup(BLOG, "https://ads.example/win"), true)]);
+    let rules = ours(&[list]);
+    let typed = |url: &str| -> Vec<Value> {
+        rules.as_array().into_iter().flatten().filter(|r| r["action"]["type"] == "ignore-previous-rules" && r["trigger"]["url-filter"] == url).map(|r| r["trigger"]["resource-type"].clone()).collect()
+    };
+    assert_eq!(typed("^https?://"), vec![serde_json::json!(["document", "popup"])], "{rules}");
+    assert_eq!(typed("^wss?://"), vec![serde_json::json!(["websocket"])], "{rules}");
+}
+```
