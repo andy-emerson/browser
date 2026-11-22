@@ -2886,14 +2886,3 @@ pub fn dialog_lines(text: &str) -> String {
 }
 ```
 
-`dialog_view_text` is what a text view is given of a page's words: cut
-to the cap first, then broken into lines, in that order, so the breaks
-are never counted in the cap. On Linux the words already come capped
-(`script_asked`), and cutting capped words again gives them back as they
-were, so the cap here only makes sure of it.
-
-```rust
-pub fn dialog_view_text(text: &str) -> String {
-    dialog_lines(&dialog_text(text))
-}
-```

@@ -42,14 +42,17 @@ sub(L, """    let message = dialog.message().map(|m| crate::ui::dialog_text(&m))
     let t2 = dialog_measure::now_ms();
     dialog_measure::marks(&[("msg_start", t0), ("msg_done", t1), ("cut_done", t2)]);
     let (kind, text, fields, ok, cancel) = match dialog.dialog_type() {""")
-# The breaking.
-sub(L, "        buffer.set_text(&crate::ui::dialog_lines(text));",
-"""        let b0 = dialog_measure::now_ms();
-        let lines = crate::ui::dialog_lines(text);
-        let b1 = dialog_measure::now_ms();
-        buffer.set_text(&lines);
-        let b2 = dialog_measure::now_ms();
-        dialog_measure::marks(&[("brk_start", b0), ("brk_done", b1), ("set_done", b2)]);""")
+# The breaking: inside the text view's code (66b5712, 6cad217) or in
+# `fill_words` (from ac700f6 on), indented 8 or 4.
+_line = "buffer.set_text(&crate::ui::dialog_lines(text));"
+_ind = "        " if ("        " + _line) in Path(L).read_text() else "    "
+sub(L, _ind + _line, "\n".join(_ind + l for l in [
+    "let b0 = dialog_measure::now_ms();",
+    "let lines = crate::ui::dialog_lines(text);",
+    "let b1 = dialog_measure::now_ms();",
+    "buffer.set_text(&lines);",
+    "let b2 = dialog_measure::now_ms();",
+    'dialog_measure::marks(&[("brk_start", b0), ("brk_done", b1), ("set_done", b2)]);']))
 # The first draw of the box.
 sub(L, """    dialog.set_widget_name("untitled-dialog");""",
 """    dialog.set_widget_name("untitled-dialog");

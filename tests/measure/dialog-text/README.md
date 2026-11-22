@@ -9,7 +9,8 @@ Needs Linux with: `Xvfb`, `dbus-run-session`, Python 3, ImageMagick's
 `import` (for the screenshots), and what the browser itself needs to
 build (`docs/manual-check.md`).
 
-1. `python3 instrument.py <copy of the repository>` turns a copy into
+1. `python3 instrument.py <copy of the repository>` (66b5712, 6cad217,
+   or any commit from this one on) turns a copy into
    the measuring copy (never the product): it adds the timing hooks
    (`measure_block.md`), turns the total cap off, and makes the line
    length read from `DM_N` (unset or 0: nothing broken). It keeps
@@ -35,8 +36,9 @@ build (`docs/manual-check.md`).
    - `run_ruled.sh OUTDIR`: 2,000 characters, every kind, 10 runs: C100,
      CP100 (the prompt's field) and CH100 (with a CPU hog, which the
      script starts and stops itself). The record's section 7.
-   - `run_spot.sh OUTDIR`: one long word with nothing broken (`base`, the
-     "before the fix" figure), and a long word and prose with N = 100
+   - `run_spot.sh OUTDIR`: one long word with nothing broken (`base`, as
+     before the fix: on 6cad217's copy 427 / 506 ms; the record's
+     456 / 559 ms came from 66b5712's), and a long word and prose with N = 100
      (S100, then T100 once the load average is under 0.6). The record's
      opening and section 4.
 5. `python3 table2.py OUTDIR LABEL…` and

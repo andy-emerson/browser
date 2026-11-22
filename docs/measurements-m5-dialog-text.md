@@ -108,8 +108,8 @@ P100: worst stall at each length, and its kind: 1,000: 9.2 (complex), 2,000: 11.
 
 The window can't be shrunk with no window manager, so the measuring copy
 re-fits the box to a page of the given width. Worst main-loop gap after
-each re-fit, in ms, over 2 shows; W0 is the build before the fix, W100
-after it with N = 100. "quiet after" is how long the main loop stayed
+each re-fit, in ms, over 2 shows; W0 is the measuring copy with nothing
+broken (`DM_N=0`: as before the fix), W100 with N = 100. "quiet after" is how long the main loop stayed
 busy after the last re-fit.
 
 ### W0

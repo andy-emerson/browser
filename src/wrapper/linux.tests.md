@@ -148,26 +148,29 @@ fn a_replacement_takes_its_items_place_after_items_removed_above_it() {
 }
 ```
 
-## A dialog's words go into its view capped, then broken
+## A dialog's words go into its view broken, and whole
 
-The view's buffer is filled with a page's words as
-`ui::dialog_view_text` gives them (`fill_words`): cut to the cap, then
-broken into lines. A text buffer needs no display, so this runs on the
-GTK thread. This fails if the buffer holds the words unbroken, uncut,
-or in any other form.
+The view's buffer is filled with a page's words broken into lines
+(`fill_words`), with nothing cut: the words come already capped, and
+the box may add its own in front (the leave question), which must not
+push the end of the page's words out. A text buffer needs no display, so
+this runs on the GTK thread. This fails if the buffer holds the words
+unbroken, or with anything cut or changed besides the breaks.
 
 ```rust
 #[test]
-fn a_dialogs_words_go_into_its_view_capped_then_broken() {
+fn a_dialogs_words_go_into_its_view_broken_and_whole() {
     on_gtk_thread(|| {
         let buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
-        let words = format!("{} {}", "w".repeat(150), "x/".repeat(2_000));
+        let page = crate::ui::dialog_text(&format!("{} {}", "w".repeat(150), "x/".repeat(2_000)));
+        let words = format!("Are you sure you want to leave this page?\n\n{page}");
         fill_words(&buffer, &words);
         let (start, end) = buffer.bounds();
         let held = buffer.text(&start, &end, true).map(|t| t.to_string()).unwrap_or_default();
-        assert_eq!(held, crate::ui::dialog_view_text(&words));
-        assert!(held.contains('\n'), "the words are broken in the view");
-        assert_eq!(held.replace('\n', ""), crate::ui::dialog_text(&words), "and capped");
+        assert_eq!(held, crate::ui::dialog_lines(&words));
+        assert!(held.contains("w\nw"), "the words are broken in the view");
+        assert_eq!(held.replace('\n', ""), words.replace('\n', ""), "and nothing is cut");
+        assert!(held.ends_with(&page[page.len() - 20..]), "the page's own words end as they came");
     });
 }
 ```
