@@ -75,3 +75,11 @@ Nothing here is in WHY.md until the Human approves it at the review.
 
 ### The colour rule (the Human, 2026-11-19 and 2026-11-20)
 **What we make is grey; what we use keeps its own colour.** The browser adds no colour of its own anywhere in its interface, and removes none from what it uses: a terminal program's output keeps its colours, and WebKit's own text selection and focus rings, and AppKit's own push buttons, are the engine's and the system's. Evidence: D130 (the shield), Q11 (the pane's greys), the greys checks (manual check 167–168). Open: AppKit's dialog buttons in the system's colour, accepted for now (2026-11-21), to be revisited near the end.
+
+### D165. The name
+- **Question:** What is the browser called?
+- **Options:** Untitled Browser (the working name); Diktyo; Neko (taken by an open-source virtual browser); Kitsune (fox names read as Firefox's kin; a fashion brand); Mako.
+- **Decision** (the Human, 2026-11-22): **Mako**, at makobrowser.org. The crate, package, command and bundle name are `mako-browser`, because Linux already has a `mako` (the Wayland notification daemon, packaged as `mako` on Arch, Gentoo and Guix). The logo's first draft is the wordmark drawn as a shark, in one grey (#292929).
+- **Why:** The Human's choice. Not checked: trademarks.
+- **Principles:** The colour rule (the logo is grey).
+- **Reopen trigger:** A trademark conflict; the domain unavailable.
