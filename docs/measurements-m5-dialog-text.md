@@ -3,15 +3,40 @@
 What the Human asked to be measured (2026-11-21): how long a page's dialog
 takes to show, by the length and shape of its words, before and after the
 fix that breaks long unbroken stretches into lines (`dialog_lines`,
-`DIALOG_LINE_MAX` = 100, commit 66b5712 on `m5/m5-dialogtext`), and so
-what the total cap (`DIALOG_TEXT_MAX`) should be.
+`DIALOG_LINE_MAX` = 100), and so what the total cap (`DIALOG_TEXT_MAX`)
+should be.
+
+Two rules for where a line breaks have been measured:
+
+- **The exact-100 rule** (commit 66b5712): every line ends at exactly 100
+  characters. Sections 1, 2, 3, 5 and 6 measured this rule. It has been
+  superseded.
+- **The committed rule** (commit 6cad217, ruled by the Human on
+  2026-11-21): each line ends after the last space or `/` that fits in
+  its 100 characters, and only a line with neither ends at exactly 100.
+  Sections 4 and 7 measured this rule.
 
 **Ruling (the Human, 2026-11-21):** the cap stays at 2,000 characters, with
-this record as its evidence. It is the largest length measured at which
-every check below stays under a 16 ms frame. 5,000 passes first showing
-but fails the prompt's field (22 ms worst); 3,000 and 4,000 were not
-measured. **macOS is not measured yet**; by the Human's ruling the smaller
-of the two systems' figures sets the cap.
+this record as its evidence. What the record shows at 2,000 characters,
+under the committed rule (section 7, 10 runs per cell):
+
+- **At normal load,** one cell goes over a 16 ms frame: prose (`words`)
+  stalled 18.7 ms worst in one run of ten (median 9.4; the other nine at
+  10.1 ms or less). In section 4's five-run spot checks, prose stalled
+  19.3 ms in one run of five in a pass just after a build, and at most
+  11.5 ms in the other two passes. One long word, short lines and mixed
+  scripts stayed under 16 ms (worst 13.5, 11.3 and 9.9).
+- **With a CPU hog,** every kind stayed under 16 ms (worst 15.3, prose).
+- **The prompt's field** stayed under 16 ms for every kind (worst 12.5).
+- **Re-layout when the box narrows** was measured only under the exact-100
+  rule (section 3's W100, 2 shows per kind): at 2,000 characters every
+  gap stayed under 16 ms.
+
+Above 2,000, only the exact-100 rule was measured. Under it, 5,000 passed
+first showing but failed the prompt's field (22 ms worst), whose text is
+never broken under either rule. 3,000 and 4,000 were not measured.
+**macOS is not measured yet**; by the Human's ruling the smaller of the
+two systems' figures sets the cap.
 
 - **Machine:** the build sandbox: Linux 6.18 x86_64, 2 CPUs, WebKitGTK
   2.52.6, an X server with no window manager; a release build of a
@@ -24,23 +49,34 @@ of the two systems' figures sets the cap.
   shown whole.
 - **Under load:** the same, with a CPU hog busy on one of the two cores.
 - **Before the fix:** one 2,000-character unbroken word stalled 456 ms
-  median, 559 ms worst.
+  median, 559 ms worst. These are 5 runs of the measuring copy of 66b5712
+  with nothing broken (`DM_N=0`): `drive.py OUTDIR base long 2000 5 alert`,
+  which `run_spot.sh` runs. Re-run on 6cad217's copy, the same command
+  gave 427 ms median, 506 ms worst.
 - The raw per-run records are not kept in the repository; the scripts in
-  `tests/measure/dialog-text/` re-run every table.
+  `tests/measure/dialog-text/` re-run every table (its `README.md` says
+  how).
 
-## 1. First showing: the largest length under 16 ms for every kind
+## 1. First showing: the largest length under 16 ms for every kind (exact-100 rule)
+
+Measured with lines ending at exactly N characters (66b5712's rule,
+superseded), for three line lengths N.
 
 | Line length N | normal load | CPU hog |
 |---|---:|---:|
 | 50 | 1,000 | 1,000 |
-| 100 (committed) | 100,000 | 20,000 |
+| 100 (the length kept; this rule superseded) | 100,000 | 20,000 |
 | 200 | 2,000 | 1,000 |
 
 The full tables, for every N, kind and length (median and worst stall in
 ms over 5 runs, the late gaps, and the breaking pass's and the view's own
 time), are sections 5 and 6.
 
-## 2. The prompt's default text (one-line field, never broken), N = 100
+## 2. The prompt's default text (one-line field, never broken), N = 100 (exact-100 rule's build)
+
+The field is never broken, so the rule doesn't touch what is measured
+here; the build measured was 66b5712's. Section 7 re-measures 2,000 on
+the committed rule's build, for every kind.
 
 | kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -57,10 +93,10 @@ time), are sections 5 and 6.
 | complex | 5,000 | 5 | 18.3 | 22.2 | 9.3 | - | - |
 | complex | 10,000 | 5 | 31.7 | 40.0 | 23.4 | - | - |
 
-P100: largest total length with every kind's worst stall under 16 ms at it and every shorter length: none
+P100: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: 2,000
 P100: worst stall at each length, and its kind: 1,000: 9.2 (complex), 2,000: 11.0 (complex), 5,000: 22.2 (complex), 10,000: 40.0 (complex)
 
-## 3. Re-layout when the box narrows (page 300, 200, then 1000 px wide)
+## 3. Re-layout when the box narrows (page 300, 200, then 1000 px wide; exact-100 rule)
 
 The window can't be shrunk with no window manager, so the measuring copy
 re-fits the box to a page of the given width. Worst main-loop gap after
@@ -118,7 +154,7 @@ characters (66b5712), and with the rule now ruled and built.
 
 - **Before:** the view's own wrapping, 20 lines, breaking after `/` and
   `-` and inside the query's long runs.
-- **At exactly 100 characters:** 25 lines; words are split at each
+- **At exactly 100 characters:** 26 lines; words are split at each
   forced break (`add` / `ress`, `segmen` / `t10`), leaving short lines.
 - **Ruled and built (the Human, 2026-11-21): each line ends after the
   last space or `/` that fits on it, and only a line with neither ends
@@ -126,19 +162,29 @@ characters (66b5712), and with the rule now ruled and built.
   `ElideRectangleString` does on Linux); grapheme clusters are no longer
   kept whole, and `icu_properties` is no longer a direct dependency.
   `after-spaces.png`: 21 lines. Every line of the path ends after a
-  `/` and no segment is split, so it reads as before. The query has
-  no space or `/` in its last 100 characters, so one forced break falls
-  inside a word (`&ses` / `sion=`). The view's own wrapping then breaks
-  the next line inside `front`, where Pango draws a hyphen.
-- **Its cost, re-run on the new rule** (labels S100 and T100, 5 runs
-  each, N = 100, median / worst ms): a 2,000-character unbroken word,
-  7.5 / 9.8 and 9.1 / 14.8; 2,000 characters of prose, 11.6 / 19.3
-  and 7.6 / 10.3. The first pass ran just after a build (load 2.0; the
-  prose's runs were 7.5, 7.4, 11.7, 19.3 and 11.6 ms); the second at
-  load 0.6. With breaks at exactly 100 characters (section 5's N100)
-  they were 8.1 / 12.5 and 11.2 / 12.8.
+  `/`, and none of our breaks splits a segment, so it reads as before
+  (the view's own wrapping still breaks inside segments, after a `-`,
+  as it did before). One of our lines, in the query, has no space or
+  `/` in the line's 100 characters, so it ends at exactly 100, inside a
+  word (`&ses` / `sion=`). The view's own wrapping then breaks the next
+  line inside `front`, where Pango draws a hyphen. `shoot.sh` takes
+  these screenshots (a fresh run on 6cad217's build was identical to
+  `after-spaces.png`, pixel for pixel).
+- **Its cost, re-run on the new rule** (three passes of 5 runs each on
+  the measuring copy of 6cad217's rule, N = 100, median / worst ms;
+  `run_spot.sh`'s S100 line is the command):
 
-## 5. First showing, normal load (labels N50, N100, N200)
+  | pass | load | one 2,000-character word | 2,000 characters of prose |
+  |---|---|---:|---:|
+  | S100 | 2.0, just after a build | 7.5 / 9.8 | 11.6 / 19.3 |
+  | T100 | 0.6 | 9.1 / 14.8 | 7.6 / 10.3 |
+  | S100 again (`run_spot.sh`) | 0.7 | 7.2 / 7.8 | 7.7 / 11.5 |
+
+  The first pass's prose runs were 7.5, 7.4, 11.7, 19.3 and 11.6 ms.
+  With breaks at exactly 100 characters (section 5's N100) the two were
+  8.1 / 12.5 and 11.2 / 12.8. Section 7 has 10 runs of every kind.
+
+## 5. First showing, normal load (labels N50, N100, N200; exact-100 rule)
 
 
 ### N50
@@ -297,7 +343,7 @@ N100: worst stall at each length, and its kind: 1,000: 12.2 (long), 2,000: 12.8 
 N200: largest total length with every kind's worst stall under 16 ms at it and every shorter length: 2,000
 N200: worst stall at each length, and its kind: 1,000: 13.5 (long), 2,000: 14.6 (words), 5,000: 18.6 (complex), 10,000: 14.7 (lines), 20,000: 13.6 (long), 50,000: 17.8 (long), 100,000: 16.8 (long), 200,000: 24.4 (long), 500,000: 38.9 (lines), 1,000,000: 69.0 (lines), 10,000,000: 635.9 (lines)
 
-## 6. First showing, with the CPU hog (labels H50, H100, H200)
+## 6. First showing, with the CPU hog (labels H50, H100, H200; exact-100 rule)
 
 
 ### H50
@@ -455,3 +501,44 @@ H100: worst stall at each length, and its kind: 1,000: 14.1 (long), 2,000: 14.3 
 
 H200: largest total length with every kind's worst stall under 16 ms at it and every shorter length: 1,000
 H200: worst stall at each length, and its kind: 1,000: 13.6 (long), 2,000: 19.5 (long), 5,000: 20.2 (long), 10,000: 18.7 (long), 20,000: 17.7 (long), 50,000: 15.6 (long), 100,000: 19.4 (long), 200,000: 20.9 (complex), 500,000: 40.3 (complex), 1,000,000: 78.7 (lines), 10,000,000: 724.2 (complex)
+
+## 7. The committed rule at the cap: 2,000 characters (labels C100, CH100, CP100)
+
+The measuring copy of 6cad217 (each line ends after its last space or
+`/`, or at exactly 100), 10 runs per cell, made by `run_ruled.sh`: C100
+at normal load (load 0.3 to 0.6), CP100 the prompt's field (the default
+text, never broken; the message empty), and CH100 with a CPU hog on one
+of the two cores.
+
+### C100
+
+| kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| words | 2,000 | 10 | 9.4 | **18.7** | 17.4 | 0.0 | 0.1 |
+| long | 2,000 | 10 | 8.1 | 13.5 | 10.6 | 0.0 | 0.7 |
+| lines | 2,000 | 10 | 8.3 | 11.3 | 10.3 | 0.0 | 0.1 |
+| complex | 2,000 | 10 | 7.3 | 9.9 | 8.4 | 0.0 | 0.1 |
+
+The prose's ten runs: 6.7, 6.7, 6.7, 8.9, 9.3, 9.5, 9.7, 10.1, 10.1 and
+18.7 ms. One run in ten went over a frame.
+
+### CH100
+
+| kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| words | 2,000 | 10 | 8.7 | 15.3 | 9.6 | 0.0 | 0.1 |
+| long | 2,000 | 10 | 7.1 | 12.4 | 10.8 | 0.0 | 0.0 |
+| lines | 2,000 | 10 | 7.9 | 9.6 | 9.0 | 0.0 | 0.1 |
+| complex | 2,000 | 10 | 9.8 | 13.7 | 7.1 | 0.2 | 0.2 |
+
+### CP100
+
+| kind | length | runs | stall median | stall worst | late worst |
+|---|---:|---:|---:|---:|---:|
+| words | 2,000 | 10 | 6.9 | 9.6 | 12.4 |
+| long | 2,000 | 10 | 7.2 | 9.9 | 20.1 |
+| lines | 2,000 | 10 | 7.6 | 9.7 | 7.6 |
+| complex | 2,000 | 10 | 9.5 | 12.5 | 7.3 |
+
+"Late worst" is a gap after the box is drawn (as in sections 5 and 6),
+not part of the stall.

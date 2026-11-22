@@ -2822,8 +2822,8 @@ the main thread, and that work grows faster than the line: what freezes
 the browser is the longest stretch of the page's words with no line
 break, not their total. Before this, one unbroken 2,000-character word
 stalled the browser 456 ms (median of five; 559 ms the worst), where
-200,000 characters in short lines each stayed under a 16 ms frame
-(`docs/measurements-m5-dialog-text.md`). So before the words go in the
+2,000 characters in short lines stall at most 11.3 ms, inside a 16 ms
+frame (`docs/measurements-m5-dialog-text.md`: its opening, and section 7). So before the words go in the
 view, `dialog_lines` breaks every stretch longer than `DIALOG_LINE_MAX`
 characters into lines of at most that many, and leaves shorter stretches,
 and the page's own line breaks, as they are. A line ends where a text

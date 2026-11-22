@@ -5031,6 +5031,42 @@ fn a_dialogs_short_stretches_and_own_line_breaks_are_left_as_they_are() {
 }
 ```
 
+A space or `/` on a line the page ended itself is forgotten with that
+line: a long stretch after the page's own break is broken at the line's
+length, counted from the break, as if the earlier line weren't there.
+This fails if a space or `/` from before the page's break is used to end
+a later line (which would put the break in the wrong place, or make a
+line longer than the line's length).
+
+```rust
+#[test]
+fn a_dialogs_own_line_break_forgets_the_spaces_before_it() {
+    let n = DIALOG_LINE_MAX;
+    for before in ["ab ", "ab/", "a b/c", " "] {
+        for sep in ["\n", "\r", "\r\n", "\u{2029}"] {
+            let text = format!("{before}{sep}{}", a(n + n / 2));
+            assert_eq!(dialog_lines(&text), format!("{before}{sep}{}\n{}", a(n), a(n / 2)), "{before:?} {sep:?}");
+        }
+    }
+}
+```
+
+A line is 100 characters at most, as ruled (M5's dialog-text ruling),
+not some other length. This fails if `DIALOG_LINE_MAX` is changed from
+100, or if 100 unbroken letters are broken or 101 are not.
+
+```rust
+#[test]
+fn a_dialogs_line_is_100_characters_at_most() {
+    assert_eq!(DIALOG_LINE_MAX, 100);
+    let hundred = "a".repeat(100);
+    assert_eq!(dialog_lines(&hundred), hundred);
+    assert_eq!(dialog_lines(&"a".repeat(101)), format!("{hundred}\na"));
+    let spaced = format!("{} {}", "a".repeat(98), "b".repeat(5));
+    assert_eq!(dialog_lines(&spaced), format!("{} \n{}", "a".repeat(98), "b".repeat(5)));
+}
+```
+
 Breaking comes after the cap: the page's characters shown are still at
 most `DIALOG_TEXT_MAX` then "…", in the order given. This fails if the
 cap no longer holds once the text is broken.

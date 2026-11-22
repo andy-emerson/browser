@@ -4,7 +4,7 @@ stall  = longest main-loop gap from the signal until the dialog is drawn (+20 ms
 late   = longest gap after that, until quiet
 lines  = dialog_lines()'s own time (ms), set = the buffer's set_text (ms)
 A length is "under" when its worst stall is under 16 ms; the summary is the largest
-length L such that every kind at every length up to L is under."""
+length L such that every kind measured under LABEL is under at every length up to L."""
 import json, statistics, sys
 from pathlib import Path
 
@@ -33,7 +33,7 @@ def load(label):
     return rows
 
 def timeouts(label):
-    p = out / f"{label.rstrip('0123456789') if False else label}-load.txt"
+    p = out / f"{label}-load.txt"
     bad = {}
     if p.exists():
         for l in p.read_text().splitlines():
@@ -61,9 +61,10 @@ for label in sys.argv[2:]:
             s = [x["stall"] for x in v]
             mx = lambda k: max((x[k] for x in v if x[k] is not None), default=None)
             print(f"| {kind} | {n:,} | {len(v)} | {f(statistics.median(s))} | {f(max(s))} | {f(mx('late'))} | {f(mx('lines'))} | {f(mx('set'))} |")
+    kinds = [k for k in KINDS if any(kk == k for kk, _ in rows)]
     best = None
     for n in lengths:
-        if all(rows.get((k, n)) and max(x["stall"] for x in rows[(k, n)]) < 16 for k in KINDS):
+        if all(rows.get((k, n)) and max(x["stall"] for x in rows[(k, n)]) < 16 for k in kinds):
             best = n
         else:
             break
@@ -72,7 +73,7 @@ for label in sys.argv[2:]:
         w = [(max(x["stall"] for x in rows[(k, n)]), k) for k in KINDS if rows.get((k, n))]
         if w:
             worst_kind[n] = max(w)
-    print(f"\n{label}: largest total length with every kind's worst stall under 16 ms at it and every shorter length: "
+    print(f"\n{label}: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: "
           f"{f'{best:,}' if best else 'none'}")
     print(f"{label}: worst stall at each length, and its kind: " +
           ", ".join(f"{n:,}: {f(w[0])} ({w[1]})" for n, w in worst_kind.items()))

@@ -1,18 +1,48 @@
 # Measuring a dialog's words (Linux)
 
-The scripts behind `docs/measurements-m5-dialog-text.md`.
+The scripts behind `docs/measurements-m5-dialog-text.md`. Run every step
+from this folder: the scripts look for the measuring copy's binary in
+`bin/`, keep their scratch in `work/`, and take every OUTDIR as a folder
+under this one.
 
-1. `python3 instrument.py <copy of the repository>`: adds the timing hooks
-   (`measure_block.md`) to a copy, never to the product. Build that copy
-   with `cargo build --release` and put its binary in `bin/untitled-browser`
-   here.
-2. Serve the test page: `python3 -m http.server 8795 -d www` (the port is
-   `DM_PORT`).
-3. Start an X server (`Xvfb :57`) and set `DISPLAY=:57`.
-4. `run_grid.sh OUTDIR N` (first showing), `run_rest.sh` (reruns and the
-   prompt's field), `run_narrow.sh` (re-layout when the box narrows); with
-   a CPU hog on one core for the loaded runs.
-5. `table2.py OUTDIR LABEL…` and `narrow_table.py OUTDIR LABEL…` make the
-   tables.
+Needs Linux with: `Xvfb`, `dbus-run-session`, Python 3, ImageMagick's
+`import` (for the screenshots), and what the browser itself needs to
+build (`docs/manual-check.md`).
+
+1. `python3 instrument.py <copy of the repository>` turns a copy into
+   the measuring copy (never the product): it adds the timing hooks
+   (`measure_block.md`), turns the total cap off, and makes the line
+   length read from `DM_N` (unset or 0: nothing broken). It keeps
+   whatever rule for breaking lines the copy has, so the copy's commit is
+   the rule measured. Build the copy with
+   `cargo build --release --features test-hooks` (the start page is a
+   test hook) and put its binary at `bin/untitled-browser` here.
+2. Serve the test pages: `python3 -m http.server 8795 -d www` (the port is
+   `DM_PORT` in the scripts).
+3. Start an X server, `Xvfb :57 -screen 0 1400x1000x24`. The scripts set
+   `DISPLAY=:57`.
+4. Run what is wanted. Each writes `OUTDIR/LABEL-<kind>-<length>.jsonl`
+   and `OUTDIR/LABEL-load.txt`:
+   - `run_grid.sh OUTDIR PREFIX`: first showing, N = 50, 100 and 200, at
+     normal load. PREFIX is a label prefix: `N` gives the labels N50,
+     N100 and N200 (the record's sections 1 and 5).
+   - `run_rest.sh`: the outlier reruns (`rerun/`), the window resizes
+     (`resize/`), the prompt's field (`prompt/`, P100 and P0), and first
+     showing with a CPU hog (`hog/`, H50, H100, H200; the script starts
+     and stops the hog itself).
+   - `run_narrow.sh`: re-layout when the box narrows (`narrow/`, W50,
+     W100, W200 and W0).
+   - `run_ruled.sh OUTDIR`: 2,000 characters, every kind, 10 runs: C100,
+     CP100 (the prompt's field) and CH100 (with a CPU hog, which the
+     script starts and stops itself). The record's section 7.
+   - `run_spot.sh OUTDIR`: one long word with nothing broken (`base`, the
+     "before the fix" figure), and a long word and prose with N = 100
+     (S100). The record's opening and section 4.
+5. `python3 table2.py OUTDIR LABEL…` and
+   `python3 narrow_table.py OUTDIR LABEL…` make the tables.
+6. Screenshots: `shoot.sh BINARY OUT.png` shows `www/url.html` (an
+   822-character address in an alert) in a build of the product itself
+   (`cargo build --release --features test-hooks`, not the measuring
+   copy) and saves the screen.
 
 `bin/`, `work/` and the output folders are not kept.
