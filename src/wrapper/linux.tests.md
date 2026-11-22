@@ -170,7 +170,7 @@ fn a_dialogs_words_go_into_its_view_broken_and_whole() {
         assert_eq!(held, crate::ui::dialog_lines(&words));
         assert!(held.contains("w\nw"), "the words are broken in the view");
         assert_eq!(held.replace('\n', ""), words.replace('\n', ""), "and nothing is cut");
-        assert!(held.ends_with(&page[page.len() - 20..]), "the page's own words end as they came");
+        assert!(held.replace('\n', "").ends_with(&page), "the page's own words are all there, to their end");
     });
 }
 ```
