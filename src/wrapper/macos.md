@@ -192,6 +192,15 @@ link to its opener; that the opener's anchoring script reaches the new
 page; and that adding the local-network guard's rules to the shared
 controller once more, as `main.rs` does for every view, is harmless.
 
+A page opens a window only on the user's click (D96). WebKit says so by
+a setting of the page's preferences, `javaScriptCanOpenWindowsAutomatically`:
+off, a page's `window.open` is honoured only while the user's click or key
+press is fresh. Its default is off in WebKitGTK and on iOS, but on in
+macOS's WebKit, and in M5's Mac run a `window.open` ten seconds after the
+click opened a page. So each content view has it turned off, as Linux has
+it by default. (A pop-up's view has its own copy of the preferences,
+above, so it is turned off in that copy too.)
+
 The view's trust (`trusted`) is for the sign-in passwords kept until
 quit, apart by trust ("The sign-in box", M5 T18), as Linux keeps them
 (`linux.md`, "Dialogs").
@@ -223,7 +232,10 @@ pub fn build_content(
         }
     };
     let view = container.build(builder)?;
+    unsafe { view.webview().configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(false) };
     let _ = built.set(objc2::rc::Weak::from_retained(&Retained::into_super(view.webview())));
+    #[cfg(feature = "test-hooks")]
+    watch_freed(&view);
     hook_link_menu(&view);
     front_delegates(&view, downloads, trusted, judge);
     if opener.is_none() {
@@ -508,6 +520,55 @@ fn take_natively(view: &WebView, takes: super::Drops) {
             objc2::ffi::OBJC_ASSOCIATION_RETAIN,
         );
     }
+}
+```
+
+In a test-hooks build with a test log, each content view logs
+`view-built` as it is made and `view-freed` when it is freed, with the
+same number (its address), so the Mac run can see whether a page whose
+row is gone, or which the trust switch ended, is ever freed (M5's Mac
+run: an ended trusted page went on asking for a request a second until
+the browser quit, also after its row was closed). It is an object
+associated with the web view (`FreedWatch`), which goes when the view
+does, and logs as it goes.
+
+```rust
+#[cfg(feature = "test-hooks")]
+struct Watched(usize);
+
+#[cfg(feature = "test-hooks")]
+impl Drop for Watched {
+    fn drop(&mut self) {
+        crate::testlog::event!("view-freed", { "view": self.0 });
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledFreedWatch"]
+    #[ivars = Watched]
+    struct FreedWatch;
+);
+
+#[cfg(feature = "test-hooks")]
+static FREED_KEY: [u8; 1] = [0];
+
+#[cfg(feature = "test-hooks")]
+fn watch_freed(view: &WebView) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let id = Retained::as_ptr(&webview) as usize;
+    let watch = FreedWatch::alloc().set_ivars(Watched(id));
+    let watch: Retained<FreedWatch> = unsafe { msg_send![super(watch), init] };
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&webview) as *mut AnyObject,
+            FREED_KEY.as_ptr().cast(),
+            Retained::as_ptr(&watch) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+    crate::testlog::event!("view-built", { "view": id });
 }
 ```
 
@@ -2723,6 +2784,12 @@ the box, take the keys and swallow every other event:
   gestures), and those it took off are put back when the panel goes
   (`release_tracking`).
 - OK and Cancel are buttons whose target is the panel.
+- The dimming is drawn only within the panel's own bounds, never over
+  all of the area AppKit asks to be drawn (`drawRect:`'s rectangle): since
+  macOS 14 a view doesn't clip its drawing to its bounds by default
+  (`clipsToBounds`), and the rectangle can reach past them, so in M5's
+  Mac run a dialog greyed the other page of a pair and, from a hidden
+  row, the page shown (`within`).
 
 The field that has the keyboard changes with a press (`hitTest:` is
 asked first for every press, and a field's own press moves the keyboard)
@@ -2743,7 +2810,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
             NSColor::colorWithWhite_alpha(0.0, DIMMING).set();
-            NSRectFillUsingOperation(dirty, NSCompositingOperation::SourceOver);
+            NSRectFillUsingOperation(within(dirty, self.bounds()), NSCompositingOperation::SourceOver);
             if let Some(shown) = &*self.ivars().shown.borrow() {
                 let frame = shown.dialog.frame();
                 NSColor::windowBackgroundColor().set();
@@ -3527,6 +3594,19 @@ still there.
 pub fn end_page_dialogs(view: &WebView) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     end_dialogs_of(&webview, Gone::Page);
+}
+```
+
+`within` is the part of a rectangle inside another (their intersection;
+an empty rectangle where they don't meet), for the panel's dimming.
+
+```rust
+fn within(a: NSRect, b: NSRect) -> NSRect {
+    let left = a.origin.x.max(b.origin.x);
+    let bottom = a.origin.y.max(b.origin.y);
+    let right = (a.origin.x + a.size.width).min(b.origin.x + b.size.width);
+    let top = (a.origin.y + a.size.height).min(b.origin.y + b.size.height);
+    NSRect::new(NSPoint::new(left, bottom), NSSize::new((right - left).max(0.0), (top - bottom).max(0.0)))
 }
 ```
 
