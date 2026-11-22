@@ -435,8 +435,9 @@ rule, for every load whose top page is on its site (`on_its_pages`),
 among the other exceptions, before the blocks marked `$important`, which
 no exception undoes, and before the page blocks, so that it is its rule
 for the page's own load that undoes those; and the same rule again after
-its own, so that it undoes the pop-up blocks of its pages too (T24's
-review). This fails if the exception
+its own, for the page and pop-ups only, so that it undoes the pop-up
+blocks of its pages too (T24's review) and no `$important` block (its
+second round). This fails if the exception
 gives an empty type list, which in WebKit would undo every rule for every
 load from its site, is placed before the page block it undoes, or loses
 its rule for its pages' loads.
@@ -447,10 +448,10 @@ fn a_document_exception_undoes_a_page_block() {
     let rule = |typ: &str| {
         format!(r#"{{"action":{{"type":"{typ}"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-]","resource-type":["document"]}}}}"#)
     };
-    let pages = format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*","if-top-url":{}}}}}"#, top("ads.example"));
+    let pages = |types: &str| format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*","if-top-url":{}{types}}}}}"#, top("ads.example"));
     converts_to(
         &["@@||ads.example^$document\n||ads.example^$document"],
-        &format!("[{pages},{FP_DOCUMENTS},{},{},{pages}]", rule("block"), rule("ignore-previous-rules")),
+        &format!("[{},{FP_DOCUMENTS},{},{},{}]", pages(""), rule("block"), rule("ignore-previous-rules"), pages(r#","resource-type":["document","popup"]"#)),
     );
 }
 ```
@@ -468,10 +469,15 @@ its rule for every load of its pages too, among the other exceptions
 (`on_its_pages`), and both go in the hiding list as well, after the
 hiding, which they undo on their pages, as a page exception does: there
 its rule for its page's own load is for documents only, since the hiding
-is undone on the page, not on every page that loads its other types. This
-fails if any of them comes before a page block, loses the document type
-or its other types in the blocking list, keeps them in the hiding list, is
-split, or is missing from either list.
+is undone on the page, not on every page that loads its other types. In
+the blocking list its types are split by where they undo
+(`pages_or_rest`): its document and pop-up types after the page blocks, its other types with the
+other exceptions, before the `$important` blocks, which no exception
+undoes; its rule for every load of its pages is in both places, for every
+type with the other exceptions and for the page and pop-ups after the page
+blocks. This fails if any of them comes before a page block, loses the
+document type or its other types in the blocking list, keeps them in the
+hiding list, is split otherwise, or is missing from either list.
 
 ```rust
 #[test]
@@ -482,11 +488,14 @@ fn every_exception_naming_documents_comes_after_the_page_blocks() {
     let pages = |host: &str| {
         format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*","if-top-url":{}}}}}"#, top(&format!("{host}.example")))
     };
+    let late_pages = |host: &str| {
+        format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*","if-top-url":{},"resource-type":["document","popup"]}}}}"#, top(&format!("{host}.example")))
+    };
     let doc = r#","resource-type":["document"]"#;
     let exceptions = [
         rule("ignore-previous-rules", "a", doc),
-        rule("ignore-previous-rules", "b", r#","resource-type":["document","script"]"#),
-        rule("ignore-previous-rules", "c", ""),
+        rule("ignore-previous-rules", "b", doc),
+        rule("ignore-previous-rules", "c", r#","resource-type":["document","popup"]"#),
     ];
     let hiding = [
         rule("ignore-previous-rules", "a", doc),
@@ -494,19 +503,21 @@ fn every_exception_naming_documents_comes_after_the_page_blocks() {
         rule("ignore-previous-rules", "c", doc),
     ];
     let rules = format!(
-        r#"[{},{},{},{FP_DOCUMENTS},{},{},{},{},{},{},{},{},{},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{},{},{},{},{},{}]"#,
+        r#"[{},{},{},{},{},{FP_DOCUMENTS},{},{},{},{},{},{},{},{},{},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{},{},{},{},{},{}]"#,
         pages("a"),
+        rule("ignore-previous-rules", "b", r#","resource-type":["script"]"#),
         pages("b"),
+        rule("ignore-previous-rules", "c", ""),
         pages("c"),
         rule("block", "a", doc),
         rule("block", "b", doc),
         rule("block", "c", doc),
         exceptions[0],
-        pages("a"),
+        late_pages("a"),
         exceptions[1],
-        pages("b"),
+        late_pages("b"),
         exceptions[2],
-        pages("c"),
+        late_pages("c"),
         hiding[0],
         pages("a"),
         hiding[1],
@@ -526,9 +537,11 @@ its document rule only: `@@||b.example^$document,script` undoes the hiding
 on b.example's pages, and a script exception there would undo the hiding
 of every page that loads a script from b.example. Its rule for its page's
 own load and its rule for every load of its pages are there; nothing for
-scripts is, though the blocking list keeps its script exception. This
-fails if the hiding list has a rule of the exception for another type, or
-lacks its document rule.
+scripts is, though the blocking list keeps its script exception, as a
+rule of its own among the other exceptions (group 2), apart from its
+document rule (group 6). This fails if the hiding list has a rule of the
+exception for another type, or lacks its document rule, or if the
+blocking list doesn't split them so.
 
 ```rust
 #[test]
@@ -540,9 +553,10 @@ fn the_hiding_list_has_only_an_exceptions_document_rule() {
     };
     assert_eq!(types(&lists.hiding), vec![Some(BTreeSet::from([ResourceType::Document]))], "the hiding list: {:?}", lists.hiding);
     assert!(lists.hiding.iter().any(|r| r.trigger.url_filter == ".*" && r.trigger.if_top_url.is_some()), "the hiding list lacks the rule for every load of its pages: {:?}", lists.hiding);
-    assert!(
-        types(&lists.blocking).contains(&Some(BTreeSet::from([ResourceType::Document, ResourceType::Script]))),
-        "the blocking list keeps the exception's script type: {:?}",
+    assert_eq!(
+        types(&lists.blocking),
+        vec![Some(BTreeSet::from([ResourceType::Script])), Some(BTreeSet::from([ResourceType::Document]))],
+        "the blocking list keeps the exception's script type, apart from its document: {:?}",
         lists.blocking
     );
 }
@@ -1211,20 +1225,23 @@ exception that spares the page, which still keeps it off the page the user
 goes to, as for any block (probed with WebKitGTK 2.52.6, the audit's L1: a
 block, then an exception, then the same block, blocked). (The converter
 before T24, Brave's, wrote it as if the option were absent, so the
-exception undid it.) An exception
-marked `$important` is an exception. This fails if any of these gives other
-rules than shown, or out of that order.
+exception undid it.) One that is for frames too (no type, or
+`$subdocument`) is written again for frames alone after the page
+exceptions (`frames_of`), which undo documents, so that none undoes its
+frames either. An exception marked `$important` is an exception. This
+fails if any of these gives other rules than shown, or out of that order.
 
 ```rust
 #[test]
 fn an_important_filter_comes_after_the_exceptions() {
+    const FRAMES: &str = r#","resource-type":["document"],"load-context":["child-frame"]"#;
     let rule = |typ: &str, host: &str, extra: &str| {
         format!(r#"{{"action":{{"type":"{typ}"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?{host}\\.example[^a-zA-Z0-9_.%-]"{extra}}}}}"#)
     };
     for (list, rules) in [
         (
             "@@||ads.example^\n||ads.example^$important\n||other.example^",
-            vec![rule("block", "other", ""), rule("ignore-previous-rules", "ads", ""), rule("block", "ads", ""), FP_DOCUMENTS.to_string()],
+            vec![rule("block", "other", ""), rule("ignore-previous-rules", "ads", ""), rule("block", "ads", ""), FP_DOCUMENTS.to_string(), rule("block", "ads", FRAMES)],
         ),
         (
             "||ads.example^$important,script,subdocument\n@@||ads.example^",
@@ -1232,6 +1249,7 @@ fn an_important_filter_comes_after_the_exceptions() {
                 rule("ignore-previous-rules", "ads", ""),
                 rule("block", "ads", r#","resource-type":["document","script"]"#),
                 FP_DOCUMENTS.to_string(),
+                rule("block", "ads", FRAMES),
             ],
         ),
         ("@@||ads.example^$important\n||ads.example^", vec![rule("block", "ads", ""), rule("ignore-previous-rules", "ads", ""), FP_DOCUMENTS.to_string()]),
@@ -1343,7 +1361,7 @@ fn to_restricts_the_requests_host() {
 }
 ```
 
-## A page's generic hiding switched off
+## A page's hiding switched off
 
 `@@||site^$generichide` (or `$ghide`) means: on that site's pages, the
 generic hiding filters (no names as written: `##sel`, `~x##sel`) don't
@@ -2213,7 +2231,7 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"||ads.example^$xmlhttprequest,font,media,stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-]","resource-type":["fetch", "font", "media", "style-sheet"]}},SPARES]"#),
     (r#"||ads.example^$object"#, r#"[]"#),
     (r#"||ads.example^$all"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-]"}},SPARES,{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-]","resource-type":["document", "popup"]}}]"#),
-    (r#"||ads.example^$important"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-]"}},SPARES]"#),
+    (r#"||ads.example^$important"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-]"}},SPARES,{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example[^a-zA-Z0-9_.%-]","resource-type":["document"],"load-context":["child-frame"]}}]"#),
     (r#"||ads.example^$redirect-rule=noopjs"#, r#"[]"#),
     (r#"||ads.example^$csp=script-src 'none'"#, r#"[]"#),
     (r#"||ads.example^$removeparam=utm_source"#, r#"[]"#),
@@ -2354,8 +2372,9 @@ it, or either rule is missing from the hiding list.
 fn a_page_exception_comes_after_element_hiding() {
     let exception = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example[^a-zA-Z0-9_.%-]","resource-type":["document"]}}"#;
     let pages = format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*","if-top-url":{}}}}}"#, top("news.example"));
+    let late_pages = format!(r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":".*","if-top-url":{},"resource-type":["document","popup"]}}}}"#, top("news.example"));
     let rules = format!(
-        r#"[{pages},{FP_DOCUMENTS},{exception},{pages},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{exception},{pages}]"#
+        r#"[{pages},{FP_DOCUMENTS},{exception},{late_pages},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{exception},{pages}]"#
     );
     assert_eq!(ours(&["@@||news.example^$document\n##.ad"]), written(&rules));
 }
@@ -2448,7 +2467,12 @@ The changes, each a reason, as the converter's prose gives them
 - `both kinds of sites`: converted, where the old one refused it;
 - `page exception after pop-ups`: an exception naming documents has its
   rule for every load of its pages again after its own rules, after the
-  pop-up blocks, which it undoes too;
+  pop-up blocks, which it undoes too, for the page and pop-ups only;
+- `$important frames again`: a block marked `$important` that is for
+  frames too is written again for frames alone after the page exceptions
+  (`blocklist.md`, "Converting lists", group 7), so that none undoes its
+  frames; in the two lists as one, each such rule must come after the
+  last pop-up block;
 - `$rewrite`: `$rewrite=abp-resource:` is a plain block unless
   `$important`, as `$redirect=` is (D162), where the old one refused it;
 - `spares`: the first-party document exception is replaced by the two
@@ -2471,6 +2495,7 @@ enum Change {
     BothKinds,
     Rewrite,
     PagesAgain,
+    ImportantFrames,
 }
 
 const CHANGES: &[(Change, &str)] = &[
@@ -2486,6 +2511,7 @@ const CHANGES: &[(Change, &str)] = &[
     (Change::BothKinds, "both kinds of sites"),
     (Change::Rewrite, "$rewrite"),
     (Change::PagesAgain, "page exception after pop-ups"),
+    (Change::ImportantFrames, "$important frames again"),
 ];
 
 fn change_name(c: Change) -> &'static str {
@@ -2508,9 +2534,15 @@ fn is_spare(rule: &Value) -> bool {
 
 `explain` takes one old rule of a line through the changes the line's
 filter has, giving the rules it becomes (none, one or two) and the changes
-that changed it. It reads the line with our parser for what the filter
-says, and with nothing else of ours. A selector-only change of hiding is
-`explain_hiding`, by the rule's selector.
+that changed it. It reads the line with our parser (`parse_filter`) for
+what the filter says, and takes from the converter what decides a change:
+`after_a_host` and `SEPARATOR` (how a trailing `^` is written),
+`undoes_pages` and `is_page_block` (which filters are page exceptions and
+page blocks), and `PROCEDURAL` (which selectors are skipped); the test
+around it also takes `on_its_pages` and `pages_or_rest` for a page
+exception's rule for every load of its pages. So a fault in those would be in both sides of
+the comparison, and is for their own tests above to find. A
+selector-only change of hiding is `explain_hiding`, by the rule's selector.
 
 ```rust
 fn explain(line: &str, rule: &Value) -> (Vec<Value>, BTreeSet<Change>) {
@@ -2598,9 +2630,44 @@ fn explain_hiding(rule: &Value, changes: &mut BTreeSet<Change>) -> (Vec<Value>, 
 }
 ```
 
+An `$important` block's rule again for frames alone: for a rule with no
+type or with `document` (but a page block's, which is for the page), the
+same rule with `document` its only type and `child-frame` its context.
+
+```rust
+fn frames_again(f: &RequestFilter, rule: &Value) -> Option<Value> {
+    let types = rule["trigger"]["resource-type"].as_array();
+    let documents = types.is_none_or(|t| t.iter().any(|t| t == "document"));
+    let page = f.named.has(Types::DOCUMENT) && types.is_some();
+    if rule["action"]["type"] != "block" || !documents || page || rule["trigger"].get("load-context").is_some() {
+        return None;
+    }
+    let mut frames = rule.clone();
+    frames["trigger"]["resource-type"] = serde_json::json!(["document"]);
+    frames["trigger"]["load-context"] = serde_json::json!(["child-frame"]);
+    Some(normalized(frames))
+}
+```
+
 What the old converter refused that ours converts, by the line alone: a
 line whose old rules are none and ours some, for one of these reasons, is
-explained by it.
+explained by it. For `$rewrite=` the test checks what the rules are, too:
+the line's plain block, the line converted without the option (D162,
+`without_option`). For the other reasons it checks only that the line has
+rules; what they are is judged by those kinds' own tests above
+("`$generichide` and `$elemhide`", "A filter's sites are the top page's
+host", the hiding tests).
+
+```rust
+fn without_option(line: &str, option: &str) -> String {
+    let Some(at) = line.rfind('$') else { return line.to_string() };
+    let kept: Vec<&str> = line[at + 1..].split(',').filter(|o| !o.starts_with(option)).collect();
+    match kept.is_empty() {
+        true => line[..at].to_string(),
+        false => format!("{}${}", &line[..at], kept.join(",")),
+    }
+}
+```
 
 ```rust
 fn newly_converted(line: &str) -> Option<Change> {
@@ -2674,6 +2741,7 @@ fn the_current_lists_against_the_old_converter() {
     let mut counts: std::collections::BTreeMap<String, (usize, usize, usize)> = std::collections::BTreeMap::new();
     let (mut written, mut unexplained, mut seen) = (String::new(), vec![], HashSet::new());
     let mut newly: Vec<String> = vec![];
+    let mut important_frames: Vec<String> = vec![];
     for line in both.iter().flat_map(|l| l.lines()) {
         let first = seen.insert(line);
         let Some((old_blocking, old_hiding, old_beside)) = old_each.get(line) else { panic!("no old rules for the line {line:?}") };
@@ -2695,7 +2763,9 @@ fn the_current_lists_against_the_old_converter() {
             for rule in old {
                 let (mut rules, mut c) = explain(line, rule);
                 if let Some(pages) = pages_again.filter(|_| old.last() == Some(rule)) {
-                    rules.push(pages.clone());
+                    let mut pages = pages.clone();
+                    pages["trigger"]["resource-type"] = serde_json::json!(["document", "popup"]);
+                    rules.push(pages);
                     c.insert(Change::PagesAgain);
                 }
                 if kind == "blocking" || old_beside.is_empty() || rule["action"]["type"] == "css-display-none" {
@@ -2706,10 +2776,24 @@ fn the_current_lists_against_the_old_converter() {
             }
             out
         };
-        let (expect_blocking, expect_hiding) = (expect(old_blocking, "blocking", pages_rule.as_ref()), expect(old_hiding, "hiding", None));
+        let (mut expect_blocking, expect_hiding) = (expect(old_blocking, "blocking", pages_rule.as_ref()), expect(old_hiding, "hiding", None));
+        if let Some(ParsedLine::Request(f)) = parse_filter(line).filter(|_| first) {
+            if f.important && !f.exception {
+                let frames: Vec<Value> = expect_blocking.iter().filter_map(|r| frames_again(&f, r)).collect();
+                if !frames.is_empty() {
+                    changes.insert(Change::ImportantFrames);
+                    important_frames.extend(frames.iter().map(Value::to_string));
+                    expect_blocking.extend(frames);
+                }
+            }
+        }
         let mut explained = expect_blocking == ours_blocking && expect_hiding == ours_hiding;
         if !explained && old_blocking.is_empty() && old_hiding.is_empty() {
             if let Some(c) = newly_converted(line) {
+                if c == Change::Rewrite {
+                    let plain = convert(&[&without_option(line, "rewrite=")]);
+                    assert_eq!((json_rules(plain.blocking), json_rules(plain.hiding)), (ours_blocking.clone(), ours_hiding.clone()), "{line}: not its plain block (D162)");
+                }
                 changes.insert(c);
                 explained = true;
                 newly.extend(ours_blocking.iter().chain(&ours_hiding).map(Value::to_string));
@@ -2775,7 +2859,16 @@ fn the_current_lists_against_the_old_converter() {
             })
             .collect()
     };
-    let ours_blocking = take_newly(json_rules(converted.blocking), &mut newly);
+    let all_blocking = json_rules(converted.blocking);
+    let last_popup = all_blocking.iter().rposition(|r| r["action"]["type"] == "block" && r["trigger"]["resource-type"].as_array().is_some_and(|t| t.iter().any(|t| t == "popup")));
+    for frames in &important_frames {
+        let frames: Value = serde_json::from_str(frames).expect("a rule is JSON");
+        let at = all_blocking.iter().rposition(|r| *r == frames);
+        assert!(at.is_some() && at > last_popup, "an $important block's frames aren't after the last pop-up block: {frames}");
+    }
+    let ours_blocking = take_newly(all_blocking, &mut newly);
+    let ours_blocking = take_newly(ours_blocking, &mut important_frames);
+    assert!(important_frames.is_empty(), "an $important block's frames rules missing: {important_frames:?}");
     let ours_hiding = take_newly(json_rules(converted.hiding), &mut newly);
     assert!(newly.is_empty(), "rules of filters the old converter refused that aren't in ours: {newly:?}");
     let (expect_popups, expect_rest) = popups(&expect_blocking);
@@ -2807,7 +2900,7 @@ fn the_current_lists_against_the_old_converter() {
     let last_popup_block = ours_blocking.iter().rposition(|r| r["action"]["type"] == "block" && r["trigger"]["resource-type"].as_array().is_some_and(|t| t.iter().any(|t| t == "popup")));
     for line in both.iter().flat_map(|l| l.lines()) {
         let Some(ParsedLine::Request(f)) = parse_filter(line) else { continue };
-        let Some(pages) = undoes_pages(&f).then(|| on_its_pages(&f).ok()).flatten() else { continue };
+        let Some(pages) = undoes_pages(&f).then(|| on_its_pages(&f).ok().and_then(|r| pages_or_rest(&r, true))).flatten() else { continue };
         let pages = normalized(serde_json::to_value(pages).expect("a rule serializes"));
         let at = ours_blocking.iter().rposition(|r| *r == pages);
         assert!(at > last_popup_block, "{line}: its rule for every load of its pages isn't after the last pop-up block");
@@ -4869,5 +4962,106 @@ fn a_generichide_fallback_keeps_its_exceptions() {
     for (page, hidden_on_its_own_load) in [("https://b.example/ads/x", false), ("https://a.example/ads/x", true), ("https://b.example/other", true)] {
         assert_eq!(hidden(&lists, page, ".g").0, hidden_on_its_own_load, "{page}: {:?}", lists.hiding);
     }
+}
+```
+
+### What round 2 of T24's review found
+
+`$important` "means to ignore all exception filters" (uBlock Origin's
+wiki, "Static filter syntax"), a page exception's among them: on a page
+an exception names (`@@||news.example^$document`, or `$all`), a block
+marked `$important` still blocks what the page loads, its scripts, its
+frames and its pop-ups, in either order of the two filters, while a plain
+block there is undone. The page exception's rule for every load of its
+pages after the page and pop-up blocks is for the page and pop-ups only,
+so it undoes no `$important` block, and a pop-up its page opens to a
+plainly blocked host still opens (round 1's case). Round 2 found the
+script loading. This fails if any of these loads is judged otherwise.
+
+```rust
+#[test]
+fn an_important_block_holds_on_an_excepted_page() {
+    let ads = |kind: WkType, path: &str| from("https://news.example/a", kind, &format!("https://ads.example/{path}"));
+    for list in [
+        "||ads.example^$important\n@@||news.example^$document",
+        "@@||news.example^$document\n||ads.example^$important",
+        "||ads.example^$important\n@@||news.example^$all",
+    ] {
+        judge(list, &[(ads(WkType::Script, "a.js"), true), (ads(WkType::Frame, "f.html"), true), (ads(WkType::Image, "i.png"), true)]);
+    }
+    judge(
+        "@@||news.example^$document\n||ads.example^$popup,important\n||plain.example^$popup\n||plain.example^",
+        &[
+            (popup("https://news.example/a", "https://ads.example/win"), true),
+            (popup("https://news.example/a", "https://plain.example/win"), false),
+            (from("https://news.example/a", WkType::Script, "https://plain.example/a.js"), false),
+        ],
+    );
+}
+```
+
+An exception naming documents and another type undoes that type's blocks
+as any exception of that type does, and so not an `$important` block of
+it: `@@||ads.example^$document,script` doesn't undo
+`||ads.example^$important,script`, but does undo `||ads.example^$script`.
+Its script rule is with the other exceptions, before the `$important`
+blocks, and only its document rule after the page blocks. This fails if
+the script loads beside the `$important` block, or is blocked beside the
+plain one.
+
+```rust
+#[test]
+fn an_exception_naming_documents_undoes_its_other_types_where_their_exceptions_go() {
+    let script = from(NEWS, WkType::Script, "https://ads.example/a.js");
+    judge("||ads.example^$important,script\n@@||ads.example^$document,script", &[(script.clone(), true)]);
+    judge("@@||ads.example^$document,script\n||ads.example^$important,script", &[(script.clone(), true)]);
+    judge("||ads.example^$script\n@@||ads.example^$document,script", &[(script, false)]);
+}
+```
+
+A page exception's party is its pages' party: `$third-party` means its
+pages when another site frames them, and on a visit to the site itself
+(a page is never a third party to itself, WebKit's `load-type`) it
+undoes nothing. Its rule for every load of its pages can't say that, so it
+has none (`OwnLoad::ThirdParty`): written without the party, it would undo
+every block on a direct visit. `$~third-party` is every visit to the
+site's own pages, so its rule is the one with no party. This fails if a
+script from a blocked host loads on a direct visit beside the
+`$third-party` exception, or is blocked beside the `$~third-party` one.
+
+```rust
+#[test]
+fn a_page_exceptions_party_is_kept() {
+    let script = from("https://news.example/a", WkType::Script, "https://ads.example/a.js");
+    judge("||ads.example^\n@@||news.example^$document,third-party", &[(script.clone(), true)]);
+    judge("||ads.example^\n@@||news.example^$document,~third-party", &[(script, false)]);
+    let Some(ParsedLine::Request(f)) = parse_filter("@@||news.example^$document,third-party") else { panic!("a network filter") };
+    assert_eq!(on_its_pages(&f), Err(OwnLoad::ThirdParty));
+}
+```
+
+Three edges the tests above didn't reach (mutation testing of round 2):
+
+- A separator at the end, before an end anchor (`/ad^|`), is a separator
+  or nothing, then the end: `/ad^|` matches an address ending in `/ad`
+  or in `/ad/`, and not one ending in `/adx` (Adblock Plus's guide: `^`
+  matches the end of the address too).
+- A trailing `*` before an end anchor (`/ad*|`) leaves nothing to anchor:
+  anything may follow, so `/ad*|` matches `/ad/more`.
+- A pop-up block marked `$important` holds against a pop-up exception
+  (`@@||ads.example^$popup`): it goes after the pop-up exceptions (group
+  7), as any `$important` block goes after the exceptions of its kind.
+
+This fails if any of these is judged otherwise.
+
+```rust
+#[test]
+fn an_end_anchor_after_a_separator_or_a_star() {
+    assert!(matches("/ad^|", "https://x.example/ad"));
+    assert!(matches("/ad^|", "https://x.example/ad/"));
+    assert!(!matches("/ad^|", "https://x.example/adx"));
+    assert!(matches("/ad*|", "https://x.example/ad/more"));
+    judge("@@||ads.example^$popup\n||ads.example^$popup,important", &[(popup(NEWS, "https://ads.example/win"), true)]);
+    judge("||ads.example^$document,important\n@@||ads.example^$document", &[(visit("https://ads.example/"), true)]);
 }
 ```

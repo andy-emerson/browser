@@ -174,14 +174,19 @@ The blocking list:
 1. **Blocks.**
 2. **Exceptions**, after the blocks they undo. With them, for each
    exception naming documents (a page exception, `@@...$document`, and the
-   like), its rule for every load whose top page is one of its pages
-   (`on_its_pages`, "Pages", below).
+   like), its rules for the types it names but the page and pop-ups
+   (`@@...$document,script`'s script rule), and its rule for every load
+   whose top page is one of its pages (`on_its_pages`, "Pages", below).
 3. **Blocks marked `$important`**, which no exception undoes: WebKit's
-   rules have no priority, only order, so they come after the exceptions.
-   uBlock Origin's documentation, whose option it is, says `$important`
-   "means to ignore all exception filters" (its wiki, "Static filter
-   syntax", `important`), so they come after the page exceptions' rules for
-   their pages' loads too.
+   rules have no priority, only order, so they come after every exception
+   that could undo them. uBlock Origin's documentation, whose option it
+   is, says `$important` "means to ignore all exception filters" (its wiki,
+   "Static filter syntax", `important`), so they come after the page
+   exceptions' rules for their pages' loads too, and no later exception
+   undoes what they block: the exceptions of group 6 are for the page and
+   pop-ups only, which group 4 spares from these blocks anyway, but for
+   frames, which a frame's document is too; so a block here that is for
+   frames is written again for frames alone in group 7 (`frames_of`).
 4. **What a plain filter doesn't block** (`spares`): the page itself and
    pop-ups. A filter blocks a page's requests; only `$document` blocks a
    page and only `$popup` a pop-up (Adblock Plus's guide, whose syntax the
@@ -199,14 +204,19 @@ The blocking list:
    site shows WebKit's blocked page.
 6. **Exceptions naming documents, and pop-up exceptions**, after the page
    and pop-up blocks they undo (Q5: an exception goes after what it
-   undoes). An exception naming documents has its rule for every load of
-   its pages here again, after its rules for its pages' own load, so that
-   it undoes the pop-up blocks of its pages as it undoes their other
-   blocks: a pop-up a page exception's page opens isn't blocked (T24's
-   review: with the rule in group 2 only, it was, where before T24 it
-   wasn't; probed with WebKitGTK 2.52.6).
+   undoes), each for the page and pop-ups only (`pages_or_rest`): an
+   exception naming documents has its rules for its pages' own load here, for
+   `document` and `popup` of the types it has, and its rule for every load
+   of its pages again, for those two types, so that it undoes the pop-up
+   blocks of its pages as it undoes their other blocks (T24's review,
+   probed with WebKitGTK 2.52.6: with that rule in group 2 only, a pop-up
+   its page opened was blocked). Its other types stay in group 2: here,
+   after group 3, they would undo the `$important` blocks (T24's review
+   round 2: a script from an `$important` block's host loaded on a page
+   exception's page).
 7. **Page and pop-up blocks marked `$important`**, after the exceptions
-   of group 6, as group 3 is after group 2.
+   of group 6, as group 3 is after group 2; and the frames of group 3's
+   blocks, again.
 
 The hiding list:
 
@@ -249,6 +259,7 @@ pub fn convert(lists: &[&str]) -> RuleLists {
     let mut generic_unhidden = vec![];
     let mut site_hidden = vec![];
     let mut pages_unhidden = vec![];
+    let mut important_frames = vec![];
 
     for f in network.iter().filter(|f| !f.badfilter && !cancelled.contains(&f.identity())) {
         let Ok(rules) = request_rules(f) else { continue };
@@ -258,11 +269,12 @@ pub fn convert(lists: &[&str]) -> RuleLists {
             pages_unhidden.extend(rules);
         } else if undoes_pages(f) {
             let pages = on_its_pages(f).ok();
+            exceptions.extend(rules.iter().filter_map(|r| pages_or_rest(r, false)));
             exceptions.extend(pages.clone());
             pages_unhidden.extend(rules.iter().filter_map(document_only));
             pages_unhidden.extend(pages.clone());
-            late_exceptions.extend(rules);
-            late_exceptions.extend(pages);
+            late_exceptions.extend(rules.iter().filter_map(|r| pages_or_rest(r, true)));
+            late_exceptions.extend(pages.as_ref().and_then(|r| pages_or_rest(r, true)));
         } else {
             for rule in rules {
                 let types = rule.trigger.resource_type.as_ref();
@@ -276,10 +288,14 @@ pub fn convert(lists: &[&str]) -> RuleLists {
                     (false, true, false) => &mut *late_blocks,
                     (false, true, true) => &mut *late_important,
                 };
+                if !f.exception && f.important && !late {
+                    important_frames.extend(frames_of(&rule));
+                }
                 group.push(rule);
             }
         }
     }
+    late_important.extend(important_frames);
     if groups.iter().any(|g| !g.is_empty()) {
         groups[3] = spares();
     }
@@ -322,6 +338,54 @@ fn spares() -> Vec<Rule> {
         action: Action { kind: ActionKind::IgnorePreviousRules, selector: None },
     };
     vec![exception(ResourceType::Document, Some(LoadContext::TopFrame)), exception(ResourceType::Popup, None)]
+}
+```
+
+An exception naming documents is split by the groups its types undo
+(groups 2 and 6 above): `pages_or_rest(rule, true)` is the rule for the
+page and pop-ups alone (`document` and `popup`, of those it has; every
+type has both), and `pages_or_rest(rule, false)` for its other types (a
+rule for every type keeps every type: in group 2 it undoes only the blocks
+of group 1, whose pages and pop-ups the spares undo anyway). Either is
+`None` when the rule has none of those types.
+
+```rust
+fn pages_or_rest(rule: &Rule, pages: bool) -> Option<Rule> {
+    let late = |t: &ResourceType| matches!(t, ResourceType::Document | ResourceType::Popup);
+    let types = match &rule.trigger.resource_type {
+        None if pages => Some(BTreeSet::from([ResourceType::Document, ResourceType::Popup])),
+        None => None,
+        Some(t) => {
+            let kept: BTreeSet<ResourceType> = t.iter().filter(|t| late(t) == pages).cloned().collect();
+            if kept.is_empty() {
+                return None;
+            }
+            Some(kept)
+        }
+    };
+    let mut rule = rule.clone();
+    rule.trigger.resource_type = types;
+    Some(rule)
+}
+```
+
+A block marked `$important` that is for frames too (no type, or
+`$subdocument`) is written again for frames alone in group 7, after the
+exceptions of group 6, which undo documents: so no exception undoes its
+frames either. It is the same rule with `document` as its only type and
+`child-frame` as its context: a page's own load is spared by group 4
+whatever the block, so only frames are left.
+
+```rust
+fn frames_of(rule: &Rule) -> Option<Rule> {
+    let documents = rule.trigger.resource_type.as_ref().is_none_or(|t| t.contains(&ResourceType::Document));
+    let frames = rule.trigger.load_context.as_ref().is_none_or(|c| c.contains(&LoadContext::ChildFrame));
+    (documents && frames).then(|| {
+        let mut rule = rule.clone();
+        rule.trigger.resource_type = Some(BTreeSet::from([ResourceType::Document]));
+        rule.trigger.load_context = Some(vec![LoadContext::ChildFrame]);
+        rule
+    })
 }
 ```
 
@@ -627,7 +691,8 @@ lists write them.
   and the first stands.
 - **`$to=`**: the sites the request is to.
 - **`$important`**, **`$badfilter`**, **`$match-case`**.
-- **`$redirect=`**: block, and answer with a stand-in (D162, "A redirect").
+- **`$redirect=`**: block, and answer with a stand-in (D162; "A network
+  filter's rules", below).
   Adblock Plus's `$rewrite=abp-resource:...` is the same thing in its
   words, and is read the same way (the Agent's ruling for T24: a plain
   block does what the filter is for, less the stand-in). So are uBlock
@@ -1049,14 +1114,29 @@ condition on the top page's address.
 - With no pattern, the sites (`@@$document,domain=x`) are the pages.
 - A pattern with sites can't be one condition on the top page (WebKit takes
   one per trigger), nor can `$to=` (about the request, not the page) or
-  `$match-case` (WebKit's top-page conditions ignore case). Those have no
-  such rule, with that reason (`OwnLoad`), and keep only their rules for
-  their pages' own load; so does `||^`, whose empty host names no site.
+  `$match-case` (WebKit's top-page conditions ignore case unless a rule
+  sets `top-url-filter-is-case-sensitive`, which ours doesn't write:
+  probed with WebKitGTK 2.52.6 in T24's review round 2, an `if-top-url` of
+  `TOP\.HTML` matched the page `/top.html`, and with that key it didn't).
+  Those have no such rule, with that reason (`OwnLoad`), and keep only
+  their rules for their pages' own load; so does `||^`, whose empty host
+  names no site.
+- The party: a page exception with `$third-party` is for its pages loaded
+  as third-party frames (its own rule's `load-type`), and WebKit's
+  top-page condition can't say that, since the top page itself is always
+  first-party (probed with WebKitGTK 2.52.6 in T24's review round 2: a
+  `document` block with `load-type` `third-party` left a page the user
+  opened alone, and one with `first-party` blocked it). Written
+  without the party, the rule would undo every block on a direct visit to
+  those pages, so it has none (`OwnLoad::ThirdParty`) and keeps only its
+  rules for its pages' own load. With `$~third-party` (`$1p`) every top
+  page on its site is one, so the rule is the same as with no party.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnLoad {
     ToOrCase,
+    ThirdParty,
     SitesAndPattern,
     Unwritable(Unconvertible),
 }
@@ -1064,6 +1144,9 @@ pub enum OwnLoad {
 pub fn on_its_pages(f: &RequestFilter) -> Result<Rule, OwnLoad> {
     if f.to.is_some() || f.match_case {
         return Err(OwnLoad::ToOrCase);
+    }
+    if f.parties == THIRD_PARTY {
+        return Err(OwnLoad::ThirdParty);
     }
     let no_pattern = matches!(&f.pattern, Pattern::Plain { anchor, body, .. } if body.is_empty() && *anchor != Anchor::Host);
     let mut trigger = Trigger { url_filter: ".*".into(), ..Trigger::default() };
@@ -1161,6 +1244,7 @@ fn generichide_rules(f: &RequestFilter) -> Result<Vec<Rule>, Unconvertible> {
                 .collect())
         }
         Err(OwnLoad::ToOrCase) => Err(Unconvertible::ToOrCaseOnPages),
+        Err(OwnLoad::ThirdParty) => Err(Unconvertible::ThirdPartyPages),
         Err(OwnLoad::Unwritable(e)) => Err(e),
     }
 }
@@ -2219,8 +2303,8 @@ Names WebKit can't read (D120, D134): empty, or with a `^`, `|`, `(`, `)`,
 `+` or `[`. WebKitGTK 2.52.6 read a name as part of a regular expression
 of its own (`ContentExtensionParser.cpp`, `getDomainList`), escaping some
 characters and not those, so one such line made it refuse the whole set.
-The converter now writes its own expressions, which escape every one of
-them, but D120 and D134 stand: none of these can be a real host.
+This converter writes its own expressions, which escape every one of them,
+and D120 and D134 stand all the same: none of these can be a real host.
 
 ```rust
 fn readable(name: &str) -> bool {
@@ -2449,6 +2533,7 @@ Each reason a well-formed filter isn't written, with where it is decided.
 | `ToUnwritable` | `$to=` with `~`, an anchored pattern or a regular expression | WebKit's expressions have no "not", and the start is fixed |
 | `ImportantRedirect`, `RedirectException` | see "A network filter's rules" | D162 |
 | `GenerichideBlock`, `GenerichideWithType`, `ToOrCaseOnPages` | see "A page's hiding switched off" | the syntax |
+| `ThirdPartyPages` | `$generichide` with `$third-party` | its pages are third-party frames, and no top page is one ("Pages") |
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2468,6 +2553,7 @@ pub enum Unconvertible {
     GenerichideBlock,
     GenerichideWithType,
     ToOrCaseOnPages,
+    ThirdPartyPages,
 }
 
 impl From<RegexError> for Unconvertible {
