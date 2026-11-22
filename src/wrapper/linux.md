@@ -3065,8 +3065,8 @@ page's 1 MB alert kept the browser busy for minutes (WebKit's own box,
 a label too, the same: M5 Q20's review, round 2), where a text view lays
 out each line once, at the width it has. A line's layout still grows
 faster than the line, so the words go in broken into lines of at most
-`ui::DIALOG_LINE_MAX` characters, between grapheme clusters
-(`ui::dialog_lines`). This is the only place a page's words go into a
+`ui::DIALOG_LINE_MAX` characters, each ending after its last space or
+`/` (`ui::dialog_lines`). This is the only place a page's words go into a
 text view (a message, a leave question's, a sign-in's realm); a prompt's
 default text goes into its field, one line, and is not broken. The view can't take the
 keyboard, so Tab stays among the fields. A text view finds its height as

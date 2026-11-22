@@ -111,10 +111,32 @@ busy after the last re-fit.
 
 ## 4. How the fix looks
 
-`measurements-m5-dialog-text/before.png` and `after.png`: an 822-character
-address in an alert, before and after. Breaking at exactly 100 characters
-splits words (`add` / `ress`); breaking at the last space or `/` in each
-piece is an open question for the Human.
+`measurements-m5-dialog-text/before.png`, `after.png` and
+`after-spaces.png`: an 822-character address in an alert (no line
+breaks of its own), before the fix, with breaks at exactly 100
+characters (66b5712), and with the rule now ruled and built.
+
+- **Before:** the view's own wrapping, 20 lines, breaking after `/` and
+  `-` and inside the query's long runs.
+- **At exactly 100 characters:** 25 lines; words are split at each
+  forced break (`add` / `ress`, `segmen` / `t10`), leaving short lines.
+- **Ruled and built (the Human, 2026-11-21): each line ends after the
+  last space or `/` that fits on it, and only a line with neither ends
+  at exactly 100 characters, on a code point** (as Chromium's
+  `ElideRectangleString` does on Linux); grapheme clusters are no longer
+  kept whole, and `icu_properties` is no longer a direct dependency.
+  `after-spaces.png`: 21 lines. Every line of the path ends after a
+  `/` and no segment is split, so it reads as before. The query has
+  no space or `/` in its last 100 characters, so one forced break falls
+  inside a word (`&ses` / `sion=`). The view's own wrapping then breaks
+  the next line inside `front`, where Pango draws a hyphen.
+- **Its cost, re-run on the new rule** (labels S100 and T100, 5 runs
+  each, N = 100, median / worst ms): a 2,000-character unbroken word,
+  7.5 / 9.8 and 9.1 / 14.8; 2,000 characters of prose, 11.6 / 19.3
+  and 7.6 / 10.3. The first pass ran just after a build (load 2.0; the
+  prose's runs were 7.5, 7.4, 11.7, 19.3 and 11.6 ms); the second at
+  load 0.6. With breaks at exactly 100 characters (section 5's N100)
+  they were 8.1 / 12.5 and 11.2 / 12.8.
 
 ## 5. First showing, normal load (labels N50, N100, N200)
 
