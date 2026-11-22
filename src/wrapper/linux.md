@@ -2162,6 +2162,18 @@ trust of the view that was asked (`Dialogs`' `trusted`, which never
 changes in a living view, D154). A trusted view's sign-ins and an
 untrusted view's are kept apart (Q24's default, as on macOS).
 
+Within one view, WebKit also sends a password it has been given before
+any box, on its own (ruled by the Human, 2026-11-21, F5: kept as
+WebKit does it). Answered with ForSession persistence, WebKit keeps a
+copy in the view's store and attaches it, without waiting to be asked,
+to every request whose path is in the signed-in page's folder or below,
+whatever realm that page's server names: signed in at `/auth`, a first
+request to `/auth-strict` on the same server carries it. So "for that
+server and realm" is what our keeping (`KEPT_SIGN_INS`) means across
+views; inside one view WebKit's own goes further, within the one
+server. Probed on Linux (scratch scenario `probe-f5`, WebKitGTK 2.52.6)
+and seen on macOS at the Mac session.
+
 `KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
 since every request and every answer comes on the main thread, and
 nothing else reads it. It is never saved, and goes with the process.

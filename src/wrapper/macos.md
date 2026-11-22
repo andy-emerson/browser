@@ -3794,6 +3794,18 @@ choice (to the Human, M5 T18). So a page that signed in, its view ended
 by a flip of the switch, asks once more in the other mode, and not again
 in either until quit.
 
+Within one view, WebKit also sends a password it has been given before
+any box, on its own (ruled by the Human, 2026-11-21, F5: kept as
+WebKit does it). Answered with ForSession persistence, WebKit keeps a
+copy in the view's store and attaches it, without waiting to be asked,
+to every request whose path is in the signed-in page's folder or below,
+whatever realm that page's server names: signed in at `/auth`, a first
+request to `/auth-strict` on the same server carries it. So "for that
+server and realm" is what our keeping (`KEPT_SIGN_INS`) means across
+views; inside one view WebKit's own goes further, within the one
+server. Seen on macOS at the Mac session and
+probed on Linux (WebKitGTK 2.52.6).
+
 `KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
 since every challenge and every answer comes on the main thread, and
 nothing else ever reads it. It is never saved, and goes with the process.
