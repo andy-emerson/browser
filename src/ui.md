@@ -2821,12 +2821,14 @@ GTK's text view, which shows a dialog's words on Linux (`words_area` in
 the main thread, and that work grows faster than the line: what freezes
 the browser is the longest stretch of the page's words with no line
 break, not their total. Before this, one unbroken 2,000-character word
-stalled the browser 456 ms (median of five; 559 ms the worst), where
-2,000 characters in short lines stall at most 11.3 ms, inside a 16 ms
-frame (`docs/measurements-m5-dialog-text.md`: its opening, and section 7). So before the words go in the
-view, `dialog_lines` breaks every stretch longer than `DIALOG_LINE_MAX`
-characters into lines of at most that many, and leaves shorter stretches,
-and the page's own line breaks, as they are. A line ends where a text
+stalled the browser 456 ms (median of five; 559 ms the worst). The same
+2,000 characters in short lines, which are never broken, took 7.9 ms
+(median of all 60 runs measured, at normal load and under a CPU hog);
+one run took 21.0 ms, over a 16 ms frame, and the other 59 took 16.0 ms
+or less (`docs/measurements-m5-dialog-text.md`). So before the words go
+in the view, `dialog_lines` breaks every stretch longer than
+`DIALOG_LINE_MAX` characters into lines of at most that many, and leaves
+shorter stretches, and the page's own line breaks, as they are. A line ends where a text
 view's does: at `\n`, `\r` (so at `\r\n` too) and the paragraph
 separator, U+2029; the line separator, U+2028, breaks the line GTK draws
 but not the line it lays out, so it doesn't end one here. The breaks are
@@ -2881,5 +2883,17 @@ pub fn dialog_lines(text: &str) -> String {
         }
     }
     shown
+}
+```
+
+`dialog_view_text` is what a text view is given of a page's words: cut
+to the cap first, then broken into lines, in that order, so the breaks
+are never counted in the cap. On Linux the words already come capped
+(`script_asked`), and cutting capped words again gives them back as they
+were, so the cap here only makes sure of it.
+
+```rust
+pub fn dialog_view_text(text: &str) -> String {
+    dialog_lines(&dialog_text(text))
 }
 ```

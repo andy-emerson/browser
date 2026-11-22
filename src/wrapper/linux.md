@@ -3066,9 +3066,10 @@ a label too, the same: M5 Q20's review, round 2), where a text view lays
 out each line once, at the width it has. A line's layout still grows
 faster than the line, so the words go in broken into lines of at most
 `ui::DIALOG_LINE_MAX` characters, each ending after its last space or
-`/` (`ui::dialog_lines`). This is the only place a page's words go into a
-text view (a message, a leave question's, a sign-in's realm); a prompt's
-default text goes into its field, one line, and is not broken. The view can't take the
+`/`, after the cap (`fill_words`, through `ui::dialog_view_text`).
+This is the only place a page's words go into a text view (a message, a
+leave question's, a sign-in's realm); a prompt's default text goes into
+its field, one line, and is not broken. The view can't take the
 keyboard, so Tab stays among the fields. A text view finds its height as
 it lays its lines out, after it is shown, so each time the area's height
 changes (its adjustment's `upper`) the box is fitted again, once GTK is
@@ -3086,7 +3087,7 @@ fn words_area(me: &Rc<Dialogs>, text: &str) -> gtk::ScrolledWindow {
     words.set_can_focus(false);
     words.set_wrap_mode(gtk::WrapMode::WordChar);
     if let Some(buffer) = words.buffer() {
-        buffer.set_text(&crate::ui::dialog_lines(text));
+        fill_words(&buffer, text);
     }
     area.add(&words);
     let seen = Cell::new(-1.0);
@@ -3103,6 +3104,15 @@ fn words_area(me: &Rc<Dialogs>, text: &str) -> gtk::ScrolledWindow {
         });
     });
     area
+}
+```
+
+`fill_words` puts a page's words in the view's buffer as
+`ui::dialog_view_text` gives them: capped, then broken into lines.
+
+```rust
+fn fill_words(buffer: &gtk::TextBuffer, text: &str) {
+    buffer.set_text(&crate::ui::dialog_view_text(text));
 }
 ```
 

@@ -26,10 +26,10 @@ build (`docs/manual-check.md`).
    - `run_grid.sh OUTDIR PREFIX`: first showing, N = 50, 100 and 200, at
      normal load. PREFIX is a label prefix: `N` gives the labels N50,
      N100 and N200 (the record's sections 1 and 5).
-   - `run_rest.sh`: the outlier reruns (`rerun/`), the window resizes
-     (`resize/`), the prompt's field (`prompt/`, P100 and P0), and first
-     showing with a CPU hog (`hog/`, H50, H100, H200; the script starts
-     and stops the hog itself).
+   - `run_rest.sh`: the outlier reruns (`rerun/`, the record's section
+     8), the window resizes (`resize/`), the prompt's field (`prompt/`,
+     P100 and P0), and first showing with a CPU hog (`hog/`, H50, H100,
+     H200; the script starts and stops the hog itself).
    - `run_narrow.sh`: re-layout when the box narrows (`narrow/`, W50,
      W100, W200 and W0).
    - `run_ruled.sh OUTDIR`: 2,000 characters, every kind, 10 runs: C100,
@@ -37,7 +37,8 @@ build (`docs/manual-check.md`).
      script starts and stops itself). The record's section 7.
    - `run_spot.sh OUTDIR`: one long word with nothing broken (`base`, the
      "before the fix" figure), and a long word and prose with N = 100
-     (S100). The record's opening and section 4.
+     (S100, then T100 once the load average is under 0.6). The record's
+     opening and section 4.
 5. `python3 table2.py OUTDIR LABEL…` and
    `python3 narrow_table.py OUTDIR LABEL…` make the tables.
 6. Screenshots: `shoot.sh BINARY OUT.png` shows `www/url.html` (an

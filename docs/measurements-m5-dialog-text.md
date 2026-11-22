@@ -8,9 +8,14 @@ should be.
 
 Two rules for where a line breaks have been measured:
 
-- **The exact-100 rule** (commit 66b5712): every line ends at exactly 100
-  characters. Sections 1, 2, 3, 5 and 6 measured this rule. It has been
-  superseded.
+- **The exact-100 rule** (commit 66b5712): every line ends at 100
+  characters, but never inside a grapheme cluster (a letter and its
+  combining marks, an emoji sequence, a flag): a line that would end
+  inside one ends before it instead, so it can be a few characters short
+  of 100, and only a cluster longer than a whole line is broken inside.
+  Sections 1, 2, 3, 5, 6 and 8 measured this rule; their `complex` rows
+  (mixed scripts, emoji and combining marks) measured its breaking before
+  clusters. It has been superseded.
 - **The committed rule** (commit 6cad217, ruled by the Human on
   2026-11-21): each line ends after the last space or `/` that fits in
   its 100 characters, and only a line with neither ends at exactly 100.
@@ -28,6 +33,9 @@ under the committed rule (section 7, 10 runs per cell):
   scripts stayed under 16 ms (worst 13.5, 11.3 and 9.9).
 - **With a CPU hog,** every kind stayed under 16 ms (worst 15.3, prose).
 - **The prompt's field** stayed under 16 ms for every kind (worst 12.5).
+- **After the box is drawn,** two cells had a late gap over 16 ms: prose
+  at normal load, 17.4 ms, and one long word in the prompt's field,
+  20.1 ms (section 7 says what a late gap is).
 - **Re-layout when the box narrows** was measured only under the exact-100
   rule (section 3's W100, 2 shows per kind): at 2,000 characters every
   gap stayed under 16 ms.
@@ -78,20 +86,20 @@ The field is never broken, so the rule doesn't touch what is measured
 here; the build measured was 66b5712's. Section 7 re-measures 2,000 on
 the committed rule's build, for every kind.
 
-| kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| words | 1,000 | 5 | 6.6 | 7.4 | 3.6 | - | - |
-| words | 2,000 | 5 | 7.5 | 8.0 | 6.5 | - | - |
-| words | 5,000 | 5 | 7.9 | 12.4 | 16.4 | - | - |
-| words | 10,000 | 5 | 11.2 | 20.9 | 8.2 | - | - |
-| long | 1,000 | 5 | 6.8 | 8.3 | 20.8 | - | - |
-| long | 2,000 | 5 | 7.1 | 8.1 | 3.2 | - | - |
-| long | 5,000 | 5 | 9.7 | 11.1 | 7.1 | - | - |
-| long | 10,000 | 5 | 14.4 | 21.3 | 10.5 | - | - |
-| complex | 1,000 | 5 | 8.2 | 9.2 | 4.4 | - | - |
-| complex | 2,000 | 5 | 9.5 | 11.0 | 6.3 | - | - |
-| complex | 5,000 | 5 | 18.3 | 22.2 | 9.3 | - | - |
-| complex | 10,000 | 5 | 31.7 | 40.0 | 23.4 | - | - |
+| kind | length | runs | stall median | stall worst | late worst |
+|---|---:|---:|---:|---:|---:|
+| words | 1,000 | 5 | 6.6 | 7.4 | 3.6 |
+| words | 2,000 | 5 | 7.5 | 8.0 | 6.5 |
+| words | 5,000 | 5 | 7.9 | 12.4 | 16.4 |
+| words | 10,000 | 5 | 11.2 | 20.9 | 8.2 |
+| long | 1,000 | 5 | 6.8 | 8.3 | 20.8 |
+| long | 2,000 | 5 | 7.1 | 8.1 | 3.2 |
+| long | 5,000 | 5 | 9.7 | 11.1 | 7.1 |
+| long | 10,000 | 5 | 14.4 | 21.3 | 10.5 |
+| complex | 1,000 | 5 | 8.2 | 9.2 | 4.4 |
+| complex | 2,000 | 5 | 9.5 | 11.0 | 6.3 |
+| complex | 5,000 | 5 | 18.3 | 22.2 | 9.3 |
+| complex | 10,000 | 5 | 31.7 | 40.0 | 23.4 |
 
 P100: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: 2,000
 P100: worst stall at each length, and its kind: 1,000: 9.2 (complex), 2,000: 11.0 (complex), 5,000: 22.2 (complex), 10,000: 40.0 (complex)
@@ -172,7 +180,8 @@ characters (66b5712), and with the rule now ruled and built.
   `after-spaces.png`, pixel for pixel).
 - **Its cost, re-run on the new rule** (three passes of 5 runs each on
   the measuring copy of 6cad217's rule, N = 100, median / worst ms;
-  `run_spot.sh`'s S100 line is the command):
+  `run_spot.sh` runs S100, then T100 once the load average is under
+  0.6):
 
   | pass | load | one 2,000-character word | 2,000 characters of prose |
   |---|---|---:|---:|
@@ -514,13 +523,13 @@ of the two cores.
 
 | kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| words | 2,000 | 10 | 9.4 | **18.7** | 17.4 | 0.0 | 0.1 |
+| words | 2,000 | 10 | 9.4 | 18.7 | 17.4 | 0.0 | 0.1 |
 | long | 2,000 | 10 | 8.1 | 13.5 | 10.6 | 0.0 | 0.7 |
 | lines | 2,000 | 10 | 8.3 | 11.3 | 10.3 | 0.0 | 0.1 |
 | complex | 2,000 | 10 | 7.3 | 9.9 | 8.4 | 0.0 | 0.1 |
 
-The prose's ten runs: 6.7, 6.7, 6.7, 8.9, 9.3, 9.5, 9.7, 10.1, 10.1 and
-18.7 ms. One run in ten went over a frame.
+C100: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: none
+C100: worst stall at each length, and its kind: 2,000: 18.7 (words)
 
 ### CH100
 
@@ -531,6 +540,9 @@ The prose's ten runs: 6.7, 6.7, 6.7, 8.9, 9.3, 9.5, 9.7, 10.1, 10.1 and
 | lines | 2,000 | 10 | 7.9 | 9.6 | 9.0 | 0.0 | 0.1 |
 | complex | 2,000 | 10 | 9.8 | 13.7 | 7.1 | 0.2 | 0.2 |
 
+CH100: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: 2,000
+CH100: worst stall at each length, and its kind: 2,000: 15.3 (words)
+
 ### CP100
 
 | kind | length | runs | stall median | stall worst | late worst |
@@ -540,5 +552,48 @@ The prose's ten runs: 6.7, 6.7, 6.7, 8.9, 9.3, 9.5, 9.7, 10.1, 10.1 and
 | lines | 2,000 | 10 | 7.6 | 9.7 | 7.6 |
 | complex | 2,000 | 10 | 9.5 | 12.5 | 7.3 |
 
-"Late worst" is a gap after the box is drawn (as in sections 5 and 6),
-not part of the stall.
+CP100: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: 2,000
+CP100: worst stall at each length, and its kind: 2,000: 12.5 (complex)
+
+The prose's ten runs at normal load (C100): 6.7, 6.7, 6.7, 8.9, 9.3,
+9.5, 9.7, 10.1, 10.1 and 18.7 ms. One run in ten went over a frame.
+
+**Late gaps.** "Late worst" is the longest gap in the main loop after the
+box is first drawn (from 20 ms after that, until the loop is quiet): the
+box is already on screen, but a frame drawn then (a scroll, a click on
+it, the page behind it) waits that long. At 2,000 characters under the
+committed rule, two cells have a late gap over 16 ms: C100 prose,
+17.4 ms, and CP100 one long word in the prompt's field, 20.1 ms. Every
+other cell's late gaps stay under 16 ms.
+
+## 8. Outlier re-runs (exact-100 rule; labels N50 and N200 under `rerun/`)
+
+`run_rest.sh` ran again, 10 times each, the cells of sections 5 and 6
+whose single worst run stood out: N50 short lines at 2,000 (21.0 ms worst
+in section 5), N200 mixed scripts at 5,000 (18.6 ms), and N200 one long
+word at 50,000 and 100,000 (17.8 and 16.8 ms).
+
+### N50
+
+| kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| lines | 2,000 | 10 | 8.1 | 16.0 | 4.8 | 0.1 | 0.1 |
+
+N50: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: 2,000
+N50: worst stall at each length, and its kind: 2,000: 16.0 (lines)
+
+### N200
+
+| kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| long | 50,000 | 10 | 14.6 | 18.0 | 19.5 | 1.9 | 0.6 |
+| long | 100,000 | 10 | 14.4 | 18.8 | 24.3 | 3.5 | 1.1 |
+| complex | 5,000 | 10 | 7.5 | 9.1 | 20.1 | 0.3 | 0.1 |
+
+N200: largest total length with every kind measured having its worst stall under 16 ms at it and every shorter length: none
+N200: worst stall at each length, and its kind: 5,000: 9.1 (complex), 50,000: 18.0 (long), 100,000: 18.8 (long)
+
+N50's short lines at 2,000: worst 15.96 ms, shown rounded as 16.0, so
+under 16 ms by the script's test. N200's long word at 50,000 and 100,000
+went over 16 ms again (18.0 and 18.8); its mixed scripts at 5,000 did
+not (9.1).

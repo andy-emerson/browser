@@ -5085,3 +5085,25 @@ fn a_dialogs_lines_keep_its_cap() {
     }
 }
 ```
+
+What a text view is given of a page's words is the page's words cut to
+the cap, then broken: the breaks come after the cap and are not counted
+in it. Words that come already capped are given the same. This fails if
+the words are broken before they are cut (the breaks would then take
+places in the cap, and fewer of the page's characters would show), if
+they are not broken or not cut, or if cutting them twice changes them.
+
+```rust
+#[test]
+fn a_dialogs_view_is_given_its_words_capped_then_broken() {
+    for huge in ["word ".repeat(1 << 16), "b".repeat(1 << 16), "a/b ".repeat(1 << 16)] {
+        let shown = dialog_view_text(&huge);
+        assert_eq!(shown, dialog_lines(&dialog_text(&huge)));
+        assert!(shown.contains('\n'), "the words are broken");
+        assert_eq!(shown.replace('\n', ""), dialog_text(&huge), "the breaks take no place in the cap");
+        assert_eq!(shown.chars().filter(|&c| c != '\n').count(), DIALOG_TEXT_MAX + 1);
+        assert_eq!(dialog_text(&dialog_text(&huge)), dialog_text(&huge), "cutting capped words again keeps them");
+        assert_eq!(dialog_view_text(&dialog_text(&huge)), shown, "words that come capped are given the same");
+    }
+}
+```

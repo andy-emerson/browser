@@ -48,19 +48,27 @@ for label in sys.argv[2:]:
     rows, bad = load(label), timeouts(label)
     lengths = sorted({n for _, n in rows} | {n for _, n in bad})
     print(f"\n### {label}\n")
-    print("| kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    # A prompt's field (no words in the view) has no breaking or buffer
+    # times: those two columns are left out.
+    view = any(x["lines"] is not None for v in rows.values() for x in v)
+    if view:
+        print("| kind | length | runs | stall median | stall worst | late worst | dialog_lines worst | set_text worst |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    else:
+        print("| kind | length | runs | stall median | stall worst | late worst |")
+        print("|---|---:|---:|---:|---:|---:|")
     ok_upto = {}
     for kind in KINDS:
         for n in lengths:
             v = rows.get((kind, n))
             if not v:
                 if (kind, n) in bad:
-                    print(f"| {kind} | {n:,} | 0 | {bad[(kind, n)]} | | | | |")
+                    print(f"| {kind} | {n:,} | 0 | {bad[(kind, n)]} | | |" + (" | |" if view else ""))
                 continue
             s = [x["stall"] for x in v]
             mx = lambda k: max((x[k] for x in v if x[k] is not None), default=None)
-            print(f"| {kind} | {n:,} | {len(v)} | {f(statistics.median(s))} | {f(max(s))} | {f(mx('late'))} | {f(mx('lines'))} | {f(mx('set'))} |")
+            row = f"| {kind} | {n:,} | {len(v)} | {f(statistics.median(s))} | {f(max(s))} | {f(mx('late'))} |"
+            print(row + (f" {f(mx('lines'))} | {f(mx('set'))} |" if view else ""))
     kinds = [k for k in KINDS if any(kk == k for kk, _ in rows)]
     best = None
     for n in lengths:
