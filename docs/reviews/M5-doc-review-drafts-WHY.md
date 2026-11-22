@@ -83,3 +83,18 @@ Nothing here is in WHY.md until the Human approves it at the review.
 - **Why:** The Human's choice. Not checked: trademarks.
 - **Principles:** The colour rule (the logo is grey).
 - **Reopen trigger:** A trademark conflict; the domain unavailable.
+
+### D166. Keyboard shortcuts (G16)
+- **Question:** Browsers and terminals each have a traditional set of keys, and they overlap. Which wins, and how do the other viewers (PDF, markdown, table, the launcher) fit?
+- **Options:** Ctrl+Shift for browser commands in a terminal (rejected: browsers already give Ctrl+Shift keys their own meanings, so it trades one set of clashes for another); new keys of our own; the rule below.
+- **Decision** (the Human, 2026-11-22):
+  - A key that exists in one place only, or means the same in both, stays what it is and acts on the active viewer (find, zoom, copy, paste, print).
+  - On a clash, the active viewer wins: our own viewers (the terminal now; the markdown and table viewers when built) over the browser.
+  - The web and PDF viewers and the launcher use the browser's keys. A web page may take any key except the set browsers reserve for themselves (new, close, next and previous, reopen closed; the exact list per Chrome and Safari when built).
+  - The terminal gets even the reserved keys while it is active (Ctrl+W deletes a word).
+  - The Option key on macOS keeps the terminal's convention (it types characters; "Option as Meta" is a possible setting).
+  - Middle-click and Ctrl/⌘-click on a link keep their browser meanings (open in the background; D126: such a row waits until shown).
+  - Because the same key can do different things in different viewers, the active viewer is made obvious: an outline on it, the bar showing its kind, the pane marking its row or half, and a caret only in it (not dimming the others, not name strips). The design is mocked up, and built as soon as it is approved.
+- **Why:** Familiarity: each viewer keeps its own users' habits; pages behave as in every browser.
+- **Principles:** Familiarity, Simplicity.
+- **Reopen trigger:** A new viewer whose conventions clash with the browser's reserved keys; users missing a keyboard route out of a terminal on Linux.
