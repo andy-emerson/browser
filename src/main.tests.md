@@ -258,7 +258,7 @@ fn a_list_is_due_once_its_stated_expiry_has_passed() {
 D59's scope (the Human, 2026-11-17, M4 code review MN-P6, ruled B): state
 that only the test hooks read is in a test-hooks build only. A launcher's
 running view records whether its page has said it is ready, which only
-`ui-rects` reads and only `UB_TEST_CHROME_NAV` is timed by; in a plain build
+`ui-rects` reads and only `MAKO_TEST_CHROME_NAV` is timed by; in a plain build
 it holds its generation and its web view, and nothing else. This is checked
 when the tests are compiled, not when they run: the pattern below names
 every field and has no `..`, so a plain build whose `LauncherView` has
@@ -274,5 +274,99 @@ flags, and `bar_seq`, are checked in the plain binary itself
 fn a_plain_launcher_view_is_its_generation_and_its_view(launcher: LauncherView) -> (u64, WebView) {
     let LauncherView { gen, view } = launcher;
     (gen, view)
+}
+```
+
+## The data folder carried over from before the name
+
+`carry_over(old, new)` moves the folder from before the name was Mako to
+the new one, once (main, "Starting the browser"). Each case is in a folder of
+its own under the system's temporary folder (`scratch`), with `old` and
+`new` beside each other in it, as they are in the platform's data folder.
+Fails if the old folder isn't moved with what it holds, if anything is
+moved or made when the new folder is already there or the old one isn't,
+or if a failed move leaves the browser on a folder without the user's
+files.
+
+```rust
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mako-carry-over-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+```
+
+The old folder alone is moved to the new path, with what it holds, and the
+new path is the one used.
+
+```rust
+#[test]
+fn the_old_data_folder_alone_is_moved_to_the_new_name() {
+    let dir = scratch("moved");
+    let (old, new) = (dir.join("untitled-browser"), dir.join("mako-browser"));
+    std::fs::create_dir_all(old.join("block-lists")).unwrap();
+    std::fs::write(old.join("navigator.toml"), "kept").unwrap();
+    assert_eq!(carry_over(&old, new.clone()), new);
+    assert!(std::fs::symlink_metadata(&old).is_err(), "the old folder is gone");
+    assert_eq!(std::fs::read_to_string(new.join("navigator.toml")).unwrap(), "kept");
+    assert!(new.join("block-lists").is_dir());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+With both there, or a link at the new path (even one to nothing), nothing
+is moved: the new path is used and the old folder is left as it was.
+
+```rust
+#[test]
+fn nothing_is_moved_when_the_new_data_folder_is_there() {
+    let dir = scratch("both");
+    let (old, new) = (dir.join("untitled-browser"), dir.join("mako-browser"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("navigator.toml"), "old").unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("navigator.toml"), "new").unwrap();
+    assert_eq!(carry_over(&old, new.clone()), new);
+    assert_eq!(std::fs::read_to_string(old.join("navigator.toml")).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(new.join("navigator.toml")).unwrap(), "new");
+    let link = dir.join("linked");
+    std::os::unix::fs::symlink(dir.join("nowhere"), &link).unwrap();
+    assert_eq!(carry_over(&old, link.clone()), link);
+    assert!(old.join("navigator.toml").is_file(), "the old folder stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+With neither there, the new path is used and nothing is made: the browser
+makes its folder as it always has, when it first saves.
+
+```rust
+#[test]
+fn with_no_old_data_folder_nothing_is_made() {
+    let dir = scratch("neither");
+    let (old, new) = (dir.join("untitled-browser"), dir.join("mako-browser"));
+    assert_eq!(carry_over(&old, new.clone()), new);
+    assert!(std::fs::symlink_metadata(&old).is_err());
+    assert!(std::fs::symlink_metadata(&new).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+```
+
+A move that fails (here, to a folder whose parent doesn't exist) leaves the
+old folder where it was, and it is the one used, so nothing is lost.
+
+```rust
+#[test]
+fn a_failed_move_keeps_the_old_data_folder_in_use() {
+    let dir = scratch("failed");
+    let old = dir.join("untitled-browser");
+    let new = dir.join("missing").join("mako-browser");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("navigator.toml"), "kept").unwrap();
+    assert_eq!(carry_over(&old, new.clone()), old);
+    assert_eq!(std::fs::read_to_string(old.join("navigator.toml")).unwrap(), "kept");
+    assert!(std::fs::symlink_metadata(&new).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 ```

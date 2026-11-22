@@ -17,7 +17,7 @@ build (`docs/manual-check.md`).
    whatever rule for breaking lines the copy has, so the copy's commit is
    the rule measured. Build the copy with
    `cargo build --release --features test-hooks` (the start page is a
-   test hook) and put its binary at `bin/untitled-browser` here.
+   test hook) and put its binary at `bin/mako-browser` here.
 2. Serve the test pages: `python3 -m http.server 8795 -d www` (the port is
    `DM_PORT` in the scripts).
 3. Start an X server, `Xvfb :57 -screen 0 1400x1000x24`. The scripts set

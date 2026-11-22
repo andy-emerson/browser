@@ -1,6 +1,6 @@
 # Study: browser shortcuts vs terminal keys
 
-Scope: Untitled Browser (wry/tao, WebKit; macOS + Linux). Views are web pages or xterm.js terminals. This is a research record for a decision the Human has not yet made. Key names: `C-x` = Ctrl+x, `M-x` = Meta/Alt/Option+x, `Cmd` = ⌘.
+Scope: Mako (wry/tao, WebKit; macOS + Linux). Views are web pages or xterm.js terminals. This is a research record for a decision the Human has not yet made. Key names: `C-x` = Ctrl+x, `M-x` = Meta/Alt/Option+x, `Cmd` = ⌘.
 
 Legend: **U** = near-universal (Chrome, Firefox, Safari agree on the platform), **2/3** = two of three, **1** = one browser. "–" = not listed in that browser's official doc.
 
@@ -192,7 +192,7 @@ Cmd+letter never reaches a shell in macOS terminals; programs only see Ctrl and 
 - **GNOME Console**: Ctrl+Shift+W closes a tab; a 43-beta bug made plain Ctrl+W close the window, reported as serious for Vim users (C-w window prefix); shortcuts not configurable.
 - **JupyterLab / code-server** (browser-hosted terminals): code-server FAQ: "Many shortcuts will not work by default, since they'll be 'caught' by the browser"; fix = install as PWA or remap. JupyterLab Desktop: Ctrl+W can quit the app; mitigation is a quit-confirmation / `beforeunload` prompt for unsaved work. (No authoritative JupyterLab terminal routing doc found.)
 
-Relevant to this project: Untitled Browser is a native host, like hterm's "Open as Window" or a PWA: no outer browser reserves keys, so the app decides routing. On Linux, WebKitGTK by default lets the GtkWindow handle accelerators *before* web content (WebKit bug 273780, comment 1); if an app shortcut is installed as a GTK accelerator on Ctrl+W, the terminal view will not see Ctrl+W unless routing is done manually. macOS menu key-equivalent ordering under wry: unchecked.
+Relevant to this project: Mako is a native host, like hterm's "Open as Window" or a PWA: no outer browser reserves keys, so the app decides routing. On Linux, WebKitGTK by default lets the GtkWindow handle accelerators *before* web content (WebKit bug 273780, comment 1); if an app shortcut is installed as a GTK accelerator on Ctrl+W, the terminal view will not see Ctrl+W unless routing is done manually. macOS menu key-equivalent ordering under wry: unchecked.
 
 ### 4.2 Per-overlap proposals
 
@@ -271,4 +271,4 @@ Sources:
 - https://www.github.com/jupyterlab/jupyterlab-desktop/issues/822
 - https://bugs.webkit.org/show_bug.cgi?id=273780
 
-Evidence: checked by fetching the official docs above (via a summarising fetch tool, so exact wording is second-hand) for Chrome, Firefox, Safari, Arc, macOS text editing, Terminal.app, iTerm2 (Option key only), Warp, GNOME Terminal, Konsole, kitty (man page), WezTerm, Alacritty, bash readline (older manual pages for moving/history), zsh ZLE, vim, nano, less, tmux prefix, tty control characters, VS Code, hterm, Wave (legacy docs), code-server, JupyterLab Desktop, WebKitGTK accelerator order. Unchecked: Brave and Orion shortcuts (assumed Chromium/Safari-like); current Wave docs (page did not render); GNOME Console's full shortcut list; kitty on macOS; Chrome Ctrl+Shift+V/Ctrl+Shift+C (not in Chrome's page); browser text-field Ctrl+Y; xterm.js `attachCustomKeyEventHandler`/`macOptionIsMeta` semantics; how wry/tao on macOS orders menu key equivalents vs WKWebView; VS Code's default skip list contents. Nothing was tested in Untitled Browser itself; the project's WHY.md/HOW.md were not read.
+Evidence: checked by fetching the official docs above (via a summarising fetch tool, so exact wording is second-hand) for Chrome, Firefox, Safari, Arc, macOS text editing, Terminal.app, iTerm2 (Option key only), Warp, GNOME Terminal, Konsole, kitty (man page), WezTerm, Alacritty, bash readline (older manual pages for moving/history), zsh ZLE, vim, nano, less, tmux prefix, tty control characters, VS Code, hterm, Wave (legacy docs), code-server, JupyterLab Desktop, WebKitGTK accelerator order. Unchecked: Brave and Orion shortcuts (assumed Chromium/Safari-like); current Wave docs (page did not render); GNOME Console's full shortcut list; kitty on macOS; Chrome Ctrl+Shift+V/Ctrl+Shift+C (not in Chrome's page); browser text-field Ctrl+Y; xterm.js `attachCustomKeyEventHandler`/`macOptionIsMeta` semantics; how wry/tao on macOS orders menu key equivalents vs WKWebView; VS Code's default skip list contents. Nothing was tested in Mako itself; the project's WHY.md/HOW.md were not read.

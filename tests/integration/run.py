@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Integration checks for Untitled Browser on Linux.
+"""Integration checks for Mako on Linux.
 
 Runs the real browser under a virtual display (Xvfb) against the test server
 in tests/support/server.py, and checks what the server received and what the
-browser logged (UB_TEST_LOG). Requires root, Xvfb, xdotool, ImageMagick
+browser logged (MAKO_TEST_LOG). Requires root, Xvfb, xdotool, ImageMagick
 `import`, dbus-run-session, and the test certificate set up by
 tests/support/setup-linux.sh.
 
@@ -11,10 +11,10 @@ Usage: tests/integration/run.py [scenario ...]   (default: all)
 Exits non-zero if any check fails. Screenshots and crash logs go to the
 run's own artifacts folder, which the run prints: kept (moved to
 /tmp/ub-artifacts/<run>) if a check failed, removed if all passed. Set
-$UB_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
+$MAKO_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
 times at once as wanted, alongside builds and `cargo test`.
 
-The browser's test hooks (UB_TEST_SCRIPT, UB_EXIT_AFTER_MS and the rest) are
+The browser's test hooks (MAKO_TEST_SCRIPT, MAKO_EXIT_AFTER_MS and the rest) are
 built only with the Cargo feature `test-hooks`. So the suite first builds the
 plain binary and copies it into the run's own folder (for the `test-hooks`
 scenario, which checks that it ignores the hooks), then builds the binary
@@ -40,7 +40,7 @@ At launch the browser shows the empty view (D54): nothing is selected and
 nothing runs. So a scenario that needs a terminal makes one first, with the
 bar's `new` (M5 T13) and then the launcher's Terminal button (D118; make_terminal,
 new_terminal), and one that types an address with nothing selected gets a
-new page row (UB_START_URL does the same).
+new page row (MAKO_START_URL does the same).
 
 Ids: the navigator gives a new page its id before its row, so in a run that
 starts with no rows the first New (or typed address) makes page e1 in row
@@ -66,11 +66,11 @@ respawned terminal or second report must come, in most of the converted
 runs. Each such span is at least the one the run gave at commit 54ff932,
 from the same moment, and its comment names that span.
 
-Most runs take their steps live (UB_TEST_STEPS, the Steps class): the
+Most runs take their steps live (MAKO_TEST_STEPS, the Steps class): the
 harness sends each step once it has seen what the step must follow, and
 ends the run with an `exit` step (or a SIGTERM, stop_after) once its drive
 has seen what the checks need. A few runs are still paced by the
-browser's own clock (UB_EXIT_AFTER_MS), each because the time is what its
+browser's own clock (MAKO_EXIT_AFTER_MS), each because the time is what its
 checks observe, and each says so where it is: runs in which something
 must never happen from the start, with no step of the harness's to watch
 from (navigation's refused cases, the local frame in redirects-frames,
@@ -98,31 +98,33 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "support"))
 import waiting  # noqa: E402  (tests/support/waiting.py)
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-BUILT_BIN = TARGET / "debug" / "untitled-browser"
+BUILT_BIN = TARGET / "debug" / "mako-browser"
 TEST_HOOKS_FEATURE = "test-hooks"
 BUILT_DRAG_SOURCE = TARGET / "debug" / "examples" / "spike_pane_drag"
 BUILT_DROP_RECEIVER = TARGET / "debug" / "examples" / "drop_receiver"
-CERT_DIR = Path(os.environ.get("UB_TEST_CERTS", "/home/claude/testenv"))
+CERT_DIR = Path(os.environ.get("MAKO_TEST_CERTS", "/home/claude/testenv"))
 DISPLAY = None  # set by start_display()
+# The slots keep their names from before the rename to Mako, so that runs
+# from older branches on the same machine still share them.
 SLOTS = [Path("/home/claude/.ub-integration.slot1"), Path("/home/claude/.ub-integration.slot2")]
 # The build lock guards the target folder, so it lives there: the path in
-# UB_BUILD_LOCK, or else ub-integration.build in Cargo's temporary folder in
+# MAKO_BUILD_LOCK, or else mako-integration.build in Cargo's temporary folder in
 # the target folder (CARGO_TARGET_TMPDIR), which tests/test_hooks.rs falls
 # back to as well. Set in the environment, so every cargo this run starts
 # names the same file.
-BUILD_LOCK = Path(os.environ.get("UB_BUILD_LOCK") or TARGET / "tmp" / "ub-integration.build")
-os.environ["UB_BUILD_LOCK"] = str(BUILD_LOCK)
+BUILD_LOCK = Path(os.environ.get("MAKO_BUILD_LOCK") or TARGET / "tmp" / "mako-integration.build")
+os.environ["MAKO_BUILD_LOCK"] = str(BUILD_LOCK)
 LONG_HOST = "accounts.google.com.signin.v3.challenge.0123456789abcdef0123456789abcdef.public.test"
 HOSTS_LINE = f"127.0.0.1 public.test other.test {LONG_HOST}\n"
 
-WORK = Path(tempfile.mkdtemp(prefix="ub-it-"))
+WORK = Path(tempfile.mkdtemp(prefix="mako-it-"))
 SERVER_LOG = WORK / "server.log"
 # The run's own copies of what it runs, so a build elsewhere can't change them.
-BIN = WORK / "untitled-browser"
-PLAIN_BIN = WORK / "untitled-browser-plain"
+BIN = WORK / "mako-browser"
+PLAIN_BIN = WORK / "mako-browser-plain"
 DRAG_SOURCE = WORK / "spike_pane_drag"
 DROP_RECEIVER = WORK / "drop_receiver"
-ART = Path(os.environ.get("UB_ARTIFACTS", WORK / "artifacts"))
+ART = Path(os.environ.get("MAKO_ARTIFACTS", WORK / "artifacts"))
 results = []
 
 
@@ -144,7 +146,7 @@ def check(name, ok, detail=""):
 # passed. (The few runs still paced by the browser's own clock are listed
 # in the module's docstring.)
 
-WAIT = int(os.environ.get("UB_WAIT", 30))
+WAIT = int(os.environ.get("MAKO_WAIT", 30))
 XCONN = None  # the run's X connection (waiting.X), set by start_display()
 
 
@@ -288,15 +290,15 @@ def launch(extra, binary=None, data_dir=None, ms=None, cwd=None, err=None):
     """Starts the browser (BIN, or `binary`) under dbus-run-session in its own
     session, with a clean environment, its test log and data folder, and
     `extra`; its stderr goes to `err` if given. With `ms`, the browser exits
-    by itself that many milliseconds after start (UB_EXIT_AFTER_MS); with
+    by itself that many milliseconds after start (MAKO_EXIT_AFTER_MS); with
     None (the default) it has no exit time, and is ended from outside (a
     live `exit` step, a signal). Returns (the process, the test log's
     path)."""
     log = WORK / f"events-{time.time_ns()}.log"
     env = clean_env({
-        "UB_TEST_LOG": str(log),
-        "UB_DATA_DIR": str(data_dir or (WORK / f"data-{time.time_ns()}")),
-        "UB_EXIT_AFTER_MS": str(ms) if ms is not None else None,
+        "MAKO_TEST_LOG": str(log),
+        "MAKO_DATA_DIR": str(data_dir or (WORK / f"data-{time.time_ns()}")),
+        "MAKO_EXIT_AFTER_MS": str(ms) if ms is not None else None,
         **extra,
     })
     env = {k: v for k, v in env.items() if v is not None}  # an extra of None unsets a variable
@@ -313,7 +315,7 @@ LAUNCHED = []  # every launch, so that none outlives the harness (see main)
 
 
 class Steps:
-    """The browser's live steps (UB_TEST_STEPS, main.md "Live steps"): a
+    """The browser's live steps (MAKO_TEST_STEPS, main.md "Live steps"): a
     FIFO the harness writes one step to, `[target, message]`, whenever what
     the step must follow has been seen. The harness holds the FIFO open for
     reading and writing, so neither its writes nor the browser's open wait
@@ -330,7 +332,7 @@ class Steps:
         self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
 
     def env(self):
-        return {"UB_TEST_STEPS": str(self.path)}
+        return {"MAKO_TEST_STEPS": str(self.path)}
 
     def send(self, target, message=None):
         """Sends a step, all of it (a write may take part of it); returns
@@ -382,10 +384,10 @@ def stop(proc, first=15):
 
 
 def no_window():
-    """Waits for the X server to have no window named Untitled Browser: a
+    """Waits for the X server to have no window named Mako: a
     browser that has ended has its windows destroyed once the X server sees
     its connection close, which it reports."""
-    wait_until(lambda: not xdo("search", "--name", "Untitled Browser"), "the browser's window to go", x=True)
+    wait_until(lambda: not xdo("search", "--name", "Mako"), "the browser's window to go", x=True)
 
 
 def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=None, stop_after=False, steps=None):
@@ -394,7 +396,7 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
     With `stop_after`, the run is ended as soon as `during` returns, by
     SIGTERM to the browser's process (a quit, as the signals scenario
     checks: it saves and logs "quit", not "exit"), and the browser is given
-    no exit time (UB_EXIT_AFTER_MS unset, `ms` unused): the drive's waits
+    no exit time (MAKO_EXIT_AFTER_MS unset, `ms` unused): the drive's waits
     decide when the run ends, and a slow machine (another run building
     alongside) can't run it out first. If the quit doesn't end it within
     WAIT seconds, it is killed (a failed check says so). Without
@@ -415,7 +417,7 @@ def run_browser(start_url, ms=5000, data_dir=None, extra=None, during=None, cwd=
     start-up, which was the X server resetting itself as its last client
     left (start_display runs Xvfb with -noreset, see there)."""
     err = WORK / f"stderr-{time.time_ns()}.log"
-    proc, log = launch({**({"UB_START_URL": start_url} if start_url else {}), **(steps.env() if steps else {}),
+    proc, log = launch({**({"MAKO_START_URL": start_url} if start_url else {}), **(steps.env() if steps else {}),
                         **(extra or {})}, data_dir=data_dir, ms=None if stop_after or steps else ms, cwd=cwd, err=err)
     try:
         if during:
@@ -454,11 +456,11 @@ def xdo(*args):
 
 
 def window_id():
-    """The browser's window, once the X server shows one named Untitled
-    Browser (mapped and viewable, so it takes the pointer and the keys):
+    """The browser's window, once the X server shows one named
+    Mako (mapped and viewable, so it takes the pointer and the keys):
     checked each time the X server reports a top-level window created,
     mapped or changed. None, with a failed check, if none comes."""
-    found = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "Untitled Browser").split(),
+    found = wait_until(lambda: xdo("search", "--onlyvisible", "--name", "Mako").split(),
                        "the browser's window on screen", x=True, alive=CURRENT.get("proc"))
     return found[0] if found else None
 
@@ -2710,7 +2712,7 @@ class LocalNetwork:
         subprocess.run(["openssl", "x509", "-req", "-in", d / "lan.csr", "-CA", CERT_DIR / "ca.crt",
                         "-CAkey", CERT_DIR / "ca.key", "-CAcreateserial", "-CAserial", d / "ca.srl",
                         "-days", "2", "-extfile", d / "ext.cnf", "-out", d / "lan.crt"], capture_output=True)
-        self.server = server_process(d / "lan.crt", d / "lan.key", env={**os.environ, "UB_TEST_BIND": LAN_IP})
+        self.server = server_process(d / "lan.crt", d / "lan.key", env={**os.environ, "MAKO_TEST_BIND": LAN_IP})
         check("control: the local-network test server started", self.server is not None)
         return self
 
@@ -3243,7 +3245,7 @@ def scenario_chrome_lock():
         # refusals (54ff932: the whole 3 s run, from launch).
         watch_on(time.time(), 3.0)
     OTHER_VIEWS = ("/index.html", "/pane.html", "/terminal.html")
-    log = steps_run(None, three_refusals, extra={"UB_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
+    log = steps_run(None, three_refusals, extra={"MAKO_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     ev = events(log)
     check("control: New, then the launcher's Terminal button, made a terminal (D118)",
           bool(made.get("terminal")) and any(a["shown"] == ["e1"] for a in arranges(ev)), arranges(ev)[-1:])
@@ -3552,7 +3554,7 @@ def scenario_bridge_and_stores():
     # event to end on (WebKit may write its stores some time after a
     # change); the exit time bounds the observation: 4 s from start-up, as
     # at 54ff932 (unchanged).
-    log = run_browser("http://localhost:8080/cookie-set", ms=4000, extra={"UB_TEST_COOKIE_PROBE": "http://localhost:8080/"})
+    log = run_browser("http://localhost:8080/cookie-set", ms=4000, extra={"MAKO_TEST_COOKIE_PROBE": "http://localhost:8080/"})
     probes = [e["detail"] for e in events(log) if e["event"] == "cookie-probe"]
     last = probes[-1] if probes else {}
     home = LAST_HOME["path"]
@@ -3710,7 +3712,7 @@ def with_setup(steps, drive, takes_steps=True):
 #   The launcher's Terminal button is its button#terminal (M5 T6, MN-P6:
 #   found by the page's own id, no data-ub). Where in the launcher it sits
 #   is the build's.
-#   UB_TEST_CHROME_NAV (main.md, "Our views' navigation") is given to the
+#   MAKO_TEST_CHROME_NAV (main.md, "Our views' navigation") is given to the
 #   launcher's view once its page says it is ready (as to the bar's and the
 #   pane's; a terminal's gets it as it is built), so chrome-lock sees it
 #   refuse to leave its page (D7).
@@ -3862,8 +3864,8 @@ def scenario_terminal():
     (D118, which changed D43's New); input, output, resize, full-screen
     programs work; closing the terminal ends its shell (D53), removing it
     (D41)."""
-    # This run leaves UB_DATA_DIR unset, so the navigator is saved in the
-    # default data folder, ~/.local/share/untitled-browser (WHAT, "Own
+    # This run leaves MAKO_DATA_DIR unset, so the navigator is saved in the
+    # default data folder, ~/.local/share/mako-browser (WHAT, "Own
     # files"), under the run's own scratch HOME.
     # Each step once the one before shows: the command typed once the
     # terminal is ready, its screen read until the output is there.
@@ -3876,15 +3878,15 @@ def scenario_terminal():
         seen["first"] = screen_until(st, lambda t: "m2-42" in t.replace("echo m2-$((40+2))", ""), "the echo's output")
         st.send("type", "printf '\\033[?1049h\\033[2J\\033[5;5HFULLSCREEN-UP'; sleep 2\r")
         seen["full"] = screen_until(st, lambda t: "FULLSCREEN-UP" in t, "the full-screen program")
-    log = steps_run(None, m2, extra={"UB_TEST_SHELL": BASH, "UB_DATA_DIR": None})
+    log = steps_run(None, m2, extra={"MAKO_TEST_SHELL": BASH, "MAKO_DATA_DIR": None})
     ev = events(log)
     arr = arranges(ev)
     check("nothing is shown at launch (D54)", arr and arr[0]["selected"] is None and arr[0]["shown"] == [], arr[:1])
     check("New, then the Terminal button (D118), shows a terminal in a new row", any(a["selected"] == "e2" and a["shown"] == ["e1"] for a in arr), arr[-1:])
-    data = LAST_HOME["path"] / ".local" / "share" / "untitled-browser"
+    data = LAST_HOME["path"] / ".local" / "share" / "mako-browser"
     nav = read_nav(data)
     pages = nav_pages(nav)
-    check(f"navigator.toml (version {NAV_VERSION}) records the terminal, in the default data folder when UB_DATA_DIR is unset",
+    check(f"navigator.toml (version {NAV_VERSION}) records the terminal, in the default data folder when MAKO_DATA_DIR is unset",
           (nav or {}).get("version") == NAV_VERSION and [(p.get("id"), p.get("kind")) for p in pages] == [("e1", "terminal")],
           ((nav or {}).get("version"), pages))
     sc = [seen.get("first") or "", seen.get("full") or ""]
@@ -3909,7 +3911,7 @@ def scenario_terminal():
         n = len(re.findall(r"^\d+ \d+$", seen["a"] or "", re.M))
         st.send("type", "stty size\r")
         seen["b"] = screen_until(st, lambda t: len(re.findall(r"^\d+ \d+$", t, re.M)) > n, "the second size")
-    log = steps_run(None, resize, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, resize, extra={"MAKO_TEST_SHELL": BASH})
     sc = [seen.get("a") or "", seen.get("b") or ""]
     sizes = [re.findall(r"^(\d+) (\d+)$", s, re.M) for s in sc]
     check("the shell sees the window's size change",
@@ -3951,7 +3953,7 @@ def scenario_terminal():
                                   "the echo after Ctrl-C", timeout=FLOOD_STOP)
         seen["shown"] = time.time()
     FLOOD_STOP = 3.0
-    log = steps_run(None, flood, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, flood, extra={"MAKO_TEST_SHELL": BASH})
     sc = [seen.get("sc") or ""]
     took = round(seen["shown"] - seen["ctrl_c"], 2) if "shown" in seen and "ctrl_c" in seen else None
     check(f"Ctrl-C stops endless output promptly (the shell's echo shows within {FLOOD_STOP:g} s), and the shell responds",
@@ -4038,7 +4040,7 @@ def close_terminal_run():
         # Nothing else is stopped, and e3 keeps running: watched 3.4 s from
         # the close (54ff932: close at 4.6 s, exit at 8 s).
         watch_on(t, 3.4)
-    log = steps_run(None, watch, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, watch, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     arr = arranges(ev)
     f = data / "navigator.toml"
@@ -4070,7 +4072,7 @@ def end_fifo():
 
 
 def shell_end(pidfile, fifo, how="status 0"):
-    """UB_TEST_SHELL for a shell-end.sh shell (tests/support/shell-end.sh)."""
+    """MAKO_TEST_SHELL for a shell-end.sh shell (tests/support/shell-end.sh)."""
     return f"/bin/sh {SHELL_END} {pidfile} {fifo} {how}"
 
 
@@ -4160,7 +4162,7 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         # The run ends AFTER_NEW_WINDOW s after the second New, in which
         # the new terminal must not be replaced either.
         watch_on(t, AFTER_NEW_WINDOW)
-    log = steps_run(None, watch, data_dir=data, extra={"UB_TEST_SHELL": shell})
+    log = steps_run(None, watch, data_dir=data, extra={"MAKO_TEST_SHELL": shell})
     ev = events(log)
     news = [i for i, e in enumerate(ev) if e["event"] == "chrome-message" and e["detail"]["message"] == "New"]  # the bar's (M5 T13)
     i_new = news[1] if len(news) > 1 else None
@@ -4282,7 +4284,7 @@ def scenario_address_after_last_terminal():
         type_address(wid, "localhost:8080/after-last-terminal")
         wait_server(lambda p: p == "/after-last-terminal", "the typed address to be asked for", after=t)
     data = WORK / f"last-term-{time.time_ns()}"
-    log = steps_run(None, type_after_end, data_dir=data, extra={"UB_TEST_SHELL": "/bin/true"})
+    log = steps_run(None, type_after_end, data_dir=data, extra={"MAKO_TEST_SHELL": "/bin/true"})
     ev = events(log)
     i_end = next((i for i, e in enumerate(ev) if e["event"] in ("shell-exited", "shell-failed")
                   and e["detail"]["entry"] == "e1"), None)
@@ -4363,7 +4365,7 @@ def scenario_paste():
                 seen["two before"] = screen_after(st, t, PASTE_WINDOW, "before Enter")
             st.send("type", "\r")
             seen["two after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both commands' output")
-        steps_run(None, mode_on, extra={"UB_TEST_SHELL": shell})
+        steps_run(None, mode_on, extra={"MAKO_TEST_SHELL": shell})
         g = lambda k: seen.get(k) or ""
         check(f"{name}, mode on: the one-line paste went bracketed (its markers' 12 bytes more)",
               seen.get("one bytes") == cleaned(ONE) + 12, (seen.get("one bytes"), cleaned(ONE)))
@@ -4395,7 +4397,7 @@ def scenario_paste():
             t = st.send("paste", TWO)
             seen["bytes"] = pasted(st, TWO, t)
             seen["ran"] = screen_until(st, lambda t: "one-10" in t, "the first line's output, with no Enter")
-        steps_run(None, mode_off, extra={"UB_TEST_SHELL": shell})
+        steps_run(None, mode_off, extra={"MAKO_TEST_SHELL": shell})
         check(f"{name}, mode off: the paste went bare (no markers)", seen.get("bytes") == cleaned(TWO),
               (seen.get("bytes"), cleaned(TWO)))
         check(f"{name}, mode off: a two-line paste's first line runs with no Enter", "one-10" in (seen.get("ran") or ""),
@@ -4417,7 +4419,7 @@ def scenario_paste():
         seen["bytes"] = pasted(st, attack, t)
         if screen_until(st, lambda t: "echo PWNED-$((2+2))" in t, "the pasted text"):
             seen["last"] = screen_after(st, t, 2.3, "after the paste")
-    steps_run(None, early_end, extra={"UB_TEST_SHELL": BASH})
+    steps_run(None, early_end, extra={"MAKO_TEST_SHELL": BASH})
     last = seen.get("last") or ""
     check("an early end marker: the paste went with the guard's markers, its own escape removed",
           seen.get("bytes") == cleaned(attack) - 1 + 12, (seen.get("bytes"), cleaned(attack)))
@@ -4444,7 +4446,7 @@ def scenario_paste():
         if screen_until(st, lambda t: "echo lone-x-" in t, "the pasted line"):
             st.send("type", "\r")
             seen["after"] = screen_until(st, lambda t: "lone-x-6 ok-" in t.replace(kept, ""), "the command's output")
-    steps_run(None, lone_surrogate, extra={"UB_TEST_SHELL": BASH})
+    steps_run(None, lone_surrogate, extra={"MAKO_TEST_SHELL": BASH})
     after = seen.get("after") or ""
     check("lone surrogates: the paste reaches the guard, without them (and bracketed)",
           seen.get("bytes") == len(kept.encode()) + 12, (seen.get("bytes"), len(kept.encode())))
@@ -4474,7 +4476,7 @@ def scenario_paste():
         seen["bytes"] = pasted(st, big, t)
         st.send("type", "\u0015echo BP-$n SI-$s LEN-$len\r")
         seen["sc"] = screen_until(st, lambda t: re.search(r"BP-\d+ SI-\d+ LEN-\d*", t), "the counts")
-    steps_run(None, zsh_block, extra={"UB_TEST_SHELL": ZSH})
+    steps_run(None, zsh_block, extra={"MAKO_TEST_SHELL": ZSH})
     m = re.search(r"BP-(\d+) SI-(\d+) LEN-(\d*)", seen.get("sc") or "")
     check("zsh: control: the large paste went bracketed", seen.get("bytes") == len(big) + 12, seen.get("bytes"))
     check("zsh with bracketed paste takes a 20,000-character paste as one block: bracketed-paste once, with all of it",
@@ -4510,7 +4512,7 @@ def scenario_paste():
         xdo("type", "--delay", "20", "\n")  # --delay: input pacing, not a wait
         seen["after"] = screen_until(st, lambda t: "one-10" in t and "two-2" in t, "both commands' output")
     try:
-        steps_run(None, real_paste, extra={"UB_TEST_SHELL": BASH})
+        steps_run(None, real_paste, extra={"MAKO_TEST_SHELL": BASH})
     finally:
         clip.stop()
     before, after = seen.get("before") or "", seen.get("after") or ""
@@ -4544,7 +4546,7 @@ def scenario_paste():
         st.send("type", "\u0004")
         seen["sc"] = screen_until(st, lambda t: "GOT " in t, "the program's count")
     steps_run(None, big_paste, extra={
-        "UB_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}"})
+        "MAKO_TEST_SHELL": f"/usr/bin/python3 {ROOT / 'tests' / 'support' / 'count-input.py'}"})
     sc = [seen["sc"]] if seen.get("sc") else []
     check("a 100 KB paste goes to a program without bracketed paste bare, all of it",
           seen.get("bytes") == len(want), (seen.get("bytes"), len(want)))
@@ -4603,7 +4605,7 @@ def scenario_pane_and_navigator():
     def content_fills(shot):
         # The pane's area shows exactly what the content area shows.
         return bool(shot) and shot[0] == shot[2] and shot[1] == shot[2]
-    log = steps_run(None, clicks, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, clicks, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     check("on screen, the content fills the window before the pane opens", content_fills(px.get("before")), px)
     check("on screen, the open pane covers its area", px.get("open") and px.get("before")
           and all(o != b for o, b in zip(px["open"][:2], px["before"][:2])), px)
@@ -4640,7 +4642,7 @@ def scenario_pane_and_navigator():
         # exit at 6 s).
         watch_on(typed, 4.5)
         watch_on(t, 3.5)
-    log = steps_run(None, refuse_and_close, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, refuse_and_close, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     opened = [e["detail"] for e in ev if e["event"] == "entry-opened"]
     nav = read_nav(data)
@@ -4758,7 +4760,7 @@ def scenario_navigator_writes():
                 return
             watch_on(done["t"], 1.0)  # 54ff932: the structural steps 1 s apart
         watch_on(done["t"], 1.5)  # past the close (54ff932: close at 11 s, exit at 12.5 s)
-    log = steps_run(None, drive, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     states.join()
     final = file_stat(f)
     ev = events(log)
@@ -4931,7 +4933,7 @@ def scenario_page_changes_wait_for_the_user():
             done = handled(st, "bar", {"type": "new"})  # e3 in e4: a user action
             if done:
                 watch_on(done["t"], 2.5)  # 54ff932: New at 7.5 s, exit at 10 s
-    log = steps_run(None, then_new, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, then_new, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     states.join()
     ev = events(log)
     t_typed = t_of(ev, lambda e: e["event"] == "chrome-message" and "late-title" in e["detail"]["message"])
@@ -4977,7 +4979,7 @@ def scenario_page_changes_wait_for_the_user():
             # later, exit at 6.5 s).
             watch_on(typed["t"], 5.0)
             watch_on(t, 3.5)
-    log = steps_run(None, then_quit, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, then_quit, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     states.join()
     ev = events(log)
     t_title = title_seen(ev)
@@ -5073,7 +5075,7 @@ def notice_pixel_run(label, point, trigger, notice_seen, action, hold, setup=(),
         watch_on(acted, 1.0)
 
     st = Steps()
-    log = run_browser(None, during=lambda: drive(st), stop_after=True, steps=st, extra={"UB_TEST_SHELL": BASH})
+    log = run_browser(None, during=lambda: drive(st), stop_after=True, steps=st, extra={"MAKO_TEST_SHELL": BASH})
     seen["events"] = events(log)
     return seen
 
@@ -5543,7 +5545,7 @@ def scenario_notice_icon():
                 watch_on(t, 2.0)
                 seen["race_end"] = time.time()
 
-    log = steps_run(None, drive, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     label = "T9 notice icon"
     before, lit = notice_icon(ev, "t9 icon before"), notice_icon(ev, "t9 icon lit")
@@ -5661,7 +5663,7 @@ def scenario_notice_keyboard():
         logged(is_event("chrome-message", message="NoticePanel { open: false }"), "Right to close the panel", after=t)
         bar_rects(st, "kb after")
 
-    log = steps_run(None, drive, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, drive, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     label = "T9 notice keyboard"
     note = seen.get("notice")
@@ -5858,7 +5860,7 @@ def scenario_user_navigation_saves():
         t = st.send("bar", {"type": "back"})
         if commit(FIRST, t):
             watch_on(t, 3.5)  # 54ff932: 3.5 s from Back to the exit
-    log = steps_run(None, drive, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     states.join()
     ev = events(log)
 
@@ -6022,7 +6024,7 @@ def scenario_signals():
         data = WORK / f"signal-{name}-{time.time_ns()}"
         f = data / "navigator.toml"
         live = Steps()
-        proc, log = launch({"UB_TEST_SHELL": BASH, **live.env()}, data_dir=data)
+        proc, log = launch({"MAKO_TEST_SHELL": BASH, **live.env()}, data_dir=data)
         seen = {"pid": None, "title": False, "file_before": "", "code": None, "secs": None, "gone": False}
         try:
             seen["pid"] = pid = browser_pid(proc.pid)
@@ -6090,7 +6092,7 @@ def signal_during_startup(delay):
     err = WORK / f"stderr-{time.time_ns()}.log"
     seen = {"pid": None, "caught_at_send": None, "sent_after": None, "code": None, "secs": None}
     execs = waiting.Files(BIN, mask=waiting.IN_OPEN)
-    proc, log = launch({"UB_TEST_SHELL": BASH}, data_dir=data, err=err)
+    proc, log = launch({"MAKO_TEST_SHELL": BASH}, data_dir=data, err=err)
     try:
         if delay is None:
             def app_child():
@@ -6158,21 +6160,21 @@ def scenario_signal_at_startup():
 
 def scenario_test_hooks():
     """The test hooks exist only in a test-hooks build: run with
-    UB_EXIT_AFTER_MS and UB_TEST_LOG set, the plain binary neither exits by
+    MAKO_EXIT_AFTER_MS and MAKO_TEST_LOG set, the plain binary neither exits by
     itself nor writes the log. (That neither binary holds the other's hook
     names, window.ub.screen included, is tests/test_hooks.rs.)"""
     # Control: the test-hooks binary, with the same environment, exits by
     # itself and writes its log.
-    proc, log = launch({"UB_TEST_SHELL": BASH}, ms=500)
+    proc, log = launch({"MAKO_TEST_SHELL": BASH}, ms=500)
     code = wait_proc(proc, "the test-hooks browser, which exits by itself")
     stop(proc)
     check("test hooks: control: the test-hooks binary exits by itself and writes its log",
           code == 0 and log.exists(), (code, log.exists()))
 
     if not PLAIN_BIN.exists():
-        check("the plain binary ignores UB_EXIT_AFTER_MS", False, "no plain binary")
+        check("the plain binary ignores MAKO_EXIT_AFTER_MS", False, "no plain binary")
         return
-    proc, log = launch({"UB_TEST_SHELL": BASH}, binary=PLAIN_BIN, ms=500)
+    proc, log = launch({"MAKO_TEST_SHELL": BASH}, binary=PLAIN_BIN, ms=500)
     try:
         wid = window_id()
         # The subject, not a wait: the plain binary must still be running
@@ -6182,13 +6184,13 @@ def scenario_test_hooks():
     finally:
         stop(proc)
     check("test hooks: control: the plain binary started and opened its window", wid is not None, wid)
-    check("the plain binary ignores UB_EXIT_AFTER_MS=500 (still running 4 s later)", running, proc.returncode)
-    check("the plain binary ignores UB_TEST_LOG (no log written)", not log.exists(), log)
+    check("the plain binary ignores MAKO_EXIT_AFTER_MS=500 (still running 4 s later)", running, proc.returncode)
+    check("the plain binary ignores MAKO_TEST_LOG (no log written)", not log.exists(), log)
 
 
 # ------------------------------------------------------------------ M3
 
-# M3: test-log events. What the scenarios read from UB_TEST_LOG, emitted by
+# M3: test-log events. What the scenarios read from MAKO_TEST_LOG, emitted by
 # main.md (and the wrapper, src/wrapper/). An `entry` field holds a
 # page id; a `row` field a row id. Each is {"event", "detail", "t"}.
 #
@@ -6250,7 +6252,7 @@ def scenario_test_hooks():
 #            may copy (Linux; M5 T19): the drag has reached that view, so a
 #            release now drops there. Logged at each such motion.
 #
-# Step targets (UB_TEST_STEPS, as UB_TEST_SCRIPT's): "type", "paste" and "screen" act on the
+# Step targets (MAKO_TEST_STEPS, as MAKO_TEST_SCRIPT's): "type", "paste" and "screen" act on the
 # focused page when it is a terminal, and do nothing otherwise. "paste" takes a string, or
 # a list of UTF-16 code units (for a lone surrogate, which JSON text to Rust can't carry).
 #
@@ -6298,9 +6300,9 @@ def scenario_test_hooks():
 #   terminal-resize {entry, cols, rows}  a terminal's page reported its new
 #            size (and the shell is told it).
 #
-# Live steps (UB_TEST_STEPS, the Steps class): the same targets as the
+# Live steps (MAKO_TEST_STEPS, the Steps class): the same targets as the
 # script's, sent by the harness when it has seen what each must follow,
-# plus "exit", which ends the run as UB_EXIT_AFTER_MS would (saving,
+# plus "exit", which ends the run as MAKO_EXIT_AFTER_MS would (saving,
 # logging "exit").
 #
 # M4 T9, as T17 changed it (D154): the trust switch's test-log events and
@@ -7470,7 +7472,7 @@ def scenario_outside_drops():
                     wait_proc(src, "the drag source, after SIGKILL", 10)
     # The selects come once the pane's drags are over; the run is stopped
     # (a quit, which saves) once the launcher's drop is done.
-    log = steps_run(None, drive, data_dir=data, stop_after=True, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, drive, data_dir=data, stop_after=True, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     ends = []
     for line in src_out.read_text(errors="replace").splitlines() if src_out.exists() else []:
@@ -8218,7 +8220,7 @@ def focused_page_run(kind):
         screenshot(f"t9-{kind}-end")
     try:
         log = steps_run(None, with_setup(steps, drive, takes_steps=False), data_dir=data, stop_after=True,
-                        extra={"UB_TEST_SHELL": shell_end(pidfile, fifo)})
+                        extra={"MAKO_TEST_SHELL": shell_end(pidfile, fifo)})
     finally:
         if watch:
             watch.done()
@@ -8515,7 +8517,7 @@ def scenario_pane_ui():
     it), and the `pane` state that follows must show it done. M5 T13: New
     is the bar's (D131), so it is clicked there, and sends the bar's New
     (`chrome-message`) and no pane message; the pane has no New. Screenshots
-    go to $UB_ARTIFACTS as t10-*.png. Outside drops stay refused: see the
+    go to $MAKO_ARTIFACTS as t10-*.png. Outside drops stay refused: see the
     outside-drops scenario."""
     reset_server_log()
     data = WORK / f"t10-{time.time_ns()}"
@@ -8630,7 +8632,7 @@ def scenario_pane_ui():
         screenshot("t10-final")
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})], drive),
-                    data_dir=data, extra={"UB_TEST_SHELL": BASH})
+                    data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     R = seen["rects"]
     start, hover, nohover, paired = R.get("start"), R.get("hover-e5"), R.get("no-hover"), R.get("paired")
@@ -9712,7 +9714,7 @@ def scenario_relaunch_rows():
                                       ("pane", {"type": "pair", "page": "e7", "row": "e6", "side": "right"}),
                                       ("pane", {"type": "move", "row": "e6", "to": 0}),
                                       ("pane", {"type": "select", "row": "e6"})], run1),
-                    data_dir=data, extra={"UB_TEST_SHELL": shell_end(pid1, end_fifo())})
+                    data_dir=data, extra={"MAKO_TEST_SHELL": shell_end(pid1, end_fifo())})
     ev1 = events(log)
     want = [("e6", ["e5", "e7"]), ("e2", ["e3", "e1"])]
     nav1 = read_nav(data)
@@ -9734,7 +9736,7 @@ def scenario_relaunch_rows():
     # shell or write), and no event marks that nothing more will; the exit
     # time bounds the observation: 4 s from start-up, as at 54ff932
     # (unchanged).
-    log = run_browser(None, ms=4000, data_dir=data, extra={"UB_TEST_SHELL": shell_end(pid2, end_fifo())})
+    log = run_browser(None, ms=4000, data_dir=data, extra={"MAKO_TEST_SHELL": shell_end(pid2, end_fifo())})
     ev2 = events(log)
     p2 = [e["detail"] for e in ev2 if e["event"] == "pane"]
     a2 = arranges(ev2)
@@ -9756,7 +9758,7 @@ def scenario_relaunch_rows():
         if handled(st, "pane", {"type": "select", "row": "e6"}):
             wait_until(lambda: "/t12-c" in paths() and pid2.exists(), "e7 to be asked for and the shell to start",
                        alive=CURRENT.get("proc"))
-    log = steps_run(None, run3, data_dir=data, extra={"UB_TEST_SHELL": shell_end(pid2, end_fifo())})
+    log = steps_run(None, run3, data_dir=data, extra={"MAKO_TEST_SHELL": shell_end(pid2, end_fifo())})
     a3 = arranges(events(log))
     check("relaunch rows: control: selecting e6 after a relaunch shows e5 on the left and e7 on the right",
           any(a["shown"] == ["e5", "e7"] and isinstance(a["left"], list) and isinstance(a["right"], list)
@@ -9863,7 +9865,7 @@ def started():
     the event loop and so after Hooks::start set the exit time, if there
     was one. (The first `pane` event can come earlier, from a start URL's
     navigation inside Hooks::start.) A watch counted from here is no
-    shorter than the same span counted, as UB_EXIT_AFTER_MS was, from that
+    shorter than the same span counted, as MAKO_EXIT_AFTER_MS was, from that
     moment."""
     e = logged(lambda e: e["event"] == "pane-message" and e["detail"]["message"] == "Ready",
                "the pane's page ready")
@@ -9893,7 +9895,7 @@ def scenario_old_site_data():
                       ("e4", ("e3", "", "terminal"), None)])
     # A first launch with no site-data folder: it works as before, and makes
     # the compiled content rules, which the second launch must leave alone.
-    log = until_pane(3.0, data_dir=data, extra={"UB_TEST_SHELL": BASH})  # 54ff932: 3 s runs
+    log = until_pane(3.0, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})  # 54ff932: 3 s runs
     ev = events(log)
     panes = [e["detail"] for e in ev if e["event"] == "pane"]
     check("old site data: a launch without the folder runs to its exit", any(e["event"] == "exit" for e in ev), [])
@@ -9921,7 +9923,7 @@ def scenario_old_site_data():
     outside_before = tree(outside)
     nav_stat = file_stat(data / "navigator.toml")
     check("old site data: control: the planted folder holds files", len(list(sd.rglob("*"))) >= 6, list(sd.rglob("*")))
-    log = until_pane(3.0, data_dir=data, extra={"UB_TEST_SHELL": BASH})  # 54ff932: 3 s runs
+    log = until_pane(3.0, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})  # 54ff932: 3 s runs
     ev = events(log)
     panes = [e["detail"] for e in ev if e["event"] == "pane"]
     check("old site data: control: the launch runs to its exit and loads the saved rows",
@@ -9944,11 +9946,67 @@ def scenario_old_site_data():
     target.mkdir()
     (target / "precious").write_text("keep")
     (data2 / "site-data").symlink_to(target)
-    log = until_pane(2.5, data_dir=data2, extra={"UB_TEST_SHELL": BASH})  # 54ff932: a 2.5 s run
+    log = until_pane(2.5, data_dir=data2, extra={"MAKO_TEST_SHELL": BASH})  # 54ff932: a 2.5 s run
     check("old site data: control: the launch with a linked site-data runs to its exit",
           any(e["event"] == "exit" for e in events(log)), [])
     check("a site-data link's target outside the data folder is kept",
           (target / "precious").exists() and (target / "precious").read_text() == "keep", tree(target))
+
+
+def scenario_old_data_folder():
+    """The rename to Mako (main.md, "Starting the browser"): with MAKO_DATA_DIR
+    unset, a data folder from before the name, ~/.local/share/
+    untitled-browser, is moved once to ~/.local/share/mako-browser, with
+    its rows, and the local-network guard's rules compiled under the old
+    identifier are removed from the moved store. With both folders there,
+    nothing is moved: the new one is used and the old one is left as it
+    was."""
+    rows = [("e2", ("e1", "http://localhost:8080/first-page", "page"), None),
+            ("e4", ("e3", "", "terminal"), None)]
+    home = WORK / f"old-data-home-{time.time_ns()}"
+    share = home / ".local" / "share"
+    old, new = share / "untitled-browser", share / "mako-browser"
+    write_rows(old, rows)
+    (old / "content-rules").mkdir()
+    # WebKitGTK keeps a compiled list as ContentRuleList-<identifier>; a
+    # removal deletes the file without reading it, so a stand-in will do.
+    (old / "content-rules" / "ContentRuleList-untitled-request-policy").write_text("old rules")
+    (old / "block-lists").mkdir()
+    (old / "block-lists" / "kept").write_text("keep")
+    moved_old = new / "content-rules" / "ContentRuleList-untitled-request-policy"
+    seen = {}
+
+    def drive(st):
+        seen["swept"] = wait_until(lambda: new.is_dir() and not moved_old.exists(), "the old rules' removal",
+                                   files=[share])
+    log = steps_run(None, drive, extra={"HOME": str(home), "MAKO_DATA_DIR": None, "MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    panes = [e["detail"] for e in ev if e["event"] == "pane"]
+    check("old data folder: the move is logged", any(e["event"] == "data-folder-moved" for e in ev), [])
+    check("old data folder: ~/.local/share/untitled-browser is moved to mako-browser",
+          not os.path.lexists(old) and new.is_dir(), sorted(p.name for p in share.iterdir()))
+    check("old data folder: its rows are loaded from the moved folder",
+          panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e2", "e4"], panes[-1:])
+    check("old data folder: what it held is moved with it", (new / "block-lists" / "kept").read_text() == "keep"
+          if (new / "block-lists" / "kept").exists() else False, tree(new) if new.exists() else {})
+    rules = sorted(p.name for p in (new / "content-rules").glob("ContentRuleList-*")) if new.exists() else []
+    check("old data folder: the rules under the old identifier are removed, the new ones compiled",
+          seen.get("swept") and rules == ["ContentRuleList-mako-request-policy"], rules)
+
+    # Both folders there: the new one is used, the old one left alone.
+    home2 = WORK / f"old-data-both-home-{time.time_ns()}"
+    share2 = home2 / ".local" / "share"
+    old2, new2 = share2 / "untitled-browser", share2 / "mako-browser"
+    write_rows(old2, rows)
+    write_rows(new2, [("e6", ("e5", "http://localhost:8080/second-page", "page"), None)])
+    before = tree(old2)
+    log = until_pane(2.5, extra={"HOME": str(home2), "MAKO_DATA_DIR": None, "MAKO_TEST_SHELL": BASH})
+    ev = events(log)
+    panes = [e["detail"] for e in ev if e["event"] == "pane"]
+    check("old data folder: with both there, the new one's rows are loaded",
+          panes and [r.get("id") for r in panes[-1].get("rows", [])] == ["e6"], panes[-1:])
+    check("old data folder: with both there, nothing is moved",
+          not any(e["event"] == "data-folder-moved" for e in ev) and tree(old2) == before, tree(old2))
 
 
 def scenario_out_of_range_ids():
@@ -9959,7 +10017,7 @@ def scenario_out_of_range_ids():
     nothing. Control: a file just below the edge loads. This is also the
     end-to-end check of damaged-file handling in general."""
     def launch(data):
-        log = until_pane(3.0, data_dir=data, extra={"UB_TEST_SHELL": BASH})  # 54ff932: 3 s runs
+        log = until_pane(3.0, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})  # 54ff932: 3 s runs
         ev = events(log)
         return ev, [e["detail"] for e in ev if e["event"] == "pane"]
 
@@ -10701,7 +10759,7 @@ def scenario_fullscreen_restore():
     with fullscreen_wm():
         log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e5"}),
                                           ("pane", {"type": "select", "row": "e2"})], drive_layout, takes_steps=False),
-                        data_dir=data, extra={"UB_TEST_SHELL": shell_end(pf, fifo)})
+                        data_dir=data, extra={"MAKO_TEST_SHELL": shell_end(pf, fifo)})
     ev, reps = events(log), fs_reports()
     states, sizes = fs_states(reps), fs_states(reps, "fs-resize")
     t_click, t_esc, main, b = seen.get("t_click"), seen.get("t_esc"), seen.get("main"), seen.get("before")
@@ -11115,7 +11173,7 @@ def scenario_permissions():
     only catch incognito being turned off (with a granting handler it then
     resolves "granted").
 
-    The microphone and the camera: the run sets UB_TEST_MOCK_CAPTURE, which
+    The microphone and the camera: the run sets MAKO_TEST_MOCK_CAPTURE, which
     turns on WebKit's fake capture devices, so the page has a device of each
     kind to ask for (the control: enumerateDevices lists them, which it does
     before any grant). getUserMedia for each then fails with NotAllowedError
@@ -11127,9 +11185,9 @@ def scenario_permissions():
 
     No prompt window: the display's top-level window list (xdotool), sampled
     from before the page asks through each run, only ever holds the
-    browser's own windows ('' and "Untitled Browser"). The upload scenario
+    browser's own windows ('' and "Mako"). The upload scenario
     shows the same list does see WebKit's own windows."""
-    own = {"", "Untitled Browser"}
+    own = {"", "Mako"}
     for when in ["load", "click"]:
         reset_server_log()
         seen = {"windows": set(), "samples": 0, "through": False}
@@ -11168,7 +11226,7 @@ def scenario_permissions():
             waiting.wait(lambda: sample() and False, max(0.0, start + 10.0 - time.time()), [XCONN])
             sample()
         run_browser(f"https://public.test:8443/perm?when={when}", during=drive, stop_after=True,
-                    extra={"UB_TEST_MOCK_CAPTURE": "1"})
+                    extra={"MAKO_TEST_MOCK_CAPTURE": "1"})
         got = [p[len("/report/perm-"):] for p, _ in reports("perm-")]
         label = f"permissions (asked on {'a click' if when == 'click' else 'load'})"
         check(f"{label}: control: the page's script ran in a secure context", "ran-secure-true" in got, got)
@@ -11176,7 +11234,7 @@ def scenario_permissions():
             check(f"{label}: control: the click reached the page", "clicked" in got, got)
         check(f"{label}: control: the window list was read through the run (until every request's outcome), "
               "and its first reading holds only the browser's own windows",
-              seen["through"] and seen["samples"] >= 2 and "Untitled Browser" in seen.get("base", [])
+              seen["through"] and seen["samples"] >= 2 and "Mako" in seen.get("base", [])
               and set(seen.get("base", [])) <= own, seen)
         check(f'{label}: documents WebKit (private session): Notification.permission is not "granted" before the page asks',
               any(g.startswith("notif-initial-") for g in got) and "notif-initial-granted" not in got, got)
@@ -11184,7 +11242,7 @@ def scenario_permissions():
               "notif-denied" in got, got)
         check(f"{label}: geolocation fails with code 1 (permission denied)",
               "geo-err-1" in got and "geo-granted" not in got, got)
-        # The fake devices exist only on Linux (UB_TEST_MOCK_CAPTURE).
+        # The fake devices exist only on Linux (MAKO_TEST_MOCK_CAPTURE).
         for kind in ["videoinput", "audioinput"] if sys.platform == "linux" else []:
             check(f"{label}: control: the page sees a fake {kind} device",
                   any(g.startswith(f"devices-{kind}-") and g != f"devices-{kind}-0" for g in got), got)
@@ -11423,7 +11481,7 @@ def scenario_trust_switch():
     old_trust = f'version = 1\ntrusted = ["{PUBLIC_ORIGIN}"]\n'
     (data / "trust.toml").write_text(old_trust)
     stat0 = file_stat(data / "trust.toml")
-    hooks = {"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_SHELL": BASH}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_SHELL": BASH}
     s = {}
 
     def select(st, row, tags):
@@ -11710,7 +11768,7 @@ def scenario_trust_switch_popups():
         if f2:
             s["popup 2 again"] = settled_after("q1p", f2["t"], "the second pop-up, on screen, to load again untrusted")
 
-    steps_run(None, drive, data_dir=popup_rows_data(opener), extra={"UB_TEST_LIST_BASE": list_base(name)})
+    steps_run(None, drive, data_dir=popup_rows_data(opener), extra={"MAKO_TEST_LIST_BASE": list_base(name)})
     check(f"{label}: untrusted, a pop-up is blocked from its first request (the guard still holds)",
           blocked_ok(s.get("popup untrusted")), s.get("popup untrusted"))
     check(f"{label}: ... and so is its opener (its listed requests never reach the server; its unlisted ones do)",
@@ -11846,7 +11904,7 @@ def scenario_trust_switch_loads():
             direct_get(f"http://127.0.0.1:8080/release/{gate}")
             direct_get("https://public.test:8443/dl/release?gate=flip")
 
-    steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "HOME": str(home)})
+    steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name), "HOME": str(home)})
     check(f"{label}: control: trusted, a running page's listed requests reach the server, before each of ten flips",
           s.get("m1 listed before") == 10 and len(s.get("windows") or []) == 10, s.get("m1 listed before"))
     st_t = s.get("stopped")
@@ -11885,7 +11943,7 @@ def scenario_trust_switch_loads():
 # NSWorkspaceDidWakeNotification (checked on the Mac, not here). No timer.
 #
 # New test hooks (test-hooks builds only; tests/test_hooks.rs lists the name):
-#   UB_TEST_LIFECYCLE  a comma-separated list of names, e.g. "first,second".
+#   MAKO_TEST_LIFECYCLE  a comma-separated list of names, e.g. "first,second".
 #            For each name, in the list's order, a test check is registered
 #            with the triggers before launch is announced, so that launch
 #            runs it: registering is not a trigger (D115). In M4 no feature
@@ -11899,7 +11957,7 @@ def scenario_trust_switch_loads():
 # New test-log events:
 #   lifecycle {trigger, check}
 #            a test check ran: `trigger` "launch" or "wake", `check` its
-#            name from UB_TEST_LIFECYCLE. Logged by the check itself, so its
+#            name from MAKO_TEST_LIFECYCLE. Logged by the check itself, so its
 #            order in the log is the order the checks ran.
 #   wake-source {source, owner}
 #            the system's wake reaches the browser from now on: `source`
@@ -11954,7 +12012,7 @@ WAKE_PAIR = [("wake", "first"), ("wake", "second")]
 def scenario_lifecycle():
     """D108, T8: launch and a wake (faked by the `wake` step) are each
     announced once to every registered check, in registration order. With
-    two test checks registered (UB_TEST_LIFECYCLE): at launch each runs
+    two test checks registered (MAKO_TEST_LIFECYCLE): at launch each runs
     once for launch; nothing runs again while nothing happens (no timer);
     each `wake` step runs each once more, for wake. Control: without the
     hook, no `lifecycle` event, even after a wake step."""
@@ -11970,7 +12028,7 @@ def scenario_lifecycle():
         times["wake2"] = st.send("wake")
         lifecycle_ran("wake", "second", after=times["wake2"])
         watch_on(time.time(), 1.0)  # no second run for the second wake
-    log = steps_run(None, drive, extra={"UB_TEST_LIFECYCLE": LIFECYCLE_CHECKS})
+    log = steps_run(None, drive, extra={"MAKO_TEST_LIFECYCLE": LIFECYCLE_CHECKS})
     ev = events(log)
     w1, w2 = times.get("wake1"), times.get("wake2")
     check("lifecycle: at launch, each registered check runs once, in registration order, for launch",
@@ -11994,9 +12052,9 @@ def scenario_lifecycle():
         t = st.send("wake")
         handled(st, "bar", {"type": "new"})  # a step sent after the wake has been handled: the wake was too
         times["bare"] = t
-    log = steps_run(None, bare, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, bare, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
-    check("lifecycle: control: without UB_TEST_LIFECYCLE no check logs, even after a wake",
+    check("lifecycle: control: without MAKO_TEST_LIFECYCLE no check logs, even after a wake",
           not lifecycle_runs(ev) and any(e["event"] == "exit" for e in ev), lifecycle_runs(ev))
 
 
@@ -12097,7 +12155,7 @@ def scenario_logind_wake():
         lifecycle_ran("wake", "second", after=times["wake"])
         watch_on(time.time(), 1.0)  # no second run for the one wake
     try:
-        log = steps_run(None, drive, extra={"UB_TEST_LIFECYCLE": LIFECYCLE_CHECKS, "DBUS_SYSTEM_BUS_ADDRESS": address})
+        log = steps_run(None, drive, extra={"MAKO_TEST_LIFECYCLE": LIFECYCLE_CHECKS, "DBUS_SYSTEM_BUS_ADDRESS": address})
     finally:
         logind.close()
         impostor.close()
@@ -12136,7 +12194,7 @@ def scenario_logind_wake():
         times["wake-after"] = st.send("wake")
         lifecycle_ran("wake", "second", after=times["wake-after"])  # the browser still runs its loop and checks
     try:
-        log = steps_run(None, lose_bus, extra={"UB_TEST_LIFECYCLE": LIFECYCLE_CHECKS, "DBUS_SYSTEM_BUS_ADDRESS": address})
+        log = steps_run(None, lose_bus, extra={"MAKO_TEST_LIFECYCLE": LIFECYCLE_CHECKS, "DBUS_SYSTEM_BUS_ADDRESS": address})
     finally:
         if bus.poll() is None:
             bus.kill()
@@ -12500,7 +12558,7 @@ def scenario_downloads():
                   after=t):
             button_seen(st, "a narrow window (480 wide)", 480, out["button"])
 
-    log = steps_run(None, drive, data_dir=data, cwd=str(cwd), extra={"HOME": str(home), "UB_TEST_SHELL": BASH})
+    log = steps_run(None, drive, data_dir=data, cwd=str(cwd), extra={"HOME": str(home), "MAKO_TEST_SHELL": BASH})
     ev = events(log)
     p = paths()
     lists = dl_states(ev)
@@ -12936,7 +12994,7 @@ def scenario_new_page():
         seen["loaded"] = ui_rects(st, "np-loaded")
 
     log = steps_run(None, with_setup([("bar", {"type": "toggle-pane"}), ("pane", {"type": "select", "row": "e2"})],
-                                     typing), data_dir=data, extra={"UB_TEST_SHELL": BASH})
+                                     typing), data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     t_new, t_type = seen.get("t_new"), seen.get("t_type")
     label = "launcher, typed"
@@ -13007,7 +13065,7 @@ def scenario_new_page():
         pane_after("after the button", lambda d: second(d, lambda x: x == "Terminal"), t)
         seen["after"] = ui_rects(st, "np-terminal")
 
-    log = steps_run(None, button, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, button, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     t_new, t_press = seen.get("t_new"), seen.get("t_press")
     label = "launcher, Terminal button"
@@ -13553,7 +13611,7 @@ def scenario_new_on_bar():
                            after=made["t"]):
             seen["terminal"] = bar_rects(st, "t13 terminal")
 
-    log = steps_run(None, empty_run, data_dir=data, extra={"UB_TEST_SHELL": BASH})
+    log = steps_run(None, empty_run, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     starts = [e["detail"] for e in ev if e["event"] == "arrange"][:1]
     check(f"{label}: control: the run starts in the empty view (nothing selected)",
@@ -15098,7 +15156,7 @@ def scenario_own_anchoring():
 #
 # Hooks (environment variables, read only in a test-hooks build; a plain
 # build doesn't hold their names, tests/test_hooks.rs):
-#   UB_TEST_LIST_BASE  a URL ending in "/" that stands in for
+#   MAKO_TEST_LIST_BASE  a URL ending in "/" that stands in for
 #            "https://easylist.to/easylist/": the lists are fetched from
 #            BASE + "easylist.txt" and BASE + "easyprivacy.txt", with the
 #            same networking as the real ones (soup on Linux). Without it,
@@ -15106,20 +15164,20 @@ def scenario_own_anchoring():
 #            build always does; the run's own network namespace has no way
 #            out, and scenario blocklists-real-host checks where those
 #            attempts go.
-#   UB_TEST_HELPER_CRASH_ON  text: the compile helper (D137), when what it
+#   MAKO_TEST_HELPER_CRASH_ON  text: the compile helper (D137), when what it
 #            is given to compile (the list text, or the rules converted
 #            from it, whichever the helper receives) contains this text,
 #            aborts (std::process::abort, SIGABRT) instead of compiling: it
 #            stands in for a list line that crashes, hangs or exhausts
 #            WebKit's rule compiler.
-#   UB_TEST_RULES_REFUSE_ON  text: when what the helper is given contains
+#   MAKO_TEST_RULES_REFUSE_ON  text: when what the helper is given contains
 #            this text, the helper adds one rule WebKit can't compile (a
 #            `url-filter` of "(", an unbalanced group; any rule WebKit
 #            refuses will do) to the set before handing it to WebKit, so
 #            WebKit refuses the whole set, as it would a hostile line the
 #            converter let through.
 #
-# Step (UB_TEST_STEPS, test-hooks only):
+# Step (MAKO_TEST_STEPS, test-hooks only):
 #   "blocklists-fetch" (message ignored)  the lists are fetched again
 #            from their base now, converted, and compiled in a helper, and
 #            the result is swapped in or not by D120 B. Since T11 it asks about both lists whatever
@@ -15183,22 +15241,22 @@ LISTS_DIR = WORK / "lists"   # server.py's LISTS: "lists" beside the server's lo
 LIST_FILES = ["easylist.txt", "easyprivacy.txt"]
 
 EASYLIST = """[Adblock Plus 2.0]
-! Title: EasyList (Untitled Browser's test stand-in)
+! Title: EasyList (Mako's test stand-in)
 ! Expires: 4 days (update frequency)
 ||other.test^*/ub-ads/
 /ub-listed-ad.
 @@||other.test^*/ub-ads/ub-excepted-
 """
 EASYPRIVACY = """[Adblock Plus 2.0]
-! Title: EasyPrivacy (Untitled Browser's test stand-in)
+! Title: EasyPrivacy (Mako's test stand-in)
 ! Expires: 4 days (update frequency)
 /ub-listed-tracker.
 """
 SECOND_FILTER = "/ub-second-listed.\n"   # a filter only the later lists add
-CRASH_MARK = "ubhelpercrashmark"         # UB_TEST_HELPER_CRASH_ON
-REFUSE_MARK = "ubwebkitrefusemark"       # UB_TEST_RULES_REFUSE_ON
+CRASH_MARK = "ubhelpercrashmark"         # MAKO_TEST_HELPER_CRASH_ON
+REFUSE_MARK = "ubwebkitrefusemark"       # MAKO_TEST_RULES_REFUSE_ON
 EMPTY_LIST = "[Adblock Plus 2.0]\n! Title: nothing listed\n! Expires: 4 days (update frequency)\n"
-LIST_HOOKS = {"UB_TEST_HELPER_CRASH_ON": CRASH_MARK, "UB_TEST_RULES_REFUSE_ON": REFUSE_MARK}
+LIST_HOOKS = {"MAKO_TEST_HELPER_CRASH_ON": CRASH_MARK, "MAKO_TEST_RULES_REFUSE_ON": REFUSE_MARK}
 
 # server.py's BLOCK_RESOURCES: what /blocklist-page asks for, by name, and
 # the path each is requested at (followed by ?tag=<the page's tag>).
@@ -15285,7 +15343,7 @@ def blocklist_load(st, url, tag):
 
 def settled_page(tag):
     """Waits for the page tagged `tag` (loaded some other way, such as
-    UB_START_URL) to report; returns the names that reached the server, or
+    MAKO_START_URL) to report; returns the names that reached the server, or
     None."""
     rep = wait_server(lambda p: p == f"/report/blocklist-settled?tag={tag}", f"the page tagged {tag} to settle")
     return reached(tag) if rep else None
@@ -15444,7 +15502,7 @@ def no_real_requests(real, label, after=0.0):
 
 
 def scenario_blocklists():
-    """T10 (D102, D103), with D154: at first launch, with UB_TEST_LIST_BASE
+    """T10 (D102, D103), with D154: at first launch, with MAKO_TEST_LIST_BASE
     pointing at the test server, the browser asks for both lists by itself,
     with its own networking (not a web view's: no WebKit User-Agent), and
     installs the rules converted from them. Untrusted (the switch at
@@ -15465,7 +15523,7 @@ def scenario_blocklists():
     name = f"bl-{time.time_ns()}"
     write_lists(name)
     data = WORK / f"blocklists-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
     s = {}
     with RealListHosts() as real:
@@ -15588,7 +15646,7 @@ def scenario_blocklists_document():
     name = f"bld-{time.time_ns()}"
     write_lists(name, easylist=EASYLIST + DOCUMENT_FILTER + DOCUMENT_EXCEPTIONS)
     data = WORK / f"blocklists-document-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     s = {}
     with RealListHosts() as real:
         def drive(st):
@@ -15681,7 +15739,7 @@ def scenario_blocklists_hiding():
     name = f"blh-{time.time_ns()}"
     write_lists(name, easylist=EASYLIST + HIDING_FILTERS)
     data = WORK / f"blocklists-hiding-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     from urllib.parse import quote
     s = {}
     with RealListHosts() as real:
@@ -15758,7 +15816,7 @@ def scenario_blocklists_unhide():
     name = f"blu-{time.time_ns()}"
     write_lists(name, easylist=EASYLIST + UNHIDE_FILTERS)
     data = WORK / f"blocklists-unhide-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     s = {}
     pages = [("public", PUBLIC_ORIGIN), ("other", "https://other.test:8443"), ("long", f"https://{LONG_HOST}:8443")]
     with RealListHosts() as real:
@@ -15818,7 +15876,7 @@ def scenario_blocklists_generichide():
     name = f"blg-{time.time_ns()}"
     write_lists(name, easylist=EASYLIST + HIDING_FILTERS + GENERICHIDE_FILTER)
     data = WORK / f"blocklists-generichide-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     s = {}
     pages = [("public", PUBLIC_ORIGIN), ("other", "https://other.test:8443")]
     with RealListHosts() as real:
@@ -15876,7 +15934,7 @@ def scenario_blocklists_types():
     name = f"blt-{time.time_ns()}"
     write_lists(name, easyprivacy=EASYPRIVACY + TYPE_FILTERS)
     data = WORK / f"blocklists-types-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     tag = f"t-{name}"
     s = {}
     with RealListHosts() as real:
@@ -15932,7 +15990,7 @@ def scenario_blocklists_entity():
     name = f"ble-{time.time_ns()}"
     write_lists(name, easylist=EASYLIST + ENTITY_FILTER)
     data = WORK / f"blocklists-entity-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     s = {}
     pages = [("other", "https://other.test:8443"), ("public", PUBLIC_ORIGIN)]
     with RealListHosts() as real:
@@ -16007,7 +16065,7 @@ def scenario_blocklists_sites():
     name = f"bls-{time.time_ns()}"
     write_lists(name, easylist=EASYLIST + SITE_FILTERS + HIDING_FILTERS)
     data = WORK / f"blocklists-sites-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     oth = "https://other.test:8443"
     pages = [
         ("other", f"{oth}/site-page?tag=s1-{name}", f"s1-{name}"),
@@ -16107,7 +16165,7 @@ def scenario_blocklists_popups():
     name = f"blp-{time.time_ns()}"
     write_lists(name, easylist=EASYLIST + POPUP_FILTERS)
     data = WORK / f"blocklists-popups-{time.time_ns()}"
-    hooks = {"UB_TEST_LIST_BASE": list_base(name)}
+    hooks = {"MAKO_TEST_LIST_BASE": list_base(name)}
     pub, oth = PUBLIC_ORIGIN, "https://other.test:8443"
     # (tag, the opener's origin, the pop-up's address, opens, what it shows)
     cases = [
@@ -16334,7 +16392,7 @@ def scenario_blocklists_orphan_popups():
                     watch_on(a["installed"]["t"], 2.0)  # twenty of the pop-up's rounds
             finally:
                 release_lists(name)
-        steps_run(None, drive1, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        steps_run(None, drive1, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: run 1 control: before the lists, the pop-up's listed requests reach the server; its opener "
               "was closed", bool(a.get("before")) and bool(a.get("closed")), (len(a.get("before") or []), a.get("closed")))
         k = rounds_after("oap", a["installed"]["t"]) if a.get("installed") else None
@@ -16368,7 +16426,7 @@ def scenario_blocklists_orphan_popups():
                 return
             watch_on(b["installed"]["t"], 1.5)  # fifteen of the pop-up's rounds
             _, b["next"] = blocklist_load(st, blocklist_page("public.test", "obn"), "obn")
-        steps_run(None, drive2, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        steps_run(None, drive2, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: run 2 control: the pop-up opened and its opener was closed, then a newer set was installed",
               bool(b.get("closed")) and bool(b.get("installed")), sorted(b))
         check(f"{label}: run 2: no listed request of the pop-up ever gets through",
@@ -16407,7 +16465,7 @@ def scenario_blocklists_orphan_popups():
                         if (r.get("left") or {}).get("id") == c["p1"]), None)
             if row and handled(st, "pane", {"type": "select", "row": row}):
                 _, c["p1 next"] = blocklist_load(st, blocklist_page("public.test", "ocpn"), "ocpn")
-        steps_run(None, drive3, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        steps_run(None, drive3, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: run 3 control: a pop-up opened a pop-up, the root opener was closed, and a newer set was "
               "installed", bool(c.get("closed")) and bool(c.get("installed")), sorted(c))
         check(f"{label}: run 3: no listed request of either pop-up ever gets through",
@@ -16502,7 +16560,7 @@ def scenario_blocklists_first_launch():
                     _, s["w5"] = blocklist_load(st, blocklist_page("public.test", "w5"), "w5")
             finally:
                 release_lists(name)
-        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: at first launch the browser asks for both lists by itself", bool(s.get("asked")),
               list_requests(name))
         check(f"{label}: while the lists are held, nothing is installed",
@@ -16557,7 +16615,7 @@ def scenario_blocklists_failures():
     and never hands WebKit an empty set.
 
     Run 1, a first launch whose lists hold a line the helper crashes on
-    (UB_TEST_HELPER_CRASH_ON): the helper aborts (SIGABRT) and is reaped,
+    (MAKO_TEST_HELPER_CRASH_ON): the helper aborts (SIGABRT) and is reaped,
     the browser keeps running, logs blocklist-kept (helper-crashed) and
     installs nothing; a page loads unblocked by the lists, and the
     local-network guard still holds (its rules weren't dropped or swapped
@@ -16566,7 +16624,7 @@ def scenario_blocklists_failures():
     Run 2, a first launch with good lists, then four more fetches
     (the blocklists-fetch step), each list set adding SECOND_FILTER:
     one with the crash line (helper-crashed), one with a line that makes
-    WebKit refuse the set (UB_TEST_RULES_REFUSE_ON; refused), and one
+    WebKit refuse the set (MAKO_TEST_RULES_REFUSE_ON; refused), and one
     whose lists give no rules (empty). After each, a view made then (D154:
     a view takes its rules when it is made) is blocked by the first rules,
     and not by the second set's new filter. Last, a good second set is
@@ -16586,7 +16644,7 @@ def scenario_blocklists_failures():
             s["helpers"] = helpers_gone(CURRENT.get("log"))
             if bar_ready():
                 _, s["c0"] = blocklist_load(st, blocklist_page("public.test", "c0"), "c0")
-        ev = events(steps_run(None, drive1, extra={"UB_TEST_LIST_BASE": list_base(name), **LIST_HOOKS}))
+        ev = events(steps_run(None, drive1, extra={"MAKO_TEST_LIST_BASE": list_base(name), **LIST_HOOKS}))
         ended = [e["detail"] for e in ev if e["event"] == "blocklist-helper-ended"]
         check(f"{label}: at first launch, a helper that crashes is reported (blocklist-kept, helper-crashed)",
               bool(s.get("asked")) and bool(s.get("kept")), (s.get("asked"), s.get("kept")))
@@ -16631,7 +16689,7 @@ def scenario_blocklists_failures():
             fetch_again(st, "empty", EMPTY_LIST, EMPTY_LIST, "empty")
             r["t1"] = time.time()
             fetch_again(st, "second", EASYLIST + SECOND_FILTER, EASYPRIVACY, None)
-        ev = events(steps_run(None, drive2, extra={"UB_TEST_LIST_BASE": list_base(name), **LIST_HOOKS}))
+        ev = events(steps_run(None, drive2, extra={"MAKO_TEST_LIST_BASE": list_base(name), **LIST_HOOKS}))
         check(f"{label}: control: the first rules are installed and block (the second set's filter isn't in them)",
               bool(r.get("installed")) and blocked_ok(r.get("f1"), allowed=("unlisted", "excepted", "second")),
               (r.get("installed"), r.get("f1")))
@@ -16667,10 +16725,10 @@ def scenario_blocklists_failures():
 
 def scenario_blocklists_real_host():
     """T10: where the lists come from without the hook. A test-hooks build
-    without UB_TEST_LIST_BASE asks the real host, easylist.to, over HTTPS
+    without MAKO_TEST_LIST_BASE asks the real host, easylist.to, over HTTPS
     at first launch (caught inside the run: the control that the catcher
     every T10 scenario runs would see such a request). The plain binary,
-    given UB_TEST_LIST_BASE, ignores it (it has no hooks): it too asks
+    given MAKO_TEST_LIST_BASE, ignores it (it has no hooks): it too asks
     easylist.to, and nothing of the test server's lists."""
     reset_server_log()
     label = "blocklists real host"
@@ -16683,21 +16741,21 @@ def scenario_blocklists_real_host():
             seen["hooks"] = wait_until(lambda: [c for c in real.connections() if c["name"] == "easylist.to"],
                                        "the test-hooks build to ask easylist.to", files=[REAL_LOG],
                                        alive=CURRENT.get("proc"))
-        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": None})
+        steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": None})
         c = seen.get("hooks") or []
-        check(f"{label}: without UB_TEST_LIST_BASE, a test-hooks build asks easylist.to over HTTPS at first launch",
+        check(f"{label}: without MAKO_TEST_LIST_BASE, a test-hooks build asks easylist.to over HTTPS at first launch",
               any(x["port"] == 443 for x in c), real.connections())
         t = time.time()
         if not PLAIN_BIN.exists():
             check(f"{label}: the plain binary was built", False)
             return
-        proc, _ = launch({"UB_TEST_LIST_BASE": list_base(name)}, binary=PLAIN_BIN)
+        proc, _ = launch({"MAKO_TEST_LIST_BASE": list_base(name)}, binary=PLAIN_BIN)
         try:
             plain = wait_until(lambda: [c for c in real.connections(t) if c["name"] == "easylist.to"],
                                "the plain binary to ask easylist.to", files=[REAL_LOG], alive=proc)
         finally:
             stop(proc)
-        check(f"{label}: the plain binary ignores UB_TEST_LIST_BASE and asks easylist.to over HTTPS",
+        check(f"{label}: the plain binary ignores MAKO_TEST_LIST_BASE and asks easylist.to over HTTPS",
               bool(plain) and any(x["port"] == 443 for x in plain) and list_requests(name, t) == [],
               (real.connections(t), list_requests(name, t)))
 
@@ -16707,7 +16765,7 @@ def scenario_blocklists_real_host():
 # Written before the fixes (the Agent's review of T10, round 1). What the
 # browser is to do, beyond "M4, T10: the block lists" above:
 #
-#   UB_TEST_HELPER_HANG_ON  text (test-hooks only): the compile helper,
+#   MAKO_TEST_HELPER_HANG_ON  text (test-hooks only): the compile helper,
 #            when the lists it is given contain this text, never ends by
 #            itself (it stands in for a compile that hangs).
 #   One round at a time (D153): a trigger (launch, a wake, a
@@ -16727,7 +16785,7 @@ def scenario_blocklists_real_host():
 #   The downloaded list files are deleted once their compile is done.
 
 HANG_MARK = "ubhelperhangmark"
-HANG_HOOKS = {**LIST_HOOKS, "UB_TEST_HELPER_HANG_ON": HANG_MARK}
+HANG_HOOKS = {**LIST_HOOKS, "MAKO_TEST_HELPER_HANG_ON": HANG_MARK}
 
 
 def installed_after(t):
@@ -16745,7 +16803,7 @@ def scenario_blocklists_hang():
     released, that round's set is installed and the next load blocks its
     new filter.
 
-    Part B, a round compiling that never ends (UB_TEST_HELPER_HANG_ON):
+    Part B, a round compiling that never ends (MAKO_TEST_HELPER_HANG_ON):
     with the lists' clock five days on, the round asks about both lists;
     EasyPrivacy's 304 restarts its expiry, and EasyList, changed, compiles
     and stays due until its set is in force. While it compiles, a
@@ -16805,7 +16863,7 @@ def scenario_blocklists_hang():
                 r["hung running"] = helper_state(hung)
             finally:
                 release_lists(name)
-        ev = events(steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE,
+        ev = events(steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LIFECYCLE": PROBE,
                                                   **HANG_HOOKS}))
         check(f"{label}: control: the first rules are installed", bool(r.get("installed")), r.get("installed"))
         req_a = list_requests(name, r["ta"]) if r.get("ta") else []
@@ -16873,7 +16931,7 @@ def scenario_blocklists_limits():
             r["big installed"] = [e for e in events(CURRENT.get("log")) if e["event"] == "blocklist-installed"
                                   and e["t"] >= t]
             _, r["page"] = blocklist_load(st, blocklist_page("public.test", "l1"), "l1")
-        steps_run(None, drive, data_dir=data, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        steps_run(None, drive, data_dir=data, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: control: the first rules are installed", bool(r.get("installed")), r.get("installed"))
         check(f"{label}: the downloaded list files are deleted once their compile is done", r.get("files") == [],
               r.get("files"))
@@ -16903,7 +16961,7 @@ def scenario_blocklists_limits():
             finally:
                 release_lists(name)
         steps_run(blocklist_page("public.test", "c1"), drive2, data_dir=data,
-                  extra={"UB_TEST_LIST_BASE": list_base(name)})
+                  extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: control: the kept set's record was found and changed", "blocking = 150001" in kept.read_text()
               if kept.exists() else False, text)
         check(f"{label}: at a relaunch, a kept set whose record gives over WebKit's 150,000 rules is loaded from the "
@@ -16921,7 +16979,7 @@ def scenario_blocklists_limits():
             s["kept"] = logged(is_event("blocklist-kept", reason="download-failed"),
                                "the redirect to HTTP to be refused")
         ev = events(steps_run(None, drive3,
-                              extra={"UB_TEST_LIST_BASE": f"https://other.test:8443/lists-redirect/{name2}/"}))
+                              extra={"MAKO_TEST_LIST_BASE": f"https://other.test:8443/lists-redirect/{name2}/"}))
         plain = [e for e in list_requests(name2) if e["port"] == 8080]
         check(f"{label}: a redirect from HTTPS to plain HTTP is refused (blocklist-kept, download-failed), "
               "and nothing is installed",
@@ -16963,7 +17021,7 @@ def scenario_blocklists_limits():
 # with no readable expiry is asked about at every trigger.
 #
 # Hooks (test-hooks builds only; tests/test_hooks.rs lists the env name):
-#   UB_TEST_LISTS_CLOCK  a number of seconds added, from launch, to the
+#   MAKO_TEST_LISTS_CLOCK  a number of seconds added, from launch, to the
 #            wall clock the lists' expiry is judged by (the lists' clock).
 #            Only the lists read it: the test log's times and the shield's
 #            clock (the `clock` step, ui::Clock::step) are untouched. Unset:
@@ -16998,7 +17056,7 @@ def scenario_blocklists_limits():
 # logs each request's "inm" and "ims", and fails on request (<name>.status:
 # a code, or "drop"). Its answers are in lists/<set>/answers.log.
 #
-# Each scenario registers a test check too (UB_TEST_LIFECYCLE=probe), so a
+# Each scenario registers a test check too (MAKO_TEST_LIFECYCLE=probe), so a
 # wake is known to have been announced (T8's `lifecycle` event) before
 # "nothing was asked" is judged.
 
@@ -17178,7 +17236,7 @@ def scenario_list_updates():
                 r["helpers6"] = helpers_gone(CURRENT.get("log"), after=r["t6"])
             finally:
                 release_lists(name)
-        ev = events(steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE}))
+        ev = events(steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LIFECYCLE": PROBE}))
         launch_asked = asked_between(name, 0, r.get("t1"))
         check(f"{label}: control: at first launch the lists are downloaded and installed", bool(r.get("installed")),
               r.get("installed"))
@@ -17297,7 +17355,7 @@ def scenario_list_updates_failures():
             r["installed4"] = installed_after(t) if r["f4 asked"] else None
             if r["installed4"]:
                 _, r["f4"] = blocklist_load(st, public("f4"), "f4")
-        ev = events(steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE}))
+        ev = events(steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LIFECYCLE": PROBE}))
         check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
         for key, nxt, what in [("f1", "f2", "the server answers 500"),
                                ("f2", "f3", "the next wake, the clock not moved (a retry)"),
@@ -17380,7 +17438,7 @@ def scenario_list_updates_expiry():
                                      after=r["t2"])
             watch_on(time.time(), 2.0)  # a further request, a helper or an install that might follow
             _, r["e2"] = blocklist_load(st, public("e2"), "e2")
-        ev = events(steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE}))
+        ev = events(steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LIFECYCLE": PROBE}))
         first = r.get("first") or {}
         check(f"{label}: control: EasyList was served with a Last-Modified and no ETag, EasyPrivacy with both",
               bool(first.get("easylist.txt")) and first["easylist.txt"]["etag"] is None
@@ -17444,7 +17502,7 @@ def scenario_list_updates_page_load():
                                       after=r["l1"]) for f in LIST_FILES]
             r["l2"], r["p2"] = blocklist_load(st, public("p2"), "p2")
             watch_on(r["l2"] or time.time(), 2.0)  # a request the next page load might make
-        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE})
+        steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LIFECYCLE": PROBE})
         check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
         before = asked_between(name, r["t0"], r["t1"]) if r.get("t0") and r.get("t1") else None
         check(f"{label}: a page load before expiry asks nothing", before == [], before)
@@ -17479,7 +17537,7 @@ def scenario_list_updates_no_expiry():
     name = f"ln-{time.time_ns()}"
     write_lists(name, easyprivacy=EASYPRIVACY_NO_EXPIRY)
     data = WORK / f"list-updates-no-expiry-{time.time_ns()}"
-    base = {"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE}
+    base = {"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LIFECYCLE": PROBE}
     public = lambda tag: blocklist_page("public.test", tag)  # noqa: E731
     r = {}
 
@@ -17533,7 +17591,7 @@ def scenario_list_updates_no_expiry():
 def scenario_list_updates_relaunch():
     """T11 (D103, D108, D115): launch is a trigger, and what a check needs
     outlives a relaunch. Run 1, a first launch, downloads the lists. Run 2,
-    a relaunch one day later (UB_TEST_LISTS_CLOCK): the lists' check runs
+    a relaunch one day later (MAKO_TEST_LISTS_CLOCK): the lists' check runs
     for launch with nothing due, and nothing is asked. Run 3, a relaunch
     five days later, with EasyList changed and its answer held: the check
     runs for launch with both due; each list is asked once, with run 1's
@@ -17551,7 +17609,7 @@ def scenario_list_updates_relaunch():
     name = f"lr-{time.time_ns()}"
     write_lists(name)
     data = WORK / f"list-updates-relaunch-{time.time_ns()}"
-    base = {"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LIFECYCLE": PROBE}
+    base = {"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LIFECYCLE": PROBE}
     r = {}
     with RealListHosts() as real:
         def drive1(st):
@@ -17565,7 +17623,7 @@ def scenario_list_updates_relaunch():
             r["u2"] = ListDrive(st).update("launch", 0, "a relaunch a day later")
             watch_on(started(), 3.0)  # a request the launch might make
         t2 = time.time()
-        steps_run(None, drive2, data_dir=data, extra={**base, "UB_TEST_LISTS_CLOCK": str(DAY)})
+        steps_run(None, drive2, data_dir=data, extra={**base, "MAKO_TEST_LISTS_CLOCK": str(DAY)})
         got2 = asked_between(name, t2)
         check(f"{label}: a relaunch a day later: the lists' check runs for launch, with nothing due",
               bool(r.get("u2")) and r["u2"]["due"] == [], r.get("u2"))
@@ -17590,7 +17648,7 @@ def scenario_list_updates_relaunch():
                 release_lists(name)
         t3 = time.time()
         steps_run(blocklist_page("public.test", "r3a"), drive3, data_dir=data,
-                  extra={**base, "UB_TEST_LISTS_CLOCK": str(5 * DAY)})
+                  extra={**base, "MAKO_TEST_LISTS_CLOCK": str(5 * DAY)})
         req3 = list_requests(name, t3)
         check(f"{label}: a relaunch five days later: the lists' check runs for launch with both due",
               bool(r.get("u3")) and r["u3"]["due"] == LIST_FILES, r.get("u3"))
@@ -17611,7 +17669,7 @@ def scenario_list_updates_relaunch():
             r["u4"] = ListDrive(st).update("launch", 0, "a relaunch a day after run 3's round")
             watch_on(started(), 3.0)  # a request the launch might make
         t4 = time.time()
-        steps_run(None, drive4, data_dir=data, extra={**base, "UB_TEST_LISTS_CLOCK": str(6 * DAY)})
+        steps_run(None, drive4, data_dir=data, extra={**base, "MAKO_TEST_LISTS_CLOCK": str(6 * DAY)})
         got4 = asked_between(name, t4)
         check(f"{label}: a relaunch a day after an update round: the lists' check runs for launch, with nothing due",
               bool(r.get("installed3")) and bool(r.get("u4")) and r["u4"]["due"] == [], r.get("u4"))
@@ -17647,7 +17705,7 @@ def scenario_list_updates_upgrade():
     write_lists(name, easylist=EASYLIST + "##.ub-hide-x\n")
     data = WORK / f"list-updates-upgrade-{time.time_ns()}"
     store = data / "block-lists"
-    extra = {"UB_TEST_LIST_BASE": list_base(name)}
+    extra = {"MAKO_TEST_LIST_BASE": list_base(name)}
     r = {}
     with RealListHosts() as real:
         def drive1(st):
@@ -17798,7 +17856,7 @@ def scenario_list_updates_removal():
             r["h2"] = (hide_report(st, f"{PUBLIC_ORIGIN}/hide-page?tag=rh2-{name}", [f"rh2-{name}"]) or {}).get(
                 f"rh2-{name}")
             r["rows2"] = shown_rows()
-        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         hidden = lambda h, k: bool(h) and h.get(k) == "none"  # noqa: E731
         shown = lambda h, k: bool(h) and h.get(k) not in (None, "none")  # noqa: E731
         check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
@@ -17819,7 +17877,7 @@ def scenario_list_updates_removal():
         no_real_requests(real, label)
 
 
-LOAD_FAIL_MARK = "ubloadfailmark"   # UB_TEST_LOAD_FAIL_ON
+LOAD_FAIL_MARK = "ubloadfailmark"   # MAKO_TEST_LOAD_FAIL_ON
 
 
 def scenario_list_updates_load_failure():
@@ -17830,7 +17888,7 @@ def scenario_list_updates_load_failure():
     changes: without SECOND_FILTER, blocking the unlisted image
     (/ub-unlisted.) and hiding .ub-hide-y instead, with LOAD_FAIL_MARK, so
     that the browser's load of the new set's second list (its hiding list)
-    fails (UB_TEST_LOAD_FAIL_ON, a test-hooks build's): the round ends kept
+    fails (MAKO_TEST_LOAD_FAIL_ON, a test-hooks build's): the round ends kept
     (blocklist-kept, not-loaded), nothing is installed, and in the same
     view the old set still blocks SECOND_FILTER's entry and hides x, and
     nothing of the new set is there: the unlisted image reaches the server
@@ -17859,7 +17917,7 @@ def scenario_list_updates_load_failure():
             _, r["p2"] = blocklist_load(st, public(f"lf2-{name}"), f"lf2-{name}")
             r["h2"] = hide(st, f"lfh2-{name}")
             r["rows2"] = shown_rows()
-        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name), "UB_TEST_LOAD_FAIL_ON": LOAD_FAIL_MARK})
+        steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name), "MAKO_TEST_LOAD_FAIL_ON": LOAD_FAIL_MARK})
         hidden = lambda h, k: bool(h) and h.get(k) == "none"  # noqa: E731
         shown = lambda h, k: bool(h) and h.get(k) not in (None, "none")  # noqa: E731
         check(f"{label}: control: the first set is installed, its two lists",
@@ -17936,7 +17994,7 @@ def scenario_blocklists_caps():
             r["over installs"] = [e["detail"] for e in events(CURRENT.get("log"))
                                   if e["event"] == "blocklist-installed" and e["t"] >= t3]
             _, r["p3"] = blocklist_load(st, public("p3"), "p3")
-        steps_run(None, drive, extra={"UB_TEST_LIST_BASE": list_base(name)})
+        steps_run(None, drive, extra={"MAKO_TEST_LIST_BASE": list_base(name)})
         check(f"{label}: control: the first lists are installed", bool(r.get("installed")), r.get("installed"))
         size = r.get("size")
         check(f"{label}: a list of exactly {MAX_LIST_BYTES} bytes (the size cap) downloads and its set is installed",
@@ -17976,6 +18034,7 @@ SCENARIOS = {
     "fullscreen-restore": scenario_fullscreen_restore,
     "fullscreen": scenario_fullscreen,
     "old-site-data": scenario_old_site_data,
+    "old-data-folder": scenario_old_data_folder,
     "out-of-range-ids": scenario_out_of_range_ids,
     "terminal": scenario_terminal,
     "shell-end": scenario_shell_end,
@@ -18082,12 +18141,12 @@ def build(src=ROOT):
     BUILD_LOCK.parent.mkdir(parents=True, exist_ok=True)
     with open(BUILD_LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        plain = subprocess.run(["cargo", "build", "--bin", "untitled-browser"], cwd=src, env=env,
+        plain = subprocess.run(["cargo", "build", "--bin", "mako-browser"], cwd=src, env=env,
                                capture_output=True, text=True)
         check("the plain binary builds", plain.returncode == 0, plain.stderr[-2000:])
         if plain.returncode == 0:
             shutil.copy2(BUILT_BIN, PLAIN_BIN)
-        hooks = subprocess.run(["cargo", "build", "--bin", "untitled-browser", "--features", TEST_HOOKS_FEATURE],
+        hooks = subprocess.run(["cargo", "build", "--bin", "mako-browser", "--features", TEST_HOOKS_FEATURE],
                                cwd=src, env=env, capture_output=True, text=True)
         check(f"the test-hooks binary builds (cargo build --features {TEST_HOOKS_FEATURE})", hooks.returncode == 0,
               hooks.stderr[-600:])
@@ -18097,9 +18156,9 @@ def build(src=ROOT):
         # tests/test_hooks.rs in the test-hooks build: it holds every hook, so the
         # plain build's search for them (in `cargo test`) can't pass vacuously.
         # It builds and copies its own binary under BUILD_LOCK, held here
-        # (UB_BUILD_LOCK_HELD, so it doesn't wait on this run's own lock).
+        # (MAKO_BUILD_LOCK_HELD, so it doesn't wait on this run's own lock).
         t = subprocess.run(["cargo", "test", "--features", TEST_HOOKS_FEATURE, "--test", "test_hooks"],
-                           cwd=src, env={**env, "UB_BUILD_LOCK_HELD": "1"}, capture_output=True, text=True)
+                           cwd=src, env={**env, "MAKO_BUILD_LOCK_HELD": "1"}, capture_output=True, text=True)
         check(f"the test-hooks build holds every hook (cargo test --features {TEST_HOOKS_FEATURE} --test test_hooks)",
               t.returncode == 0, (t.stdout + t.stderr)[-1500:])
         if hooks.returncode != 0:
@@ -18244,7 +18303,7 @@ def start_server():
 def keep_artifacts(keep):
     """Where the run's artifacts are left: ART if the caller chose it, else
     moved out of the run folder if `keep`, else nowhere (removed)."""
-    if "UB_ARTIFACTS" in os.environ:
+    if "MAKO_ARTIFACTS" in os.environ:
         return ART
     if keep and ART.exists():
         dest = Path("/tmp/ub-artifacts") / WORK.name

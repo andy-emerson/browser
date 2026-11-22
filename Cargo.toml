@@ -1,16 +1,16 @@
 [package]
-name = "untitled-browser"
+name = "mako-browser"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [lib]
-name = "untitled"
+name = "mako"
 path = "src/roots/lib.rs"
 
 [[bin]]
-name = "untitled-browser"
+name = "mako-browser"
 path = "src/roots/main.rs"
 
 [features]

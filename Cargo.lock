@@ -1177,6 +1177,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mako-browser"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "block2",
+ "dirs 6.0.0",
+ "dispatch2",
+ "filedescriptor",
+ "gtk",
+ "idna",
+ "javascriptcore-rs",
+ "libc",
+ "memchr",
+ "muda",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "portable-pty",
+ "psl",
+ "pulldown-cmark",
+ "quote",
+ "regex",
+ "serde",
+ "serde_json",
+ "soup3",
+ "syn 2.0.119",
+ "tao",
+ "toml 0.9.12+spec-1.1.0",
+ "url",
+ "webkit2gtk",
+ "webkit2gtk-sys",
+ "wry",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2456,42 +2492,6 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "untitled-browser"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "block2",
- "dirs 6.0.0",
- "dispatch2",
- "filedescriptor",
- "gtk",
- "idna",
- "javascriptcore-rs",
- "libc",
- "memchr",
- "muda",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "objc2-web-kit",
- "portable-pty",
- "psl",
- "pulldown-cmark",
- "quote",
- "regex",
- "serde",
- "serde_json",
- "soup3",
- "syn 2.0.119",
- "tao",
- "toml 0.9.12+spec-1.1.0",
- "url",
- "webkit2gtk",
- "webkit2gtk-sys",
- "wry",
-]
 
 [[package]]
 name = "url"

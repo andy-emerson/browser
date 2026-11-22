@@ -32,7 +32,7 @@ set -euf
 REFERENCE=1070c7a
 repo=$(cd "$(dirname "$0")/.." && pwd)
 dir=$repo/tests/blocklists
-work=${TMPDIR:-/tmp}/untitled-blocklists-reference
+work=${TMPDIR:-/tmp}/mako-blocklists-reference
 trap 'rm -rf "$work"' EXIT
 rm -rf "$work" && mkdir -p "$dir" "$work/src"
 cp "$1" "$dir/easylist.txt"

@@ -1,4 +1,4 @@
-# Untitled Browser
+# Mako
 
 A browser for running browser apps, whether they're served from the web or from your own machine. It's written in Rust, on top of the WebKit that comes with macOS and Linux.
 

@@ -57,7 +57,7 @@ use objc2_app_kit::{
 };
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::window::Window;
-use untitled::ui::{DownloadEvent, DownloadState, Rect};
+use mako::ui::{DownloadEvent, DownloadState, Rect};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
 use super::FullScreen;
@@ -215,7 +215,7 @@ pub fn build_content(
     builder: WebViewBuilder,
     downloads: &Downloads,
     opener: Option<&wry::NewWindowFeatures>,
-    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     trusted: bool,
     judge: impl Fn(String) -> bool + 'static,
     _on_failed: impl Fn(&str) + 'static,
@@ -430,7 +430,7 @@ the address marked (the `navigation` events say which).
 
 ```rust
 fn watch_drop(
-    nav: Rc<RefCell<untitled::ui::ViewNavigator>>,
+    nav: Rc<RefCell<mako::ui::ViewNavigator>>,
     built: Rc<std::cell::OnceCell<objc2::rc::Weak<WKWebView>>>,
 ) -> impl Fn(wry::DragDropEvent) -> bool + 'static {
     move |event| {
@@ -553,7 +553,7 @@ address of `OVER_KEY`, which nothing else uses.
 ```rust
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "UntitledOverHeld"]
+    #[name = "MakoOverHeld"]
     #[ivars = Over]
     struct OverHeld;
 );
@@ -575,7 +575,7 @@ struct DropTargetIvars {
 ```rust
 define_class!(
     #[unsafe(super(NSView))]
-    #[name = "UntitledDropTarget"]
+    #[name = "MakoDropTarget"]
     #[ivars = DropTargetIvars]
     struct DropTarget;
 
@@ -706,7 +706,7 @@ impl Drop for Watched {
 #[cfg(feature = "test-hooks")]
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "UntitledFreedWatch"]
+    #[name = "MakoFreedWatch"]
     #[ivars = Watched]
     struct FreedWatch;
 );
@@ -918,7 +918,8 @@ fn wait(begin: impl FnOnce(Box<dyn FnOnce(Result<ContentRules, String>)>) -> Res
 (`getAvailableContentRuleListIdentifiers:`), as on Linux, each in the
 store at the folder it is given (`store`, above): `main.md` gives the
 block lists' own, apart from the local-network guard's, and removes only
-the block lists' (by their identifiers' prefix).
+the block lists' (by their identifiers' prefix) and the guard's list from
+before the name, `untitled-request-policy`.
 Unchecked on a Mac: that the completion comes on the main thread's run
 loop, as the other store completions are expected to.
 
@@ -1027,7 +1028,7 @@ pub fn allow_full_screen(view: &WebView, on: bool) {
 **Following the state.** WKWebView publishes `fullscreenState` (macOS 13
 and later, which the browser needs): 0 not full screen, 1 entering, 2 full screen, 3 leaving. It is
 followed with KVO, by an observer of the same class the address watch uses
-(`UntitledUrlObserver`, below), which reports `Entered` when the state
+(`MakoUrlObserver`, below), which reports `Entered` when the state
 leaves 0 (entering or full screen) and `Left` when it is back to 0. From
 the moment WebKit starts moving the page into its full-screen window until
 it has put it back, the page's view is WebKit's, and while it moves it is
@@ -1126,7 +1127,7 @@ impl Container {
 ```
 
 A page leaves full screen when its document is asked to, by a script in a
-content world of the browser's own, `untitled-full-screen`, whose
+content world of the browser's own, `mako-full-screen`, whose
 `document.exitFullscreen` a page's script can't replace (macOS 11 and
 later). With nothing full screen, `exitFullscreen()` rejects, which the
 script's `catch` takes.
@@ -1135,7 +1136,7 @@ script's `catch` takes.
 fn exit_full_screen(webview: &WKWebView) {
     unsafe {
         let world: *mut AnyObject =
-            msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("untitled-full-screen")];
+            msg_send![objc2::class!(WKContentWorld), worldWithName: &*NSString::from_str("mako-full-screen")];
         let script = NSString::from_str("void document.exitFullscreen().catch(() => {})");
         let _: () = msg_send![
             webview,
@@ -1210,7 +1211,7 @@ const WATCHED: [&str; 4] = ["URL", "canGoBack", "canGoForward", "loading"];
 ```
 
 KVO reports changes by calling a method on an observer object, so the
-watch defines a small Objective-C class, `UntitledUrlObserver`. It holds the
+watch defines a small Objective-C class, `MakoUrlObserver`. It holds the
 view it watches and the callback, and calls the callback on any change to
 any of the properties it is registered for: it is registered for those
 keys of that view only, so it doesn't look at which one changed.
@@ -1225,7 +1226,7 @@ struct UrlObserverIvars {
 ```rust
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "UntitledUrlObserver"]
+    #[name = "MakoUrlObserver"]
     #[ivars = UrlObserverIvars]
     struct UrlObserver;
 
@@ -1780,7 +1781,7 @@ impl Drop for ProgressWatch {
 }
 ```
 
-The observer, `UntitledProgressObserver`, is `UntitledUrlObserver`'s
+The observer, `MakoProgressObserver`, is `MakoUrlObserver`'s
 kind: it holds the progress it watches and the callback, and calls the
 callback with it on every change.
 
@@ -1794,7 +1795,7 @@ struct ProgressObserverIvars {
 ```rust
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "UntitledProgressObserver"]
+    #[name = "MakoProgressObserver"]
     #[ivars = ProgressObserverIvars]
     struct ProgressObserver;
 
@@ -1955,7 +1956,7 @@ impl Drop for Tie {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "UntitledTie"]
+    #[name = "MakoTie"]
     #[ivars = Tie]
     struct Tied;
 );
@@ -2120,7 +2121,7 @@ goes straight to wry's (`forwardingTargetForSelector:`).
 ```rust
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "UntitledFrontDelegate"]
+    #[name = "MakoFrontDelegate"]
     #[ivars = FrontDelegateIvars]
     struct FrontDelegate;
 
@@ -2782,14 +2783,14 @@ past the cut.
 
 ```rust
 fn capped(text: &NSString) -> Retained<NSString> {
-    let take = text.length().min(2 * (untitled::ui::DIALOG_TEXT_MAX + 1));
+    let take = text.length().min(2 * (mako::ui::DIALOG_TEXT_MAX + 1));
     let mut units = vec![0u16; take];
     if let Some(buffer) = NonNull::new(units.as_mut_ptr()) {
         // SAFETY: `units` holds `take` units, the range's length, and
         // the range is inside the string (`take` <= its length).
         unsafe { text.getCharacters_range(buffer, objc2_foundation::NSRange::new(0, take)) };
     }
-    NSString::from_str(&untitled::ui::dialog_text(&String::from_utf16_lossy(&units)))
+    NSString::from_str(&mako::ui::dialog_text(&String::from_utf16_lossy(&units)))
 }
 ```
 
@@ -2945,7 +2946,7 @@ after any other command changes nothing).
 ```rust
 define_class!(
     #[unsafe(super(NSView))]
-    #[name = "UntitledDialogPanel"]
+    #[name = "MakoDialogPanel"]
     #[ivars = PanelIvars]
     struct DialogPanel;
 
@@ -3140,7 +3141,7 @@ the page view's own dragged types, and lays it over the page (`Over`).
 ```rust
 define_class!(
     #[unsafe(super(NSView))]
-    #[name = "UntitledDragShield"]
+    #[name = "MakoDragShield"]
     struct DragShield;
 
     impl DragShield {
@@ -3375,7 +3376,7 @@ hold nothing of their own.
 ```rust
 define_class!(
     #[unsafe(super(NSTextField))]
-    #[name = "UntitledDialogField"]
+    #[name = "MakoDialogField"]
     struct DialogField;
 
     impl DialogField {
@@ -3394,7 +3395,7 @@ define_class!(
 ```rust
 define_class!(
     #[unsafe(super(NSSecureTextField))]
-    #[name = "UntitledDialogSecureField"]
+    #[name = "MakoDialogSecureField"]
     struct DialogSecureField;
 
     impl DialogSecureField {
@@ -4130,7 +4131,7 @@ impl ListFetch {
 ```rust
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "UntitledListFetch"]
+    #[name = "MakoListFetch"]
     #[ivars = FetchIvars]
     struct ListFetch;
 
@@ -4481,10 +4482,10 @@ application delegate, which ends tao's loop: the browser hears that as
 the loop's end, and saves there (`main.md`, "The event loop"). About
 opens AppKit's standard About panel (`orderFrontStandardAboutPanelWithOptions:`)
 with the browser's name and the version Cargo gives the package. The
-items are titled with the name ("About Untitled Browser", "Quit Untitled
-Browser"), since muda would otherwise take the running program's name,
-which for a binary outside an app bundle is its file's name. The app
-menu's own title is never shown: macOS puts the application's name there.
+items are titled with the name ("About Mako", "Quit Mako"), since
+muda would otherwise take the running program's name, which for a binary
+outside an app bundle is its file's name. The app menu's own title is
+never shown: macOS puts the application's name there.
 
 Settings… (and the Home address it would hold) are left out until where
 settings are stored is decided.

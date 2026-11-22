@@ -17,7 +17,7 @@ Works on Linux and macOS with the standard library only. Usage, from the
 repository, after a release build of the plain binary:
 
     cargo build --release
-    python3 -I tests/measure/compile_time.py target/release/untitled-browser \\
+    python3 -I tests/measure/compile_time.py target/release/mako-browser \\
         EASYLIST.txt EASYPRIVACY.txt [RUNS]
 
 On the Mac the same two commands, in Terminal, from the checkout; the lists

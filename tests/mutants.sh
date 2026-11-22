@@ -32,7 +32,7 @@ for a; do
   prev=$a
 done
 repo=$(cd "$(dirname "$0")/.." && pwd)
-OUT=${MUTANTS_OUT:-${TMPDIR:-/tmp}/untitled-mutants}
+OUT=${MUTANTS_OUT:-${TMPDIR:-/tmp}/mako-mutants}
 copy=$OUT/crate
 export CARGO_TARGET_DIR=$copy/target
 trap 'rm -rf "$CARGO_TARGET_DIR" "$OUT/tangler" "$OUT/base"' EXIT

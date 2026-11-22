@@ -375,9 +375,9 @@ use wry::http::{header, Request, Response};
 use wry::{NewWindowFeatures, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder};
 
 use crate::testlog;
-use untitled::ui::{ChromeMessage, DownloadEvent, ErrorPageMessage, LauncherMessage, PaneMessage, ViewNavigator};
-use untitled::viewer::{Ended, TerminalMessage};
-use untitled::{ui, viewer};
+use mako::ui::{ChromeMessage, DownloadEvent, ErrorPageMessage, LauncherMessage, PaneMessage, ViewNavigator};
+use mako::viewer::{Ended, TerminalMessage};
+use mako::{ui, viewer};
 ```
 
 ### Trusted views
@@ -1215,7 +1215,7 @@ browser holds the press back before the engine sees it:
 
 - Each copy of the script (each document, in each frame) tells the
   browser, through a script message handler registered in the script's
-  world only (`untitledGuard`), whether a press at the still pointer
+  world only (`makoGuard`), whether a press at the still pointer
   would be stopped there now: the pointer is over that document, or in a
   frame of it, and the element there, or the links and buttons around
   it, is not the one learned. For a frame the element is the frame's,
@@ -1485,7 +1485,7 @@ report, nothing more.
 both platforms.
 
 ```rust
-const ANCHORING_WORLD: &str = "untitled-anchoring";
+const ANCHORING_WORLD: &str = "mako-anchoring";
 ```
 
 ```rust

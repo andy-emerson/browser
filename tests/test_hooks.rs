@@ -1,23 +1,23 @@
 //! The browser's test hooks exist only in a test-hooks build.
 //!
 //! The integration tests drive the browser through environment variables
-//! (`main.md`, "Test hooks", plus `UB_TEST_SHELL` and `testlog`'s
-//! `UB_TEST_LOG`), and some of them run on timers (the script's steps, the
+//! (`main.md`, "Test hooks", plus `MAKO_TEST_SHELL` and `testlog`'s
+//! `MAKO_TEST_LOG`), and some of them run on timers (the script's steps, the
 //! timed exit). A binary built without the `test-hooks` feature must not
 //! read them at all, so their names must not be in it. This test reads the
 //! binary Cargo built for this test run: without the feature it must hold
 //! none of the names; with it, all of them (so the search can't pass by
 //! reading the wrong file or searching wrongly). In both builds a name that
-//! is not a hook, `UB_DATA_DIR` (the data folder, which the browser reads in
+//! is not a hook, `MAKO_DATA_DIR` (the data folder, which the browser reads in
 //! normal use), must be found, which is the control that the search works.
 //! The names include the messages of the launcher page's drag listener, a
 //! test-hooks script (`drag_test_hooks`, `src/wrapper/mod.md`).
 //!
 //! `tests/integration/run.py` checks the same from outside, by running the
-//! plain binary with `UB_EXIT_AFTER_MS` set and seeing that it doesn't exit.
+//! plain binary with `MAKO_EXIT_AFTER_MS` set and seeing that it doesn't exit.
 //!
 //! The plain and the test-hooks builds write the same file
-//! (`target/debug/untitled-browser`), so a build of the other kind between
+//! (`target/debug/mako-browser`), so a build of the other kind between
 //! Cargo's build for this run and these tests' reading it made every test
 //! read the wrong binary (B28: all three failed, then passed on a rerun).
 //! So the binary these tests read is their own copy (`binary`): this test
@@ -25,11 +25,11 @@
 //! runs build under (D73, run.py's `BUILD_LOCK`), and copies it to a path of
 //! its own before letting the lock go. A caller that already holds the lock
 //! (run.py, which runs this test inside its own builds) says so with
-//! `UB_BUILD_LOCK_HELD=1`, and the lock is then not taken again.
+//! `MAKO_BUILD_LOCK_HELD=1`, and the lock is then not taken again.
 //!
 //! The lock guards the target folder, so it lives there, on any machine
-//! (`build_lock`): the path in `UB_BUILD_LOCK`, which run.py sets to its
-//! own, or else `ub-integration.build` in Cargo's `CARGO_TARGET_TMPDIR`
+//! (`build_lock`): the path in `MAKO_BUILD_LOCK`, which run.py sets to its
+//! own, or else `mako-integration.build` in Cargo's `CARGO_TARGET_TMPDIR`
 //! (`<target>/tmp`), the same file run.py uses when nothing is set.
 //!
 //! The last test searches the binary's debug information, which is not
@@ -44,13 +44,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The build lock's file, run.py's `BUILD_LOCK`: `UB_BUILD_LOCK` if set,
-/// else `ub-integration.build` in Cargo's temporary folder in the target
+/// The build lock's file, run.py's `BUILD_LOCK`: `MAKO_BUILD_LOCK` if set,
+/// else `mako-integration.build` in Cargo's temporary folder in the target
 /// folder, made if missing.
 fn build_lock() -> PathBuf {
-    let path = std::env::var_os("UB_BUILD_LOCK")
+    let path = std::env::var_os("MAKO_BUILD_LOCK")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("ub-integration.build"));
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("mako-integration.build"));
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).unwrap_or_else(|e| panic!("make the build lock's folder {}: {e}", folder.display()));
     }
@@ -64,7 +64,7 @@ fn build_lock() -> PathBuf {
 fn binary() -> &'static Path {
     static COPY: OnceLock<PathBuf> = OnceLock::new();
     COPY.get_or_init(|| {
-        let lock = (std::env::var("UB_BUILD_LOCK_HELD").as_deref() != Ok("1")).then(|| {
+        let lock = (std::env::var("MAKO_BUILD_LOCK_HELD").as_deref() != Ok("1")).then(|| {
             let path = build_lock();
             let file = std::fs::OpenOptions::new().create(true).append(true).open(&path)
                 .unwrap_or_else(|e| panic!("open the build lock {}: {e}", path.display()));
@@ -73,7 +73,7 @@ fn binary() -> &'static Path {
             file
         });
         let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-        build.current_dir(env!("CARGO_MANIFEST_DIR")).args(["build", "--bin", "untitled-browser"]);
+        build.current_dir(env!("CARGO_MANIFEST_DIR")).args(["build", "--bin", "mako-browser"]);
         if cfg!(feature = "test-hooks") {
             build.args(["--features", "test-hooks"]);
         }
@@ -81,7 +81,7 @@ fn binary() -> &'static Path {
         assert!(status.success(), "the binary builds: {status}");
         let kind = if cfg!(feature = "test-hooks") { "hooks" } else { "plain" };
         let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("test_hooks-{kind}-{}", std::process::id()));
-        std::fs::copy(env!("CARGO_BIN_EXE_untitled-browser"), &copy)
+        std::fs::copy(env!("CARGO_BIN_EXE_mako-browser"), &copy)
             .unwrap_or_else(|e| panic!("copy the binary to {}: {e}", copy.display()));
         if cfg!(target_os = "macos") {
             let status = std::process::Command::new("dsymutil").arg(&copy).arg("-o").arg(dsym(&copy)).status();
@@ -147,30 +147,30 @@ fn debug_bytes() -> (&'static str, &'static [u8]) {
 }
 
 const HOOKS: &[&str] = &[
-    "UB_TEST_LOG",
-    "UB_TEST_SCRIPT",
-    "UB_TEST_SHELL",
-    "UB_TEST_COOKIE_PROBE",
-    "UB_TEST_CHROME_NAV",
-    "UB_TEST_MOCK_CAPTURE",
-    "UB_START_URL",
-    "UB_EXIT_AFTER_MS",
-    "UB_TEST_STEPS",
-    "UB_TEST_LIFECYCLE",
+    "MAKO_TEST_LOG",
+    "MAKO_TEST_SCRIPT",
+    "MAKO_TEST_SHELL",
+    "MAKO_TEST_COOKIE_PROBE",
+    "MAKO_TEST_CHROME_NAV",
+    "MAKO_TEST_MOCK_CAPTURE",
+    "MAKO_START_URL",
+    "MAKO_EXIT_AFTER_MS",
+    "MAKO_TEST_STEPS",
+    "MAKO_TEST_LIFECYCLE",
     // The launcher's and the bar's drag listener (src/wrapper/mod.md, drag_test_hooks).
     "test-saw-drag",
     "test-drag-hook",
     // M4 T10 (run.py, "M4, T10: the block lists"): the lists' stand-in
     // address, and the compile helper's two failure hooks.
-    "UB_TEST_LIST_BASE",
-    "UB_TEST_HELPER_CRASH_ON",
-    "UB_TEST_RULES_REFUSE_ON",
+    "MAKO_TEST_LIST_BASE",
+    "MAKO_TEST_HELPER_CRASH_ON",
+    "MAKO_TEST_RULES_REFUSE_ON",
     // T10 review round 1: a helper that hangs.
-    "UB_TEST_HELPER_HANG_ON",
+    "MAKO_TEST_HELPER_HANG_ON",
     // M4 T11 (run.py, "M4, T11: updating the lists"): the lists' clock.
-    "UB_TEST_LISTS_CLOCK",
+    "MAKO_TEST_LISTS_CLOCK",
     // T21 part C review: a new set's second list failing to load.
-    "UB_TEST_LOAD_FAIL_ON",
+    "MAKO_TEST_LOAD_FAIL_ON",
 ];
 
 fn contains(hay: &[u8], needle: &str) -> bool {
@@ -180,7 +180,7 @@ fn contains(hay: &[u8], needle: &str) -> bool {
 #[test]
 fn the_binary_holds_the_test_hooks_only_in_a_test_hooks_build() {
     let (path, bin) = binary_bytes();
-    assert!(contains(bin, "UB_DATA_DIR"), "control: the search should find UB_DATA_DIR in {path}");
+    assert!(contains(bin, "MAKO_DATA_DIR"), "control: the search should find MAKO_DATA_DIR in {path}");
     let present: Vec<&str> = HOOKS.iter().copied().filter(|h| contains(bin, h)).collect();
     if cfg!(feature = "test-hooks") {
         assert_eq!(present, HOOKS, "a test-hooks build should hold every hook");
@@ -242,7 +242,7 @@ fn window_ub_screen_is_only_in_a_test_hooks_build() {
 // state that only the test hooks read is in a test-hooks build only. In
 // main, that is whether the bar's and the pane's pages have said they are
 // ready (`bar_ready`, `pane_ready`, read only by `ui-rects` and used to
-// time `UB_TEST_CHROME_NAV`) and the number of the bar's last state
+// time `MAKO_TEST_CHROME_NAV`) and the number of the bar's last state
 // (`bar_seq`, for the `address` and `bar-updated` events). A plain build
 // must hold none of them. The binary is the debug build Cargo makes for
 // this test, whose debug information (in the binary, or on macOS gathered

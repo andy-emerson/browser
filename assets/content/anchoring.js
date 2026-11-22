@@ -24,7 +24,7 @@
   const installed = [];
   const listen = (type, fn, target = window) => {
     const f = (e) => {
-      if (e.isTrusted && window.untitledAnchoring === me) fn(e);
+      if (e.isTrusted && window.makoAnchoring === me) fn(e);
     };
     installed.push([target, type, f]);
     target.addEventListener(type, f, true);
@@ -54,8 +54,8 @@
   // no longer the one running: its listeners and observers then do
   // nothing, so nothing is guarded or anchored twice.
   const me = {};
-  const again = window.untitledAnchoring !== undefined;
-  window.untitledAnchoring = me;
+  const again = window.makoAnchoring !== undefined;
+  window.makoAnchoring = me;
   let away = !topLevel || again;
   // Whether the pointer is over this document itself (not off it, nor in
   // a frame of it): what the guard at the widget is told about.
@@ -104,7 +104,7 @@
     if (blocked === sent) return;
     sent = blocked;
     try {
-      window.webkit.messageHandlers.untitledGuard.postMessage(copy + (!blocked ? ' 0' : here ? ` 1 ${sx} ${sy}` : ' 1'));
+      window.webkit.messageHandlers.makoGuard.postMessage(copy + (!blocked ? ' 0' : here ? ` 1 ${sx} ${sy}` : ' 1'));
     } catch (e) {
       // No handler: the browser doesn't guard at the widget.
     }
@@ -118,7 +118,7 @@
   // from that place, is told; something put over the pointer's spot
   // elsewhere in the frame's area isn't, and is the guard's below.
   function check() {
-    if (window.untitledAnchoring === me && under !== null) {
+    if (window.makoAnchoring === me && under !== null) {
       tell((here || frameElement(under)) && !(document.elementFromPoint(cx, cy) === under && same()));
     }
   }
@@ -325,7 +325,7 @@
   // loses nothing), and starts again away, as a new copy would, with
   // nothing under the pointer, no turn and no press.
   const rewrites = new MutationObserver((records) => {
-    if (window.untitledAnchoring !== me) {
+    if (window.makoAnchoring !== me) {
       // Rewritten under the pointer, and run afresh: the fresh copy knows
       // nothing of the pointer yet, so this one tells the browser.
       if (here) tell(true);
@@ -712,7 +712,7 @@
   // A copy whose document was rewritten, and run afresh by the engine,
   // stops for good.
   function keep(records) {
-    if (window.untitledAnchoring !== me) {
+    if (window.makoAnchoring !== me) {
       sizes.disconnect();
       changes.disconnect();
       return;
@@ -754,7 +754,7 @@
     listen('load', (e) => {
       keep([]);
       window.addEventListener('load', (later) => {
-        if (later === e && window.untitledAnchoring === me) remember();
+        if (later === e && window.makoAnchoring === me) remember();
       }, { once: true });
     });
     // A resource that finished loading (an image, say) can change its size

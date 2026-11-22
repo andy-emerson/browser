@@ -89,7 +89,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn with(test: &str, files: &[&str]) -> Folder {
-        let path = std::env::temp_dir().join(format!("ub-wrapper-{}-{test}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("mako-wrapper-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         for f in files {

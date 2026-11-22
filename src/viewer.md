@@ -882,7 +882,7 @@ pub struct Pty {
 `spawn` starts a shell in a new terminal of `cols` by `rows`. `program` is
 `None` for the user's default shell, which portable-pty starts as a login
 shell, or a program and its arguments, which the tests use (and `main.md`
-too, when a test run names a shell in `UB_TEST_SHELL`).
+too, when a test run names a shell in `MAKO_TEST_SHELL`).
 
 `on_output` receives everything the shell writes while the terminal is open,
 in chunks; each chunk counts as in flight until it is acknowledged with
