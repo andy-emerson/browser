@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Turns the copy at argv[1] into the measuring copy: the old harness's
-instrumentation (../dialogcap/measure_block.md) plus its hooks, the total
+instrumentation (measure_block.md, beside this script) plus its hooks, the total
 cap off, and the line length N read from DM_N (unset or 0: no breaking)."""
 import sys
 from pathlib import Path
@@ -60,7 +60,7 @@ sub(L, "        let (w, h) = fit(shown, width, height);",
         let (w, h) = fit(shown, width, height);
         dialog_measure::centred(c0, dialog_measure::now_ms());""")
 p = root / L
-block = (Path(__file__).parent.parent / "dialogcap" / "measure_block.md").read_text()
+block = (Path(__file__).parent / "measure_block.md").read_text()
 # "draw" wants a gboolean back: let the box draw on (the old block gave None).
 old = "            });\n            None\n        });\n    }"
 assert block.count(old) == 1
