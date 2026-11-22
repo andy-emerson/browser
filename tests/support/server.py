@@ -2106,8 +2106,10 @@ document.getElementById('b').addEventListener('click', () => {
 </script>"""
 # A click asks a prompt whose message is ?n= lines ("line 0" ...), or, with
 # &words=1, n words "x" on one line; with &def=<m>, its default text is m
-# letters "y" (Q38); it reports /report/tall-asking first and
-# /report/tall-answered?r=<answer> once answered.
+# letters "y" (Q38), and with &defwords=<k>, k words "word " (150
+# characters for 30); it reports /report/tall-asking first and
+# /report/tall-answered?r=<answer> once answered, the answer encoded, so a
+# line break in it reaches the server (an address drops a bare one).
 PAGES["/dialog-tall"] = """<!doctype html><title>dialog tall</title><style>""" + DIALOG_GREEN + """</style>
 <button id="b"></button><script>
 const q = new URLSearchParams(location.search);
@@ -2115,8 +2117,9 @@ document.getElementById('b').addEventListener('click', () => {
   const n = +q.get('n');
   const msg = q.get('words') ? 'x '.repeat(n) : Array.from({length: n}, (_, i) => 'line ' + i).join('\\n');
   fetch('/report/tall-asking', { keepalive: true });
-  const r = q.get('def') ? prompt(msg, 'y'.repeat(+q.get('def'))) : prompt(msg);
-  fetch('/report/tall-answered?r=' + r, { keepalive: true });
+  const def = q.get('def') ? 'y'.repeat(+q.get('def')) : q.get('defwords') ? 'word '.repeat(+q.get('defwords')) : null;
+  const r = def === null ? prompt(msg) : prompt(msg, def);
+  fetch('/report/tall-answered?r=' + encodeURIComponent(r), { keepalive: true });
 });
 </script>"""
 # Two images behind sign-in boxes of two realms, and one held until the

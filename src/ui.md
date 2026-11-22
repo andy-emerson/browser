@@ -2813,3 +2813,76 @@ pub fn dialog_text(text: &str) -> String {
     }
 }
 ```
+
+## A dialog's lines
+
+GTK's text view, which shows a dialog's words on Linux (`words_area` in
+`wrapper/linux.md`), lays each of its lines out as one piece of work on
+the main thread, and that work grows faster than the line: what freezes
+the browser is the longest stretch of the page's words with no line
+break, not their total. Before this, one unbroken 2,000-character word
+stalled the browser 456 ms (median of five; 559 ms the worst). The same
+2,000 characters in short lines, which are never broken, took 7.9 ms
+(median of all 60 runs measured, at normal load and under a CPU hog);
+one run took 21.0 ms, over a 16 ms frame, and the other 59 took 16.0 ms
+or less (`docs/measurements-m5-dialog-text.md`). So before the words go
+in the view, `dialog_lines` breaks every stretch longer than
+`DIALOG_LINE_MAX` characters into lines of at most that many, and leaves
+shorter stretches, and the page's own line breaks, as they are. A line ends where a text
+view's does: at `\n`, `\r` (so at `\r\n` too) and the paragraph
+separator, U+2029; the line separator, U+2028, breaks the line GTK draws
+but not the line it lays out, so it doesn't end one here. The breaks are
+added after the cap (`dialog_text`), so they are not counted in it, and
+they are only for showing: they are added at the view, never to the text
+a prompt's field holds, which is one line (a `GtkEntry`) and is given
+back to the page. macOS shows the words in a wrapping label, not a text
+view, and doesn't use this.
+
+Each line ends after the last space (U+0020) or `/` that fits on it, so
+prose and addresses break between their words and their parts, as the
+view's own wrapping would. Only a line with neither is broken at exactly
+`DIALOG_LINE_MAX` characters, on a character (a Unicode scalar value):
+that can part a letter from a combining mark after it, or an emoji from
+its skin tone, which is what Chromium does in its own dialogs on Linux
+(`ElideRectangleString`, which steps by code point). A line is never
+longer than `DIALOG_LINE_MAX`.
+
+```rust
+pub const DIALOG_LINE_MAX: usize = 100;
+```
+
+`dialog_lines` walks the words once, counting the characters on the
+current line and keeping where it could end: just after its last space or
+`/`, and how many characters that leaves on it. When the line is full and
+another character comes that doesn't end it, the line ends there, and
+what follows that point starts the next line; with no such point, the
+line ends where it is.
+
+```rust
+pub fn dialog_lines(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len() + text.len() / DIALOG_LINE_MAX + 1);
+    let mut on_line = 0;
+    let mut end: Option<(usize, usize)> = None;
+    for c in text.chars() {
+        if matches!(c, '\n' | '\r' | '\u{2029}') {
+            shown.push(c);
+            on_line = 0;
+            end = None;
+            continue;
+        }
+        if on_line == DIALOG_LINE_MAX {
+            let (at, kept) = end.unwrap_or((shown.len(), on_line));
+            shown.insert(at, '\n');
+            on_line -= kept;
+            end = None;
+        }
+        shown.push(c);
+        on_line += 1;
+        if matches!(c, ' ' | '/') {
+            end = Some((shown.len(), on_line));
+        }
+    }
+    shown
+}
+```
+

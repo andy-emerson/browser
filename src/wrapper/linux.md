@@ -3063,7 +3063,13 @@ lays out a wrapped label's whole text again for each size it is asked
 (as wide as it can be, as narrow, and at the width given), which for a
 page's 1 MB alert kept the browser busy for minutes (WebKit's own box,
 a label too, the same: M5 Q20's review, round 2), where a text view lays
-out each line once, at the width it has. The view can't take the
+out each line once, at the width it has. A line's layout still grows
+faster than the line, so the words go in broken into lines of at most
+`ui::DIALOG_LINE_MAX` characters, each ending after its last space or
+`/`, after the cap (`fill_words`).
+This is the only place a page's words go into a text view (a message, a
+leave question's, a sign-in's realm); a prompt's default text goes into
+its field, one line, and is not broken. The view can't take the
 keyboard, so Tab stays among the fields. A text view finds its height as
 it lays its lines out, after it is shown, so each time the area's height
 changes (its adjustment's `upper`) the box is fitted again, once GTK is
@@ -3081,7 +3087,7 @@ fn words_area(me: &Rc<Dialogs>, text: &str) -> gtk::ScrolledWindow {
     words.set_can_focus(false);
     words.set_wrap_mode(gtk::WrapMode::WordChar);
     if let Some(buffer) = words.buffer() {
-        buffer.set_text(text);
+        fill_words(&buffer, text);
     }
     area.add(&words);
     let seen = Cell::new(-1.0);
@@ -3098,6 +3104,19 @@ fn words_area(me: &Rc<Dialogs>, text: &str) -> gtk::ScrolledWindow {
         });
     });
     area
+}
+```
+
+`fill_words` puts a page's words in the view's buffer broken into lines
+(`ui::dialog_lines`), and cuts nothing: the page's words were cut to the
+cap where they came in (`script_asked`, `sign_in_asked`), and what the box
+adds to them, the leave question in front of a page's message, is not
+the page's, so cutting the whole again here would take the end of the
+page's own words off. The breaks are never counted in the cap.
+
+```rust
+fn fill_words(buffer: &gtk::TextBuffer, text: &str) {
+    buffer.set_text(&crate::ui::dialog_lines(text));
 }
 ```
 

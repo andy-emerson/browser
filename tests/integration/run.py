@@ -1593,7 +1593,8 @@ def scenario_dialog_box():
     refused.
 
     Q34/Q38: a prompt's message and its default text, and a sign-in's
-    realm, are each cut to 2,000 characters, then "…"."""
+    realm, are each cut to 2,000 characters, then "…"; a prompt's default
+    text is never broken into lines (the box's words are)."""
     dialog_box_inside_run()
     dialog_box_usable_run()
     dialog_box_sign_in_stop_run()
@@ -1602,6 +1603,7 @@ def scenario_dialog_box():
     dialog_box_redirect_run()
     dialog_box_tall_run()
     dialog_box_long_run()
+    dialog_box_default_words_run()
     dialog_box_greys_run()
     dialog_box_leave_run()
     dialog_box_process_end_run()
@@ -2087,6 +2089,41 @@ def dialog_box_long_run():
     asked = (seen.get("asked") or {}).get("detail") or {}
     check(f"dialog box: a sign-in box for a realm of 5,000 characters shows {DIALOG_CAP} of it, then \u2026",
           asked.get("chars") == DIALOG_CAP + 1 and asked.get("ends") == "\u2026", asked)
+
+
+def dialog_box_default_words_run():
+    """A prompt's default text goes into its one-line field as the page
+    gave it, never broken into lines the way the page's words are in the
+    box's text view (ui.md, "A dialog's lines"): a default text of 30
+    words, 150 characters, longer than a line (DIALOG_LINE_MAX, 100), is
+    held whole, and Return gives it back to the page unchanged. This fails
+    if the field's text is broken (a line break in the answer) or changed
+    in any other way."""
+    reset_server_log()
+    seen = {}
+    default = "word " * 30
+
+    def drive(st):
+        wid = select_e2(st)
+        if not wid:
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, *map(str, DR_MID), "click", "1")
+        if not wait_server(lambda p: p == "/report/tall-asking", "the page asking", after=t):
+            return
+        seen["asked"] = logged(lambda e: e["event"] == "dialog-asked" and e["detail"]["kind"] == "prompt",
+                               "the prompt asked", after=t)
+        dialog_box_event(t, "prompt")
+        ta = time.time()
+        xdo("key", "Return")
+        seen["answer"] = wait_server(lambda p: p.startswith("/report/tall-answered"), "the prompt answered", after=ta)
+    steps_run(None, drive, data_dir=one_page_row("https://public.test:8443/dialog-tall?n=3&words=1&defwords=30"))
+    label = "dialog box: a prompt whose default text is 30 words, 150 characters"
+    asked = (seen.get("asked") or {}).get("detail") or {}
+    check(f"{label}: its field is asked with all of it", asked.get("field") == len(default), asked)
+    answer = urllib.parse.unquote((seen.get("answer") or {}).get("path", ""))
+    check(f"{label}: Return gives it back whole, with no line break",
+          answer == "/report/tall-answered?r=" + default, repr(answer))
 
 
 def dialog_box_greys_run():
