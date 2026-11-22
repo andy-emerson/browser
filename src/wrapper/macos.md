@@ -943,8 +943,9 @@ that method and is needed for everything else it does (new windows,
 permissions). The view's piece in front of wry's delegates answers it
 (`FrontDelegate`, under "In front of wry's delegates", D124), so
 `on_close` puts nothing of its own in front: it finds the view's front
-piece and gives it the callback. The front piece goes with the view, so
-`CloseWatch` holds nothing, as on Linux. Unchecked on a Mac: never
+piece and gives it the callback. The front piece goes with wry's view
+(under "In front of wry's delegates", "Who holds it"), so `CloseWatch`
+holds nothing, as on Linux. Unchecked on a Mac: never
 compiled.
 
 ```rust
@@ -1331,7 +1332,8 @@ Linux; D128), the length the site promised for the whole file
 The delegate is the front piece of the view that started the download
 (`FrontDelegate`, under "In front of wry's delegates"), which passes the
 download's calls on to wry's download delegate. WebKit holds a download's
-delegate weakly, and the view holds its front piece, so once the view is
+delegate weakly, and wry's view holds its front piece (through wry's
+navigation delegate, "Who holds it"), so once the view is
 gone (a flip of the trust switch ends every web page, D154, or the page is
 closed) nothing would hold it, and the download's end would reach no one.
 So the download's entry holds it, for as long as the download is followed:
@@ -1787,19 +1789,45 @@ which messages it answers (`respondsToSelector:`), so the answer is "the
 ones answered here, and whatever wry's answer"; a message it doesn't
 answer itself goes to whichever of wry's answers it
 (`forwardingTargetForSelector:`); the navigation and UI protocols share
-no message, and neither does the download delegate's. A view holds its delegates weakly, so the view keeps this one
-as an associated object, and it goes with the view, unless a download it
-started is still followed: that download's entry keeps it too
-(`Downloads::follow`).
+no message, and neither does the download delegate's.
+
+**Who holds it.** A view holds its delegates weakly, and wry's two are
+held by wry's `WebView` (its `InnerWebView`), so they go when `main.rs`
+drops that. The front piece lives exactly as long: it is an associated
+object of wry's navigation delegate, and holds wry's two delegates only
+weakly. So when wry's `WebView` is dropped, wry's delegates go, the front
+piece with them, and the view's weak delegates become nil, as with wry's
+alone: WebKit calls no one, and nothing is forwarded to a delegate that
+has gone. The front piece holds nothing that holds the view, so the view
+is freed as soon as `main.rs` lets go of it, and WebKit then closes its
+page ("Ending a page at once"). A download the front piece started that
+is still followed keeps the front piece alive past that
+(`Downloads::follow`), for that download's calls only.
+
+This is the cause of M5's Mac finding that no page view was ever freed
+(F8: `view-freed` logged for none of seven views built, and a page whose
+view a trust flip replaced, D154, went on asking for requests until quit).
+The front piece was an associated object of the view and held wry's
+navigation delegate strongly, and wry's navigation delegate holds the
+view strongly (wry 0.57.1, `WryNavigationDelegate::new`: the page-load
+handler's closure keeps the `WryWebView` it is given, for the address it
+reports; `build_content_view` gives every content view a page-load
+handler). So the view held itself: view → front piece → wry's navigation
+delegate → the page-load closure → view. wry alone has no such loop,
+since only its `WebView` holds its delegates.
+
+wry 0.57.1 always gives a view a navigation delegate; were there none,
+the view would get no front piece, and run on wry's delegates alone.
 
 ```rust
 fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: impl Fn(String) -> bool + 'static) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let navigation: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, navigationDelegate] };
+    let Some(navigation) = navigation else { return };
     let ui: Option<Retained<AnyObject>> = unsafe { msg_send![&*webview, UIDelegate] };
     let ivars = FrontDelegateIvars {
-        navigation,
-        ui,
+        navigation: objc2::rc::Weak::from_retained(&navigation),
+        ui: ui.as_ref().map(objc2::rc::Weak::from_retained),
         download: RefCell::new(None),
         downloads: downloads.clone(),
         on_close: RefCell::new(None),
@@ -1813,7 +1841,7 @@ fn front_delegates(view: &WebView, downloads: &Downloads, trusted: bool, judge: 
         let _: () = msg_send![&*webview, setNavigationDelegate: &*front];
         let _: () = msg_send![&*webview, setUIDelegate: &*front];
         objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
+            Retained::as_ptr(&navigation) as *mut AnyObject,
             FRONT_KEY.as_ptr().cast(),
             Retained::as_ptr(&front) as *mut AnyObject,
             objc2::ffi::OBJC_ASSOCIATION_RETAIN,
@@ -1829,19 +1857,18 @@ else uses.
 static FRONT_KEY: [u8; 1] = [0];
 ```
 
-`front_of` is a view's front piece, found by that key: none for a view
-`front_delegates` never saw (the browser's own views). The view holds it,
-so it lives as long as the borrow of the view.
+`front_of` is a view's front piece: its navigation delegate, if that is
+one. None for a view `front_delegates` never saw (the browser's own
+views), or once wry's `WebView` has gone.
 
 ```rust
-fn front_of(webview: &WKWebView) -> Option<&FrontDelegate> {
-    let object: *const AnyObject = (webview as *const WKWebView).cast();
-    let front = unsafe { objc2::ffi::objc_getAssociatedObject(object, FRONT_KEY.as_ptr().cast()) } as *const FrontDelegate;
-    unsafe { front.as_ref() }
+fn front_of(webview: &WKWebView) -> Option<Retained<FrontDelegate>> {
+    let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![webview, navigationDelegate] };
+    delegate?.downcast::<FrontDelegate>().ok()
 }
 ```
 
-The front holds wry's two delegates, wry's download delegate once it has
+The front holds wry's two delegates (weakly, above), wry's download delegate once it has
 seen one, the downloads it hands new downloads to, what to do when
 the page closes its window, once `on_close` has said, and whether the next
 new window WebKit asks for is a download the user chose from the link menu
@@ -1852,8 +1879,8 @@ menu"), and the view's trust, which never changes in a living view
 
 ```rust
 struct FrontDelegateIvars {
-    navigation: Option<Retained<AnyObject>>,
-    ui: Option<Retained<AnyObject>>,
+    navigation: objc2::rc::Weak<AnyObject>,
+    ui: Option<objc2::rc::Weak<AnyObject>>,
     download: RefCell<Option<Retained<AnyObject>>>,
     downloads: Downloads,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
@@ -1864,14 +1891,21 @@ struct FrontDelegateIvars {
 ```
 
 `inner_for` is whichever of wry's delegates answers a message, as a new
-reference to it.
+reference to it. `navigation` and `ui` are wry's two, while they live.
 
 ```rust
 impl FrontDelegate {
+    fn navigation(&self) -> Option<Retained<AnyObject>> {
+        self.ivars().navigation.load()
+    }
+
+    fn ui(&self) -> Option<Retained<AnyObject>> {
+        self.ivars().ui.as_ref().and_then(|u| u.load())
+    }
+
     fn inner_for(&self, selector: Sel) -> Option<Retained<AnyObject>> {
-        let ivars = self.ivars();
-        let download = ivars.download.borrow().clone();
-        [ivars.navigation.clone(), ivars.ui.clone(), download]
+        let download = self.ivars().download.borrow().clone();
+        [self.navigation(), self.ui(), download]
             .into_iter()
             .flatten()
             .find(|i| unsafe { msg_send![&**i, respondsToSelector: selector] })
@@ -1885,10 +1919,7 @@ impl FrontDelegate {
 ```rust
 impl FrontDelegate {
     fn navigation_answering(&self, selector: Sel) -> Option<Retained<AnyObject>> {
-        self.ivars()
-            .navigation
-            .clone()
-            .filter(|n| unsafe { msg_send![&**n, respondsToSelector: selector] })
+        self.navigation().filter(|n| unsafe { msg_send![&**n, respondsToSelector: selector] })
     }
 }
 ```
@@ -1990,16 +2021,16 @@ define_class!(
     impl FrontDelegate {
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_became_download(&self, webview: &AnyObject, response: &AnyObject, download: &WKDownload) {
-            if let Some(wry) = &self.ivars().navigation {
-                let _: () = unsafe { msg_send![&**wry, webView: webview, navigationResponse: response, didBecomeDownload: download] };
+            if let Some(wry) = self.navigation() {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, navigationResponse: response, didBecomeDownload: download] };
             }
             self.take_download(download, plain_response(response));
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_became_download(&self, webview: &AnyObject, action: &AnyObject, download: &WKDownload) {
-            if let Some(wry) = &self.ivars().navigation {
-                let _: () = unsafe { msg_send![&**wry, webView: webview, navigationAction: action, didBecomeDownload: download] };
+            if let Some(wry) = self.navigation() {
+                let _: () = unsafe { msg_send![&*wry, webView: webview, navigationAction: action, didBecomeDownload: download] };
             }
             self.take_download(download, false);
         }
@@ -2145,7 +2176,7 @@ define_class!(
             action: &AnyObject,
             features: &AnyObject,
         ) -> Option<Retained<AnyObject>> {
-            let wry = self.ivars().ui.clone();
+            let wry = self.ui();
             let marked = self.ivars().download_next.replace(false);
             let kind: isize = unsafe { msg_send![action, navigationType] };
             if marked && kind == WK_NAVIGATION_TYPE_OTHER {
@@ -2175,8 +2206,9 @@ define_class!(
 
         #[unsafe(method(forwardingTargetForSelector:))]
         fn forwarding_target_for_selector(&self, selector: Sel) -> *mut AnyObject {
-            // The pointer stays good after `i` is dropped: the ivars hold it.
-            self.inner_for(selector).map_or(std::ptr::null_mut(), |i| Retained::as_ptr(&i) as *mut AnyObject)
+            // Handed to the autorelease pool, so it stays good for the call
+            // forwarded to it: the front holds wry's delegates only weakly.
+            self.inner_for(selector).map_or(std::ptr::null_mut(), Retained::autorelease_ptr)
         }
     }
 
@@ -2337,15 +2369,15 @@ isn't documented; clearing it at once could clear it before the request
 comes, and the browser has no timers (D57).
 
 The front piece is the items' target: a menu item holds its target
-weakly, and the view holds the front piece, which so lives as long as the
-menu can be used.
+weakly, and wry's navigation delegate holds the front piece, which so
+lives as long as the view is wry's, and the menu can be used.
 
 ```rust
 fn take_download_items(view: &WKWebView, menu: &AnyObject) {
     let front = front_of(view);
     for (download, partner) in LINK_MENU_DOWNLOADS {
         let Some(item) = item_with(menu, download) else { continue };
-        match (front, item_with(menu, partner)) {
+        match (front.as_deref(), item_with(menu, partner)) {
             (Some(front), Some(partner)) => unsafe {
                 let _: () = msg_send![&*item, setTarget: front];
                 let _: () = msg_send![&*item, setAction: sel!(downloadFromMenu:)];
@@ -4105,11 +4137,22 @@ has no public call that does it: `stopLoading` ends only loads, not
 scripts (on Linux its counterpart changed nothing measured), a load of
 `about:blank` replaces the page only when it commits, after the view is
 gone, and the call that ends the web content process
-(`_killWebContentProcess`) is private. So nothing is done here. D154's
-claim that a page asks for nothing once the switch flips holds on Linux
-(measured: `trust-switch-loads`) and is open on macOS: here a page may
-still ask for requests for a moment after its view is dropped. Measuring
-that, and any fix, is Q33, at the Mac session.
+(`_killWebContentProcess`) is private. So nothing is done here.
+
+On macOS a page ends when its view is freed: WKWebView closes its page as
+it goes (WebKit's `-[WKWebView dealloc]`), and the page's process then
+drops it. The view is freed when `main.rs` drops wry's `WebView`, since
+nothing of ours holds it past that ("In front of wry's delegates", "Who
+holds it"). Before that was so (M5's Mac session of 2026-11-22, F8), no
+page view was ever freed, and a page whose view a trust flip replaced, or
+whose row was closed, ran on until quit, which by reading the code
+explains the request a second "without end" of the 2026-11-21 session.
+Unchecked on a Mac since the fix: that the view is freed (a test-hooks
+build's `view-freed`, `watch_freed`) and its page then sends nothing. D154's claim that a
+page asks for nothing once the switch flips holds on Linux (measured:
+`trust-switch-loads`) and is open on macOS: here a page may still ask for
+requests until its process handles the close. Measuring that, and any
+fix, is Q33, at the Mac session.
 
 ```rust
 pub fn end_page(_view: &WebView) {}
