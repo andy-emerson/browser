@@ -5095,7 +5095,9 @@ as a place to break.
 #[test]
 fn only_a_space_or_a_slash_ends_a_dialogs_line_early() {
     for unit in ["a-", "a\t", "a\u{a0}", "a.", "a,", "a?", "a&", "a="] {
-        let stretch: String = unit.repeat(75);
+        // One letter first, so the character at 100 is a letter and a
+        // break after the one at 99 would make a shorter line.
+        let stretch = format!("a{}", unit.repeat(75));
         let shown = dialog_lines(&stretch);
         let lines: Vec<&str> = shown.split('\n').collect();
         let first: usize = lines[0].chars().count();
