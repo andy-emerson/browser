@@ -3862,3 +3862,1720 @@ fn what_the_current_lists_lose() {
     }
 }
 ```
+
+# What the lists mean, judged as WebKit would (T24)
+
+The tests above compare rules with the ones Brave's converter writes. The
+tests in this part don't: they come from the lists' documented syntax
+(Adblock Plus's "How to write filters" and uBlock Origin's static filter
+syntax) and WebKit's documented rule format, and from the decisions in
+`WHY.md` about what a filter becomes. They judge the rules by what WebKit
+would do with them, not by how they are written, so any converter that
+means the same thing passes, whatever expressions it writes and in
+whatever order, as long as the order gives that meaning. They use nothing
+of the converter but `convert` and the JSON its rules serialize to.
+
+Each test converts a list, then asks of the rules, as WebKit would, whether
+a given load is blocked, or whether a selector is hidden on a given page.
+Every rule each test gets is also checked to be one WebKit reads (fields
+WebKit accepts, expressions in its subset), so a test of a filter kind is
+also a test that its rules are valid.
+
+## A load, as WebKit judges it
+
+A load is an address, its kind, and the top page it is made from. The kinds
+are the loads WebKit types differently: the page itself (a top-level
+document), a frame's page, an image, a style sheet, a script, a font,
+media, a `fetch()` or XHR, a WebSocket, a beacon (`navigator.sendBeacon`,
+which WebKit types as other), a ping (`<a ping>`), another load WebKit
+types as other (a web app manifest, say), a pop-up opened by
+`window.open` (judged with the opener as its top page), and an SVG
+document loaded as a resource.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WkType {
+    Page,
+    Frame,
+    Image,
+    Style,
+    Script,
+    Font,
+    Media,
+    Fetch,
+    Socket,
+    Beacon,
+    Ping,
+    Other,
+    Popup,
+    Svg,
+}
+
+#[derive(Clone, Debug)]
+struct WkLoad {
+    url: String,
+    kind: WkType,
+    top: String,
+}
+```
+
+`from` is a load a page makes; `visit` is the page itself, typed or
+followed by the user; `popup` is a window a page opens.
+
+```rust
+fn from(top: &str, kind: WkType, url: &str) -> WkLoad {
+    WkLoad { url: url.into(), kind, top: top.into() }
+}
+
+fn visit(url: &str) -> WkLoad {
+    WkLoad { url: url.into(), kind: WkType::Page, top: url.into() }
+}
+
+fn popup(opener: &str, url: &str) -> WkLoad {
+    WkLoad { url: url.into(), kind: WkType::Popup, top: opener.into() }
+}
+```
+
+The `resource-type` names that match a load of each kind, from WebKit's
+documented list and WebKitGTK 2.52.6 and Safari 16.0's
+`readResourceType`, as the converter audit read and probed them
+(`m5/converter-skips-audit.md`): `raw` is fetches, WebSockets, beacons and
+pings; `other` is beacons and pings (and other loads); `document` is the
+page and a frame's page alike; `child-document` (WebKitGTK only) is a
+frame's page.
+
+```rust
+fn type_names(kind: WkType) -> &'static [&'static str] {
+    match kind {
+        WkType::Page => &["document"],
+        WkType::Frame => &["document", "child-document"],
+        WkType::Image => &["image"],
+        WkType::Style => &["style-sheet"],
+        WkType::Script => &["script"],
+        WkType::Font => &["font"],
+        WkType::Media => &["media"],
+        WkType::Fetch => &["fetch", "raw"],
+        WkType::Socket => &["websocket", "raw"],
+        WkType::Beacon | WkType::Other => &["other", "raw"],
+        WkType::Ping => &["ping", "other", "raw"],
+        WkType::Popup => &["popup"],
+        WkType::Svg => &["svg-document"],
+    }
+}
+```
+
+A load is third-party when its site (its registrable domain, by the public
+suffix list) isn't its top page's, as WebKit's `load-type` judges it.
+
+```rust
+fn site_of(url: &str) -> String {
+    let parsed = url::Url::parse(url).unwrap_or_else(|e| panic!("{url}: {e}"));
+    let host = parsed.host_str().unwrap_or_default().trim_end_matches('.').to_string();
+    psl::domain_str(&host).unwrap_or(&host).to_string()
+}
+
+fn third_party(load: &WkLoad) -> bool {
+    site_of(&load.url) != site_of(&load.top)
+}
+```
+
+A rule's expression is matched as WebKit matches it: anywhere in the
+address unless anchored, and without regard to case unless the rule says
+`url-filter-is-case-sensitive`. The top page's conditions are matched
+without regard to case. (WebKit's expressions are a subset of the `regex`
+crate's syntax, checked by `webkit_reads` below, so the crate reads them as
+WebKit does.)
+
+```rust
+fn expression_matches(expression: &str, text: &str, case_sensitive: bool) -> bool {
+    let flags = if case_sensitive { "" } else { "(?i)" };
+    regex::Regex::new(&format!("{flags}{expression}")).unwrap_or_else(|e| panic!("{expression}: {e}")).is_match(text)
+}
+```
+
+`if-domain` and `unless-domain` are matched as WebKit reads them (WebKitGTK
+2.52.6's `getDomainList`, Q46): a `scheme://name` anywhere in the top page's
+address, and with a leading `*`, the name or any name ending in `.name`.
+They are here only so that rules using them are judged as WebKit would
+judge them; Q46's test below fails on any.
+
+```rust
+fn domain_matches(name: &str, top: &str) -> bool {
+    let (name, subdomains) = match name.strip_prefix('*') {
+        Some(n) => (n, "([^/]*\\.)*"),
+        None => (name, ""),
+    };
+    expression_matches(&format!("[a-z][a-z+.-]*://{subdomains}{}[:/]", regex::escape(name)), top, false)
+}
+```
+
+A trigger matches a load if every condition it has holds.
+
+```rust
+fn names(v: &Value) -> Vec<&str> {
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+}
+
+fn trigger_matches(trigger: &Value, load: &WkLoad) -> bool {
+    let case = trigger["url-filter-is-case-sensitive"] == Value::Bool(true);
+    let url_filter = trigger["url-filter"].as_str().unwrap_or_default();
+    if !expression_matches(url_filter, &load.url, case) {
+        return false;
+    }
+    if let Some(types) = trigger.get("resource-type") {
+        if !names(types).iter().any(|t| type_names(load.kind).contains(t)) {
+            return false;
+        }
+    }
+    if let Some(parties) = trigger.get("load-type") {
+        let party = if third_party(load) { "third-party" } else { "first-party" };
+        if !names(parties).contains(&party) {
+            return false;
+        }
+    }
+    if let Some(contexts) = trigger.get("load-context") {
+        let context = if load.kind == WkType::Frame { "child-frame" } else { "top-frame" };
+        if !names(contexts).contains(&context) {
+            return false;
+        }
+    }
+    let top = |key: &str| trigger.get(key).map(|v| names(v).iter().any(|e| expression_matches(e, &load.top, false)));
+    let domain = |key: &str| trigger.get(key).map(|v| names(v).iter().any(|n| domain_matches(n, &load.top)));
+    for (on, key) in [(true, top("if-top-url")), (false, top("unless-top-url")), (true, domain("if-domain")), (false, domain("unless-domain"))] {
+        if key.is_some_and(|hit| hit != on) {
+            return false;
+        }
+    }
+    true
+}
+```
+
+A list's actions for a load are those of its rules that match, in order,
+each `ignore-previous-rules` dropping every action before it (WebKit's
+content rules: rules apply in order, and that action undoes what came
+before it in the same list).
+
+```rust
+fn actions(rules: &[Value], load: &WkLoad) -> Vec<Value> {
+    let mut kept = vec![];
+    for rule in rules.iter().filter(|r| trigger_matches(&r["trigger"], load)) {
+        if rule["action"]["type"] == "ignore-previous-rules" {
+            kept.clear();
+        } else {
+            kept.push(rule["action"].clone());
+        }
+    }
+    kept
+}
+```
+
+## The rules WebKit reads
+
+WebKit compiles a rule list all or nothing, so one rule it can't read
+switches blocking off (D120). `webkit_reads` says why a rule isn't one
+WebKit reads, on both systems the browser runs on (WebKitGTK 2.52 and
+macOS 13's WebKit, Safari 16.0's sources, as the audit read them):
+
+- a rule is an object with a `trigger` and an `action`, and nothing else;
+- the action is `block`, `css-display-none` (with a non-empty `selector`,
+  which no other action has), `ignore-previous-rules`, `block-cookies` or
+  `make-https`: the actions WebKit runs for any list (`redirect` and
+  `modify-headers` parse, but WebKit runs them only for lists granted
+  active actions, which the browser can't grant: the audit's L1 and C1);
+- the trigger has a non-empty `url-filter` and only the fields WebKit
+  documents and both versions have: `url-filter-is-case-sensitive` (a
+  boolean), `resource-type` (names both versions have; not
+  `child-document`, which Safari 16.0 lacks), `load-type`, `load-context`,
+  and at most one site condition (`if-domain`, `unless-domain`,
+  `if-top-url`, `unless-top-url`, `if-frame-url`): WebKit refuses a
+  trigger with two; not `request-method`, which Safari 16.0 lacks and
+  WebKitGTK 2.52.6 reads as the page's own method (the audit's L3), nor
+  `unless-frame-url`, which Safari 16.0 lacks;
+- each list in it is non-empty, of strings, and of known names;
+- each expression (the `url-filter`, the top-page and frame conditions) is
+  in WebKit's subset (`in_webkit_subset`).
+
+```rust
+const WK_TYPES: &[&str] = &[
+    "document", "image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "ping", "fetch", "websocket", "other",
+];
+
+fn webkit_reads(rule: &Value) -> Result<(), String> {
+    let object = rule.as_object().ok_or("not an object")?;
+    if let Some(key) = object.keys().find(|k| *k != "trigger" && *k != "action") {
+        return Err(format!("a field WebKit doesn't know: {key}"));
+    }
+    let action = rule["action"].as_object().ok_or("no action")?;
+    let typ = action.get("type").and_then(Value::as_str).ok_or("an action with no type")?;
+    if !["block", "css-display-none", "ignore-previous-rules", "block-cookies", "make-https"].contains(&typ) {
+        return Err(format!("an action WebKit doesn't run for the browser's lists: {typ}"));
+    }
+    match (typ, action.get("selector")) {
+        ("css-display-none", Some(Value::String(s))) if !s.trim().is_empty() => {}
+        ("css-display-none", _) => return Err("css-display-none without a selector".into()),
+        (_, Some(_)) => return Err("a selector on an action that isn't css-display-none".into()),
+        _ => {}
+    }
+    if let Some(key) = action.keys().find(|k| *k != "type" && *k != "selector") {
+        return Err(format!("an action field WebKit doesn't know: {key}"));
+    }
+    let trigger = rule["trigger"].as_object().ok_or("no trigger")?;
+    let url_filter = trigger.get("url-filter").and_then(Value::as_str).ok_or("no url-filter")?;
+    in_webkit_subset(url_filter).map_err(|e| format!("url-filter {url_filter:?}: {e}"))?;
+    let conditions = ["if-domain", "unless-domain", "if-top-url", "unless-top-url", "if-frame-url"];
+    let mut seen = 0;
+    for (key, value) in trigger {
+        let list = || -> Result<Vec<&str>, String> {
+            let a = value.as_array().ok_or(format!("{key} isn't a list"))?;
+            let strings: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            if a.is_empty() || strings.len() != a.len() || strings.iter().any(|s| s.is_empty()) {
+                return Err(format!("{key} is empty, or has something that isn't a name"));
+            }
+            Ok(strings)
+        };
+        match key.as_str() {
+            "url-filter" => {}
+            "url-filter-is-case-sensitive" if value.is_boolean() => {}
+            "resource-type" => {
+                if let Some(t) = list()?.into_iter().find(|t| !WK_TYPES.contains(t)) {
+                    return Err(format!("a resource type both versions don't have: {t}"));
+                }
+            }
+            "load-type" => {
+                if list()?.iter().any(|t| *t != "first-party" && *t != "third-party") {
+                    return Err("an unknown load-type".into());
+                }
+            }
+            "load-context" => {
+                if list()?.iter().any(|t| *t != "top-frame" && *t != "child-frame") {
+                    return Err("an unknown load-context".into());
+                }
+            }
+            k if conditions.contains(&k) => {
+                seen += 1;
+                for name in list()? {
+                    if name.contains('\0') || !name.is_ascii() {
+                        return Err(format!("{key} name {name:?} WebKit can't read"));
+                    }
+                    if k.ends_with("-url") {
+                        in_webkit_subset(name).map_err(|e| format!("{key} {name:?}: {e}"))?;
+                    }
+                }
+            }
+            other => return Err(format!("a trigger field WebKit doesn't read on both systems: {other}")),
+        }
+    }
+    if seen > 1 {
+        return Err("more than one site condition in a trigger".into());
+    }
+    Ok(())
+}
+```
+
+WebKit's expressions are a subset of regular expressions (its documented
+`url-filter` syntax; WebKitGTK 2.52.6's `URLFilterParser`, whose refusals
+the audit's K probe saw): ASCII only; `.`, `*`, `+`, `?`, groups and
+classes (with ranges, and `^` for "not"); `\` before a character that isn't
+a letter or digit; `^` only at the start and `$` only at the end. No
+alternation (`|`), no counted repeats (`{n,m}`), no escapes such as `\d`,
+`\w`, `\b` or back references, no `(?` groups. An empty expression is
+refused too (D125). This says why an expression isn't in it, and also
+checks the `regex` crate reads it, as the matcher above needs.
+
+```rust
+fn in_webkit_subset(expression: &str) -> Result<(), String> {
+    if expression.is_empty() {
+        return Err("empty".into());
+    }
+    if !expression.is_ascii() || expression.chars().any(|c| c.is_ascii_control()) {
+        return Err("a character that isn't printable ASCII".into());
+    }
+    let chars: Vec<char> = expression.chars().collect();
+    let mut in_class = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                let next = *chars.get(i + 1).ok_or("a trailing backslash")?;
+                if next.is_ascii_alphanumeric() {
+                    return Err(format!("the escape \\{next}"));
+                }
+                i += 1;
+            }
+            _ if in_class => {
+                if c == ']' {
+                    in_class = false;
+                }
+            }
+            '[' => {
+                in_class = true;
+                if chars.get(i + 1) == Some(&'^') {
+                    i += 1;
+                }
+            }
+            '|' => return Err("alternation".into()),
+            '{' | '}' => return Err("a counted repeat".into()),
+            '(' if chars.get(i + 1) == Some(&'?') => return Err("a (? group".into()),
+            '^' if i != 0 => return Err("^ not at the start".into()),
+            '$' if i != chars.len() - 1 => return Err("$ not at the end".into()),
+            _ => {}
+        }
+        i += 1;
+    }
+    if in_class {
+        return Err("an unclosed class".into());
+    }
+    regex::Regex::new(expression).map(|_| ()).map_err(|e| format!("not a regular expression: {e}"))
+}
+```
+
+The checker is checked on a few expressions, so that one that read
+everything, or nothing, can't pass the tests that use it.
+
+```rust
+#[test]
+fn the_subset_checker_reads_webkits_subset() {
+    for good in [r"^[^:]+:(//)?([^/]+\.)?ads\.example([^a-zA-Z0-9_.%-].*)?$", r"/ad-.*\.js", "^https?://", r"\?x=[^a-z]+$", ".*"] {
+        assert_eq!(in_webkit_subset(good), Ok(()), "{good}");
+    }
+    for bad in ["", "a|b", "a{2}", r"\d", r"a\b", "(?:a)", "a^b", "a$b", "é", "a\u{0}", "[ab", r"(a)\1"] {
+        assert!(in_webkit_subset(bad).is_err(), "{bad:?} is read");
+    }
+    let rule = |trigger: Value| serde_json::json!({"action": {"type": "block"}, "trigger": trigger});
+    assert_eq!(webkit_reads(&rule(serde_json::json!({"url-filter": "x", "resource-type": ["script"], "if-top-url": ["^https://a/"]}))), Ok(()));
+    for bad in [
+        serde_json::json!({"url-filter": ""}),
+        serde_json::json!({"url-filter": "x", "resource-type": []}),
+        serde_json::json!({"url-filter": "x", "resource-type": ["object"]}),
+        serde_json::json!({"url-filter": "x", "resource-type": ["child-document"]}),
+        serde_json::json!({"url-filter": "x", "request-method": "post"}),
+        serde_json::json!({"url-filter": "x", "if-top-url": ["^a"], "unless-top-url": ["^b"]}),
+        serde_json::json!({"url-filter": "x", "if-domain": []}),
+        serde_json::json!({"resource-type": ["script"]}),
+    ] {
+        assert!(webkit_reads(&rule(bad.clone())).is_err(), "{bad} is read");
+    }
+    let redirect = serde_json::json!({"action": {"type": "redirect", "redirect": {"url": "x"}}, "trigger": {"url-filter": "x"}});
+    assert!(webkit_reads(&redirect).is_err());
+    let hide = serde_json::json!({"action": {"type": "css-display-none"}, "trigger": {"url-filter": ".*"}});
+    assert!(webkit_reads(&hide).is_err());
+}
+```
+
+## Converting, and asking the rules
+
+`converted` converts lists and gives both rule lists as JSON, after
+checking every rule of each is one WebKit reads, that a list is JSON
+WebKit takes (an array of rules), and that the blocking list has no
+hiding and the hiding list no blocks (D163). So every test below checks
+that its rules are valid.
+
+```rust
+struct WkLists {
+    blocking: Vec<Value>,
+    hiding: Vec<Value>,
+}
+
+fn converted(lists: &[&str]) -> WkLists {
+    let rules = convert(lists);
+    let json = |rules: &[CbRule]| -> Vec<Value> {
+        let text = serde_json::to_string(rules).expect("rules serialize");
+        match serde_json::from_str(&text).expect("the rules are JSON") {
+            Value::Array(a) => a,
+            other => panic!("a rule list is an array, not {other}"),
+        }
+    };
+    let out = WkLists { blocking: json(&rules.blocking), hiding: json(&rules.hiding) };
+    for (name, list) in [("blocking", &out.blocking), ("hiding", &out.hiding)] {
+        for rule in list {
+            if let Err(why) = webkit_reads(rule) {
+                panic!("{lists:?}: WebKit can't read this {name} rule ({why}): {rule}");
+            }
+        }
+    }
+    assert!(out.blocking.iter().all(|r| r["action"]["type"] != "css-display-none"), "{lists:?}: hiding in the blocking list: {:?}", out.blocking);
+    assert!(out.hiding.iter().all(|r| r["action"]["type"] != "block"), "{lists:?}: a block in the hiding list: {:?}", out.hiding);
+    out
+}
+```
+
+A load is blocked if either list's actions for it include a block; a
+selector is hidden by a load if either list's actions for it include a
+`css-display-none` of that selector (a rule may hide several, written as
+one selector list).
+
+```rust
+fn is_blocked(lists: &WkLists, load: &WkLoad) -> bool {
+    [&lists.blocking, &lists.hiding].iter().any(|l| actions(l, load).iter().any(|a| a["type"] == "block"))
+}
+
+fn selectors(action: &Value) -> Vec<String> {
+    let text = action["selector"].as_str().unwrap_or_default();
+    let (mut parts, mut depth, mut part) = (vec![], 0, String::new());
+    for c in text.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(part.trim().to_string());
+                part.clear();
+                continue;
+            }
+            _ => {}
+        }
+        part.push(c);
+    }
+    parts.push(part.trim().to_string());
+    parts
+}
+
+fn hides_on(lists: &WkLists, load: &WkLoad, selector: &str) -> bool {
+    [&lists.blocking, &lists.hiding]
+        .iter()
+        .any(|l| actions(l, load).iter().any(|a| a["type"] == "css-display-none" && selectors(a).iter().any(|s| s == selector)))
+}
+```
+
+Element hiding is judged on the page's own load (WebKit attaches a list's
+hiding to the page as it loads, T21 part A) and on the loads the page makes
+after it, each of which adds its own (the audit; WebKit adds a list's
+hiding again with each load). `hidden` gives both: whether the page's own
+load hides the selector, and whether either of two later loads does (an
+image from another site, a script from the page's own). (A frame's loads
+hide in the frame, not the page, so they aren't among them.)
+
+```rust
+fn hidden(lists: &WkLists, page: &str, selector: &str) -> (bool, bool) {
+    let origin = url::Url::parse(page).expect("a page address").origin().ascii_serialization();
+    let later = [
+        from(page, WkType::Image, "https://cdn.other.test/i.png"),
+        from(page, WkType::Script, &format!("{origin}/own.js")),
+    ];
+    (hides_on(lists, &visit(page), selector), later.iter().any(|l| hides_on(lists, l, selector)))
+}
+```
+
+`judge` converts a list and checks each load is blocked or not as shown,
+and `judge_hiding` checks each page hides each selector or not: hidden on
+its own load where shown hidden, and on neither its own load nor any later
+one where shown not hidden. Each fails naming every load or page it got
+wrong, with the rules.
+
+```rust
+fn judge(list: &str, cases: &[(WkLoad, bool)]) {
+    let lists = converted(&[list]);
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter(|(load, blocked)| is_blocked(&lists, load) != *blocked)
+        .map(|(load, blocked)| format!("{:?} {} from {} should{} be blocked", load.kind, load.url, load.top, if *blocked { "" } else { " not" }))
+        .collect();
+    assert!(wrong.is_empty(), "for {list:?}:\n  {}\nblocking {:?}\nhiding {:?}", wrong.join("\n  "), lists.blocking, lists.hiding);
+}
+
+fn judge_hiding(list: &str, cases: &[(&str, &str, bool)]) {
+    let lists = converted(&[list]);
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter(|(page, selector, on)| {
+            let (own, later) = hidden(&lists, page, selector);
+            if *on {
+                !own
+            } else {
+                own || later
+            }
+        })
+        .map(|(page, selector, on)| format!("{selector} on {page} should{} be hidden", if *on { "" } else { " not" }))
+        .collect();
+    assert!(wrong.is_empty(), "for {list:?}:\n  {}\nblocking {:?}\nhiding {:?}", wrong.join("\n  "), lists.blocking, lists.hiding);
+}
+```
+
+`has_no_rules` says a list converts to nothing that blocks, hides or
+undoes anything: the filters in it are all refused. (The one rule allowed
+is the first-party document exception, which spares the page the user goes
+to and which a converter may write for any list.)
+
+```rust
+fn has_no_rules(list: &str) -> bool {
+    let lists = converted(&[list]);
+    let spares_the_page = |r: &Value| {
+        r["action"]["type"] == "ignore-previous-rules"
+            && r["trigger"]
+                == serde_json::json!({"url-filter": ".*", "resource-type": ["document"], "load-type": ["first-party"]})
+    };
+    lists.blocking.iter().chain(&lists.hiding).all(spares_the_page)
+}
+```
+
+The pages and addresses the tests use. `NEWS` is a page on news.example,
+the site most filters below are judged from.
+
+```rust
+const NEWS: &str = "https://news.example/article";
+const BLOG: &str = "https://blog.test/post";
+```
+
+The matcher is checked on a few hand-written rules, so that one that
+matched everything, or nothing, can't pass the tests that use it.
+
+```rust
+#[test]
+fn the_judge_reads_rules_as_webkit_does() {
+    let rules = serde_json::json!([
+        {"action": {"type": "block"}, "trigger": {"url-filter": "ads", "resource-type": ["script"], "load-type": ["third-party"]}},
+        {"action": {"type": "ignore-previous-rules"}, "trigger": {"url-filter": "ads/ok"}},
+        {"action": {"type": "block"}, "trigger": {"url-filter": "^https://x\\.test/", "if-top-url": ["^https://news\\.example/"]}},
+    ]);
+    let rules = rules.as_array().expect("rules").clone();
+    let blocked = |load: WkLoad| actions(&rules, &load).iter().any(|a| a["type"] == "block");
+    assert!(blocked(from(NEWS, WkType::Script, "https://cdn.test/ADS.js")));
+    assert!(!blocked(from(NEWS, WkType::Image, "https://cdn.test/ads.js")));
+    assert!(!blocked(from("https://cdn.test/", WkType::Script, "https://cdn.test/ads.js")));
+    assert!(!blocked(from(NEWS, WkType::Script, "https://cdn.test/ads/ok.js")));
+    assert!(blocked(from(NEWS, WkType::Image, "https://x.test/i.png")));
+    assert!(!blocked(from(BLOG, WkType::Image, "https://x.test/i.png")));
+    assert!(domain_matches("*news.example", "https://b.test/?to=http://news.example/"), "if-domain as WebKit reads it (Q46)");
+    assert!(third_party(&from(NEWS, WkType::Image, "https://ads.example/")) && !third_party(&from(NEWS, WkType::Image, "https://cdn.news.example/")));
+    assert_eq!(selectors(&serde_json::json!({"selector": ".a, div[x=\"1,2\"],:is(.b,.c)"})), vec![".a", "div[x=\"1,2\"]", ":is(.b,.c)"]);
+}
+```
+
+## The decisions
+
+Each test here is for one decision in `WHY.md` (or a ruling recorded in
+the M5 plan), and fails if the converter breaks it.
+
+### D117: a `$badfilter` cancels only the filter it names
+
+`$badfilter` cancels the filter that is the same but for that option
+(uBlock Origin), and only that one: a filter for `a.example`'s pages isn't
+the one for every page but `a.example`'s (D117: exact identity, not
+Brave's hash, in which they collide). The `$badfilter` itself blocks
+nothing. This fails if the named filter survives, if another filter is
+cancelled with it, or if a `$badfilter` of the `~` filter cancels the
+other.
+
+```rust
+#[test]
+fn d117_a_badfilter_cancels_only_the_filter_it_names() {
+    judge(
+        "||ads.example^\n||ads.example^$badfilter\n||other.example^",
+        &[
+            (from(NEWS, WkType::Script, "https://ads.example/a.js"), false),
+            (from(NEWS, WkType::Script, "https://other.example/a.js"), true),
+        ],
+    );
+    judge(
+        "||x.example^$domain=a.example\n||x.example^$domain=~a.example,badfilter",
+        &[
+            (from("https://a.example/", WkType::Script, "https://x.example/s.js"), true),
+            (from(BLOG, WkType::Script, "https://x.example/s.js"), false),
+        ],
+    );
+    judge(
+        "||x.example^$domain=~a.example\n||x.example^$domain=a.example,badfilter",
+        &[
+            (from(BLOG, WkType::Script, "https://x.example/s.js"), true),
+            (from("https://a.example/", WkType::Script, "https://x.example/s.js"), false),
+        ],
+    );
+    judge(
+        "||ads.example^$script\n||ads.example^$image,badfilter",
+        &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), true), (from(NEWS, WkType::Image, "https://ads.example/a.png"), false)],
+    );
+    assert!(has_no_rules("||ads.example^$badfilter"));
+}
+```
+
+### D119: a filter for no load is skipped
+
+A filter that contradicts itself applies to no load: both parties negated
+(`$third-party,~third-party`, `$1p,3p`), or a type and its negation
+(`$image,~image`), or every type negated. In WebKit's rules an empty or
+missing `load-type` or `resource-type` means every one, so a rule written
+for it would block every load its pattern matches. It is skipped (D119).
+This fails if any of these blocks any load.
+
+```rust
+#[test]
+fn d119_a_filter_for_no_load_is_skipped() {
+    for filter in [
+        "||x.example^$third-party,~third-party",
+        "||x.example^$1p,3p",
+        "@@||x.example^$first-party,~first-party",
+        "||x.example^$image,~image",
+        "||x.example^$~image,~media,~object,~other,~ping,~script,~stylesheet,~subdocument,~websocket,~xhr,~font",
+    ] {
+        assert!(has_no_rules(filter), "{filter} converts to rules: blocking {:?}", converted(&[filter]).blocking);
+        let loads: Vec<(WkLoad, bool)> = [WkType::Script, WkType::Image, WkType::Frame, WkType::Fetch, WkType::Popup]
+            .into_iter()
+            .map(|kind| (from(NEWS, kind, "https://x.example/x"), false))
+            .chain([(visit("https://x.example/"), false)])
+            .collect();
+        judge(filter, &loads);
+    }
+}
+```
+
+### D120 and D134: site names WebKit can't read
+
+A site name WebKit can't read as a host (with `^`, `|`, `(`, `)`, `+` or
+`[` in it, or one IDNA refuses) would make WebKit refuse the whole list
+(D120). An "only on" name of that kind refuses its filter, since dropping
+it would widen the filter to every site; an exception name (`~name`) of
+that kind is dropped and the filter kept, since such a name can't be a
+real page's host and so excepts nothing (D134). This fails if a filter
+with an unreadable "only on" name blocks or hides anything, if one with an
+unreadable exception name isn't kept for every other page, or if the
+filters beside them stop converting.
+
+```rust
+#[test]
+fn d120_an_unreadable_only_on_name_refuses_its_filter() {
+    for filter in [
+        "||x.example^$domain=a^b.com",
+        "||x.example^$domain=(a",
+        "||x.example^$domain=a[z-a.com",
+        "||x.example^$domain=news.example|a+b.com",
+        "||x.example^$domain=a\u{FFFD}.com",
+        "a^b.com##.ad",
+        "x.com,a)b.com##.ad",
+        "xn--zz.example##.ad",
+        "esports.|gg##.ad",
+    ] {
+        assert!(has_no_rules(filter), "{filter} converts: {:?} {:?}", converted(&[filter]).blocking, converted(&[filter]).hiding);
+    }
+    judge(
+        "||x.example^$domain=a^b.com\n||ads.example^",
+        &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), true), (from(NEWS, WkType::Script, "https://x.example/a.js"), false)],
+    );
+}
+
+#[test]
+fn d134_an_unreadable_exception_name_is_dropped() {
+    for filter in ["||x.example^$domain=~a^b.com", "||x.example^$domain=~a[z-a.com|~(b", "||x.example^$domain=~a\u{FFFD}.com"] {
+        judge(filter, &[(from(NEWS, WkType::Script, "https://x.example/a.js"), true), (from(BLOG, WkType::Image, "https://x.example/a.png"), true)]);
+    }
+    judge(
+        "||x.example^$domain=~news.example|~a^b.com",
+        &[(from(NEWS, WkType::Script, "https://x.example/a.js"), false), (from(BLOG, WkType::Script, "https://x.example/a.js"), true)],
+    );
+    judge(
+        "||0.0.0.0^$third-party,domain=~0.0.0.0|~127.0.0.1|~[::1]|~[::]|~local|~localhost",
+        &[(from(NEWS, WkType::Fetch, "http://0.0.0.0/x"), true)],
+    );
+    judge_hiding("~a^b.com,~blog.test##.ad", &[(NEWS, ".ad", true), (BLOG, ".ad", false)]);
+    judge_hiding("news.example,~a^b.com##.ad", &[(NEWS, ".ad", true), (BLOG, ".ad", false)]);
+}
+```
+
+### D125: an expression that reduces to nothing means any address
+
+A pattern made only of wildcards and separators (`^$image`, `*^`, `^*`)
+means any address. WebKit refuses an empty `url-filter`, and with it the
+whole list, so it is written as an expression for any address (D125);
+every rule's `url-filter` is non-empty (`webkit_reads`). This fails if any
+of these refuses the list, or misses a load of its type.
+
+```rust
+#[test]
+fn d125_an_empty_expression_means_any_address() {
+    judge("^$image", &[(from(NEWS, WkType::Image, "https://any.test/x.png"), true), (from(NEWS, WkType::Script, "https://any.test/x.js"), false)]);
+    for filter in ["*^$script", "^*$script", "*$script"] {
+        judge(filter, &[(from(NEWS, WkType::Script, "https://any.test/x.js"), true), (from(NEWS, WkType::Image, "https://any.test/x.png"), false)]);
+    }
+    judge("@@^$image\n||ads.example^", &[(from(NEWS, WkType::Image, "https://ads.example/x.png"), false), (from(NEWS, WkType::Script, "https://ads.example/x.js"), true)]);
+}
+```
+
+### D129: a NUL refuses its line
+
+WebKit cuts an expression off at a NUL and refuses the whole list, so a
+filter with U+0000 anywhere is skipped (D129), and only it. This fails if
+any of these converts, or the filters beside them stop converting.
+
+```rust
+#[test]
+fn d129_a_nul_refuses_its_line() {
+    for filter in ["||a\u{0}b.example^", "a\u{0}b.com##.ad", "||x.example^$domain=a\u{0}b.com", "##.a\u{0}d", "@@||a\u{0}b.example^"] {
+        assert!(has_no_rules(filter), "{filter:?} converts");
+    }
+    let list = "||a\u{0}b.example^\n##.a\u{0}d\n||ads.example^\n##.ad";
+    judge(list, &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), true)]);
+    judge_hiding(list, &[(NEWS, ".ad", true)]);
+}
+```
+
+### D146: a separator in the middle of a filter
+
+`^` is a separator: any character but a letter, a digit or `_ - . %`, or
+the end of the address (Adblock Plus). In the middle of a pattern it is a
+separator character (D146), not a literal caret: one character, so
+`a.example^b` doesn't match `a.example:8080/b` (the `8` after the `:` isn't
+`b`). This fails if a separator in the middle misses a separator, or
+matches a letter, a digit, or one of `_ - . %`.
+
+```rust
+#[test]
+fn d146_a_separator_in_the_middle_is_a_separator() {
+    judge(
+        "||a.example^b",
+        &[
+            (from(NEWS, WkType::Image, "https://a.example/b"), true),
+            (from(NEWS, WkType::Image, "https://a.example:8080/b"), false),
+            (from(NEWS, WkType::Image, "https://a.exampleb/"), false),
+            (from(NEWS, WkType::Image, "https://a.example.b/"), false),
+        ],
+    );
+    judge(
+        "||other.test^*/ub-ads/",
+        &[(from(NEWS, WkType::Image, "https://other.test/x/ub-ads/a.png"), true), (from(NEWS, WkType::Image, "https://other.testx/ub-ads/a.png"), false)],
+    );
+    judge(
+        "/ads^id=",
+        &[
+            (from(NEWS, WkType::Image, "https://c.test/ads?id=1"), true),
+            (from(NEWS, WkType::Image, "https://c.test/ads&id=1"), true),
+            (from(NEWS, WkType::Image, "https://c.test/ads-id=1"), false),
+            (from(NEWS, WkType::Image, "https://c.test/ads%id=1"), false),
+            (from(NEWS, WkType::Image, "https://c.test/ads_id=1"), false),
+            (from(NEWS, WkType::Image, "https://c.test/ads.id=1"), false),
+            (from(NEWS, WkType::Image, "https://c.test/ads9id=1"), false),
+        ],
+    );
+}
+```
+
+### D156: `$document` blocks the page itself
+
+`||host^$document` keeps the user off the site: opening one of its pages
+is blocked (D156). It blocks the page, not the site's other loads on other
+pages (an image from it), and it holds among other filters, whatever their
+order, the first-party document exception included. This fails if the page
+loads, if the filter blocks the site's images on another page, or if the
+other filters undo it.
+
+```rust
+#[test]
+fn d156_document_blocks_the_page_itself() {
+    for list in [
+        "||scam.example^$document",
+        "||scam.example^$doc",
+        "||scam.example^$document\n||ads.example^\n@@||other.example^\n##.ad",
+        "@@||other.example^\n||ads.example^\n||scam.example^$document",
+    ] {
+        judge(
+            list,
+            &[
+                (visit("https://scam.example/"), true),
+                (visit("https://www.scam.example/landing?x=1"), true),
+                (visit("http://scam.example/"), true),
+                (visit("https://notscam.example/"), false),
+                (from(NEWS, WkType::Image, "https://scam.example/i.png"), false),
+            ],
+        );
+    }
+}
+```
+
+### D162: a redirect filter
+
+`$redirect=` blocks a request and serves a stand-in in its place (uBlock
+Origin). WebKit can't serve the stand-in for the browser's lists, so a
+`$redirect` filter that isn't `$important` is its plain block, with its
+other options; an `$important` one is skipped (D162): it overrides an
+exception made because blocking broke the site, which the stand-in
+repairs. `@@...$redirect` turns off only the stand-in (uBlock Origin), so
+it must not undo the block; `$redirect-rule=` blocks nothing itself. This
+fails if a redirect filter doesn't block what its plain filter would, if an
+`$important` one blocks anything, or if a redirect exception undoes a
+block.
+
+```rust
+#[test]
+fn d162_a_redirect_filter_is_its_plain_block() {
+    judge(
+        "||x.example^$script,redirect=noopjs",
+        &[(from(NEWS, WkType::Script, "https://x.example/a.js"), true), (from(NEWS, WkType::Image, "https://x.example/a.png"), false)],
+    );
+    judge(
+        "||x.example/a.js$script,redirect=noop.js,domain=news.example",
+        &[(from(NEWS, WkType::Script, "https://x.example/a.js"), true), (from(BLOG, WkType::Script, "https://x.example/a.js"), false)],
+    );
+    judge("/ub-ad.gif$image,redirect=1x1.gif", &[(from(NEWS, WkType::Image, "https://c.test/ub-ad.gif"), true)]);
+    for filter in ["||x.example^$important,redirect=noopjs,script", "||x.example^$redirect-rule=noopjs,script"] {
+        assert!(has_no_rules(filter), "{filter} converts");
+    }
+    judge(
+        "||x.example^$script\n@@||x.example^$redirect=noopjs,script",
+        &[(from(NEWS, WkType::Script, "https://x.example/a.js"), true)],
+    );
+}
+```
+
+### D163: blocking and hiding are separate lists
+
+The blocking rules and the hiding rules are two lists, compiled apart, so
+an exception in one undoes nothing in the other (D163): a site's
+`$generichide` or `$elemhide` turns off hiding there, not its blocks.
+(`converted` checks that each list holds only its own kind of rule.) This
+fails if a hiding exception unblocks an ad on its site.
+
+```rust
+#[test]
+fn d163_hiding_exceptions_undo_no_blocks() {
+    for exception in ["@@||news.example^$generichide", "@@||news.example^$elemhide", "@@||news.example^$ghide", "@@||news.example^$ehide"] {
+        let list = format!("||ads.example^\n##.ad\n{exception}");
+        judge(
+            &list,
+            &[
+                (from(NEWS, WkType::Script, "https://ads.example/a.js"), true),
+                (from(NEWS, WkType::Frame, "https://ads.example/f.html"), true),
+            ],
+        );
+    }
+    let lists = converted(&["||ads.example^\n##.ad\n@@||news.example^$generichide"]);
+    assert!(!lists.blocking.is_empty() && !lists.hiding.is_empty(), "two lists: {:?} {:?}", lists.blocking, lists.hiding);
+}
+```
+
+### Q5: every exception naming documents comes after the page blocks
+
+An exception that names documents (`$document`, `$document,subdocument`,
+`$document,script`, `$all`) undoes a page block of its site (the ruling of
+2026-11-19: an exception goes after what it undoes), whatever their order
+in the list. This fails if the page stays blocked.
+
+```rust
+#[test]
+fn q5_every_exception_naming_documents_undoes_page_blocks() {
+    for exception in ["$document", "$document,subdocument", "$document,script", "$all", "$doc"] {
+        for list in [format!("@@||a.example^{exception}\n||a.example^$document"), format!("||a.example^$document\n@@||a.example^{exception}")] {
+            judge(&list, &[(visit("https://a.example/"), false), (visit("https://sub.a.example/x"), false)]);
+        }
+    }
+    judge("@@||a.example^$document\n||b.example^$document", &[(visit("https://a.example/"), false), (visit("https://b.example/"), true)]);
+}
+```
+
+### Q6: pop-up filters
+
+`$popup` keeps a page from opening a window at that address (Adblock
+Plus); WebKit has a `popup` type, so the filter is converted (Q6). It
+blocks the pop-up, not a visit to the same address nor its loads in a
+page. `$popup,domain=` names the opener's site, judged by the opener's
+host (Q6 round 2). `$document,popup` blocks both the page and the pop-up.
+A `$popup` exception undoes a pop-up block and nothing else. This fails if
+any load here is judged otherwise.
+
+```rust
+#[test]
+fn q6_popup_filters_block_the_popup() {
+    judge(
+        "||ads.example^$popup",
+        &[
+            (popup(NEWS, "https://ads.example/win"), true),
+            (popup(NEWS, "https://sub.ads.example/win"), true),
+            (visit("https://ads.example/win"), false),
+            (from(NEWS, WkType::Image, "https://ads.example/i.png"), false),
+            (popup(NEWS, "https://other.example/win"), false),
+        ],
+    );
+    judge(
+        "||ads.example^$popup,domain=news.example",
+        &[
+            (popup(NEWS, "https://ads.example/win"), true),
+            (popup("https://www.news.example/", "https://ads.example/win"), true),
+            (popup(BLOG, "https://ads.example/win"), false),
+            (popup("https://blog.test/?to=http://news.example/", "https://ads.example/win"), false),
+        ],
+    );
+    judge(
+        "||ads.example^$popup,domain=~news.example",
+        &[(popup(NEWS, "https://ads.example/win"), false), (popup(BLOG, "https://ads.example/win"), true)],
+    );
+    judge(
+        "||ads.example^$popup,third-party",
+        &[(popup(NEWS, "https://ads.example/win"), true), (popup("https://ads.example/", "https://ads.example/win"), false)],
+    );
+    judge(
+        "||scam.example^$document,popup",
+        &[(popup(NEWS, "https://scam.example/"), true), (visit("https://scam.example/"), true), (from(NEWS, WkType::Image, "https://scam.example/i.png"), false)],
+    );
+    for list in ["@@||ads.example^$popup\n||ads.example^$popup", "||ads.example^$popup\n@@||ads.example^$popup"] {
+        judge(list, &[(popup(NEWS, "https://ads.example/win"), false)]);
+    }
+    judge(
+        "||scam.example^$document,popup\n@@||scam.example^$popup",
+        &[(popup(NEWS, "https://scam.example/"), false), (visit("https://scam.example/"), true)],
+    );
+    judge(
+        "/^https?:\\/\\/[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\//$popup",
+        &[(popup(NEWS, "http://35.1.22.255/x"), true), (popup(NEWS, "https://ads.example/"), false)],
+    );
+}
+```
+
+### Q46: a filter's sites are the top page's host
+
+A filter's sites (`$domain=`, `site##`, and their `~` names) mean the page
+the filter is on, a site including its subdomains (Adblock Plus). WebKit's
+`if-domain` and `unless-domain` match a `scheme://name` anywhere in the top
+page's address, its query and fragment included, so a page naming another
+site would be taken for it (Q46). Sites are written as an anchored
+condition on the top page's host instead: no rule has `if-domain` or
+`unless-domain`. This fails if a rule has either, if a page whose address
+only names the site is taken for it, or if the site or its subdomain is
+missed.
+
+```rust
+#[test]
+fn q46_a_filters_sites_are_the_top_pages_host() {
+    let news_pages = ["https://news.example/", "https://www.news.example/a?b", "http://news.example:8080/", "https://NEWS.example/"];
+    let other_pages = [
+        "https://blog.test/?to=http://news.example/",
+        "https://blog.test/#http://news.example/",
+        "https://blog.test/http://news.example/",
+        "https://news.example.blog.test/",
+        "https://xnews.example/",
+        "https://u:news.example@blog.test/",
+    ];
+    let mut on = vec![];
+    let mut off = vec![];
+    for page in news_pages {
+        on.push((from(page, WkType::Script, "https://ads.example/a.js"), true));
+        off.push((from(page, WkType::Script, "https://ads.example/a.js"), false));
+    }
+    for page in other_pages {
+        on.push((from(page, WkType::Script, "https://ads.example/a.js"), false));
+        off.push((from(page, WkType::Script, "https://ads.example/a.js"), true));
+    }
+    judge("||ads.example^$domain=news.example", &on);
+    judge("||ads.example^$domain=~news.example", &off);
+    judge("||ads.example^\n@@||ads.example^$domain=news.example", &off);
+    judge_hiding(
+        "news.example##.ad",
+        &news_pages.iter().map(|p| (*p, ".ad", true)).chain(other_pages.iter().map(|p| (*p, ".ad", false))).collect::<Vec<_>>(),
+    );
+    for list in ["||ads.example^$domain=news.example", "||ads.example^$domain=~news.example", "news.example##.ad", "~news.example##.ad", "##.ad\nnews.example#@#.ad", "@@||ads.example^$domain=news.example"] {
+        let lists = converted(&[list]);
+        let with_domain: Vec<&Value> = lists
+            .blocking
+            .iter()
+            .chain(&lists.hiding)
+            .filter(|r| r["trigger"].get("if-domain").is_some() || r["trigger"].get("unless-domain").is_some())
+            .collect();
+        assert!(with_domain.is_empty(), "{list}: rules with if-domain or unless-domain: {with_domain:?}");
+    }
+}
+```
+
+### T21 part A: element hiding applies on pages
+
+Element hiding hides on the page's own load: a page that loads nothing
+else still has its ads hidden (T21 part A; before it, the first-party
+document exception undid every hide on a page's own load). Generic and
+site-specific hiding alike, with network filters in the lists. This fails
+if either hides nothing on the page's own load.
+
+```rust
+#[test]
+fn t21a_element_hiding_applies_on_the_pages_own_load() {
+    let list = "||ads.example^\n@@||ads.example/ok^\n##.ad\nnews.example##.sponsored\n||scam.example^$document";
+    judge_hiding(list, &[(NEWS, ".ad", true), (NEWS, ".sponsored", true), (BLOG, ".ad", true), (BLOG, ".sponsored", false)]);
+}
+```
+
+### T21 parts B and C: the kinds of filter converted where WebKit can
+
+Each kind of filter that used to be skipped only because Brave skips it
+is converted where WebKit can run it (T21 part B, the audit's table; part
+C for `$redirect`): `$generichide`, `#@#`, entities, `$ping`,
+`$websocket`, `$other`, full regular expressions, `$important`,
+`$~document`, `$xmlhttprequest` as fetches only, `$match-case`, `$to=` and
+`$popup`. Each has a test of its own under "The kinds of filter", below;
+this one checks that none of them converts to nothing.
+
+```rust
+#[test]
+fn t21b_the_kinds_brave_skips_convert() {
+    for filter in [
+        "##.g\n@@||news.example^$generichide",
+        "##.ad\nnews.example#@#.ad",
+        "google.*##.ad",
+        "||ads.example^$ping",
+        "||ads.example^$websocket",
+        "||ads.example^$other",
+        "/banner[0-9]{2}\\.gif/",
+        "||ads.example^$important",
+        "||ads.example^$~document",
+        "||ads.example^$xhr",
+        "/AdX.txt$match-case",
+        "/ads/*$to=cdn.example",
+        "||ads.example^$popup",
+        "||x.example^$script,redirect=noopjs",
+    ] {
+        assert!(!has_no_rules(filter), "{filter} converts to nothing");
+    }
+}
+```
+
+## The kinds of filter
+
+One test per kind of filter in the two lists, each judging the rules by
+the loads they block or the pages they hide on, as the lists' syntax
+means them (Adblock Plus's "How to write filters"; uBlock Origin's static
+filter syntax for its own options). Where order matters (exceptions,
+`$important`, page blocks) the cases put the filters in both orders.
+
+### A plain address
+
+A filter with no anchors matches its text anywhere in the address, without
+regard to case, for every type but the page itself and pop-ups. This fails
+if it misses its text anywhere, matches without it, or is case sensitive.
+
+```rust
+#[test]
+fn kind_a_plain_address_matches_anywhere() {
+    judge(
+        "/banner/ad-",
+        &[
+            (from(NEWS, WkType::Image, "https://cdn.test/banner/ad-1.png"), true),
+            (from(NEWS, WkType::Script, "https://cdn.test/x/banner/ad-.js"), true),
+            (from(NEWS, WkType::Image, "https://cdn.test/BANNER/AD-1.png"), true),
+            (from(NEWS, WkType::Fetch, "https://cdn.test/x?u=/banner/ad-"), true),
+            (from(NEWS, WkType::Image, "https://cdn.test/banner/ad.png"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/banner-ad-1.png"), false),
+        ],
+    );
+    judge("&ad_type=", &[(from(NEWS, WkType::Script, "https://c.test/x?a=1&ad_type=2"), true), (from(NEWS, WkType::Script, "https://c.test/x?ad_type=2"), false)]);
+}
+```
+
+### `||host^`: a domain anchor
+
+`||` matches the start of a domain name, in any scheme, so the host and its
+subdomains; the `^` after it is a separator or the end, so a longer name
+(`ads.example.com`) isn't the host, nor is a name only containing it, nor
+the host written in another part of the address. This fails if a load of
+the host or a subdomain is missed, or a load of another host is blocked.
+
+```rust
+#[test]
+fn kind_a_domain_anchor_matches_the_host_and_its_subdomains() {
+    judge(
+        "||ads.example^",
+        &[
+            (from(NEWS, WkType::Script, "https://ads.example/a.js"), true),
+            (from(NEWS, WkType::Image, "http://ads.example/"), true),
+            (from(NEWS, WkType::Script, "https://cdn.ads.example/a.js"), true),
+            (from(NEWS, WkType::Script, "https://ads.example:8080/a.js"), true),
+            (from(NEWS, WkType::Socket, "wss://ads.example/socket"), true),
+            (from(NEWS, WkType::Frame, "https://ads.example/f.html"), true),
+            (from(NEWS, WkType::Script, "https://notads.example/a.js"), false),
+            (from(NEWS, WkType::Script, "https://ads.example.com/a.js"), false),
+            (from(NEWS, WkType::Script, "https://ads.examples/a.js"), false),
+            (from(NEWS, WkType::Script, "https://cdn.test/?u=https://ads.example/"), false),
+            (from(NEWS, WkType::Script, "https://cdn.test/ads.example/a.js"), false),
+        ],
+    );
+    judge(
+        "||ads.example/banner/",
+        &[
+            (from(NEWS, WkType::Image, "https://ads.example/banner/x.png"), true),
+            (from(NEWS, WkType::Image, "https://www.ads.example/banner/x.png"), true),
+            (from(NEWS, WkType::Image, "https://ads.example/x/banner/x.png"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads.example/banner/x.png"), false),
+        ],
+    );
+    judge("||bücher.example^", &[(from(NEWS, WkType::Image, "https://xn--bcher-kva.example/i.png"), true)]);
+    judge("||Ads.Example/Path^", &[(from(NEWS, WkType::Image, "https://ads.example/path/x"), true)]);
+}
+```
+
+### `|`: start and end anchors
+
+`|` at the start means the address starts there, and at the end that it
+ends there. This fails if an anchored filter matches in the middle of an
+address, or misses one that starts or ends with it.
+
+```rust
+#[test]
+fn kind_start_and_end_anchors() {
+    judge(
+        "|https://track.example/",
+        &[
+            (from(NEWS, WkType::Image, "https://track.example/p"), true),
+            (from(NEWS, WkType::Image, "http://track.example/p"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/?r=https://track.example/"), false),
+        ],
+    );
+    judge(
+        "/pixel.gif|",
+        &[(from(NEWS, WkType::Image, "https://cdn.test/a/pixel.gif"), true), (from(NEWS, WkType::Image, "https://cdn.test/pixel.gif?x=1"), false)],
+    );
+    judge(
+        "|http://ads.example/pixel|",
+        &[(from(NEWS, WkType::Image, "http://ads.example/pixel"), true), (from(NEWS, WkType::Image, "http://ads.example/pixel2"), false)],
+    );
+    judge("|http*://", &[(from(NEWS, WkType::Image, "https://x.test/"), true), (from(NEWS, WkType::Image, "http://x.test/"), true)]);
+    judge("|ws://", &[(from(NEWS, WkType::Socket, "ws://x.test/"), true), (from(NEWS, WkType::Image, "https://x.test/?ws://"), false)]);
+}
+```
+
+### `*`: a wildcard
+
+`*` matches any run of characters, none included; one at either end of a
+pattern changes nothing. This fails if the wildcard needs a character, or
+matches where the rest of the pattern doesn't.
+
+```rust
+#[test]
+fn kind_a_wildcard() {
+    judge(
+        "/ad-*.js",
+        &[
+            (from(NEWS, WkType::Script, "https://cdn.test/ad-123.js"), true),
+            (from(NEWS, WkType::Script, "https://cdn.test/ad-.js"), true),
+            (from(NEWS, WkType::Script, "https://cdn.test/ad-1/x.js"), true),
+            (from(NEWS, WkType::Script, "https://cdn.test/ad.js"), false),
+            (from(NEWS, WkType::Script, "https://cdn.test/adx-1.js"), false),
+        ],
+    );
+    judge("*/track/*", &[(from(NEWS, WkType::Image, "https://c.test/track/1"), true), (from(NEWS, WkType::Image, "https://c.test/trac/1"), false)]);
+}
+```
+
+### `^`: a separator
+
+A trailing `^` is a separator or the end of the address: anything but a
+letter, a digit or `_ - . %` (Adblock Plus). So `/ads^` matches `/ads/`,
+`/ads?` and an address ending in `/ads`, and not `/ads.js` or `/ads-1`.
+(A separator in the middle: D146, above.) This fails if a trailing
+separator matches a character that isn't one, or misses one, or the end.
+
+```rust
+#[test]
+fn kind_a_trailing_separator() {
+    judge(
+        "/ads^",
+        &[
+            (from(NEWS, WkType::Image, "https://cdn.test/ads/1.png"), true),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads?x=1"), true),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads"), true),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads:1"), true),
+            (from(NEWS, WkType::Image, "https://cdn.test/adsx"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads.js"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads-1"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads_1"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads%201"), false),
+            (from(NEWS, WkType::Image, "https://cdn.test/ads1"), false),
+        ],
+    );
+}
+```
+
+### A regular expression
+
+`/regex/` is a regular expression for the address, read without regard to
+case (Adblock Plus; uBlock Origin). WebKit's subset lacks `\d`, counted
+repeats and `|`, which can be rewritten; what can't be (lookaround, back
+references, word boundaries) WebKit can't run, and the filter is skipped.
+This fails if a rewritten expression matches an address its filter
+doesn't, misses one it does, loses the filter's type, or if one WebKit
+can't run converts.
+
+```rust
+#[test]
+fn kind_a_regular_expression() {
+    judge(
+        "/^https?:\\/\\/ad[0-9]{2}\\.example\\//$image",
+        &[
+            (from(NEWS, WkType::Image, "https://ad12.example/x.png"), true),
+            (from(NEWS, WkType::Image, "http://AD34.example/"), true),
+            (from(NEWS, WkType::Image, "https://ad1.example/x.png"), false),
+            (from(NEWS, WkType::Image, "https://ad123.example/x.png"), false),
+            (from(NEWS, WkType::Script, "https://ad12.example/x.js"), false),
+        ],
+    );
+    judge(
+        "/\\/(banner|promo)\\d+\\.gif/",
+        &[
+            (from(NEWS, WkType::Image, "https://c.test/banner12.gif"), true),
+            (from(NEWS, WkType::Image, "https://c.test/promo7.gif"), true),
+            (from(NEWS, WkType::Image, "https://c.test/bannerx.gif"), false),
+            (from(NEWS, WkType::Image, "https://c.test/other1.gif"), false),
+        ],
+    );
+    for filter in ["/a(?=b)/", "/(a)\\1/", "/a\\bb/", "/(https?:\\/\\/)104\\.154\\..{100,}/"] {
+        assert!(has_no_rules(filter), "{filter} converts");
+    }
+}
+```
+
+### `$` types
+
+A type option limits the filter to loads of that type (Adblock Plus;
+uBlock Origin's aliases `css`, `xhr`, `frame`, `beacon`). `$xmlhttprequest`
+is fetches and XHRs only, not beacons or WebSockets (the audit: WebKit's
+`fetch` is exact, where `raw` is wider). `$ping` is beacons and pings,
+`$other` other loads, `$websocket` WebSockets. `$subdocument` is frames,
+not the page itself. `$object` has no WebKit type (the audit's K: WebKit
+refuses `object`), so a filter for it alone is skipped and beside other
+types it is dropped. This fails if a typed filter blocks a load of another
+type, or misses one of its own.
+
+```rust
+#[test]
+fn kind_types() {
+    let ad = |kind: WkType, path: &str| from(NEWS, kind, &format!("https://ads.example/{path}"));
+    for (filter, yes, no) in [
+        ("||ads.example^$script", vec![WkType::Script], vec![WkType::Image, WkType::Fetch, WkType::Style, WkType::Frame, WkType::Page]),
+        ("||ads.example^$image", vec![WkType::Image], vec![WkType::Script, WkType::Media]),
+        ("||ads.example^$stylesheet", vec![WkType::Style], vec![WkType::Script, WkType::Font]),
+        ("||ads.example^$css", vec![WkType::Style], vec![WkType::Script]),
+        ("||ads.example^$font", vec![WkType::Font], vec![WkType::Style]),
+        ("||ads.example^$media", vec![WkType::Media], vec![WkType::Image]),
+        ("||ads.example^$xmlhttprequest", vec![WkType::Fetch], vec![WkType::Socket, WkType::Beacon, WkType::Ping, WkType::Script]),
+        ("||ads.example^$xhr", vec![WkType::Fetch], vec![WkType::Socket, WkType::Beacon]),
+        ("||ads.example^$websocket", vec![WkType::Socket], vec![WkType::Fetch, WkType::Script]),
+        ("||ads.example^$ping", vec![WkType::Ping, WkType::Beacon], vec![WkType::Fetch, WkType::Image, WkType::Socket]),
+        ("||ads.example^$beacon", vec![WkType::Ping, WkType::Beacon], vec![WkType::Fetch, WkType::Image]),
+        ("||ads.example^$other", vec![WkType::Other], vec![WkType::Image, WkType::Script, WkType::Fetch]),
+        ("||ads.example^$subdocument", vec![WkType::Frame], vec![WkType::Page, WkType::Script, WkType::Image]),
+        ("||ads.example^$frame", vec![WkType::Frame], vec![WkType::Page, WkType::Script]),
+        ("||ads.example^$script,image", vec![WkType::Script, WkType::Image], vec![WkType::Style, WkType::Frame]),
+        ("||ads.example^$object,image", vec![WkType::Image], vec![WkType::Script]),
+        ("||ads.example^$all", vec![WkType::Script, WkType::Image, WkType::Frame, WkType::Fetch, WkType::Style], vec![]),
+    ] {
+        let mut cases: Vec<(WkLoad, bool)> = yes.iter().map(|k| (ad(*k, "x"), true)).collect();
+        cases.extend(no.iter().map(|k| (if *k == WkType::Page { visit("https://ads.example/x") } else { ad(*k, "x") }, false)));
+        judge(filter, &cases);
+    }
+    assert!(has_no_rules("||ads.example^$object"));
+    assert!(has_no_rules("||ads.example^$object-subrequest"));
+}
+```
+
+### `$~type`: negated types
+
+A negated type means every type but it (Adblock Plus), frames included and
+the page itself not; beside a type it names, the filter is for the types
+named less the negated ones. `$~document` is every type but the page
+itself. This fails if a negated type's load is blocked, another type's is
+missed, or the page itself is blocked.
+
+```rust
+#[test]
+fn kind_negated_types() {
+    let ad = |kind: WkType| from(NEWS, kind, "https://ads.example/x");
+    judge(
+        "||ads.example^$~script",
+        &[
+            (ad(WkType::Script), false),
+            (ad(WkType::Image), true),
+            (ad(WkType::Style), true),
+            (ad(WkType::Fetch), true),
+            (ad(WkType::Frame), true),
+            (visit("https://ads.example/x"), false),
+        ],
+    );
+    judge("||ads.example^$~script,~image", &[(ad(WkType::Script), false), (ad(WkType::Image), false), (ad(WkType::Font), true)]);
+    judge("||ads.example^$image,~script", &[(ad(WkType::Image), true), (ad(WkType::Script), false), (ad(WkType::Style), false)]);
+    judge(
+        "||ads.example^$~document",
+        &[(ad(WkType::Script), true), (ad(WkType::Image), true), (ad(WkType::Frame), true), (ad(WkType::Svg), true), (visit("https://ads.example/x"), false)],
+    );
+    judge(
+        "||ads.example^$~ping",
+        &[(ad(WkType::Ping), false), (ad(WkType::Beacon), false), (ad(WkType::Script), true), (ad(WkType::Fetch), true)],
+    );
+}
+```
+
+### `$third-party` and `$first-party`
+
+`$third-party` (`$3p`) is for loads from another site than the page's, a
+site including its subdomains; `$~third-party`, `$first-party` and `$1p`
+for loads from the page's own site. This fails if either is judged by
+anything but the page's site.
+
+```rust
+#[test]
+fn kind_party() {
+    let third = [
+        (from(NEWS, WkType::Script, "https://ads.example/a.js"), true),
+        (from("https://ads.example/", WkType::Script, "https://ads.example/a.js"), false),
+        (from("https://www.ads.example/", WkType::Script, "https://cdn.ads.example/a.js"), false),
+    ];
+    for filter in ["||ads.example^$third-party", "||ads.example^$3p"] {
+        judge(filter, &third);
+    }
+    let first: Vec<(WkLoad, bool)> = third.iter().map(|(l, b)| (l.clone(), !b)).collect();
+    for filter in ["||ads.example^$~third-party", "||ads.example^$first-party", "||ads.example^$1p"] {
+        judge(filter, &first);
+    }
+}
+```
+
+### `$domain=` and `~domain`
+
+`$domain=` limits the filter to pages on the sites named and their
+subdomains, `~` names except them; an entity (`name.*`) is the name under
+any suffix (uBlock Origin). (Q46, above, covers pages that only name the
+site.) This fails if a page of a named site or a subdomain is missed, or
+another site's page is taken for it.
+
+```rust
+#[test]
+fn kind_domain() {
+    let script = |top: &str| from(top, WkType::Script, "https://ads.example/a.js");
+    judge(
+        "||ads.example^$domain=news.example|blog.test",
+        &[(script(NEWS), true), (script(BLOG), true), (script("https://www.blog.test/"), true), (script("https://other.test/"), false)],
+    );
+    judge(
+        "||ads.example^$domain=~news.example|~blog.test",
+        &[(script(NEWS), false), (script(BLOG), false), (script("https://other.test/"), true)],
+    );
+    judge(
+        "||ads.example^$domain=google.*",
+        &[
+            (script("https://google.com/"), true),
+            (script("https://www.google.co.uk/search"), true),
+            (script("https://googlex.com/"), false),
+            (script("https://xgoogle.com/"), false),
+        ],
+    );
+    judge("||ads.example^$domain=Bücher.example", &[(script("https://xn--bcher-kva.example/"), true), (script(NEWS), false)]);
+    judge("*$third-party,domain=news.example", &[(from(NEWS, WkType::Image, "https://any.test/i.png"), true), (from(BLOG, WkType::Image, "https://any.test/i.png"), false)]);
+}
+```
+
+### `$match-case`
+
+`$match-case` makes the pattern case sensitive; without it a pattern is
+not. This fails if a `$match-case` filter matches another case, or a plain
+one misses one.
+
+```rust
+#[test]
+fn kind_match_case() {
+    judge(
+        "/AdX.txt$match-case",
+        &[(from(NEWS, WkType::Fetch, "https://c.test/AdX.txt"), true), (from(NEWS, WkType::Fetch, "https://c.test/adx.txt"), false)],
+    );
+    judge("/AdX.txt", &[(from(NEWS, WkType::Fetch, "https://c.test/adx.txt"), true)]);
+    judge(
+        "/\\/[A-Z]+\\.gif/$match-case",
+        &[(from(NEWS, WkType::Image, "https://c.test/ABC.gif"), true), (from(NEWS, WkType::Image, "https://c.test/abc.gif"), false)],
+    );
+}
+```
+
+### `$important`
+
+`$important` blocks even where an exception would allow it (uBlock
+Origin); an exception marked `$important` is still an exception. WebKit's
+rules have no priority, only order. This fails if an exception, in either
+order, undoes an `$important` block.
+
+```rust
+#[test]
+fn kind_important() {
+    for list in ["@@||ads.example^\n||ads.example^$important", "||ads.example^$important\n@@||ads.example^", "||ads.example^$important\n@@||ads.example^$script"] {
+        judge(list, &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), true)]);
+    }
+    judge("@@||ads.example^$important\n||ads.example^", &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), false)]);
+    judge("||ads.example^$important,script\n@@||ads.example^", &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), true), (from(NEWS, WkType::Image, "https://ads.example/a.png"), false)]);
+}
+```
+
+### `$csp` and `$removeparam`
+
+`$csp=` adds a content security policy to a response, and `$removeparam=`
+takes a parameter off an address (uBlock Origin). Neither blocks. WebKit's
+`modify-headers` and query-transform `redirect` actions run only for lists
+granted active actions, which the browser can't grant (the audit's C1 and
+L1), so they are skipped: no rule. A `@@...$csp` exception turns off only
+the policy, so it mustn't undo a block. This fails if either blocks the
+request, or an exception of either unblocks one.
+
+```rust
+#[test]
+fn kind_csp_and_removeparam_are_skipped() {
+    for filter in ["||ads.example^$csp=script-src 'none'", "||ads.example^$removeparam=utm_source", "||ads.example^$csp"] {
+        assert!(has_no_rules(filter), "{filter} converts");
+        judge(filter, &[(visit("https://ads.example/?utm_source=x"), false), (from(NEWS, WkType::Script, "https://ads.example/a.js?utm_source=x"), false)]);
+    }
+    for exception in ["@@||ads.example^$csp", "@@||ads.example^$csp=script-src 'none'", "@@||ads.example^$removeparam"] {
+        judge(&format!("||ads.example^\n{exception}"), &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), true)]);
+    }
+}
+```
+
+### `$to=`
+
+`$to=` limits the filter to requests to the sites named and their
+subdomains (uBlock Origin). This fails if a request to another site is
+blocked, or one to the site or a subdomain is missed.
+
+```rust
+#[test]
+fn kind_to() {
+    judge(
+        "/ads/*$to=cdn.example",
+        &[
+            (from(NEWS, WkType::Image, "https://cdn.example/ads/x"), true),
+            (from(NEWS, WkType::Image, "https://a.cdn.example/x/ads/y"), true),
+            (from(NEWS, WkType::Image, "https://other.test/ads/x"), false),
+            (from(NEWS, WkType::Image, "https://cdn.example.other.test/ads/x"), false),
+            (from(NEWS, WkType::Image, "https://other.test/ads/?h=cdn.example"), false),
+        ],
+    );
+    judge(
+        "*$script,to=a.example|b.example",
+        &[
+            (from(NEWS, WkType::Script, "https://a.example/x.js"), true),
+            (from(NEWS, WkType::Script, "https://b.example/x.js"), true),
+            (from(NEWS, WkType::Script, "https://c.example/x.js"), false),
+            (from(NEWS, WkType::Image, "https://a.example/x.png"), false),
+        ],
+    );
+}
+```
+
+### `$method=`
+
+`$method=` limits a filter to requests of the methods named (uBlock
+Origin). WebKit can't run that: Safari 16.0 has no `request-method`, and
+WebKitGTK 2.52.6's matches the page's own method, not the request's (the
+audit's L3). `webkit_reads` refuses `request-method`. Whether the filter
+is skipped or kept for every method is open (see the questions in T24's
+report); this tests only that its rules are ones WebKit reads.
+
+```rust
+#[test]
+fn kind_method_writes_no_request_method() {
+    let _ = converted(&["||ads.example^$method=post", "||ads.example^$method=get|post", "||ads.example^$method=~get"]);
+}
+```
+
+### `@@` exceptions
+
+An exception undoes the blocks it matches, whatever their order in the
+list (Adblock Plus), and only for its own types and pages. This fails if a
+block it matches survives, or one it doesn't is undone.
+
+```rust
+#[test]
+fn kind_exceptions() {
+    for list in ["||ads.example^\n@@||ads.example/ok^", "@@||ads.example/ok^\n||ads.example^"] {
+        judge(
+            list,
+            &[(from(NEWS, WkType::Image, "https://ads.example/ok/1.png"), false), (from(NEWS, WkType::Image, "https://ads.example/x.png"), true)],
+        );
+    }
+    judge("||ads.example^\n@@||ads.example^$script", &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), false), (from(NEWS, WkType::Image, "https://ads.example/a.png"), true)]);
+    judge(
+        "||ads.example^\n@@||ads.example^$domain=news.example",
+        &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), false), (from(BLOG, WkType::Script, "https://ads.example/a.js"), true)],
+    );
+    judge(
+        "||ads.example^$third-party\n@@||ads.example^$third-party,script",
+        &[(from(NEWS, WkType::Script, "https://ads.example/a.js"), false), (from(NEWS, WkType::Image, "https://ads.example/a.png"), true)],
+    );
+}
+```
+
+### `@@...$document`: a page exception
+
+`@@||site^$document` turns off every filter on that site's pages, blocking
+and hiding (Adblock Plus): the loads its pages make aren't blocked, and
+nothing is hidden on them. This fails if an ad on one of its pages is
+blocked, or an ad hidden there, or the exception reaches other pages.
+
+```rust
+#[test]
+fn kind_a_page_exception() {
+    let list = "||ads.example^\n##.ad\nnews.example##.s\n@@||news.example^$document";
+    judge(
+        list,
+        &[
+            (visit(NEWS), false),
+            (from(NEWS, WkType::Script, "https://ads.example/a.js"), false),
+            (from("https://www.news.example/", WkType::Image, "https://ads.example/a.png"), false),
+            (from(BLOG, WkType::Script, "https://ads.example/a.js"), true),
+        ],
+    );
+    judge_hiding(list, &[(NEWS, ".ad", false), (NEWS, ".s", false), (BLOG, ".ad", true)]);
+}
+```
+
+### `$generichide` and `$elemhide`
+
+`@@||site^$generichide` (`$ghide`) turns off the generic hiding filters
+(those with no site as written) on the site's pages, and keeps its own;
+`@@||site^$elemhide` (`$ehide`) turns off all hiding there (Adblock Plus;
+uBlock Origin). Neither touches blocking (D163, above) nor other sites.
+This fails if the hiding they turn off is applied on the page's own load
+or a later one, or the hiding they keep isn't.
+
+```rust
+#[test]
+fn kind_generichide_and_elemhide() {
+    let hiding = "##.g\n~blog.test##.n\nnews.example##.s\n";
+    for exception in ["@@||news.example^$generichide", "@@||news.example^$ghide"] {
+        judge_hiding(
+            &format!("{hiding}{exception}"),
+            &[(NEWS, ".g", false), (NEWS, ".n", false), (NEWS, ".s", true), (BLOG, ".g", true), ("https://www.news.example/", ".g", false)],
+        );
+    }
+    for exception in ["@@||news.example^$elemhide", "@@||news.example^$ehide"] {
+        judge_hiding(&format!("{hiding}{exception}"), &[(NEWS, ".g", false), (NEWS, ".s", false), (BLOG, ".g", true)]);
+    }
+    assert!(has_no_rules("||news.example^$generichide"), "a $generichide that isn't an exception means nothing");
+}
+```
+
+### `##`: element hiding, generic and per site
+
+`##selector` hides on every page; `site##selector` on that site's pages and
+its subdomains'; `~site##selector` on every page but the site's (Adblock
+Plus). Several sites, several selectors and attribute selectors as
+written. This fails if any page here hides otherwise.
+
+```rust
+#[test]
+fn kind_element_hiding() {
+    judge_hiding("##.ad-banner", &[(NEWS, ".ad-banner", true), (BLOG, ".ad-banner", true)]);
+    judge_hiding("###ad-top", &[(NEWS, "#ad-top", true)]);
+    judge_hiding("##div[id^=\"ad-\"]", &[(NEWS, "div[id^=\"ad-\"]", true)]);
+    judge_hiding(
+        "news.example##.side",
+        &[(NEWS, ".side", true), ("https://www.news.example/", ".side", true), (BLOG, ".side", false), ("https://xnews.example/", ".side", false)],
+    );
+    judge_hiding("news.example,blog.test##.promo", &[(NEWS, ".promo", true), (BLOG, ".promo", true), ("https://other.test/", ".promo", false)]);
+    judge_hiding("~news.example##.sp", &[(NEWS, ".sp", false), ("https://www.news.example/", ".sp", false), (BLOG, ".sp", true)]);
+    judge_hiding("news.example##.ad,.ads", &[(NEWS, ".ad", true), (NEWS, ".ads", true), (BLOG, ".ad", false)]);
+    judge_hiding("bücher.example##.ad", &[("https://xn--bcher-kva.example/", ".ad", true), (NEWS, ".ad", false)]);
+    judge_hiding(
+        "google.*##.ad",
+        &[("https://google.com/", ".ad", true), ("https://www.google.co.uk/", ".ad", true), ("https://googlex.com/", ".ad", false)],
+    );
+}
+```
+
+### `#@#`: a hiding exception
+
+`site#@#selector` undoes, on the site's pages and its subdomains', the
+hiding of that selector (Adblock Plus), whatever the order of the filters;
+alone it hides nothing anywhere. This fails if the selector is hidden on
+an excepted page, isn't on another page a filter names, or an exception
+alone hides anything.
+
+```rust
+#[test]
+fn kind_a_hiding_exception() {
+    for list in ["##.ad\nnews.example#@#.ad", "news.example#@#.ad\n##.ad"] {
+        judge_hiding(list, &[(NEWS, ".ad", false), ("https://www.news.example/", ".ad", false), (BLOG, ".ad", true)]);
+    }
+    judge_hiding("news.example#@#.ad", &[(NEWS, ".ad", false), (BLOG, ".ad", false)]);
+    judge_hiding("blog.test##.ad\nnews.example#@#.ad", &[(BLOG, ".ad", true), (NEWS, ".ad", false)]);
+    judge_hiding("##.ad\nnews.example#@#.ads", &[(NEWS, ".ad", true)]);
+    judge_hiding(
+        "news.example##.ad\nwww.news.example#@#.ad",
+        &[(NEWS, ".ad", true), ("https://m.news.example/", ".ad", true), ("https://www.news.example/", ".ad", false)],
+    );
+}
+```
+
+### `#?#`, `#$#`, `+js` and the other cosmetic filters WebKit can't run
+
+WebKit's one page action is hiding with a CSS selector (`css-display-none`),
+so a cosmetic filter that is something else is skipped (D102 rejects
+blocking of our own, by scripts in pages): scriptlets (`##+js(...)`),
+Adblock Plus's snippets (`#$#`), AdGuard's CSS and script injection (`#$#`
+with a style, `#%#`), styles and removals (`:style()`, `:remove()`), and
+HTML filtering (`##^`). None of them may become a hiding of what it names,
+which would hide, on the page, something the filter doesn't hide. `#?#`
+with a selector WebKit's CSS reads (`:has()`) is element hiding as `##` is.
+This fails if any of the skipped ones hides anything, or the `#?#` one
+doesn't hide on its site.
+
+```rust
+#[test]
+fn kind_cosmetic_filters_webkit_cant_run() {
+    for filter in [
+        "news.example##+js(set-constant, ads, false)",
+        "##+js(nobab)",
+        "news.example#$#abort-on-property-read adsShown",
+        "news.example#$#.ad { display: none !important; }",
+        "news.example#%#window.ads = false;",
+        "news.example##.ad:style(display: none)",
+        "news.example##.ad:remove()",
+        "news.example##^script:has-text(ad)",
+    ] {
+        assert!(has_no_rules(filter), "{filter} converts: {:?}", converted(&[filter]).hiding);
+    }
+    judge_hiding("news.example#?#.ad:has(.sponsor)", &[(NEWS, ".ad:has(.sponsor)", true), (BLOG, ".ad:has(.sponsor)", false)]);
+}
+```
+
+## Every kind, together
+
+All the filters above as one list (the browser converts the two lists as
+one), so that what one filter's rules do to another's is judged too: each
+filter still blocks or hides as alone. `converted` checks every rule is
+one WebKit reads. This fails if any rule of the whole isn't, or if a load
+from the cases below is judged otherwise among the others.
+
+```rust
+#[test]
+fn every_kind_together_converts_to_rules_webkit_reads() {
+    let list = [
+        "/banner/ad-", "||ads.example^$script", "|https://track.example/", "/pixel.gif|", "/ad-*.js", "/ads^",
+        "/^https?:\\/\\/ad[0-9]{2}\\.example\\//$image", "||t.example^$~script", "||p.example^$third-party", "||d.example^$domain=news.example",
+        "/AdX.txt$match-case", "||scam.example^$document", "||pop.example^$popup", "##.g", "@@||safe.example^$generichide",
+        "@@||naked.example^$elemhide", "||imp.example^$important", "@@||imp.example^", "||bad.example^", "||bad.example^$badfilter",
+        "||r.example^$script,redirect=noopjs", "||c.example^$csp=default-src 'none'", "||q.example^$removeparam=utm", "/tt/*$to=cdn.example",
+        "||m.example^$method=post", "@@||ads.example/ok^", "news.example##.s", "news.example#@#.g", "news.example#?#.h:has(.x)",
+        "news.example##+js(nobab)", "news.example#$#log 1", "||e.example^$ping", "||w.example^$websocket", "||o.example^$other",
+        "||x.example^$xhr", "||doc.example^$~document", "google.*##.ent", "##.a\u{0}b", "||u.example^$domain=a^b.com", "^$media",
+    ]
+    .join("\n");
+    judge(
+        &list,
+        &[
+            (from(BLOG, WkType::Script, "https://ads.example/a.js"), true),
+            (from(BLOG, WkType::Script, "https://ads.example/ok/a.js"), false),
+            (from(BLOG, WkType::Image, "https://imp.example/a.png"), true),
+            (visit("https://scam.example/"), true),
+            (popup(BLOG, "https://pop.example/"), true),
+            (visit("https://pop.example/"), false),
+            (from(BLOG, WkType::Script, "https://bad.example/a.js"), false),
+            (from(BLOG, WkType::Script, "https://r.example/a.js"), true),
+            (from(BLOG, WkType::Script, "https://c.example/a.js"), false),
+            (from(NEWS, WkType::Script, "https://d.example/a.js"), true),
+            (from(BLOG, WkType::Script, "https://d.example/a.js"), false),
+            (from(BLOG, WkType::Media, "https://any.test/v.mp4"), true),
+            (from(BLOG, WkType::Script, "https://u.example/a.js"), false),
+            (visit(NEWS), false),
+            (visit(BLOG), false),
+        ],
+    );
+    judge_hiding(
+        &list,
+        &[
+            (NEWS, ".g", false),
+            (NEWS, ".s", true),
+            (BLOG, ".g", true),
+            ("https://safe.example/", ".g", false),
+            ("https://naked.example/", ".g", false),
+            ("https://google.de/", ".ent", true),
+            (NEWS, ".h:has(.x)", true),
+        ],
+    );
+}
+```
