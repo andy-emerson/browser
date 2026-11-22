@@ -124,12 +124,18 @@
   }
   // In the top-level page this one record is also where the pointer's
   // anchor comes from, so a new element under the pointer chooses the
-  // anchor again (below).
+  // anchor again (below). New as the anchor sees it: inside an open shadow
+  // root (`inside`, below), since an event's target, here outside the
+  // component, is the component itself wherever in it the pointer is
+  // (the engine retargets it), so a move from the component's margin onto
+  // its own button would otherwise choose nothing again.
+  let deep = null;
   const take = (el) => {
-    const was = under;
+    const was = deep;
     under = el;
+    deep = el instanceof Element ? inside(el) : el;
     links = linksOf(el);
-    if (topLevel && el !== was) remember();
+    if (topLevel && deep !== was) remember();
     check();
   };
   const frameElement = (el) => el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement

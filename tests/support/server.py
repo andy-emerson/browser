@@ -1205,7 +1205,7 @@ on(document, 'DOMContentLoaded', () => {
     margin: '<div id="b" style="width: 10px"></div>',
     area: '<img id="b" alt="" usemap="#ubmap" src="' + gif + '"><map name="ubmap">'
       + '<area href="NAV" shape="rect" coords="0,0,4000,120" alt="area"></map>',
-    shadow: '<div id="b"></div>',
+    shadow: '<div id="b"></div>', 'shadow-edge': '<div id="b"></div>',
     slot: '<div id="b"><span id="bt" style="display: block; width: 100%; height: 120px">slotted text</span></div>',
     main: '<main id="b" role="main">main text</main>',
     tabneg: '<div id="b" tabindex="-1">tabindex -1</div>',
@@ -1224,6 +1224,15 @@ on(document, 'DOMContentLoaded', () => {
     btn().replaceWith(t.content);
     if (kind === 'shadow') {
       btn().attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
+        + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
+    }
+    // shadow-edge: the button begins at clientX edge=<x>, the host's
+    // padding before it, so the pointer comes onto the host first and then
+    // onto the button, each move's target (outside the component) the host.
+    if (kind === 'shadow-edge') {
+      const host = btn();
+      host.style.paddingLeft = (Number(q.get('edge')) - F.gbcr.call(host).left) + 'px';
+      host.attachShadow({ mode: 'open' }).innerHTML = '<style>button { display: block; width: 100%; height: 120px; '
         + 'margin: 0; border: 0; padding: 0; }</style><button>in a shadow root</button>';
     }
     if (kind === 'slot') {

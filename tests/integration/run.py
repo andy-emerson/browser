@@ -14625,7 +14625,8 @@ def scenario_own_anchoring():
        links, a[href] and area[href]; buttons and fields; labels and
        summary; each interactive ARIA role, and a row with a tabindex;
        tabindex 0 or more; an onclick attribute; video and audio with
-       controls), and a button inside an open shadow root, is held under
+       controls), and a button inside an open shadow root (also reached from the
+       component's padding), is held under
        the pointer; a p, an a without href, a main with role=main, a div
        with role=region or tabindex=-1, a row without a tabindex, the
        content of a details, media without controls, and a div whose own
@@ -14796,6 +14797,14 @@ def scenario_own_anchoring():
             ("in-tabneg", "a div with tabindex=-1 inside a div with role=button (the div is held)", True)]:
         anchored(f"clickable: {what}, insert above it", anchor_run("ask-insert", click=click, extra=f"&kind={kind}"),
                  click=click)
+    # The Mac session of 2026-11-22 (step 196): a button inside an open
+    # shadow root, reached from the component's own padding. The first
+    # move is on the host's padding, the second on the button; outside
+    # the component both moves' target is the host, so the anchor must be
+    # chosen again by what is under the pointer inside the component.
+    anchored("clickable: a button inside an open shadow root, the pointer coming onto it from the component's "
+             "padding, insert above it",
+             anchor_run("ask-insert", extra=f"&kind=shadow-edge&edge={ANCHOR_POINT[0]}"))
     for kind, what in (("p", "a paragraph"), ("aname", "an a without href"), ("main", "a main with role=main"),
                        ("role-region", "a div with role=region"), ("tabneg", "a div with tabindex=-1"),
                        ("role-row", "a div with role=row and no tabindex"),

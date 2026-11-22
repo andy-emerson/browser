@@ -1122,7 +1122,16 @@ it only as an experimental feature, off by default; WKWebView doesn't).
   the component, and walks out through the slot the page's own content
   is shown in, so the page's text slotted into a component's button is
   the button (a closed one can't be looked into, and a change inside a
-  shadow root isn't heard, only changes around the component). Inside a
+  shadow root isn't heard, only changes around the component). The
+  pointer coming onto another element is what chooses the anchor again,
+  and that too is looked for inside open shadow roots: the engine gives
+  the script's listeners, outside the component, the component itself as
+  the target of every move in it, so the pointer coming onto the
+  component's button from its margin or padding was no change to the
+  script, which held what it had chosen on the margin, nothing (M5's Mac
+  session of 2026-11-22, the manual check's step 196; not the Mac's own:
+  Linux's test came straight onto the button, and now comes from the
+  component's padding too). Inside a
   scrolling panel the thing stays still whichever changed: content
   changing above it inside the panel scrolls the panel, and content
   changing above the panel scrolls the page (D132; which boxes count,
