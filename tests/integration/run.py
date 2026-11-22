@@ -10,7 +10,7 @@ tests/support/setup-linux.sh.
 Usage: tests/integration/run.py [scenario ...]   (default: all)
 Exits non-zero if any check fails. Screenshots and crash logs go to the
 run's own artifacts folder, which the run prints: kept (moved to
-/tmp/ub-artifacts/<run>) if a check failed, removed if all passed. Set
+/tmp/mako-artifacts/<run>) if a check failed, removed if all passed. Set
 $MAKO_ARTIFACTS to choose the folder; it is then always kept. Callers need no lock: run it as it is, as many
 times at once as wanted, alongside builds and `cargo test`.
 
@@ -18306,7 +18306,7 @@ def keep_artifacts(keep):
     if "MAKO_ARTIFACTS" in os.environ:
         return ART
     if keep and ART.exists():
-        dest = Path("/tmp/ub-artifacts") / WORK.name
+        dest = Path("/tmp/mako-artifacts") / WORK.name
         dest.parent.mkdir(exist_ok=True)
         shutil.move(ART, dest)
         return dest
