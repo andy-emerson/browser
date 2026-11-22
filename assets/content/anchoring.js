@@ -14,6 +14,31 @@
   'use strict';
   const topLevel = window.top === window;
 
+  // The trace (a test-hooks build on macOS only, for M5's F9): the
+  // browser registers a message handler, untitledTrace, in this script's
+  // world only, and logs what it is sent (anchoring-trace). Where there is
+  // none (every other build, and Linux), nothing is traced, and each place
+  // that traces builds nothing for it (it asks `tracing` first).
+  const traceTo = (() => {
+    try {
+      return window.webkit.messageHandlers.untitledTrace || null;
+    } catch (e) {
+      // No handlers in this world.
+      return null;
+    }
+  })();
+  const tracing = traceTo !== null && topLevel;
+  const trace = (what) => {
+    try {
+      traceTo.postMessage(JSON.stringify(what));
+    } catch (e) {
+      // The handler went with its page.
+    }
+  };
+  const desc = (n) => (n === null || n === undefined ? null : n instanceof Element
+    ? n.localName + (n.id ? '#' + n.id : '') + (n.getRootNode() instanceof ShadowRoot ? ' (in a shadow root)' : '')
+    : String(n));
+
   // Every listener is in the capture phase, on the window (one on the
   // document), so it runs before any listener of the page's. Each acts
   // only on the engine's own events (trusted), never on one the page made
@@ -56,6 +81,7 @@
   const me = {};
   const again = window.untitledAnchoring !== undefined;
   window.untitledAnchoring = me;
+  if (tracing) trace({ t: 'start', again, href: location.href });
   let away = !topLevel || again;
   // Whether the pointer is over this document itself (not off it, nor in
   // a frame of it): what the guard at the widget is told about.
@@ -124,12 +150,24 @@
   }
   // In the top-level page this one record is also where the pointer's
   // anchor comes from, so a new element under the pointer chooses the
-  // anchor again (below).
-  const take = (el) => {
-    const was = under;
+  // anchor again (below). New as the anchor sees it: inside an open shadow
+  // root (`inside`, below), since an event's target, here outside the
+  // component, is the component itself wherever in it the pointer is
+  // (the engine retargets it), so a move from the component's margin onto
+  // its own button would otherwise choose nothing again. Only a target
+  // with an open shadow root (a component) is looked into, so a move
+  // anywhere else makes no hit test.
+  let deep = null;
+  const take = (el, why) => {
+    const was = deep;
     under = el;
+    deep = el instanceof Element ? inside(el) : el;
     links = linksOf(el);
-    if (topLevel && el !== was) remember();
+    if (tracing) {
+      trace({ t: 'take', why, target: desc(el), deep: desc(deep), was: desc(was), chooses: deep !== was,
+        shadow: el instanceof Element && el.shadowRoot !== null, hits: insideHits.map(desc), cx, cy, sy: window.scrollY });
+    }
+    if (topLevel && deep !== was) remember();
     check();
   };
   const frameElement = (el) => el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement
@@ -153,7 +191,7 @@
   let reached = false;
   let scrolling = false;
   const retake = () => {
-    if (sx !== null && !away) take(document.elementFromPoint(cx, cy));
+    if (sx !== null && !away) take(document.elementFromPoint(cx, cy), 'retake');
   };
   const settle = () => {
     if (!scrolling) turn = false;
@@ -173,7 +211,8 @@
     // whatever it told it last: a 1 sent before this copy saw the move may
     // reach the browser after the move.
     sent = placeOnly ? false : null;
-    if (!placeOnly) take(e.target);
+    if (!placeOnly) take(e.target, e.type);
+    else if (tracing) trace({ t: 'place-only', why: e.type, target: desc(e.target), cx, cy });
   };
   listen('mouseover', learn);
   listen('mousemove', learn);
@@ -182,7 +221,7 @@
     if (e.relatedTarget) return;
     away = true;
     here = false;
-    take(null);
+    take(null, 'mouseout');
   });
   // Whether a turn (dx, dy) can scroll anything: an element from `from`
   // out that scrolls on that axis (overflow-x for a sideways turn,
@@ -333,7 +372,7 @@
     scrolling = false;
     keying = false;
     pressed = false;
-    take(null);
+    take(null, 'rewrite');
     if (here) tell(true);
   });
   rewrites.observe(document, { childList: true });
@@ -406,9 +445,14 @@
   // (the page's MutationObserver doesn't reach into one), so what is held
   // is held against changes in the page around the component and changes
   // of the size of what holds it.
+  // What the last look inside found at each shadow root, kept only for
+  // the trace.
+  let insideHits = [];
   const inside = (el) => {
+    if (tracing) insideHits = [];
     for (let root = el.shadowRoot; root && sx !== null && !away; root = el.shadowRoot) {
       const hit = root.elementFromPoint(cx, cy);
+      if (tracing) insideHits.push(hit);
       if (!hit || hit === el || hit.getRootNode() !== root) break;
       el = hit;
     }
@@ -659,6 +703,10 @@
     anchor = places.length > 0
       ? { el: a, reading: !el, places: places.map((box) => [box, offset(box, a), box && box.getBoundingClientRect().height]) }
       : null;
+    if (tracing) {
+      trace({ t: 'remember', under: desc(under), pointed: desc(el), read: desc(read), anchor: desc(anchor && anchor.el),
+        holders: places.map((b) => (b === null ? 'page' : desc(b))), cx, cy, sy: window.scrollY });
+    }
     watch();
   }
   // The spec's suppression of the reading anchor's adjustment, narrowed
@@ -704,6 +752,10 @@
   // A copy whose document was rewritten, and run afresh by the engine,
   // stops for good.
   function keep(records) {
+    if (tracing && records.length > 0) {
+      trace({ t: 'change', records: records.length, anchor: desc(anchor && anchor.el), reading: anchor && anchor.reading,
+        connected: anchor !== null && anchor.el.isConnected, sy: window.scrollY });
+    }
     if (window.untitledAnchoring !== me) {
       sizes.disconnect();
       changes.disconnect();
@@ -721,8 +773,13 @@
         if (box && !box.isConnected) break;
         if (box === null && anchor.reading && !(window.scrollY > 0)) break;
         const moved = offset(box, anchor.el) - was;
+        if (tracing && moved !== 0) {
+          trace({ t: 'adjust', anchor: desc(anchor.el), reading: anchor.reading, box: box === null ? 'page' : desc(box),
+            moved, records: records.length, sy: window.scrollY });
+        }
         if (moved === 0 || (box && !anchor.reading && box.getBoundingClientRect().height !== height)) continue;
         (box || window).scrollBy({ top: moved, left: 0, behavior: 'instant' });
+        if (tracing) trace({ t: 'scrolled', by: moved, sy: window.scrollY });
         break;
       }
     }
@@ -733,7 +790,10 @@
     // Any scroll, the page's or an element's, the user's or the page's
     // own: choose and measure again, so no scroll is undone by the next
     // change (the spec's anchor is chosen afresh after a scroll too).
-    listen('scroll', remember);
+    listen('scroll', () => {
+      if (tracing) trace({ t: 'scroll', sy: window.scrollY });
+      remember();
+    });
     // The page's load. The engine sends the event of a scroll only at its
     // next frame, and a page that scrolls itself as it loads and then
     // changes may do both before that frame. So once the page's own
