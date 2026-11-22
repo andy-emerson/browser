@@ -280,8 +280,60 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
             &world,
         );
         view.manager().addUserScript(&script);
+        #[cfg(feature = "test-hooks")]
+        trace_anchoring(&view.manager(), &world, mtm);
     }
     Ok(())
+}
+```
+
+In a test-hooks build the script's decisions are logged, for M5's F9 (a
+button in a web component not held on a Mac, which Linux holds): the
+controller gets a script message handler of ours, `AnchoringTrace`,
+under the name `untitledTrace` in the script's world and
+`untitledTracePage` in the page's (`pageWorld`), and logs each message
+as `anchoring-trace`, its JSON as sent. The script traces only when it
+finds one of the two, and says which (`"world"` in its `start` line), so
+the log shows the world it runs in: a page could send to the page
+world's, which is why only a test-hooks build has it. The handler holds
+nothing, so the controller holding it keeps no view alive. A new page's
+view shares its opener's controller, and so its handler (adding it twice
+would raise). Each controller given the handlers logs
+`anchoring-trace-ready` once. What each line holds is in
+`assets/content/anchoring.js` ("The trace").
+
+```rust
+#[cfg(feature = "test-hooks")]
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledAnchoringTrace"]
+    struct AnchoringTrace;
+
+    impl AnchoringTrace {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn received(&self, _controller: &AnyObject, message: &AnyObject) {
+            let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
+            let text = body.and_then(|b| b.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
+            let trace: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+            crate::testlog::event!("anchoring-trace", trace);
+        }
+    }
+);
+
+#[cfg(feature = "test-hooks")]
+fn trace_anchoring(
+    controller: &objc2_web_kit::WKUserContentController,
+    world: &objc2_web_kit::WKContentWorld,
+    mtm: MainThreadMarker,
+) {
+    let page = unsafe { objc2_web_kit::WKContentWorld::pageWorld(mtm) };
+    for (in_world, name) in [(world, "untitledTrace"), (&*page, "untitledTracePage")] {
+        let handler: Retained<AnchoringTrace> = unsafe { msg_send![AnchoringTrace::alloc(), init] };
+        let _: () = unsafe {
+            msg_send![controller, addScriptMessageHandler: &*handler, contentWorld: in_world, name: &*NSString::from_str(name)]
+        };
+    }
+    crate::testlog::event!("anchoring-trace-ready", { "controller": controller as *const _ as usize });
 }
 ```
 
@@ -569,6 +621,128 @@ fn watch_freed(view: &WebView) {
         );
     }
     crate::testlog::event!("view-built", { "view": id });
+    report_kept();
+}
+```
+
+`DropProbe` is the second half of that probe, for the Mac run after the
+first fix of F8 still logged no `view-freed` (M5's Mac session of
+2026-11-22). `main.rs` makes one for a page's view just before it drops
+the page (`Browser::stop`), with weak references to the view, wry's
+navigation and UI delegates and the view's front piece, and the page's
+navigator, which only `main.rs` and the closures it gave wry hold; and
+calls `dropped` just after. That logs `view-dropped`, with what is still
+alive at that moment, read through the weak references:
+
+- `alive`: the web view. If false, it was freed as the page was dropped.
+- `retain_count`: the view's own count (`retainCount`), less the probe's
+  own reference while it reads it: how many references hold it. An
+  autoreleased reference counts in it until its pool drains.
+- `class`: the view's class; `NSKVONotifying_…` once a KVO observer has
+  been added. `observed`: whether any KVO observer is still registered
+  on it (`observationInfo` not null). Ours and wry's are all removed when
+  the page and wry's `WebView` go, so true names a KVO observer left
+  behind.
+- `in_window`: whether it still has a superview, and a window.
+- `wry_navigation`, `wry_ui`, `front`: whether wry's two delegates and
+  the front piece are alive, with their retain counts. Only wry's
+  `WebView` holds wry's delegates, so alive means wry's `WebView` wasn't
+  dropped, or something else holds them.
+- `navigator_holders`: the navigator's strong count, from `main.rs`. Its
+  holders, once the page is gone, are the closures `main.rs` gave the
+  view: wry's navigation and page-load handlers (held by wry's navigation
+  delegate) and the drag-and-drop handler (held by the view itself). So 0
+  means all of those went; 1 the view alone is left (its drag handler);
+  more, wry's navigation delegate is alive too.
+
+Each probe is kept after that while its view lives, and every later
+`view-built` and `view-dropped` logs a `view-kept` line for each view
+dropped and still alive, with the same fields, so the log shows whether
+it goes later (an autorelease pool, a pending callback) or never.
+Nothing is logged in a build without test hooks, where none of this
+exists.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub struct DropProbe {
+    id: usize,
+    view: objc2::rc::Weak<WKWebView>,
+    navigation: Option<objc2::rc::Weak<AnyObject>>,
+    ui: Option<objc2::rc::Weak<AnyObject>>,
+    front: Option<objc2::rc::Weak<FrontDelegate>>,
+    entry: String,
+    navigator: std::rc::Weak<RefCell<untitled::ui::ViewNavigator>>,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static KEPT: RefCell<Vec<DropProbe>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(feature = "test-hooks")]
+impl DropProbe {
+    pub fn new(view: &WebView, entry: &str, navigator: &Rc<RefCell<untitled::ui::ViewNavigator>>) -> DropProbe {
+        let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+        let front = front_of(&webview);
+        DropProbe {
+            id: Retained::as_ptr(&webview) as usize,
+            view: objc2::rc::Weak::from_retained(&webview),
+            navigation: front.as_ref().map(|f| f.ivars().navigation.clone()),
+            ui: front.as_ref().and_then(|f| f.ivars().ui.clone()),
+            front: front.as_ref().map(objc2::rc::Weak::from_retained),
+            entry: entry.to_string(),
+            navigator: Rc::downgrade(navigator),
+        }
+    }
+
+    pub fn dropped(self) {
+        self.log("view-dropped");
+        report_kept();
+        if self.view.load().is_some() {
+            KEPT.with(|k| k.borrow_mut().push(self));
+        }
+    }
+
+    fn log(&self, event: &'static str) {
+        fn count<T: objc2::Message>(object: &Retained<T>) -> usize {
+            let n: usize = unsafe { msg_send![&**object, retainCount] };
+            n.saturating_sub(1)
+        }
+        let wry_navigation = self.navigation.as_ref().and_then(|w| w.load()).map(|o| count(&o));
+        let wry_ui = self.ui.as_ref().and_then(|w| w.load()).map(|o| count(&o));
+        let front = self.front.as_ref().and_then(|w| w.load()).map(|o| count(&o));
+        let navigator_holders = self.navigator.strong_count();
+        let Some(view) = self.view.load() else {
+            crate::testlog::event!(event, {
+                "view": self.id, "entry": self.entry, "alive": false, "wry_navigation": wry_navigation,
+                "wry_ui": wry_ui, "front": front, "navigator_holders": navigator_holders
+            });
+            return;
+        };
+        let retain_count = count(&view);
+        let class = unsafe { std::ffi::CStr::from_ptr(objc2::ffi::object_getClassName(Retained::as_ptr(&view).cast())) };
+        let observed: *mut c_void = unsafe { msg_send![&*view, observationInfo] };
+        let superview = unsafe { view.superview() }.is_some();
+        let window = view.window().is_some();
+        let loading = unsafe { view.isLoading() };
+        crate::testlog::event!(event, {
+            "view": self.id, "entry": self.entry, "alive": true, "retain_count": retain_count,
+            "class": class.to_string_lossy(), "observed": !observed.is_null(),
+            "in_window": { "superview": superview, "window": window }, "loading": loading,
+            "wry_navigation": wry_navigation, "wry_ui": wry_ui, "front": front,
+            "navigator_holders": navigator_holders
+        });
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+fn report_kept() {
+    KEPT.with(|k| {
+        k.borrow_mut().retain(|p| {
+            p.log("view-kept");
+            p.view.load().is_some()
+        })
+    });
 }
 ```
 

@@ -1487,6 +1487,8 @@ that is the window the page made full screen (on macOS it may be one the
 user chose, B30). The tests are told of each page or terminal stopped
 (`entry-stopped`). A launcher's view is dropped without that: it runs
 nothing, and its page goes on as what the user chose or typed there (D118).
+In a test-hooks build a page's view is probed as it is dropped
+(`wrapper::DropProbe`; on macOS it logs `view-dropped`, for M5's F8).
 
 ```rust
 impl Browser {
@@ -1519,8 +1521,17 @@ impl Browser {
 
     fn stop(&mut self, id: &str) {
         self.maker.governing.borrow_mut().remove(id);
+        #[cfg(feature = "test-hooks")]
+        let probe = match self.running.get(id) {
+            Some(Running::Page(p)) => Some(wrapper::DropProbe::new(&p.view, id, &p.nav)),
+            _ => None,
+        };
         if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Some(probe) = probe {
+            probe.dropped();
         }
         if self.full_screen.as_deref() == Some(id) {
             self.full_screen = None;

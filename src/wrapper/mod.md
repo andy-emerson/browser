@@ -83,8 +83,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
-`mock_capture`, and
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
+`mock_capture` and `DropProbe` (with its `new` and `dropped`), and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
 (with its `MenuBar`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the

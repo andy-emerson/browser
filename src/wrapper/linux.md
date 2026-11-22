@@ -3437,6 +3437,29 @@ pub fn mock_capture(view: &WebView) {
 }
 ```
 
+## Freed views
+
+`DropProbe` is macOS's probe of whether a dropped page's view is freed
+(`macos.md`, "Taking drops on the launcher and the bar", after
+`watch_freed`). On Linux the trust flip's page ends with its web process
+(`end_page`, measured by `trust-switch-loads`), and nothing is probed:
+`dropped` logs nothing. It exists, as `mock_capture` does, only in a
+test-hooks build.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub struct DropProbe;
+
+#[cfg(feature = "test-hooks")]
+impl DropProbe {
+    pub fn new(_view: &WebView, _entry: &str, _navigator: &Rc<RefCell<untitled::ui::ViewNavigator>>) -> DropProbe {
+        DropProbe
+    }
+
+    pub fn dropped(self) {}
+}
+```
+
 ## Termination signals
 
 When the operating system asks the browser to end, with SIGTERM, SIGINT or
