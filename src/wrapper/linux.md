@@ -3063,7 +3063,12 @@ lays out a wrapped label's whole text again for each size it is asked
 (as wide as it can be, as narrow, and at the width given), which for a
 page's 1 MB alert kept the browser busy for minutes (WebKit's own box,
 a label too, the same: M5 Q20's review, round 2), where a text view lays
-out each line once, at the width it has. The view can't take the
+out each line once, at the width it has. A line's layout still grows
+faster than the line, so the words go in broken into lines of at most
+`ui::DIALOG_LINE_MAX` characters, between grapheme clusters
+(`ui::dialog_lines`). This is the only place a page's words go into a
+text view (a message, a leave question's, a sign-in's realm); a prompt's
+default text goes into its field, one line, and is not broken. The view can't take the
 keyboard, so Tab stays among the fields. A text view finds its height as
 it lays its lines out, after it is shown, so each time the area's height
 changes (its adjustment's `upper`) the box is fitted again, once GTK is
@@ -3081,7 +3086,7 @@ fn words_area(me: &Rc<Dialogs>, text: &str) -> gtk::ScrolledWindow {
     words.set_can_focus(false);
     words.set_wrap_mode(gtk::WrapMode::WordChar);
     if let Some(buffer) = words.buffer() {
-        buffer.set_text(text);
+        buffer.set_text(&crate::ui::dialog_lines(text));
     }
     area.add(&words);
     let seen = Cell::new(-1.0);

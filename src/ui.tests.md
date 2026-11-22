@@ -4903,3 +4903,131 @@ fn a_dialog_shows_at_most_its_cap_of_a_pages_words() {
     }
 }
 ```
+
+## A dialog's lines
+
+`dialog_lines` breaks the page's words into lines of at most
+`DIALOG_LINE_MAX` characters, so that no stretch without a line break is
+longer (M5's dialog-text ruling). `pieces` is what it should give: the
+pieces joined by line breaks.
+
+```rust
+fn pieces(parts: &[String]) -> String {
+    parts.join("\n")
+}
+```
+
+A stretch longer than the line is broken into lines of the line's length,
+and the last line holds what is left; prose is broken the same way, at
+the line's length, spaces or not. This fails if a long stretch is left
+whole, or broken anywhere else.
+
+```rust
+#[test]
+fn a_dialogs_stretch_longer_than_its_line_is_broken_into_lines() {
+    let n = DIALOG_LINE_MAX;
+    let a = |k: usize| "a".repeat(k);
+    assert_eq!(dialog_lines(&a(n + 1)), pieces(&[a(n), a(1)]));
+    assert_eq!(dialog_lines(&a(2 * n + 5)), pieces(&[a(n), a(n), a(5)]));
+    let prose = "ab ".repeat(n);
+    let chars: Vec<char> = prose.chars().collect();
+    let expected: Vec<String> = chars.chunks(n).map(|c| c.iter().collect()).collect();
+    assert_eq!(dialog_lines(&prose), pieces(&expected));
+    let huge = a(10 * n + 3);
+    let shown = dialog_lines(&huge);
+    assert_eq!(shown.lines().count(), 11);
+    assert!(shown.lines().all(|l| l.chars().count() <= n));
+}
+```
+
+Text with no stretch longer than the line is given back as it is, and so
+are its own line breaks: each of the four that end a line in a text view
+(`\n`, `\r`, `\r\n` and the paragraph separator, U+2029) starts the count
+again. The line separator, U+2028, doesn't: GTK keeps it inside its line.
+This fails if short text is changed, a break of the page's own is moved
+or doubled, or a break doesn't start the count again.
+
+```rust
+#[test]
+fn a_dialogs_short_stretches_and_own_line_breaks_are_left_as_they_are() {
+    let n = DIALOG_LINE_MAX;
+    let a = "a".repeat(n);
+    for text in ["", "Leave this page?", "one\ntwo\n\nthree\n", &a] {
+        assert_eq!(dialog_lines(text), text);
+    }
+    for sep in ["\n", "\r", "\r\n", "\u{2029}", "\n\n"] {
+        let text = format!("{a}{sep}{a}{sep}{a}");
+        assert_eq!(dialog_lines(&text), text, "{sep:?}");
+    }
+    let text = format!("{a}\u{2028}b");
+    assert_eq!(dialog_lines(&text), format!("{a}\n\u{2028}b"));
+}
+```
+
+A line is broken only between grapheme clusters (what a reader sees as
+one character), never inside one: a letter and its combining marks, an
+emoji and its skin tone, a family joined by zero-width joiners, a flag's
+two letters, a Hangul syllable in jamo, and a conjunct in Devanagari each
+stay on one line, which ends before the cluster instead. Only a cluster
+longer than the whole line, where no break between clusters is left, is
+broken inside, at the line's length. Each case puts the cluster across
+the line's end. This fails if a break parts any of them, if a line ends
+earlier than the last break between clusters, or if a cluster longer
+than the line is left whole.
+
+```rust
+#[test]
+fn a_dialogs_lines_are_broken_between_grapheme_clusters() {
+    let n = DIALOG_LINE_MAX;
+    let a = |k: usize| "a".repeat(k);
+    let clusters = [
+        "e\u{301}",
+        "e\u{301}\u{323}",
+        "👍🏽",
+        "👩\u{200d}👩\u{200d}👧",
+        "🇫🇷",
+        "\u{1100}\u{1161}\u{11a8}",
+        "\u{915}\u{94d}\u{937}",
+        "\u{915}\u{93f}",
+        "❤\u{fe0f}",
+    ];
+    for cluster in clusters {
+        let len = cluster.chars().count();
+        for before in n + 1 - len..n {
+            let text = format!("{}{cluster}bc", a(before));
+            assert_eq!(dialog_lines(&text), pieces(&[a(before), format!("{cluster}bc")]), "{cluster:?} after {before}");
+        }
+        let text = format!("{}{cluster}bc", a(n - len));
+        assert_eq!(dialog_lines(&text), pieces(&[format!("{}{cluster}", a(n - len)), "bc".into()]), "{cluster:?} at the end");
+    }
+    let flags = "🇫🇷🇩🇪".repeat(n);
+    let shown = dialog_lines(&flags);
+    assert!(shown.lines().all(|l| l.chars().count() <= n && l.chars().count() % 2 == 0), "a flag is parted");
+    let zalgo = format!("e{}", "\u{301}".repeat(n + 5));
+    let shown = dialog_lines(&zalgo);
+    assert_eq!(shown.lines().map(|l| l.chars().count()).collect::<Vec<_>>(), [n, 6]);
+}
+```
+
+Breaking adds line breaks and nothing else, after the cap: the page's
+characters shown are still at most `DIALOG_TEXT_MAX` then "…", in the
+order given. This fails if breaking drops, adds or reorders a character
+of the page's, or if the cap no longer holds once the text is broken.
+
+```rust
+#[test]
+fn a_dialogs_lines_keep_its_cap_and_its_characters() {
+    let n = DIALOG_LINE_MAX;
+    let huge = "b".repeat(1 << 20);
+    let shown = dialog_lines(&dialog_text(&huge));
+    assert_ne!(shown, dialog_text(&huge), "the capped text is broken too");
+    assert_eq!(shown.replace('\n', ""), dialog_text(&huge));
+    assert_eq!(shown.chars().filter(|&c| c != '\n').count(), DIALOG_TEXT_MAX + 1);
+    assert!(shown.ends_with('…'));
+    assert!(shown.lines().all(|l| l.chars().count() <= n));
+    let mixed = "漢字かな交じり文😀👍🏽éñ 한국어 \u{915}\u{94d}\u{937}e\u{301}🇫🇷 ".repeat(200);
+    let shown = dialog_lines(&mixed);
+    assert_eq!(shown.replace('\n', ""), mixed);
+    assert!(shown.lines().all(|l| l.chars().count() <= n));
+}
+```

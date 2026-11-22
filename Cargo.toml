@@ -34,6 +34,10 @@ base64 = "0.22"
 # Already in the tree through url.
 idna = "1"
 libc = "0.2"
+# A dialog's lines are broken between grapheme clusters, by their Unicode
+# properties (src/ui.md, "A dialog's lines"). Already in the tree, with
+# this feature, through url's idna.
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

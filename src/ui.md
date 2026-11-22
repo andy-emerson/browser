@@ -2813,3 +2813,158 @@ pub fn dialog_text(text: &str) -> String {
     }
 }
 ```
+
+## A dialog's lines
+
+GTK's text view, which shows a dialog's words on Linux (`words_area` in
+`wrapper/linux.md`), lays each of its lines out as one piece of work on
+the main thread, and that work grows faster than the line: what freezes
+the browser is the longest stretch of the page's words with no line
+break, not their total. Under the cap, one unbroken 2,000-character word
+took 464 ms, where 200,000 characters in short lines each took under a
+16 ms frame (M5's dialog-text measurement). So before the words go in the
+view, `dialog_lines` breaks every stretch longer than `DIALOG_LINE_MAX`
+characters into lines of at most that many, with a line break after
+each, and leaves shorter stretches, and the page's own line breaks, as
+they are. A line ends where a text view's does: at `\n`, `\r` (so at
+`\r\n` too) and the paragraph separator, U+2029; the line separator,
+U+2028, breaks the line GTK draws but not the line it lays out, so it
+doesn't end one here. The breaks are added after the cap
+(`dialog_text`), so they are not counted in it, and they are only for
+showing: they are added at the view, never to the text a prompt's field
+holds, which is one line (a `GtkEntry`) and is given back to the page.
+macOS shows the words in a wrapping label, not a text view, and doesn't
+use this.
+
+A line is broken between grapheme clusters, what a reader takes for one
+character (Unicode's UAX #29, rules GB3 to GB13), so a letter keeps its
+combining marks, an emoji its skin tone or its zero-width joins, a flag
+its two letters, a Hangul syllable its jamo and a Devanagari conjunct
+its parts: a line that would end inside one ends before it. Only a
+cluster longer than a whole line, which a page can make (a letter with
+thousands of marks), is broken inside, at the line's length, so no line
+is ever longer than `DIALOG_LINE_MAX`. The clusters' rules read the
+Unicode properties of `icu_properties`, already in the tree through
+`url`'s `idna`.
+
+```rust
+pub const DIALOG_LINE_MAX: usize = 100;
+```
+
+`dialog_lines` walks the words once, counting the characters on the
+current line and keeping the last break between clusters on it. When the
+line is full and the next character starts a cluster, the break goes
+before it; when it doesn't, the break goes at the last break between
+clusters, moving the line's last cluster, unfinished, to the next line;
+when there is none, inside the cluster.
+
+```rust
+pub fn dialog_lines(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len() + text.len() / DIALOG_LINE_MAX + 1);
+    let mut clusters = Clusters::default();
+    let mut on_line = 0;
+    let mut last_break: Option<(usize, usize)> = None;
+    for c in text.chars() {
+        let starts = clusters.starts_with(c);
+        if matches!(c, '\n' | '\r' | '\u{2029}') {
+            shown.push(c);
+            on_line = 0;
+            last_break = None;
+            continue;
+        }
+        if on_line == DIALOG_LINE_MAX {
+            match last_break {
+                Some((at, before)) if !starts => {
+                    shown.insert(at, '\n');
+                    on_line -= before;
+                }
+                _ => {
+                    shown.push('\n');
+                    on_line = 0;
+                }
+            }
+            last_break = None;
+        } else if starts && on_line > 0 {
+            last_break = Some((shown.len(), on_line));
+        }
+        shown.push(c);
+        on_line += 1;
+    }
+    shown
+}
+```
+
+`Clusters` tells, character by character, whether each starts a grapheme
+cluster, keeping what the rules look back at: the last character's
+`Grapheme_Cluster_Break`, how many regional indicators (a flag's
+letters) have just come in a row, whether an emoji with any extending
+marks, and then a zero-width joiner, has just come, and whether an Indic
+consonant and a virama-like linker have.
+
+```rust
+#[derive(Default)]
+struct Clusters {
+    last: Option<icu_properties::props::GraphemeClusterBreak>,
+    indicators: usize,
+    emoji: Joined,
+    conjunct: Joined,
+}
+```
+
+`Joined` is how far a joining sequence has got: not begun, its first
+part seen (an emoji, or an Indic consonant, with any extending marks
+after it), or the joiner after it seen (a zero-width joiner, or a
+linker), so the next emoji, or consonant, joins it.
+
+```rust
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Joined {
+    #[default]
+    No,
+    Begun,
+    Joiner,
+}
+```
+
+```rust
+impl Clusters {
+    fn starts_with(&mut self, c: char) -> bool {
+        use icu_properties::props::{ExtendedPictographic, GraphemeClusterBreak as B, IndicConjunctBreak as InCB};
+        use icu_properties::{CodePointMapData, CodePointSetData};
+        let now = match CodePointMapData::<B>::new().get(c) {
+            B::EModifier => B::Extend,
+            B::EBase | B::EBaseGAZ | B::GlueAfterZwj => B::Other,
+            other => other,
+        };
+        let incb = CodePointMapData::<InCB>::new().get(c);
+        let pictographic = CodePointSetData::new::<ExtendedPictographic>().contains(c);
+        let starts = match (self.last, now) {
+            (None, _) => true,
+            (Some(B::CR), B::LF) => false,
+            (Some(B::Control | B::CR | B::LF), _) | (_, B::Control | B::CR | B::LF) => true,
+            (Some(B::L), B::L | B::V | B::LV | B::LVT) => false,
+            (Some(B::LV | B::V), B::V | B::T) | (Some(B::LVT | B::T), B::T) => false,
+            (_, B::Extend | B::ZWJ | B::SpacingMark) | (Some(B::Prepend), _) => false,
+            _ if incb == InCB::Consonant && self.conjunct == Joined::Joiner => false,
+            _ if pictographic && self.emoji == Joined::Joiner => false,
+            (Some(B::RegionalIndicator), B::RegionalIndicator) => self.indicators % 2 == 0,
+            _ => true,
+        };
+        self.indicators = if now == B::RegionalIndicator { self.indicators + 1 } else { 0 };
+        self.emoji = match (self.emoji, now) {
+            _ if pictographic => Joined::Begun,
+            (Joined::Begun, B::Extend) => Joined::Begun,
+            (Joined::Begun, B::ZWJ) => Joined::Joiner,
+            _ => Joined::No,
+        };
+        self.conjunct = match (self.conjunct, incb) {
+            (_, InCB::Consonant) => Joined::Begun,
+            (Joined::Begun | Joined::Joiner, InCB::Linker) => Joined::Joiner,
+            (state, InCB::Extend) => state,
+            _ => Joined::No,
+        };
+        self.last = Some(now);
+        starts
+    }
+}
+```

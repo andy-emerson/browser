@@ -2467,6 +2467,7 @@ dependencies = [
  "dispatch2",
  "filedescriptor",
  "gtk",
+ "icu_properties",
  "idna",
  "javascriptcore-rs",
  "libc",
