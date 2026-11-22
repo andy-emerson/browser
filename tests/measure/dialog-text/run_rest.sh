@@ -1,5 +1,5 @@
 #!/bin/bash
-cd /home/claude/scratchpad/dialogtext
+cd "$(dirname "$0")"  # the scripts and the measuring copy (instrument.py) are here
 export DISPLAY=:57 DM_PORT=8795
 L=1000,2000,5000,10000,20000,50000,100000,200000,500000,1000000,10000000
 # Outlier cells again, 10 runs each.
