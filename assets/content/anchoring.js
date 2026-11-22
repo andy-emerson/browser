@@ -81,7 +81,7 @@
   const me = {};
   const again = window.untitledAnchoring !== undefined;
   window.untitledAnchoring = me;
-  if (tracing) trace({ t: 'start', world: 'anchoring', again, href: location.href });
+  if (tracing) trace({ t: 'start', again, href: location.href });
   let away = !topLevel || again;
   // Whether the pointer is over this document itself (not off it, nor in
   // a frame of it): what the guard at the widget is told about.
@@ -161,8 +161,7 @@
   const take = (el, why) => {
     const was = deep;
     under = el;
-    if (tracing) insideHits = [];
-    deep = el instanceof Element && el.shadowRoot ? inside(el) : el;
+    deep = el instanceof Element ? inside(el) : el;
     links = linksOf(el);
     if (tracing) {
       trace({ t: 'take', why, target: desc(el), deep: desc(deep), was: desc(was), chooses: deep !== was,
@@ -450,6 +449,7 @@
   // the trace.
   let insideHits = [];
   const inside = (el) => {
+    if (tracing) insideHits = [];
     for (let root = el.shadowRoot; root && sx !== null && !away; root = el.shadowRoot) {
       const hit = root.elementFromPoint(cx, cy);
       if (tracing) insideHits.push(hit);

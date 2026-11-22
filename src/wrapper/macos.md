@@ -266,7 +266,7 @@ the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
 
 Checked on a Mac only by hand (M5's session of 2026-11-22, the manual
 check's step 196 with the trace below): the script runs in its own world
-(the trace's `start` line said `"world": "anchoring"`), and a button in a
+(the trace came through the handler that exists only in that world), and a button in a
 web component is held. The integration tests that check the script are
 Linux's.
 
@@ -298,7 +298,7 @@ controller gets a script message handler of ours, `AnchoringTrace`,
 under the name `untitledTrace` in the script's world only, and logs each
 message as `anchoring-trace`, its JSON as sent. The script traces only
 when it finds that handler, and its `start` line says it found it in its
-own world (`"world": "anchoring"`). The handler holds nothing, so the
+own world (only a script in that world can reach it). The handler holds nothing, so the
 controller holding it keeps no view alive. A new page's
 view shares its opener's controller, and so its handler (adding it twice
 would raise). Each controller given the handler logs
