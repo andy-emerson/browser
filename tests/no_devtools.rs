@@ -16,7 +16,8 @@
 //! pass by finding none. It fails if a view's builder leaves wry's default.
 //!
 //! Not covered: what the engine does with the setting. That is checked by
-//! hand (`m5/mac-list.md`, B52; the manual check's right-click steps).
+//! hand (B52): the manual check's step 48 right-clicks pages, links,
+//! images and the browser's own views, and finds no "Inspect Element".
 
 use std::path::Path;
 

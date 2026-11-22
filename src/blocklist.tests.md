@@ -203,16 +203,18 @@ would come before its start and the slice would panic: one malformed line
 in a downloaded list would crash the conversion. With no pattern left
 each is a filter for any address (Adblock Plus's guide: a filter matches
 the addresses its pattern does, and an empty pattern is every address),
-with its anchor's scheme and its options. This fails if any of them
-panics, or converts to other rules than these.
+with its options, written in its types' schemes (D125, option C; `||`
+too, since nothing after it names a host: "A pattern that reduces to
+nothing", below). This fails if any of them panics, or converts to other
+rules than these.
 
 ```rust
 #[test]
 fn a_filter_of_only_anchors_matches_any_address() {
-    let any_host = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?"TAIL}}"#;
+    let any = r#"{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","resource-type":["document","fetch","font","image","media","other","script","style-sheet","svg-document"]TAIL}},{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://","resource-type":["websocket"]TAIL}}"#;
     for (filter, rule) in [
-        ("||", any_host.replace("TAIL", "")),
-        ("||$third-party", any_host.replace("TAIL", r#","load-type":["third-party"]"#)),
+        ("||", any.replace("TAIL", "")),
+        ("||$third-party", any.replace("TAIL", r#","load-type":["third-party"]"#)),
         (
             "|$script",
             r#"{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","resource-type":["script"]}}"#.to_string(),
@@ -1291,7 +1293,9 @@ fn match_case_keeps_the_patterns_case() {
 `$to=name` means the request is to that site (its host the name or a
 subdomain of it; uBlock Origin's syntax). A rule has one `url-filter`, so ours
 writes, for each name, the filter's pattern after an address of that host:
-the scheme, any user part, the host, a port, then a `/`, `?` or `#` and
+the scheme (each type's, as for "any address": `/ads/*$to=cdn.example`,
+with no type, has its two expressions for WebSockets and for the other
+types), any user part, the host, a port, then a `/`, `?` or `#` and
 anything before the pattern (or the pattern right there, if it starts with
 one of those, or with a separator, which is then that character:
 `^ads^$to=cdn.example` matches `https://cdn.example/ads`), or the end, for
@@ -1353,7 +1357,7 @@ fn to_restricts_the_requests_host() {
             assert_eq!(expressions.iter().any(|e| matches_url(e, address)), on, "{filter} on {address}");
         }
     }
-    assert_eq!(urls("/ads/*$to=cdn.example").len(), 2);
+    assert_eq!(urls("/ads/*$to=cdn.example").len(), 4, "two expressions, each for WebSockets and for the other types");
     assert_eq!(urls("||sub.cdn.example^$to=cdn.example"), urls("||sub.cdn.example^"));
     for filter in ["||cdn.example^$to=other.example", "/ads/*$to=~cdn.example", "|https://cdn.example/$to=cdn.example", "/a[0-9]/$to=cdn.example"] {
         assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
@@ -1794,6 +1798,23 @@ fn a_pattern_that_reduces_to_nothing_means_any_address() {
     ] {
         converts_to(&[filter], rules);
     }
+}
+```
+
+A host anchor with nothing after it (`||`, `||$image`) is such a pattern
+too: nothing names a host, so it is any address, in its types' schemes,
+like `^$image`. Written as a host anchor, `^[^:]+:(//)?([^/]+\.)?`, it
+would match any address with a colon, `blob:` loads among them, which
+D125's option C keeps out. This fails if `||$image` blocks a `blob:`
+image, misses an `https:` one, or gives other rules than `^$image`'s
+(`||` alone: "A filter that is only its anchors", above).
+
+```rust
+#[test]
+fn a_host_anchor_with_nothing_after_it_means_any_address() {
+    let image = |url: &str| from(BLOG, WkType::Image, url);
+    judge("||$image", &[(image("https://cdn.test/a.png"), true), (image("blob:https://blog.test/0b6f9c2e"), false)]);
+    assert_eq!(ours(&["||$image"]), ours(&["^$image"]), "||$image is any address");
 }
 ```
 
@@ -2326,6 +2347,18 @@ fn a_badfilter_for_negated_sites_doesnt_cancel_allowed_ones() {
         &["||x^$domain=b.com|a.com\n||x^$domain=a.com|~b.com,badfilter"],
         r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x[^a-zA-Z0-9_.%-]","if-top-url":TOP(b.com|a.com)}},SPARES]"#,
     );
+}
+```
+
+A `$to=` filter's sites are its sites too, in any order and any case
+(D117): a `$badfilter` naming them in another order, or another case,
+cancels the filter. This fails if either survives.
+
+```rust
+#[test]
+fn a_badfilter_cancels_its_filter_whatever_the_order_of_its_to_sites() {
+    converts_to(&["/ads/*$to=a.example|b.example\n/ads/*$to=b.example|a.example,badfilter"], "[]");
+    converts_to(&["/ads/*$to=a.example\n/ads/*$to=A.example,badfilter"], "[]");
 }
 ```
 
@@ -3167,8 +3200,8 @@ fn popup(opener: &str, url: &str) -> WkLoad {
 
 The `resource-type` names that match a load of each kind, from WebKit's
 documented list and WebKitGTK 2.52.6 and Safari 16.0's
-`readResourceType`, as the converter audit read and probed them
-(`m5/converter-skips-audit.md`): `raw` is fetches, WebSockets, beacons and
+`readResourceType`, as M5's audit of the converter's skips read and
+probed them: `raw` is fetches, WebSockets, beacons and
 pings; `other` is beacons and pings (and other loads); `document` is the
 page and a frame's page alike; `child-document` (WebKitGTK only) is a
 frame's page.
@@ -5170,6 +5203,28 @@ fn any_address_is_written_in_each_types_schemes() {
     converts_to(
         &["@@$websocket,script,domain=news.example"],
         r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^https?://","if-top-url":TOP(news.example),"resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^wss?://","if-top-url":TOP(news.example),"resource-type":["websocket"]}},SPARES]"#,
+    );
+}
+```
+
+A `$to=` site's address is written in the same schemes: a filter for
+WebSockets to a site blocks a `wss://` connection to it, and one with no
+type blocks WebSockets and other requests to it, each in its own rule.
+Written with `^https?://` alone, `$websocket,to=…` would match nothing.
+This fails if any of these is judged otherwise.
+
+```rust
+#[test]
+fn to_writes_each_types_schemes() {
+    let socket = |url: &str| from(BLOG, WkType::Socket, url);
+    let script = |url: &str| from(BLOG, WkType::Script, url);
+    judge(
+        "$websocket,to=live.cdn.test",
+        &[(socket("wss://live.cdn.test/feed"), true), (socket("ws://a.live.cdn.test/feed"), true), (socket("wss://cdn.test/feed"), false), (script("https://live.cdn.test/a.js"), false)],
+    );
+    judge(
+        "/feed$to=live.cdn.test",
+        &[(socket("wss://live.cdn.test/feed"), true), (script("https://live.cdn.test/feed"), true), (socket("wss://other.test/feed"), false)],
     );
 }
 ```

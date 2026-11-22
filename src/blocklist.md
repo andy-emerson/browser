@@ -815,8 +815,9 @@ fn refused_option(name: &str) -> RequestFilterError {
 `$badfilter` cancels the filter it repeats, less its own option (D117):
 exactly that filter, and itself. Two filters are the same if every part
 read from them is: the same anchors and pattern (in lowercase, unless
-`$match-case`), the same types and party, the same sites (in any order, but
-`a.com` and `~a.com` apart), and the same other options. So a filter
+`$match-case`), the same types and party, the same sites, `$domain=`'s and
+`$to=`'s (each in any order and any case, but `a.com` and `~a.com` apart),
+and the same other options. So a filter
 written with its options in another order is the same filter, and one
 for `a.com` isn't the one for everywhere but `a.com`.
 
@@ -832,16 +833,19 @@ impl RequestFilter {
             }
             other => other.clone(),
         };
-        let mut sites: Vec<String> = self.domains.iter().flat_map(|d| d.split('|')).map(str::to_lowercase).collect();
-        sites.sort();
+        fn sites<'a>(lists: impl Iterator<Item = &'a String>) -> Vec<String> {
+            let mut sites: Vec<String> = lists.flat_map(|d| d.split('|')).map(str::to_lowercase).collect();
+            sites.sort();
+            sites
+        }
         Identity(format!(
             "{:?}",
             (
                 self.exception,
                 pattern,
                 (self.named.0, self.negated.0, self.all, self.parties),
-                sites,
-                &self.to,
+                sites(self.domains.iter()),
+                sites(self.to.iter()),
                 (self.important, self.match_case, self.generichide, self.elemhide),
                 &self.redirect,
             )
@@ -1067,8 +1071,11 @@ fn websockets_only(f: &RequestFilter) -> bool {
 ```
 
 `by_scheme` gives the rules one expression and one type list become: as
-they are, but for "any address" (D125, above), which for a WebSocket is
-`^wss?://` and for the other types `^https?://`. A list with `websocket`
+they are, but for an expression a plain pattern's address starts with in
+"any address" (D125, above): the pattern's own "any address", or a
+`$to=` site's address after it ("The request's host: `$to=`"). Its
+scheme is for a WebSocket `^wss?://`, and for the other types
+`^https?://`, as written. A regular expression's scheme is its own. A list with `websocket`
 and other types is two, the WebSockets apart; no type list (every type) is
 two too, the other types being every type but WebSockets. That is the list
 of a filter for every type but WebSockets (`$~websocket`, "Types"), which
@@ -1088,9 +1095,9 @@ type ByScheme = Vec<(String, Option<BTreeSet<ResourceType>>)>;
 
 fn by_scheme(f: &RequestFilter, url_filter: &str, types: &Option<BTreeSet<ResourceType>>, parties: Option<LoadType>) -> Result<ByScheme, Unconvertible> {
     let whole = vec![(url_filter.to_string(), types.clone())];
-    if url_filter != ANY_ADDRESS {
+    let Some(after) = url_filter.strip_prefix(ANY_ADDRESS).filter(|_| matches!(f.pattern, Pattern::Plain { .. })) else {
         return Ok(whole);
-    }
+    };
     let websocket = BTreeSet::from([ResourceType::Websocket]);
     let rest = match types {
         None => {
@@ -1106,9 +1113,9 @@ fn by_scheme(f: &RequestFilter, url_filter: &str, types: &Option<BTreeSet<Resour
     };
     let mut out = vec![];
     if let Some(rest) = rest.filter(|r| !r.is_empty()) {
-        out.push((ANY_ADDRESS.to_string(), Some(rest)));
+        out.push((url_filter.to_string(), Some(rest)));
     }
-    out.push((ANY_WEBSOCKET.to_string(), Some(websocket)));
+    out.push((format!("{ANY_WEBSOCKET}{after}"), Some(websocket)));
     Ok(out)
 }
 ```
@@ -1389,8 +1396,9 @@ loads, which WebKitGTK 2.52.6 applies rules to (probed: blob images,
 scripts, fetches and frames blocked; `data:` loads never), and which the
 lists don't mean. So a rule for WebSockets and other types, or for every
 type, is two rules (`by_scheme`, below), the same in all but their
-`url-filter` and `resource-type`. After `||` the host part is still
-written: it says the address has a host, in any scheme.
+`url-filter` and `resource-type`. `||` with nothing after it is such a
+pattern too: nothing names a host. With a host after `||`, the host part
+is written: it says the address has that host, in any scheme.
 
 ```rust
 const HOST_START: &str = "^[^:]+:(//)?([^/]+\\.)?";
@@ -1399,7 +1407,7 @@ const ANY_WEBSOCKET: &str = "^wss?://";
 const SEPARATOR: &str = "[^a-zA-Z0-9_.%-]";
 
 fn plain_expression(anchor: Anchor, body: &str, end: bool, match_case: bool) -> Result<String, Unconvertible> {
-    if body.is_empty() && anchor != Anchor::Host {
+    if body.is_empty() {
         return Ok(ANY_ADDRESS.into());
     }
     let text = match anchor {
@@ -1516,8 +1524,8 @@ fn translate(text: &str) -> String {
 
 `$to=name` means the request is to that site: its host is the name or a
 subdomain of it. A rule has one `url-filter`, so for each name the
-filter's pattern is written after an address of that host: the scheme, any
-user part, the host, a port, then a `/`, `?` or `#` and anything before the
+filter's pattern is written after an address of that host: the scheme
+(each type's, as for "any address", by `by_scheme`), any user part, the host, a port, then a `/`, `?` or `#` and anything before the
 pattern. If the pattern starts with one of those, or with a separator,
 which can then only be that character, it can also come right there. A
 filter with no pattern is the host followed by one of those or by the end.
@@ -1569,7 +1577,7 @@ fn to_expressions(anchor: Anchor, body: &str, end: bool, match_case: bool, to: &
                 return Err(Unconvertible::NotAscii);
             }
             for name in &names {
-                let host = format!("^https?://([^/?#]*@)?{SUBDOMAINS}{}\\.?(:[0-9]*)?", escape(name));
+                let host = format!("{ANY_ADDRESS}([^/?#]*@)?{SUBDOMAINS}{}\\.?(:[0-9]*)?", escape(name));
                 if text.is_empty() || text == "^" {
                     out.push(format!("{host}[/?#]"));
                     out.push(format!("{host}$"));

@@ -1053,7 +1053,7 @@ goes to `navigate_user` (as dropped), with the same checks and the same
 place, the focused row. As other browsers do: a link dropped on Chrome's
 or Firefox's address bar opens in the current tab, and Chrome opens a
 dropped local file. The bar took only one item, a drop's first
-(`ui::bar_drop`). A `file:`, `data:` or
+(`bar_drops`, `wrapper/mod.md`). A `file:`, `data:` or
 `blob:` address dragged from one of our web pages is refused first, as
 on the launcher (`refused_from_page`, D147), and the error page shows
 where a typed address's would. Text that isn't an address goes behind the
@@ -1487,8 +1487,6 @@ that is the window the page made full screen (on macOS it may be one the
 user chose, B30). The tests are told of each page or terminal stopped
 (`entry-stopped`). A launcher's view is dropped without that: it runs
 nothing, and its page goes on as what the user chose or typed there (D118).
-In a test-hooks build a page's view is probed as it is dropped
-(`wrapper::DropProbe`; on macOS it logs `view-dropped`, for M5's F8).
 
 ```rust
 impl Browser {
@@ -1521,17 +1519,8 @@ impl Browser {
 
     fn stop(&mut self, id: &str) {
         self.maker.governing.borrow_mut().remove(id);
-        #[cfg(feature = "test-hooks")]
-        let probe = match self.running.get(id) {
-            Some(Running::Page(p)) => Some(wrapper::DropProbe::new(&p.view, id, &p.nav)),
-            _ => None,
-        };
         if self.running.remove(id).is_some_and(|r| !matches!(r, Running::Launcher(_))) {
             testlog::event!("entry-stopped", { "entry": id });
-        }
-        #[cfg(feature = "test-hooks")]
-        if let Some(probe) = probe {
-            probe.dropped();
         }
         if self.full_screen.as_deref() == Some(id) {
             self.full_screen = None;
@@ -2552,10 +2541,12 @@ see `macos.md`), its view is dropped (`stop`), and from then on the page
 asks for nothing. That holds on Linux (the `trust-switch-loads` scenario:
 no listed request a running page asks for after its view is dropped
 reaches the server, and a page mid-load at the flip sends none); on macOS
-it is open, since `end_page` does nothing there, so a page may still ask
-for requests for a moment after the flip (Q33, measured at the Mac
-session). Then the event loop's `apply` gives each page on screen a new
-view at once, loading the page's address as the navigator holds it; every
+`end_page` does nothing, and a page ends when its view is freed, so it
+may still ask for requests for a moment after the flip. M5's Mac session
+of 2026-11-22 measured that moment (Q33): requests stop when the flood
+row closes, and views are freed within about 60 ms; how many a page asks
+for within it wasn't counted. Then the event loop's `apply` gives each
+page on screen a new view at once, loading the page's address as the navigator holds it; every
 other row waits unloaded until it is selected, as any row without a view
 does. Every web view goes together, so a pop-up and its opener, which
 share a web process, both go. A new page's view built and not yet given a
@@ -3992,7 +3983,7 @@ impl Hooks {
         for (target, message) in self.script.due() {
             run_script_step(browser, &target, message);
         }
-        if self.exit_at.map_or(false, |t| Instant::now() >= t) {
+        if self.exit_at.is_some_and(|t| Instant::now() >= t) {
             exit_now(browser);
             return ControlFlow::Exit;
         }

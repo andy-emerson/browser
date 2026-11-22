@@ -184,13 +184,16 @@ would run twice in every page of both views. The block lists' rules are
 the opener's too: `main.rs` gives a page opened from another its opener's
 store (D154), and adds no rules of its own to it.
 
-Unchecked on a Mac, as is all of this (the manual check's pop-up
-steps, which check WR-P2): that the
-preferences are shared without the copy; that WebKit takes a new page's
-view built on a configuration with other preferences, keeping the page's
-link to its opener; that the opener's anchoring script reaches the new
-page; and that adding the local-network guard's rules to the shared
-controller once more, as `main.rs` does for every view, is harmless.
+Checked on a Mac by the manual check's pop-up steps, which check WR-P2
+(M5's sessions: 70, 103 to 105, 197's pop-up part, 198 and 199 passed
+on 2026-11-21, and 69 on 2026-11-22): WebKit takes a new page's view
+built on a configuration with other preferences, keeping the page's link
+to its opener (step 104: the sign-in pop-up's result reached its opener); the
+opener's anchoring script reaches the new page (step 197: the button
+held in the pop-up); and adding the local-network guard's rules to the
+shared controller once more, as `main.rs` does for every view, broke
+none of those steps. Unchecked: that the preferences are shared without
+the copy.
 
 A page opens a window only on the user's click (D96). WebKit says so by
 a setting of the page's preferences, `javaScriptCanOpenWindowsAutomatically`:
@@ -246,7 +249,9 @@ pub fn build_content(
 ```
 
 `created` is what WebKit is answered with for a new page's view: the view
-itself, as wry hands it back. Unchecked on a Mac.
+itself, as wry hands it back. Seen on a Mac (M5's session of
+2026-11-21, step 69's first part): a link and a `window.open` each
+opened a row.
 
 ```rust
 pub fn created(view: &WebView) -> wry::NewWindowResponse {
@@ -260,15 +265,15 @@ controller (`view.manager()`, wry's handle on it), in a named
 page's world. It is injected at document start, in every frame (not for
 the main frame only: the click guard runs in each, and the script anchors
 only in the top-level frame). No script message handler is added, in that
-world or any other, except the test-hooks build's trace (below). It needs
+world or any other. It needs
 the `WKUserScript` and `WKContentWorld` features of `objc2-web-kit`
 (`Cargo.toml`).
 
-Checked on a Mac only by hand (M5's session of 2026-11-22, the manual
-check's step 196 with the trace below): the script runs in its own world
-(the trace came through the handler that exists only in that world), and a button in a
-web component is held. The integration tests that check the script are
-Linux's.
+Checked on a Mac only by hand, at M5's session of 2026-11-22: the script
+ran in its own world (a test-hooks trace of its decisions, since removed,
+came through a handler that existed only in that world), and the manual
+check's step 196 passed, a button in a web component held. The
+integration tests that check the script are Linux's.
 
 ```rust
 fn add_anchoring(view: &WebView) -> wry::Result<()> {
@@ -284,52 +289,8 @@ fn add_anchoring(view: &WebView) -> wry::Result<()> {
             &world,
         );
         view.manager().addUserScript(&script);
-        #[cfg(feature = "test-hooks")]
-        trace_anchoring(&view.manager(), &world);
     }
     Ok(())
-}
-```
-
-In a test-hooks build the script's decisions are logged, for M5's F9 (a
-button in a web component not held when the pointer came onto it from
-the component's padding, on both systems: `wrapper/mod.md`): the
-controller gets a script message handler of ours, `AnchoringTrace`,
-under the name `untitledTrace` in the script's world only, and logs each
-message as `anchoring-trace`, its JSON as sent. The script traces only
-when it finds that handler, and its `start` line says it found it in its
-own world (only a script in that world can reach it). The handler holds nothing, so the
-controller holding it keeps no view alive. A new page's
-view shares its opener's controller, and so its handler (adding it twice
-would raise). Each controller given the handler logs
-`anchoring-trace-ready` once. What each line holds is in
-`assets/content/anchoring.js` ("The trace").
-
-```rust
-#[cfg(feature = "test-hooks")]
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[name = "UntitledAnchoringTrace"]
-    struct AnchoringTrace;
-
-    impl AnchoringTrace {
-        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-        fn received(&self, _controller: &AnyObject, message: &AnyObject) {
-            let body: Option<Retained<AnyObject>> = unsafe { msg_send![message, body] };
-            let text = body.and_then(|b| b.downcast::<NSString>().ok()).map(|s| s.to_string()).unwrap_or_default();
-            let trace: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
-            crate::testlog::event!("anchoring-trace", trace);
-        }
-    }
-);
-
-#[cfg(feature = "test-hooks")]
-fn trace_anchoring(controller: &objc2_web_kit::WKUserContentController, world: &objc2_web_kit::WKContentWorld) {
-    let handler: Retained<AnchoringTrace> = unsafe { msg_send![AnchoringTrace::alloc(), init] };
-    let _: () = unsafe {
-        msg_send![controller, addScriptMessageHandler: &*handler, contentWorld: world, name: ns_string!("untitledTrace")]
-    };
-    crate::testlog::event!("anchoring-trace-ready", { "controller": controller as *const _ as usize });
 }
 ```
 
@@ -341,7 +302,10 @@ the event goes on unchanged. The monitor holds the view weakly, so a view
 that is gone is never reported. The first press after the view is gone
 removes the monitor, which then releases its handler; until then the
 monitor costs one check per press. `monitor` holds the monitor for its own
-handler to remove. Unchecked on a Mac.
+handler to remove. Seen on a Mac (M5's sessions of 2026-11-21 and 22):
+clicks in a page were reported (`view-clicked` in the test log), and a
+click into the other half of a pair moved the focus to it (step 116).
+Unchecked on a Mac: the monitor's removal after its view goes.
 
 ```rust
 pub fn on_click(view: &WebView, on: impl Fn() + 'static) {
@@ -436,7 +400,11 @@ gives only file paths: `watch_drop`, the handler `build_content` gives
 every content view, marks the first one's `file:` URL in the view's
 navigator, and returns `false`, so the drop goes on to WebKit and the page
 as before. So on macOS a dropped link isn't marked, and no press or key
-ends a mark (the user's own navigation still does). Unchecked on a Mac.
+ends a mark (the user's own navigation still does). Seen on a Mac for
+files (M5's session of 2026-11-21, steps 145 to 147): a file dropped on
+a page's drop zone reached the page, and one dropped where the page
+takes no drop was marked and its navigation refused (`Refuse(Dropped)`).
+Unchecked on a Mac: that a dropped link isn't marked.
 
 A page under a dialog takes no drop: the drag shield over the page
 refuses every drag the page could take ("Dialogs", "The panel"), with no
@@ -512,8 +480,8 @@ since it comes with `from_view` true; a file from Finder comes with it
 false, and opens (M5 Q10). A drag that started in the target's own
 view (text dragged within the address field) is refused, as wry's handler
 refused it before. What `takes` says it took is the drop's answer: the
-bar takes a file as anything else with an address (`ui::bar_drop`; M5
-Q10, the Human), so a file dropped there opens as typed.
+bar takes a file as anything else with an address (`bar_drops`,
+`wrapper/mod.md`; M5 Q10, the Human), so a file dropped there opens as typed.
 As a drag enters and moves, the target answers "copy" for a drag that
 carries anything it reads, and "none" otherwise.
 
@@ -521,7 +489,8 @@ The target lets every press, the wheel, a right-click and the pointer
 through to the page (`hitTest:` answers none, and AppKit then asks the
 views below it, the web view among them), so it changes nothing but
 drops. AppKit finds a drag's destination by the views' frames and
-registered types, not by `hitTest:` (unchecked on a Mac). Were it not to
+registered types, not by `hitTest:` (seen on a Mac: steps 139 and 144,
+below). Were it not to
 find the target, the drag would go to the web view, where wry's handler
 (`take_drops`, below) takes nothing: wry gives it the files' paths and
 nothing of where the drag started, so it can't tell a page's `file:`
@@ -531,7 +500,13 @@ which is safe and seen: a drag that reaches the target is logged
 (`drag-on-drop-target`) and one that reaches wry's handler
 (`drop-via-wry`), so the Mac run sees which path a drop took.
 
-All of this is unchecked on a Mac. For the launcher this goes beyond
+Checked on a Mac in part (M5's session of 2026-11-21): a file dragged
+from Finder onto the launcher opened in its row (step 139), and a page's
+`data:` link dragged onto the address field reached the target
+(`drag-on-drop-target`) and was refused as from a page (step 144).
+Unchecked: text and links from another app, on the bar or the launcher,
+and a page's web, `file:` and `blob:` links (step 144's others: those
+drags didn't start). For the launcher this goes beyond
 Q14, which named the bar: the target is given to every view with
 `takes`, so on macOS a link or text dropped on the launcher now opens
 there too, as D143 says and Linux does (to the Human, M5 T20).
@@ -568,177 +543,6 @@ fn take_natively(view: &WebView, takes: super::Drops) {
             objc2::ffi::OBJC_ASSOCIATION_RETAIN,
         );
     }
-}
-```
-
-In a test-hooks build with a test log, each content view logs
-`view-built` as it is made and `view-freed` when it is freed, with the
-same number (its address), so the Mac run can see whether a page whose
-row is gone, or which the trust switch ended, is ever freed (M5's Mac
-run: an ended trusted page went on asking for a request a second until
-the browser quit, also after its row was closed). It is an object
-associated with the web view (`FreedWatch`), which goes when the view
-does, and logs as it goes.
-
-```rust
-#[cfg(feature = "test-hooks")]
-struct Watched(usize);
-
-#[cfg(feature = "test-hooks")]
-impl Drop for Watched {
-    fn drop(&mut self) {
-        crate::testlog::event!("view-freed", { "view": self.0 });
-    }
-}
-
-#[cfg(feature = "test-hooks")]
-define_class!(
-    #[unsafe(super(NSObject))]
-    #[name = "UntitledFreedWatch"]
-    #[ivars = Watched]
-    struct FreedWatch;
-);
-
-#[cfg(feature = "test-hooks")]
-static FREED_KEY: [u8; 1] = [0];
-
-#[cfg(feature = "test-hooks")]
-fn watch_freed(view: &WebView) {
-    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-    let id = Retained::as_ptr(&webview) as usize;
-    let watch = FreedWatch::alloc().set_ivars(Watched(id));
-    let watch: Retained<FreedWatch> = unsafe { msg_send![super(watch), init] };
-    unsafe {
-        objc2::ffi::objc_setAssociatedObject(
-            Retained::as_ptr(&webview) as *mut AnyObject,
-            FREED_KEY.as_ptr().cast(),
-            Retained::as_ptr(&watch) as *mut AnyObject,
-            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
-        );
-    }
-    crate::testlog::event!("view-built", { "view": id });
-    report_kept();
-}
-```
-
-`DropProbe` is the second half of that probe, for the Mac run after the
-first fix of F8 still logged no `view-freed` (M5's Mac session of
-2026-11-22). `main.rs` makes one for a page's view just before it drops
-the page (`Browser::stop`), with weak references to the view, wry's
-navigation and UI delegates and the view's front piece, and the page's
-navigator, which only `main.rs` and the closures it gave wry hold; and
-calls `dropped` just after. That logs `view-dropped`, with what is still
-alive at that moment, read through the weak references:
-
-- `alive`: the web view. If false, it was freed as the page was dropped.
-- `retain_count`: the view's own count (`retainCount`), less the probe's
-  own reference while it reads it: how many references hold it. An
-  autoreleased reference counts in it until its pool drains.
-- `class`: the view's class; `NSKVONotifying_…` once a KVO observer has
-  been added. `observed`: whether any KVO observer is still registered
-  on it (`observationInfo` not null). Ours and wry's are all removed when
-  the page and wry's `WebView` go, so true names a KVO observer left
-  behind.
-- `in_window`: whether it still has a superview, and a window.
-- `wry_navigation`, `wry_ui`, `front`: whether wry's two delegates and
-  the front piece are alive, with their retain counts. Only wry's
-  `WebView` holds wry's delegates, so alive means wry's `WebView` wasn't
-  dropped, or something else holds them.
-- `navigator_holders`: the navigator's strong count, from `main.rs`. Its
-  holders, once the page is gone, are the closures `main.rs` gave the
-  view: wry's navigation and page-load handlers (held by wry's navigation
-  delegate) and the drag-and-drop handler (held by the view itself). So 0
-  means all of those went; 1 the view alone is left (its drag handler);
-  more, wry's navigation delegate is alive too.
-
-Each probe is kept after that while its view lives, and every later
-`view-built` and `view-dropped` logs a `view-kept` line for each view
-dropped and still alive, with the same fields, so the log shows whether
-it goes later (an autorelease pool, a pending callback) or never.
-Nothing is logged in a build without test hooks, where none of this
-exists.
-
-```rust
-#[cfg(feature = "test-hooks")]
-pub struct DropProbe {
-    id: usize,
-    view: objc2::rc::Weak<WKWebView>,
-    navigation: Option<objc2::rc::Weak<AnyObject>>,
-    ui: Option<objc2::rc::Weak<AnyObject>>,
-    front: Option<objc2::rc::Weak<FrontDelegate>>,
-    entry: String,
-    navigator: std::rc::Weak<RefCell<untitled::ui::ViewNavigator>>,
-}
-
-#[cfg(feature = "test-hooks")]
-thread_local! {
-    static KEPT: RefCell<Vec<DropProbe>> = const { RefCell::new(Vec::new()) };
-}
-
-#[cfg(feature = "test-hooks")]
-impl DropProbe {
-    pub fn new(view: &WebView, entry: &str, navigator: &Rc<RefCell<untitled::ui::ViewNavigator>>) -> DropProbe {
-        let webview: Retained<WKWebView> = Retained::into_super(view.webview());
-        let front = front_of(&webview);
-        DropProbe {
-            id: Retained::as_ptr(&webview) as usize,
-            view: objc2::rc::Weak::from_retained(&webview),
-            navigation: front.as_ref().map(|f| f.ivars().navigation.clone()),
-            ui: front.as_ref().and_then(|f| f.ivars().ui.clone()),
-            front: front.as_ref().map(objc2::rc::Weak::from_retained),
-            entry: entry.to_string(),
-            navigator: Rc::downgrade(navigator),
-        }
-    }
-
-    pub fn dropped(self) {
-        self.log("view-dropped");
-        report_kept();
-        if self.view.load().is_some() {
-            KEPT.with(|k| k.borrow_mut().push(self));
-        }
-    }
-
-    fn log(&self, event: &'static str) {
-        fn count<T: objc2::Message>(object: &Retained<T>) -> usize {
-            let n: usize = unsafe { msg_send![&**object, retainCount] };
-            n.saturating_sub(1)
-        }
-        let wry_navigation = self.navigation.as_ref().and_then(|w| w.load()).map(|o| count(&o));
-        let wry_ui = self.ui.as_ref().and_then(|w| w.load()).map(|o| count(&o));
-        let front = self.front.as_ref().and_then(|w| w.load()).map(|o| count(&o));
-        let navigator_holders = self.navigator.strong_count();
-        let Some(view) = self.view.load() else {
-            crate::testlog::event!(event, {
-                "view": self.id, "entry": self.entry, "alive": false, "wry_navigation": wry_navigation,
-                "wry_ui": wry_ui, "front": front, "navigator_holders": navigator_holders
-            });
-            return;
-        };
-        let retain_count = count(&view);
-        let class = unsafe { std::ffi::CStr::from_ptr(objc2::ffi::object_getClassName(Retained::as_ptr(&view).cast())) };
-        let observed: *mut c_void = unsafe { msg_send![&*view, observationInfo] };
-        let superview = unsafe { view.superview() }.is_some();
-        let window = view.window().is_some();
-        let loading = unsafe { view.isLoading() };
-        crate::testlog::event!(event, {
-            "view": self.id, "entry": self.entry, "alive": true, "retain_count": retain_count,
-            "class": class.to_string_lossy(), "observed": !observed.is_null(),
-            "in_window": { "superview": superview, "window": window }, "loading": loading,
-            "wry_navigation": wry_navigation, "wry_ui": wry_ui, "front": front,
-            "navigator_holders": navigator_holders
-        });
-    }
-}
-
-#[cfg(feature = "test-hooks")]
-fn report_kept() {
-    KEPT.with(|k| {
-        k.borrow_mut().retain(|p| {
-            p.log("view-kept");
-            p.view.load().is_some()
-        })
-    });
 }
 ```
 
@@ -878,6 +682,56 @@ provisional).
 pub const LOADS_FOLDERS: bool = false;
 ```
 
+## Freed views
+
+In a test-hooks build with a test log, each content view logs
+`view-built` as it is made and `view-freed` when it is freed, with the
+same number (its address), so the manual check (its command V, step 190)
+can see that a page whose row is gone, or which the trust switch ended,
+is freed ("Ending a page at once"). It is an object associated with the
+web view (`FreedWatch`), which goes when the view does, and logs as it
+goes.
+
+```rust
+#[cfg(feature = "test-hooks")]
+struct Watched(usize);
+
+#[cfg(feature = "test-hooks")]
+impl Drop for Watched {
+    fn drop(&mut self) {
+        crate::testlog::event!("view-freed", { "view": self.0 });
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "UntitledFreedWatch"]
+    #[ivars = Watched]
+    struct FreedWatch;
+);
+
+#[cfg(feature = "test-hooks")]
+static FREED_KEY: [u8; 1] = [0];
+
+#[cfg(feature = "test-hooks")]
+fn watch_freed(view: &WebView) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let id = Retained::as_ptr(&webview) as usize;
+    let watch = FreedWatch::alloc().set_ivars(Watched(id));
+    let watch: Retained<FreedWatch> = unsafe { msg_send![super(watch), init] };
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&webview) as *mut AnyObject,
+            FREED_KEY.as_ptr().cast(),
+            Retained::as_ptr(&watch) as *mut AnyObject,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN,
+        );
+    }
+    crate::testlog::event!("view-built", { "view": id });
+}
+```
+
 ## Content rules
 
 As on Linux, the local-network guard's content-blocking rules (D20, D60,
@@ -889,9 +743,13 @@ each under its own identifier, and attached to each view as it is made,
 while the browser is untrusted (D154); a newer set is swapped into every
 living untrusted view, added before the older is taken off. A controller
 holding several lists applies each on its own, as WebKitGTK's manager
-does with its filters (the same `ContentExtensionsBackend`; unchecked on a
-Mac). Everything under this heading mirrors
-`linux.md` and is unchecked on a Mac.
+does with its filters (the same `ContentExtensionsBackend`). Everything
+under this heading mirrors `linux.md`. Checked on a Mac by the manual
+check's blocking steps (M5's session of 2026-11-21: 177 to 187, 189, 191
+and 192 passed): both lists of a set apply together (step 183: the
+blocking list blocks and the hiding list hides), and each data folder
+keeps its own store (step 192). Unchecked:
+a newer set swapped into a living view (step 188, not run).
 
 ### The compiled rules
 
@@ -910,7 +768,9 @@ controller). The lists' rules go to the rule store that governs a view: a
 page opened from another shares its opener's controller (`build_content`),
 which so governs it, as on Linux. A pop-up whose opener has closed keeps
 that controller, which its view holds, and so the opener's rules.
-Unchecked on a Mac (the manual check's pop-up steps, WR-P2).
+Checked on a Mac (M5's session of 2026-11-21, step 198): a pop-up's page
+was blocked by its opener's lists, also after the opener's row was
+closed and the pop-up reloaded.
 `add_to` and `remove_from` add a list to a store and take it off:
 `main.rs` takes an older set of the lists off once the newer one is added
 (D154).
@@ -1027,11 +887,13 @@ once in its default mode, which sleeps until an input source (the
 completion's delivery among them) is handled. Its limit date is
 `distantFuture`, so the run loop gives up on no clock.
 
-Unchecked on a Mac: that `runMode:beforeDate:` returns
-once the completion has been delivered, rather than going on to wait for
-another source, is expected from how the main run loop serves the main
-dispatch queue, not observed; and that the helper, a process with no
-window, has a store and a run loop that serve it.
+Seen on a Mac (M5's sessions of 2026-11-21 and 22): the browser
+launched, so the wait at launch returned once the guard's rules were
+compiled, and the helper, a process with no window, compiled the lists
+into its store (step 182). That `runMode:beforeDate:` returns because the
+completion was delivered, rather than for another source, is expected
+from how the main run loop serves the main dispatch queue, not
+observed.
 
 ```rust
 fn wait(begin: impl FnOnce(Box<dyn FnOnce(Result<ContentRules, String>)>) -> Result<(), String>) -> Result<ContentRules, String> {
@@ -1053,9 +915,10 @@ fn wait(begin: impl FnOnce(Box<dyn FnOnce(Result<ContentRules, String>)>) -> Res
 `load_content_rules_later` loads a list without waiting,
 `forget_content_rules` removes one from the store, and
 `content_rule_identifiers` answers which lists the store holds
-(`getAvailableContentRuleListIdentifiers:`), as on Linux. The store is
-WebKit's default one, which holds the local-network guard's rules too;
-`main.md` removes only the block lists' (by their identifiers' prefix).
+(`getAvailableContentRuleListIdentifiers:`), as on Linux, each in the
+store at the folder it is given (`store`, above): `main.md` gives the
+block lists' own, apart from the local-network guard's, and removes only
+the block lists' (by their identifiers' prefix).
 Unchecked on a Mac: that the completion comes on the main thread's run
 loop, as the other store completions are expected to.
 
@@ -1115,7 +978,8 @@ permissions). The view's piece in front of wry's delegates answers it
 `on_close` puts nothing of its own in front: it finds the view's front
 piece and gives it the callback. The front piece goes with wry's view
 (under "In front of wry's delegates", "Who holds it"), so `CloseWatch`
-holds nothing, as on Linux. Unchecked on a Mac.
+holds nothing, as on Linux. Seen on a Mac (M5's session of 2026-11-21,
+step 68): a page that closed its window closed its row.
 
 ```rust
 pub type CloseWatch = ();
@@ -1136,9 +1000,10 @@ A page may go full screen (D20), but only the page that is shown and has
 the focus, as on Linux. WebKit does the work (D66): on macOS it moves the
 page's view into a full-screen window of its own, and back when full
 screen ends, and leaves full screen on Esc itself. The browser adds
-nothing to that but the check below and telling `main.rs`. All of this
-section is unchecked on a Mac beyond its compiling there: it was written
-to match the Linux version.
+nothing to that but the check below and telling `main.rs`. This section
+was written to match the Linux version. On a Mac (M5's session of
+2026-11-21) the manual check's full-screen steps 59 to 61, 62's Esc and
+64 passed; 62's switch to the main window, 65 and 66 weren't run.
 
 **Only the shown, focused page.** As on Linux, the refusal is the
 engine's own setting, element full screen in the view's preferences, which
@@ -1146,7 +1011,9 @@ engine's own setting, element full screen in the view's preferences, which
 (`allow_full_screen`), through its public setter (macOS 12.3 and later;
 the browser needs 13, D155). Whether changing the preferences reached through
 `configuration()` after the view is built takes effect, and whether the
-page then sees its request refused, is unchecked on a Mac. As a backstop,
+page then sees its request refused, was seen on a Mac (M5's session of
+2026-11-21, step 64): the page that had lost the focus was answered
+"refused: TypeError". As a backstop,
 when the state shows a page entering or in full screen and `allow` says
 no, the page is taken out again at once (`exit_full_screen`, below), and
 nothing is reported, so `main.rs` changes nothing.
@@ -1174,9 +1041,11 @@ the page, and KVO holds neither, so the view is never kept alive by it.
 
 `FULL_SCREEN_OWN_WINDOW` tells `main.rs` that WebKit moves the page to a
 window of its own, so `main.rs` leaves the main window's layout as it is
-and doesn't touch that page's view while it is full screen. Unchecked on a
-Mac: that arranging the other views meanwhile, and again when full screen
-ends, doesn't disturb where WebKit puts the view back.
+and doesn't touch that page's view while it is full screen. Seen on a
+Mac (M5's session of 2026-11-21, step 62): after Esc the page was back in
+its pair, with the pane, as before. Unchecked: that arranging the other
+views while it is full screen (step 62's switch to the main window, not
+run) doesn't disturb where WebKit puts the view back.
 
 ```rust
 pub const FULL_SCREEN_OWN_WINDOW: bool = true;
@@ -1288,7 +1157,10 @@ starts or stops loading. WKWebView publishes these as the properties
 `URL`, `canGoBack`, `canGoForward` and `loading` (read as `isLoading`),
 which can be followed with key-value observation (KVO): the watch
 registers an observer (below) for each of the `WATCHED` keys of this view.
-Unchecked on a Mac.
+Seen on a Mac (M5's session of 2026-11-21): a page's own address change
+was heard and saved (step 164: `hop.html`'s `?left=…`), and the bar's
+button followed the loading (steps 91 and 128: Reload, not Stop, once the
+load ended).
 
 ```rust
 pub fn install_url_watch(view: &WebView, on_change: impl Fn() + 'static) -> UrlWatch {
@@ -1410,7 +1282,8 @@ pub fn load_url(view: &WebView, url: &str) -> wry::Result<()> {
 ```
 
 `is_loading` is the engine's own answer to whether a view is loading.
-Unchecked on a Mac.
+Seen on a Mac (M5's session of 2026-11-21, steps 91, 117 and 128): the
+bar's button was Stop while a page loaded and Reload once it stopped.
 
 ```rust
 pub fn is_loading(view: &WebView) -> bool {
@@ -1420,8 +1293,10 @@ pub fn is_loading(view: &WebView) -> bool {
 
 ## Downloads
 
-Unchecked on a Mac, and not compiled where the rest is checked (D49):
-written to mirror the Linux code.
+Written to mirror the Linux code, and not compiled where the rest is
+checked (D49). Built on a Mac (M5's merge `50852f8`, 2026-11-22, with no
+warnings) and checked by the manual check's download steps (M5's
+sessions: 90, 91, 94 and 97 to 99 on 2026-11-21; 95 on 2026-11-22).
 
 A download goes where wry puts it, the system's Downloads folder (D94),
 named and numbered by wry from WebKit's suggested name, as on Linux, and
@@ -1507,10 +1382,13 @@ gone (a flip of the trust switch ends every web page, D154, or the page is
 closed) nothing would hold it, and the download's end would reach no one.
 So the download's entry holds it, for as long as the download is followed:
 until it ends, or is cancelled. The front piece holds wry's download
-delegate, which so lives as long too. Unchecked on a Mac, as is that
-WebKit holds the delegate for the length of each call it makes to it, so
-that the entry going in wry's end hook, inside that call, frees nothing
-still in use.
+delegate, which so lives as long too. Checked on a Mac (M5's session of
+2026-11-22, a build in which closed rows' views are freed): a download
+whose row was closed 2 s in went on to the end (Finished, the whole
+file) after its view was freed, with no crash. That WebKit holds the
+delegate for the length of each call it makes to it, so that the entry
+going in wry's end hook, inside that call, frees nothing still in use,
+isn't observed directly: that run's end crashed nothing.
 
 ```rust
 struct Running {
@@ -1634,8 +1512,10 @@ whole when the rest was cut short. The file and the first promise don't
 depend on how WebKit counts. `is_running` says whether the download is
 running, of either kind. `keep_promise` keeps the promise, once, as the
 download stops running (`pause`, `interrupted`).
-Unchecked on a Mac: that WebKit has written the whole file to the saved
-path when it says it finished (were it elsewhere, the count is used).
+Seen on a Mac (M5's sessions, steps 91, 94 and 95): each finished
+download's file was whole at the saved path (100,000 and 20,000,000
+bytes) when it was shown finished. Were it elsewhere, the count is
+used.
 
 ```rust
 impl Running {
@@ -1671,8 +1551,8 @@ followed, running as resumed, so its end is the front piece's alone
 (`ends_here`, `resumed_ended`), whether wry could name it or not. That a
 resumed download has no name for wry is T13's finding, not documented:
 in a test-hooks build with a test log the block logs `download-resumed`
-with the name `wry_name` finds (`null` as expected), so the Mac run sees
-it; were it named, its end would still not go to wry. A download whose view has
+with the name `wry_name` finds (`null`, as M5's Mac session of
+2026-11-21 saw in step 94); were it named, its end would still not go to wry. A download whose view has
 gone since it paused can't be resumed: WebKit resumes a download through
 a view, and the old download's view is then none, so Resume does nothing
 (unchecked on a Mac). A number not
@@ -2491,12 +2371,14 @@ only:
    the browser needs 13), and answers WebKit with no window, so no row is
    made (`download_instead`). The download is then followed as any other.
 
-Unchecked on a Mac, all of it, beyond its compiling there. In particular,
-whether the partner's action, done from our item's action after the menu
-has closed, still makes WebKit ask for a new window (iCab does it so, and
-says it works; WebKit's source shows its menu items' target, `WKMenuTarget`,
-keeps the menu's owner after the menu closes, which fits); and the menu
-identifiers (under "The items").
+Checked on a Mac by the manual check's step 100 (M5's session of
+2026-11-21): Download Linked File and Download Image each downloaded,
+with no new row, and a refused link downloaded nothing; so the partner's
+action, done from our item's action after the menu has closed, still
+makes WebKit ask for a new window (iCab does it so; WebKit's source shows
+its menu items' target, `WKMenuTarget`, keeps the menu's owner after the
+menu closes, which fits). Download Media is unchecked: the test pages
+have no media.
 
 A content view's front piece is made with the request policy's check
 (`judge`), from `wrapper/mod.md`, where the policy is, which
@@ -2525,8 +2407,9 @@ views too; they have no front piece, and their Download items are
 removed, once the first content view has been built (before that, a
 menu over the bar or the pane is WebKit's as it was). A content page's
 menu is always hooked: the method is added inside the first content
-view's build, before the call returns and the view is shown. Unchecked on
-a Mac: that `class` names wry's class.
+view's build, before the call returns and the view is shown. That
+`class` names wry's class was seen on a Mac (step 100: `link-menu-hooked`
+said `"added": true`, and the items downloaded).
 
 ```rust
 fn hook_link_menu(view: &WebView) {
@@ -2569,7 +2452,8 @@ constant of the same name with a leading underscore
 (`_WKMenuItemIdentifierDownloadLinkedFile`, ...), and the one definition
 seen (in WebKit bug 151272's patch) is that name without the underscore,
 `@"WKMenuItemIdentifierDownloadLinkedFile"`; the other five strings are
-taken to follow it, unchecked, and none is checked on a Mac.
+taken to follow it. On a Mac (step 100) the link's and the image's pairs
+worked, so their four strings are right; the media pair's are unchecked.
 
 ```rust
 const LINK_MENU_DOWNLOADS: [(&str, &str); 3] = [
@@ -2698,8 +2582,9 @@ not asking for the window after all), a clicked `target=_blank` link
 still opens as a new row: the mark is cleared and the request goes on as
 a pop-up. A page's own `window.open` is also "other", so a page racing
 the menu, or a page's next `window.open` after a mark left behind, could
-have its request taken as the download (it is judged first, as above). That the menu's request carries "other" is
-unchecked on a Mac.
+have its request taken as the download (it is judged first, as above).
+That the menu's request carries "other" was seen on a Mac (step 100: the
+Download items downloaded, which they do only for "other").
 
 ```rust
 const WK_NAVIGATION_TYPE_OTHER: isize = -1;
@@ -3304,12 +3189,14 @@ AppKit posts `NSViewFrameDidChangeNotification` for each change
 (`postsFrameChangedNotifications`, on), so an observer sets the sibling's
 frame from the web view's each time; it holds both views weakly. A web
 view not yet in a superview gets none (`None`). Dropping the `Over` takes
-the observer off and the view out of the superview. Unchecked on a Mac:
-that a later view added to the window (a new row's) above the sibling
-never covers the web view it is over (views don't overlap here, D30), and
-that AppKit's drag lookup takes a view with no `hitTest:` (it goes by the
-views' frames and registered types, `-[NSView _hitTest:dragTypes:]`,
-not by `hitTest:`).
+the observer off and the view out of the superview. AppKit's drag lookup
+takes a view with no `hitTest:` (it goes by the views' frames and
+registered types, `-[NSView _hitTest:dragTypes:]`, not by `hitTest:`):
+seen on a Mac, where drags onto the launcher and the address field
+reached the drop target (M5's session of 2026-11-21, steps 139 and 144).
+Unchecked on a Mac: that a later view added to the window (a new row's)
+above the sibling never covers the web view it is over (views don't
+overlap here, D30).
 
 ```rust
 struct Over {
@@ -3574,8 +3461,11 @@ monitor is removed and that press goes on as usual. An answer by the
 pointer (OK, Cancel) has no key to hold. A monitor sees the events of
 every window of the browser, before AppKit sends them on; a key that is
 never pressed again leaves it waiting, at one check per key event.
-Unchecked on a Mac: that the field's command and the panel's `keyDown:`
-are called with the key-down as the current event.
+Seen on a Mac (M5's session of 2026-11-21, step 124): after Esc in a
+sign-in box's field and Return on a confirm the page saw no key-up, and
+holding Esc on a confirm gave it no key-downs, so the field's command
+and the panel's `keyDown:` are called with the key-down as the current
+event.
 
 ```rust
 fn hold_key_up() {
@@ -3678,11 +3568,13 @@ the view has a tracking area with the same owner by then (WebKit made a
 new one in its place, which is left as it is, so the page isn't followed
 twice). The areas are AppKit's objects, read and changed through
 NSView's public `trackingAreas`, `removeTrackingArea:` and
-`addTrackingArea:`. Unchecked on a Mac: that WebKit's tracking is all in
-areas of the page's own view (WebKit's source shows one, owned by an
-object of its own that hands the events to the page); that taking it off
-and putting it back leaves WebKit following the pointer as before; and
-that the cursor over the panel is then AppKit's arrow.
+`addTrackingArea:`. Seen on a Mac (M5's session of 2026-11-21, step
+124): while a box showed, the page counted no pointer moves and the
+pointer over its link was the arrow, and once the box had gone the page
+counted moves again and the link showed the hand. That fits WebKit's
+tracking being all in areas of the page's own view (WebKit's source
+shows one, owned by an object of its own that hands the events to the
+page).
 
 ```rust
 const TRACKS_POINTER: usize = 0x01 | 0x02 | 0x04;
@@ -4048,7 +3940,7 @@ whatever realm that page's server names: signed in at `/auth`, a first
 request to `/auth-strict` on the same server carries it. So "for that
 server and realm" is what our keeping (`KEPT_SIGN_INS`) means across
 views; inside one view WebKit's own goes further, within the one
-server. Seen on macOS at the Mac session and
+server. Seen on macOS at M5's Mac session of 2026-11-21 (step 121) and
 probed on Linux (WebKitGTK 2.52.6).
 
 `KEPT_SIGN_INS` holds them, for the browser's run: a thread-local list,
@@ -4162,8 +4054,10 @@ followed, takes a 304 as the list as it was (`Fetched::Unchanged`) and a
 gave, refuses any other response, and reads the body as it arrives,
 cancelling the task as soon as it passes `MAX_LIST_BYTES`. The session
 keeps its delegate until it is invalidated, which
-`finishTasksAndInvalidate` does once the task has ended. Unchecked on a
-Mac, the conditional request included.
+`finishTasksAndInvalidate` does once the task has ended. Seen on a Mac
+(M5's session of 2026-11-21, step 182): the lists were downloaded and
+installed. Unchecked on a Mac: the conditional request, and a 304 (step
+188, not run).
 
 ```rust
 pub fn fetch(
@@ -4360,17 +4254,20 @@ holds it"). Before that was so (M5's Mac session of 2026-11-22, F8), no
 page view was ever freed, and a page whose view a trust flip replaced, or
 whose row was closed, ran on until quit, which by reading the code
 explains the request a second "without end" of the 2026-11-21 session.
-At M5's Mac session of 2026-11-22 (a test-hooks build of this design, the ties included: `DropProbe` and `watch_freed`), each view replaced by a
-trust flip or whose row was closed logged `view-dropped` and then
-`view-freed`; the flood page's requests (the manual check's step
-190) stopped when its row was closed; a row closed with a prompt showing,
-and a trust flip under a prompt, ended the dialog with no crash (step 135);
-and a download whose row was closed went on to the end (Finished, the
-whole file). D154's claim that a
-page asks for nothing once the switch flips holds on Linux (measured:
-`trust-switch-loads`) and is open on macOS: here a page may still ask for
-requests until its process handles the close. Measuring that, and any
-fix, is Q33, at the Mac session.
+At M5's Mac session of 2026-11-22 (a test-hooks build of this design,
+with a probe of each dropped view since removed), each view replaced by a
+trust flip or whose row was closed was freed (`view-freed`, "Freed
+views"): a flipped view 35 to 60 ms after it was dropped, a closed row's
+at once. That is Q33's measurement: the flood page's requests (the
+manual check's step 190) stopped in the second its row was closed, and a
+flipped page's view was freed within about 60 ms. A row closed with a
+prompt showing, and a trust flip under a prompt, ended the dialog with no
+crash (step 135); and a download whose row was closed went on to the end
+(Finished, the whole file). D154's claim that a page asks for nothing
+once the switch flips holds on Linux (measured: `trust-switch-loads`);
+on macOS a page may still ask for requests in the moment before its view
+is freed and its process handles the close, and how many it asked for
+after a flip, before its view went, wasn't counted.
 
 ```rust
 pub fn end_page(_view: &WebView) {}
@@ -4451,10 +4348,13 @@ browser then goes on running rather than exiting with status 0. Closing
 the gap would take a wait for the registration, which dispatch sources
 don't report.
 
-Unchecked on a Mac, since this file isn't built here: that it compiles
-(the `dispatch2` 0.3 names used); that a signal sent to the running
-browser makes it save and exit with status 0; and that a signal arriving
-before the event loop runs works too, which relies on tao queuing the
+It compiles on a Mac (M5's merge `50852f8`, 2026-11-22, with no
+warnings). Seen on a Mac (M5's session of 2026-11-22, step 138): a
+`kill -TERM` sent to the running browser, with a confirm showing, made
+it save (`navigator-saved`, then `quit`) and end within half a second.
+Unchecked on a Mac: its exit status (step 138 started it with `open`, so
+none was seen); and that a signal arriving before the event loop runs
+works too, which relies on tao queuing the
 proxy's event before `NSApp` has finished launching and delivering it once
 the loop starts.
 
@@ -4517,9 +4417,9 @@ tao, with its `NSWorkspace` feature turned on (Cargo.toml); that feature
 only adds the bindings of AppKit's `NSWorkspace.h`, and neither it,
 `NSWorkspace`'s `notificationCenter`, nor the notification is deprecated.
 
-Unchecked on a Mac, since this file isn't built here: that it compiles
-(the `objc2-app-kit` 0.3 names used); and that waking a Mac from sleep
-runs each registered check once.
+It compiles on a Mac (M5's merge `50852f8`, 2026-11-22, with no
+warnings), and waking a Mac from sleep ran each registered check once
+(M5's session of 2026-11-21, steps 180 and 181).
 
 ```rust
 pub fn watch_wake(woke: impl Fn() + Send + 'static, listening: impl FnOnce(&'static str, bool) + 'static) {
@@ -4602,11 +4502,15 @@ until the process ends. A failure to build the menus is the browser
 failing to start, as for the window: muda fails only on a key it can't
 parse, and these items' keys are its own.
 
-Unchecked on a Mac, since this file isn't built here: that it compiles
-against muda 0.21.2 (the `PredefinedMenuItem` constructors, `Submenu::with_items`,
-`AboutMetadataBuilder`, `Menu::init_for_nsapp`, read in its source); that
-each key works in a page, the address field and the terminal; and that
-⌘Q saves and quits (`m5/mac-list.md`, "T10").
+It compiles on a Mac against muda 0.21.2 (M5's merge `50852f8`,
+2026-11-22, with no warnings). Seen on a Mac: the menu's Quit saves and
+quits, with no crash report (M5's session of 2026-11-21, step 164: the
+hop row's changed address was kept); ⌘A, ⌘C, ⌘X, ⌘V and ⌘Z work in a
+prompt's field and a sign-in box's fields (2026-11-22, step 162), and
+⌘A and ⌘V in the address field (2026-11-21, step 106). Unchecked on a
+Mac: the keys in a page and in the terminal (steps 159 and 161, not
+run), and the ⌘Q key itself, which step 164 couldn't press (the session
+had no grant for system keys); by reading muda, it is the Quit item's key equivalent.
 
 ```rust
 pub struct MenuBar {

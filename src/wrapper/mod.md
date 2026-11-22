@@ -83,8 +83,8 @@ its `build`, `dim`, `add_divider`, `set_focusable` and
 `in_own_full_screen_window`,
 `install_url_watch` and
 `UrlWatch`, `current_url`, `load_url`, `Downloads` (with its `new`,
-`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at`,
-`mock_capture` and `DropProbe` (with its `new` and `dropped`), and
+`cancel`, `pause` and `resume`), `download_hooks`, `CAN_PAUSE`, `is_loading`, `focus`, `end_page_dialogs`, `fetch`, `stop`, only when the `test-hooks` feature is on `wake_at` and
+`mock_capture`, and
 `catch_termination` (with its `Termination`), `watch_wake`, and `menu_bar`
 (with its `MenuBar`). Where a platform can't do
 what an item asks, the item does less, and its file says so. What the
@@ -207,7 +207,7 @@ page's view or shell carries its view key (under "View keys").
 
 The bar's messages are `Chrome`, the pane's `Pane`, and what a drag from
 outside dropped on the bar is `BarDropped`: the one item the bar took
-(`ui::bar_drop`), a file's address included (M5 Q10), unchecked, and
+(`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
 
 Besides the views' own, six events come from outside them: `Divider`, sent on every
@@ -495,7 +495,7 @@ parser, and the event their messages become. The bar's messages become
 from outside (M5 T12): anything with an address dropped on it, a link, a
 URL as text or a file (M5 Q10, the Human), opens in the focused row as
 that address typed would. It takes the first item of a drop
-(`ui::bar_drop`), and its source is told the drop was taken (on macOS
+(`bar_drops`, below), and its source is told the drop was taken (on macOS
 by the drop target of ours over its view); the item it took becomes
 `AppEvent::BarDropped`, and is checked in `main.rs`. The bar is nearly
 all address field, and a drop anywhere on its view is taken as one on
@@ -515,13 +515,22 @@ pub fn build_bar(container: &Container, proxy: EventLoopProxy<AppEvent>) -> wry:
 
 `bar_drops` is what the bar does with a drag from outside, given where to
 send the event for an item it takes (the event loop, in `build_bar`; the
-unit tests, `wrapper/mod.tests.md`, collect them): it sends the item
-`ui::bar_drop` takes as `BarDropped` and says it took it, and takes
-nothing from a drop that carried nothing.
+unit tests, `wrapper/mod.tests.md`, collect them): it takes a drop's
+first item, whatever it is, sends it as `BarDropped` and says it took
+it, and takes nothing from a drop that carried nothing. Anything with an
+address opens as if typed, files included (M5 Q10, the Human, replacing
+T12's "files dropped there do nothing"), as Chrome opens a dropped local
+file: a file from a file manager is its `file:` address, and is taken
+like a link or a URL as text, so it doesn't matter whether a `file:`
+address arrives as a list of addresses or as text. Of several items
+dropped at once only the first is taken, as for links. Main then checks
+the item as a typed address (D20, `viewer::check`), and refuses a
+`file:`, `data:` or `blob:` link dragged from one of our web pages first
+(D147).
 
 ```rust
 fn bar_drops(send: impl Fn(AppEvent) + 'static) -> Drops {
-    Rc::new(move |c: Carried| match ui::bar_drop(c.items) {
+    Rc::new(move |c: Carried| match c.items.into_iter().next() {
         Some(item) => {
             send(AppEvent::BarDropped { item, from_view: c.from_view });
             true
