@@ -1,9 +1,10 @@
 # Block lists: tests
 
 The tests of the block-list converter (`blocklist.md`). They are the body of
-the `tests` module inside `blocklist`, so `super::*` is the converter. Unlike
-`blocklist.md`, this file is ours, not Brave's: it holds no code taken from
-adblock-rust, only filters and the rules Brave's converter writes for them.
+the `tests` module inside `blocklist`, so `super::*` is the converter. They
+hold no code taken from adblock-rust, only filters, and in the first part
+the rules Brave's converter writes for them, which were the reference
+before T24 replaced the converter taken from it with our own.
 
 ```rust
 use super::*;
@@ -64,12 +65,49 @@ fn ours(lists: &[&str]) -> Value {
 ```
 
 `same_as_brave` fails, naming the filters, if ours aren't the rules Brave
-writes for them (`brave`, as JSON).
+writes for them (`brave`, as JSON), with the changes below made to them
+(`expected`, `as_now`).
 
 ```rust
 fn same_as_brave(lists: &[&str], brave: &str) {
-    let brave = expected(brave);
+    let brave = as_now(lists, expected(brave));
     assert_eq!(ours(lists), brave, "rules for {lists:?}");
+}
+```
+
+Two more differences run through every rule since T24, and `as_now` makes
+them to rules written as the converter before it wrote them, given the
+lists they are for. A trailing `^` is a separator or the end of the
+address, `([^a-zA-Z0-9_.%-].*)?$` (T24's tests: before, it was written as
+nothing, so `||ads.example^` matched `ads.example.com`): for each filter
+of the lists whose pattern ends with one, the expression without it is
+rewritten as the expression with it, both as ours writes them. And Brave's
+first-party document exception becomes the two exceptions that spare the
+page and pop-ups (`FP_DOCUMENTS`, below).
+
+```rust
+fn as_now(lists: &[&str], mut rules: Value) -> Value {
+    let mut now: HashMap<String, String> = HashMap::new();
+    for line in lists.iter().flat_map(|l| l.lines()) {
+        let Some(ParsedLine::Network(f)) = parse_filter(line) else { continue };
+        let Pattern::Plain { anchor, body, end } = &f.pattern else { continue };
+        let Some(core) = body.strip_suffix('^').filter(|c| !c.is_empty()) else { continue };
+        if let (Ok(before), Ok(after)) = (plain_expression(*anchor, core, *end, f.match_case), plain_expression(*anchor, body, *end, f.match_case)) {
+            now.insert(before, after);
+        }
+    }
+    let old_fp = serde_json::json!({"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}});
+    let spares: Vec<Value> = serde_json::from_str(&format!("[{FP_DOCUMENTS}]")).expect("JSON");
+    let Value::Array(list) = &mut rules else { return rules };
+    for rule in list.iter_mut().filter(|r| **r != old_fp && !spares.contains(r)) {
+        if let Some(after) = rule["trigger"]["url-filter"].as_str().and_then(|u| now.get(u)) {
+            rule["trigger"]["url-filter"] = Value::String(after.clone());
+        }
+    }
+    if let Some(at) = list.iter().position(|r| *r == old_fp) {
+        list.splice(at..=at, spares);
+    }
+    rules
 }
 ```
 
@@ -191,7 +229,7 @@ converting.
 fn the_filters_beside_it_still_convert() {
     let with_bad = ours(&["||ads.example^$domain=a\u{FFFD}.com\n||ads.example^\nnews.example##.ad"]);
     assert_eq!(with_bad, ours(&["||ads.example^\nnews.example##.ad"]));
-    assert_eq!(with_bad.as_array().map(Vec::len), Some(3), "two rules and the document exception: {with_bad}");
+    assert_eq!(with_bad.as_array().map(Vec::len), Some(4), "two rules and the two that spare the page and pop-ups: {with_bad}");
 }
 ```
 
@@ -301,29 +339,26 @@ Ours writes those names, and so a negated type's "every other type"
 `$ping` or `$other`: WebKit's `other` is both, so it can't be one without
 the other, and a rule for it would block what the filter leaves alone
 (EasyPrivacy's `||yandex.*/clck/$~ping` would block the pings), so the
-type list leaves it out (D134: a filter is never widened). `$~document` is every type but the
-page itself (Brave refuses it): its types written out, WebKit's
-`svg-document` (an SVG file loaded as a resource, as by `<use href>`) and
-frames among them
-(WebKit's `document`, for frames from other sites, as for any filter for
-frames), since a rule with no `resource-type` would be for the page too.
+type list leaves it out (D134: a filter is never widened). Since T24 a
+negated type's "every other type" is every type the filter doesn't
+exclude (the Agent's ruling): WebKit's `svg-document` (an SVG file loaded
+as a resource, as by `<use href>`), and `document`, which is frames' pages
+and the page itself, the page being spared by the exception after the
+blocks (`FP_DOCUMENTS`), so a filter for frames is one rule, not Brave's
+two (its other types, and frames from third parties). `$~document` is
+every type but the page itself (Brave refuses it), so it is the same.
 Beside a type it names (`$image,~document`), `$~document` takes nothing
-more: the filter is for that type, and `svg-document` would widen it.
-So it is for any negated type: with a type named, the filter is for the
-types named less the negated ones (`$image,~script` is images), as Adblock
-Plus and uBlock Origin read it, where Brave widens it to every type but
-the negated one. A filter left with only `$object`, or with `$ping` or
-`$other` beside the other negated, has no type WebKit can write, and is
-refused. This fails if any of these gives other rules than shown, or if
-the last three convert.
+more: the filter is for that type. So it is for any negated type: with a
+type named, the filter is for the types named less the negated ones
+(`$image,~script` is images), as Adblock Plus and uBlock Origin read it,
+where Brave widens it to every type but the negated one. A filter left
+with only `$object`, or with `$ping` or `$other` beside the other
+negated, has no type WebKit can write, and is refused. This fails if any
+of these gives other rules than shown, or if the last three convert.
 
 ```rust
 fn typed(url: &str, types: &str) -> String {
     format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{url}","resource-type":[{types}]}}}}"#)
-}
-
-fn frames_3p(url: &str) -> String {
-    format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"{url}","resource-type":["document"],"load-type":["third-party"]}}}}"#)
 }
 
 #[test]
@@ -337,20 +372,20 @@ fn types_brave_writes_no_name_for() {
         ("||ads.example^$xmlhttprequest,script", vec![typed(ads, r#""fetch","script""#)]),
         ("||ads.example^$websocket", vec![typed(ads, r#""websocket""#)]),
         ("||ads.example^$websocket,script", vec![typed(ads, r#""script","websocket""#)]),
-        ("-ad-manager/$~stylesheet", vec![typed("-ad-manager/", r#""fetch","font","image","media","other","script","websocket""#), frames_3p("-ad-manager/")]),
-        ("-banner-$~script,~image", vec![typed("-banner-", r#""fetch","font","media","other","style-sheet","websocket""#), frames_3p("-banner-")]),
+        ("-ad-manager/$~stylesheet", vec![typed("-ad-manager/", r#""document","fetch","font","image","media","other","script","svg-document","websocket""#)]),
+        ("-banner-$~script,~image", vec![typed("-banner-", r#""document","fetch","font","media","other","style-sheet","svg-document","websocket""#)]),
         ("||ads.example^$image,~script", vec![typed(ads, r#""image""#)]),
         ("||ads.example^$script,~ping", vec![typed(ads, r#""script""#)]),
         ("||ads.example^$script,font,~font", vec![typed(ads, r#""script""#)]),
-        ("||ads.example^$~websocket", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet""#), frames_3p(ads)]),
+        ("||ads.example^$~websocket", vec![typed(ads, r#""document","fetch","font","image","media","other","script","style-sheet","svg-document""#)]),
         ("||ads.example^$other", vec![typed(ads, r#""other""#)]),
         ("||ads.example^$other,image", vec![typed(ads, r#""image","other""#)]),
-        ("||ads.example^$~ping", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
-        ("||ads.example^$~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~ping", vec![typed(ads, r#""document","fetch","font","image","media","script","style-sheet","svg-document","websocket""#)]),
+        ("||ads.example^$~other", vec![typed(ads, r#""document","fetch","font","image","media","script","style-sheet","svg-document","websocket""#)]),
         ("||ads.example^$~beacon,image", vec![typed(ads, r#""image""#)]),
-        ("||ads.example^$~ping,~other", vec![typed(ads, r#""fetch","font","image","media","script","style-sheet","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~ping,~other", vec![typed(ads, r#""document","fetch","font","image","media","script","style-sheet","svg-document","websocket""#)]),
         ("/webtracking/*$~document,~subdocument", vec![typed("/webtracking/", r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#)]),
-        ("||ads.example^$~document", vec![typed(ads, r#""fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#), frames_3p(ads)]),
+        ("||ads.example^$~document", vec![typed(ads, r#""document","fetch","font","image","media","other","script","style-sheet","svg-document","websocket""#)]),
         ("||ads.example^$image,~document", vec![typed(ads, r#""image""#)]),
         ("||ads.example^$~doc,script,font", vec![typed(ads, r#""font","script""#)]),
         (
@@ -359,7 +394,7 @@ fn types_brave_writes_no_name_for() {
         ),
     ] {
         let rules: Value = serde_json::from_str(&format!("[{},{FP_DOCUMENTS}]", rules.join(","))).expect("JSON");
-        assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
+        assert_eq!(ours(&[filter]), as_now(&[filter], normalized(rules)), "rules for {filter}");
     }
     for filter in ["||ads.example^$ping,~other", "||ads.example^$other,~beacon", "||ads.example^$object,~image"] {
         assert_eq!(ours(&[filter]), serde_json::json!([]), "{filter} is refused");
@@ -452,7 +487,7 @@ fn page_blocks_come_after_the_document_exception() {
     );
     assert_eq!(
         ours(&["||a.example^$document\n||b.example^\n##.ad\n@@||c.example^\n||d.example^$document"]),
-        expected(&rules),
+        as_now(&["||a.example^$document\n||b.example^\n##.ad\n@@||c.example^\n||d.example^$document"], expected(&rules)),
     );
 }
 ```
@@ -544,7 +579,7 @@ fn every_exception_naming_documents_comes_after_the_page_blocks() {
     );
     assert_eq!(
         ours(&["@@||a.example^$document,subdocument\n@@||b.example^$document,script\n@@||c.example^$all\n||a.example^$document\n||b.example^$document\n||c.example^$document\n##.ad"]),
-        expected(&rules),
+        as_now(&["@@||a.example^$document,subdocument\n@@||b.example^$document,script\n@@||c.example^$all\n||a.example^$document\n||b.example^$document\n||c.example^$document\n##.ad"], expected(&rules)),
     );
 }
 ```
@@ -587,22 +622,23 @@ engine refuses the option, and so did ours; WebKit has a type for it,
 known difference from Brave). Probed with WebKitGTK 2.52 (Q6's probe): a
 `["popup"]` block stopped a `window.open` pop-up to its address before
 WebKit asked for a window, and left a direct visit to the same address
-alone. A pop-up block goes with the other blocks: the first-party document
-exception is for documents only, so it can't undo it. This fails if
-`$popup` is refused, written for other types too, or placed after that
-exception.
+alone. A pop-up block goes after the exceptions that spare the page and
+pop-ups from the other blocks (`FP_DOCUMENTS`; T24: before, it went with
+the other blocks, before Brave's first-party document exception, which is
+for documents only). This fails if `$popup` is refused, written for other
+types too, or placed before those exceptions, which would undo it.
 
 ```rust
 #[test]
 fn a_popup_filter_blocks_the_popup() {
     let block = |extra: &str| {
-        format!(r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["popup"]{extra}}}}},{FP_DOCUMENTS}]"#)
+        format!(r#"[{FP_DOCUMENTS},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["popup"]{extra}}}}}]"#)
     };
     for (filter, rules) in [
         ("||ads.example^$popup", block("")),
         ("||ads.example^$popup,third-party", block(r#","load-type":["third-party"]"#)),
     ] {
-        assert_eq!(ours(&[filter]), expected(&rules), "rules for {filter}");
+        assert_eq!(ours(&[filter]), as_now(&[filter], expected(&rules)), "rules for {filter}");
     }
 }
 ```
@@ -622,7 +658,7 @@ fn a_document_popup_filter_blocks_the_page_and_the_popup() {
     let rules = format!(
         r#"[{FP_DOCUMENTS},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document","popup"]}}}}]"#
     );
-    assert_eq!(ours(&["||ads.example^$document,popup"]), expected(&rules));
+    assert_eq!(ours(&["||ads.example^$document,popup"]), as_now(&["||ads.example^$document,popup"], expected(&rules)));
 }
 ```
 
@@ -633,7 +669,7 @@ where it undoes every pop-up block: after the page blocks, since a
 it undoes). It is for pop-ups only, so it undoes nothing for any other
 load: after a `$document,popup` block, the window opens and its page is
 still blocked by the document half, as the list says. Among other
-filters: the `$popup` block, the first-party document exception, the `$document,popup` page block, then the exception. This fails
+filters: the exceptions that spare the page and pop-ups, the `$popup` block, the `$document,popup` page block, then the exception. This fails
 if the exception is refused, written for other types, or placed before
 either block.
 
@@ -644,32 +680,34 @@ fn a_popup_exception_comes_after_every_popup_block() {
         format!(r#"{{"action":{{"type":"{typ}"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":[{types}]}}}}"#)
     };
     let rules = format!(
-        "[{},{FP_DOCUMENTS},{},{}]",
+        "[{FP_DOCUMENTS},{},{},{}]",
         rule("block", r#""popup""#),
         rule("block", r#""document","popup""#),
         rule("ignore-previous-rules", r#""popup""#),
     );
     assert_eq!(
         ours(&["@@||ads.example^$popup\n||ads.example^$popup\n||ads.example^$document,popup"]),
-        expected(&rules),
+        as_now(&["@@||ads.example^$popup\n||ads.example^$popup\n||ads.example^$document,popup"], expected(&rules)),
     );
 }
 ```
 
 A `$popup` filter for frames too (EasyList's `/earn.php?z=$popup,subdocument`)
-is split as any filter for frames among other types is: a rule for the
-pop-up, from any party, and one for frames from third parties only. A
-negated `$~popup` means nothing (a pop-up is never one of the types a
-negated type implies) and refuses the filter. This
-fails if the frame rule loses its party, or if `$~popup` converts.
+is two rules: one for frames, with the other blocks, and one for the
+pop-up, after the exceptions that spare the page and pop-ups (T24: before,
+it was split as Brave split a filter for frames, the pop-up with the
+frames from any party and the frames from third parties). A negated
+`$~popup` means nothing (a pop-up is never one of the types a negated type
+implies) and refuses the filter. This fails if the pop-up rule comes before
+those exceptions, or if `$~popup` converts.
 
 ```rust
 #[test]
 fn a_popup_filter_for_frames_splits_and_a_negated_popup_is_refused() {
     let rules = format!(
-        r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"/earn\\.php\\?z=","resource-type":["popup"]}}}},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"/earn\\.php\\?z=","resource-type":["document"],"load-type":["third-party"]}}}},{FP_DOCUMENTS}]"#
+        r#"[{{"action":{{"type":"block"}},"trigger":{{"url-filter":"/earn\\.php\\?z=","resource-type":["document"]}}}},{FP_DOCUMENTS},{{"action":{{"type":"block"}},"trigger":{{"url-filter":"/earn\\.php\\?z=","resource-type":["popup"]}}}}]"#
     );
-    assert_eq!(ours(&["/earn.php?z=$popup,subdocument"]), expected(&rules));
+    assert_eq!(ours(&["/earn.php?z=$popup,subdocument"]), as_now(&["/earn.php?z=$popup,subdocument"], expected(&rules)));
     assert_eq!(ours(&["||ads.example^$~popup"]), serde_json::json!([]));
 }
 ```
@@ -713,29 +751,30 @@ fn a_popup_filters_sites_are_the_openers() {
     let blog = top("blog.example");
     let both = format!("{},{}", &news[..news.len() - 1], &blog[1..]);
     for (filter, rules) in [
-        ("||ads.example^$popup,domain=news.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{news}"#)))),
-        ("||ads.example^$popup,domain=News.Example|blog.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{both}"#)))),
-        ("||ads.example^$popup,domain=~news.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","unless-top-url":{news}"#)))),
-        ("||ads.example^$popup,third-party,domain=news.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{news},"load-type":["third-party"]"#)))),
-        ("||ads.example^$popup,domain=bücher.example", format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{}"#, top("xn--bcher-kva.example"))))),
+        ("||ads.example^$popup,domain=news.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("block", &format!(r#","if-top-url":{news}"#)))),
+        ("||ads.example^$popup,domain=News.Example|blog.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("block", &format!(r#","if-top-url":{both}"#)))),
+        ("||ads.example^$popup,domain=~news.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("block", &format!(r#","unless-top-url":{news}"#)))),
+        ("||ads.example^$popup,third-party,domain=news.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("block", &format!(r#","if-top-url":{news},"load-type":["third-party"]"#)))),
+        ("||ads.example^$popup,domain=bücher.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("block", &format!(r#","if-top-url":{}"#, top("xn--bcher-kva.example"))))),
         ("@@||ads.example^$popup,domain=news.example", format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("ignore-previous-rules", &format!(r#","if-top-url":{news}"#)))),
     ] {
-        assert_eq!(ours(&[filter]), expected(&rules), "rules for {filter}");
+        assert_eq!(ours(&[filter]), as_now(&[filter], expected(&rules)), "rules for {filter}");
     }
 }
 ```
 
-A filter for pop-ups and other types with sites is one rule: every rule's
-sites are the top page's now (Q46, "A filter's sites are the top page's
-host", below), so the pop-up's opener and the other types' page are the
-same condition, and `$document,popup,domain=x` is one page block for both
-types, after the first-party document exception. Names that can't be a
+A filter for pop-ups and other types with sites has one condition: every
+rule's sites are the top page's now (Q46, "A filter's sites are the top
+page's host", below), so the pop-up's opener and the other types' page are
+the same condition. It is two rules, the pop-up's after the exceptions
+that spare pop-ups (T24), and `$document,popup,domain=x` is one page block
+for both types, after them. Names that can't be a
 host are as for any filter (D120, D134): an "only on" name WebKit can't
 read refuses the filter, an exception name is dropped. An entity
 (`google.*`, any suffix) is written as one too ("A site under any
-suffix", below). Names of both kinds together refuse it, as for any filter: WebKit refuses
-`if-top-url` with `unless-top-url` too. This fails if any of these is
-split, keeps `if-domain`, or converts where it shouldn't.
+suffix", below). Names of both kinds together are one condition, as for
+any filter (T24). This fails if any of these keeps `if-domain`, or
+converts where it shouldn't.
 
 ```rust
 #[test]
@@ -744,20 +783,16 @@ fn a_popup_filter_with_other_types_is_one_rule() {
     let rule = |types: &str| {
         format!(r#"{{"action":{{"type":"block"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-top-url":{x},"resource-type":[{types}]}}}}"#)
     };
-    let rules = format!(r#"[{},{FP_DOCUMENTS}]"#, rule(r#""popup","script""#));
-    assert_eq!(ours(&["||ads.example^$popup,script,domain=x.example"]), expected(&rules));
+    let rules = format!(r#"[{},{FP_DOCUMENTS},{}]"#, rule(r#""script""#), rule(r#""popup""#));
+    assert_eq!(ours(&["||ads.example^$popup,script,domain=x.example"]), as_now(&["||ads.example^$popup,script,domain=x.example"], expected(&rules)));
     let rules = format!(r#"[{FP_DOCUMENTS},{}]"#, rule(r#""document","popup""#));
-    assert_eq!(ours(&["||ads.example^$document,popup,domain=x.example"]), expected(&rules));
-    let rules = format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{}"#, entity("google"))));
-    assert_eq!(ours(&["||ads.example^$popup,domain=google.*"]), expected(&rules));
-    for filter in [
-        "||ads.example^$popup,domain=a.example|~b.a.example",
-        "||ads.example^$popup,domain=a^b.example",
-    ] {
-        assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
-    }
-    let rules = format!(r#"[{},{FP_DOCUMENTS}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
-    assert_eq!(ours(&["||ads.example^$popup,domain=x.example|~a^b"]), expected(&rules));
+    assert_eq!(ours(&["||ads.example^$document,popup,domain=x.example"]), as_now(&["||ads.example^$document,popup,domain=x.example"], expected(&rules)));
+    let rules = format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("block", &format!(r#","if-top-url":{}"#, entity("google"))));
+    assert_eq!(ours(&["||ads.example^$popup,domain=google.*"]), as_now(&["||ads.example^$popup,domain=google.*"], expected(&rules)));
+    assert_ne!(ours(&["||ads.example^$popup,domain=a.example|~b.a.example"]), serde_json::json!([]));
+    assert_eq!(ours(&["||ads.example^$popup,domain=a^b.example"]), serde_json::json!([]));
+    let rules = format!(r#"[{FP_DOCUMENTS},{}]"#, popup_rule("block", &format!(r#","if-top-url":{x}"#)));
+    assert_eq!(ours(&["||ads.example^$popup,domain=x.example|~a^b"]), as_now(&["||ads.example^$popup,domain=x.example|~a^b"], expected(&rules)));
 }
 ```
 
@@ -829,18 +864,20 @@ fn a_filters_sites_are_the_top_pages_host() {
         ("news.example,google.*##.ad", hide(&format!(r#","if-top-url":{},{}"#, &news[..news.len() - 1], &entity("google")[1..]))),
     ] {
         let rules: Value = serde_json::from_str(&rules).expect("JSON");
-        assert_eq!(ours(&[filter]), normalized(rules), "rules for {filter}");
+        assert_eq!(ours(&[filter]), as_now(&[filter], normalized(rules)), "rules for {filter}");
     }
 }
 ```
 
 An exception names its sites the same way, so it undoes a block only on
-the pages it names, wherever their address names another; and a filter's
+the pages it names, wherever their address names another. A filter's
 names of both kinds (`$domain=a.com|~b.a.com`: on a.com but not on its
-b subdomain) are still refused, as WebKit takes one condition per trigger
-and its expressions can't subtract a name (none of today's lists has
-one). This fails if the exception keeps `if-domain`, or if a filter with
-names of both kinds converts.
+b subdomain) were refused, as WebKit takes one condition per trigger; since
+T24 they are one condition, the names as written less the exceptions under
+them, label by label, as for a hiding exception under a site (the Agent's
+ruling; none of today's lists has one). This fails if the exception keeps
+`if-domain`, or if a filter with names of both kinds isn't one condition
+on the right pages.
 
 ```rust
 #[test]
@@ -849,9 +886,14 @@ fn an_exceptions_sites_are_the_top_pages_host_and_both_kinds_are_refused() {
     let rules = format!(
         r#"[{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?cdn\\.example","if-top-url":{news},"resource-type":["script"]}}}},{FP_DOCUMENTS}]"#
     );
-    assert_eq!(ours(&["@@||cdn.example^$script,domain=news.example"]), normalized(serde_json::from_str(&rules).expect("JSON")));
-    for filter in ["||ads.example^$domain=a.example|~b.a.example", "a.example,~b.a.example##.ad"] {
-        assert_eq!(ours(&[filter]), serde_json::json!([]), "rules for {filter}");
+    let filter = "@@||cdn.example^$script,domain=news.example";
+    assert_eq!(ours(&[filter]), as_now(&[filter], normalized(serde_json::from_str(&rules).expect("JSON"))));
+    for (filter, not_on) in [("||ads.example^$domain=a.example|~b.a.example", "http://b.a.example/"), ("a.example,~b.a.example##.ad", "http://x.b.a.example/")] {
+        let rules = ours(&[filter]);
+        let sites: Vec<&str> = rules[0]["trigger"]["if-top-url"].as_array().expect("if-top-url").iter().filter_map(Value::as_str).collect();
+        assert!(rules[0]["trigger"].get("unless-top-url").is_none(), "{filter}: one condition");
+        assert!(sites.iter().any(|e| matches_top(e, "http://a.example/")) && sites.iter().any(|e| matches_top(e, "http://c.a.example/")), "{filter}: {sites:?}");
+        assert!(!sites.iter().any(|e| matches_top(e, not_on)), "{filter} on {not_on}: {sites:?}");
     }
 }
 ```
@@ -1252,15 +1294,14 @@ fn an_important_filter_comes_after_the_exceptions() {
             "||ads.example^$important,script,subdocument\n@@||ads.example^",
             vec![
                 rule("ignore-previous-rules", "ads", ""),
-                rule("block", "ads", r#","resource-type":["script"]"#),
-                rule("block", "ads", r#","resource-type":["document"],"load-type":["third-party"]"#),
+                rule("block", "ads", r#","resource-type":["document","script"]"#),
                 FP_DOCUMENTS.to_string(),
             ],
         ),
         ("@@||ads.example^$important\n||ads.example^", vec![rule("block", "ads", ""), rule("ignore-previous-rules", "ads", ""), FP_DOCUMENTS.to_string()]),
     ] {
         let rules: Value = serde_json::from_str(&format!("[{}]", rules.join(","))).expect("JSON");
-        assert_eq!(ours(&[list]), normalized(rules), "rules for {list}");
+        assert_eq!(ours(&[list]), as_now(&[list], normalized(rules)), "rules for {list}");
     }
 }
 ```
@@ -1382,7 +1423,8 @@ generic hiding, while the site's own hiding, after it, stays. It is in no
 list with blocks, so it undoes none (T21 part C). With no pattern, its
 sites are the condition; with a pattern and sites, which can't be one
 condition, it falls back to an exception for the site's own page loads
-(for documents from the first party), which holds only until the page
+(for documents in the top frame; T24: from the first party, which took in
+the site's own frames too), which holds only until the page
 loads something. A list with no hiding has no hiding list, so the
 exception alone gives nothing. A non-exception `$generichide` means
 nothing and is refused, as is one with a type. A `$badfilter` of it
@@ -1401,7 +1443,7 @@ fn a_generichide_exception_undoes_the_generic_hiding_of_its_pages() {
     let blog = format!(r#","unless-top-url":{}"#, top("blog.example"));
     let gh = pages(&news);
     let own_load = format!(
-        r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example","if-top-url":{},"resource-type":["document"],"load-type":["first-party"]}}}}"#,
+        r#"{{"action":{{"type":"ignore-previous-rules"}},"trigger":{{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example","if-top-url":{},"resource-type":["document"],"load-context":["top-frame"]}}}}"#,
         top("a.example")
     );
     let plain = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?news\\.example"}}"#;
@@ -1425,7 +1467,7 @@ fn a_generichide_exception_undoes_the_generic_hiding_of_its_pages() {
         ),
     ] {
         let rules: Value = serde_json::from_str(&format!("[{}]", rules.join(","))).expect("JSON");
-        assert_eq!(ours(&[&list]), normalized(rules), "rules for {list}");
+        assert_eq!(ours(&[&list]), as_now(&[&list], normalized(rules)), "rules for {list}");
     }
 }
 ```
@@ -1876,11 +1918,16 @@ and with no `||` its start is 0 and its length at least 1. Its end is
 always after its start there, so `>=` would change nothing, and no test
 can tell them apart (a mutant that survives, M5 T19).
 
-The first-party document exception every list with a network rule ends
-with, as Brave writes it.
+The two exceptions every blocking list has after its blocks and
+exceptions: one for every page's own document, and one for every pop-up
+(`blocklist.md`, "Converting lists", group 4), as JSON for two rules of a
+list. They take the place of Brave's first-party document exception (T24:
+that one spared frames from the page's own site too, and no pop-up, where
+the lists' syntax spares the page and pop-ups), so this constant is the
+one change to every test above that names it.
 
 ```rust
-const FP_DOCUMENTS: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}"#;
+const FP_DOCUMENTS: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-context":["top-frame"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["popup"]}}"#;
 ```
 
 ## A NUL character
@@ -2036,7 +2083,7 @@ fn an_exception_name_webkit_cant_read_is_dropped() {
     ];
     let differ: Vec<&str> = cases
         .iter()
-        .filter(|(filter, rules)| ours(&[filter]) != expected(rules))
+        .filter(|(filter, rules)| ours(&[filter]) != as_now(&[filter], expected(rules)))
         .map(|(filter, _)| *filter)
         .collect();
     assert!(differ.is_empty(), "these give other rules than shown: {differ:?}");
@@ -2150,7 +2197,7 @@ fn an_exception_name_idna_refuses_is_dropped() {
         .iter()
         .map(|(filter, _)| (*filter, ours(&[filter])))
         .zip(cases.iter())
-        .filter(|((_, got), (_, rules))| *got != expected(rules))
+        .filter(|((filter, got), (_, rules))| *got != as_now(&[filter], expected(rules)))
         .map(|(got, _)| got)
         .collect();
     assert!(differ.is_empty(), "these give other rules than shown: {differ:?}");
@@ -2163,7 +2210,11 @@ Each filter here is converted on its own and compared with what Brave's
 0.13.5 writes for it. They cover the kinds of filter in EasyList and
 EasyPrivacy, and the kinds the converter skips:
 
-- **Blocking** filters: a domain anchor (`||`), a path, one with a `#` in
+- **Blocking** filters (written by Brave with a trailing `^` as nothing,
+  and its frames apart; `as_now` and `FP_DOCUMENTS` make T24's changes to
+  them, and the pop-up and `ws://` entries are ours: `|ws://` is an address
+  that starts `ws://`, where Brave adds `wss://`, and `|http*://` is `http`,
+  anything, `://`, where Brave writes `https?`): a domain anchor (`||`), a path, one with a `#` in
   its path and no anchor (`/ad#x`: a network filter, not element hiding,
   since no second `#` follows within four characters), a start anchor (`|`), an end anchor, wildcards
   and trailing separators (`*`, `^`), and capitals. (A separator in the
@@ -2171,7 +2222,8 @@ EasyPrivacy, and the kinds the converter skips:
 - **Exceptions** (`@@`), which become `ignore-previous-rules`.
 - **Party:** `$third-party`, `$~third-party` and `$1p`, `$3p`.
 - **Domains:** `$domain=` with one or more domains, negated ones, both kinds
-  together (which WebKit can't express, so skipped), a Unicode domain
+  together (Brave skips them; ours writes one condition since T24, and an
+  exception that isn't under a name, as here, takes nothing out of it), a Unicode domain
   (written as punycode), an empty one, a repeated option, a malformed one
   Brave passes through unchanged (`a..b`), and a regular expression
   (skipped).
@@ -2190,16 +2242,21 @@ EasyPrivacy, and the kinds the converter skips:
   full-regex feature skips, are ours now: see "Full regular
   expressions".)
 - **Options Brave doesn't convert:** `$redirect-rule`, `$csp`, `$removeparam`,
-  `$generichide`, `$elemhide`, `$badfilter` on its own; and
+  `$generichide`, `$badfilter` on its own; and
   `$important` (on its own: its place among other rules is ours, see "An
-  important filter isn't undone by an exception") and `$method`, which
-  convert as if absent, unless no method
-  it names is one Brave knows (`$method=put`), which refuses the filter.
+  important filter isn't undone by an exception"). `$method` Brave converts
+  as if absent; ours refuses it since T24 (WebKit can't hold the condition,
+  and writing it for every method widens it), so `$method=post` gives no
+  rule. (`$elemhide`, which Brave refuses, is converted since T24, and
+  judged by "`$generichide` and `$elemhide`", below.)
 - **Element hiding** (`##`): generic and per site, several sites, negated
   sites, a Unicode site, a site that is AdGuard's
   regular expression beside a usable one (`/re/,example.com`: converted for
   the usable one), several selectors, a
-  selector that isn't ASCII (skipped), and the extended `#?#` syntax. (A
+  selector that isn't ASCII (Brave skips it; ours writes it with CSS
+  escapes since T24), and the extended syntax, `#?#` and `:has-text()`
+  (Brave gives it to WebKit; ours skips the selectors WebKit's CSS can't
+  parse since T24). (A
   site IDNA refuses is ours, not Brave's: see "Site names IDNA refuses";
   so is an exception, `#@#`: see "A hiding exception undoes the hiding it
   names".)
@@ -2224,7 +2281,7 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"||tracker.example^$1p"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?tracker\\.example","load-type":["first-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=news.example|blog.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*news.example","*blog.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=~news.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","unless-domain":["*news.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"||ads.example^$domain=news.example|~blog.example"#, r#"[]"#),
+    (r#"||ads.example^$domain=news.example|~blog.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*news.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=Bücher.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*xn--bcher-kva.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||bücher.example^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?xn--bcher-kva\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example/script.js$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/script\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
@@ -2232,13 +2289,13 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"&subaffid=%$subdocument,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"&subaffid=%","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$xmlhttprequest,font,media,stylesheet"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["font","media","raw","style-sheet"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$object"#, r#"[]"#),
-    (r#"||ads.example^$all"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$all"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document","popup"]}}]"#),
     (r#"||ads.example^$important"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$redirect-rule=noopjs"#, r#"[]"#),
     (r#"||ads.example^$csp=script-src 'none'"#, r#"[]"#),
     (r#"||ads.example^$removeparam=utm_source"#, r#"[]"#),
     (r#"||ads.example^$generichide"#, r#"[]"#),
-    (r#"||ads.example^$method=post"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example^$method=post"#, r#"[]"#),
     (r#"/ad-*.js^$script"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad-.*\\.js","resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"ws://ads.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"ws://ads\\.example"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=/news\.example/"#, r#"[]"#),
@@ -2252,24 +2309,23 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"news.example##+js(set-constant, ads, false)"#, r#"[]"#),
     (r#"news.example##.ad:style(display: none)"#, r#"[]"#),
     (r#"news.example##.ad:remove()"#, r#"[]"#),
-    (r#"news.example#?#.ad:-abp-has(.sponsor)"#, r#"[{"action":{"type":"css-display-none","selector":".ad:-abp-has(.sponsor)"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
-    (r#"news.example##.ad:has-text(Sponsored)"#, r#"[{"action":{"type":"css-display-none","selector":".ad:has-text(Sponsored)"},"trigger":{"url-filter":".*","if-domain":["news.example"]}}]"#),
+    (r#"news.example#?#.ad:-abp-has(.sponsor)"#, r#"[]"#),
+    (r#"news.example##.ad:has-text(Sponsored)"#, r#"[]"#),
     (r#"news.example##^script:has-text(ad)"#, r#"[]"#),
     (r#"||ads.example^$badfilter"#, r#"[]"#),
     (r#"||a.example^$domain=x.example,domain=y.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?a\\.example","if-domain":["*x.example"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$domain=a..b"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","if-domain":["*a..b"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"|ws://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|ws://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^ws://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"|http://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"|https://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"|http*://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"|http*://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http.*://"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"*$third-party,domain=example.com"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","if-domain":["*example.com"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||example.com^$script,third-party,domain=~a.example|~b.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com","unless-domain":["*a.example","*b.example"],"resource-type":["script"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"example.com##.ad,.ads"#, r#"[{"action":{"type":"css-display-none","selector":".ad,.ads"},"trigger":{"url-filter":".*","if-domain":["example.com"]}}]"#),
-    (r#"##.ünicode"#, r#"[]"#),
-    (r#"@@||example.com^$elemhide"#, r#"[]"#),
+    (r#"##.ünicode"#, r#"[{"action":{"type":"css-display-none","selector":".\\fc nicode"},"trigger":{"url-filter":".*"}}]"#),
     (r#"||example.com^$3p,image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com","resource-type":["image"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||Example.COM/Path^"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com/path"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
-    (r#"||ads.example/$script,subdocument"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["script"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
+    (r#"||ads.example/$script,subdocument"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example/","resource-type":["document","script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$frame,third-party"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?ads\\.example","resource-type":["document"],"load-type":["third-party"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
     (r#"||ads.example^$method=put"#, r#"[]"#),
     (r#"/ad#x$image"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"/ad#x","resource-type":["image"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}]"#),
@@ -2357,7 +2413,7 @@ fn exceptions_come_after_the_rules_they_undo() {
     );
     assert_eq!(
         ours(&["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"]),
-        expected(&rules),
+        as_now(&["@@||ads.example/ok^\n||ads.example^\nnews.example#@#.ad\n##.ad\n||b.example^$image"], expected(&rules)),
     );
 }
 ```
@@ -2378,7 +2434,7 @@ fn a_page_exception_comes_after_element_hiding() {
     let rules = format!(
         r#"[{pages},{FP_DOCUMENTS},{exception},{{"action":{{"type":"css-display-none","selector":".ad"}},"trigger":{{"url-filter":".*"}}}},{exception},{pages}]"#
     );
-    assert_eq!(ours(&["@@||news.example^$document\n##.ad"]), expected(&rules));
+    assert_eq!(ours(&["@@||news.example^$document\n##.ad"]), as_now(&["@@||news.example^$document\n##.ad"], expected(&rules)));
 }
 ```
 
@@ -2398,1245 +2454,414 @@ fn element_hiding_alone_has_no_document_exception() {
 
 ## The current lists
 
-The whole of today's EasyList and EasyPrivacy must convert to the same rules
-as Brave's 0.13.5 writes for them, in the same order, less the rules of
-filters with an "only on" site name WebKit can't read, which ours skips
-(D120), and with exception names WebKit can't read dropped from
-`unless-domain` (D134). `readable_by_webkit` and `trim_exceptions` do that
-to Brave's rules, and `brave_separators` writes each literal caret in
-Brave's expressions as the separator class ours writes (D146).
-`brave_fetch` renames Brave's `raw` as `fetch`, as ours writes
-`$xmlhttprequest` (Brave writes `raw` for nothing else, so the comparison
-below checks that each renamed rule is ours). `brave_unhide` folds Brave's
-rules for hiding exceptions (`#@#`) into the hiding they undo, as ours
-does. `brave_hiding` moves Brave's element
-hiding to after its first-party document exception, where ours is (M5: before it, the hiding did nothing
-on a page's own load). `brave_documents` moves each of Brave's blocks for the page itself (an
-empty type list, `$document`) to the end, after the first-party document
-exception, written for documents, as ours writes it (D156), and
-`brave_page_exceptions` moves the exceptions naming documents after them
-(Q5): EasyList of 20 Nov 2026 has 556 such blocks and 4 such exceptions
-(one `$document`, three `$document,subdocument`), EasyPrivacy none.
-Brave's engine refuses every `$popup` filter, and ours converts them (Q6),
-so `our_popups` takes the rules of those filters out of ours before the
-comparison: each such filter's rules, as it converts on its own, are taken
-out once each, wherever they are. On 20 Nov 2026, 2,973 of EasyList's
-2,977 `$popup` filters convert, to 2,974 rules
-(`/earn.php?z=$popup,subdocument` is split, as a filter for frames is), 54
-of them with the opener's sites (`$popup,domain=`; two more such filters
-are regular expressions, which don't convert); EasyPrivacy has none. Where
-ours puts them is checked by the tests of "A filter for pop-ups", not here.
-Today nothing is dropped, and two rules are trimmed: EasyPrivacy's
-`||0.0.0.0^` and `||[::]^` filters lose `~[::1]` and `~[::]`, which
-WebKit reads as classes. The other filters of the known differences (D117,
-D119, D125, D129) occur in neither list. The two lists and Brave's rules
-for them are about 17 MB, too big to commit, so this test is ignored by
-`cargo test` and run by `tests/blocklists.sh`, which puts the lists and
-Brave's rules in `tests/blocklists/` (git-ignored) and runs it. Each list is
-converted on its own, as the reference was, and then both together, as the
-browser converts them (`convert` of the two), against Brave's rules for
-the two as one list (`combined`, the lists one after the other), so that
-what one list's filters do to the other's is compared too: a hiding
-exception (`#@#`) of one list takes its sites out of the other's hiding
-of its selector (none does on 20 Nov 2026: no selector of EasyList's 340
-exceptions is hidden by EasyPrivacy, which has none of its own). The
-counts from the text are then the two lists' text read as one.
+The whole of today's EasyList and EasyPrivacy must convert within WebKit's
+cap of 150,000 rules for each list (`main.md`, D145), and every rule that
+differs from what the converter before this one wrote (the one taken from
+Brave's adblock-rust, at commit `1070c7a` of `m5/merge`, T24) must differ
+for a named reason. `tests/blocklists.sh` builds that converter from the
+repository's history, apart from the browser, and writes its rules beside
+the lists in `tests/blocklists/` (git-ignored): for the two lists as one
+(`old.combined.json`), and for each line alone (`old.each.jsonl`). The
+lists and the rules are about 60 MB, too big to commit, so this test is
+ignored by `cargo test` and run by that script.
 
-Each change made to Brave's rules before the comparison is counted, and
-the count checked against what the list's own text says it should be
-(`from_text`, below), so that a check doing too much, which would change
-the same rules on both sides and still compare equal, fails here. The
-expectations are read from the lists the test is given, so the test
-follows the lists as they change, as the browser does: it is not pinned to
-one day's lists. The text is read by its own simple reader, not by the
-converter or by the checks it tests, so that the two can't be wrong
-together.
+The comparison is in two parts.
 
-This fails if the folder is missing (naming the script), if the number of
-Brave's rules with a separator in the middle isn't the number of ours with
-the separator class, if the number of Brave's page blocks and page
-exceptions isn't the number of `$document` filters the text has, if the
-number of our pop-up filters converted, of the rules taken out for them
-and of those with the opener's sites isn't what the text's pop-up filters
-give (or one of those rules isn't in ours, or a pop-up rule is left), if
-the names on the rules dropped or trimmed from Brave's for either list
-aren't the unreadable names the text has (naming both sets), or if any
-rule of either list differs, naming the first one that does. It also fails
-if a list converts to few rules, so a fixture that isn't really a list
-can't pass.
+- **Each filter alone.** For every line of the two lists, the old rules for
+  it alone are taken through the changes this converter makes on purpose
+  (`explain`), and must then be our rules for it alone, exactly. Each change
+  that changed something is the line's reason. A line whose rules differ in
+  any other way fails the test, with its rules.
+- **The two lists as one**, as the browser converts them. Each old rule is
+  taken through the same changes, by the line that wrote it, found among
+  the old rules of each line alone (and of each line beside one hiding
+  filter, for the exceptions that are in the hiding list only when it has
+  hiding); a rule several lines write is taken, each time it comes, as the
+  next of those lines in list order changes it, which is the order a group
+  of rules is in. Element hiding, whose sites a hiding exception of another
+  line changes, is taken through by its selector. A rule no line writes
+  fails the test. The rules that come out, in order, must be ours, but for the
+  rules that spare the page and pop-ups, which are compared on their own,
+  and the pop-up rules, which now come after them, with the page blocks:
+  they are compared in order among themselves, each kind apart (blocks
+  and exceptions, with the page or not), since a pop-up block and a page
+  and pop-up block now come in list order where they came in two groups.
 
-### What the text says
+Every differing filter is written to `differences.jsonl` beside the lists
+(its reasons, its line, its old rules and ours) and counted by reason in
+`differences.md`, which the script prints. The test also writes our rules
+for the two lists as one (`combined.ours.json`), whose every expression
+the script compiles with WebKit (`tests/blocklists_webkit.py`), and each
+list's converted full regular expressions (`NAME.regexes.jsonl`), which it
+checks against the originals on sampled addresses
+(`tests/blocklists_regexes.py`).
 
-`from_text` reads a list's lines as they are written. A network filter's
-line is split at its last `$` into its pattern and its options, and an
-exception's `@@` is taken off; a cosmetic filter's sites are what comes
-before its first `#`. It knows the names of the options for types, and
-of the options for party. A site name is unreadable to WebKit if,
-lowercased, it is empty or has a `^`, `|`, `(`, `)`, `+` or `[` in it, or
-anything but ASCII (written here again, apart from
-`webkit_reads_site_name`, so that a change to that one is caught). It
-gives:
+### What changed on purpose
 
-- `documents`: the `$document` blocks (`$document` or `$doc` named, not
-  negated, and no other type named), and the exceptions naming documents
-  (`$document`, `$doc` or `$all` named, not negated, with any other types
-  but pop-ups);
-- `popups`: the pop-up filters (`popup` named) that convert, which is
-  every one but a full regular expression (`/.../`), a `$badfilter`, and
-  one with sites of both kinds (`a.com|~b.a.com`);
-  the rules they give, one each, and two for one with frames
-  (`subdocument`, `frame`) but no party, as a filter for frames is split;
-  and those of their rules with the opener's sites, those of each with
-  `domain=` names;
-- `separators`: the rules Brave writes with a `^` in the middle of a
-  pattern (one that isn't its last character, once the anchors, the
-  wildcards at either end and one trailing `^` are taken off), for the
-  network filters Brave converts: not pop-ups (it refuses them), not those
-  with an option it refuses (`$redirect`, `$csp`, `$generichide`, `$to`
-  and the like), not those only for types WebKit has no name for; two
-  rules for one with frames among other types and no party, which is
-  split;
-- `sites_dropped`: the network filters but pop-ups (which Brave refuses)
-  whose "only on" names are all ones that can't be a host (empty, or with a
-  `*` that isn't an entity's `name.*`) or with such a `*` among their `~`
-  names, whose rules ours refuses (Q46);
-- `case_and_to`: the filters with `$match-case` or `$to=`, but full
-  regular expressions, `$~document` ones, those with an option both
-  converters refuse but `$to=`, and those with a `~` name in `$to=` (none in
-  today's lists);
-- `negated_documents`: the filters with `$~document` (`$~doc`), but
-  pop-ups and those with an option both converters refuse; one rule each,
-  or two for one with frames among its types and no party, which the
-  counts of rules don't check (ours against ours);
-- `redirects`: the blocks with `$redirect=` (not exceptions, not a
-  `$badfilter`, not full regular expressions), (those not marked
-  `$important`, which ours converts as plain blocks, those marked
-  `$important`, which it refuses);
-- `important`: the blocks marked `$important`, but pop-ups, pages and
-  those with an option both converters refuse (`$redirect` and the like);
-- `regexes`: the full regular expressions (`/.../`), but a `$badfilter`,
-  (those ours converts, those it refuses: a counted repeat over 50, `{51`
-  and up);
-- `new_types`: the network filters, but those both converters refuse
-  (pop-ups, `$~document`, `$generichide`, `$redirect` and the like), whose types, as
-  ours reads them (those named; every network type if one is negated or
-  none is a network type, less the negated ones), include one ours writes
-  and Brave doesn't (`NEW_TYPES`), (those with only such types and those
-  without, which Brave names; `$object`, which neither names, is left
-  out);
-- `entity_hides`: the hiding filters (not exceptions) with an entity among
-  their sites, (those with nothing else, which Brave refuses, those with
-  hosts too, whose entities Brave drops);
-- `unreadable_only_on`: the "only on" names that are unreadable: a
-  network filter's `domain=` names without `~` and a hiding filter's sites
-  without `~`, as Brave's rules write them in `if-domain` (`*` first for a
-  network filter's);
-- `unreadable_exceptions`: likewise the names Brave writes in
-  `unless-domain`: the `~` names, without the `~`;
-- `generic_hides`: the `$generichide` (`$ghide`) exceptions, but a
-  `$badfilter` and a full regular expression; each gives one rule;
-- `own_loads`: of the exceptions naming documents (as `documents`
-  counts them), those whose pages can't be one condition, which keep
-  their rules for their page's own load only (`OwnLoad`): (those with
-  `$to=` or `$match-case`, those with sites and a pattern, those whose
-  pattern is `||^`, a host that names no site);
-- `unhides`: the hiding exceptions (`#@#`, `#@?#`) Brave writes a rule
-  for (a plain selector, ASCII, with a site that isn't an entity or
-  AdGuard's regular expression), each one's sites and selector; and
-  `under_a_site`: the hiding filters with a name as written that one of
-  their selector's exceptions is a subdomain of.
+The changes, each a reason, as the converter's prose gives them
+(`blocklist.md`):
+
+- `separator`: a trailing `^` is a separator or the end
+  (`([^a-zA-Z0-9_.%-].*)?$`), where the old converter wrote nothing;
+- `frames`: a filter for frames among other types is one rule, for
+  `document` among them, where the old one wrote frames from third parties
+  in a rule of their own;
+- `every type but`: a filter for every type but some (`$~script`) is for
+  `svg-document` and frames too;
+- `pop-ups apart`: a block for pop-ups and other types is two rules;
+- `$all`: a block with `$all` blocks the page and pop-ups too;
+- `$method`: refused, where the old one wrote it for every method;
+- `procedural`: hiding with a procedural selector is refused, where the
+  old one gave it to WebKit, which left it out;
+- `CSS escapes`: a selector that isn't ASCII is written with escapes, where
+  the old one refused it;
+- `$elemhide`: converted, where the old one refused it;
+- `both kinds of sites`: converted, where the old one refused it;
+- `spares`: the first-party document exception is replaced by the two
+  rules that spare the page and pop-ups (checked once, not per filter).
+
+`Change` is one of them; `CHANGES` names each.
 
 ```rust
-const TYPE_OPTIONS: &[&str] = &[
-    "script", "image", "stylesheet", "css", "object", "object-subrequest", "xmlhttprequest", "xhr",
-    "subdocument", "frame", "ping", "beacon", "websocket", "font", "media", "other", "popup", "all",
-    "document", "doc",
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    Separator,
+    Frames,
+    EveryTypeBut,
+    PopupsApart,
+    All,
+    Method,
+    Procedural,
+    CssEscapes,
+    Elemhide,
+    BothKinds,
+}
+
+const CHANGES: &[(Change, &str)] = &[
+    (Change::Separator, "separator"),
+    (Change::Frames, "frames"),
+    (Change::EveryTypeBut, "every type but"),
+    (Change::PopupsApart, "pop-ups apart"),
+    (Change::All, "$all"),
+    (Change::Method, "$method"),
+    (Change::Procedural, "procedural"),
+    (Change::CssEscapes, "CSS escapes"),
+    (Change::Elemhide, "$elemhide"),
+    (Change::BothKinds, "both kinds of sites"),
 ];
 
-// The type options (canonical names) ours writes a WebKit type for and
-// Brave doesn't (see "Types Brave writes no name for").
-const NEW_TYPES: &[&str] = &["ping", "websocket", "other"];
-
-const PARTY_OPTIONS: &[&str] = &["third-party", "3p", "first-party", "1p", "strict3p", "strict1p"];
-
-#[derive(Debug, Default, PartialEq)]
-struct FromText {
-    case_and_to: usize,
-    negated_documents: usize,
-    redirects: (usize, usize),
-    important: usize,
-    regexes: (usize, usize),
-    new_types: (usize, usize),
-    generic_hides: usize,
-    entity_hides: (usize, usize),
-    unhides: Vec<(Vec<String>, String)>,
-    under_a_site: usize,
-    documents: (usize, usize),
-    own_loads: (usize, usize, usize),
-    popups: (usize, usize, usize),
-    separators: usize,
-    sites_dropped: usize,
-    unreadable_only_on: BTreeSet<String>,
-    unreadable_exceptions: BTreeSet<String>,
-}
-
-fn unreadable(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name.is_empty() || !name.is_ascii() || name.contains(['^', '|', '(', ')', '+', '['])
-}
-
-fn from_text(list: &str) -> FromText {
-    let mut t = FromText::default();
-    let mut hides: Vec<(Vec<String>, String)> = vec![];
-    for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.contains('\0')) {
-        match detect_filter_type(line) {
-            FilterType::NotSupported => (),
-            FilterType::Cosmetic => {
-                let sharp = line.find('#').unwrap_or(0);
-                let sites = &line[..sharp];
-                let unhide = line[sharp..].starts_with("#@#") || line[sharp..].starts_with("#@?#");
-                if unhide {
-                    let after = &line[sharp..];
-                    let selector = after.strip_prefix("#@#").or(after.strip_prefix("#@?#")).unwrap_or(after).trim();
-                    let names: Vec<String> = sites
-                        .split(',')
-                        .filter(|n| !n.is_empty() && !n.starts_with('/') && !n.ends_with(".*"))
-                        .map(|n| idna::domain_to_ascii(&n.to_lowercase()).unwrap_or_default())
-                        .collect();
-                    let action = selector.ends_with('}')
-                        || selector.ends_with(":remove()")
-                        || [":style(", ":remove-attr(", ":remove-class("].iter().any(|a| selector.contains(a));
-                    if !names.is_empty() && selector.is_ascii() && !selector.starts_with(['^', '+']) && !action {
-                        t.unhides.push((names, selector.to_string()));
-                    }
-                    continue;
-                }
-                let after = &line[sharp..];
-                let selector = after.strip_prefix("##").or(after.strip_prefix("#?#")).unwrap_or(after).trim();
-                let names: Vec<&str> = sites.split(',').filter(|n| !n.is_empty()).map(|n| n.trim_start_matches('~')).collect();
-                let entities = names.iter().filter(|n| n.ends_with(".*")).count();
-                let action = selector.ends_with('}')
-                    || selector.ends_with(":remove()")
-                    || [":style(", ":remove-attr(", ":remove-class("].iter().any(|a| selector.contains(a));
-                let plain = !selector.starts_with(['^', '+']) && selector.is_ascii() && !line.starts_with('[') && !action;
-                if entities > 0 && plain && (after.starts_with("##") || after.starts_with("#?#")) {
-                    if names.iter().all(|n| n.ends_with(".*") || n.starts_with('/')) {
-                        t.entity_hides.0 += 1;
-                    } else {
-                        t.entity_hides.1 += 1;
-                    }
-                }
-                hides.push((sites.split(',').filter(|n| !n.is_empty()).map(str::to_lowercase).collect(), selector.to_string()));
-                for site in sites.split(',').filter(|_| !sites.is_empty()) {
-                    let (set, name) = match site.strip_prefix('~') {
-                        Some(n) => (&mut t.unreadable_exceptions, n),
-                        None => (&mut t.unreadable_only_on, site),
-                    };
-                    if !name.starts_with('/') && !name.ends_with(".*") && unreadable(name) {
-                        set.insert(name.to_lowercase());
-                    }
-                }
-            }
-            FilterType::Network => {
-                let (exception, rest) = match line.strip_prefix("@@") {
-                    Some(r) => (true, r),
-                    None => (false, line),
-                };
-                let (pattern, options): (&str, Vec<&str>) = match rest.rfind('$') {
-                    Some(i) => (&rest[..i], rest[i + 1..].split(',').collect()),
-                    None => (rest, vec![]),
-                };
-                let named = |n: &str| options.iter().any(|o| o.trim_start_matches('~') == n);
-                let types: Vec<&str> =
-                    options.iter().map(|o| o.trim_start_matches('~')).filter(|o| TYPE_OPTIONS.contains(o)).collect();
-                let regex = pattern.len() > 1 && pattern.starts_with('/') && pattern.ends_with('/');
-                let domains: Vec<&str> =
-                    options.iter().filter_map(|o| o.strip_prefix("domain=")).flat_map(|d| d.split('|')).collect();
-                let sites = domains.iter().any(|d| !d.trim_start_matches('~').starts_with('/'));
-                let slow = regex && {
-                    let counts = pattern.split('{').skip(1).filter_map(|r| r.split([',', '}']).next()?.parse::<usize>().ok());
-                    counts.into_iter().any(|n| n > 50)
-                };
-                if regex && !named("badfilter") {
-                    if slow {
-                        t.regexes.1 += 1;
-                    } else {
-                        t.regexes.0 += 1;
-                    }
-                }
-                if named("badfilter") || regex {
-                    continue;
-                }
-                if !exception && options.iter().any(|o| o.starts_with("redirect=")) {
-                    if named("important") {
-                        t.redirects.1 += 1;
-                    } else {
-                        t.redirects.0 += 1;
-                    }
-                }
-                let refused_options = ["redirect", "rewrite", "redirect-rule", "csp", "removeparam", "to"];
-                if !exception
-                    && named("important")
-                    && !named("match-case")
-                    && !named("popup")
-                    && !named("document")
-                    && !options.iter().any(|o| refused_options.contains(&o.split('=').next().unwrap_or("")))
-                {
-                    t.important += 1;
-                }
-                if (named("match-case") || options.iter().any(|o| o.starts_with("to=")))
-                    && !options.iter().any(|o| *o == "~document" || *o == "~doc")
-                    && !options.iter().any(|o| refused_options[..5].contains(&o.split('=').next().unwrap_or("")))
-                    && !options.iter().any(|o| o.strip_prefix("to=").is_some_and(|v| v.split('|').any(|n| n.starts_with('~'))))
-                {
-                    t.case_and_to += 1;
-                }
-                if options.iter().any(|o| *o == "~document" || *o == "~doc")
-                    && !named("popup")
-                    && !options.iter().any(|o| refused_options.contains(&o.split('=').next().unwrap_or("")))
-                {
-                    t.negated_documents += 1;
-                }
-                if exception && (named("generichide") || named("ghide")) {
-                    t.generic_hides += 1;
-                    continue;
-                }
-                for d in &domains {
-                    let (set, name) = match d.strip_prefix('~') {
-                        Some(n) => (&mut t.unreadable_exceptions, n),
-                        None => (&mut t.unreadable_only_on, *d),
-                    };
-                    if !name.starts_with('/') && unreadable(name) {
-                        set.insert(format!("*{}", name.to_lowercase()));
-                    }
-                }
-                let refused = ["redirect", "rewrite", "redirect-rule", "csp", "removeparam", "generichide", "ghide", "to"];
-                let positive: Vec<&str> = options.iter().copied().filter(|o| TYPE_OPTIONS.contains(o)).collect();
-                let negated = options.iter().any(|o| o.strip_prefix('~').is_some_and(|o| TYPE_OPTIONS.contains(&o)));
-                let unnamed = |o: &str| matches!(o, "object" | "object-subrequest" | "other" | "ping" | "beacon" | "websocket");
-                let converts = !named("popup")
-                    && !options.iter().any(|o| refused.contains(&o.split('=').next().unwrap_or("").trim_start_matches('~')))
-                    && (positive.is_empty() || negated || !positive.iter().all(|o| unnamed(o)));
-                let mut middle = pattern.strip_prefix("||").or(pattern.strip_prefix('|')).unwrap_or(pattern);
-                middle = middle.strip_suffix('|').unwrap_or(middle).trim_matches('*');
-                middle = middle.strip_suffix('^').unwrap_or(middle);
-                if converts && middle.contains('^') {
-                    let frames = named("subdocument") || named("frame") || (negated && !named("subdocument") && !named("frame"));
-                    let several = positive.iter().filter(|o| !unnamed(o)).count() > 1 || negated;
-                    t.separators += 1 + usize::from(frames && several && !PARTY_OPTIONS.iter().any(|p| named(p)));
-                }
-                let ours_only = |o: &str| NEW_TYPES.contains(&o);
-                let named_by_brave = |o: &str| TYPE_OPTIONS.contains(&o) && !unnamed(o) && o != "all";
-                let refused_by_both = named("popup")
-                    || named("match-case")
-                    || options.iter().any(|o| *o == "~document" || *o == "~doc")
-                    || named("generichide")
-                    || named("ghide")
-                    || options.iter().any(|o| refused.contains(&o.split('=').next().unwrap_or("").trim_start_matches('~')));
-                if !refused_by_both && (!positive.is_empty() || negated) && !named("all") {
-                    fn canonical(o: &str) -> &str {
-                        match o {
-                            "css" => "stylesheet",
-                            "xhr" => "xmlhttprequest",
-                            "frame" => "subdocument",
-                            "beacon" => "ping",
-                            "object-subrequest" => "object",
-                            "doc" => "document",
-                            other => other,
-                        }
-                    }
-                    let network = ["script", "image", "stylesheet", "object", "xmlhttprequest", "subdocument", "ping", "websocket", "font", "media", "other"];
-                    let mut set: BTreeSet<&str> = positive.iter().map(|o| canonical(o)).collect();
-                    if negated || !set.iter().any(|o| network.contains(o)) && !set.contains("popup") && !set.contains("document") {
-                        set.extend(network);
-                    }
-                    for o in options.iter().filter_map(|o| o.strip_prefix('~')).filter(|o| TYPE_OPTIONS.contains(o)) {
-                        set.remove(canonical(o));
-                    }
-                    if set.iter().any(|o| ours_only(o)) {
-                        if set.iter().any(|o| named_by_brave(o)) {
-                            t.new_types.1 += 1;
-                        } else {
-                            t.new_types.0 += 1;
-                        }
-                    }
-                }
-                let only_on: Vec<&str> = domains.iter().filter(|d| !d.starts_with(['~', '/'])).copied().collect();
-                let star = |d: &str| d.contains('*') && !(d.ends_with(".*") && d.len() > 2 && !d[..d.len() - 2].contains('*'));
-                let no_host = |d: &&str| d.is_empty() || star(d);
-                if !options.contains(&"popup")
-                    && ((!only_on.is_empty() && only_on.iter().all(no_host))
-                        || domains.iter().any(|d| d.strip_prefix('~').is_some_and(star)))
-                {
-                    t.sites_dropped += 1;
-                }
-                let document = options.contains(&"document") || options.contains(&"doc");
-                if document && !exception && types.iter().all(|&o| o == "document" || o == "doc") {
-                    t.documents.0 += 1;
-                }
-                if exception && (document || options.contains(&"all")) && !named("popup") {
-                    t.documents.1 += 1;
-                    if options.iter().any(|o| o.starts_with("to=")) || options.contains(&"match-case") {
-                        t.own_loads.0 += 1;
-                    } else if sites && !matches!(pattern, "" | "*") {
-                        t.own_loads.1 += 1;
-                    } else if pattern == "||^" {
-                        t.own_loads.2 += 1;
-                    }
-                }
-                let both = domains.iter().any(|d| d.starts_with('~')) && domains.iter().any(|d| !d.starts_with('~') && !d.starts_with('/'));
-                if options.contains(&"popup") && !both {
-                    let split = (named("subdocument") || named("frame")) && !PARTY_OPTIONS.iter().any(|p| named(p));
-                    let rules = 1 + usize::from(split);
-                    t.popups.0 += 1;
-                    t.popups.1 += rules;
-                    t.popups.2 += if sites { rules } else { 0 };
-                }
-            }
-        }
-    }
-    for (sites, selector) in &hides {
-        let under = |name: &String| {
-            t.unhides.iter().any(|(names, s)| {
-                s == selector && names.iter().any(|e| e.len() > name.len() + 1 && e.ends_with(&format!(".{name}")))
-            })
-        };
-        if sites.iter().any(|n| !n.starts_with('~') && under(n)) {
-            t.under_a_site += 1;
-        }
-    }
-    t
+fn change_name(c: Change) -> &'static str {
+    CHANGES.iter().find(|(k, _)| *k == c).map_or("?", |(_, n)| *n)
 }
 ```
 
-A rule of Brave's is kept if every "only on" name is one WebKit reads.
+The old converter's first-party document exception, and our two rules in
+its place.
 
 ```rust
-fn readable_by_webkit(rule: &Value) -> bool {
-    match rule["trigger"].get("if-domain") {
-        Some(Value::Array(names)) => names.iter().all(|n| n.as_str().is_some_and(webkit_reads_site_name)),
-        _ => true,
-    }
+const OLD_FP: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":".*","resource-type":["document"],"load-type":["first-party"]}}"#;
+
+fn is_spare(rule: &Value) -> bool {
+    let spares: Vec<Value> = serde_json::from_str(&format!("[{FP_DOCUMENTS}]")).expect("JSON");
+    let old: Value = serde_json::from_str(OLD_FP).expect("JSON");
+    spares.contains(rule) || *rule == old
 }
 ```
 
-`brave_separators` rewrites each escaped caret (`\^`, read escape by
-escape, so an escaped backslash before a `^` isn't one) in a rule's
-`url-filter` as the separator class, and says whether it rewrote any.
+`explain` takes one old rule of a line through the changes the line's
+filter has, giving the rules it becomes (none, one or two) and the changes
+that changed it. It reads the line with our parser for what the filter
+says, and with nothing else of ours. A selector-only change of hiding is
+`explain_hiding`, by the rule's selector.
 
 ```rust
-fn brave_separators(rule: &mut Value) -> bool {
-    let Some(url_filter) = rule["trigger"]["url-filter"].as_str() else {
-        return false;
+fn explain(line: &str, rule: &Value) -> (Vec<Value>, BTreeSet<Change>) {
+    let mut changes = BTreeSet::new();
+    if rule["action"]["type"] == "css-display-none" {
+        return explain_hiding(rule, &mut changes);
+    }
+    let options = line.rfind('$').map_or("", |i| &line[i + 1..]);
+    if options.split(',').any(|o| o.starts_with("method=")) {
+        changes.insert(Change::Method);
+        return (vec![], changes);
+    }
+    let Some(ParsedLine::Network(f)) = parse_filter(line) else { return (vec![rule.clone()], changes) };
+    let mut rule = rule.clone();
+    let trailing = matches!(&f.pattern, Pattern::Plain { body, .. } if body.len() > 1 && body.ends_with('^'));
+    let url_filter = rule["trigger"]["url-filter"].as_str().unwrap_or_default().to_string();
+    if trailing && f.to.is_none() && url_filter != ".*" {
+        let end = matches!(&f.pattern, Pattern::Plain { end: true, .. });
+        let base = url_filter.strip_suffix('$').filter(|_| end).unwrap_or(&url_filter).to_string();
+        let tail = if end { format!("({SEPARATOR})?$") } else { format!("({SEPARATOR}.*)?$") };
+        rule["trigger"]["url-filter"] = Value::String(format!("{base}{tail}"));
+        changes.insert(Change::Separator);
+    }
+    let types = |r: &Value| -> Option<BTreeSet<String>> {
+        r["trigger"]["resource-type"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
     };
-    let mut out = String::new();
-    let mut chars = url_filter.chars();
-    let mut changed = false;
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
+    let set_types = |r: &mut Value, t: &BTreeSet<String>| r["trigger"]["resource-type"] = serde_json::json!(t);
+    let no_party = rule["trigger"].get("load-type").is_none();
+    let every_but = f.named.is_empty() && !f.negated.is_empty() && !f.all;
+    let frames = !undoes_pages(&f) && (f.named.has(Types::SUBDOCUMENT) || (every_but && !f.negated.has(Types::SUBDOCUMENT)));
+    if let Some(mut t) = types(&rule) {
+        let others = f.named.without(Types::SUBDOCUMENT).without(Types::DOCUMENT).without(Types::OBJECT);
+        let split = frames && f.parties == 3 && (every_but || !others.without(f.negated).is_empty());
+        if split && t.len() == 1 && t.contains("document") && rule["trigger"]["load-type"] == serde_json::json!(["third-party"]) {
+            changes.insert(Change::Frames);
+            return (vec![], changes);
         }
-        match chars.next() {
-            Some('^') => {
-                out.push_str("[^a-zA-Z0-9_.%-]");
-                changed = true;
+        if split && no_party {
+            t.insert("document".into());
+            changes.insert(Change::Frames);
+        }
+        if every_but {
+            let before = t.len();
+            t.insert("svg-document".into());
+            if !f.negated.has(Types::SUBDOCUMENT) {
+                t.insert("document".into());
             }
-            Some(next) => {
-                out.push('\\');
-                out.push(next);
+            if t.len() != before {
+                changes.insert(Change::EveryTypeBut);
             }
-            None => out.push('\\'),
+        }
+        set_types(&mut rule, &t);
+        if t.contains("popup") && t.len() > 1 && !is_page_block(&f) && !undoes_pages(&f) {
+            let mut rest = t.clone();
+            rest.remove("popup");
+            let mut popup = rule.clone();
+            set_types(&mut rule, &rest);
+            set_types(&mut popup, &BTreeSet::from(["popup".to_string()]));
+            changes.insert(Change::PopupsApart);
+            return (vec![rule, popup], changes);
         }
     }
-    rule["trigger"]["url-filter"] = Value::String(out);
-    changed
-}
-```
-
-`brave_documents` takes Brave's blocks with an empty `resource-type` out
-of their places and puts them at the end, in list order, with
-`resource-type` `["document"]`. It gives the number it moved.
-
-```rust
-fn brave_documents(rules: &mut Vec<Value>) -> usize {
-    let is_page = |r: &Value| {
-        r["trigger"]["resource-type"].as_array().is_some_and(Vec::is_empty) && r["action"]["type"] == "block"
-    };
-    let (mut blocks, rest): (Vec<Value>, Vec<Value>) = rules.drain(..).partition(is_page);
-    for r in &mut blocks {
-        r["trigger"]["resource-type"] = serde_json::json!(["document"]);
+    if f.all && !f.exception && types(&rule).is_none() {
+        let mut page = rule.clone();
+        set_types(&mut page, &BTreeSet::from(["document".to_string(), "popup".to_string()]));
+        changes.insert(Change::All);
+        return (vec![rule, page], changes);
     }
-    let moved = blocks.len();
-    *rules = rest;
-    rules.extend(blocks);
-    moved
+    (vec![rule], changes)
 }
-```
 
-`brave_page_exceptions` does the same for the exceptions that name
-documents (Q5), after the page blocks, in list order. Each is found in
-Brave's rules as Brave writes it: a page exception (`$document` alone)
-with an empty `resource-type`, and one naming documents with other types
-as the same filter without its `$document` (or `$all`), which is how
-Brave's conversion reads it (it has no type for the page). Our converter
-gives that rule (its rules for a filter with neither option are Brave's,
-which the rest of this test checks), and it is taken out of Brave's once.
-In its place at the end goes our rule for the filter as written; that our
-rule is the right one is checked by the unit tests above, so this checks
-where the rules go and that each was found. Pop-up exceptions are left to
-`our_popups`, as Brave refuses them: those whose options, as written,
-name `popup` (`$all` names every type, pop-ups among them, but Brave
-converts it, and `our_popups` doesn't take it). Which filters are these is
-`undoes_pages`'s, and their number is checked against the list's text
-(`from_text`). It gives the number of filters it moved, and those whose
-rule it couldn't find.
-
-```rust
-fn brave_page_exceptions(list: &str, rules: &mut Vec<Value>) -> (usize, Vec<String>) {
-    let filters: Vec<NetworkFilter> = list
-        .lines()
-        .filter_map(|line| match parse_filter(line) {
-            Some(ParsedLine::Network(f)) => Some(f),
-            _ => None,
-        })
-        .collect();
-    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
-    let to_json = |r: Vec<CbRule>| -> Vec<Value> {
-        r.into_iter().map(|r| normalized(serde_json::to_value(r).expect("a rule serializes"))).collect()
-    };
-    let (mut moved, mut missing, mut count) = (vec![], vec![], 0);
-    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
-        let options = f.raw_line.rfind('$').map_or("", |i| &f.raw_line[i + 1..]);
-        if !undoes_pages(f) || options.split(',').any(|o| o == "popup") {
-            continue;
-        }
-        let Ok(ours) = network_rules(f) else { continue };
-        let ours = to_json(ours);
-        let brave: Vec<Value> = if for_page(f) {
-            ours.iter()
-                .map(|r| {
-                    let mut r = r.clone();
-                    r["trigger"]["resource-type"] = serde_json::json!([]);
-                    r
-                })
-                .collect()
-        } else {
-            let i = f.raw_line.rfind('$').unwrap_or(f.raw_line.len());
-            let kept: Vec<&str> =
-                f.raw_line[i + 1..].split(',').filter(|o| !matches!(*o, "document" | "doc" | "all")).collect();
-            let line = if kept.is_empty() { f.raw_line[..i].to_string() } else { format!("{}${}", &f.raw_line[..i], kept.join(",")) };
-            match NetworkFilter::parse(&line).ok().and_then(|g| network_rules(&g).ok()) {
-                Some(r) => to_json(r),
-                None => vec![],
-            }
-        };
-        for b in &brave {
-            match rules.iter().position(|r| r == b) {
-                Some(at) => {
-                    rules.remove(at);
-                }
-                None => missing.push(f.raw_line.to_string()),
-            }
-        }
-        count += 1;
-        moved.extend(ours);
+fn explain_hiding(rule: &Value, changes: &mut BTreeSet<Change>) -> (Vec<Value>, BTreeSet<Change>) {
+    let selector = rule["action"]["selector"].as_str().unwrap_or_default();
+    if PROCEDURAL.iter().any(|p| selector.contains(p)) {
+        changes.insert(Change::Procedural);
+        return (vec![], changes.clone());
     }
-    rules.extend(moved);
-    (count, missing)
+    (vec![rule.clone()], changes.clone())
 }
 ```
 
-`brave_hiding` takes Brave's element hiding rules (`css-display-none`)
-out of their places and puts them at the end, after everything else, as
-ours are in the hiding list, which `ours` gives after the blocking list
-(T21 part C): first the generic ones (no `if-top-url` once their sites are
-rewritten), then those for named sites, each in list order, as ours are
-around the `$generichide` exceptions (which `our_generic_hides` takes out
-of ours). It gives the number it moved. It is called after
-`brave_documents` and `brave_page_exceptions`, which put the page blocks
-and exceptions at the end of the blocking list.
+What the old converter refused that ours converts, by the line alone: a
+line whose old rules are none and ours some, for one of these reasons, is
+explained by it.
 
 ```rust
-fn brave_hiding(rules: &mut Vec<Value>) -> usize {
-    let (hiding, rest): (Vec<Value>, Vec<Value>) =
-        rules.drain(..).partition(|r| r["action"]["type"] == "css-display-none");
-    let (generic, sites): (Vec<Value>, Vec<Value>) =
-        hiding.into_iter().partition(|r| r["trigger"].get("if-top-url").is_none());
-    let moved = generic.len() + sites.len();
-    *rules = rest;
-    rules.extend(generic);
-    rules.extend(sites);
-    moved
-}
-```
-
-`brave_important` moves Brave's rules of the list's blocks marked
-`$important` (which Brave converts as if the option were absent) to where
-ours are: after the exceptions, before the first-party document exception
-("An important filter isn't undone by an exception"). Each filter's rules
-are found in Brave's as ours writes them alone (a filter `$important`
-doesn't change), each once, and moved in list order. It gives the
-filters moved, which is checked against the text (`important`), and the
-filters whose rules it couldn't find.
-
-```rust
-fn brave_important(list: &str, rules: &mut Vec<Value>) -> (usize, Vec<String>) {
-    let filters: Vec<NetworkFilter> = list
-        .lines()
-        .filter_map(|line| match parse_filter(line) {
-            Some(ParsedLine::Network(f)) => Some(f),
-            _ => None,
-        })
-        .collect();
-    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
-    let fp: Value = serde_json::from_str(FP_DOCUMENTS).expect("JSON");
-    let (mut moved, mut count, mut missing) = (vec![], 0, vec![]);
-    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
-        if !f.mask.contains(NetworkFilterMask::IS_IMPORTANT)
-            || f.mask.contains(NetworkFilterMask::IS_EXCEPTION)
-            || f.opt_to.is_some()
-            || f.mask.contains(NetworkFilterMask::MATCH_CASE)
-        {
-            continue;
+fn newly_converted(line: &str) -> Option<Change> {
+    match parse_filter(line)? {
+        ParsedLine::Cosmetic(f) if !f.selector.is_ascii() => Some(Change::CssEscapes),
+        ParsedLine::Network(f) if f.elemhide => Some(Change::Elemhide),
+        ParsedLine::Network(f) => {
+            let both = f.domains.as_deref().is_some_and(|d| d.split('|').any(|n| n.starts_with('~')) && d.split('|').any(|n| !n.starts_with('~')));
+            both.then_some(Change::BothKinds)
         }
-        let Ok(ours) = network_rules(f) else { continue };
-        count += 1;
-        for rule in ours {
-            let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
-            match rules.iter().position(|r| *r == rule) {
-                Some(at) => moved.push(rules.remove(at)),
-                None => missing.push(f.raw_line.to_string()),
-            }
+        ParsedLine::Cosmetic(f) => {
+            let both = f.sites.iter().any(|(n, _)| *n) && f.sites.iter().any(|(n, s)| !*n && !s.is_empty());
+            both.then_some(Change::BothKinds)
         }
     }
-    let at = rules.iter().position(|r| *r == fp).unwrap_or(rules.len());
-    rules.splice(at..at, moved);
-    (count, missing)
 }
 ```
 
-`our_regexes` takes out of our rules those of the list's full regular
-expressions (`/.../`, pop-ups among them), which Brave refuses (each
-filter's rules as `network_rules` writes it alone, each rule once): ours
-against ours for what the rules are, which "Full regular expressions"
-checks, and a probe against the originals; what this checks is that each
-is there, and how many filters convert and how many are refused, against
-the list's text (`regexes`). It gives those two counts, the rules taken
-out, the rules it couldn't find, and each converted filter with its
-expressions (`{"line", "exprs", "match_case"}`), which the test writes out
-for each list alone (both together are the same filters again) for
-`tests/blocklists.sh` to check against the originals on sampled
-addresses (`tests/blocklists_regexes.py`, which "Full regular expressions"
-does by hand for four filters). The test also writes our rules for the
-two lists together, as the browser converts them (`combined.ours.json`),
-whose every expression (`url-filter`, `if-top-url`, `unless-top-url`) the
-script compiles with WebKit (`tests/blocklists_webkit.py`): WebKit refuses
-a whole rule set over one expression outside its subset.
+The old rules of one line: its blocking list, its hiding list, and its
+hiding list beside one hiding filter.
 
 ```rust
-fn our_regexes(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), usize, Vec<Value>, Vec<Value>) {
-    let (mut converted, mut refused, mut taken, mut missing, mut written) = (0, 0, 0, vec![], vec![]);
-    let lines: Vec<&str> = list.lines().map(str::trim).filter(|l| !l.contains('\0')).collect();
-    let bad: HashSet<FilterId> = lines
-        .iter()
-        .filter_map(|l| match parse_filter(l) {
-            Some(ParsedLine::Network(f)) if f.badfilter => Some(f.get_id()),
-            _ => None,
-        })
-        .collect();
-    for line in lines {
-        let body = line.strip_prefix("@@").unwrap_or(line);
-        let pattern = body.rfind('$').map_or(body, |i| &body[..i]);
-        if !(pattern.len() > 1 && pattern.starts_with('/') && pattern.ends_with('/')) || detect_filter_type(line) != FilterType::Network {
-            continue;
-        }
-        let options = body.rfind('$').map_or("", |i| &body[i + 1..]);
-        if options.split(',').any(|o| o == "badfilter") {
-            continue;
-        }
-        let Some(f) = NetworkFilter::parse(line).ok().filter(|f| !bad.contains(&f.get_id())) else {
-            refused += 1;
-            continue;
-        };
-        let Ok(rules) = network_rules(&f) else {
-            refused += 1;
-            continue;
-        };
-        converted += 1;
-        let mut exprs: Vec<String> = vec![];
-        for rule in rules {
-            if !exprs.contains(&rule.trigger.url_filter) {
-                exprs.push(rule.trigger.url_filter.clone());
-            }
-            let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
-            match ours.iter().position(|r| *r == rule) {
-                Some(at) => {
-                    ours.remove(at);
-                    taken += 1;
-                }
-                None => missing.push(rule),
-            }
-        }
-        written.push(serde_json::json!({"line": line, "exprs": exprs, "match_case": f.mask.contains(NetworkFilterMask::MATCH_CASE)}));
-    }
-    ((converted, refused), taken, missing, written)
-}
+type OldRules = (Vec<Value>, Vec<Value>, Vec<Value>);
 ```
 
-`our_pages` takes out of our rules what each exception naming documents
-(`undoes_pages`) gives beyond its rule in the blocking list, which
-`brave_page_exceptions` checks: its rule for every load of its pages
-(`on_its_pages`), in the blocking list and in the hiding list, and its
-rule for its page's own load again in the hiding list, for documents only
-(each filter's rules as `network_rules` writes it alone, through
-`document_only`): ours against ours for what the
-rules are, which "A filter for the page itself" checks; what this checks
-is that each is there, and how many filters there are, against the text
-(`documents`). The hiding list's are taken from the end, where it is, the
-blocking list's from the first place found. It gives the filters and
-rules it took out, and the rules it couldn't find.
+A rule list as JSON, with each `resource-type` sorted, less the spares.
 
 ```rust
-fn our_pages(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
-    let filters: Vec<NetworkFilter> = list
-        .lines()
-        .filter_map(|line| match parse_filter(line) {
-            Some(ParsedLine::Network(f)) => Some(f),
-            _ => None,
-        })
-        .collect();
-    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
-    let to_json = |r: CbRule| normalized(serde_json::to_value(r).expect("a rule serializes"));
-    let (mut converted, mut taken, mut missing) = (0, 0, vec![]);
-    let mut take = |ours: &mut Vec<Value>, rule: Value, last: bool| {
-        let at = if last { ours.iter().rposition(|r| *r == rule) } else { ours.iter().position(|r| *r == rule) };
-        match at {
-            Some(at) => {
-                ours.remove(at);
-                taken += 1;
-            }
-            None => missing.push(rule),
-        }
-    };
-    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id()) && undoes_pages(f)) {
-        let Ok(rules) = network_rules(f) else { continue };
-        converted += 1;
-        let pages = on_its_pages(f).ok().map(to_json);
-        if let Some(pages) = &pages {
-            take(ours, pages.clone(), true);
-        }
-        for rule in rules.iter().filter_map(document_only).rev() {
-            take(ours, to_json(rule), true);
-        }
-        if let Some(pages) = pages {
-            take(ours, pages, false);
-        }
-    }
-    ((converted, taken), missing)
-}
-```
-
-`our_own_loads` gives, of the same exceptions, how many fall back to their
-rules for their page's own load (`on_its_pages`'s `OwnLoad`), by reason,
-in `own_loads`' order, and the lines of those it couldn't write a rule
-for, which the full-list check prints if they aren't as many as the
-list's text gives.
-
-```rust
-fn our_own_loads(list: &str) -> ((usize, usize, usize), Vec<String>) {
-    let lines: Vec<(&str, NetworkFilter)> = list
-        .lines()
-        .filter_map(|line| match parse_filter(line) {
-            Some(ParsedLine::Network(f)) => Some((line, f)),
-            _ => None,
-        })
-        .collect();
-    let bad: HashSet<FilterId> = lines.iter().filter(|(_, f)| f.badfilter).map(|(_, f)| f.get_id()).collect();
-    let (mut counts, mut unwritable) = ((0, 0, 0), vec![]);
-    for (line, f) in lines.iter().filter(|(_, f)| !f.badfilter && !bad.contains(&f.get_id()) && undoes_pages(f)) {
-        if network_rules(f).is_err() {
-            continue;
-        }
-        match on_its_pages(f) {
-            Ok(_) => (),
-            Err(OwnLoad::ToOrCase) => counts.0 += 1,
-            Err(OwnLoad::SitesAndPattern) => counts.1 += 1,
-            Err(OwnLoad::Unwritable(e)) => {
-                counts.2 += 1;
-                unwritable.push(format!("{line} ({e:?})"));
-            }
-        }
-    }
-    (counts, unwritable)
-}
-```
-
-`our_generic_hides` takes out of our rules those of the list's
-`$generichide` exceptions, which Brave refuses (each filter's rules as
-`network_rules` writes it alone, each rule once): ours against ours for
-what the rules are, which "A page's generic hiding switched off" checks;
-what this checks is that each is there, and how many there are, against
-the list's text (`generic_hides`). It gives the filters and rules it took
-out, and the rules it couldn't find.
-
-```rust
-fn our_generic_hides(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
-    our_filters_rules(list, ours, |f| f.mask.contains(NetworkFilterMask::GENERIC_HIDE))
-}
-```
-
-`our_filters_rules` does that for the filters `which` picks
-(`our_negated_documents` for those with `$~document`, which Brave refuses
-too: "Types Brave writes no name for"; `our_case_and_to` for those with
-`$match-case` or `$to=`, but full regular expressions: "Case, and the
-request's host"; `our_redirects` for the `$redirect=` blocks, which Brave
-refuses, and ours converts as plain blocks but for those marked
-`$important`, which it refuses, so they have no rules to take out: "A
-redirect filter"; the first two leave the redirect filters to the
-third).
-
-```rust
-fn our_negated_documents(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
-    our_filters_rules(list, ours, |f| f.negates_document && !f.redirect)
+fn json_rules(rules: Vec<CbRule>) -> Vec<Value> {
+    rules.into_iter().map(|r| normalized(serde_json::to_value(r).expect("a rule serializes"))).filter(|r| !is_spare(r)).collect()
 }
 
-fn our_case_and_to(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
-    our_filters_rules(list, ours, |f| {
-        f.regex.is_none()
-            && !f.negates_document
-            && !f.redirect
-            && (f.opt_to.is_some() || f.mask.contains(NetworkFilterMask::MATCH_CASE))
-    })
-}
-
-fn our_redirects(list: &str, ours: &mut Vec<Value>) -> ((usize, usize), Vec<Value>) {
-    our_filters_rules(list, ours, |f| f.redirect && f.regex.is_none())
-}
-
-fn our_filters_rules(list: &str, ours: &mut Vec<Value>, which: fn(&NetworkFilter) -> bool) -> ((usize, usize), Vec<Value>) {
-    let filters: Vec<NetworkFilter> = list
-        .lines()
-        .filter_map(|line| match parse_filter(line) {
-            Some(ParsedLine::Network(f)) => Some(f),
-            _ => None,
-        })
-        .collect();
-    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
-    let (mut converted, mut taken, mut missing) = (0, 0, vec![]);
-    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
-        if !which(f) {
-            continue;
-        }
-        let Ok(rules) = network_rules(f) else { continue };
-        converted += 1;
-        for rule in rules {
-            let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
-            match ours.iter().position(|r| *r == rule) {
-                Some(at) => {
-                    ours.remove(at);
-                    taken += 1;
-                }
-                None => missing.push(rule),
-            }
-        }
-    }
-    ((converted, taken), missing)
-}
-```
-
-`our_popups` takes out of our rules those of the list's `$popup` filters
-(any whose options, as written, name `popup`: `$document,popup` among
-them, and the exceptions), each filter's rules as `network_rules` writes it alone, each
-rule once, from the first place it is found. A filter a `$badfilter`
-cancels, or that doesn't convert, has none. It gives how many filters
-converted and how many rules it took out, and the rules it couldn't find.
-
-```rust
-fn our_popups(list: &str, ours: &mut Vec<Value>) -> ((usize, usize, usize), Vec<Value>) {
-    let filters: Vec<NetworkFilter> = list
-        .lines()
-        .filter_map(|line| match parse_filter(line) {
-            Some(ParsedLine::Network(f)) => Some(f),
-            _ => None,
-        })
-        .collect();
-    let bad: HashSet<FilterId> = filters.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
-    let mut converted = 0;
-    let mut openers = 0;
-    let mut wanted: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for f in filters.iter().filter(|f| !f.badfilter && !bad.contains(&f.get_id())) {
-        let options = f.raw_line.rfind('$').map_or("", |i| &f.raw_line[i + 1..]);
-        if !options.split(',').any(|o| o == "popup") || f.regex.is_some() {
-            continue;
-        }
-        let Ok(rules) = network_rules(f) else { continue };
-        converted += 1;
-        for rule in rules {
-            openers += usize::from(rule.trigger.if_top_url.is_some() || rule.trigger.unless_top_url.is_some());
-            let rule = normalized(serde_json::to_value(rule).expect("a rule serializes"));
-            *wanted.entry(rule.to_string()).or_insert(0) += 1;
-        }
-    }
-    let before = ours.len();
-    ours.retain(|r| match wanted.get_mut(&r.to_string()) {
-        Some(n) if *n > 0 => {
-            *n -= 1;
-            false
-        }
-        _ => true,
-    });
-    let mut missing: Vec<Value> = wanted
-        .into_iter()
-        .filter(|(_, n)| *n > 0)
-        .map(|(r, _)| serde_json::from_str(&r).expect("a rule we wrote is JSON"))
-        .collect();
-    missing.sort_by_key(Value::to_string);
-    ((converted, before - ours.len(), openers), missing)
-}
-```
-
-`brave_unhide` does to Brave's rules what ours does with a hiding
-exception (`#@#`, "A hiding exception undoes the hiding it names"), from
-the exceptions the list's text has (`from_text`'s `unhides`: each one's
-sites, lowercased and as punycode, entities and AdGuard's regular
-expressions left out, and its selector), written apart from the
-converter's. First it takes out the rule Brave writes for each (a hiding
-rule of its selector with its sites as `unless-domain`), once each. Then,
-for every hiding rule of a selector with exceptions, it takes the
-exceptions' names that WebKit can read out of the rule: added after the
-rule's own `unless-domain` names, if it has no `if-domain`; otherwise each
-`if-domain` name an exception covers (the name or a subdomain of it) is
-dropped, and a rule left with none is dropped. A rule left with a name
-that has an exception under it (`yahoo.com##.ads` with
-`gemini.yahoo.com#@#.ads`) is given ours's expressions for its names, by
-`top_sites` itself: ours against ours, for that rule's sites; what those
-expressions match is checked on addresses ("A hiding exception under a
-filter's site"). It gives how many of Brave's rules for exceptions it took
-out and how many rules had a name with an exception under it, each checked
-against the text's count.
-
-```rust
-fn brave_unhide(unhides: &[(Vec<String>, String)], rules: &mut Vec<Value>) -> (usize, usize) {
-    let hides = |r: &Value, selector: &str| r["action"]["type"] == "css-display-none" && r["action"]["selector"] == selector;
-    let mut removed = 0;
-    for (names, selector) in unhides {
-        let theirs = serde_json::json!(names);
-        let found = rules.iter().position(|r| {
-            hides(r, selector) && r["trigger"].get("if-domain").is_none() && r["trigger"]["unless-domain"] == theirs
-        });
-        if let Some(at) = found {
-            rules.remove(at);
-            removed += 1;
-        }
-    }
-    let mut excepted: std::collections::HashMap<&str, Vec<String>> = std::collections::HashMap::new();
-    for (names, selector) in unhides {
-        let list = excepted.entry(selector.as_str()).or_default();
-        for name in names.iter().filter(|n| webkit_reads_site_name(n)) {
-            if !list.contains(name) {
-                list.push(name.clone());
-            }
-        }
-    }
-    let covered = |e: &str, n: &str| n == e || n.ends_with(&format!(".{e}"));
-    let mut under = 0;
-    rules.retain_mut(|r| {
-        let Some(except) = r["action"]["selector"].as_str().and_then(|s| excepted.get(s)).filter(|_| r["action"]["type"] == "css-display-none")
-        else {
-            return true;
-        };
-        let except = except.clone();
-        let Some(trigger) = r["trigger"].as_object_mut() else { return true };
-        let names = |v: Option<&Value>| -> Option<Vec<String>> {
-            v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-        };
-        match names(trigger.get("if-domain")) {
-            Some(only_on) => {
-                let kept: Vec<String> = only_on.into_iter().filter(|n| !except.iter().any(|e| covered(e, n))).collect();
-                if kept.is_empty() {
-                    return false;
-                }
-                if kept.iter().any(|n| except.iter().any(|e| e.len() > n.len() && covered(n, e))) {
-                    trigger.remove("if-domain");
-                    let ours = top_sites(&Some(kept), true, &except).expect("expressions for a host");
-                    trigger.insert("if-top-url".into(), serde_json::json!(ours));
-                    under += 1;
-                } else {
-                    trigger.insert("if-domain".into(), serde_json::json!(kept));
-                }
-            }
-            None => {
-                let mut not_on = names(trigger.get("unless-domain")).unwrap_or_default();
-                for e in &except {
-                    if !not_on.contains(e) {
-                        not_on.push(e.clone());
-                    }
-                }
-                if !not_on.is_empty() {
-                    trigger.insert("unless-domain".into(), serde_json::json!(not_on));
-                }
-            }
-        }
-        true
-    });
-    (removed, under)
-}
-```
-
-`our_entities` takes out of our hiding rules what Brave's converter doesn't
-write for an entity (`google.*`, "A site under any suffix"): it refuses a
-hiding filter whose sites are all entities, and drops the entities beside
-other sites. So each of our expressions of an entity's shape is taken out
-of a hiding rule's sites, and a rule left with no sites of the kind it had
-is taken out. (A network filter's entity Brave writes, as `*name.*`, and
-`as_top_sites` rewrites it as ours does.) It gives how many rules it took
-out and how many it trimmed, which are checked against the text's
-(`entity_hides`).
-
-```rust
-fn our_entities(ours: &mut Vec<Value>) -> (usize, usize) {
-    let shape = "\\.[^/:?#@][^/:?#@]*\\.?(:[0-9]*)?";
-    let (mut dropped, mut trimmed) = (0, 0);
-    ours.retain_mut(|r| {
-        if r["action"]["type"] != "css-display-none" {
-            return true;
-        }
-        let Some(trigger) = r["trigger"].as_object_mut() else { return true };
-        for key in ["if-top-url", "unless-top-url"] {
-            let Some(Value::Array(expressions)) = trigger.get_mut(key) else { continue };
-            let before = expressions.len();
-            expressions.retain(|e| !e.as_str().is_some_and(|e| e.contains(shape)));
-            if expressions.len() == before {
-                continue;
-            }
-            if expressions.is_empty() {
-                dropped += 1;
-                return false;
-            }
-            trimmed += 1;
-        }
-        true
-    });
-    (dropped, trimmed)
-}
-```
-
-`our_types` takes out of our network rules the types Brave's converter
-doesn't write ("Types Brave writes no name for": `other`, `websocket`),
-and the rules
-left with none, which Brave refuses. It gives how many it took out and
-how many it trimmed, which are checked against the text's (`new_types`).
-
-```rust
-fn our_types(ours: &mut Vec<Value>) -> (usize, usize) {
-    let (mut dropped, mut trimmed) = (0, 0);
-    ours.retain_mut(|r| {
-        if r["action"]["type"] == "css-display-none" {
-            return true;
-        }
-        let Some(Value::Array(types)) = r["trigger"].get_mut("resource-type") else { return true };
-        let before = types.len();
-        types.retain(|t| t != "other" && t != "websocket");
-        if types.len() == before {
-            return true;
-        }
-        if types.is_empty() {
-            dropped += 1;
-            return false;
-        }
-        trimmed += 1;
-        true
-    });
-    (dropped, trimmed)
-}
-```
-
-`trim_exceptions` drops the exception names WebKit can't read from a rule
-of Brave's, and the whole `unless-domain` if none is left. It gives the
-names it dropped.
-
-```rust
-fn trim_exceptions(rule: &mut Value) -> Vec<String> {
-    let Some(Value::Array(names)) = rule["trigger"].get_mut("unless-domain") else {
-        return vec![];
-    };
-    let (kept, dropped): (Vec<Value>, Vec<Value>) =
-        names.drain(..).partition(|n| n.as_str().is_some_and(webkit_reads_site_name));
-    *names = kept;
-    if names.is_empty() {
-        rule["trigger"].as_object_mut().map(|t| t.remove("unless-domain"));
-    }
-    dropped.iter().map(|n| n.as_str().unwrap_or("").to_string()).collect()
+fn json_list(v: &Value) -> Vec<Value> {
+    v.as_array().into_iter().flatten().map(|r| normalized(r.clone())).filter(|r| !is_spare(r)).collect()
 }
 ```
 
 ```rust
 #[test]
-#[ignore = "needs the lists and Brave's rules in tests/blocklists/: run tests/blocklists.sh"]
-fn the_current_lists_convert_as_brave_does() {
+#[ignore = "needs the lists and the old converter's rules in tests/blocklists/: run tests/blocklists.sh"]
+fn the_current_lists_against_the_old_converter() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/blocklists");
     let read = |file: &str| {
         std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file} in {}: {e}; run tests/blocklists.sh", dir.display()))
     };
     let lists = [read("easylist.txt"), read("easyprivacy.txt")];
-    for (name, given) in [("easylist", &lists[..1]), ("easyprivacy", &lists[1..]), ("combined", &lists[..])] {
-        let read = |ext: &str| read(&format!("{name}.{ext}"));
-        // The text the counts are read from: the lists given, one after the
-        // other, as Brave's reference for them was converted.
-        let list = given.join("\n");
-        let text = from_text(&list);
-        let mut brave: Vec<Value> = match normalized(serde_json::from_str(&read("json")).expect("Brave's rules are JSON")) {
-            Value::Array(a) => a,
-            other => panic!("Brave's rules for {name} aren't a list: {other}"),
-        };
-        let renamed = {
-            let mut all = Value::Array(std::mem::take(&mut brave));
-            let renamed = brave_fetch(&mut all);
-            brave = match normalized(all) {
-                Value::Array(a) => a,
-                _ => vec![],
-            };
-            renamed
-        };
-        let unhides = brave_unhide(&text.unhides, &mut brave);
-        assert_eq!(unhides, (text.unhides.len(), text.under_a_site), "{name}: Brave's rules for hiding exceptions taken out, and its rules with a name that has an exception under it (left), aren't the list's hiding exceptions and such filters (right)");
-        let (brave, dropped): (Vec<Value>, Vec<Value>) = brave.into_iter().partition(readable_by_webkit);
-        let dropped_names: BTreeSet<String> = dropped
-            .iter()
-            .flat_map(|r| r["trigger"]["if-domain"].as_array().into_iter().flatten())
-            .filter_map(|n| n.as_str().filter(|n| !webkit_reads_site_name(n)).map(String::from))
-            .collect();
-        assert_eq!(dropped_names, text.unreadable_only_on, "{name}: the unreadable names of the rules dropped from Brave's (left) aren't those the list's text has (right)");
-        let mut brave = brave;
-        let separators = brave.iter_mut().map(brave_separators).filter(|&changed| changed).count();
-        let trimmed: Vec<(String, Vec<String>)> = brave
-            .iter_mut()
-            .filter_map(|r| {
-                let names = trim_exceptions(r);
-                (!names.is_empty()).then(|| (r["trigger"]["url-filter"].as_str().unwrap_or("").to_string(), names))
-            })
-            .collect();
-        let trimmed_names: BTreeSet<String> = trimmed.iter().flat_map(|(_, n)| n.iter().cloned()).collect();
-        assert_eq!(trimmed_names, text.unreadable_exceptions, "{name}: the names trimmed from Brave's rules as unreadable by WebKit (left) aren't the exception names the list's text has (right)");
-        let before = brave.len();
-        let sites = brave
-            .iter()
-            .filter(|r| ["if-domain", "unless-domain", "if-top-url"].iter().any(|k| r["trigger"].get(k).is_some()))
-            .count();
-        let mut brave: Vec<Value> = brave.into_iter().filter_map(as_top_sites).collect();
-        let sites_dropped = before - brave.len();
-        let (important, not_found) = brave_important(&list, &mut brave);
-        assert_eq!(not_found, Vec::<String>::new(), "{name}: blocks marked $important whose rules aren't in Brave's");
-        assert_eq!(important, text.important, "{name}: Brave's rules of blocks marked $important moved (left) aren't the list's (right)");
-        let page_blocks = brave_documents(&mut brave);
-        let (page_exceptions, not_found) = brave_page_exceptions(&list, &mut brave);
-        assert_eq!(not_found, Vec::<String>::new(), "{name}: exceptions naming documents whose rule isn't in Brave's");
-        let hiding = brave_hiding(&mut brave);
-        let documents = (page_blocks, page_exceptions);
-        assert_eq!(documents, text.documents, "{name}: Brave's rules for the page itself and the exceptions naming documents, (blocks, exceptions) (left), aren't the list's (right)");
-        let mut ours = match ours(&given.iter().map(String::as_str).collect::<Vec<_>>()) {
-            Value::Array(a) => a,
-            other => panic!("our rules for {name} aren't a list: {other}"),
-        };
-        let all_ours = ours.len();
-        if name == "combined" {
-            let json = serde_json::to_string(&ours).expect("our rules serialize");
-            std::fs::write(dir.join("combined.ours.json"), json).expect("our rules are written");
-        }
-        let (pages, missing) = our_pages(&list, &mut ours);
-        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our exceptions naming documents, for their pages' loads and in the hiding list, that aren't in our rules");
-        assert_eq!(pages.0, text.documents.1, "{name}: our exceptions naming documents with rules for their pages' loads and in the hiding list (left) aren't the list's (right)");
-        let (own_loads, unwritable) = our_own_loads(&list);
-        assert_eq!(own_loads, text.own_loads, "{name}: our exceptions naming documents kept to their page's own load, ($to= or $match-case, sites and a pattern, a rule that can't be written: {unwritable:?}) (left), aren't the list's (right)");
-        let entities = our_entities(&mut ours);
-        assert_eq!(entities, text.entity_hides, "{name}: our hiding rules with entities, taken out (all entities) and trimmed (beside other sites) (left), aren't the list's hiding filters with entities (right)");
-        let (regexes, regex_rules, missing, written) = our_regexes(&list, &mut ours);
-        // Each list's, for tests/blocklists_regexes.py; both together's
-        // would be the same filters again.
-        if name != "combined" {
-            let jsonl: String = written.iter().map(|w| format!("{w}\n")).collect();
-            std::fs::write(dir.join(format!("{name}.regexes.jsonl")), jsonl).expect("the converted regular expressions are written");
-        }
-        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our full regular expressions that aren't in our rules");
-        assert_eq!(regexes, text.regexes, "{name}: our full regular expressions converted and refused (left) aren't the list's (right)");
-        let (generic_hides, missing) = our_generic_hides(&list, &mut ours);
-        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $generichide exceptions that aren't in our rules");
-        assert_eq!(generic_hides, (text.generic_hides, text.generic_hides), "{name}: our $generichide exceptions converted and their rules taken out (left) aren't the list's (right)");
-        let (popups, missing) = our_popups(&list, &mut ours);
-        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our pop-up filters that aren't in our rules");
-        let (redirects, missing) = our_redirects(&list, &mut ours);
-        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $redirect= blocks that aren't in our rules");
-        assert_eq!(redirects.0, text.redirects.0, "{name}: our $redirect= blocks converted (left) aren't the list's not marked $important (right); those marked $important are refused ({})", text.redirects.1);
-        let (case_and_to, missing) = our_case_and_to(&list, &mut ours);
-        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $match-case and $to= filters that aren't in our rules");
-        assert_eq!(case_and_to.0, text.case_and_to, "{name}: our $match-case and $to= filters converted (left) aren't the list's (right)");
-        let (negated_documents, missing) = our_negated_documents(&list, &mut ours);
-        assert_eq!(missing, Vec::<Value>::new(), "{name}: rules of our $~document filters that aren't in our rules");
-        assert_eq!(negated_documents.0, text.negated_documents, "{name}: our $~document filters converted (left) aren't the list's (right)");
-        let types = our_types(&mut ours);
-        assert_eq!(types, text.new_types, "{name}: our rules with types Brave writes no name for, taken out (only those) and trimmed (beside others) (left), aren't the list's filters with such types (right)");
-        assert_eq!(popups, text.popups, "{name}: our pop-up filters converted, their rules taken out, and those with the opener's sites, (filters, rules, opener rules) (left), aren't what the list's pop-up filters give (right)");
-        let our_sites = ours.iter().filter(|r| r["trigger"].get("if-top-url").is_some() || r["trigger"].get("unless-top-url").is_some()).count();
-        assert_eq!((sites - sites_dropped, sites_dropped), (our_sites, text.sites_dropped), "{name}: Brave's rules with sites rewritten as the top page's host, and those dropped (left), aren't as many as ours with sites and the list's filters whose sites can't be a host (right)");
-        // Ours against ours (see below): the hiding moved is checked only
-        // against our own hiding rules.
-        let our_hiding = ours.iter().filter(|r| r["action"]["type"] == "css-display-none").count();
-        assert_eq!(hiding, our_hiding, "{name}: Brave's element hiding rules moved (left) aren't as many as ours (right)");
-        assert_eq!(separators, text.separators, "{name}: Brave's rules with a separator in the middle (left) aren't as many as the list's text gives (right)");
-        // Ours against ours: these count our rules and Brave's after the
-        // changes above, so they only check that the changes moved or
-        // rewrote as many of Brave's rules as ours has; the counts checked
-        // against the list's text (from_text) are those above.
-        let our_separators = ours.iter().filter(|r| r["trigger"]["url-filter"].as_str().is_some_and(|f| f.contains(SEPARATOR))).count();
-        assert_eq!(separators, our_separators, "{name}: Brave's rules with a separator in the middle (left) aren't as many as ours with the separator class (right)");
-        assert!(brave.len() > 10_000, "{name}: only {} rules in the reference", brave.len());
-        if let Some(i) = (0..ours.len().max(brave.len())).find(|&i| ours.get(i) != brave.get(i)) {
-            panic!("{name}: rule {i} differs: ours {:?}, Brave's {:?} ({} rules ours, {} Brave's)",
-                   ours.get(i), brave.get(i), ours.len(), brave.len());
-        }
-        let split = convert(&given.iter().map(String::as_str).collect::<Vec<_>>());
-        let (in_blocking, in_hiding) = (split.blocking.len(), split.hiding.len());
-        assert_eq!(in_blocking + in_hiding, all_ours, "{name}: the two lists' rules aren't all our rules");
-        println!("{name}: {all_ours} rules ({in_blocking} in the blocking list, {} under WebKit's 150,000; {in_hiding} in the hiding list, {} under it), {} of them the same as Brave's less the {} dropped, {} with separators, {} trimmed, {} with sites as the top page's host, less the pop-up rules ({} dropped), {} hiding moved and {:?} for the page itself expected; {:?} (filters, rules, opener rules) for pop-ups; {:?} (Brave's rules for hiding exceptions taken out, rules with a name that has one under it); {:?} (our $generichide exceptions, their rules); {:?} (our hiding rules with entities taken out, trimmed); {:?} (our rules with types Brave writes no name for taken out, trimmed); {:?} (our full regular expressions converted, refused), {} rules; {} important blocks moved; {:?} (our $~document filters, their rules); {} of Brave's raw renamed fetch; {:?} (our exceptions naming documents, their rules for their pages and in the hiding list); {:?} (of those, kept to their page's own load: $to= or $match-case, sites and a pattern, unwritable); {:?} (our $redirect= blocks, their rules), {} $important ones refused",
-                 150_000 - in_blocking as i64, 150_000 - in_hiding as i64, ours.len(), dropped.len(), separators, trimmed.len(), our_sites, sites_dropped, hiding, documents, popups, unhides, generic_hides, entities, types, regexes, regex_rules, important, negated_documents, renamed, pages, own_loads, redirects, text.redirects.1);
+    let both: Vec<&str> = lists.iter().map(String::as_str).collect();
+
+    let converted = convert(&both);
+    for (kind, rules) in [("blocking", &converted.blocking), ("hiding", &converted.hiding)] {
+        assert!(rules.len() > 10_000, "the {kind} list has only {} rules", rules.len());
+        assert!(rules.len() <= 150_000, "the {kind} list has {} rules, over WebKit's cap", rules.len());
     }
+    let json = serde_json::to_string(&joined(converted.clone())).expect("our rules serialize");
+    std::fs::write(dir.join("combined.ours.json"), json).expect("our rules are written");
+    for (name, list) in [("easylist", &lists[0]), ("easyprivacy", &lists[1])] {
+        let jsonl: String = regexes_written(list).iter().map(|w| format!("{w}\n")).collect();
+        std::fs::write(dir.join(format!("{name}.regexes.jsonl")), jsonl).expect("the converted regular expressions are written");
+    }
+
+    // Each filter alone.
+    let mut old_each: HashMap<String, OldRules> = HashMap::new();
+    for record in read("old.each.jsonl").lines() {
+        let v: Value = serde_json::from_str(record).expect("a record of the old rules is JSON");
+        let line = v["line"].as_str().unwrap_or_default().to_string();
+        old_each.insert(line, (json_list(&v["blocking"]), json_list(&v["hiding"]), json_list(&v["hiding_beside"])));
+    }
+    let mut by_rule: HashMap<String, std::collections::VecDeque<Vec<Value>>> = HashMap::new();
+    let mut counts: std::collections::BTreeMap<String, (usize, usize, usize)> = std::collections::BTreeMap::new();
+    let (mut written, mut unexplained, mut seen) = (String::new(), vec![], HashSet::new());
+    for line in both.iter().flat_map(|l| l.lines()) {
+        let first = seen.insert(line);
+        let Some((old_blocking, old_hiding, old_beside)) = old_each.get(line) else { panic!("no old rules for the line {line:?}") };
+        for rule in old_beside.iter().filter(|r| r["action"]["type"] != "css-display-none") {
+            by_rule.entry(rule.to_string()).or_default().push_back(explain(line, rule).0);
+        }
+        let ours_alone = convert(&[line]);
+        let (ours_blocking, ours_hiding) = (json_rules(ours_alone.blocking), json_rules(ours_alone.hiding));
+        let mut changes = BTreeSet::new();
+        let mut expect = |old: &[Value]| -> Vec<Value> {
+            let mut out = vec![];
+            for rule in old {
+                let (rules, c) = explain(line, rule);
+                if old_beside.is_empty() || rule["action"]["type"] == "css-display-none" || old_blocking.contains(rule) {
+                    by_rule.entry(rule.to_string()).or_default().push_back(rules.clone());
+                }
+                changes.extend(c);
+                out.extend(rules);
+            }
+            out
+        };
+        let (expect_blocking, expect_hiding) = (expect(old_blocking), expect(old_hiding));
+        let mut explained = expect_blocking == ours_blocking && expect_hiding == ours_hiding;
+        if !explained && old_blocking.is_empty() && old_hiding.is_empty() {
+            if let Some(c) = newly_converted(line) {
+                changes.insert(c);
+                explained = true;
+            }
+        }
+        if !first {
+            continue;
+        }
+        if !explained {
+            unexplained.push(format!("{line}\n    old {old_blocking:?} {old_hiding:?}\n    ours {ours_blocking:?} {ours_hiding:?}"));
+            continue;
+        }
+        if changes.is_empty() {
+            continue;
+        }
+        let reason: Vec<&str> = changes.iter().map(|c| change_name(*c)).collect();
+        let reason = reason.join(" + ");
+        let entry = counts.entry(reason.clone()).or_default();
+        entry.0 += 1;
+        entry.1 += old_blocking.len() + old_hiding.len();
+        entry.2 += ours_blocking.len() + ours_hiding.len();
+        let record = serde_json::json!({"reason": reason, "line": line, "old": [old_blocking, old_hiding], "ours": [ours_blocking, ours_hiding]});
+        written.push_str(&format!("{record}\n"));
+    }
+    assert!(unexplained.is_empty(), "{} filters whose rules differ from the old ones for no named reason:\n{}", unexplained.len(), unexplained.iter().take(30).cloned().collect::<Vec<_>>().join("\n"));
+    std::fs::write(dir.join("differences.jsonl"), written).expect("the differences are written");
+
+    // The two lists as one.
+    let old: Value = serde_json::from_str(&read("old.combined.json")).expect("the old rules are JSON");
+    let mut ambiguous = vec![];
+    let mut expect_combined = |old: &[Value]| -> Vec<Value> {
+        let mut out = vec![];
+        for rule in old {
+            if rule["action"]["type"] == "css-display-none" {
+                out.extend(explain_hiding(rule, &mut BTreeSet::new()).0);
+                continue;
+            }
+            match by_rule.get_mut(&rule.to_string()).and_then(|ways| ways.pop_front()) {
+                Some(rules) => out.extend(rules),
+                None => ambiguous.push(rule.to_string()),
+            }
+        }
+        out
+    };
+    let expect_blocking = expect_combined(&json_list(&old["blocking"]));
+    let expect_hiding = expect_combined(&json_list(&old["hiding"]));
+    assert!(ambiguous.is_empty(), "old rules no line writes: {:?}", &ambiguous[..ambiguous.len().min(20)]);
+    let popups = |rules: &[Value]| -> (Vec<Value>, Vec<Value>) {
+        rules.iter().cloned().partition(|r| r["trigger"]["resource-type"].as_array().is_some_and(|t| t.iter().any(|t| t == "popup")))
+    };
+    let (ours_blocking, ours_hiding) = (json_rules(converted.blocking), json_rules(converted.hiding));
+    let (expect_popups, expect_rest) = popups(&expect_blocking);
+    let (ours_popups, ours_rest) = popups(&ours_blocking);
+    let kind = |rules: &[Value], action: &str, page: bool| -> Vec<Value> {
+        rules
+            .iter()
+            .filter(|r| r["action"]["type"] == action && r["trigger"]["resource-type"].as_array().is_some_and(|t| t.iter().any(|t| t == "document")) == page)
+            .cloned()
+            .collect()
+    };
+    let popup_kinds: Vec<(&str, Vec<Value>, Vec<Value>)> = [("block", false), ("block", true), ("ignore-previous-rules", false), ("ignore-previous-rules", true)]
+        .into_iter()
+        .map(|(a, page)| ("pop-up", kind(&expect_popups, a, page), kind(&ours_popups, a, page)))
+        .collect();
+    assert_eq!(expect_popups.len(), ours_popups.len(), "pop-up rules");
+    let mut compared = vec![("blocking", expect_rest.clone(), ours_rest.clone()), ("hiding", expect_hiding.clone(), ours_hiding.clone())];
+    compared.extend(popup_kinds);
+    for (what, expected, ours) in &compared {
+        if let Some(i) = (0..ours.len().max(expected.len())).find(|&i| ours.get(i) != expected.get(i)) {
+            panic!("{what} rule {i} differs: ours {:?}, the old one changed {:?} ({} ours, {} expected)", ours.get(i), expected.get(i), ours.len(), expected.len());
+        }
+    }
+
+    let mut summary = String::from("| Reasons | Filters | Old rules | Our rules |\n|---|---:|---:|---:|\n");
+    for (reason, (filters, old_rules, our_rules)) in &counts {
+        summary.push_str(&format!("| {reason} | {filters} | {old_rules} | {our_rules} |\n"));
+    }
+    summary.push_str("| spares (the two lists as one) | | 1 | 2 |\n");
+    std::fs::write(dir.join("differences.md"), &summary).expect("the summary is written");
+    println!(
+        "{} blocking rules ({} under WebKit's 150,000), {} hiding rules ({} under it)\n{summary}",
+        ours_blocking.len() + 2,
+        150_000 - (ours_blocking.len() + 2) as i64,
+        ours_hiding.len(),
+        150_000 - ours_hiding.len() as i64
+    );
 }
 ```
 
-`brave_page_exceptions` takes an `@@...$all` exception out of Brave's
-rules, where Brave writes it as a rule for every type, and puts ours after
-the page blocks, and the list's text counts it among the exceptions that
-name documents. This fails if a list with one would fail the full-list
-check: if it isn't found and moved, or isn't counted.
+`regexes_written` gives each of a list's full regular expressions that
+converts, with its expressions, as `tests/blocklists_regexes.py` reads
+them (`{"line", "exprs", "match_case"}`).
 
 ```rust
-#[test]
-fn an_all_exception_is_moved_and_counted() {
-    let list = "||x.example^$document\n@@||x.example^$all";
-    let exception = serde_json::json!({"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?x\\.example"}});
-    let mut brave = vec![exception.clone(), serde_json::json!({"marker": 1})];
-    assert_eq!(brave_page_exceptions(list, &mut brave), (1, vec![]));
-    assert_eq!(brave, vec![serde_json::json!({"marker": 1}), exception]);
-    assert_eq!(from_text(list).documents, (1, 1));
-}
-```
-
-None of today's lists has a `$match-case` or `$to=` filter, so the
-full-list check can't show that it takes their rules out of ours and
-counts them. This fails if a list with one of each would fail it: a rule
-of theirs left in ours, or a count that isn't the text's.
-
-```rust
-#[test]
-fn case_and_to_filters_are_taken_out_and_counted() {
-    let list = "/ads/*$to=cdn.example\n/AdX$match-case\n||x.example^\n/b/*$to=~c.example";
-    let mut rules = ours(&[list]).as_array().cloned().expect("rules");
-    let before = rules.len();
-    let ((filters, taken), missing) = our_case_and_to(list, &mut rules);
-    assert_eq!((filters, taken, missing), (2, 3, vec![]));
-    assert_eq!(before - rules.len(), 3);
-    assert_eq!(from_text(list).case_and_to, 2);
+fn regexes_written(list: &str) -> Vec<Value> {
+    let mut out = vec![];
+    for line in list.lines().map(str::trim) {
+        let Some(ParsedLine::Network(f)) = parse_filter(line) else { continue };
+        if !matches!(f.pattern, Pattern::Regex(_)) || f.badfilter {
+            continue;
+        }
+        let Ok(rules) = network_rules(&f) else { continue };
+        let mut exprs: Vec<String> = vec![];
+        for rule in rules {
+            if !exprs.contains(&rule.trigger.url_filter) {
+                exprs.push(rule.trigger.url_filter);
+            }
+        }
+        out.push(serde_json::json!({"line": line, "exprs": exprs, "match_case": f.match_case}));
+    }
+    out
 }
 ```
 
@@ -3647,32 +2872,9 @@ is the converter's half of the answer: every line of a list, counted by
 what became of it, and every filter that isn't converted counted by its
 reason (the error the parser or the conversion gives, by its name in the
 code). It measures and checks nothing: it is ignored by `cargo test` and
-run by `tests/measure/blocklist-losses.sh`, which reads its output, and
-`docs/measurements-m4.md` holds the latest results. WebKit's half, the
-rules it skips while compiling, is measured by that script from the rules
-written here.
-
-`tally` is the measurement for one list, as counts by key. A line is
-empty, not a filter (a comment, a header, AdGuard's `$$`), skipped for a
-NUL (D129), or a network or cosmetic filter. A hiding exception (`#@#`)
-is counted by whether any hiding filter of its selector is in the list:
-it has no rule of its own, and takes its sites out of those. A filter either doesn't parse
-(`parse`), is cancelled by a `$badfilter` or is one (`badfilter`), can't
-be a rule (`unconvertible`), or is converted. For an unrecognised option,
-the option's name is counted too, which is what the reason hides.
-
-Among the converted network filters, the parts the rules lose without
-skipping the filter are counted from the line as written (`converted,
-lost`): a type WebKit has no name for alongside ones it has (it is
-dropped); `$important`, which has no WebKit rule (WebKit's rules have no
-priority; the conversion places its blocks after the exceptions instead,
-"An important filter isn't undone by an exception", which this count
-doesn't tell apart); `$method`, which has no WebKit rule and is ignored
-(the filter applies to every method); a regular expression among the `$domain=` names
-(dropped); and an exception name WebKit can't read (dropped, D134). Among the converted cosmetic
-filters, the same is counted for their sites: an exception name IDNA
-refuses (dropped, CA-P3; an "only on" one refuses the filter), AdGuard's
-regular expression beside usable sites (dropped), and an exception name WebKit can't read (dropped, D134).
+run by `tests/measure/blocklist-losses.sh`, which reads its output. WebKit's
+half, the rules it skips while compiling, is measured by that script from
+the rules written here.
 
 ```rust
 fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
@@ -3691,41 +2893,32 @@ fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
             add("skipped: a NUL (D129)".into());
             continue;
         }
-        match detect_filter_type(filter) {
-            FilterType::NotSupported => add("not a filter: comment, header or $$".into()),
-            FilterType::Network => match NetworkFilter::parse(filter) {
+        match line_kind(filter) {
+            LineKind::NotAFilter => add("not a filter: comment, header or $$".into()),
+            LineKind::Network => match NetworkFilter::parse(filter) {
                 Ok(f) => network.push(f),
-                Err(e) => {
-                    if e == NetworkFilterError::UnrecognisedOption {
-                        add(format!("network: parse: UnrecognisedOption: {}", unrecognised_option(filter)));
-                    }
-                    add(format!("network: parse: {e:?}"));
-                }
+                Err(e) => add(format!("network: parse: {e:?}")),
             },
-            FilterType::Cosmetic => match CosmeticFilter::parse(filter) {
+            LineKind::Cosmetic => match CosmeticFilter::parse(filter) {
                 Ok(f) => cosmetic.push(f),
                 Err(e) => add(format!("cosmetic: parse: {e:?}")),
             },
         }
     }
     let excepted = hiding_exceptions(&cosmetic);
-    let hidden: HashSet<&str> = cosmetic.iter().filter(|f| !f.unhide).map(|f| f.selector).collect();
+    let hidden: HashSet<&str> = cosmetic.iter().filter(|f| !f.unhide).map(|f| f.selector.as_str()).collect();
     for f in &cosmetic {
         if f.unhide {
-            add(if hidden.contains(f.selector) {
+            add(if hidden.contains(f.selector.as_str()) {
                 "cosmetic: exception (#@#), taken out of its selector's hiding".into()
             } else {
                 "cosmetic: exception (#@#), no hiding of its selector".into()
             });
             continue;
         }
-        match cosmetic_rule(f, excepted.get(f.selector).map_or(&[][..], Vec::as_slice)) {
-            Ok(_) => {
-                add("cosmetic: converted".into());
-                for lost in cosmetic_lost_parts(f) {
-                    add(format!("cosmetic: converted, lost: {lost}"));
-                }
-            }
+        match cosmetic_rule(f, excepted.get(f.selector.as_str()).map_or(&[][..], Vec::as_slice)) {
+            Ok(Some(_)) => add("cosmetic: converted".into()),
+            Ok(None) => add("cosmetic: excepted everywhere it is".into()),
             Err(e) => add(format!("cosmetic: unconvertible: {e:?}")),
         }
     }
@@ -3737,104 +2930,12 @@ fn tally(list: &str) -> std::collections::BTreeMap<String, usize> {
             add("network: badfilter: cancelled".into());
         } else {
             match network_rules(f) {
-                Ok(_) => {
-                    add("network: converted".into());
-                    for lost in lost_parts(f.raw_line) {
-                        add(format!("network: converted, lost: {lost}"));
-                    }
-                }
+                Ok(_) => add("network: converted".into()),
                 Err(e) => add(format!("network: unconvertible: {e:?}")),
             }
         }
     }
     counts
-}
-```
-
-`unrecognised_option` names the first option of a line that the parser
-doesn't know, read as the parser reads options (after the last `$`, split
-at commas), lowercased with any `~` and value taken off.
-
-```rust
-fn unrecognised_option(line: &str) -> String {
-    let options = line.rfind('$').map_or("", |i| &line[i + 1..]);
-    options
-        .split(',')
-        .find(|o| parse_filter_options(o).err() == Some(NetworkFilterError::UnrecognisedOption))
-        .map(|o| o.trim_start_matches('~').split('=').next().unwrap_or("").to_lowercase())
-        .unwrap_or_else(|| "(none found alone)".into())
-}
-```
-
-`lost_parts` lists what a converted network filter's rules lose, from its
-options as written: a type WebKit has no name for, named positively
-alongside others (a filter with only those isn't converted); `$important`;
-`$method`; a regular expression among the `$domain=` names; an exception
-name WebKit can't read.
-
-```rust
-fn lost_parts(line: &str) -> Vec<&'static str> {
-    let options = line.rfind('$').map_or("", |i| &line[i + 1..]);
-    let mut lost = vec![];
-    for o in options.split(',') {
-        let (name, value) = o.split_once('=').unwrap_or((o, ""));
-        match name {
-            "object" | "object-subrequest" => {
-                lost.push("a type WebKit has no name for")
-            }
-            "important" => lost.push("$important (no priority in WebKit's rules)"),
-            "method" => lost.push("$method (WebKit's rules can't name a method)"),
-            "domain" | "from" => {
-                for d in value.split('|') {
-                    let d = d.strip_prefix('~').map(|n| (true, n)).unwrap_or((false, d));
-                    if d.1.starts_with('/') {
-                        lost.push("a regular expression among the $domain= names");
-                    } else if d.0 && !webkit_reads_site_name(&format!("*{}", ascii_name(d.1))) {
-                        lost.push("an exception name WebKit can't read (D134)");
-                    }
-                }
-            }
-            _ => (),
-        }
-    }
-    lost.sort_unstable();
-    lost.dedup();
-    lost
-}
-```
-
-A name as the conversion writes it before checking it: lowercased, and
-as punycode if it isn't ASCII (an IDNA refusal is left as it is, and so
-counts as unreadable).
-
-```rust
-fn ascii_name(name: &str) -> String {
-    let lower = name.to_lowercase();
-    if lower.is_ascii() { lower } else { idna::domain_to_ascii(&lower).unwrap_or(lower) }
-}
-```
-
-`cosmetic_lost_parts` lists what a converted cosmetic filter's rule loses
-from its sites, read as `cosmetic_rule` reads them.
-
-```rust
-fn cosmetic_lost_parts(f: &CosmeticFilter) -> Vec<&'static str> {
-    use CosmeticFilterLocationType as L;
-    let mut lost = vec![];
-    for (kind, name) in locations_before_sharp(f.raw_line, f.sharp_index) {
-        match kind {
-            L::Unsupported => lost.push("an AdGuard regular expression among the sites"),
-            L::Entity | L::NotEntity | L::Hostname => (),
-            L::NotHostname => match idna::domain_to_ascii(name) {
-                Err(_) => lost.push("an exception name IDNA refuses (dropped, CA-P3)"),
-                Ok(n) if !webkit_reads_site_name(&n) => lost.push("an exception name WebKit can't read (D134)"),
-                Ok(_) => (),
-            },
-        }
-    }
-    lost.sort_unstable();
-    lost.dedup();
-    lost
 }
 ```
 
@@ -4392,17 +3493,23 @@ fn judge_hiding(list: &str, cases: &[(&str, &str, bool)]) {
 ```
 
 `has_no_rules` says a list converts to nothing that blocks, hides or
-undoes anything: the filters in it are all refused. (The one rule allowed
-is the first-party document exception, which spares the page the user goes
-to and which a converter may write for any list.)
+undoes anything: the filters in it are all refused. (The rules allowed are
+those that spare the page the user goes to and pop-ups, which a converter
+may write for any list: a first-party or top-frame document exception, and
+a pop-up exception; T24 changed the first to the second and added the
+third.)
 
 ```rust
 fn has_no_rules(list: &str) -> bool {
     let lists = converted(&[list]);
     let spares_the_page = |r: &Value| {
         r["action"]["type"] == "ignore-previous-rules"
-            && r["trigger"]
-                == serde_json::json!({"url-filter": ".*", "resource-type": ["document"], "load-type": ["first-party"]})
+            && [
+                serde_json::json!({"url-filter": ".*", "resource-type": ["document"], "load-type": ["first-party"]}),
+                serde_json::json!({"url-filter": ".*", "resource-type": ["document"], "load-context": ["top-frame"]}),
+                serde_json::json!({"url-filter": ".*", "resource-type": ["popup"]}),
+            ]
+            .contains(&r["trigger"])
     };
     lists.blocking.iter().chain(&lists.hiding).all(spares_the_page)
 }

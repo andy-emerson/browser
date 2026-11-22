@@ -415,12 +415,12 @@ const LOCAL_NETWORK: &[&str] = &[
 ### The block lists' content rules
 
 Ads and trackers are blocked by WebKit's content rules too, while the
-browser is untrusted (D154), written from EasyList and EasyPrivacy (D102, D103). Turning a
-list into rules is `blocklist` (`blocklist.md`), a converter taken from
-Brave's adblock-rust (D110). It writes two rule lists, one for blocking
-and one for hiding, which WebKit compiles and applies apart (T21 part C). It is a module of its own, in a file of its
-own, because it is under Brave's licence, the MPL, which applies file by
-file.
+browser is untrusted (D154), written from EasyList and EasyPrivacy (D102,
+D103). Turning a list into rules is `blocklist` (`blocklist.md`), the
+browser's own converter (D110). It writes two rule lists, one for blocking
+and one for hiding, which WebKit compiles and applies apart (T21 part C).
+It is a module of its own, in a file of its own, because it is a part of
+its own: it reads the lists' syntax and writes WebKit's, and nothing else.
 
 ```rust
 #[path = "blocklist.rs"]

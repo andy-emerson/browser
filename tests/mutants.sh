@@ -4,8 +4,8 @@
 # By default it mutates the library (ui, viewer with wrapper/unix, and the
 # block-list converter) and runs its unit tests, with the converter's
 # full-list test (blocklist.tests.md, "The current lists"), which is
-# ignored in a plain `cargo test`: it needs the lists and Brave's rules in
-# tests/blocklists/, which tests/blocklists.sh puts there, so run that once
+# ignored in a plain `cargo test`: it needs the lists and the old converter's
+# rules in tests/blocklists/, which tests/blocklists.sh puts there, so run that once
 # first. --integration mutates main and the Linux wrapper instead, and
 # each mutant's tests are main's own unit tests (main.tests.md, and the
 # wrapper's) and then tests/integration/run.py SCENARIO... (failing on any
