@@ -259,7 +259,9 @@ pub fn convert(lists: &[&str]) -> RuleLists {
             late_exceptions.extend(rules);
         } else {
             for rule in rules {
-                let late = is_page_block(f) || rule.trigger.resource_type.as_ref().is_some_and(|t| t.contains(&CbResourceType::Popup));
+                let types = rule.trigger.resource_type.as_ref();
+                let page = !f.exception && f.named.has(Types::DOCUMENT) && types.is_some_and(|t| t.contains(&CbResourceType::Document));
+                let late = is_page_block(f) || page || types.is_some_and(|t| t.contains(&CbResourceType::Popup));
                 let group = match (f.exception, late, f.important) {
                     (true, false, _) => &mut *exceptions,
                     (true, true, _) => &mut *late_exceptions,
@@ -622,6 +624,9 @@ lists write them.
 - **`$to=`**: the sites the request is to.
 - **`$important`**, **`$badfilter`**, **`$match-case`**.
 - **`$redirect=`**: block, and answer with a stand-in (D162, "A redirect").
+  Adblock Plus's `$rewrite=abp-resource:...` is the same thing in its
+  words, and is read the same way (the Agent's ruling for T24: a plain
+  block does what the filter is for, less the stand-in).
 - **`$generichide`** (`$ghide`): on its pages, no generic hiding.
 - **`$elemhide`** (`$ehide`): on its pages, no hiding at all (uBlock
   Origin: "turn off all cosmetic filtering on matching pages"). WebKit can
@@ -668,6 +673,7 @@ impl NetworkFilter {
             ("badfilter", None) => self.badfilter = true,
             ("match-case", None) => self.match_case = true,
             ("redirect", Some(v)) if !v.is_empty() => self.redirect = Some(v.to_string()),
+            ("rewrite", Some(v)) if v.starts_with("abp-resource:") => self.redirect = Some(v.to_string()),
             ("generichide" | "ghide", None) => self.generichide = true,
             ("elemhide" | "ehide", None) => self.elemhide = true,
             _ => return Err(refused_option(name)),
@@ -680,13 +686,12 @@ impl NetworkFilter {
 The options refused, each named with its reason (see "Why a filter is
 skipped"):
 
-- **Redirects WebKit can't serve**: `$rewrite=` (Adblock Plus's stand-in),
-  `$redirect-rule=` (a stand-in for what another filter blocks; it blocks
-  nothing itself, so a plain block would block what the list doesn't), and
-  uBlock Origin's `$empty` and `$mp4`, older names for stand-ins. D162 made
-  `$redirect=` a plain block; whether `$rewrite=`, the same thing in Adblock
-  Plus's words, is one too is open for the Human (today: EasyList 7,
-  EasyPrivacy 1). They stay refused, as before.
+- **Redirects that block nothing, or name no stand-in**: `$redirect-rule=`
+  (a stand-in for what another filter blocks; it blocks nothing itself, so
+  a plain block would block what the list doesn't), a `$rewrite=` to
+  anything but Adblock Plus's own resources (`abp-resource:`), which it no
+  longer allows, and uBlock Origin's `$empty` and `$mp4`, older names for
+  stand-ins, which no filter in today's lists uses.
 - **What a response is given, or how an address is changed**: `$csp=`,
   `$removeparam=` (`$queryprune=`), `$header=`, `$permissions=`,
   `$urltransform=`, `$replace=`, `$cname`, `$inline-script`,
@@ -696,9 +701,13 @@ skipped"):
 - **`$specifichide`** (`$shide`): a site's own hiding switched off, and
   not the generic. It can't be written: any exception in the hiding list
   that matches a page's load also drops WebKit's sheet of generic hiding,
-  so undoing a site's own hiding undoes the generic too.
-- **`$genericblock`**: blocks without sites off on its pages. Refused as
-  before (none in today's lists), open for the Human.
+  so undoing a site's own hiding undoes the generic too. No filter in
+  today's lists uses it.
+- **`$genericblock`**: blocks without sites switched off on its pages,
+  and the site's own kept. It would take every block without sites placed
+  before an exception for those pages and every block with sites after it,
+  a second order for the whole blocking list beside the one it has; that
+  isn't built, since no filter in today's lists uses it.
 - **Conditions WebKit's triggers can't hold**: `$method=` (WebKitGTK
   2.52.6's `request-method` judges the page's own navigation, not the
   request, the audit's L3; Safari 16.0 has none), skipped rather than
@@ -712,7 +721,7 @@ skipped"):
 ```rust
 fn refused_option(name: &str) -> NetworkFilterError {
     match name {
-        "rewrite" | "redirect-rule" | "empty" | "mp4" => NetworkFilterError::Refused("a stand-in WebKit can't serve"),
+        "rewrite" | "redirect-rule" | "empty" | "mp4" => NetworkFilterError::Refused("a redirect that blocks nothing or names no stand-in"),
         "csp" | "removeparam" | "queryprune" | "header" | "permissions" | "urltransform" | "uritransform" | "replace"
         | "cname" | "inline-script" | "inline-font" => NetworkFilterError::Refused("an action WebKitGTK can't grant"),
         "specifichide" | "shide" | "genericblock" => NetworkFilterError::Refused("hiding or blocks switched off by kind"),
@@ -786,6 +795,9 @@ pub fn network_rules(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     }
     if f.elemhide {
         return elemhide_rules(f);
+    }
+    if !f.exception && f.named.has(Types::DOCUMENT) && !is_page_block(f) {
+        return page_and_rest(f);
     }
     if f.redirect.is_some() && f.important {
         return Err(Unconvertible::ImportantRedirect);
@@ -899,17 +911,18 @@ pop-up blocks, and one for the rest, with the other blocks. A page block
 for pop-ups too (`$document,popup`) is one rule, with the page blocks.
 
 A block for the page and another type (`$document,script`, none in today's
-lists) is written for the other types only, as before; D156 ruled on
-`$document` alone, and the rest is open for the Human.
+lists) is both: the page block, with the page blocks ("Pages"), and a rule
+for the other types, with the other blocks (the Agent's ruling for T24:
+writing only the other types drops part of what the filter says). Frames
+(`$document,subdocument`) are in the page block: it comes after the
+exceptions that spare the page, so it blocks a frame's page as well as the
+page itself.
 
 ```rust
 type RuleKind = (Option<BTreeSet<CbResourceType>>, Option<CbLoadType>);
 
 fn rule_types(f: &NetworkFilter, parties: Option<CbLoadType>) -> Result<Vec<RuleKind>, Unconvertible> {
-    let mut named = f.named;
-    if !f.exception && named.has(Types::DOCUMENT) && !is_page_block(f) {
-        named = named.without(Types::DOCUMENT);
-    }
+    let named = f.named;
     if f.all && !f.exception {
         return Ok(vec![(None, parties), (Some(BTreeSet::from([CbResourceType::Document, CbResourceType::Popup])), parties)]);
     }
@@ -975,12 +988,25 @@ fn websockets_only(f: &NetworkFilter) -> bool {
 ### Pages
 
 A block is for the page itself when it names `$document` and no other type
-but `$popup` (D156; `$document,popup`, seven of EasyList's scam-site
-filters, is the page and a pop-up to it, one rule for both).
+but `$popup` or frames (D156; `$document,popup`, seven of EasyList's
+scam-site filters, is the page and a pop-up to it, one rule for both). One
+with other types too is its page block and the rest (`page_and_rest`):
+the page block's rules go with the page blocks, the rest's with the other
+blocks (`convert`).
+
+```rust
+fn page_and_rest(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
+    let page = NetworkFilter { named: f.named.without(f.named.without(Types::DOCUMENT).without(Types::POPUP).without(Types::SUBDOCUMENT)), ..f.clone() };
+    let rest = NetworkFilter { named: f.named.without(Types::DOCUMENT).without(Types::SUBDOCUMENT), ..f.clone() };
+    let mut rules = network_rules(&rest)?;
+    rules.extend(network_rules(&page)?);
+    Ok(rules)
+}
+```
 
 ```rust
 fn is_page_block(f: &NetworkFilter) -> bool {
-    !f.exception && (f.named == Types::DOCUMENT || f.named == Types::DOCUMENT.with(Types::POPUP))
+    !f.exception && f.named.has(Types::DOCUMENT) && f.named.without(Types::DOCUMENT).without(Types::POPUP).without(Types::SUBDOCUMENT).is_empty()
 }
 ```
 
@@ -1180,10 +1206,17 @@ The expressions, in WebKit's subset of regular expressions:
   nothing, to the end": `([^a-zA-Z0-9_.%-].*)?$`, the one expression
   WebKit's subset has for it without `|`, so that `||ads.example^` isn't
   `ads.example.com` or `ads.examples` (T24's tests; before, it was written
-  as nothing, which matched those). It costs compile time: WebKitGTK
-  2.52.6 compiled today's blocking list in 43 s, against 6.5 s for the
-  same list written without it (T24, one run each, in the compile helper's
-  way, D137);
+  as nothing, which matched those). After a pattern that ends at a host
+  (`||` and host characters only: no `/`, `*` or `^` before the trailing
+  one), the end of the address can't follow: the address WebKit's rules
+  see for a host always goes on with a `/` or a `:` (a port), so that
+  `^` is the plain class, `[^a-zA-Z0-9_.%-]` (`after_a_host`, below). That
+  is most of the lists (`||ads.example^`), and the group with `.*` and `$`
+  is what made WebKit's compile slow: today's blocking list took
+  WebKitGTK 2.52.6 43 s with the group after every host, and takes 7.4 s
+  with the class after a host, against 6.6 s for the old converter's list,
+  which wrote the trailing `^` as nothing (T24, one compile of the whole
+  list each, as the compile helper does, D137);
 - every other character WebKit's subset gives a meaning is escaped.
 
 A pattern is matched without regard to case unless `$match-case`, so it is
@@ -1223,8 +1256,34 @@ fn plain_expression(anchor: Anchor, body: &str, end: bool, match_case: bool) -> 
         Anchor::Start => "^",
         Anchor::None => "",
     });
-    out.push_str(&body_expression(&text, end));
+    if anchor == Anchor::Host && after_a_host(&text) {
+        out.push_str(&translate(text.strip_suffix('^').unwrap_or(&text)));
+        out.push_str(SEPARATOR);
+        if end {
+            out.push('$');
+        }
+    } else {
+        out.push_str(&body_expression(&text, end));
+    }
     Ok(if out.is_empty() { ANY_ADDRESS.into() } else { out })
+}
+```
+
+Whether a `||` pattern is a host and its trailing separator, and nothing
+more. Probed in T24 with WebKitGTK 2.52.6, a rule for the host followed
+by the end, `?`, `#` or `:` (`^[a-z]+://127\.0\.0\.1([?#:].*)?$`) blocked
+none of `http://127.0.0.1`, `http://127.0.0.1#x`, `http://127.0.0.1:80?x`
+(the default port is dropped), `ws://127.0.0.1`, `ws://127.0.0.1?x`,
+`https://127.0.0.1`, `https://127.0.0.1?x` and `https://127.0.0.1#x`,
+and one for the host followed by `/` blocked each: WebKit's parsed address
+puts the path's `/` after the host, as the URL standard does for every
+scheme with a host (`http`, `https`, `ws`, `wss`, `ftp`, `file`). A port's
+`:` is a separator too, so the class matches what follows a host either
+way.
+
+```rust
+fn after_a_host(text: &str) -> bool {
+    text.strip_suffix('^').is_some_and(|host| !host.is_empty() && host.chars().all(is_host_char))
 }
 ```
 
@@ -1945,7 +2004,9 @@ Refused, each for its reason (`CosmeticFilterError`):
   AdGuard's): not Adblock Plus's syntax, and none in today's lists.
 - **`~site#@#`**: an exception except on a site, a double negation the
   syntax doesn't have; and **`#@#` with no sites**: an exception
-  everywhere, kept refused as before (none in today's lists).
+  everywhere, which would undo its selector's hiding on every page, what
+  the list says by leaving the hiding filter out; no filter in today's
+  lists uses it.
 - **An empty selector**, which hides nothing.
 
 ```rust

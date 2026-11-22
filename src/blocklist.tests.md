@@ -78,8 +78,9 @@ fn same_as_brave(lists: &[&str], brave: &str) {
 Two more differences run through every rule since T24, and `as_now` makes
 them to rules written as the converter before it wrote them, given the
 lists they are for. A trailing `^` is a separator or the end of the
-address, `([^a-zA-Z0-9_.%-].*)?$` (T24's tests: before, it was written as
-nothing, so `||ads.example^` matched `ads.example.com`): for each filter
+address, `([^a-zA-Z0-9_.%-].*)?$`, and after a host only a separator,
+`[^a-zA-Z0-9_.%-]` (T24's tests: before, it was written as nothing, so
+`||ads.example^` matched `ads.example.com`): for each filter
 of the lists whose pattern ends with one, the expression without it is
 rewritten as the expression with it, both as ours writes them. And Brave's
 first-party document exception becomes the two exceptions that spare the
@@ -2481,6 +2482,8 @@ The comparison is in two parts.
   of rules is in. Element hiding, whose sites a hiding exception of another
   line changes, is taken through by its selector. A rule no line writes
   fails the test. The rules that come out, in order, must be ours, but for the
+  rules of the filters the old converter refused and ours converts, which
+  are taken out of ours (each must be there), and the
   rules that spare the page and pop-ups, which are compared on their own,
   and the pop-up rules, which now come after them, with the page blocks:
   they are compared in order among themselves, each kind apart (blocks
@@ -2502,7 +2505,8 @@ The changes, each a reason, as the converter's prose gives them
 (`blocklist.md`):
 
 - `separator`: a trailing `^` is a separator or the end
-  (`([^a-zA-Z0-9_.%-].*)?$`), where the old converter wrote nothing;
+  (`([^a-zA-Z0-9_.%-].*)?$`), or after a host only a separator
+  (`[^a-zA-Z0-9_.%-]`), where the old converter wrote nothing;
 - `frames`: a filter for frames among other types is one rule, for
   `document` among them, where the old one wrote frames from third parties
   in a rule of their own;
@@ -2517,6 +2521,8 @@ The changes, each a reason, as the converter's prose gives them
   the old one refused it;
 - `$elemhide`: converted, where the old one refused it;
 - `both kinds of sites`: converted, where the old one refused it;
+- `$rewrite`: `$rewrite=abp-resource:` is a plain block unless
+  `$important`, as `$redirect=` is (D162), where the old one refused it;
 - `spares`: the first-party document exception is replaced by the two
   rules that spare the page and pop-ups (checked once, not per filter).
 
@@ -2535,6 +2541,7 @@ enum Change {
     CssEscapes,
     Elemhide,
     BothKinds,
+    Rewrite,
 }
 
 const CHANGES: &[(Change, &str)] = &[
@@ -2548,6 +2555,7 @@ const CHANGES: &[(Change, &str)] = &[
     (Change::CssEscapes, "CSS escapes"),
     (Change::Elemhide, "$elemhide"),
     (Change::BothKinds, "both kinds of sites"),
+    (Change::Rewrite, "$rewrite"),
 ];
 
 fn change_name(c: Change) -> &'static str {
@@ -2592,7 +2600,13 @@ fn explain(line: &str, rule: &Value) -> (Vec<Value>, BTreeSet<Change>) {
     if trailing && f.to.is_none() && url_filter != ".*" {
         let end = matches!(&f.pattern, Pattern::Plain { end: true, .. });
         let base = url_filter.strip_suffix('$').filter(|_| end).unwrap_or(&url_filter).to_string();
-        let tail = if end { format!("({SEPARATOR})?$") } else { format!("({SEPARATOR}.*)?$") };
+        let host = matches!(&f.pattern, Pattern::Plain { anchor: Anchor::Host, body, .. } if after_a_host(body));
+        let tail = match (host, end) {
+            (true, false) => SEPARATOR.to_string(),
+            (true, true) => format!("{SEPARATOR}$"),
+            (false, true) => format!("({SEPARATOR})?$"),
+            (false, false) => format!("({SEPARATOR}.*)?$"),
+        };
         rule["trigger"]["url-filter"] = Value::String(format!("{base}{tail}"));
         changes.insert(Change::Separator);
     }
@@ -2663,6 +2677,7 @@ fn newly_converted(line: &str) -> Option<Change> {
     match parse_filter(line)? {
         ParsedLine::Cosmetic(f) if !f.selector.is_ascii() => Some(Change::CssEscapes),
         ParsedLine::Network(f) if f.elemhide => Some(Change::Elemhide),
+        ParsedLine::Network(f) if f.redirect.as_deref().is_some_and(|r| r.starts_with("abp-resource:")) => Some(Change::Rewrite),
         ParsedLine::Network(f) => {
             let both = f.domains.as_deref().is_some_and(|d| d.split('|').any(|n| n.starts_with('~')) && d.split('|').any(|n| !n.starts_with('~')));
             both.then_some(Change::BothKinds)
@@ -2706,6 +2721,7 @@ fn the_current_lists_against_the_old_converter() {
     let both: Vec<&str> = lists.iter().map(String::as_str).collect();
 
     let converted = convert(&both);
+    let (in_blocking, in_hiding) = (converted.blocking.len(), converted.hiding.len());
     for (kind, rules) in [("blocking", &converted.blocking), ("hiding", &converted.hiding)] {
         assert!(rules.len() > 10_000, "the {kind} list has only {} rules", rules.len());
         assert!(rules.len() <= 150_000, "the {kind} list has {} rules, over WebKit's cap", rules.len());
@@ -2727,6 +2743,7 @@ fn the_current_lists_against_the_old_converter() {
     let mut by_rule: HashMap<String, std::collections::VecDeque<Vec<Value>>> = HashMap::new();
     let mut counts: std::collections::BTreeMap<String, (usize, usize, usize)> = std::collections::BTreeMap::new();
     let (mut written, mut unexplained, mut seen) = (String::new(), vec![], HashSet::new());
+    let mut newly: Vec<String> = vec![];
     for line in both.iter().flat_map(|l| l.lines()) {
         let first = seen.insert(line);
         let Some((old_blocking, old_hiding, old_beside)) = old_each.get(line) else { panic!("no old rules for the line {line:?}") };
@@ -2754,6 +2771,7 @@ fn the_current_lists_against_the_old_converter() {
             if let Some(c) = newly_converted(line) {
                 changes.insert(c);
                 explained = true;
+                newly.extend(ours_blocking.iter().chain(&ours_hiding).map(Value::to_string));
             }
         }
         if !first {
@@ -2801,7 +2819,24 @@ fn the_current_lists_against_the_old_converter() {
     let popups = |rules: &[Value]| -> (Vec<Value>, Vec<Value>) {
         rules.iter().cloned().partition(|r| r["trigger"]["resource-type"].as_array().is_some_and(|t| t.iter().any(|t| t == "popup")))
     };
-    let (ours_blocking, ours_hiding) = (json_rules(converted.blocking), json_rules(converted.hiding));
+    let take_newly = |rules: Vec<Value>, newly: &mut Vec<String>| -> Vec<Value> {
+        rules
+            .into_iter()
+            .filter(|r| {
+                let text = r.to_string();
+                match newly.iter().position(|n| *n == text) {
+                    Some(at) => {
+                        newly.remove(at);
+                        false
+                    }
+                    None => true,
+                }
+            })
+            .collect()
+    };
+    let ours_blocking = take_newly(json_rules(converted.blocking), &mut newly);
+    let ours_hiding = take_newly(json_rules(converted.hiding), &mut newly);
+    assert!(newly.is_empty(), "rules of filters the old converter refused that aren't in ours: {newly:?}");
     let (expect_popups, expect_rest) = popups(&expect_blocking);
     let (ours_popups, ours_rest) = popups(&ours_blocking);
     let kind = |rules: &[Value], action: &str, page: bool| -> Vec<Value> {
@@ -2832,10 +2867,10 @@ fn the_current_lists_against_the_old_converter() {
     std::fs::write(dir.join("differences.md"), &summary).expect("the summary is written");
     println!(
         "{} blocking rules ({} under WebKit's 150,000), {} hiding rules ({} under it)\n{summary}",
-        ours_blocking.len() + 2,
-        150_000 - (ours_blocking.len() + 2) as i64,
-        ours_hiding.len(),
-        150_000 - ours_hiding.len() as i64
+        in_blocking,
+        150_000 - in_blocking as i64,
+        in_hiding,
+        150_000 - in_hiding as i64
     );
 }
 ```
@@ -4684,5 +4719,88 @@ fn every_kind_together_converts_to_rules_webkit_reads() {
             (NEWS, ".h:has(.x)", true),
         ],
     );
+}
+```
+
+## T24's follow-ups
+
+### A separator after a host
+
+A trailing `^` after a pattern that is only a host is written as the
+separator class alone: WebKit's address for a host always goes on with a
+`/` or a `:` (probed, `blocklist.md`, `after_a_host`), so "or the end"
+adds nothing there, and leaving it out keeps WebKit's compile fast. The
+meaning stays: this fails if `||ads.example^` matches `ads.example.com` or
+`ads.examples`, or misses `ads.example/x` or `ads.example:8080/`, as WebKit
+sees them.
+
+```rust
+#[test]
+fn a_separator_after_a_host_is_the_separator_class() {
+    let rules = ours(&["||ads.example^"]);
+    assert_eq!(rules[0]["trigger"]["url-filter"], r"^[^:]+:(//)?([^/]+\.)?ads\.example[^a-zA-Z0-9_.%-]");
+    judge(
+        "||ads.example^",
+        &[
+            (from(NEWS, WkType::Image, "https://ads.example/x"), true),
+            (from(NEWS, WkType::Image, "https://ads.example:8080/"), true),
+            (from(NEWS, WkType::Image, "https://cdn.ads.example/x"), true),
+            (from(NEWS, WkType::Image, "https://ads.example.com/x"), false),
+            (from(NEWS, WkType::Image, "https://ads.examples/x"), false),
+        ],
+    );
+}
+```
+
+Where the end can follow, the end is still kept: `/ads^` matches an address
+ending in `/ads`. This fails if it doesn't, or matches `/adsx` there.
+
+```rust
+#[test]
+fn a_separator_where_the_end_can_follow_keeps_the_end() {
+    judge(
+        "/ads^",
+        &[(from(NEWS, WkType::Image, "https://c.test/x/ads"), true), (from(NEWS, WkType::Image, "https://c.test/x/adsx"), false)],
+    );
+    judge("||ads.example/path^", &[(from(NEWS, WkType::Image, "https://ads.example/path"), true)]);
+}
+```
+
+### `$rewrite=abp-resource:`
+
+Adblock Plus's `$rewrite=abp-resource:...` serves a stand-in, as
+`$redirect=` does, and is converted as D162 decides for it: a plain block,
+and skipped when `$important`. A `$rewrite=` to anything else isn't Adblock
+Plus's syntax any more, and is refused. This fails if any of these gives
+other rules than shown.
+
+```rust
+#[test]
+fn a_rewrite_filter_is_its_plain_block() {
+    assert_eq!(ours(&["||x.example^$media,rewrite=abp-resource:blank-mp4"]), ours(&["||x.example^$media"]));
+    assert_eq!(ours(&["||x.example^$media,rewrite=abp-resource:blank-mp4,important"]), serde_json::json!([]));
+    assert_eq!(ours(&["@@||x.example^$media,rewrite=abp-resource:blank-mp4"]), serde_json::json!([]));
+    assert_eq!(ours(&["||x.example^$rewrite=https://x.test/"]), serde_json::json!([]));
+}
+```
+
+### `$document` with another type
+
+`||x.example^$document,script` is both a page block and a block of
+scripts: the page is blocked, and so are its scripts on other pages. This
+fails if either is lost, or if it blocks the site's images.
+
+```rust
+#[test]
+fn a_document_filter_with_another_type_is_both() {
+    judge(
+        "||x.example^$document,script\n||ads.example^",
+        &[
+            (visit("https://x.example/"), true),
+            (from(NEWS, WkType::Script, "https://x.example/a.js"), true),
+            (from(NEWS, WkType::Image, "https://x.example/a.png"), false),
+        ],
+    );
+    judge("||x.example^$document,subdocument", &[(visit("https://x.example/"), true), (from(NEWS, WkType::Frame, "https://x.example/f"), true)]);
 }
 ```
