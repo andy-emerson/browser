@@ -43,9 +43,9 @@ the converter writes are here.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct CbRule {
-    pub trigger: CbTrigger,
-    pub action: CbAction,
+pub struct Rule {
+    pub trigger: Trigger,
+    pub action: Action,
 }
 ```
 
@@ -53,9 +53,9 @@ An action is its type, and for element hiding the selector.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct CbAction {
+pub struct Action {
     #[serde(rename = "type")]
-    pub typ: CbType,
+    pub kind: ActionKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
 }
@@ -64,7 +64,7 @@ pub struct CbAction {
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum CbType {
+pub enum ActionKind {
     Block,
     IgnorePreviousRules,
     CssDisplayNone,
@@ -78,7 +78,7 @@ refuses an empty list where a list is given.
 ```rust
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub struct CbTrigger {
+pub struct Trigger {
     pub url_filter: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub url_filter_is_case_sensitive: bool,
@@ -87,11 +87,11 @@ pub struct CbTrigger {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unless_top_url: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub resource_type: Option<BTreeSet<CbResourceType>>,
+    pub resource_type: Option<BTreeSet<ResourceType>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub load_type: Option<Vec<CbLoadType>>,
+    pub load_type: Option<Vec<LoadType>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub load_context: Option<Vec<CbLoadContext>>,
+    pub load_context: Option<Vec<LoadContext>>,
 }
 ```
 
@@ -104,7 +104,7 @@ a name of its own.
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum CbResourceType {
+pub enum ResourceType {
     Document,
     Fetch,
     Font,
@@ -122,7 +122,7 @@ pub enum CbResourceType {
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum CbLoadType {
+pub enum LoadType {
     FirstParty,
     ThirdParty,
 }
@@ -136,7 +136,7 @@ block for `child-frame` blocked a frame and not its page, and one for
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum CbLoadContext {
+pub enum LoadContext {
     TopFrame,
     ChildFrame,
 }
@@ -155,8 +155,8 @@ should: `$generichide`'s, written in the hiding list only, undoes no block.
 ```rust
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleLists {
-    pub blocking: Vec<CbRule>,
-    pub hiding: Vec<CbRule>,
+    pub blocking: Vec<Rule>,
+    pub hiding: Vec<Rule>,
 }
 ```
 
@@ -199,7 +199,12 @@ The blocking list:
    site shows WebKit's blocked page.
 6. **Exceptions naming documents, and pop-up exceptions**, after the page
    and pop-up blocks they undo (Q5: an exception goes after what it
-   undoes).
+   undoes). An exception naming documents has its rule for every load of
+   its pages here again, after its rules for its pages' own load, so that
+   it undoes the pop-up blocks of its pages as it undoes their other
+   blocks: a pop-up a page exception's page opens isn't blocked (T24's
+   review: with the rule in group 2 only, it was, where before T24 it
+   wasn't; probed with WebKitGTK 2.52.6).
 7. **Page and pop-up blocks marked `$important`**, after the exceptions
    of group 6, as group 3 is after group 2.
 
@@ -230,23 +235,23 @@ pub fn convert(lists: &[&str]) -> RuleLists {
     for list in lists {
         for line in list.lines() {
             match parse_filter(line) {
-                Some(ParsedLine::Network(f)) => network.push(f),
-                Some(ParsedLine::Cosmetic(f)) => cosmetic.push(f),
+                Some(ParsedLine::Request(f)) => network.push(f),
+                Some(ParsedLine::Hiding(f)) => cosmetic.push(f),
                 None => (),
             }
         }
     }
-    let cancelled: HashSet<FilterId> = network.iter().filter(|f| f.badfilter).map(NetworkFilter::get_id).collect();
+    let cancelled: HashSet<Identity> = network.iter().filter(|f| f.badfilter).map(RequestFilter::identity).collect();
 
-    let mut groups: [Vec<CbRule>; 7] = Default::default();
+    let mut groups: [Vec<Rule>; 7] = Default::default();
     let [blocks, exceptions, important, _, late_blocks, late_exceptions, late_important] = &mut groups;
     let mut generic_hidden = vec![];
     let mut generic_unhidden = vec![];
     let mut site_hidden = vec![];
     let mut pages_unhidden = vec![];
 
-    for f in network.iter().filter(|f| !f.badfilter && !cancelled.contains(&f.get_id())) {
-        let Ok(rules) = network_rules(f) else { continue };
+    for f in network.iter().filter(|f| !f.badfilter && !cancelled.contains(&f.identity())) {
+        let Ok(rules) = request_rules(f) else { continue };
         if f.generichide {
             generic_unhidden.extend(rules);
         } else if f.elemhide {
@@ -255,13 +260,14 @@ pub fn convert(lists: &[&str]) -> RuleLists {
             let pages = on_its_pages(f).ok();
             exceptions.extend(pages.clone());
             pages_unhidden.extend(rules.iter().filter_map(document_only));
-            pages_unhidden.extend(pages);
+            pages_unhidden.extend(pages.clone());
             late_exceptions.extend(rules);
+            late_exceptions.extend(pages);
         } else {
             for rule in rules {
                 let types = rule.trigger.resource_type.as_ref();
-                let page = !f.exception && f.named.has(Types::DOCUMENT) && types.is_some_and(|t| t.contains(&CbResourceType::Document));
-                let late = is_page_block(f) || page || types.is_some_and(|t| t.contains(&CbResourceType::Popup));
+                let page = !f.exception && f.named.has(Types::DOCUMENT) && types.is_some_and(|t| t.contains(&ResourceType::Document));
+                let late = is_page_block(f) || page || types.is_some_and(|t| t.contains(&ResourceType::Popup));
                 let group = match (f.exception, late, f.important) {
                     (true, false, _) => &mut *exceptions,
                     (true, true, _) => &mut *late_exceptions,
@@ -281,7 +287,7 @@ pub fn convert(lists: &[&str]) -> RuleLists {
     let excepted = hiding_exceptions(&cosmetic);
     for f in cosmetic.iter().filter(|f| !f.unhide) {
         let except = excepted.get(f.selector.as_str()).map_or(&[][..], Vec::as_slice);
-        if let Ok(Some(rule)) = cosmetic_rule(f, except) {
+        if let Ok(Some(rule)) = hiding_rule(f, except) {
             if rule.trigger.if_top_url.is_some() {
                 site_hidden.push(rule);
             } else {
@@ -305,17 +311,17 @@ What a plain filter doesn't block (group 4 above): every page's own
 document, and every pop-up.
 
 ```rust
-fn spares() -> Vec<CbRule> {
-    let exception = |resource: CbResourceType, context: Option<CbLoadContext>| CbRule {
-        trigger: CbTrigger {
+fn spares() -> Vec<Rule> {
+    let exception = |resource: ResourceType, context: Option<LoadContext>| Rule {
+        trigger: Trigger {
             url_filter: ".*".into(),
             resource_type: Some(BTreeSet::from([resource])),
             load_context: context.map(|c| vec![c]),
-            ..CbTrigger::default()
+            ..Trigger::default()
         },
-        action: CbAction { typ: CbType::IgnorePreviousRules, selector: None },
+        action: Action { kind: ActionKind::IgnorePreviousRules, selector: None },
     };
-    vec![exception(CbResourceType::Document, Some(CbLoadContext::TopFrame)), exception(CbResourceType::Popup, None)]
+    vec![exception(ResourceType::Document, Some(LoadContext::TopFrame)), exception(ResourceType::Popup, None)]
 }
 ```
 
@@ -343,8 +349,8 @@ page's HTML.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineKind {
     NotAFilter,
-    Network,
-    Cosmetic,
+    Request,
+    Hiding,
 }
 
 pub fn line_kind(line: &str) -> LineKind {
@@ -352,17 +358,17 @@ pub fn line_kind(line: &str) -> LineKind {
         return LineKind::NotAFilter;
     }
     if line.starts_with('|') || line.starts_with("@@|") {
-        return LineKind::Network;
+        return LineKind::Request;
     }
     if let Some(sharp) = line.find('#') {
         if line.as_bytes().iter().skip(sharp + 1).take(4).any(|&b| b == b'#') {
-            return LineKind::Cosmetic;
+            return LineKind::Hiding;
         }
     }
     if line.contains("$$") || line.contains("$@$") {
         return LineKind::NotAFilter;
     }
-    LineKind::Network
+    LineKind::Request
 }
 ```
 
@@ -373,8 +379,8 @@ or a filter whose syntax is refused (the reason is in the error, which
 ```rust
 #[derive(Debug, Clone)]
 pub enum ParsedLine {
-    Network(NetworkFilter),
-    Cosmetic(CosmeticFilter),
+    Request(RequestFilter),
+    Hiding(HidingFilter),
 }
 
 pub fn parse_filter(line: &str) -> Option<ParsedLine> {
@@ -384,8 +390,8 @@ pub fn parse_filter(line: &str) -> Option<ParsedLine> {
     }
     match line_kind(line) {
         LineKind::NotAFilter => None,
-        LineKind::Network => NetworkFilter::parse(line).ok().map(ParsedLine::Network),
-        LineKind::Cosmetic => CosmeticFilter::parse(line).ok().map(ParsedLine::Cosmetic),
+        LineKind::Request => RequestFilter::parse(line).ok().map(ParsedLine::Request),
+        LineKind::Hiding => HidingFilter::parse(line).ok().map(ParsedLine::Hiding),
     }
 }
 ```
@@ -500,8 +506,7 @@ refuses only its own filter.
 
 ```rust
 #[derive(Debug, Clone)]
-pub struct NetworkFilter {
-    pub raw_line: String,
+pub struct RequestFilter {
     pub exception: bool,
     pub pattern: Pattern,
     pub named: Types,
@@ -526,8 +531,8 @@ syntax; what WebKit can't do with a well-formed filter is found later,
 when its rules are written (`Unconvertible`).
 
 ```rust
-impl NetworkFilter {
-    pub fn parse(line: &str) -> Result<NetworkFilter, NetworkFilterError> {
+impl RequestFilter {
+    pub fn parse(line: &str) -> Result<RequestFilter, RequestFilterError> {
         let (exception, body) = match line.strip_prefix("@@") {
             Some(rest) => (true, rest),
             None => (false, line),
@@ -537,8 +542,7 @@ impl NetworkFilter {
             Some(i) => (&body[..i], Some(&body[i + 1..])),
             None => (body, None),
         };
-        let mut f = NetworkFilter {
-            raw_line: line.to_string(),
+        let mut f = RequestFilter {
             exception,
             pattern: read_pattern(pattern),
             named: Types::default(),
@@ -626,7 +630,10 @@ lists write them.
 - **`$redirect=`**: block, and answer with a stand-in (D162, "A redirect").
   Adblock Plus's `$rewrite=abp-resource:...` is the same thing in its
   words, and is read the same way (the Agent's ruling for T24: a plain
-  block does what the filter is for, less the stand-in).
+  block does what the filter is for, less the stand-in). So are uBlock
+  Origin's older `$empty` (`$redirect=empty`) and `$mp4`
+  (`$media,redirect=noopmp4-1s`, its wiki's "Static filter syntax"): each
+  blocks, and serves a stand-in.
 - **`$generichide`** (`$ghide`): on its pages, no generic hiding.
 - **`$elemhide`** (`$ehide`): on its pages, no hiding at all (uBlock
   Origin: "turn off all cosmetic filtering on matching pages"). WebKit can
@@ -637,8 +644,8 @@ The options the syntax has that WebKit's rules can't do are refused, each
 for its reason (`refused_option`).
 
 ```rust
-impl NetworkFilter {
-    fn read_option(&mut self, option: &str) -> Result<(), NetworkFilterError> {
+impl RequestFilter {
+    fn read_option(&mut self, option: &str) -> Result<(), RequestFilterError> {
         let (negated, option) = match option.strip_prefix('~') {
             Some(o) => (true, o),
             None => (false, option),
@@ -649,7 +656,7 @@ impl NetworkFilter {
         };
         if let Some(t) = type_option(name).filter(|_| value.is_none()) {
             if negated && t == Types::POPUP {
-                return Err(NetworkFilterError::NegatedOption);
+                return Err(RequestFilterError::NegatedOption);
             }
             if negated {
                 self.negated = self.negated.with(t);
@@ -661,7 +668,7 @@ impl NetworkFilter {
         match (name, value) {
             ("third-party" | "3p", None) => self.parties &= if negated { FIRST_PARTY } else { THIRD_PARTY },
             ("first-party" | "1p", None) => self.parties &= if negated { THIRD_PARTY } else { FIRST_PARTY },
-            _ if negated => return Err(NetworkFilterError::NegatedOption),
+            _ if negated => return Err(RequestFilterError::NegatedOption),
             ("all", None) => self.all = true,
             ("domain" | "from", Some(v)) => {
                 if self.domains.is_none() {
@@ -674,6 +681,11 @@ impl NetworkFilter {
             ("match-case", None) => self.match_case = true,
             ("redirect", Some(v)) if !v.is_empty() => self.redirect = Some(v.to_string()),
             ("rewrite", Some(v)) if v.starts_with("abp-resource:") => self.redirect = Some(v.to_string()),
+            ("empty", None) => self.redirect = Some("empty".into()),
+            ("mp4", None) => {
+                self.redirect = Some("noopmp4-1s".into());
+                self.named = self.named.with(Types::MEDIA);
+            }
             ("generichide" | "ghide", None) => self.generichide = true,
             ("elemhide" | "ehide", None) => self.elemhide = true,
             _ => return Err(refused_option(name)),
@@ -690,12 +702,10 @@ skipped"):
   (a stand-in for what another filter blocks; it blocks nothing itself, so
   a plain block would block what the list doesn't), a `$rewrite=` to
   anything but Adblock Plus's own resources (`abp-resource:`), which it no
-  longer allows, and uBlock Origin's `$empty` and `$mp4`, older names for
-  stand-ins, which no filter in today's lists uses.
+  longer allows.
 - **What a response is given, or how an address is changed**: `$csp=`,
   `$removeparam=` (`$queryprune=`), `$header=`, `$permissions=`,
-  `$urltransform=`, `$replace=`, `$cname`, `$inline-script`,
-  `$inline-font`. WebKit's actions for these run only for rule lists an
+  `$urltransform=`, `$replace=`, `$inline-script`, `$inline-font`. WebKit's actions for these run only for rule lists an
   embedder grants active actions, which WebKitGTK has no way to grant (the
   converter audit's probes L1 and C1).
 - **`$specifichide`** (`$shide`): a site's own hiding switched off, and
@@ -712,21 +722,23 @@ skipped"):
   2.52.6's `request-method` judges the page's own navigation, not the
   request, the audit's L3; Safari 16.0 has none), skipped rather than
   written for every method, which would widen the filter (the Agent's
-  ruling for T24; EasyPrivacy has one, `$method=POST`); `$denyallow=` (a request
+  ruling for T24; EasyPrivacy has one, `$method=POST`); `$cname` (a
+  request judged by the host its name's CNAME record points to, which
+  WebKit's rules never see); `$denyallow=` (a request
   *not* to some sites: WebKit's expressions have no "not"), `$strict1p`
   and `$strict3p` (the same host, not the same site), `$popunder` (WebKit
   can't tell a pop-under from a pop-up).
 - Anything else is no option of the syntax.
 
 ```rust
-fn refused_option(name: &str) -> NetworkFilterError {
+fn refused_option(name: &str) -> RequestFilterError {
     match name {
-        "rewrite" | "redirect-rule" | "empty" | "mp4" => NetworkFilterError::Refused("a redirect that blocks nothing or names no stand-in"),
+        "rewrite" | "redirect-rule" => RequestFilterError::Refused("a redirect that blocks nothing or names no stand-in"),
         "csp" | "removeparam" | "queryprune" | "header" | "permissions" | "urltransform" | "uritransform" | "replace"
-        | "cname" | "inline-script" | "inline-font" => NetworkFilterError::Refused("an action WebKitGTK can't grant"),
-        "specifichide" | "shide" | "genericblock" => NetworkFilterError::Refused("hiding or blocks switched off by kind"),
-        "method" | "denyallow" | "strict1p" | "strict3p" | "popunder" => NetworkFilterError::Refused("a condition WebKit can't hold"),
-        _ => NetworkFilterError::UnrecognisedOption,
+        | "inline-script" | "inline-font" => RequestFilterError::Refused("an action WebKitGTK can't grant"),
+        "specifichide" | "shide" | "genericblock" => RequestFilterError::Refused("hiding or blocks switched off by kind"),
+        "method" | "cname" | "denyallow" | "strict1p" | "strict3p" | "popunder" => RequestFilterError::Refused("a condition WebKit can't hold"),
+        _ => RequestFilterError::UnrecognisedOption,
     }
 }
 ```
@@ -743,10 +755,10 @@ for `a.com` isn't the one for everywhere but `a.com`.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FilterId(String);
+pub struct Identity(String);
 
-impl NetworkFilter {
-    pub fn get_id(&self) -> FilterId {
+impl RequestFilter {
+    pub fn identity(&self) -> Identity {
         let pattern = match &self.pattern {
             Pattern::Plain { anchor, body, end } if !self.match_case => {
                 Pattern::Plain { anchor: *anchor, body: body.to_lowercase(), end: *end }
@@ -755,7 +767,7 @@ impl NetworkFilter {
         };
         let mut sites: Vec<String> = self.domains.iter().flat_map(|d| d.split('|')).map(str::to_lowercase).collect();
         sites.sort();
-        FilterId(format!(
+        Identity(format!(
             "{:?}",
             (
                 self.exception,
@@ -773,7 +785,7 @@ impl NetworkFilter {
 
 ## A network filter's rules
 
-`network_rules` writes a filter's rules, or says why it can't. A filter
+`request_rules` writes a filter's rules, or says why it can't. A filter
 has one rule, or several: one per expression its pattern needs (a regular
 expression's branches, `$to=`'s sites), and two where its frames are
 written apart from its other types ("Types").
@@ -789,7 +801,7 @@ not the block, so as a plain exception it would undo blocks it doesn't
 mean to: it is refused too.
 
 ```rust
-pub fn network_rules(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
+pub fn request_rules(f: &RequestFilter) -> Result<Vec<Rule>, Unconvertible> {
     if f.generichide {
         return generichide_rules(f);
     }
@@ -809,15 +821,15 @@ pub fn network_rules(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
     let kinds = rule_types(f, parties)?;
     let sites = filter_sites(f)?;
     let expressions = expressions(f)?;
-    if websockets_only(f) && kinds.iter().all(|(types, _)| types.as_ref().is_some_and(|t| !t.contains(&CbResourceType::Websocket))) {
+    if websockets_only(f) && kinds.iter().all(|(types, _)| types.as_ref().is_some_and(|t| !t.contains(&ResourceType::Websocket))) {
         return Err(Unconvertible::MatchesNothing);
     }
-    let action = if f.exception { CbType::IgnorePreviousRules } else { CbType::Block };
+    let action = if f.exception { ActionKind::IgnorePreviousRules } else { ActionKind::Block };
     let mut rules = vec![];
     for url_filter in &expressions {
         for (types, load) in &kinds {
-            rules.push(CbRule {
-                trigger: CbTrigger {
+            rules.push(Rule {
+                trigger: Trigger {
                     url_filter: url_filter.clone(),
                     url_filter_is_case_sensitive: f.match_case,
                     if_top_url: sites.if_top.clone(),
@@ -826,7 +838,7 @@ pub fn network_rules(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
                     load_type: load.map(|l| vec![l]),
                     load_context: None,
                 },
-                action: CbAction { typ: action, selector: None },
+                action: Action { kind: action, selector: None },
             });
         }
     }
@@ -842,10 +854,10 @@ as a rule for every party, which WebKit would read a rule with no load type
 as (D119).
 
 ```rust
-fn load_type(parties: u8) -> Result<Option<CbLoadType>, Unconvertible> {
+fn load_type(parties: u8) -> Result<Option<LoadType>, Unconvertible> {
     match parties {
-        FIRST_PARTY => Ok(Some(CbLoadType::FirstParty)),
-        THIRD_PARTY => Ok(Some(CbLoadType::ThirdParty)),
+        FIRST_PARTY => Ok(Some(LoadType::FirstParty)),
+        THIRD_PARTY => Ok(Some(LoadType::ThirdParty)),
         0 => Err(Unconvertible::MatchesNothing),
         _ => Ok(None),
     }
@@ -919,12 +931,12 @@ exceptions that spare the page, so it blocks a frame's page as well as the
 page itself.
 
 ```rust
-type RuleKind = (Option<BTreeSet<CbResourceType>>, Option<CbLoadType>);
+type RuleKind = (Option<BTreeSet<ResourceType>>, Option<LoadType>);
 
-fn rule_types(f: &NetworkFilter, parties: Option<CbLoadType>) -> Result<Vec<RuleKind>, Unconvertible> {
+fn rule_types(f: &RequestFilter, parties: Option<LoadType>) -> Result<Vec<RuleKind>, Unconvertible> {
     let named = f.named;
     if f.all && !f.exception {
-        return Ok(vec![(None, parties), (Some(BTreeSet::from([CbResourceType::Document, CbResourceType::Popup])), parties)]);
+        return Ok(vec![(None, parties), (Some(BTreeSet::from([ResourceType::Document, ResourceType::Popup])), parties)]);
     }
     if f.all || (named.is_empty() && f.negated.is_empty()) {
         return Ok(vec![(None, parties)]);
@@ -936,34 +948,34 @@ fn rule_types(f: &NetworkFilter, parties: Option<CbLoadType>) -> Result<Vec<Rule
     }
     let mut webkit = BTreeSet::new();
     for (t, w) in [
-        (Types::SCRIPT, CbResourceType::Script),
-        (Types::IMAGE, CbResourceType::Image),
-        (Types::STYLESHEET, CbResourceType::StyleSheet),
-        (Types::XHR, CbResourceType::Fetch),
-        (Types::WEBSOCKET, CbResourceType::Websocket),
-        (Types::FONT, CbResourceType::Font),
-        (Types::MEDIA, CbResourceType::Media),
-        (Types::POPUP, CbResourceType::Popup),
-        (Types::DOCUMENT, CbResourceType::Document),
-        (Types::SUBDOCUMENT, CbResourceType::Document),
+        (Types::SCRIPT, ResourceType::Script),
+        (Types::IMAGE, ResourceType::Image),
+        (Types::STYLESHEET, ResourceType::StyleSheet),
+        (Types::XHR, ResourceType::Fetch),
+        (Types::WEBSOCKET, ResourceType::Websocket),
+        (Types::FONT, ResourceType::Font),
+        (Types::MEDIA, ResourceType::Media),
+        (Types::POPUP, ResourceType::Popup),
+        (Types::DOCUMENT, ResourceType::Document),
+        (Types::SUBDOCUMENT, ResourceType::Document),
     ] {
         if types.has(t) {
             webkit.insert(w);
         }
     }
     if (types.has(Types::PING) && !f.negated.has(Types::OTHER)) || (types.has(Types::OTHER) && !f.negated.has(Types::PING)) {
-        webkit.insert(CbResourceType::Other);
+        webkit.insert(ResourceType::Other);
     }
     if every_but {
-        webkit.insert(CbResourceType::SvgDocument);
+        webkit.insert(ResourceType::SvgDocument);
     }
     if webkit.is_empty() {
         return Err(Unconvertible::NoWebKitType);
     }
-    let popups = webkit.contains(&CbResourceType::Popup);
+    let popups = webkit.contains(&ResourceType::Popup);
     if popups && webkit.len() > 1 && !is_page_block(f) && !undoes_pages(f) {
-        webkit.remove(&CbResourceType::Popup);
-        return Ok(vec![(Some(webkit), parties), (Some(BTreeSet::from([CbResourceType::Popup])), parties)]);
+        webkit.remove(&ResourceType::Popup);
+        return Ok(vec![(Some(webkit), parties), (Some(BTreeSet::from([ResourceType::Popup])), parties)]);
     }
     Ok(vec![(Some(webkit), parties)])
 }
@@ -974,7 +986,7 @@ only WebSockets, so a filter for other types only matches nothing, and is
 skipped (D119).
 
 ```rust
-fn websockets_only(f: &NetworkFilter) -> bool {
+fn websockets_only(f: &RequestFilter) -> bool {
     match &f.pattern {
         Pattern::Plain { anchor: Anchor::Start, body, .. } => {
             let body = body.to_ascii_lowercase();
@@ -995,17 +1007,17 @@ the page block's rules go with the page blocks, the rest's with the other
 blocks (`convert`).
 
 ```rust
-fn page_and_rest(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
-    let page = NetworkFilter { named: f.named.without(f.named.without(Types::DOCUMENT).without(Types::POPUP).without(Types::SUBDOCUMENT)), ..f.clone() };
-    let rest = NetworkFilter { named: f.named.without(Types::DOCUMENT).without(Types::SUBDOCUMENT), ..f.clone() };
-    let mut rules = network_rules(&rest)?;
-    rules.extend(network_rules(&page)?);
+fn page_and_rest(f: &RequestFilter) -> Result<Vec<Rule>, Unconvertible> {
+    let page = RequestFilter { named: f.named.without(f.named.without(Types::DOCUMENT).without(Types::POPUP).without(Types::SUBDOCUMENT)), ..f.clone() };
+    let rest = RequestFilter { named: f.named.without(Types::DOCUMENT).without(Types::SUBDOCUMENT), ..f.clone() };
+    let mut rules = request_rules(&rest)?;
+    rules.extend(request_rules(&page)?);
     Ok(rules)
 }
 ```
 
 ```rust
-fn is_page_block(f: &NetworkFilter) -> bool {
+fn is_page_block(f: &RequestFilter) -> bool {
     !f.exception && f.named.has(Types::DOCUMENT) && f.named.without(Types::DOCUMENT).without(Types::POPUP).without(Types::SUBDOCUMENT).is_empty()
 }
 ```
@@ -1020,7 +1032,7 @@ pop-ups (`$document,popup`) is a pop-up exception too, and goes where they
 go, which is the same place.
 
 ```rust
-pub fn undoes_pages(f: &NetworkFilter) -> bool {
+pub fn undoes_pages(f: &RequestFilter) -> bool {
     f.exception && !f.generichide && !f.elemhide && (f.named.has(Types::DOCUMENT) || f.all)
 }
 ```
@@ -1049,12 +1061,12 @@ pub enum OwnLoad {
     Unwritable(Unconvertible),
 }
 
-pub fn on_its_pages(f: &NetworkFilter) -> Result<CbRule, OwnLoad> {
+pub fn on_its_pages(f: &RequestFilter) -> Result<Rule, OwnLoad> {
     if f.to.is_some() || f.match_case {
         return Err(OwnLoad::ToOrCase);
     }
     let no_pattern = matches!(&f.pattern, Pattern::Plain { anchor, body, .. } if body.is_empty() && *anchor != Anchor::Host);
-    let mut trigger = CbTrigger { url_filter: ".*".into(), ..CbTrigger::default() };
+    let mut trigger = Trigger { url_filter: ".*".into(), ..Trigger::default() };
     if f.domains.is_some() {
         if !no_pattern {
             return Err(OwnLoad::SitesAndPattern);
@@ -1071,7 +1083,7 @@ pub fn on_its_pages(f: &NetworkFilter) -> Result<CbRule, OwnLoad> {
     } else {
         trigger.if_top_url = Some(expressions(f).map_err(OwnLoad::Unwritable)?);
     }
-    Ok(CbRule { trigger, action: CbAction { typ: CbType::IgnorePreviousRules, selector: None } })
+    Ok(Rule { trigger, action: Action { kind: ActionKind::IgnorePreviousRules, selector: None } })
 }
 ```
 
@@ -1079,7 +1091,7 @@ The host of a pattern that is `||host^` and nothing more (a right anchor
 after it adds nothing), lowercased and as punycode; `None` for any other.
 
 ```rust
-fn only_a_host(f: &NetworkFilter) -> Option<Result<String, Unconvertible>> {
+fn only_a_host(f: &RequestFilter) -> Option<Result<String, Unconvertible>> {
     let Pattern::Plain { anchor: Anchor::Host, body, .. } = &f.pattern else { return None };
     let host = body.strip_suffix('^')?;
     if host.chars().any(|c| !is_host_char(c)) {
@@ -1098,11 +1110,11 @@ script exception (`@@||b.example^$document,script`) would undo the hiding
 of every page that loads a script from b.example.
 
 ```rust
-pub fn document_only(rule: &CbRule) -> Option<CbRule> {
-    let has_document = rule.trigger.resource_type.as_ref().is_none_or(|t| t.contains(&CbResourceType::Document));
+pub fn document_only(rule: &Rule) -> Option<Rule> {
+    let has_document = rule.trigger.resource_type.as_ref().is_none_or(|t| t.contains(&ResourceType::Document));
     has_document.then(|| {
         let mut rule = rule.clone();
-        rule.trigger.resource_type = Some(BTreeSet::from([CbResourceType::Document]));
+        rule.trigger.resource_type = Some(BTreeSet::from([ResourceType::Document]));
         rule
     })
 }
@@ -1122,7 +1134,7 @@ own. A non-exception `$generichide` means nothing, and
 one with a type isn't the syntax's: both are refused.
 
 ```rust
-fn generichide_rules(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
+fn generichide_rules(f: &RequestFilter) -> Result<Vec<Rule>, Unconvertible> {
     if !f.exception {
         return Err(Unconvertible::GenerichideBlock);
     }
@@ -1135,16 +1147,16 @@ fn generichide_rules(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
             let sites = filter_sites(f)?;
             Ok(expressions(f)?
                 .into_iter()
-                .map(|url_filter| CbRule {
-                    trigger: CbTrigger {
+                .map(|url_filter| Rule {
+                    trigger: Trigger {
                         url_filter,
                         if_top_url: sites.if_top.clone(),
                         unless_top_url: sites.unless_top.clone(),
-                        resource_type: Some(BTreeSet::from([CbResourceType::Document])),
-                        load_context: Some(vec![CbLoadContext::TopFrame]),
-                        ..CbTrigger::default()
+                        resource_type: Some(BTreeSet::from([ResourceType::Document])),
+                        load_context: Some(vec![LoadContext::TopFrame]),
+                        ..Trigger::default()
                     },
-                    action: CbAction { typ: CbType::IgnorePreviousRules, selector: None },
+                    action: Action { kind: ActionKind::IgnorePreviousRules, selector: None },
                 })
                 .collect())
         }
@@ -1160,18 +1172,19 @@ its place there (group 4): its rule for its pages' own load, for
 documents, and its rule for every load of its pages where that can be
 written ("Pages"). It undoes no block, since it is in no list with blocks
 (D163). As for `$generichide`, a non-exception means nothing and one with a
-type isn't the syntax's.
+type isn't the syntax's. Its rule for its pages' own load is the filter's
+own rule, with no type, for documents only (`document_only`).
 
 ```rust
-fn elemhide_rules(f: &NetworkFilter) -> Result<Vec<CbRule>, Unconvertible> {
+fn elemhide_rules(f: &RequestFilter) -> Result<Vec<Rule>, Unconvertible> {
     if !f.exception {
         return Err(Unconvertible::GenerichideBlock);
     }
     if f.all || !f.named.is_empty() || !f.negated.is_empty() {
         return Err(Unconvertible::GenerichideWithType);
     }
-    let page = NetworkFilter { elemhide: false, named: Types::DOCUMENT, ..f.clone() };
-    let mut rules: Vec<CbRule> = network_rules(&page)?.iter().filter_map(document_only).collect();
+    let page = RequestFilter { elemhide: false, ..f.clone() };
+    let mut rules: Vec<Rule> = request_rules(&page)?.iter().filter_map(document_only).collect();
     rules.extend(on_its_pages(&page).ok());
     Ok(rules)
 }
@@ -1183,7 +1196,7 @@ A filter's expressions (`url-filter`): its plain pattern's, a regular
 expression's branches, or, with `$to=`, one or two per site.
 
 ```rust
-fn expressions(f: &NetworkFilter) -> Result<Vec<String>, Unconvertible> {
+fn expressions(f: &RequestFilter) -> Result<Vec<String>, Unconvertible> {
     match (&f.pattern, &f.to) {
         (Pattern::Regex(re), None) => regex_expressions(re),
         (Pattern::Regex(_), Some(_)) => Err(Unconvertible::ToUnwritable),
@@ -1213,10 +1226,12 @@ The expressions, in WebKit's subset of regular expressions:
   `^` is the plain class, `[^a-zA-Z0-9_.%-]` (`after_a_host`, below). That
   is most of the lists (`||ads.example^`), and the group with `.*` and `$`
   is what made WebKit's compile slow: today's blocking list took
-  WebKitGTK 2.52.6 43 s with the group after every host, and takes 7.4 s
-  with the class after a host, against 6.6 s for the old converter's list,
+  WebKitGTK 2.52.6 43 s with the group after every host, and takes 7.3 s
+  with the class after a host, against 7.1 s for the old converter's list,
   which wrote the trailing `^` as nothing (T24, one compile of the whole
-  list each, as the compile helper does, D137);
+  list each, as the compile helper does, D137, by
+  `tests/measure/compile_rules.py` on the files `tests/blocklists.sh`
+  writes);
 - every other character WebKit's subset gives a meaning is escaped.
 
 A pattern is matched without regard to case unless `$match-case`, so it is
@@ -1883,7 +1898,7 @@ struct Sites {
     unless_top: Option<Vec<String>>,
 }
 
-fn filter_sites(f: &NetworkFilter) -> Result<Sites, Unconvertible> {
+fn filter_sites(f: &RequestFilter) -> Result<Sites, Unconvertible> {
     let Some(domains) = &f.domains else { return Ok(Sites::default()) };
     let names = domains.split('|').map(|n| match n.strip_prefix('~') {
         Some(n) => (true, n),
@@ -1982,15 +1997,14 @@ WebKit, which left each out of the compiled list itself).
 
 ```rust
 #[derive(Debug, Clone)]
-pub struct CosmeticFilter {
-    pub raw_line: String,
+pub struct HidingFilter {
     pub sites: Vec<(bool, String)>,
     pub unhide: bool,
     pub selector: String,
 }
 ```
 
-Refused, each for its reason (`CosmeticFilterError`):
+Refused, each for its reason (`HidingFilterError`):
 
 - **What isn't hiding**: a scriptlet (`##+js(...)`), a style or a change to
   an element (`:style()`, `:remove()`, `:remove-attr()`,
@@ -2011,21 +2025,21 @@ Refused, each for its reason (`CosmeticFilterError`):
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CosmeticFilterError {
+pub enum HidingFilterError {
     UnsupportedMarker,
     Scriptlet,
     Action,
     HtmlFiltering,
     Procedural,
     Modifiers,
-    DoubleNegation,
-    GenericUnhide,
+    NegatedException,
+    ExceptionEverywhere,
     EmptySelector,
 }
 
-impl CosmeticFilter {
-    pub fn parse(line: &str) -> Result<CosmeticFilter, CosmeticFilterError> {
-        let sharp = line.find('#').ok_or(CosmeticFilterError::UnsupportedMarker)?;
+impl HidingFilter {
+    pub fn parse(line: &str) -> Result<HidingFilter, HidingFilterError> {
+        let sharp = line.find('#').ok_or(HidingFilterError::UnsupportedMarker)?;
         let (sites, after) = line.split_at(sharp);
         let (unhide, selector) = if let Some(s) = after.strip_prefix("##") {
             (false, s)
@@ -2036,26 +2050,26 @@ impl CosmeticFilter {
         } else if let Some(s) = after.strip_prefix("#@?#") {
             (true, s)
         } else {
-            return Err(CosmeticFilterError::UnsupportedMarker);
+            return Err(HidingFilterError::UnsupportedMarker);
         };
         let selector = selector.trim();
         if selector.is_empty() {
-            return Err(CosmeticFilterError::EmptySelector);
+            return Err(HidingFilterError::EmptySelector);
         }
         if selector.starts_with("+js(") {
-            return Err(CosmeticFilterError::Scriptlet);
+            return Err(HidingFilterError::Scriptlet);
         }
         if selector.starts_with('^') {
-            return Err(CosmeticFilterError::HtmlFiltering);
+            return Err(HidingFilterError::HtmlFiltering);
         }
         if selector.ends_with('}') || [":style(", ":remove()", ":remove-attr(", ":remove-class("].iter().any(|a| selector.contains(a)) {
-            return Err(CosmeticFilterError::Action);
+            return Err(HidingFilterError::Action);
         }
         if PROCEDURAL.iter().any(|p| selector.contains(p)) {
-            return Err(CosmeticFilterError::Procedural);
+            return Err(HidingFilterError::Procedural);
         }
         if sites.starts_with('[') {
-            return Err(CosmeticFilterError::Modifiers);
+            return Err(HidingFilterError::Modifiers);
         }
         let sites: Vec<(bool, String)> = sites
             .split(',')
@@ -2066,12 +2080,12 @@ impl CosmeticFilter {
             .collect();
         let named = sites.iter().any(|(_, n)| !n.is_empty());
         if unhide && sites.iter().any(|(negated, _)| *negated) {
-            return Err(CosmeticFilterError::DoubleNegation);
+            return Err(HidingFilterError::NegatedException);
         }
         if unhide && !named {
-            return Err(CosmeticFilterError::GenericUnhide);
+            return Err(HidingFilterError::ExceptionEverywhere);
         }
-        Ok(CosmeticFilter { raw_line: line.to_string(), sites, unhide, selector: selector.to_string() })
+        Ok(HidingFilter { sites, unhide, selector: selector.to_string() })
     }
 }
 ```
@@ -2124,7 +2138,7 @@ a host (D120's, or one IDNA refuses) excepts nothing, and a regular
 expression (AdGuard's `/re/`) is left out.
 
 ```rust
-pub fn hiding_exceptions(filters: &[CosmeticFilter]) -> HashMap<&str, Vec<String>> {
+pub fn hiding_exceptions(filters: &[HidingFilter]) -> HashMap<&str, Vec<String>> {
     let mut out: HashMap<&str, Vec<String>> = HashMap::new();
     for f in filters.iter().filter(|f| f.unhide) {
         let names = out.entry(f.selector.as_str()).or_default();
@@ -2147,7 +2161,7 @@ pub fn hiding_exceptions(filters: &[CosmeticFilter]) -> HashMap<&str, Vec<String
 }
 ```
 
-`cosmetic_rule` writes a hiding filter's rule, with the exceptions of its
+`hiding_rule` writes a hiding filter's rule, with the exceptions of its
 selector (`excepted`) taken out, or no rule if they leave it on no site.
 Its sites are read as a network filter's are ("A filter's sites"), and
 written as conditions on the top page's host: a hiding filter's sites
@@ -2171,7 +2185,7 @@ the same entity, or a host with the entity's name as one of its labels and
 more after it, as the entity's expressions do.
 
 ```rust
-pub fn cosmetic_rule(f: &CosmeticFilter, excepted: &[String]) -> Result<Option<CbRule>, Unconvertible> {
+pub fn hiding_rule(f: &HidingFilter, excepted: &[String]) -> Result<Option<Rule>, Unconvertible> {
     let names = f.sites.iter().map(|(negated, name)| (*negated, name.as_str()));
     let (only, mut except) = read_sites(names, false)?;
     for e in excepted {
@@ -2180,8 +2194,8 @@ pub fn cosmetic_rule(f: &CosmeticFilter, excepted: &[String]) -> Result<Option<C
         }
     }
     let Some(sites) = site_condition(only, except)? else { return Ok(None) };
-    let trigger = CbTrigger { url_filter: ".*".into(), if_top_url: sites.if_top, unless_top_url: sites.unless_top, ..CbTrigger::default() };
-    Ok(Some(CbRule { trigger, action: CbAction { typ: CbType::CssDisplayNone, selector: Some(css_ascii(&f.selector)) } }))
+    let trigger = Trigger { url_filter: ".*".into(), if_top_url: sites.if_top, unless_top_url: sites.unless_top, ..Trigger::default() };
+    Ok(Some(Rule { trigger, action: Action { kind: ActionKind::CssDisplayNone, selector: Some(css_ascii(&f.selector)) } }))
 }
 ```
 
@@ -2418,7 +2432,7 @@ fn walk(out: &mut Vec<String>, host: &str, tree: &LabelTree, prefix: &str) {
 ## Why a filter is skipped
 
 Each reason a well-formed filter isn't written, with where it is decided.
-`NetworkFilterError` and `CosmeticFilterError` are the syntax's
+`RequestFilterError` and `HidingFilterError` are the syntax's
 (above); these are the conversion's.
 
 | Reason | What it is | Why |
@@ -2434,7 +2448,7 @@ Each reason a well-formed filter isn't written, with where it is decided.
 | `Regex` | a regular expression outside what can be rewritten | WebKit's subset, or its compile time |
 | `ToUnwritable` | `$to=` with `~`, an anchored pattern or a regular expression | WebKit's expressions have no "not", and the start is fixed |
 | `ImportantRedirect`, `RedirectException` | see "A network filter's rules" | D162 |
-| `GenerichideBlock`, `GenerichideWithType`, `ToOrCaseOnPages` | see "A page's generic hiding switched off" | the syntax |
+| `GenerichideBlock`, `GenerichideWithType`, `ToOrCaseOnPages` | see "A page's hiding switched off" | the syntax |
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2467,7 +2481,7 @@ The syntax's reasons for a network filter.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkFilterError {
+pub enum RequestFilterError {
     UnrecognisedOption,
     NegatedOption,
     Refused(&'static str),

@@ -82,7 +82,7 @@ else
   # The full-list test reads tests/blocklists/ beside Cargo.toml. It is the
   # only ignored test wanted: the losses measurement checks nothing.
   lists=$repo/tests/blocklists
-  for f in easylist.txt easylist.json easyprivacy.txt easyprivacy.json combined.json; do
+  for f in easylist.txt easyprivacy.txt old.combined.json old.each.jsonl; do
     [ -s "$lists/$f" ] || die "$lists/$f is empty or missing: run tests/blocklists.sh EASYLIST.txt EASYPRIVACY.txt first"
   done
   mkdir -p "$copy/tests" && cp -r "$lists" "$copy/tests/"
