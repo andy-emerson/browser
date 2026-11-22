@@ -6,7 +6,7 @@
 # full-list test (blocklist.tests.md, "The current lists"), which is
 # ignored in a plain `cargo test`: it needs the lists and the old converter's
 # rules in tests/blocklists/, which tests/blocklists.sh puts there, so run that once
-# first. --integration mutates main and the Linux wrapper instead, and
+# first; no other ignored test runs. --integration mutates main and the Linux wrapper instead, and
 # each mutant's tests are main's own unit tests (main.tests.md, and the
 # wrapper's) and then tests/integration/run.py SCENARIO... (failing on any
 # FAIL), through tests/support/mutants-integration.rs. An empty SCENARIO
@@ -80,7 +80,9 @@ else
   files="-f tangled/ui.rs -f tangled/viewer.rs -f tangled/wrapper/unix.rs -f tangled/blocklist.rs"
   sed -i '/^\[\[bin\]\]/,/^$/d' "$copy/Cargo.toml"
   # The full-list test reads tests/blocklists/ beside Cargo.toml. It is the
-  # only ignored test wanted: the losses measurement checks nothing.
+  # only ignored test wanted: the losses measurement checks nothing, and the
+  # rest of the code's ignored tests (ui's, ignored for a gate such as G15)
+  # aren't the converter's and may fail, which would stop the baseline.
   lists=$repo/tests/blocklists
   for f in easylist.txt easyprivacy.txt old.combined.json old.each.jsonl; do
     [ -s "$lists/$f" ] || die "$lists/$f is empty or missing: run tests/blocklists.sh EASYLIST.txt EASYPRIVACY.txt first"
@@ -90,6 +92,13 @@ else
   # of their own, so a caller's arguments after `--` follow them there.
   opts="--cargo-test-arg=--lib --cargo-test-arg=-- --cargo-test-arg=--include-ignored"
   opts="$opts --cargo-test-arg=--skip --cargo-test-arg=viewer::blocklist::tests::what_the_current_lists_lose"
+  # Each ignored test outside the converter (its function after an
+  # #[ignore], in any tangled file but blocklist's) is skipped by name.
+  for t in $(find "$copy/tangled" -name '*.rs' ! -name 'blocklist*' -exec awk '
+      /^[[:space:]]*#\[ignore/ { want = 1; next }
+      want && /fn [A-Za-z0-9_]+/ { match($0, /fn [A-Za-z0-9_]+/); print substr($0, RSTART + 3, RLENGTH - 3); want = 0 }' {} +); do
+    opts="$opts --cargo-test-arg=--skip --cargo-test-arg=tests::$t"
+  done
 fi
 if [ "${1:-}" = --in-diff ]; then
   [ $# -ge 2 ] || die "--in-diff needs a BASE-REV"

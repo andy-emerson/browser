@@ -13,9 +13,13 @@ count, whether WebKit took it and the wall time are printed, one JSON
 object a line. Run it on an idle machine: other work slows the compile.
 
 Linux only (python3-gi with WebKitGTK 4.1's bindings, gir1.2-webkit2-4.1);
-no display. Usage, after tests/blocklists.sh has written the files:
+no display. The bindings are built for one Python version, which need not
+be the first python3 on the PATH: run it with the one that loads them
+(python3.12 on the machine T24 measured on; tests/blocklists.sh
+finds it by trying each in turn). Usage, after tests/blocklists.sh has
+written the files:
 
-    python3 -I tests/measure/compile_rules.py tests/blocklists/old.combined.json tests/blocklists/combined.ours.json
+    python3.12 -I tests/measure/compile_rules.py tests/blocklists/old.combined.json tests/blocklists/combined.ours.json
 """
 import json
 import shutil
