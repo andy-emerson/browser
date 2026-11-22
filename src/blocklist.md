@@ -895,18 +895,20 @@ pub fn request_rules(f: &RequestFilter) -> Result<Vec<Rule>, Unconvertible> {
     let mut rules = vec![];
     for url_filter in &expressions {
         for (types, load) in &kinds {
-            rules.push(Rule {
-                trigger: Trigger {
-                    url_filter: url_filter.clone(),
-                    url_filter_is_case_sensitive: f.match_case,
-                    if_top_url: sites.if_top.clone(),
-                    unless_top_url: sites.unless_top.clone(),
-                    resource_type: types.clone(),
-                    load_type: load.map(|l| vec![l]),
-                    load_context: None,
-                },
-                action: Action { kind: action, selector: None },
-            });
+            for (url_filter, types) in by_scheme(f, url_filter, types, parties)? {
+                rules.push(Rule {
+                    trigger: Trigger {
+                        url_filter,
+                        url_filter_is_case_sensitive: f.match_case,
+                        if_top_url: sites.if_top.clone(),
+                        unless_top_url: sites.unless_top.clone(),
+                        resource_type: types,
+                        load_type: load.map(|l| vec![l]),
+                        load_context: None,
+                    },
+                    action: Action { kind: action, selector: None },
+                });
+            }
         }
     }
     Ok(rules)
@@ -1061,6 +1063,39 @@ fn websockets_only(f: &RequestFilter) -> bool {
         }
         _ => false,
     }
+}
+```
+
+`by_scheme` gives the rules one expression and one type list become: as
+they are, but for "any address" (D125, above), which for a WebSocket is
+`^wss?://` and for the other types `^https?://`. A list with `websocket`
+and other types is two, the WebSockets apart; no type list (every type) is
+two too, the other types being those of a filter for every type but
+WebSockets (`$~websocket`, "Types").
+
+```rust
+type ByScheme = Vec<(String, Option<BTreeSet<ResourceType>>)>;
+
+fn by_scheme(f: &RequestFilter, url_filter: &str, types: &Option<BTreeSet<ResourceType>>, parties: Option<LoadType>) -> Result<ByScheme, Unconvertible> {
+    let whole = vec![(url_filter.to_string(), types.clone())];
+    if url_filter != ANY_ADDRESS {
+        return Ok(whole);
+    }
+    let websocket = BTreeSet::from([ResourceType::Websocket]);
+    let rest = match types {
+        None => {
+            let every_but = RequestFilter { named: Types::default(), negated: Types::WEBSOCKET, all: false, ..f.clone() };
+            rule_types(&every_but, parties)?.into_iter().next().and_then(|(t, _)| t)
+        }
+        Some(t) if t.contains(&ResourceType::Websocket) => Some(t.iter().filter(|t| **t != ResourceType::Websocket).cloned().collect::<BTreeSet<_>>()),
+        Some(_) => return Ok(whole),
+    };
+    let mut out = vec![];
+    if let Some(rest) = rest.filter(|r| !r.is_empty()) {
+        out.push((ANY_ADDRESS.to_string(), Some(rest)));
+    }
+    out.push((ANY_WEBSOCKET.to_string(), Some(websocket)));
+    Ok(out)
 }
 ```
 
@@ -1327,14 +1362,26 @@ ASCII can never match, since an address carries such characters
 percent-encoded, so the filter is skipped (D119's "matches nothing").
 
 A pattern with nothing left once its anchors, wildcards and trailing
-separator are taken off matches any address, and is written as `^https?://`
-(D125): WebKit refuses an empty `url-filter`, and with it the whole rule
-set. After `||` the host part is still written: it says the address has a
-host.
+separator are taken off matches any address (D125): WebKit refuses an
+empty `url-filter`, and with it the whole rule set, so it is written as
+"any address" in the schemes the requests of the rule's types use (D125
+reopened, option C, the Human, 2026-11-22): `^wss?://` for the
+`websocket` type, and `^https?://` for every other type. WebKit matches a
+WebSocket by its `ws://` or `wss://` address (T24's review round 1,
+probed; and again with the rules ours writes, "Any address for
+WebSockets" in the tests), so `^https?://` alone never blocks one (EasyList's
+`$websocket,domain=…` filters); and "any scheme" would take in `blob:`
+loads, which WebKitGTK 2.52.6 applies rules to (probed: blob images,
+scripts, fetches and frames blocked; `data:` loads never), and which the
+lists don't mean. So a rule for WebSockets and other types, or for every
+type, is two rules (`by_scheme`, below), the same in all but their
+`url-filter` and `resource-type`. After `||` the host part is still
+written: it says the address has a host, in any scheme.
 
 ```rust
 const HOST_START: &str = "^[^:]+:(//)?([^/]+\\.)?";
 const ANY_ADDRESS: &str = "^https?://";
+const ANY_WEBSOCKET: &str = "^wss?://";
 const SEPARATOR: &str = "[^a-zA-Z0-9_.%-]";
 
 fn plain_expression(anchor: Anchor, body: &str, end: bool, match_case: bool) -> Result<String, Unconvertible> {

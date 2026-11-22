@@ -1772,20 +1772,24 @@ Some patterns made only of wildcards (`*`) and separators (`^`) come out
 as an empty expression: the parser drops a leading and a trailing `*`, and
 a `^` that is all that is left is a separator or the end, which every
 address has. Such a filter matches any address (Adblock Plus's guide), and
-WebKit refuses an empty `url-filter`, and with it the whole rule set. Ours writes "any
-address", `^https?://`, as for a filter with no pattern at all (D125; the
-converter before T24, Brave's, wrote the empty expression).
+WebKit refuses an empty `url-filter`, and with it the whole rule set. Ours
+writes "any address" in the schemes each type's requests use, as for a
+filter with no pattern at all (D125, reopened 2026-11-22, option C):
+`^https?://` for a type other than WebSockets, and, for a filter with no
+type, also `^wss?://` for WebSockets, in a rule of its own, the other rule
+then being for every type but WebSockets. (The converter before T24,
+Brave's, wrote the empty expression.)
 
 This fails if any of these gives an empty `url-filter`, or anything but
-these rules, each "any address" with its filter's type.
+these rules, each "any address" with its filter's types.
 
 ```rust
 #[test]
 fn a_pattern_that_reduces_to_nothing_means_any_address() {
     for (filter, rules) in [
         ("^$image", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","resource-type":["image"]}},SPARES]"#),
-        ("*^", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},SPARES]"#),
-        ("^*", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://"}},SPARES]"#),
+        ("*^", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","resource-type":["document","fetch","font","image","media","other","script","style-sheet","svg-document"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://","resource-type":["websocket"]}},SPARES]"#),
+        ("^*", r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","resource-type":["document","fetch","font","image","media","other","script","style-sheet","svg-document"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://","resource-type":["websocket"]}},SPARES]"#),
         ("@@^$image", r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^https?://","resource-type":["image"]}},SPARES]"#),
     ] {
         converts_to(&[filter], rules);
@@ -2260,7 +2264,7 @@ const ONE_AT_A_TIME: &[(&str, &str)] = &[
     (r#"|http://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http://"}},SPARES]"#),
     (r#"|https://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https://"}},SPARES]"#),
     (r#"|http*://"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^http.*://"}},SPARES]"#),
-    (r#"*$third-party,domain=example.com"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","if-top-url":TOP(example.com),"load-type":["third-party"]}},SPARES]"#),
+    (r#"*$third-party,domain=example.com"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","if-top-url":TOP(example.com),"resource-type":["document","fetch","font","image","media","other","script","style-sheet","svg-document"],"load-type":["third-party"]}},{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://","if-top-url":TOP(example.com),"resource-type":["websocket"],"load-type":["third-party"]}},SPARES]"#),
     (r#"||example.com^$script,third-party,domain=~a.example|~b.example"#, r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^[^:]+:(//)?([^/]+\\.)?example\\.com[^a-zA-Z0-9_.%-]","unless-top-url":TOP(a.example|b.example),"resource-type":["script"],"load-type":["third-party"]}},SPARES]"#),
     (r#"example.com##.ad,.ads"#, r#"[{"action":{"type":"css-display-none","selector":".ad,.ads"},"trigger":{"url-filter":".*","if-top-url":TOP(example.com)}}]"#),
     (r#"##.ünicode"#, r#"[{"action":{"type":"css-display-none","selector":".\\fc nicode"},"trigger":{"url-filter":".*"}}]"#),
@@ -2473,6 +2477,11 @@ The changes, each a reason, as the converter's prose gives them
   (`blocklist.md`, "Converting lists", group 7), so that none undoes its
   frames; in the two lists as one, each such rule must come after the
   last pop-up block;
+- `any address for WebSockets`: a filter with no pattern for WebSockets is
+  `^wss?://` for them, in a rule of its own beside the one for its other
+  types, if any (no type: every type but WebSockets) with `^https?://`
+  (D125, reopened 2026-11-22, option C), where the old one wrote
+  `^https?://` for all, which never matches a WebSocket;
 - `$rewrite`: `$rewrite=abp-resource:` is a plain block unless
   `$important`, as `$redirect=` is (D162), where the old one refused it;
 - `spares`: the first-party document exception is replaced by the two
@@ -2496,6 +2505,7 @@ enum Change {
     Rewrite,
     PagesAgain,
     ImportantFrames,
+    AnyWebsocket,
 }
 
 const CHANGES: &[(Change, &str)] = &[
@@ -2512,6 +2522,7 @@ const CHANGES: &[(Change, &str)] = &[
     (Change::Rewrite, "$rewrite"),
     (Change::PagesAgain, "page exception after pop-ups"),
     (Change::ImportantFrames, "$important frames again"),
+    (Change::AnyWebsocket, "any address for WebSockets"),
 ];
 
 fn change_name(c: Change) -> &'static str {
@@ -2533,19 +2544,53 @@ fn is_spare(rule: &Value) -> bool {
 ```
 
 `explain` takes one old rule of a line through the changes the line's
-filter has, giving the rules it becomes (none, one or two) and the changes
-that changed it. It reads the line with our parser (`parse_filter`) for
+filter has, giving the rules it becomes (none to four) and the changes
+that changed it: first every change but D125's schemes
+(`explain_but_schemes`), then those, splitting each "any address" rule for
+WebSockets into its WebSocket rule and the rest (`EVERY_BUT_WEBSOCKETS`,
+for no type, is "Types WebKit names"'s list for `$~websocket`). It reads the line with our parser (`parse_filter`) for
 what the filter says, and takes from the converter what decides a change:
 `after_a_host` and `SEPARATOR` (how a trailing `^` is written),
 `undoes_pages` and `is_page_block` (which filters are page exceptions and
 page blocks), and `PROCEDURAL` (which selectors are skipped); the test
 around it also takes `on_its_pages` and `pages_or_rest` for a page
-exception's rule for every load of its pages. So a fault in those would be in both sides of
-the comparison, and is for their own tests above to find. A
-selector-only change of hiding is `explain_hiding`, by the rule's selector.
+exception's rule for every load of its pages. So a fault in those would
+be in both sides of the comparison, and is for their own tests above to
+find. A selector-only change of hiding is `explain_hiding`, by the rule's
+selector.
 
 ```rust
 fn explain(line: &str, rule: &Value) -> (Vec<Value>, BTreeSet<Change>) {
+    let (rules, mut changes) = explain_but_schemes(line, rule);
+    let mut out = vec![];
+    for rule in rules {
+        let types = rule["trigger"]["resource-type"].as_array().cloned();
+        let sockets = types.as_ref().is_none_or(|t| t.iter().any(|t| t == "websocket"));
+        if rule["trigger"]["url-filter"] != "^https?://" || !sockets {
+            out.push(rule);
+            continue;
+        }
+        changes.insert(Change::AnyWebsocket);
+        let rest: Vec<Value> = match types {
+            None => EVERY_BUT_WEBSOCKETS.iter().map(|t| Value::String(t.to_string())).collect(),
+            Some(t) => t.into_iter().filter(|t| t != "websocket").collect(),
+        };
+        if !rest.is_empty() {
+            let mut r = rule.clone();
+            r["trigger"]["resource-type"] = Value::Array(rest);
+            out.push(normalized(r));
+        }
+        let mut ws = rule;
+        ws["trigger"]["url-filter"] = Value::String("^wss?://".into());
+        ws["trigger"]["resource-type"] = serde_json::json!(["websocket"]);
+        out.push(ws);
+    }
+    (out, changes)
+}
+
+const EVERY_BUT_WEBSOCKETS: &[&str] = &["document", "fetch", "font", "image", "media", "other", "script", "style-sheet", "svg-document"];
+
+fn explain_but_schemes(line: &str, rule: &Value) -> (Vec<Value>, BTreeSet<Change>) {
     let mut changes = BTreeSet::new();
     if rule["action"]["type"] == "css-display-none" {
         return explain_hiding(rule, &mut changes);
@@ -5081,5 +5126,50 @@ fn an_end_anchor_after_a_separator_or_a_star() {
     assert!(matches("/ad*|", "https://x.example/ad/more"));
     judge("@@||ads.example^$popup\n||ads.example^$popup,important", &[(popup(NEWS, "https://ads.example/win"), true)]);
     judge("||ads.example^$document,important\n@@||ads.example^$document", &[(visit("https://ads.example/"), true)]);
+}
+```
+
+### Any address for WebSockets (D125, option C)
+
+A filter with no pattern is any address, written in the schemes its
+types' requests use (D125, reopened 2026-11-22, option C): WebKit matches
+a WebSocket by its `ws://` or `wss://` address, so `^https?://` alone
+never blocks one (probed with WebKitGTK 2.52.6, review round 3: from a page
+on 127.0.0.1 opening `ws://127.0.0.1:PORT/sock` and loading an image there,
+the rules ours writes for `*$domain=127.0.0.1` blocked both, those for
+`$websocket,domain=127.0.0.1` only the WebSocket, those for another site
+neither, and a `websocket` rule with `^https?://` didn't block the
+WebSocket). A `$websocket` filter with no pattern and sites (as
+EasyList's `$websocket,domain=…` are) blocks a `wss://` connection on its
+sites and nothing elsewhere; one with no type and sites is two rules, one
+for WebSockets and one for every other type, the same in all else, and
+blocks both kinds there; and a `$script` one is `^https?://` as before.
+This fails if any of these is judged otherwise, or the rules differ.
+
+```rust
+#[test]
+fn any_address_is_written_in_each_types_schemes() {
+    let socket = |page: &str| from(page, WkType::Socket, "wss://live.cdn.test/feed");
+    let script = |page: &str| from(page, WkType::Script, "https://cdn.test/a.js");
+    judge(
+        "$websocket,domain=news.example",
+        &[(socket("https://news.example/a"), true), (socket(BLOG), false), (script("https://news.example/a"), false)],
+    );
+    judge(
+        "*$domain=news.example",
+        &[(socket("https://news.example/a"), true), (script("https://news.example/a"), true), (socket(BLOG), false), (script(BLOG), false)],
+    );
+    converts_to(
+        &["$websocket,third-party,domain=news.example"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^wss?://","if-top-url":TOP(news.example),"resource-type":["websocket"],"load-type":["third-party"]}},SPARES]"#,
+    );
+    converts_to(
+        &["$script,domain=news.example"],
+        r#"[{"action":{"type":"block"},"trigger":{"url-filter":"^https?://","if-top-url":TOP(news.example),"resource-type":["script"]}},SPARES]"#,
+    );
+    converts_to(
+        &["@@$websocket,script,domain=news.example"],
+        r#"[{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^https?://","if-top-url":TOP(news.example),"resource-type":["script"]}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^wss?://","if-top-url":TOP(news.example),"resource-type":["websocket"]}},SPARES]"#,
+    );
 }
 ```
